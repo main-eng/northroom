@@ -215,6 +215,13 @@ pub fn started(agent: Agent, launched: &[String]) {
     *STARTED_LAST.relock() = Some(again(agent, launched));
 }
 
+/// Records `command` as the one the person chose to start a session with, so the next one
+/// starts with it too.
+pub fn chose(command: &str) {
+    use crate::Relock;
+    *STARTED_LAST.relock() = Some(command.to_owned());
+}
+
 /// The command of the agent started most lately, if one was since the app started.
 pub fn started_last() -> Option<String> {
     use crate::Relock;

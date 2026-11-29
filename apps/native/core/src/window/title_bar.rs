@@ -48,7 +48,7 @@ const EDGE: f64 = 8.0;
 
 /// Text the bar shows.
 pub const NEW_TAB: &str = "New tab";
-pub const NEW_SESSION: &str = "New session";
+pub const NEW_SESSION: &str = "New session. Right-click to choose what it starts.";
 pub const BACK: &str = "Back";
 pub const FORWARD: &str = "Forward";
 

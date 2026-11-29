@@ -6,7 +6,8 @@
 //! {
 //!   "drive": "/Users/ada/Northroom",
 //!   "appearance": { "theme": "system", "light": { … }, "dark": { … } },
-//!   "phone_relay": "https://relay.example.com"
+//!   "phone_relay": "https://relay.example.com",
+//!   "agents": [{ "name": "Aider", "command": "aider" }]
 //! }
 //! ```
 //!

@@ -75,9 +75,9 @@ pub(crate) struct App {
     pub shown_terminals: Mutex<crate::terminal::screen::Shown>,
     /// Each session's state as of the last "waiting" notification.
     pub session_watch: Mutex<sessions::Watch>,
-    /// What to type into a terminal file's first shell once it waits at its prompt, by the
-    /// file's id (`ffi::type_at_start`).
-    pub typed_at_start: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    /// The command each session not yet started runs when it starts, by the session's id
+    /// (`ffi::run_at_start`).
+    pub run_at_start: Mutex<std::collections::HashMap<String, String>>,
     /// The drive's columns, once a workspace folder is open.
     pub columns: Mutex<Option<columns::Columns>>,
     /// Watches the folders the open columns list.
@@ -88,6 +88,9 @@ pub(crate) struct App {
     pub files: Mutex<ffi::NrFileSystem>,
     /// Shell callback for changes made off its thread.
     pub changed: Mutex<Option<extern "C" fn()>>,
+    /// The known agents installed on this computer (`sessions::start::installed_in`), found
+    /// once the person's shell has said where it looks for programs.
+    pub installed_agents: Mutex<Vec<terminal::agent::Agent>>,
     /// The conversations agents keep for the open drive's folders (`sessions::history`), and
     /// when they were read, in seconds since the epoch.
     pub past: Mutex<(Vec<sessions::history::Past>, i64)>,
@@ -164,7 +167,7 @@ pub(crate) fn start() {
         preview: Mutex::new(None),
         sessions: Mutex::new(std::collections::HashMap::new()),
         session_watch: Mutex::new(sessions::Watch::default()),
-        typed_at_start: Mutex::new(std::collections::HashMap::new()),
+        run_at_start: Mutex::new(std::collections::HashMap::new()),
         shown_terminals: Mutex::new(crate::terminal::screen::Shown::default()),
         columns: Mutex::new(None),
         page: Mutex::new(None),
@@ -177,6 +180,7 @@ pub(crate) fn start() {
         watcher: Mutex::new(None),
         files: Mutex::new(ffi::NrFileSystem::NONE),
         changed: Mutex::new(None),
+        installed_agents: Mutex::new(Vec::new()),
         past: Mutex::new((Vec::new(), 0)),
         support: Mutex::new(None),
         redraws: Mutex::new(0),

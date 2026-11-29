@@ -1384,6 +1384,59 @@ pub fn session_entry_of(file: &str) -> String {
     format!("{SESSION_ENTRY}{file}")
 }
 
+/// The id prefix of a row of the new-session button's menu, before the row's place in it.
+const START_ENTRY: &str = "start:";
+
+/// The menu of the title bar's new-session button: what a session can start with
+/// (`sessions::start::choices`), each row with the command it runs under its name so the
+/// person sees what a press starts, the one a plain press starts ticked (`default`), and the
+/// plain terminal after a line.
+pub fn start_menu(choices: &[crate::sessions::start::Choice], default: Option<usize>) -> Menu {
+    use crate::sessions::start::Source;
+    let mut entries = Vec::new();
+    for (at, choice) in choices.iter().enumerate() {
+        if choice.source == Source::Terminal && !entries.is_empty() {
+            entries.push(Entry::separator());
+        }
+        let row = Entry::item(format!("{START_ENTRY}{at}"), choice.name.clone())
+            .ticked(default == Some(at));
+        entries.push(if choice.command.is_empty() {
+            row
+        } else {
+            row.detail(choice.command.clone())
+        });
+    }
+    Menu {
+        quiet_labels: true,
+        ..Menu::new("", entries).wide(260.0)
+    }
+}
+
+/// The place in the new-session button's menu of the row with entry `id`.
+pub fn start_entry(id: &str) -> Option<usize> {
+    id.strip_prefix(START_ENTRY)?.parse().ok()
+}
+
+/// The question before a command from the settings file runs for the first time
+/// (`sessions::start::Approved`): it names the row and shows the command whole.
+pub fn start_command_prompt(name: &str, command: &str, language: &str) -> Prompt {
+    Prompt {
+        title: strings::text(language, key::DIALOG_START_COMMAND_TITLE).replace("{name}", name),
+        message: Some(
+            strings::text(language, key::DIALOG_START_COMMAND_MESSAGE)
+                .replace("{command}", command),
+        ),
+        value: None,
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_START_COMMAND_ACTION),
+            cancel: strings::text(language, key::ACCOUNT_CANCEL),
+        }),
+        destructive: false,
+        secret: false,
+        code: None,
+    }
+}
+
 /// The id of a session row's X, which ends terminal file `file`'s session.
 pub fn end_session_entry_of(file: &str) -> String {
     format!("{END_SESSION_ENTRY}{file}")
@@ -2627,6 +2680,31 @@ mod tests {
         assert_eq!(page_block_command("turn:11"), None);
         assert_eq!(page_block_command("turn:x"), None);
         assert_eq!(page_block_command("open"), None);
+    }
+
+    #[test]
+    fn the_new_session_menu_shows_each_rows_command_and_ticks_the_one_a_press_starts() {
+        use crate::sessions::start::{choices, Custom};
+        use crate::terminal::agent::Agent;
+        let own = [Custom {
+            name: "Aider".to_owned(),
+            command: "aider --model local".to_owned(),
+        }];
+        let listed = choices(&[Agent::Claude], &own, "Terminal");
+        let menu = start_menu(&listed, Some(1));
+        assert_eq!(titles(&menu), ["Claude Code", "Aider", "-", "Terminal"]);
+        let row = |id: &str| menu.find(id).expect("a row");
+        assert_eq!(row("start:1").detail, "aider --model local");
+        assert_eq!(row("start:2").detail, "", "a plain terminal runs nothing");
+        assert_eq!(start_entry("start:2"), Some(2));
+        assert_eq!(start_entry("start:x"), None);
+        // The question names the row and shows the command whole.
+        let asked = start_command_prompt("Aider", "aider --model local", "en");
+        assert_eq!(asked.title, "Start Aider?");
+        assert!(asked
+            .message
+            .is_some_and(|message| message.contains("“aider --model local”")));
+        assert!(!asked.destructive);
     }
 
     #[test]

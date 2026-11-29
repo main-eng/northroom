@@ -8,6 +8,7 @@ use crate::columns::{Columns, Table, View};
 use crate::dialog::keys::{Dialog, Focus};
 use crate::ffi::{text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText};
 use crate::menus::{self, BarCommand, FolderCommand, ListCommand, Prompt};
+use crate::sessions::start::{self, Choice};
 use crate::workspace::{DriveError, DriveResult, Entry, EntryKind};
 use crate::Relock;
 use std::collections::VecDeque;
@@ -217,6 +218,8 @@ pub enum NrMenu {
     Tab,
     /// The title bar sessions button's menu (`menu_sessions`).
     Sessions,
+    /// The title bar new-session button's menu (`menu_start_session`).
+    StartSession,
 }
 
 fn bar_state<'a>(
@@ -318,24 +321,98 @@ fn run_bar(command: BarCommand) -> Effect {
 
 // MARK: The sessions' menu
 
-/// Starts a session in the folder on screen (`Columns::start_terminal`). Nothing happens before
-/// a drive is open.
+/// Starts a session in the folder on screen (`Columns::start_terminal`) with what was started
+/// last. Nothing happens before a drive is open.
 fn start_terminal() -> Effect {
     started(with_columns(|columns| {
         columns.start_terminal(language()).map(Some)
     }))
 }
 
-/// The effect of starting a session in the terminal file whose id `outcome` holds: the agent
-/// the person started last runs in it, by its command typed and entered at the prompt
-/// (ADR-0005), or the drive's refusal shows. A person who has started no agent gets their shell.
+/// The effect of starting the session whose id `outcome` holds with what the person started
+/// last (`agent_started_last`; ADR-0005), or the drive's refusal. A person who has started
+/// nothing gets their shell.
 fn started(outcome: Option<DriveResult<Option<String>>>) -> Effect {
-    if let Some(Ok(Some(id))) = &outcome {
-        if let Some(command) = crate::ffi::agent_started_last() {
-            crate::ffi::type_at_start(id, format!("{command}\r").into_bytes());
-        }
+    started_running(outcome, crate::ffi::agent_started_last().as_deref())
+}
+
+/// The effect of starting the session whose id `outcome` holds, running `command` in it
+/// (`ffi::run_at_start`; `None` for the person's shell alone), or the drive's refusal.
+fn started_running(outcome: Option<DriveResult<Option<String>>>, command: Option<&str>) -> Effect {
+    if let (Some(Ok(Some(id))), Some(command)) = (&outcome, command) {
+        crate::ffi::run_at_start(id, command);
     }
     changed(outcome.map(|made| made.map(|_| ())))
+}
+
+// MARK: What a new session starts with
+
+/// The rows of the new-session button's menu as last built (`menu_start_session`), which its
+/// entries name by place.
+static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
+
+/// What a new session can start with now (`start::choices`): the known agents installed, the
+/// person's own from the settings file as it stands, and a plain terminal. A settings file
+/// that does not read lists none of the person's own.
+fn start_choices() -> Vec<Choice> {
+    let installed = crate::app().installed_agents.relock().clone();
+    let settings = crate::settings::file::read(&crate::paths::get().settings_file);
+    let customs = settings
+        .map(|settings| start::customs(&settings))
+        .unwrap_or_default();
+    let terminal = crate::strings::text(language(), crate::strings::key::TERMINAL_SHELL_LABEL);
+    start::choices(&installed, &customs, terminal)
+}
+
+/// The new-session button's menu (`menus::start_menu`), the row a plain press starts ticked.
+pub fn menu_start_session() -> menus::Menu {
+    let choices = start_choices();
+    let default = start::default_of(&choices, crate::ffi::agent_started_last().as_deref());
+    let menu = menus::start_menu(&choices, default);
+    *START_MENU.relock() = choices;
+    menu
+}
+
+/// Whether a press on the new-session button asks what to start: nothing has been started
+/// yet, so there is nothing to start again. It then opens its menu in place of a session.
+#[no_mangle]
+pub extern "C" fn nr_start_session_asks() -> bool {
+    crate::ffi::agent_started_last().is_none()
+}
+
+/// Starts a session with row `at` of the new-session button's menu. A command from the
+/// settings file that has not run before is asked about first (`start::Approved`).
+fn run_start(at: usize) -> Effect {
+    let Some(choice) = START_MENU.relock().get(at).cloned() else {
+        return Effect::Nothing;
+    };
+    if start::Approved::read(&crate::paths::get().support).lets_run(&choice) {
+        start_with(&choice)
+    } else {
+        let prompt = menus::start_command_prompt(&choice.name, &choice.command, language());
+        ask(Ask::StartCommand(choice), prompt)
+    }
+}
+
+/// Starts a session in the folder on screen with `choice`, which the next plain press then
+/// starts again. A plain terminal runs nothing and changes nothing about the next press.
+fn start_with(choice: &Choice) -> Effect {
+    let command = (!choice.command.is_empty()).then_some(choice.command.as_str());
+    if let Some(command) = command {
+        crate::terminal::resume::chose(command);
+    }
+    let outcome = with_columns(|columns| columns.start_terminal(language()).map(Some));
+    started_running(outcome, command)
+}
+
+/// Approves `choice`'s command, once the person said to start it, and starts it.
+fn approve_and_start(choice: &Choice) -> Effect {
+    let support = crate::paths::get().support;
+    let mut approved = start::Approved::read(&support);
+    if let Err(error) = approved.approve(&support, &choice.command) {
+        eprintln!("the approved command was not kept, and asks again next time: {error}");
+    }
+    start_with(choice)
 }
 
 /// The title bar sessions button's menu for the current sessions and the recent conversations
@@ -390,7 +467,7 @@ fn resume_recent(id: &str) -> Effect {
     });
     // The terminal's session starts when its tab is drawn, after this.
     if let Some(Ok(terminal)) = &started {
-        crate::ffi::type_at_start(terminal, format!("{}\r", conversation.command).into_bytes());
+        crate::ffi::run_at_start(terminal, &conversation.command);
     }
     changed(started.map(|made| made.map(|_| ())))
 }
@@ -711,6 +788,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
                 .or_else(|| run_far(&id))
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
+        NrMenu::StartSession => menus::start_entry(&id).map_or(Effect::Nothing, run_start),
         NrMenu::PageBlock => menus::page_block_command(&id).map_or(Effect::Nothing, |command| {
             crate::ffi::run_page_block_menu(command);
             Effect::Page
@@ -802,6 +880,9 @@ enum Ask {
     Unlock(std::path::PathBuf),
     /// End this terminal file's session once confirmed.
     EndSession(String),
+    /// Start a session with this row of the new-session menu, whose command comes from the
+    /// settings file and has not run before, once confirmed.
+    StartCommand(Choice),
     /// Quit once confirmed.
     Quit,
     /// A phone's pairing code is on screen; either answer takes it off.
@@ -1065,6 +1146,7 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
             crate::ffi::end_session(&id);
             changed(None)
         }
+        Ask::StartCommand(choice) => approve_and_start(&choice),
         Ask::ForgetPhone(key) => {
             if let Err(why) = crate::remote::app::forget(&key) {
                 eprintln!("phone link\ta phone was not forgotten: {why}");

@@ -7,7 +7,7 @@
 use crate::columns::Columns;
 use crate::preview::Preview;
 use crate::sessions::open::Session;
-use crate::terminal::launch::{build_launch, choose_shell};
+use crate::terminal::launch::{build_launch, choose_shell, runs_first, HOST_SHELL};
 use crate::terminal::{Palette, Terminal};
 use crate::theme::{derive, oklch_to_srgb8, Appearance, Mode, Token};
 use crate::workspace::{EntryKind, Workspace};
@@ -692,7 +692,20 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
             Vec::new()
         }
     };
+    // An agent open in it at the last quit opens its conversation again; a new session runs
+    // what it was started for. The shell runs it before its first prompt, or, when it is not
+    // one known to, has it typed once it waits at its prompt.
+    let resume = metadata
+        .as_deref()
+        .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id));
+    let asked = app().run_at_start.relock().remove(id);
+    let first = resume.or(asked).map(|command| command.trim().to_owned());
+    let by_shell = runs_first(HOST_SHELL, &shell);
     let launch = build_launch(&directory, &environment, &shell, &session);
+    let launch = match &first {
+        Some(command) if by_shell => launch.running_first(HOST_SHELL, command),
+        Some(_) | None => launch,
+    };
     // The terminal's output from before the last quit shows above the new shell, once.
     let restored = metadata
         .as_deref()
@@ -700,16 +713,8 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
         .map(|text| crate::terminal::transcript::shown(&text, interface_language()))
         .unwrap_or_default();
     let started = Terminal::start(view, launch, palette, &restored);
-    // An agent open in it at the last quit opens its conversation again: the command is typed
-    // once the shell waits at its prompt.
-    let resume = metadata
-        .as_deref()
-        .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id));
-    let typed = app().typed_at_start.relock().remove(id);
-    match (resume, typed) {
-        (Some(command), _) => started.type_ahead(format!("{}\r", command.trim()).into_bytes()),
-        (None, Some(typed)) => started.type_ahead(typed),
-        (None, None) => {}
+    if let Some(command) = first.filter(|_| !by_shell) {
+        started.type_ahead(format!("{command}\r").into_bytes());
     }
     started
 }
@@ -727,11 +732,13 @@ pub fn agent_started_last() -> Option<String> {
     Some(command)
 }
 
-/// Types `bytes` into terminal file `id`'s shell when its session first starts, once the shell
-/// waits at its prompt. End them with a carriage return to run what they spell; without one
-/// they wait at the prompt for the person.
-pub fn type_at_start(id: &str, bytes: Vec<u8>) {
-    app().typed_at_start.relock().insert(id.to_owned(), bytes);
+/// Has the session `id` run `command` when it first starts (`start_session`): one line, as the
+/// person would type it at their prompt.
+pub fn run_at_start(id: &str, command: &str) {
+    app()
+        .run_at_start
+        .relock()
+        .insert(id.to_owned(), command.to_owned());
 }
 
 /// Takes the terminal shown as `number` off screen. Its session runs on, and is marked off
@@ -1284,6 +1291,7 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             // conversations are read.
             start_kept_sessions();
             crate::sessions::ffi::read_past();
+            crate::sessions::ffi::find_installed_agents();
             open_waiting_path();
             true
         }
@@ -1323,6 +1331,7 @@ pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
             *app().columns.relock() = Some(columns);
             start_kept_sessions();
             crate::sessions::ffi::read_past();
+            crate::sessions::ffi::find_installed_agents();
             NrDriveStart::Open
         }
         Err(error) => {

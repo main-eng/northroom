@@ -135,6 +135,47 @@ impl TitleBar {
     }
 
     /// Converts a bar frame to a window frame.
+    /// A right click at (`x`, `y`) on the bar: the new-session button's menu of what it can
+    /// start, or anywhere else a tab's menu.
+    fn secondary_press(&mut self, at: Point<Pixels>, x: f64, y: f64, cx: &mut Context<Self>) {
+        if nr_title_bar_hit(x, y).control == NrBarControl::StartSession {
+            self.start_session_menu(cx);
+        } else {
+            self.tab_menu(at, x, y, cx);
+        }
+    }
+
+    /// A press on the new-session button: a session starts with what was started last.
+    /// Before anything was started there is nothing to start again, so the person chooses.
+    fn start_session(&mut self, cx: &mut Context<Self>) {
+        if nr_start_session_asks() {
+            self.start_session_menu(cx);
+            return;
+        }
+        let entry = c(northroom_core::menus::START_TERMINAL_ENTRY);
+        // SAFETY: a NUL-terminated string.
+        let effect = unsafe { nr_menu_run(NrMenu::Bar, entry.as_ptr()) };
+        cx.emit(Ask::Said(kit::lists::rename::Said::of(&effect)));
+        cx.emit(Ask::Changed);
+    }
+
+    /// The new-session button's menu: what a session can start with, under the button. The
+    /// core rebuilds it on every opening, so it follows the settings file.
+    fn start_session_menu(&self, cx: &mut Context<Self>) {
+        let button = self.in_window(&self.laid.bar.start_session);
+        let at = point(
+            button.origin.x + button.size.width - px(menu_start_session().min_width as f32),
+            button.origin.y + button.size.height + px(4.0),
+        );
+        let again: kit::menu::Again = Rc::new(|_| menu_start_session());
+        cx.emit(Ask::Menu {
+            which: NrMenu::StartSession,
+            again,
+            at,
+            below: true,
+        });
+    }
+
     fn in_window(&self, frame: &NrRect) -> Bounds<Pixels> {
         offset(
             rect(frame),
@@ -149,7 +190,7 @@ impl TitleBar {
         if event.button == MouseButton::Right
             || (event.button == MouseButton::Left && event.modifiers.control)
         {
-            self.tab_menu(event.position, x, y, cx);
+            self.secondary_press(event.position, x, y, cx);
             return;
         }
         if event.button != MouseButton::Left {
@@ -177,10 +218,8 @@ impl TitleBar {
                 return;
             }
             NrBarControl::StartSession => {
-                let entry = c(northroom_core::menus::START_TERMINAL_ENTRY);
-                // SAFETY: a NUL-terminated string.
-                let effect = unsafe { nr_menu_run(NrMenu::Bar, entry.as_ptr()) };
-                cx.emit(Ask::Said(kit::lists::rename::Said::of(&effect)));
+                self.start_session(cx);
+                return;
             }
             // Anywhere else on the bar moves the window, and a double click does whatever the
             // system title-bar setting says.

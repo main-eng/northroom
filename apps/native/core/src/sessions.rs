@@ -10,6 +10,7 @@ pub mod history;
 pub mod open;
 pub mod peek;
 pub mod recent;
+pub mod start;
 
 use crate::strings::{self, key};
 use crate::terminal::activity::Activity;

@@ -177,6 +177,52 @@ pub fn show_listed_session(id: &str) {
     crate::ffi::watch_open_columns();
 }
 
+// MARK: Installed agents
+
+/// What the shell's answer starts with on its own line, apart from anything its profile prints.
+const PATH_MARK: &str = "__northroom_search_path__";
+
+/// The folders the person's `shell` looks for programs in, as it says after reading their
+/// profile. The app itself is started with the system's bare search path, which has none of
+/// the folders agents are installed in. `None` when the shell does not answer.
+fn shell_search_path(shell: &str) -> Option<String> {
+    let asked = format!("printf '\\n{PATH_MARK}%s\\n' \"$PATH\"");
+    let answer = std::process::Command::new(shell)
+        .args(["-l", "-i", "-c", &asked])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&answer.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix(PATH_MARK).map(str::to_owned))
+}
+
+/// The folders programs are looked for in: the person's shell's on a POSIX system, else the
+/// app's own, which Windows gives every program whole.
+fn search_folders() -> Vec<std::path::PathBuf> {
+    use crate::terminal::launch::{choose_shell, ShellKind, HOST_SHELL};
+    let shell = choose_shell(std::env::var("SHELL").ok().as_deref());
+    let said = match HOST_SHELL {
+        ShellKind::Posix => shell_search_path(&shell),
+        ShellKind::PowerShell => None,
+    };
+    let path = said
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    std::env::split_paths(&path).collect()
+}
+
+/// Finds which known agents are installed (`start::installed_in`), off this thread, for the
+/// new-session button's menu.
+pub(crate) fn find_installed_agents() {
+    std::thread::spawn(|| {
+        let found = sessions::start::installed_in(&search_folders());
+        *crate::app().installed_agents.relock() = found;
+    });
+}
+
 // MARK: Past conversations
 
 /// How long the conversations read from the agents' stores stand before they are read again.
@@ -309,7 +355,7 @@ pub fn resume_listed_past(id: &str) {
     });
     match started {
         Some(Ok(session)) => {
-            crate::ffi::type_at_start(&session, format!("{}\r", resume.command).into_bytes());
+            crate::ffi::run_at_start(&session, &resume.command);
         }
         Some(Err(error)) => eprintln!("the conversation was not resumed: {error}"),
         None => {}

@@ -36,7 +36,7 @@ impl Agent {
     ];
 
     /// The names the agent's program is started under.
-    fn programs(self) -> &'static [&'static str] {
+    pub(crate) fn programs(self) -> &'static [&'static str] {
         match self {
             Self::Claude => &["claude"],
             Self::Codex => &["codex"],

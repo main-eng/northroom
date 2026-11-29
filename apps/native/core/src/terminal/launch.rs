@@ -85,6 +85,53 @@ pub struct Launch {
     pub cwd: PathBuf,
 }
 
+/// The POSIX shells known to run a command and then go on as the person's shell
+/// (`Launch::running_first`). Any other is typed into instead, as a person would.
+const SHELLS_RUNNING_FIRST: [&str; 3] = ["zsh", "bash", "fish"];
+
+/// Whether `shell`, of `kind`, can run a command before its first prompt.
+pub fn runs_first(kind: ShellKind, shell: &str) -> bool {
+    match kind {
+        ShellKind::PowerShell => true,
+        ShellKind::Posix => Path::new(shell)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| SHELLS_RUNNING_FIRST.contains(&name)),
+    }
+}
+
+/// `text` as one word of a POSIX shell's command line.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+impl Launch {
+    /// This shell, of `kind`, running `command` before its first prompt, so a session that
+    /// starts an agent shows the agent and not a prompt with its command typed at it. The
+    /// shell reads the person's profile first, as it does for a prompt, and is their shell
+    /// again once the command ends. Only for a shell that `runs_first`.
+    pub fn running_first(mut self, kind: ShellKind, command: &str) -> Self {
+        let shell = self.file.clone();
+        self.args = match kind {
+            ShellKind::Posix => vec![
+                shell.clone(),
+                "-l".to_owned(),
+                "-i".to_owned(),
+                "-c".to_owned(),
+                format!("{command}\nexec {} -l", quoted(&shell)),
+            ],
+            ShellKind::PowerShell => vec![
+                shell,
+                "-NoLogo".to_owned(),
+                "-NoExit".to_owned(),
+                "-Command".to_owned(),
+                command.to_owned(),
+            ],
+        };
+        self
+    }
+}
+
 /// The account's login shell when it is an absolute path, else the system's default.
 #[cfg(unix)]
 pub fn choose_shell(account_shell: Option<&str>) -> String {
@@ -282,6 +329,42 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn a_shell_runs_a_command_before_its_first_prompt_and_stays() {
+        assert!(runs_first(ShellKind::Posix, "/bin/zsh"));
+        assert!(runs_first(ShellKind::Posix, "/opt/homebrew/bin/fish"));
+        assert!(
+            !runs_first(ShellKind::Posix, "/usr/local/bin/nu"),
+            "not known to stay"
+        );
+        assert!(runs_first(ShellKind::PowerShell, "pwsh.exe"));
+        let shell = |file: &str| Launch {
+            file: file.to_owned(),
+            args: vec![file.to_owned(), "-l".to_owned()],
+            env: Vec::new(),
+            cwd: PathBuf::from("/drive"),
+        };
+        // The profile is read as for a prompt, and the person's shell follows the command.
+        assert_eq!(
+            shell("/bin/it's zsh")
+                .running_first(ShellKind::Posix, "claude --model opus")
+                .args,
+            [
+                "/bin/it's zsh",
+                "-l",
+                "-i",
+                "-c",
+                "claude --model opus\nexec '/bin/it'\\''s zsh' -l"
+            ]
+        );
+        assert_eq!(
+            shell("pwsh.exe")
+                .running_first(ShellKind::PowerShell, "codex")
+                .args,
+            ["pwsh.exe", "-NoLogo", "-NoExit", "-Command", "codex"]
+        );
     }
 
     #[test]
