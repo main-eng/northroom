@@ -223,10 +223,15 @@ pub struct NrWindowLayout {
     pub reveals: bool,
     pub reveal_start: f64,
     pub reveal_end: f64,
+    /// The sessions list at the bottom of the window's first column, in window points; empty
+    /// (`sessions_shown` false) with no sessions or no columns.
+    pub sessions: NrRect,
+    pub sessions_shown: bool,
 }
 
 /// Lays out a `width` × `height` window with `columns` columns, the open file in view `opened`
-/// (as `NrOpenedView::view`), and settings when shown.
+/// (as `NrOpenedView::view`), settings when shown, and `sessions` sessions in the list beside
+/// the columns (`sessions::ffi::listed_sessions`).
 #[no_mangle]
 pub extern "C" fn nr_window_layout(
     width: f64,
@@ -234,6 +239,7 @@ pub extern "C" fn nr_window_layout(
     columns: usize,
     opened: NrOpenedViewKind,
     settings: bool,
+    sessions: usize,
 ) -> NrWindowLayout {
     let laid = crate::window::layout(
         width,
@@ -242,6 +248,7 @@ pub extern "C" fn nr_window_layout(
             columns,
             opened: view_of(opened),
             settings,
+            sessions,
         },
     );
     let (reveal_start, reveal_end) = laid.reveal.unwrap_or((0.0, 0.0));
@@ -260,6 +267,8 @@ pub extern "C" fn nr_window_layout(
         reveals: laid.reveal.is_some(),
         reveal_start,
         reveal_end,
+        sessions: rect(laid.sessions),
+        sessions_shown: laid.sessions.is_some(),
     }
 }
 
@@ -364,6 +373,8 @@ pub struct NrTitleBar {
     pub sessions: NrRect,
     pub sessions_glyph: NrRect,
     pub sessions_words_x: f64,
+    /// The button that starts a session.
+    pub start_session: NrRect,
     /// How far the tabs are scrolled.
     pub offset: f64,
     /// How many tabs `nr_title_bar_tab` returns.
@@ -383,6 +394,7 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
         sessions: rect(layout.sessions),
         sessions_glyph: rect(layout.sessions_glyph),
         sessions_words_x: layout.sessions_words_x,
+        start_session: rect(layout.start_session),
         offset: layout.offset,
         tab_count: layout.tabs.len(),
         carried: carried.map_or(-1, |tab| tab as i64),
@@ -537,6 +549,8 @@ pub enum NrBarControl {
     Update,
     /// The sessions button.
     Sessions,
+    /// The button that starts a session.
+    StartSession,
     /// A tab's cross.
     Close,
     /// "+".
@@ -643,6 +657,7 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Update => (NrBarControl::Update, -1),
         Control::Sessions => (NrBarControl::Sessions, -1),
+        Control::StartSession => (NrBarControl::StartSession, -1),
         Control::Close(tab) => (NrBarControl::Close, tab as i64),
         Control::Plus => (NrBarControl::Plus, -1),
         Control::Tab(tab) => (NrBarControl::Tab, tab as i64),

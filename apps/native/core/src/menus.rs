@@ -1736,7 +1736,7 @@ mod tests {
         assert_eq!(
             titles(&menu),
             [
-                "New terminal",
+                "New session",
                 "Needs you · 1",
                 "Outreach",
                 "Working · 1",
@@ -1828,7 +1828,7 @@ mod tests {
         // With no session running the menu says so.
         assert_eq!(
             titles(&sessions_menu(&[], &[], "en"))[..2],
-            ["New terminal", "No agents running"]
+            ["New session", "No agents running"]
         );
         // The menu bar icon's menu lists the waiting sessions above its own rows.
         let tray = tray("Check for Updates…", true, &running, "en");
@@ -1860,7 +1860,7 @@ mod tests {
         assert_eq!(
             titles(&menu),
             [
-                "New terminal",
+                "New session",
                 "No agents running",
                 "Recent",
                 "Draft the Q4 outreach",
@@ -1907,7 +1907,7 @@ mod tests {
         assert_eq!(
             titles(&sessions_menu(&running, &recent[..1], "en")),
             [
-                "New terminal",
+                "New session",
                 "Idle · 1",
                 "Shell · Drive",
                 "Recent",
@@ -1955,7 +1955,7 @@ mod tests {
                 "Show or Hide Hidden Files . 9",
                 "Command Palette k 1",
                 "New Tab t 1",
-                "New terminal n 1",
+                "New session n 1",
                 "Close Tab w 1",
                 "Reopen Closed Tab t 9",
                 "Back [ 1",
@@ -2291,7 +2291,7 @@ mod tests {
             [
                 "New page",
                 "New folder",
-                "New terminal",
+                "New session",
                 "-",
                 "Import…",
                 "Paste",
@@ -2626,10 +2626,15 @@ mod tests {
             folder: true,
             ..file("Films", None)
         };
-        let menu = file_menu(&[folder.clone()], View::Columns, Desktop::Mac, "en");
+        let menu = file_menu(
+            std::slice::from_ref(&folder),
+            View::Columns,
+            Desktop::Mac,
+            "en",
+        );
         assert_eq!(
             titles(&menu)[..3],
-            ["Open", "Open in New Tab", "New terminal"]
+            ["Open", "Open in New Tab", "New session"]
         );
         assert_eq!(
             folder_command("new-terminal-inside"),

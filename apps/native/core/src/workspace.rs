@@ -320,11 +320,14 @@ pub struct Placed {
 
 /// Whether `directory` lists `name`. Dot-names are hidden, as in Finder, unless hidden files are
 /// shown, and so are SQLite's companion files (`database::is_companion`), which belong to the
-/// database and come and go with every write.
+/// database and come and go with every write, and terminal files, which the sessions list
+/// shows as sessions (ADR-0005).
 fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -> bool {
     name != NEVER_LISTED_NAME
         && (hidden_shown
-            || !(name.starts_with('.') || crate::sheets::database::is_companion(directory, name)))
+            || !(name.starts_with('.')
+                || ends_with_ignoring_case(name, TERMINAL_EXTENSION)
+                || crate::sheets::database::is_companion(directory, name)))
 }
 
 fn ends_with_ignoring_case(name: &str, extension: &str) -> bool {
@@ -1820,6 +1823,15 @@ impl Workspace {
         Ok(self.require_record(id)?.path)
     }
 
+    /// Whether the file with `id` is a terminal file, which no folder lists (`is_name_listed`).
+    pub fn is_terminal(&mut self, id: &str) -> bool {
+        self.path_of(id).is_ok_and(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| ends_with_ignoring_case(name, TERMINAL_EXTENSION))
+        })
+    }
+
     /// The path `id` was listed at, without checking the file still exists. A cheap peek before
     /// `path_of`.
     pub fn listed_path(&self, id: &str) -> Option<&Path> {
@@ -2166,21 +2178,27 @@ mod tests {
             listed,
             [
                 ("AGENTS", EntryKind::Page),
-                ("Claude Code", EntryKind::Terminal),
                 ("Cut.timeline", EntryKind::Folder),
                 ("Northroom", EntryKind::Folder),
                 ("clip.MP4", EntryKind::Video),
                 ("notes.txt", EntryKind::File),
             ]
         );
-        assert_eq!(entries[3].size_bytes, None);
-        assert_eq!(entries[5].size_bytes, Some(1));
+        assert_eq!(entries[2].size_bytes, None);
+        assert_eq!(entries[4].size_bytes, Some(1));
     }
 
     #[test]
     fn shows_hidden_files_when_asked_but_never_finder_bookkeeping() {
         let (_root, _metadata, mut workspace) = drive();
+        let listed = |workspace: &mut Workspace| -> Vec<String> {
+            let entries = workspace.all_contents(&Location::ROOT).expect("contents");
+            entries.into_iter().map(|entry| entry.title).collect()
+        };
+        // A terminal file is a session, not a file to list.
+        assert!(!listed(&mut workspace).contains(&"Claude Code".to_owned()));
         workspace.set_hidden_shown(true);
+        assert!(listed(&mut workspace).contains(&"Claude Code".to_owned()));
         let titles: Vec<String> = workspace
             .all_contents(&Location::ROOT)
             .expect("contents")

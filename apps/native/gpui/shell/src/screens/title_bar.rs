@@ -176,6 +176,12 @@ impl TitleBar {
                 self.sessions_menu(cx);
                 return;
             }
+            NrBarControl::StartSession => {
+                let entry = c(northroom_core::menus::START_TERMINAL_ENTRY);
+                // SAFETY: a NUL-terminated string.
+                let effect = unsafe { nr_menu_run(NrMenu::Bar, entry.as_ptr()) };
+                cx.emit(Ask::Said(kit::lists::rename::Said::of(&effect)));
+            }
             // Anywhere else on the bar moves the window, and a double click does whatever the
             // system title-bar setting says.
             NrBarControl::Bar => {
@@ -672,8 +678,8 @@ fn paint_tab_close(window: &mut Window, cx: &mut App, place: &Placed, close: Bou
     );
 }
 
-/// Paints the controls at the bar's right end: the sessions button, and the update button when
-/// shown.
+/// Paints the controls at the bar's right end: the sessions button, the button that starts a
+/// session, and the update button when shown.
 fn paint_controls(
     window: &mut Window,
     cx: &mut App,
@@ -683,7 +689,27 @@ fn paint_controls(
     grown: f32,
 ) {
     paint_sessions(window, cx, read, bar, place, grown);
+    paint_start_session(window, cx, rect(&bar.start_session), place);
     paint_update(window, cx, read, rect(&bar.update), place);
+}
+
+/// Paints the button that starts a session, left of the sessions button: a ghost icon button
+/// showing a terminal with a plus at its corner.
+fn paint_start_session(window: &mut Window, cx: &mut App, button: Bounds<Pixels>, place: &Placed) {
+    let level = fade(window, c"start-session", place.lit(button));
+    place.light(window, button, 0.08 * level);
+    let middle = place.at(button).center();
+    let glyph = Bounds {
+        origin: point(middle.x - px(7.0), middle.y - px(7.0)),
+        size: gpui::size(px(14.0), px(14.0)),
+    };
+    icons::draw(
+        window,
+        cx,
+        Glyph::TerminalPlus,
+        glyph,
+        color(Token::Foreground),
+    );
 }
 
 /// Paints the sessions button, left of the update button: a terminal glyph, muted while no

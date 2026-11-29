@@ -58,8 +58,10 @@ reason it was rejected.
 - No built-in assistant, skills, models or MCP server.
 - A `.nterm` file names nothing to run. Opening a received one starts only the person's shell.
 - Never pass on the app's environment (on Windows the emulator library adds the app's variables the fresh environment does not name, as other terminals do), read agent credentials, edit agent settings, or write into PATH or folders.
-- ⌘N starts a terminal in the folder on screen and opens it in a tab. The command of the agent the person started last (its name and the flags that carry over, never its prompt) is typed at the prompt and not run. Nothing about it is kept in the `.nterm` file, and there is no list of agents to pick from.
-- The sessions menu is the one list of sessions: the entry that starts a terminal, the running ones by what they need, then Recent, the last conversations that are not running. Choosing a recent one opens a terminal in its folder and resumes it. The command palette finds a running session by its task or folder.
+- A session is what a person works in, not a file they manage (2026-11-29). ⌘N, the title bar's new-session button and a folder's New session start one in the folder on screen or the folder clicked: the command of the agent the person started last (its name and the flags that carry over, never its prompt) is typed at the prompt and entered, so the agent is running after one action. Nothing about it is kept in the `.nterm` file, and there is no list of agents to pick from.
+- No folder lists a `.nterm` file unless hidden files are shown. The file is still there under each session: tabs, the paired phone and another computer reach a session by it. One with the name a new session gave it goes to the Trash when its session ends.
+- As columns, the sessions list sits at the bottom of the window's first column: every open terminal's session, the ones that need the person first, each row the mark and activity a tab shows and the task the session reports, else its folder's name. A press shows the session beside the columns, which stay. The list is gone while no session is open. As a board or a list there is no column for it, and a session takes a tab of its own.
+- The sessions menu lists the same sessions by what they need, then Recent, the last conversations that are not running. Choosing a recent one starts a session in its folder and resumes it. The command palette finds a running session by its task or folder.
 - A session that needs the person shows what it asks on its row, and a highlighted row shows the terminal's last lines beside the menu. Northroom never answers an agent for the person.
 - Known limits: Recent lists only conversations whose id the agent reported, which today is Claude Code through the plugin. What a session asks is known from the plugin or a notification; other agents show their folder as before.
 - Known limits: Claude Code older than 2.1.280 ignores the plugin. Codex shows approvals only through OSC 9. Codex can't be hooked without editing its config (no environment-only hooks or `notify`), so what it is doing is read from its title and notifications only. Agents inside tmux or ssh aren't seen.
@@ -69,7 +71,8 @@ reason it was rejected.
   - Bundled models: a runtime, a download and a licence per platform.
   - Skills or instruction files in folders: copies that go stale.
   - Northroom-only command-line tools or a local MCP server: they drift from the files.
-  - Split panes, side panels or session sidebars: layouts to maintain, and they hide waiting sessions.
+  - Split panes and side panels: layouts to maintain. A sessions sidebar was rejected here too, for hiding waiting sessions; that was reversed on 2026-11-29, since a list that puts the waiting ones first and is always in view hides them less than a menu behind a button, and a file to make, name and find is a worse handle on a session than its row.
+  - Typing the agent's command and leaving Return to the person: a second step every time, to run the command they ran last.
   - A box that takes the task and starts the agent with it: a chat window and a choice of agent under another name.
   - Allow and Deny buttons on a waiting row: keys pressed in the person's agent for a command they have not read, and each agent draws its questions differently.
   - Keeping every ended terminal as a file named by its task: folders fill with terminal files.

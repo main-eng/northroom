@@ -61,7 +61,7 @@ pub(crate) fn folder_words(folders: &[crate::workspace::Crumb]) -> String {
         .collect();
     match (below.is_empty(), folders.first()) {
         (true, Some(drive)) => drive.title.clone(),
-        _ => below.join(" / "),
+        _ => below.join(sessions::FOLDER_JOINT),
     }
 }
 
@@ -102,6 +102,53 @@ fn running_listed(listed: Listed) -> Vec<Running> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// A row of the sessions list beside the columns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedSession {
+    /// The terminal file's id.
+    pub id: String,
+    /// The task it reports, else its folder's name (`sessions::row_words`).
+    pub words: String,
+    /// The name of its agent's mark among the app's pictures; empty for none.
+    pub logo: &'static str,
+    /// What it is doing, as a row's `terminal::activity` number.
+    pub activity: u32,
+    /// The active tab shows it.
+    pub shown: bool,
+}
+
+/// Every open terminal's session, as the list beside the columns shows them
+/// (`sessions::listed`): shells waiting at their prompt too, since no folder lists a terminal
+/// file and the list is the way back to one.
+pub fn listed_sessions() -> Vec<ListedSession> {
+    let running = running_for_devices();
+    let shown =
+        with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
+    sessions::listed(&running)
+        .into_iter()
+        .map(|session| {
+            let state = crate::ffi::running_session(&session.id);
+            ListedSession {
+                id: session.id.clone(),
+                words: sessions::row_words(session).to_owned(),
+                logo: state.as_ref().map_or("", |state| state.logo()),
+                activity: state.map_or(0, |state| state.activity),
+                shown: shown.contains(&session.id),
+            }
+        })
+        .collect()
+}
+
+/// Shows the session of terminal file `id`, as a press on its row in the list does
+/// (`Columns::show_session`). A session whose file has gone is not shown, and says why in the
+/// log.
+pub fn show_listed_session(id: &str) {
+    if let Some(Err(error)) = with_columns(|columns| columns.show_session(id)) {
+        eprintln!("the session was not shown: {error}");
+    }
+    crate::ffi::watch_open_columns();
 }
 
 /// The longest task a tab shows before it is cut with "…".

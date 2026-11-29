@@ -2407,9 +2407,9 @@
     "expected": "New tag…"
   },
   {
-    "message": "New terminal",
+    "message": "New session",
     "args": {},
-    "expected": "New terminal"
+    "expected": "New session"
   },
   {
     "message": "New timeline",

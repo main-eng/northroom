@@ -20,6 +20,29 @@ pub const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
 pub const WINDOW_MIN_SIZE: (f64, f64) = (1024.0, 700.0);
 /// Inset of a full-tab terminal from the content area.
 const INSET: f64 = 4.0;
+/// A row of the sessions list, as tall as a column's row, and the list's inset above its first
+/// row and below its last.
+pub const SESSION_ROW_HEIGHT: f64 = 28.0;
+pub const SESSIONS_INSET: f64 = 6.0;
+/// The most of the window's height under the title bar that the sessions list takes; past it
+/// the list scrolls.
+const SESSIONS_MOST: f64 = 0.4;
+
+/// The sessions list for `sessions` sessions in a window with `below` points under the title
+/// bar `top` tall: as tall as its rows up to `SESSIONS_MOST` of that height, one column wide.
+fn sessions_list(sessions: usize, top: f64, below: f64) -> Option<Frame> {
+    if sessions == 0 {
+        return None;
+    }
+    let rows = sessions as f64 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET;
+    let height = rows.min((below * SESSIONS_MOST).floor());
+    Some(Frame {
+        x: 0.0,
+        y: top + below - height,
+        width: COLUMN_WIDTH,
+        height,
+    })
+}
 
 /// Tab width in spaces for source files, matching a browser's `pre` (`tab-size: 8`).
 pub const SOURCE_TAB_SPACES: u32 = 8;
@@ -89,6 +112,8 @@ pub struct Holds {
     pub opened: Option<OpenedView>,
     /// Settings show in the folder's place.
     pub settings: bool,
+    /// Sessions the list beside the columns shows.
+    pub sessions: usize,
 }
 
 /// Frames in window points from the top-left, except the columns and a file beside them, which
@@ -115,6 +140,9 @@ pub struct Layout {
     /// The span to scroll into view after opening a column or file: the file beside the
     /// columns, else the last column. `None` with no columns.
     pub reveal: Option<(f64, f64)>,
+    /// The sessions list, at the bottom of the window's first column in window points; `None`
+    /// with no sessions or no columns. A column over it ends where it starts.
+    pub sessions: Option<Frame>,
 }
 
 /// Lays out a `width` × `height` window holding `holds`. A file beside the columns takes all
@@ -160,6 +188,7 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         .columns
         .checked_sub(1)
         .map(|last| last as f64 * COLUMN_WIDTH);
+    let columns_hidden = covered || holds.columns == 0;
     Layout {
         title_bar: Frame {
             x: 0.0,
@@ -184,7 +213,7 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         opened,
         beside,
         folder_hidden: holds.opened.is_some() || covered,
-        columns_hidden: covered || holds.columns == 0,
+        columns_hidden,
         opened_hidden: covered,
         details_fills: holds.columns == 0,
         reveal: if beside {
@@ -192,6 +221,7 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         } else {
             last_column.map(|x| (x, x + COLUMN_WIDTH))
         },
+        sessions: sessions_list(holds.sessions, top, below).filter(|_| !columns_hidden),
     }
 }
 
@@ -243,7 +273,40 @@ mod tests {
             columns,
             opened,
             settings: false,
+            sessions: 0,
         }
+    }
+
+    #[test]
+    fn the_sessions_list_sits_at_the_bottom_of_the_first_column_and_grows_to_a_limit() {
+        let with = |columns: usize, sessions: usize| {
+            layout(
+                1280.0,
+                800.0,
+                Holds {
+                    sessions,
+                    ..holds(columns, None)
+                },
+            )
+            .sessions
+        };
+        assert_eq!(with(2, 0), None);
+        assert_eq!(
+            with(0, 3),
+            None,
+            "a board or a list has no column to sit in"
+        );
+        assert_eq!(
+            with(2, 3),
+            Some(Frame {
+                x: 0.0,
+                y: 800.0 - 96.0,
+                width: COLUMN_WIDTH,
+                height: 3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET,
+            })
+        );
+        // Past two fifths of the height under the title bar it scrolls.
+        assert_eq!(with(1, 40).map(|list| list.height), Some(303.0));
     }
 
     #[test]

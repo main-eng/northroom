@@ -51,6 +51,8 @@ pub struct Workspace {
     /// Whether the next snapshot includes overlays.
     pub picture_whole: bool,
     first_drawn: bool,
+    /// How many sessions the list beside the columns shows (`Columns::reload_sessions`).
+    sessions: usize,
     subscriptions: Vec<Subscription>,
 }
 
@@ -74,6 +76,7 @@ impl Workspace {
             opened_key: String::new(),
             picture_whole: true,
             first_drawn: false,
+            sessions: 0,
             subscriptions: Vec::new(),
         };
         let menus = workspace.overlay.menus.clone();
@@ -303,6 +306,10 @@ impl Workspace {
         effects::carry_out_left(self, window, cx);
         self.sync(window, cx);
         self.bar.update(cx, |bar, cx| bar.reload(window, cx));
+        // Sessions start, end and change what they need without the drive changing.
+        self.sessions = self
+            .columns
+            .update(cx, |columns, cx| columns.reload_sessions(cx));
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
         // Refresh open menus, such as the sessions menu as sessions change state.
@@ -374,6 +381,7 @@ impl Workspace {
                 .as_ref()
                 .map_or(NrOpenedViewKind::None, |opened| opened.kind),
             self.settings.is_some(),
+            self.sessions,
         )
     }
 

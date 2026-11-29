@@ -8,6 +8,9 @@
 //! newly opened column or newly shown file scrolls into view (`reveal_start`, `reveal_end`), as
 //! does the column ← or → moves to.
 //!
+//! The sessions list (`kit::lists::sessions`) sits at the bottom of the window's first column
+//! and stays there as the columns scroll; a column over it ends where the list starts.
+//!
 //! The core decides what presses, keys, drags and renames do. This screen creates and places
 //! the columns, gives the keys to the column ← or → moves to, and turns column requests into
 //! menus and dialogs. It registers the check steps for columns and their scroll (`register`).
@@ -24,6 +27,7 @@ use kit::core::{contains, frame, rect, text};
 use kit::lists::column::{self, Column};
 use kit::lists::scroll::{Route, Scroller};
 use kit::lists::selected;
+use kit::lists::sessions::{Sessions, Shown};
 use kit::motion::now;
 use kit::nr::*;
 use std::rc::Rc;
@@ -49,11 +53,20 @@ pub struct Columns {
     /// Identifies the shown file, to detect a newly shown one (`nr_opened_identity`).
     opened_key: String,
     events: Vec<Subscription>,
+    /// The sessions list, and its frame while the core's layout shows it.
+    sessions: Entity<Sessions>,
+    sessions_frame: Option<Bounds<Pixels>>,
+    _session_shown: Subscription,
 }
 
 impl Columns {
-    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sessions = cx.new(|_| Sessions::new());
+        let session_shown = cx.subscribe(&sessions, |_, _, _: &Shown, cx| cx.emit(Ask::Changed));
         Self {
+            sessions,
+            sessions_frame: None,
+            _session_shown: session_shown,
             columns: Vec::new(),
             frame: Bounds::default(),
             width: 0.0,
@@ -73,14 +86,30 @@ impl Columns {
         self.scroller.offset()
     }
 
-    /// Column `index`'s window frame.
+    /// Reads the sessions the list shows again. Returns how many there are, which the window's
+    /// layout asks for.
+    pub fn reload_sessions(&mut self, cx: &mut Context<Self>) -> usize {
+        self.sessions.update(cx, |sessions, cx| {
+            cx.notify();
+            sessions.reload()
+        })
+    }
+
+    /// Column `index`'s window frame. A column over the sessions list ends where the list
+    /// starts.
     fn frame_of(&self, index: usize) -> Bounds<Pixels> {
-        frame(
-            f32::from(self.frame.origin.x) + index as f32 * self.width - self.scroll(),
-            f32::from(self.frame.origin.y),
-            self.width,
-            f32::from(self.frame.size.height),
-        )
+        let left = f32::from(self.frame.origin.x) + index as f32 * self.width - self.scroll();
+        let top = f32::from(self.frame.origin.y);
+        let bottom = match self.sessions_frame {
+            Some(list)
+                if left < f32::from(list.origin.x + list.size.width)
+                    && left + self.width > f32::from(list.origin.x) =>
+            {
+                f32::from(list.origin.y)
+            }
+            _ => top + f32::from(self.frame.size.height),
+        };
+        frame(left, top, self.width, bottom - top)
     }
 
     /// Gives column `index` the keys and scrolls it into view.
@@ -319,6 +348,10 @@ impl Screen for Columns {
         self.content = f32::from(rect(&laid.columns_content).size.width);
         self.scroller
             .set_extent(f32::from(frame.size.width), self.content);
+        self.sessions_frame = laid.sessions_shown.then(|| rect(&laid.sessions));
+        let list = self.sessions_frame;
+        self.sessions
+            .update(cx, |sessions, cx| sessions.place(list, cx));
         if std::mem::take(&mut self.revealing) {
             // The file is last in the row and is what to reveal.
             if laid.reveals {
@@ -383,13 +416,15 @@ impl Screen for Columns {
             .find_map(|column| column.read(cx).scrolled_at(at))
     }
 
-    /// The row named `title` in the last column holding it.
+    /// The row named `title` in the last column holding it, else the row of the sessions list
+    /// that says it.
     fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>> {
         self.columns
             .iter()
             .rev()
             .find_map(|column| column.read(cx).row_frame(title))
             .map(|frame| frame.center())
+            .or_else(|| self.sessions.read(cx).point_of(title))
     }
 }
 
@@ -410,7 +445,8 @@ impl Render for Columns {
                     .absolute()
                     .left(-frame.origin.x)
                     .top(-frame.origin.y)
-                    .children(self.columns.clone()),
+                    .children(self.columns.clone())
+                    .child(self.sessions.clone()),
             )
             .child(
                 // The horizontal scrollbar, and wheel handling over any column.

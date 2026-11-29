@@ -591,7 +591,7 @@ mod tests {
     fn starting_a_terminal_is_a_command_with_its_menu_items_key() {
         let drive = drive_commands("en");
         let start = drive.last().expect("the command");
-        assert_eq!(start.title, "New terminal");
+        assert_eq!(start.title, "New session");
         assert_eq!(start.shortcut, crate::menus::START_TERMINAL_KEYS.text());
         assert_eq!(
             crate::menus::palette_command(&start.id),

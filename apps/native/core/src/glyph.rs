@@ -70,10 +70,13 @@ pub enum Glyph {
     CircleNotch,
     MagnifyingGlass,
     ArrowCircleUp,
+    /// Starts a session: Lucide's square-terminal prompt in its image-plus frame, whose corner
+    /// carries the plus.
+    TerminalPlus,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 58] = [
+    pub const ALL: [Glyph; 59] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -132,6 +135,7 @@ impl Glyph {
         Glyph::CircleNotch,
         Glyph::MagnifyingGlass,
         Glyph::ArrowCircleUp,
+        Glyph::TerminalPlus,
     ];
 
     /// The name a shell knows the glyph by.
@@ -155,6 +159,7 @@ impl Glyph {
             Glyph::UploadSimple => "uploadSimple",
             Glyph::SquaresFour => "squaresFour",
             Glyph::TerminalWindow => "terminalWindow",
+            Glyph::TerminalPlus => "terminalPlus",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -243,6 +248,9 @@ impl Glyph {
             }
             Glyph::SquaresFour => {
                 r##"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"##
+            }
+            Glyph::TerminalPlus => {
+                r##"<path d="M16 5h6m-3-3v6m2 3.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5M7 11l2 2l-2 2m4 0h4"/>"##
             }
             Glyph::TerminalWindow => {
                 r##"<path d="m7 11l2-2l-2-2m4 6h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>"##

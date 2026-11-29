@@ -318,17 +318,24 @@ fn run_bar(command: BarCommand) -> Effect {
 
 // MARK: The sessions' menu
 
-/// Starts a terminal in the folder on screen (`Columns::start_terminal`), with the command of
-/// the agent the person started last typed at its prompt, not run: Return starts it. Nothing
-/// happens before a drive is open.
+/// Starts a session in the folder on screen (`Columns::start_terminal`). Nothing happens before
+/// a drive is open.
 fn start_terminal() -> Effect {
-    let started = with_columns(|columns| columns.start_terminal(language()));
-    if let Some(Ok(id)) = &started {
+    started(with_columns(|columns| {
+        columns.start_terminal(language()).map(Some)
+    }))
+}
+
+/// The effect of starting a session in the terminal file whose id `outcome` holds: the agent
+/// the person started last runs in it, by its command typed and entered at the prompt
+/// (ADR-0005), or the drive's refusal shows. A person who has started no agent gets their shell.
+fn started(outcome: Option<DriveResult<Option<String>>>) -> Effect {
+    if let Some(Ok(Some(id))) = &outcome {
         if let Some(command) = crate::ffi::agent_started_last() {
-            crate::ffi::type_at_start(id, command.into_bytes());
+            crate::ffi::type_at_start(id, format!("{command}\r").into_bytes());
         }
     }
-    changed(started.map(|made| made.map(|_| ())))
+    changed(outcome.map(|made| made.map(|_| ())))
 }
 
 /// The title bar sessions button's menu for the current sessions and the recent conversations
@@ -388,9 +395,9 @@ fn resume_recent(id: &str) -> Effect {
     changed(started.map(|made| made.map(|_| ())))
 }
 
-/// Shows terminal file `id`'s session in its own tab (`Columns::show_in_tab`).
+/// Shows terminal file `id`'s session (`Columns::show_session`).
 fn show_session(id: &str) -> Effect {
-    changed(with_columns(|columns| columns.show_in_tab(id)))
+    changed(with_columns(|columns| columns.show_session(id)))
 }
 
 /// Shows a session chosen from outside the window (the menu bar icon, a notification). The
@@ -606,11 +613,13 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         FolderCommand::NewFolder => made(with_columns(|columns| {
             columns.create_folder(column, language())
         })),
-        FolderCommand::NewTerminal => made(with_columns(|columns| {
-            columns.create_terminal(column, language())
+        FolderCommand::NewTerminal => started(with_columns(|columns| {
+            columns.start_terminal_in_column(column, language())
         })),
-        FolderCommand::NewTerminalInside => made(with_columns(|columns| {
-            columns.create_terminal_inside(&menu.clicked, language())
+        FolderCommand::NewTerminalInside => started(with_columns(|columns| {
+            columns
+                .start_terminal_inside(&menu.clicked, language())
+                .map(Some)
         })),
         FolderCommand::Import => Effect::Import(menus::import_button(language())),
     }

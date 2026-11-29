@@ -125,7 +125,7 @@ mod tests {
             [
                 pair("mine", "Mine"),
                 pair("", "Desktop"),
-                pair("far-start:ab12", "New terminal"),
+                pair("far-start:ab12", "New session"),
                 pair("far-session:ab12:s:1", "Build"),
                 pair("next-session", "Next"),
             ]

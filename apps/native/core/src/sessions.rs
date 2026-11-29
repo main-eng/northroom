@@ -103,6 +103,30 @@ pub fn grouped(running: &[Running]) -> Vec<(Activity, Vec<&Running>)> {
         .collect()
 }
 
+/// The sessions in the order the list beside the columns shows them: by what they need of the
+/// person (`GROUPS`), so one that waits is never below one that does not.
+pub fn listed(running: &[Running]) -> Vec<&Running> {
+    grouped(running)
+        .into_iter()
+        .flat_map(|(_, sessions)| sessions)
+        .collect()
+}
+
+/// What a row of the list beside the columns says: the session's task when it reports one,
+/// else the name of the folder it runs in.
+pub fn row_words(session: &Running) -> &str {
+    task_of(session).unwrap_or_else(|| {
+        session
+            .folder
+            .rsplit(FOLDER_JOINT)
+            .next()
+            .unwrap_or(&session.folder)
+    })
+}
+
+/// What joins the folder names of `Running::folder`.
+pub const FOLDER_JOINT: &str = " / ";
+
 /// What the title bar's sessions button shows: the one state most worth the person's attention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {

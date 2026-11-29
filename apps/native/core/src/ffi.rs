@@ -562,6 +562,8 @@ fn show_session(id: &str, path: &Path, view: crate::terminal::ViewSize) -> u64 {
     if running.is_none() {
         let started = start_session(id, path, view);
         app.sessions.relock().insert(id.to_owned(), started);
+        // The sessions list gains its row.
+        crate::notify_changed();
     }
     app.shown_terminals.relock().show(id)
 }

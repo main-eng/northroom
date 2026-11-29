@@ -17,6 +17,7 @@ pub mod palette;
 pub mod rename;
 pub mod rows;
 pub mod scroll;
+pub mod sessions;
 pub mod thumbs;
 pub mod voiceover;
 
