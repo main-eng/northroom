@@ -51,6 +51,14 @@ fn session_states(listed: Listed) -> Vec<State> {
         .collect()
 }
 
+/// The name a new session gives its terminal file, before any number (`sessions::is_new_name`).
+fn new_session_name() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::TERMINAL_SHELL_LABEL,
+    )
+}
+
 /// A file's folder path as the sessions list writes it, joined with " / ", or the drive's name
 /// for a file at the top of the drive.
 pub(crate) fn folder_words(folders: &[crate::workspace::Crumb]) -> String {
@@ -71,7 +79,7 @@ fn placed_session(workspace: &mut Workspace, state: State) -> Option<Running> {
     let placed = workspace.place_of(&state.id).ok()?;
     Some(Running {
         id: state.id,
-        name: placed.title,
+        name: sessions::name_of(&placed.title, state.agent, new_session_name()),
         folder: folder_words(&placed.folders),
         doing: sessions::doing_of(&state.title),
         agent: state.agent.to_owned(),
@@ -109,7 +117,7 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 pub struct ListedSession {
     /// The terminal file's id.
     pub id: String,
-    /// The task it reports, else its folder's name (`sessions::row_words`).
+    /// What it is called (`sessions::heading_of`), the same as on its tab.
     pub words: String,
     /// The name of its agent's mark among the app's pictures; empty for none.
     pub logo: &'static str,
@@ -143,7 +151,7 @@ pub fn listed_sessions() -> Vec<ListedSession> {
             ListedSession {
                 column,
                 id: session.id.clone(),
-                words: sessions::row_words(session).to_owned(),
+                words: sessions::heading_of(session),
                 logo: state.as_ref().map_or("", |state| state.logo()),
                 activity: state.map_or(0, |state| state.activity),
                 shown: shown.contains(&session.id),
@@ -172,10 +180,10 @@ pub fn end_listed_session_entry(id: &str) -> String {
 /// The longest task a tab shows before it is cut with "…".
 const TAB_TASK_CHARACTERS: usize = 32;
 
-/// The task the session of terminal file `id` reports (`sessions::task_of`), shortened for a tab,
-/// or `None` when it reports none or nothing runs there. `name` is the terminal's own name.
-pub fn tab_task(id: &str, name: &str) -> Option<String> {
-    let (title, agent) = {
+/// What the session of terminal file `id` is called (`sessions::heading_of`), shortened for a
+/// tab, or `None` when nothing runs there. `title` is the terminal file's own name.
+pub fn tab_name(id: &str, title: &str) -> Option<String> {
+    let (doing, agent) = {
         let running = crate::app().sessions.relock();
         let session = running.get(id)?;
         (
@@ -185,14 +193,17 @@ pub fn tab_task(id: &str, name: &str) -> Option<String> {
     };
     let session = Running {
         id: id.to_owned(),
-        name: name.to_owned(),
+        name: sessions::name_of(title, agent, new_session_name()),
         folder: String::new(),
-        doing: sessions::doing_of(&title),
+        doing: sessions::doing_of(&doing),
         agent: agent.to_owned(),
         question: String::new(),
         activity: Activity::Working,
     };
-    sessions::task_of(&session).map(|task| sessions::shortened(task, TAB_TASK_CHARACTERS))
+    Some(sessions::shortened(
+        &sessions::heading_of(&session),
+        TAB_TASK_CHARACTERS,
+    ))
 }
 
 /// The title bar's sessions button as it stands (`sessions::Signal`).

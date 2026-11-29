@@ -2,7 +2,8 @@
 //! column's folder (`sessions::ffi::listed_sessions`), the ones that need the person first. A
 //! row shows the session's mark with its activity, as a terminal's tab does, then the task it
 //! reports. A press shows the session beside the columns; the X on the row under the pointer
-//! ends it. The core decides the rows, their order and their column, and how tall the list is
+//! ends it, and that row's terminal shows its last lines beside the list, as a row of the
+//! sessions menu does (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
 //! (`window::sessions_list_height`).
 
 use super::rename::Said;
@@ -11,17 +12,19 @@ use super::{Item, file_icon, selection_bar};
 use crate::core::{c, contains, frame};
 use crate::draw::fill;
 use crate::icons::{self, Glyph};
+use crate::menu::{PEEK_EVERY, draw_peek_beside};
 use crate::motion::now;
 use crate::text::draw_line;
 use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, EventEmitter, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled,
-    Window, canvas, div, prelude::*,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled, Task,
+    Window, canvas, deferred, div, prelude::*,
 };
 use northroom_core::ffi::{NrFileKind, nr_column_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{ListedSession, end_listed_session_entry, show_listed_session};
+use northroom_core::sessions::peek;
 use northroom_core::window::{SESSION_ROW_HEIGHT, SESSIONS_INSET, sessions_list_height};
 
 /// What a sessions list asks of the window.
@@ -45,6 +48,17 @@ pub struct Sessions {
     scroller: Scroller,
     /// The row under the pointer, which shows its X.
     pointed: Option<usize>,
+    /// The last lines of the pointed row's terminal, unless the tab already shows it.
+    peek: Option<Peek>,
+}
+
+/// A terminal's last lines, shown beside the list while the pointer is on its row.
+struct Peek {
+    /// The terminal file.
+    file: String,
+    lines: Vec<String>,
+    /// Reads the lines again as the screen changes, for as long as the peek is kept.
+    _follow: Task<()>,
 }
 
 impl EventEmitter<Event> for Sessions {}
@@ -55,6 +69,7 @@ impl Sessions {
         if self.rows != rows {
             self.rows = rows;
             self.pointed = None;
+            self.peek = None;
             cx.notify();
         }
     }
@@ -124,11 +139,58 @@ impl Sessions {
         cx.emit(Event::Shown);
     }
 
-    fn mouse_move(&mut self, at: Point<Pixels>, view: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn mouse_move(
+        &mut self,
+        at: Point<Pixels>,
+        view: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let pointed = self.row_at(view, at);
         if self.pointed != pointed {
             self.pointed = pointed;
+            self.follow_peek(window, cx);
             cx.notify();
+        }
+    }
+
+    /// Keeps the peek on the pointed row's terminal: read now, then again every `PEEK_EVERY`
+    /// while the pointer stays, and dropped when it leaves. A session the tab already shows has
+    /// none.
+    fn follow_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self
+            .pointed
+            .map(|row| &self.rows[row])
+            .filter(|session| !session.shown)
+            .map(|session| session.id.clone());
+        self.peek = wanted.map(|file| Peek {
+            lines: peek::shown(&file),
+            file,
+            _follow: cx.spawn_in(window, async move |list, cx| {
+                loop {
+                    cx.background_executor().timer(PEEK_EVERY).await;
+                    if list.update(cx, Self::read_peek).is_err() {
+                        return;
+                    }
+                }
+            }),
+        });
+    }
+
+    fn read_peek(&mut self, cx: &mut Context<Self>) {
+        let Some(peek) = &mut self.peek else { return };
+        let now = peek::shown(&peek.file);
+        if now != peek.lines {
+            peek.lines = now;
+            cx.notify();
+        }
+    }
+
+    /// Draws the peek beside the list, level with the pointed row.
+    fn draw_peek(&self, view: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if let (Some(peek), Some(row)) = (&self.peek, self.pointed) {
+            let top = self.row_frame(view, row).origin.y;
+            draw_peek_beside(&peek.lines, view, top, window, cx);
         }
     }
 
@@ -247,9 +309,11 @@ impl Sessions {
             }
         });
         let list = cx.entity();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                list.update(cx, |list, cx| list.mouse_move(event.position, view, cx));
+                list.update(cx, |list, cx| {
+                    list.mouse_move(event.position, view, window, cx)
+                });
             }
         });
         let (list, over) = (cx.entity(), hitbox.clone());
@@ -266,7 +330,7 @@ impl Render for Sessions {
         let Some(view) = self.frame else {
             return div();
         };
-        let list = cx.entity();
+        let (list, peeking) = (cx.entity(), cx.entity());
         div()
             .absolute()
             .left(view.origin.x)
@@ -282,5 +346,16 @@ impl Render for Sessions {
                 )
                 .size_full(),
             )
+            // Over the file beside the columns, which is drawn after them.
+            .child(deferred(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, cx| {
+                        peeking.update(cx, |list, cx| list.draw_peek(view, window, cx))
+                    },
+                )
+                .absolute()
+                .size_full(),
+            ))
     }
 }

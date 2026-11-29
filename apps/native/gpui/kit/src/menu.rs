@@ -43,9 +43,6 @@ pub type Again = Rc<dyn Fn(&mut App) -> Menu>;
 /// How far a context menu opens from the pointer.
 const CONTEXT_GAP: f64 = 2.0;
 
-/// How often a shown peek reads its terminal's screen again.
-const PEEK_EVERY: Duration = Duration::from_millis(400);
-
 /// A terminal's last lines, shown beside the menu while the row that names it is lit
 /// (`Entry::peek`).
 struct Peek {
@@ -55,6 +52,57 @@ struct Peek {
     /// Reads the lines again as the screen changes, for as long as the peek is kept.
     _follow: Task<()>,
 }
+
+/// Draws a terminal's last `lines` (`peek::shown`) on a menu's surface beside `beside`, the
+/// frame of what holds the row that names the terminal, level with that row's top (`row_top`),
+/// in the muted colour. Nothing is drawn where the core finds no room (`peek::place`).
+pub fn draw_peek_beside(
+    lines: &[String],
+    beside: Bounds<Pixels>,
+    row_top: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view = window.viewport_size();
+    let beside = northroom_core::board::Frame {
+        x: f64::from(beside.origin.x),
+        y: f64::from(beside.origin.y),
+        width: f64::from(beside.size.width),
+        height: f64::from(beside.size.height),
+    };
+    let Some(panel) = peek::place(
+        lines.len(),
+        beside,
+        f64::from(row_top),
+        (f64::from(view.width), f64::from(view.height)),
+    ) else {
+        return;
+    };
+    let bounds = |frame: northroom_core::board::Frame| {
+        crate::core::frame(
+            frame.x as f32,
+            frame.y as f32,
+            frame.width as f32,
+            frame.height as f32,
+        )
+    };
+    let pose = Pose::rest(Point::default());
+    let whole = bounds(panel);
+    draw_surface(pose, whole, window);
+    let face = Face::mono(peek::FONT.size as f32);
+    let ink = color(Token::MutedForeground);
+    let clip = crate::core::inset(whole, 1.0, 1.0);
+    window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+        for (index, line) in lines.iter().enumerate() {
+            let frame = bounds(peek::line_frame(panel, index));
+            let max_width = f32::from(frame.size.width);
+            pose.line(window, cx, line, face, ink, frame, max_width);
+        }
+    });
+}
+
+/// How often a shown peek reads its terminal's screen again.
+pub const PEEK_EVERY: Duration = Duration::from_millis(400);
 
 /// Where one row's parts go, copied from the core's `NrMenuRowPlace`.
 #[derive(Clone, Copy, Debug)]
@@ -777,48 +825,12 @@ impl Menus {
         });
     }
 
-    /// Draws the peek on the menu's surface, its lines in the muted colour. It takes no pointer:
-    /// moving onto it leaves the row, which takes it away.
+    /// Draws the peek beside the menu of the row that names it (`draw_peek_beside`). It takes
+    /// no pointer: moving onto it leaves the row, which takes it away.
     fn draw_peek(&self, window: &mut Window, cx: &mut App) {
-        let (Some(peek), Some((_, menu, row_top))) = (&self.peek, self.peeked()) else {
-            return;
-        };
-        let view = window.viewport_size();
-        let menu = northroom_core::board::Frame {
-            x: f64::from(menu.origin.x),
-            y: f64::from(menu.origin.y),
-            width: f64::from(menu.size.width),
-            height: f64::from(menu.size.height),
-        };
-        let Some(panel) = peek::place(
-            peek.lines.len(),
-            menu,
-            f64::from(row_top),
-            (f64::from(view.width), f64::from(view.height)),
-        ) else {
-            return;
-        };
-        let bounds = |frame: northroom_core::board::Frame| {
-            crate::core::frame(
-                frame.x as f32,
-                frame.y as f32,
-                frame.width as f32,
-                frame.height as f32,
-            )
-        };
-        let pose = Pose::rest(Point::default());
-        let whole = bounds(panel);
-        draw_surface(pose, whole, window);
-        let face = Face::mono(peek::FONT.size as f32);
-        let ink = color(Token::MutedForeground);
-        let clip = crate::core::inset(whole, 1.0, 1.0);
-        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            for (index, line) in peek.lines.iter().enumerate() {
-                let frame = bounds(peek::line_frame(panel, index));
-                let max_width = f32::from(frame.size.width);
-                pose.line(window, cx, line, face, ink, frame, max_width);
-            }
-        });
+        if let (Some(peek), Some((_, menu, row_top))) = (&self.peek, self.peeked()) {
+            draw_peek_beside(&peek.lines, menu, row_top, window, cx);
+        }
     }
 
     // For checks.

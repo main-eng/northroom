@@ -1280,7 +1280,8 @@ const END_SESSION_ENTRY: &str = "end-session:";
 /// The sessions menu's maximum height, beyond which its rows scroll.
 const SESSIONS_MENU_MAX_HEIGHT: f64 = 560.0;
 
-/// The menu of the title bar's sessions button: the entry that starts a terminal, then every
+/// The menu of the title bar's sessions button: a hidden entry that starts a session, so ⌘N
+/// works while the menu is open (the button beside the sessions button is what shows), then every
 /// running session under its group heading (`sessions::grouped`), each heading showing a count.
 /// Waiting sessions come first, so while one waits the first heading shows the next-session
 /// shortcut, which works while the menu is open. With no session running it says so. Last come
@@ -1297,7 +1298,10 @@ pub fn sessions_menu(
         strings::text(language, key::MENU_NEW_TERMINAL),
     )
     .icon(Glyph::TerminalWindow)
-    .keys(START_TERMINAL_KEYS)];
+    .keys(START_TERMINAL_KEYS)
+    // The button beside the sessions button starts one; the entry only keeps ⌘N working
+    // while the menu is open.
+    .hidden()];
     for (group, listed) in grouped(running) {
         let heading = Entry::label(format!("{} · {}", group.label(language), listed.len()));
         let shows_keys = entries.len() == 1 && next(running, None).is_some();
@@ -1736,7 +1740,6 @@ mod tests {
         assert_eq!(
             titles(&menu),
             [
-                "New session",
                 "Needs you · 1",
                 "Outreach",
                 "Working · 1",
@@ -1819,16 +1822,19 @@ mod tests {
         );
         // With no session waiting, no heading shows the shortcut.
         let at_work = sessions_menu(&running[..1], &[], "en");
-        assert_eq!(titles(&at_work)[1], "Working · 1");
+        assert_eq!(titles(&at_work)[0], "Working · 1");
         assert_eq!(at_work.entries[1].shortcut, "");
         assert_eq!(
             bar_command("next-session"),
             Some(BarCommand::ShowNextSession)
         );
-        // With no session running the menu says so.
+        // With no session running the menu says so. The entry that starts one is not shown,
+        // as the button beside the sessions button does that; it keeps ⌘N working here.
+        let quiet = sessions_menu(&[], &[], "en");
+        assert_eq!(titles(&quiet)[..1], ["No agents running"]);
         assert_eq!(
-            titles(&sessions_menu(&[], &[], "en"))[..2],
-            ["New session", "No agents running"]
+            (quiet.entries[0].id.as_str(), quiet.entries[0].hidden),
+            (START_TERMINAL_ENTRY, true)
         );
         // The menu bar icon's menu lists the waiting sessions above its own rows.
         let tray = tray("Check for Updates…", true, &running, "en");
@@ -1860,7 +1866,6 @@ mod tests {
         assert_eq!(
             titles(&menu),
             [
-                "New session",
                 "No agents running",
                 "Recent",
                 "Draft the Q4 outreach",
@@ -1907,7 +1912,6 @@ mod tests {
         assert_eq!(
             titles(&sessions_menu(&running, &recent[..1], "en")),
             [
-                "New session",
                 "Idle · 1",
                 "Shell · Drive",
                 "Recent",

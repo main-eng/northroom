@@ -1398,13 +1398,7 @@ impl Columns {
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
             return false;
         };
-        stem == label
-            || stem
-                .strip_prefix(label)
-                .and_then(|rest| rest.strip_prefix(' '))
-                .is_some_and(|number| {
-                    !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
-                })
+        crate::sessions::is_new_name(stem, label)
     }
 
     /// Closes every tab the file `id` fills, alone or beside other terminals, as ending its

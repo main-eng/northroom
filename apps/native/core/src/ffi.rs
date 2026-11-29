@@ -2521,7 +2521,7 @@ pub extern "C" fn nr_tabs_active() -> usize {
 }
 
 /// The name a tab shows: the file or folder it holds, "Settings" for the Settings tab, or for a
-/// tab filled by one terminal, the task its session reports. Valid until the next call to this
+/// tab showing one terminal, what its session is called (`sessions::ffi::tab_name`). Valid until the next call to this
 /// function.
 #[no_mangle]
 pub extern "C" fn nr_tab_title(index: usize) -> NrText {
@@ -2542,7 +2542,7 @@ pub extern "C" fn nr_tab_title(index: usize) -> NrText {
     .unwrap_or_default();
     // The columns are released before the sessions are read.
     let title = terminal
-        .and_then(|id| crate::sessions::ffi::tab_task(&id, &title))
+        .and_then(|id| crate::sessions::ffi::tab_name(&id, &title))
         .unwrap_or(title);
     NrText::lend_into(&TITLE, title)
 }

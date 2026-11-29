@@ -18,7 +18,8 @@ use std::collections::HashMap;
 pub struct Running {
     /// The terminal file's id in the drive.
     pub id: String,
-    /// The file's name as its card shows it.
+    /// What the session is called until it reports a task (`name_of`): its terminal file's
+    /// name when the person gave it one, else its agent's, else the terminal word.
     pub name: String,
     /// The file's folder path joined with " / ", or the drive's name for a file at the top of the
     /// drive.
@@ -112,16 +113,27 @@ pub fn listed(running: &[Running]) -> Vec<&Running> {
         .collect()
 }
 
-/// What a row of the list beside the columns says: the session's task when it reports one,
-/// else the name of the folder it runs in.
-pub fn row_words(session: &Running) -> &str {
-    task_of(session).unwrap_or_else(|| {
-        session
-            .folder
-            .rsplit(FOLDER_JOINT)
-            .next()
-            .unwrap_or(&session.folder)
-    })
+/// Whether `name` is one a new session gives its terminal file: `label`, the terminal word,
+/// alone or numbered ("Terminal", "Terminal 2"). A person who names the file gives it another.
+pub fn is_new_name(name: &str, label: &str) -> bool {
+    name == label
+        || name
+            .strip_prefix(label)
+            .and_then(|rest| rest.strip_prefix(' '))
+            .is_some_and(|number| {
+                !number.is_empty() && number.chars().all(|digit| digit.is_ascii_digit())
+            })
+}
+
+/// What a session is called until it reports a task (`Running::name`): the name the person
+/// gave its terminal file `title`; under the name a new session gave it (`is_new_name` of
+/// `label`), its `agent`'s name, or that name for a shell with no agent.
+pub fn name_of(title: &str, agent: &str, label: &str) -> String {
+    if !agent.is_empty() && is_new_name(title, label) {
+        agent.to_owned()
+    } else {
+        title.to_owned()
+    }
 }
 
 /// What joins the folder names of `Running::folder`.
@@ -281,7 +293,8 @@ pub fn task_said<'a>(doing: &'a str, name: &str, agent: &str) -> Option<&'a str>
     (!only_a_name && !a_place).then_some(doing)
 }
 
-/// A row's main line: the session's task when it reports one, else its terminal's name.
+/// What a session is called wherever it is named, in its row, its tab, the sessions menu and
+/// a notice: its task when it reports one, else its name (`Running::name`).
 pub fn heading_of(session: &Running) -> String {
     task_of(session).map_or_else(|| session.name.clone(), str::to_owned)
 }
@@ -509,6 +522,19 @@ mod tests {
         assert_eq!(doing_of("~/drive/Finance"), "~/drive/Finance");
         assert_eq!(doing_of("日本語"), "日本語");
         assert_eq!(doing_of("⠙"), "");
+    }
+
+    #[test]
+    fn a_session_no_one_named_is_called_by_its_agent() {
+        assert!(is_new_name("Terminal", "Terminal") && is_new_name("Terminal 12", "Terminal"));
+        assert!(!is_new_name("Terminal two", "Terminal") && !is_new_name("Terminals", "Terminal"));
+        assert_eq!(
+            name_of("Terminal 2", "Claude Code", "Terminal"),
+            "Claude Code"
+        );
+        // A shell with no agent keeps the terminal word, and a name a person gave is kept.
+        assert_eq!(name_of("Terminal 2", "", "Terminal"), "Terminal 2");
+        assert_eq!(name_of("Outreach", "Claude Code", "Terminal"), "Outreach");
     }
 
     #[test]
