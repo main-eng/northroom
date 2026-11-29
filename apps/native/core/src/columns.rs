@@ -1443,17 +1443,21 @@ impl Columns {
             return Ok(());
         };
         let column = self.columns().len() - 1;
-        let Some(row) = self.columns()[column]
+        let listed = self.columns()[column]
             .rows
             .iter()
-            .position(|entry| entry.id == id)
-        else {
-            return Ok(());
-        };
-        if filling {
-            self.open_row(column, row)
-        } else {
-            self.select(column, row)
+            .position(|entry| entry.id == id);
+        match (listed, filling) {
+            (Some(row), true) => self.open_row(column, row),
+            (Some(row), false) => self.select(column, row),
+            // A session's file is in no column; the tab shows it as it did.
+            (None, true) if self.workspace.is_terminal(&id) => {
+                self.open_session(&id, Shown::Filling)
+            }
+            (None, false) if self.workspace.is_terminal(&id) => {
+                self.open_session(&id, Shown::Beside)
+            }
+            (None, _) => Ok(()),
         }
     }
 
@@ -3745,7 +3749,7 @@ mod tests {
 
     #[test]
     fn a_session_shows_beside_the_columns_though_no_folder_lists_its_file() {
-        let (root, _metadata, mut columns) = columns_without_terminal_rows();
+        let (root, metadata, mut columns) = columns_without_terminal_rows();
         assert_eq!(titles(&columns.columns()[0]), ["AGENTS", "Films"]);
         columns.select(0, 1).expect("Films");
         let id = columns.start_terminal("en").expect("started");
@@ -3766,6 +3770,12 @@ mod tests {
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*id)
         );
+        // The tab comes back at the next launch with the session beside its columns.
+        columns.keep_tabs();
+        let again = Workspace::open(root.path(), metadata.path()).expect("open");
+        let again = Columns::open(again).expect("columns");
+        assert_eq!(again.opened().map(|opened| opened.id.as_str()), Some(&*id));
+        assert!(!again.opened_fills_tab());
         // Another session takes its place beside the columns; both go on running.
         let other = columns.start_terminal_inside(&columns.columns()[0].rows[1].id.clone(), "en");
         let other = other.expect("a second");
