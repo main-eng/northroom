@@ -1,11 +1,11 @@
 //! Running sessions (`sessions`) for the shell: where each sits in the drive, for the title
 //! bar's sessions menu, and what the sessions button shows.
 
+use crate::columns::Columns;
 use crate::ffi::with_columns;
 use crate::sessions::{self, Running, Signal};
 use crate::terminal::activity::{look, Activity, Sign};
 use crate::theme::Token;
-use crate::workspace::Workspace;
 use crate::Relock;
 
 /// What a session is listed as doing, from its activity, whether an agent runs in it and
@@ -73,14 +73,20 @@ pub(crate) fn folder_words(folders: &[crate::workspace::Crumb]) -> String {
     }
 }
 
-/// The session `state` as the list shows it. `None` when its file is not in the drive, for
-/// example after it was trashed while its session ran.
-fn placed_session(workspace: &mut Workspace, state: State) -> Option<Running> {
-    let placed = workspace.place_of(&state.id).ok()?;
+/// The session `state` as the list shows it. `None` when it is no longer among the open
+/// sessions, as one that was just ended.
+fn placed_session(columns: &mut Columns, state: State) -> Option<Running> {
+    let open = columns.session(&state.id)?.clone();
+    let workspace = columns.workspace();
+    // A folder that has gone, or is outside the drive, reads as the drive's own.
+    let inside = workspace
+        .location_at(&open.folder)
+        .unwrap_or(crate::workspace::Location::ROOT);
+    let folders = workspace.path(&inside).ok()?;
     Some(Running {
         id: state.id,
-        name: sessions::name_of(&placed.title, state.agent, new_session_name()),
-        folder: folder_words(&placed.folders),
+        name: sessions::name_of(&open.title, state.agent, new_session_name()),
+        folder: folder_words(&folders),
         doing: sessions::doing_of(&state.title),
         agent: state.agent.to_owned(),
         question: state.question,
@@ -103,10 +109,9 @@ fn running_listed(listed: Listed) -> Vec<Running> {
     // Read and release the sessions before asking the drive where their files are.
     let states = session_states(listed);
     with_columns(|columns| {
-        let workspace = columns.workspace();
         states
             .into_iter()
-            .filter_map(|state| placed_session(workspace, state))
+            .filter_map(|state| placed_session(columns, state))
             .collect()
     })
     .unwrap_or_default()

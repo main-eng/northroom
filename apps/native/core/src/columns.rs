@@ -169,6 +169,10 @@ struct KeptTab {
     folder: Option<std::path::PathBuf>,
     /// The open file, and whether it filled the tab.
     opened: Option<(std::path::PathBuf, bool)>,
+    /// The session shown in place of a file, by its id (`sessions::open`), and whether it
+    /// filled the tab.
+    #[serde(default)]
+    session: Option<(String, bool)>,
     /// The tab showed Settings.
     #[serde(default)]
     settings: bool,
@@ -455,6 +459,8 @@ pub struct Columns {
     history: History,
     /// The tabs closed lately, the last closed last (`reopen_closed_tab`).
     closed: Vec<ClosedTab>,
+    /// The sessions open in the drive (`sessions::open`): none is a file.
+    sessions: crate::sessions::open::Open,
 }
 
 impl Columns {
@@ -489,7 +495,10 @@ impl Columns {
             elsewhere: None,
             history: History::default(),
             closed: Vec::new(),
+            sessions: crate::sessions::open::Open::default(),
         };
+        columns.sessions =
+            crate::sessions::open::Open::read(columns.workspace.metadata_directory());
         if let Some(kept) = kept {
             use crate::list::Column;
             columns.view = kept.view;
@@ -546,9 +555,12 @@ impl Columns {
                 .folder
                 .and_then(|path| self.workspace.location_at(&path).ok())
                 .unwrap_or(Location::ROOT);
-            let opened = tab.opened.and_then(|(path, filling)| {
-                self.workspace.id_at(&path).ok().map(|id| (id, filling))
-            });
+            let opened = tab
+                .opened
+                .and_then(|(path, filling)| {
+                    self.workspace.id_at(&path).ok().map(|id| (id, filling))
+                })
+                .or(tab.session);
             let closed = ClosedTab {
                 at: self.tabs.len(),
                 location,
@@ -585,11 +597,15 @@ impl Columns {
             .as_ref()
             .map(|opened| (opened.id.clone(), tab.filling));
         let settings = tab.settings;
+        let session = opened
+            .clone()
+            .filter(|(id, _)| self.sessions.get(id).is_some());
         KeptTab {
             folder: folder.and_then(|id| self.workspace.path_of(&id).ok()),
             opened: opened.and_then(|(id, filling)| {
                 self.workspace.path_of(&id).ok().map(|path| (path, filling))
             }),
+            session,
             settings,
         }
     }
@@ -1212,24 +1228,61 @@ impl Columns {
             self.select_tab(tab);
             return Ok(());
         }
-        let placed = self.workspace.place_of(id)?;
-        let tab = self.new_tab(&placed.folder)?;
+        // A session is no file: its tab is on the folder it runs in, and it fills the tab.
+        let folder = match self.sessions.get(id) {
+            Some(session) => self.session_location(&session.folder.clone()),
+            None => self.workspace.place_of(id)?.folder,
+        };
+        let tab = self.new_tab(&folder)?;
         self.tabs.insert(self.active + 1, tab);
         self.active += 1;
         self.revision += 1;
+        if self.sessions.get(id).is_some() {
+            return self.open_session(id, Shown::Filling);
+        }
         let column = self.columns().len() - 1;
         let listed = self.columns()[column]
             .rows
             .iter()
             .position(|entry| entry.id == id);
-        // A terminal file is a session its folder does not list; it fills the tab all the
-        // same. Any other file its folder does not list (a hidden one) leaves the tab on the
-        // folder.
+        // A file its folder does not list (a hidden one) leaves the new tab on the folder.
         match listed {
             Some(row) => self.open_row(column, row),
-            None if self.workspace.is_terminal(id) => self.open_session(id, Shown::Filling),
             None => Ok(()),
         }
+    }
+
+    /// The folder a session runs in, as the drive places it; the drive's own when the folder
+    /// has gone or is outside the drive.
+    fn session_location(&mut self, folder: &std::path::Path) -> Location {
+        self.workspace.location_at(folder).unwrap_or(Location::ROOT)
+    }
+
+    /// The open session `id`.
+    pub fn session(&self, id: &str) -> Option<&crate::sessions::open::Session> {
+        self.sessions.get(id)
+    }
+
+    /// Every open session, oldest first.
+    pub fn sessions(&self) -> &[crate::sessions::open::Session] {
+        self.sessions.all()
+    }
+
+    /// Keeps the open sessions for the next launch. A failure to write is only reported: the
+    /// sessions stay open for this run.
+    fn keep_sessions(&self) {
+        if let Err(error) = self.sessions.keep(self.workspace.metadata_directory()) {
+            eprintln!("the open sessions were not kept: {error}");
+        }
+    }
+
+    /// Ends the session `id`: it leaves the list of open sessions, and the tabs that show it
+    /// close or go back to their folder (`close_tabs_of`).
+    pub fn end_session(&mut self, id: &str) {
+        if self.sessions.end(id) {
+            self.keep_sessions();
+        }
+        self.close_tabs_of(id);
     }
 
     /// Shows the session of terminal file `id`, as its row in the sessions list or a new
@@ -1253,14 +1306,17 @@ impl Columns {
     /// showing the session's folder, else the deepest one showing a folder that holds it, so a
     /// session deep in folders not open yet is still listed, in the nearest folder that is.
     pub fn session_column(&mut self, id: &str) -> usize {
-        let Ok(placed) = self.workspace.place_of(id) else {
+        let Some(folder) = self.sessions.get(id).map(|session| session.folder.clone()) else {
+            return 0;
+        };
+        let inside = self.session_location(&folder);
+        let Ok(folders) = self.workspace.path(&inside) else {
             return 0;
         };
         self.columns()
             .iter()
             .rposition(|column| {
-                placed
-                    .folders
+                folders
                     .iter()
                     .any(|crumb| crumb.location == column.location)
             })
@@ -1270,7 +1326,9 @@ impl Columns {
     /// Opens terminal file `id` in the active tab, which no column lists: nothing is selected
     /// in the last column, and the session shows beside the columns or fills the tab.
     fn open_session(&mut self, id: &str, shown: Shown) -> DriveResult<()> {
-        let placed = self.workspace.place_of(id)?;
+        let Some(title) = self.sessions.get(id).map(|session| session.title.clone()) else {
+            return Ok(());
+        };
         let tab = self.tab_mut();
         if let Some(last) = tab.columns.last_mut() {
             last.selected = None;
@@ -1279,7 +1337,7 @@ impl Columns {
         tab.opened = Some(Opened {
             id: id.to_owned(),
             kind: EntryKind::Terminal,
-            title: placed.title,
+            title,
             together: Vec::new(),
             starts_playing: false,
         });
@@ -1390,21 +1448,6 @@ impl Columns {
         (0..self.tabs.len()).any(|index| self.tab_terminal_ids(index).iter().any(|each| each == id))
     }
 
-    /// Whether the terminal file `id` is a throwaway: it still has the default name, `label`
-    /// alone or numbered ("Terminal", "Terminal 2"). Renaming it keeps it.
-    pub fn is_throwaway_terminal(&mut self, id: &str, label: &str) -> bool {
-        let Ok(path) = self.workspace.path_of(id) else {
-            return false;
-        };
-        if path.extension().and_then(|extension| extension.to_str()) != Some("nterm") {
-            return false;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            return false;
-        };
-        crate::sessions::is_new_name(stem, label)
-    }
-
     /// Closes every tab the file `id` fills, alone or beside other terminals, as ending its
     /// session does. The last tab stays open on its folder.
     pub fn close_tabs_of(&mut self, id: &str) {
@@ -1466,14 +1509,10 @@ impl Columns {
         match (listed, filling) {
             (Some(row), true) => self.open_row(column, row),
             (Some(row), false) => self.select(column, row),
-            // A session's file is in no column; the tab shows it as it did.
-            (None, true) if self.workspace.is_terminal(&id) => {
-                self.open_session(&id, Shown::Filling)
-            }
-            (None, false) if self.workspace.is_terminal(&id) => {
-                self.open_session(&id, Shown::Beside)
-            }
-            (None, _) => Ok(()),
+            // A session is in no column; the tab shows it as it did. Anything else that is no
+            // longer listed leaves the tab on its folder (`open_session`).
+            (None, true) => self.open_session(&id, Shown::Filling),
+            (None, false) => self.open_session(&id, Shown::Beside),
         }
     }
 
@@ -1601,33 +1640,25 @@ impl Columns {
         Ok(Some(id))
     }
 
-    /// Makes a terminal file in `column`'s folder, named with the terminal word in `language`
-    /// (numbered when taken), listed and selected, ready to rename in place. Returns its id.
-    pub fn create_terminal(
-        &mut self,
-        column: usize,
-        language: &str,
-    ) -> DriveResult<Option<String>> {
-        let Some(location) = self.location_of(column) else {
-            return Ok(None);
-        };
-        let id = self.create_terminal_file(&location, language)?;
-        self.refresh_and_select(column, &id)?;
-        Ok(Some(id))
+    /// Opens a session in the folder at `location`, called by the terminal word in `language`
+    /// until it has a task or an agent. Nothing is written into the folder. Returns its id.
+    fn open_session_at(&mut self, location: &Location, language: &str) -> DriveResult<String> {
+        let folder = self.workspace.require_directory(location)?;
+        let title = crate::strings::text(language, crate::strings::key::TERMINAL_SHELL_LABEL);
+        let id = self.sessions.start(folder, title).id.clone();
+        self.keep_sessions();
+        self.revision += 1;
+        Ok(id)
     }
 
-    /// Makes a terminal file at the top of the drive, named as `create_terminal` names one and
-    /// listed, for a session no view here shows yet (one a paired phone starts). Returns its id
-    /// and path.
-    pub fn create_terminal_at_top(&mut self, language: &str) -> DriveResult<(String, PathBuf)> {
-        let id = self.create_terminal_file(&Location::ROOT, language)?;
-        self.refresh()?;
-        let path = self.workspace.path_of(&id)?;
-        Ok((id, path))
+    /// Opens a session at the top of the drive that no view here shows yet (one a paired phone
+    /// starts). Returns its id.
+    pub fn start_unshown_terminal(&mut self, language: &str) -> DriveResult<String> {
+        self.open_session_at(&Location::ROOT, language)
     }
 
-    /// Makes a terminal file in the folder the active tab shows and opens it in a tab of its own,
-    /// ready to type into. Returns its id.
+    /// Opens a session in the folder the active tab shows and shows it, ready to type into.
+    /// Returns its id.
     pub fn start_terminal(&mut self, language: &str) -> DriveResult<String> {
         let location = self
             .columns()
@@ -1636,15 +1667,14 @@ impl Columns {
         self.start_terminal_in(&location, language)
     }
 
-    /// Makes a terminal file at `location` and shows its session (`show_session`). Returns
-    /// its id.
+    /// Opens a session in the folder at `location` and shows it (`show_session`). Returns its
+    /// id.
     pub fn start_terminal_in(
         &mut self,
         location: &Location,
         language: &str,
     ) -> DriveResult<String> {
-        let id = self.create_terminal_file(location, language)?;
-        self.refresh()?;
+        let id = self.open_session_at(location, language)?;
         self.show_session(&id)?;
         Ok(id)
     }
@@ -1671,61 +1701,24 @@ impl Columns {
         self.start_terminal_in(&inside, language)
     }
 
-    /// Opens the terminal file at the top of the drive that shows the session `far` in a tab
-    /// of its own, making the file under `title` when there is none yet. Returns its id.
+    /// Shows the session `far` of another computer in a tab of its own, opening a session
+    /// called `title` for it when none shows it yet. Returns its id.
     pub fn show_far_terminal(
         &mut self,
         far: &crate::terminal::launch::Elsewhere,
         title: &str,
     ) -> DriveResult<String> {
-        let id = match self.far_terminal(far) {
-            Some(id) => id,
+        let id = match self.sessions.showing(far) {
+            Some(session) => session.id.clone(),
             None => {
-                let name = format!("{title}.nterm");
-                let id =
-                    self.workspace
-                        .create_file(&Location::ROOT, &name, far.file().as_bytes())?;
-                self.refresh()?;
+                let top = self.workspace.require_directory(&Location::ROOT)?;
+                let id = self.sessions.start_far(top, far.clone(), title).id.clone();
+                self.keep_sessions();
                 id
             }
         };
         self.show_in_tab(&id)?;
         Ok(id)
-    }
-
-    /// The terminal file at the top of the drive that shows the session `far`.
-    fn far_terminal(&mut self, far: &crate::terminal::launch::Elsewhere) -> Option<String> {
-        use crate::terminal::launch::Elsewhere;
-        let terminals: Vec<String> = self
-            .workspace
-            .all_contents(&Location::ROOT)
-            .ok()?
-            .into_iter()
-            .filter(|entry| entry.kind == EntryKind::Terminal)
-            .map(|entry| entry.id)
-            .collect();
-        terminals.into_iter().find(|id| {
-            let read = self
-                .workspace
-                .path_of(id)
-                .ok()
-                .and_then(|path| std::fs::read(path).ok());
-            read.and_then(|bytes| Elsewhere::read(&bytes)).as_ref() == Some(far)
-        })
-    }
-
-    /// Makes a terminal file at `location`, named with the terminal word in `language`
-    /// (numbered when taken). Returns its id.
-    fn create_terminal_file(&mut self, location: &Location, language: &str) -> DriveResult<String> {
-        let name = format!(
-            "{}.nterm",
-            crate::strings::text(language, crate::strings::key::TERMINAL_SHELL_LABEL)
-        );
-        self.workspace.create_file(
-            location,
-            &name,
-            crate::terminal::launch::TERMINAL_FILE.as_bytes(),
-        )
     }
 
     /// Copies files and folders from anywhere on the computer into `column`'s folder, for an
@@ -2894,12 +2887,10 @@ mod tests {
         let root = tempfile::tempdir().expect("root");
         let metadata = tempfile::tempdir().expect("metadata");
         fs::write(root.path().join("AGENTS.md"), b"x").expect("page");
-        fs::write(root.path().join("Claude Code.nterm"), b"{}").expect("terminal");
+        fs::write(root.path().join("Claude Code"), b"x").expect("a file");
         fs::create_dir_all(root.path().join("Films").join("Shots")).expect("folders");
         fs::write(root.path().join("Films").join("cut.mp4"), b"x").expect("clip");
-        let mut workspace = Workspace::open(root.path(), metadata.path()).expect("open");
-        // Hidden files are shown, so the terminal file is a row like any other file.
-        workspace.set_hidden_shown(true);
+        let workspace = Workspace::open(root.path(), metadata.path()).expect("open");
         (root, metadata, Columns::open(workspace).expect("columns"))
     }
 
@@ -2997,12 +2988,12 @@ mod tests {
         columns.select(1, 0).expect("select inner folder");
         assert_eq!(columns.columns().len(), 3);
 
-        columns.select(0, 1).expect("select terminal");
+        columns.select(0, 1).expect("select a file");
         assert_eq!(columns.columns().len(), 1);
         let opened = columns.opened().expect("opened");
         assert_eq!(
             (opened.kind, opened.title.as_str()),
-            (EntryKind::Terminal, "Claude Code")
+            (EntryKind::File, "Claude Code")
         );
     }
 
@@ -3083,15 +3074,15 @@ mod tests {
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
             (3, "cut.mp4")
         );
-        // A terminal selected in a column marks the tab as one filling it does.
-        columns.select(0, 1).expect("the terminal");
+        // A session shown beside the columns marks the tab as one filling it does.
+        let session = columns.start_terminal("en").expect("a session");
         assert_eq!(
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
-            (5, "Claude Code")
+            (5, "Terminal")
         );
         assert_eq!(
             columns.tab_terminal(0).map(|opened| opened.title.as_str()),
-            Some("Claude Code")
+            Some("Terminal")
         );
         // With a folder selected, nothing is open and the tab is that folder's again.
         columns.select(0, 2).expect("Films");
@@ -3099,7 +3090,7 @@ mod tests {
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
             (1, "Films")
         );
-        columns.select(0, 1).expect("the terminal");
+        columns.show_session(&session).expect("the session again");
         columns.set_view(View::Board);
         assert_eq!(columns.tab_kind(0), 5);
     }
@@ -3681,10 +3672,9 @@ mod tests {
     fn a_closed_tab_reopens_where_it_stood_with_its_file_open() {
         let (_root, _metadata, mut columns) = columns();
         assert!(!columns.can_reopen_closed_tab());
-        // A second tab with the terminal filling it, and a third on the drive's folder.
-        let terminal = columns.columns()[0].rows[1].id.clone();
+        // A second tab showing a session, and a third on the drive's folder.
         columns.open_tab().expect("second");
-        columns.open_row(0, 1).expect("terminal");
+        let terminal = columns.start_terminal("en").expect("a session");
         columns.open_tab().expect("third");
         assert_eq!(columns.tab_count(), 3);
 
@@ -3710,26 +3700,30 @@ mod tests {
     }
 
     #[test]
-    fn ending_a_session_closes_its_tabs_and_the_last_tab_shows_its_folder() {
+    fn ending_a_session_closes_the_tabs_it_fills_and_the_last_tab_shows_its_folder() {
         let (_root, _metadata, mut columns) = columns();
-        let terminal = columns.columns()[0].rows[1].id.clone();
-        columns.open_row(0, 1).expect("in the first tab");
-        columns.open_tab().expect("second");
-        columns.open_row(0, 1).expect("in the second tab");
-        columns.open_tab().expect("third, on the folder");
-        columns.close_tabs_of(&terminal);
-        assert_eq!(columns.tab_count(), 1, "both tabs it filled closed");
-        assert!(columns.opened().is_none(), "the one left is on the folder");
-        // Alone in the last tab: the tab stays and shows the terminal's folder.
-        columns.open_row(0, 1).expect("in the last tab");
-        columns.close_tabs_of(&terminal);
+        columns.set_view(View::Board);
+        let session = columns.start_terminal("en").expect("fills a second tab");
+        columns.show_in_tab(&session).expect("the tab it fills");
+        columns.open_tab().expect("a third, on the folder");
+        assert_eq!(columns.tab_count(), 3);
+        columns.end_session(&session);
+        assert_eq!(columns.tab_count(), 2, "the tab it filled closed");
+        assert!(columns.session(&session).is_none(), "it is open no longer");
+        // Filling the last tab: the tab stays and shows the session's folder.
+        columns.close_tab(1);
+        assert_eq!(columns.tab_count(), 1);
+        let alone = columns.start_terminal("en").expect("a second tab");
+        columns.close_tab(0);
+        assert_eq!(columns.tab_count(), 1);
+        columns.end_session(&alone);
         assert_eq!(columns.tab_count(), 1);
         assert!(columns.opened().is_none());
         assert_eq!(columns.columns().len(), 1);
     }
 
     #[test]
-    fn a_started_terminal_is_made_in_the_folder_on_screen_and_fills_a_new_tab() {
+    fn a_session_starts_in_the_folder_on_screen_and_writes_nothing_there() {
         let (root, _metadata, mut columns) = columns();
         columns.set_view(View::Board);
         let films = columns.columns()[0]
@@ -3738,38 +3732,45 @@ mod tests {
             .position(|entry| entry.title == "Films")
             .expect("Films");
         columns.open_row(0, films).expect("into Films");
+        let before: Vec<_> = fs::read_dir(root.path().join("Films"))
+            .expect("Films")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
         let id = columns.start_terminal("en").expect("started");
-        assert!(root.path().join("Films").join("Terminal.nterm").is_file());
+        let after: Vec<_> = fs::read_dir(root.path().join("Films"))
+            .expect("Films")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(before, after, "a session is no file");
+        assert_eq!(
+            columns.session(&id).map(|session| session.folder.clone()),
+            Some(fs::canonicalize(root.path().join("Films")).expect("real"))
+        );
+        // As a board it fills a tab of its own, on its folder.
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
         let filling = columns
             .tab_terminal(1)
-            .expect("a terminal fills the new tab");
+            .expect("a session fills the new tab");
         assert_eq!(
             (filling.id.as_str(), filling.title.as_str()),
             (id.as_str(), "Terminal")
         );
-        assert!(columns.is_throwaway_terminal(&id, "Terminal"));
-        // Started again while the first fills its tab: beside it, in the same folder.
-        columns.start_terminal("en").expect("a second");
-        assert!(root.path().join("Films").join("Terminal 2.nterm").is_file());
+        // Started again while the first fills its tab: another, in the same folder.
+        let second = columns.start_terminal("en").expect("a second");
+        assert_ne!(second, id);
         assert_eq!(columns.tab_count(), 3);
-    }
-
-    /// The fixture drive as a person sees it: hidden files are not shown, so no folder lists
-    /// a terminal file.
-    fn columns_without_terminal_rows() -> (tempfile::TempDir, tempfile::TempDir, Columns) {
-        let (root, metadata, mut columns) = columns();
-        columns.toggle_hidden().expect("hidden again");
-        (root, metadata, columns)
+        assert_eq!(columns.sessions().len(), 2);
     }
 
     #[test]
-    fn a_session_shows_beside_the_columns_though_no_folder_lists_its_file() {
-        let (root, metadata, mut columns) = columns_without_terminal_rows();
-        assert_eq!(titles(&columns.columns()[0]), ["AGENTS", "Films"]);
-        columns.select(0, 1).expect("Films");
+    fn a_session_shows_beside_the_columns_and_comes_back_at_the_next_launch() {
+        let (root, metadata, mut columns) = columns();
+        assert_eq!(
+            titles(&columns.columns()[0]),
+            ["AGENTS", "Claude Code", "Films"]
+        );
+        columns.select(0, 2).expect("Films");
         let id = columns.start_terminal("en").expect("started");
-        assert!(root.path().join("Films").join("Terminal.nterm").is_file());
         // The tab and its columns stay; the session shows beside them and names the tab.
         assert_eq!(columns.tab_count(), 1);
         assert_eq!(columns.columns().len(), 2);
@@ -3790,35 +3791,41 @@ mod tests {
         assert_eq!(columns.session_column(&id), 1);
         columns.settle(0);
         assert_eq!(columns.session_column(&id), 0);
-        columns.select(0, 1).expect("Films again");
+        columns.select(0, 2).expect("Films again");
         columns.show_session(&id).expect("shown");
-        // The tab comes back at the next launch with the session beside its columns.
+        // The session and the tab showing it come back at the next launch.
         columns.keep_tabs();
         let again = Workspace::open(root.path(), metadata.path()).expect("open");
         let again = Columns::open(again).expect("columns");
+        assert_eq!(again.sessions(), columns.sessions());
         assert_eq!(again.opened().map(|opened| opened.id.as_str()), Some(&*id));
         assert!(!again.opened_fills_tab());
-        // Another session takes its place beside the columns; both go on running.
-        let other = columns.start_terminal_inside(&columns.columns()[0].rows[1].id.clone(), "en");
+        // Another session takes its place beside the columns; both stay open.
+        let other = columns.start_terminal_inside(&columns.columns()[0].rows[2].id.clone(), "en");
         let other = other.expect("a second");
         assert_eq!(
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*other)
         );
-        assert_eq!(columns.tab_count(), 1);
+        assert_eq!((columns.tab_count(), columns.sessions().len()), (1, 2));
         // Selecting a file puts it there instead.
         columns.select(1, 1).expect("the clip");
         assert_eq!(columns.tab_terminal(0), None);
+        // An ended session does not come back.
+        columns.end_session(&other);
+        let after = Workspace::open(root.path(), metadata.path()).expect("open");
+        let after = Columns::open(after).expect("columns");
+        assert_eq!(after.sessions().len(), 1);
     }
 
     #[test]
     fn a_session_takes_its_own_tab_as_a_board_and_ending_it_beside_columns_keeps_the_tab() {
-        let (_root, _metadata, mut columns) = columns_without_terminal_rows();
+        let (_root, _metadata, mut columns) = columns();
         let beside = columns.start_terminal("en").expect("beside the columns");
         columns.open_tab().expect("a second tab");
         columns.select_tab(0);
         // Ended while beside the columns: the tab stays on its folder.
-        columns.close_tabs_of(&beside);
+        columns.end_session(&beside);
         assert_eq!(columns.tab_count(), 2);
         assert!(columns.opened().is_none());
         // As a board there is nothing to show it beside, so it fills a tab of its own.
@@ -3826,54 +3833,42 @@ mod tests {
         let filling = columns.start_terminal("en").expect("in its own tab");
         assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
         assert!(columns.opened_fills_tab());
-        columns.close_tabs_of(&filling);
+        columns.end_session(&filling);
         assert_eq!(columns.tab_count(), 2, "a tab it filled closes with it");
     }
 
     #[test]
-    fn a_terminal_under_the_name_new_terminal_gave_it_is_a_throwaway() {
+    fn a_session_of_another_computer_is_opened_once_and_shown_again() {
+        use crate::terminal::launch::Elsewhere;
         let (_root, _metadata, mut columns) = columns();
-        columns.create_terminal(0, "en").expect("Terminal");
-        columns.create_terminal(0, "en").expect("Terminal 2");
-        let id_of = |columns: &Columns, title: &str| {
-            columns.columns()[0]
-                .rows
-                .iter()
-                .find(|entry| entry.title == title)
-                .map(|entry| entry.id.clone())
-                .expect(title)
+        let far = Elsewhere {
+            computer: "ab12".to_owned(),
+            session: "one".to_owned(),
         };
-        let first = id_of(&columns, "Terminal");
-        let second = id_of(&columns, "Terminal 2");
-        let kept = id_of(&columns, "Claude Code");
-        assert!(columns.is_throwaway_terminal(&first, "Terminal"));
-        assert!(columns.is_throwaway_terminal(&second, "Terminal"));
-        assert!(
-            !columns.is_throwaway_terminal(&kept, "Terminal"),
-            "named by a person"
+        let id = columns
+            .show_far_terminal(&far, "Shell on Studio")
+            .expect("opened");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!(columns.tab_title(1), "Shell on Studio");
+        columns.select_tab(0);
+        // Shown again, it is the same session in the tab it fills.
+        assert_eq!(
+            columns
+                .show_far_terminal(&far, "Shell on Studio")
+                .expect("again"),
+            id
         );
-        columns.rename_id(0, &second, "Build").expect("renamed");
-        assert!(
-            !columns.is_throwaway_terminal(&second, "Terminal"),
-            "renaming keeps it"
-        );
-        let readme = columns.columns()[0]
-            .rows
-            .iter()
-            .find(|entry| entry.kind != EntryKind::Terminal)
-            .map(|entry| entry.id.clone())
-            .expect("a file");
-        assert!(!columns.is_throwaway_terminal(&readme, "Terminal"));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!(columns.sessions().len(), 1);
     }
 
     #[test]
-    fn a_tab_names_the_terminals_it_shows() {
+    fn a_tab_names_the_session_it_shows() {
         let (_root, _metadata, mut columns) = columns();
-        let terminal = columns.columns()[0].rows[1].id.clone();
         assert!(columns.tab_terminal_ids(0).is_empty());
-        columns.open_row(0, 1).expect("terminal");
-        assert_eq!(columns.tab_terminal_ids(0), std::slice::from_ref(&terminal));
-        assert!(columns.shows_terminal(&terminal));
+        let session = columns.start_terminal("en").expect("started");
+        assert_eq!(columns.tab_terminal_ids(0), std::slice::from_ref(&session));
+        assert!(columns.shows_terminal(&session));
     }
 
     #[test]
@@ -4002,7 +3997,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_page_or_terminal_is_made_in_the_folder_and_selected() {
+    fn a_new_page_is_made_in_the_folder_and_selected() {
         let (root, _metadata, mut columns) = columns();
         let page = columns.create_page(0, "en").expect("page");
         assert!(root.path().join("Untitled.md").exists());
@@ -4012,23 +4007,10 @@ mod tests {
             columns.opened().map(|opened| opened.kind),
             Some(EntryKind::Page)
         );
-
-        // A terminal is named with its word, and numbered once that name is taken.
-        columns.create_terminal(0, "en").expect("terminal");
-        assert_eq!(
-            fs::read_to_string(root.path().join("Terminal.nterm")).expect("terminal file"),
-            "{\n  \"terminal\": 1\n}\n"
-        );
-        columns.create_terminal(0, "en").expect("terminal");
-        let opened = columns.opened().expect("opened");
-        assert_eq!(
-            (opened.kind, opened.title.as_str()),
-            (EntryKind::Terminal, "Terminal 2")
-        );
     }
 
     #[test]
-    fn a_tab_filled_by_a_terminal_is_known_as_one() {
+    fn a_tab_filled_by_a_session_is_known_as_one() {
         let (_root, _metadata, mut columns) = columns();
         columns.set_view(View::Board);
         let page = columns.create_page(0, "en").expect("page").expect("made");
@@ -4040,13 +4022,9 @@ mod tests {
         assert_eq!(
             columns.tab_terminal(columns.active),
             None,
-            "a page is no terminal"
+            "a page is no session"
         );
-
-        let terminal = columns.create_terminal(0, "en").expect("terminal");
-        columns
-            .open_in_folder(&terminal.expect("made"))
-            .expect("open");
+        columns.start_terminal("en").expect("a session");
         assert_eq!(
             columns
                 .tab_terminal(columns.active)
@@ -4056,82 +4034,13 @@ mod tests {
     }
 
     #[test]
-    fn terminals_selected_together_open_side_by_side_in_one_tab() {
-        let (_root, _metadata, mut columns) = columns();
-        columns.create_terminal(0, "en").expect("terminal");
-        let row = |columns: &Columns, title: &str| {
-            columns.columns()[0]
-                .rows
-                .iter()
-                .position(|entry| entry.title == title)
-                .expect(title)
-        };
-        let id = |columns: &Columns, title: &str| {
-            columns.columns()[0].rows[row(columns, title)].id.clone()
-        };
-        let group = |ids: &[&String]| Chosen {
-            ids: ids.iter().map(|id| (*id).clone()).collect(),
-            anchor: None,
-            focus: None,
-        };
-        let (claude, terminal, agents) = (
-            id(&columns, "Claude Code"),
-            id(&columns, "Terminal"),
-            id(&columns, "AGENTS"),
-        );
-        let mut both = vec![
-            (claude.clone(), "Claude Code".to_owned()),
-            (terminal.clone(), "Terminal".to_owned()),
-        ];
-        both.sort();
-        let opened_together = |columns: &Columns| {
-            let mut together = columns.opened().expect("opened").together.clone();
-            together.sort();
-            together
-        };
-
-        // As columns: two terminals chosen, one opened, both fill the tab.
-        columns
-            .choose(Table::Column(0), group(&[&claude, &terminal]))
-            .expect("choose");
-        columns
-            .open_row(0, row(&columns, "Terminal"))
-            .expect("open");
-        assert_eq!(opened_together(&columns), both);
-        assert!(columns.opened_fills_tab());
-        let title = columns.opened().expect("opened").title.clone();
-        assert!(title == "Claude Code, Terminal" || title == "Terminal, Claude Code");
-
-        // A group with anything else in it opens only the row.
-        columns.go_back().expect("back");
-        columns
-            .choose(Table::Column(0), group(&[&claude, &agents]))
-            .expect("choose");
-        columns
-            .open_row(0, row(&columns, "Claude Code"))
-            .expect("open");
-        assert!(columns.opened().expect("opened").together.is_empty());
-
-        // As a list, the list's group.
-        columns.go_back().expect("back");
-        columns.set_view(View::List);
-        let rows = columns.list_rows(0);
-        columns.show_list(&rows);
-        columns
-            .choose(Table::List, group(&[&claude, &terminal]))
-            .expect("choose");
-        columns.open_in_folder(&claude).expect("open");
-        assert_eq!(opened_together(&columns), both);
-    }
-
-    #[test]
     fn a_file_shown_from_anywhere_takes_its_own_tab_and_keeps_it() {
         let (root, _metadata, mut columns) = columns();
         fs::write(
-            root.path().join("Films").join("Shots").join("Codex.nterm"),
-            crate::terminal::launch::TERMINAL_FILE,
+            root.path().join("Films").join("Shots").join("Codex.md"),
+            "# Codex\n",
         )
-        .expect("terminal");
+        .expect("page");
         columns.refresh().expect("refresh");
         let shots = fs::canonicalize(root.path().join("Films").join("Shots")).expect("path");
         let folder = columns.workspace().location_at(&shots).expect("folder");
@@ -4156,14 +4065,14 @@ mod tests {
             ["Films", "Shots"]
         );
 
-        // From the drive's own folder: a second tab opens on Shots with the terminal filling it.
+        // From the drive's own folder: a second tab opens on Shots with the file filling it.
+        let filling = |columns: &Columns, tab: usize| {
+            columns.file_fills_tab(tab).map(|opened| opened.id.clone())
+        };
         columns.show_in_tab(&id).expect("shown");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
-        assert_eq!(
-            columns.tab_terminal(1).map(|opened| opened.id.clone()),
-            Some(id.clone())
-        );
-        assert_eq!(columns.tab_terminal(0), None, "the first tab stays");
+        assert_eq!(filling(&columns, 1), Some(id.clone()));
+        assert_eq!(filling(&columns, 0), None, "the first tab stays");
         // Shown again from the first tab, its own tab is chosen; no third opens.
         columns.select_tab(0);
         columns.show_in_tab(&id).expect("shown again");
@@ -4172,12 +4081,7 @@ mod tests {
         columns.close_tab(1);
         columns.set_view(View::Columns);
         columns.show_in_tab(&id).expect("shown as columns");
-        assert_eq!(
-            columns
-                .tab_terminal(columns.active_tab())
-                .map(|opened| opened.id.clone()),
-            Some(id)
-        );
+        assert_eq!(filling(&columns, columns.active_tab()), Some(id));
     }
 
     #[test]
@@ -4368,11 +4272,11 @@ mod tests {
         let clip = root_id(&columns, "Claude Code");
         columns.rename_id(0, &clip, "Codex").expect("rename");
         columns.undo().expect("a change").expect("undo");
-        fs::write(root.path().join("Codex.nterm"), b"{}").expect("taken");
+        fs::write(root.path().join("Codex"), b"x").expect("taken");
         let refused = columns.redo().expect("a change").expect_err("refused");
         assert_eq!(
             refused.to_string(),
-            "“Codex.nterm” has moved or gone since, so this can’t be redone"
+            "“Codex” has moved or gone since, so this can’t be redone"
         );
         assert!(columns.redo().is_none());
     }
@@ -4597,13 +4501,12 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_in_the_columns_lands_in_a_folder_a_running_terminal_or_another_column() {
+    fn a_drag_in_the_columns_lands_in_a_folder_or_another_column() {
         let (root, _metadata, mut columns) = columns();
         columns.select(0, 2).expect("Films");
         let (films, page) = (id_in(&columns, 0, "Films"), id_in(&columns, 0, "AGENTS"));
         let clip = vec![id_in(&columns, 1, "cut.mp4")];
         let never = |_: &Entry| false;
-        let running = |_: &Entry| true;
         assert_eq!(
             columns.column_drop_place(&clip, 0, Some(2), never),
             ColumnDrop::Folder(2)
@@ -4618,13 +4521,9 @@ mod tests {
             "its own column"
         );
         assert_eq!(
-            columns.column_drop_place(&clip, 0, Some(1), running),
-            ColumnDrop::Terminal(1)
-        );
-        assert_eq!(
             columns.column_drop_place(&clip, 0, Some(1), never),
             ColumnDrop::Column,
-            "a terminal not running is the column's"
+            "a file's row is the column's"
         );
         assert_eq!(
             columns.column_drop_place(std::slice::from_ref(&films), 1, Some(0), never),
@@ -4645,13 +4544,6 @@ mod tests {
             ColumnDrop::Nowhere
         );
 
-        columns
-            .column_drop(&clip, 0, Some(1), running)
-            .expect("to the terminal");
-        assert!(
-            root.path().join("Films").join("cut.mp4").exists(),
-            "a terminal's row moves nothing"
-        );
         columns
             .column_drop(&clip, 0, None, never)
             .expect("to the drive's folder");

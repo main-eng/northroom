@@ -1203,15 +1203,14 @@ pub extern "C" fn nr_quit_or_ask() -> NrMenuEffect {
     hand_over(quit_or_ask())
 }
 
-/// Ends terminal file `id`'s session, confirming first while it is working or waiting
-/// (`menus::end_session_prompt`). The file stays; tabs showing it close.
+/// Ends the session `id`, confirming first while it is working or waiting
+/// (`menus::end_session_prompt`).
 fn end_session_or_ask(id: &str) -> Effect {
     let Some(activity) = crate::ffi::session_activity(id) else {
         return Effect::Nothing;
     };
-    let name = with_columns(|columns| columns.workspace().place_of(id).ok())
+    let name = with_columns(|columns| columns.session(id).map(|session| session.title.clone()))
         .flatten()
-        .map(|placed| placed.title)
         .unwrap_or_default();
     match menus::end_session_prompt(&name, activity, language()) {
         Some(prompt) => ask(Ask::EndSession(id.to_owned()), prompt),

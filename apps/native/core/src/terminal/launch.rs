@@ -68,44 +68,12 @@ pub const HOST_SHELL: ShellKind = if cfg!(windows) {
     ShellKind::Posix
 };
 
-/// A terminal file's bytes: two-space JSON and a newline. The file names nothing to run, so a
-/// file from elsewhere can only start the person's own shell.
-pub const TERMINAL_FILE: &str = "{\n  \"terminal\": 1\n}\n";
-
-/// The session on another computer a terminal file shows: that computer's key, as hex, and
-/// the session's name there. Only a computer the person paired with is ever reached, so a
-/// file from elsewhere that names another shows nothing.
+/// A session on another computer that a session here shows: that computer's key, as hex, and
+/// the session's name there. Only a computer the person paired with is ever reached.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Elsewhere {
     pub computer: String,
     pub session: String,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FarFile {
-    terminal: u32,
-    #[serde(flatten)]
-    elsewhere: Elsewhere,
-}
-
-impl Elsewhere {
-    /// What the terminal file `bytes` says of a session elsewhere. `None` for a terminal of
-    /// this computer's own.
-    pub fn read(bytes: &[u8]) -> Option<Self> {
-        let file: FarFile = serde_json::from_slice(bytes).ok()?;
-        Some(file.elsewhere)
-    }
-
-    /// The bytes of the terminal file that shows this session.
-    pub fn file(&self) -> String {
-        let file = FarFile {
-            terminal: 1,
-            elsewhere: self.clone(),
-        };
-        let mut written = serde_json::to_string_pretty(&file).unwrap_or_default();
-        written.push('\n');
-        written
-    }
 }
 
 /// What a session runs: an absolute program, its argv, its environment and its folder.
@@ -314,13 +282,6 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
             .collect()
-    }
-
-    #[test]
-    fn a_terminal_file_names_nothing_to_run() {
-        let value: serde_json::Value = serde_json::from_str(TERMINAL_FILE).expect("json");
-        assert_eq!(value, serde_json::json!({ "terminal": 1 }));
-        assert!(TERMINAL_FILE.ends_with("}\n"));
     }
 
     #[test]

@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 /// The id of the drive's root folder, the same on every drive.
 pub const DRIVE_ROOT_ID: &str = "b8e7f0e8-bb86-4bad-96c9-a9434ef96001";
 const PAGE_EXTENSION: &str = ".md";
-const TERMINAL_EXTENSION: &str = ".nterm";
 /// Finder metadata, never listed even when hidden files are shown.
 const NEVER_LISTED_NAME: &str = ".DS_Store";
 /// Obsolete files that `Workspace::open` deletes from the metadata folder.
@@ -102,7 +101,8 @@ pub enum EntryKind {
     Folder,
     /// A Markdown file.
     Page,
-    /// A `.nterm` file (ADR-0005).
+    /// A session (ADR-0005). No file is one: it is what a tab shows of an open session
+    /// (`sessions::open`).
     Terminal,
     Image,
     Video,
@@ -320,14 +320,11 @@ pub struct Placed {
 
 /// Whether `directory` lists `name`. Dot-names are hidden, as in Finder, unless hidden files are
 /// shown, and so are SQLite's companion files (`database::is_companion`), which belong to the
-/// database and come and go with every write, and terminal files, which the sessions list
-/// shows as sessions (ADR-0005).
+/// database and come and go with every write.
 fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -> bool {
     name != NEVER_LISTED_NAME
         && (hidden_shown
-            || !(name.starts_with('.')
-                || ends_with_ignoring_case(name, TERMINAL_EXTENSION)
-                || crate::sheets::database::is_companion(directory, name)))
+            || !(name.starts_with('.') || crate::sheets::database::is_companion(directory, name)))
 }
 
 fn ends_with_ignoring_case(name: &str, extension: &str) -> bool {
@@ -338,7 +335,7 @@ fn ends_with_ignoring_case(name: &str, extension: &str) -> bool {
 
 /// The name without a Northroom kind extension.
 fn format_title(name: &str) -> &str {
-    [PAGE_EXTENSION, TERMINAL_EXTENSION]
+    [PAGE_EXTENSION]
         .iter()
         .find(|extension| ends_with_ignoring_case(name, extension) && name.len() > extension.len())
         .map_or(name, |extension| &name[..name.len() - extension.len()])
@@ -473,13 +470,10 @@ fn is_package(path: &Path, extension: &str) -> bool {
             .any(|marker| path.join(marker).exists())
 }
 
-/// The kind of the file at `path` with lowercase `extension`: page, terminal, or by media.
+/// The kind of the file at `path` with lowercase `extension`: a page, or by media.
 fn file_kind(path: &Path, extension: &str) -> EntryKind {
     if extension == &PAGE_EXTENSION[1..] {
         return EntryKind::Page;
-    }
-    if extension == &TERMINAL_EXTENSION[1..] {
-        return EntryKind::Terminal;
     }
     media_kind(path)
 }
@@ -913,7 +907,7 @@ pub(crate) const LISTING_SPREAD: Spread = Spread {
 
 /// The Northroom kind extension `name` ends in, if any.
 fn named_file_extension(name: &str) -> Option<&'static str> {
-    [PAGE_EXTENSION, TERMINAL_EXTENSION]
+    [PAGE_EXTENSION]
         .into_iter()
         .find(|extension| ends_with_ignoring_case(name, extension) && name.len() > extension.len())
 }
@@ -1823,15 +1817,6 @@ impl Workspace {
         Ok(self.require_record(id)?.path)
     }
 
-    /// Whether the file with `id` is a terminal file, which no folder lists (`is_name_listed`).
-    pub fn is_terminal(&mut self, id: &str) -> bool {
-        self.path_of(id).is_ok_and(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| ends_with_ignoring_case(name, TERMINAL_EXTENSION))
-        })
-    }
-
     /// The path `id` was listed at, without checking the file still exists. A cheap peek before
     /// `path_of`.
     pub fn listed_path(&self, id: &str) -> Option<&Path> {
@@ -2178,27 +2163,22 @@ mod tests {
             listed,
             [
                 ("AGENTS", EntryKind::Page),
+                // What was a terminal file is a file like any other (ADR-0005).
+                ("Claude Code.nterm", EntryKind::File),
                 ("Cut.timeline", EntryKind::Folder),
                 ("Northroom", EntryKind::Folder),
                 ("clip.MP4", EntryKind::Video),
                 ("notes.txt", EntryKind::File),
             ]
         );
-        assert_eq!(entries[2].size_bytes, None);
-        assert_eq!(entries[4].size_bytes, Some(1));
+        assert_eq!(entries[3].size_bytes, None);
+        assert_eq!(entries[5].size_bytes, Some(1));
     }
 
     #[test]
     fn shows_hidden_files_when_asked_but_never_finder_bookkeeping() {
         let (_root, _metadata, mut workspace) = drive();
-        let listed = |workspace: &mut Workspace| -> Vec<String> {
-            let entries = workspace.all_contents(&Location::ROOT).expect("contents");
-            entries.into_iter().map(|entry| entry.title).collect()
-        };
-        // A terminal file is a session, not a file to list.
-        assert!(!listed(&mut workspace).contains(&"Claude Code".to_owned()));
         workspace.set_hidden_shown(true);
-        assert!(listed(&mut workspace).contains(&"Claude Code".to_owned()));
         let titles: Vec<String> = workspace
             .all_contents(&Location::ROOT)
             .expect("contents")

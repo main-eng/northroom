@@ -6,6 +6,7 @@
 
 use crate::columns::Columns;
 use crate::preview::Preview;
+use crate::sessions::open::Session;
 use crate::terminal::launch::{build_launch, choose_shell};
 use crate::terminal::{Palette, Terminal};
 use crate::theme::{derive, oklch_to_srgb8, Appearance, Mode, Token};
@@ -519,14 +520,14 @@ impl NrTerminalView {
 /// file is open. The shell draws its frames (`nr_terminal_frame`).
 #[no_mangle]
 pub extern "C" fn nr_terminal_attach(view: NrTerminalView) -> u64 {
-    let Some((id, path)) = opened_terminal_file() else {
+    let Some(session) = opened_session() else {
         return 0;
     };
-    show_session(&id, &path, view.size())
+    show_session(&session, view.size())
 }
 
-/// As `nr_terminal_attach`, for the terminal file `id` of the drive wherever it is: one of a
-/// folder's terminals tiled across the window. 0 when no such file is on the drive.
+/// As `nr_terminal_attach`, for the open session `id` wherever it runs: one of the sessions
+/// tiled across the window. 0 when no such session is open.
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
@@ -534,10 +535,10 @@ pub extern "C" fn nr_terminal_attach(view: NrTerminalView) -> u64 {
 pub unsafe extern "C" fn nr_terminal_attach_file(id: *const c_char, view: NrTerminalView) -> u64 {
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
-    let Some(path) = with_columns(|columns| columns.workspace().path_of(&id).ok()).flatten() else {
+    let Some(session) = with_columns(|columns| columns.session(&id).cloned()).flatten() else {
         return 0;
     };
-    show_session(&id, &path, view.size())
+    show_session(&session, view.size())
 }
 
 /// The terminal colours of the theme in effect: its ground, text and accent surface.
@@ -550,9 +551,10 @@ fn terminal_palette() -> Palette {
     )
 }
 
-/// Shows the session of the terminal file `id` at `path` in `view`, starting its shell in
-/// the file's folder when none runs, and returns the number it is known by on screen.
-fn show_session(id: &str, path: &Path, view: crate::terminal::ViewSize) -> u64 {
+/// Shows `session` in `view`, starting its shell in its folder when none runs, and returns the
+/// number it is known by on screen.
+fn show_session(session: &Session, view: crate::terminal::ViewSize) -> u64 {
+    let id = session.id.as_str();
     let app = app();
     // Already running: show it as it was left.
     let running = {
@@ -560,7 +562,7 @@ fn show_session(id: &str, path: &Path, view: crate::terminal::ViewSize) -> u64 {
         sessions.get(id).map(|session| session.attach(view))
     };
     if running.is_none() {
-        let started = start_session(id, path, view);
+        let started = start_session(session, view);
         app.sessions.relock().insert(id.to_owned(), started);
         // The sessions list gains its row.
         crate::notify_changed();
@@ -568,17 +570,16 @@ fn show_session(id: &str, path: &Path, view: crate::terminal::ViewSize) -> u64 {
     app.shown_terminals.relock().show(id)
 }
 
-/// The terminal that shows the session on another computer the terminal file at `path` names
-/// (`launch::Elsewhere`). `None` for a terminal of this computer's own, and for a computer the
+/// The terminal that shows the session on another computer that `session` names
+/// (`launch::Elsewhere`). `None` for a session of this computer's own, and for a computer the
 /// person has not paired with.
-fn far_session(path: &Path, view: crate::terminal::ViewSize) -> Option<Terminal> {
-    let far = crate::terminal::launch::Elsewhere::read(&std::fs::read(path).ok()?)?;
+fn far_session(session: &Session, view: crate::terminal::ViewSize) -> Option<Terminal> {
+    let far = session.far.as_ref()?;
     crate::remote::app::show_far(&far.computer, &far.session, view, terminal_palette())
 }
 
-/// Opens `session` of the paired computer with key `computer` in a tab: the terminal file at
-/// the top of the drive that shows it, made when there is none, named after the session and
-/// the computer.
+/// Opens `session` of the paired computer with key `computer` in a tab: the session here that
+/// shows it, opened when there is none, named after the session and the computer.
 pub(crate) fn show_far_session(computer: &str, session: &str) {
     let seen = crate::remote::app::computers()
         .into_iter()
@@ -623,41 +624,64 @@ const UNSHOWN_VIEW: crate::terminal::ViewSize = crate::terminal::ViewSize {
     },
 };
 
-/// Makes a terminal at the top of the drive and starts its session with no view here showing
-/// it, for a paired phone. Returns the terminal file's id, or `None` when no drive is open or
-/// the file could not be made.
+/// Opens a session at the top of the drive and starts it with no view here showing it, for a
+/// paired phone. Returns its id, or `None` when no drive is open.
 pub(crate) fn start_unshown_session() -> Option<String> {
-    let made = with_columns(|columns| columns.create_terminal_at_top(interface_language()))?;
-    let (id, path) = match made {
-        Ok(made) => made,
+    let opened = with_columns(|columns| {
+        let id = columns.start_unshown_terminal(interface_language())?;
+        Ok::<_, crate::workspace::DriveError>(columns.session(&id).cloned())
+    })?;
+    let session = match opened {
+        Ok(session) => session?,
         Err(error) => {
-            eprintln!("a phone's terminal was not made: {error}");
+            eprintln!("a phone's session was not opened: {error}");
             return None;
         }
     };
-    let started = start_session(&id, &path, UNSHOWN_VIEW);
-    started.detach();
-    app().sessions.relock().insert(id.clone(), started);
-    // The drive's lists gained a file off the shell's thread.
+    start_unshown(&session);
+    // The sessions lists gained a row off the shell's thread.
     crate::notify_changed();
-    Some(id)
+    Some(session.id)
 }
 
-/// Starts the session of the terminal file `id` at `path`, fitted to `view`: its shell, in the
-/// file's folder.
-fn start_session(id: &str, path: &Path, view: crate::terminal::ViewSize) -> Terminal {
-    if let Some(far) = far_session(path, view) {
+/// Starts `session` with no view showing it, unless it already runs. A view fits it when one
+/// opens (`show_session`).
+fn start_unshown(session: &Session) {
+    if app().sessions.relock().contains_key(&session.id) {
+        return;
+    }
+    let started = start_session(session, UNSHOWN_VIEW);
+    started.detach();
+    app().sessions.relock().insert(session.id.clone(), started);
+}
+
+/// Starts every session that was open at the last quit and runs on this computer, so each
+/// agent opens its conversation again (`transcript::take_resume`) without the person going to
+/// it first. A session of another computer starts when it is shown, once that computer is
+/// reached.
+pub(crate) fn start_kept_sessions() {
+    let kept = with_columns(|columns| columns.sessions().to_vec()).unwrap_or_default();
+    for session in kept.iter().filter(|session| session.far.is_none()) {
+        start_unshown(session);
+    }
+    if !kept.is_empty() {
+        crate::notify_changed();
+    }
+}
+
+/// Starts `session`, fitted to `view`: its shell, in its folder.
+fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal {
+    if let Some(far) = far_session(session, view) {
         return far;
     }
+    let id = session.id.as_str();
     let environment: Vec<(String, String)> = std::env::vars().collect();
     let palette = terminal_palette();
     // Read before the sessions' lock, which the columns' lock never waits under.
     let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
-    // The terminal file decides the folder; the person decides what runs (ADR-0005).
+    // The session has its folder; the person decides what runs (ADR-0005).
     let shell = choose_shell(std::env::var("SHELL").ok().as_deref());
-    let directory = path
-        .parent()
-        .map_or_else(|| PathBuf::from("/"), Path::to_path_buf);
+    let directory = session.folder.clone();
     // Agents started in this session learn how to report activity. The hook files live in the
     // app's data; if writing them fails, the session runs unreported.
     let harness_home = crate::paths::get().support;
@@ -724,16 +748,12 @@ pub extern "C" fn nr_terminal_detach(number: u64) {
     }
 }
 
-/// The id and path of the terminal file filling the window, when one is.
-fn opened_terminal_file() -> Option<(String, PathBuf)> {
-    let mut columns = app().columns.relock();
-    let columns = columns.as_mut()?;
-    let opened = columns.opened()?.clone();
-    if opened.kind != EntryKind::Terminal {
-        return None;
-    }
-    let path = columns.workspace().path_of(&opened.id).ok()?;
-    Some((opened.id, path))
+/// The session the window shows, when it shows one.
+fn opened_session() -> Option<Session> {
+    let columns = app().columns.relock();
+    let columns = columns.as_ref()?;
+    let opened = columns.opened()?;
+    columns.session(&opened.id).cloned()
 }
 
 /// What a file of the drive is.
@@ -1260,6 +1280,8 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             *app().columns.relock() = Some(columns);
             *app().support.relock() = Some((support.to_path_buf(), directory.to_path_buf()));
             watch_open_columns();
+            // The sessions open at the last quit come back.
+            start_kept_sessions();
             open_waiting_path();
             true
         }
@@ -1297,6 +1319,7 @@ pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
     match open_drive(folder, &paths.check_metadata) {
         Ok(columns) => {
             *app().columns.relock() = Some(columns);
+            start_kept_sessions();
             NrDriveStart::Open
         }
         Err(error) => {
@@ -4757,9 +4780,8 @@ pub(crate) fn session_activity(id: &str) -> Option<crate::terminal::activity::Ac
     })
 }
 
-/// Ends the session of the terminal file `id`, as a session's X or End Session does: its
-/// program stops and the tabs showing it close (`Columns::close_tabs_of`). Its file stays, and
-/// opening it starts a new session.
+/// Ends the session `id`, as its X or End Session does: its program stops, it leaves the open
+/// sessions and the tabs showing it close or go back to their folder (`Columns::end_session`).
 pub(crate) fn end_session(id: &str) {
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {
@@ -4767,32 +4789,16 @@ pub(crate) fn end_session(id: &str) {
         crate::sessions::recent::ffi::keep_ending([(id, &session)]);
         session.stop();
     }
-    with_columns(|columns| columns.close_tabs_of(id));
-    trash_if_throwaway(id);
+    // Nothing of it comes back at the next launch.
+    let metadata = with_columns(|columns| {
+        columns.end_session(id);
+        columns.workspace().metadata_directory().to_path_buf()
+    });
+    if let Some(metadata) = metadata {
+        keep_transcript(&metadata, id, "");
+        keep_resume(&metadata, id, None);
+    }
     watch_open_columns();
-}
-
-/// Moves the terminal file `id` to the Trash when it is a throwaway
-/// (`Columns::is_throwaway_terminal`): its session has ended, and nothing kept it. Returns
-/// whether it went.
-fn trash_if_throwaway(id: &str) -> bool {
-    let label = crate::strings::text(
-        interface_language(),
-        crate::strings::key::TERMINAL_SHELL_LABEL,
-    );
-    with_columns(|columns| {
-        if !columns.is_throwaway_terminal(id, label) {
-            return false;
-        }
-        match columns.trash(&[id.to_owned()]) {
-            Ok(_) => true,
-            Err(error) => {
-                eprintln!("the throwaway terminal was not moved to the Trash: {error}");
-                false
-            }
-        }
-    })
-    .unwrap_or(false)
 }
 
 /// Whether the session of the terminal file `id` runs nothing but its shell at the prompt, or
@@ -4828,7 +4834,6 @@ pub extern "C" fn nr_terminals_quit() {
     let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
     app.shown_terminals.relock().clear();
     let sessions: Vec<(String, Terminal)> = app.sessions.relock().drain().collect();
-    let ended: Vec<String> = sessions.iter().map(|(id, _)| id.clone()).collect();
     // Every agent conversation open now stays in the sessions menu's recent ones.
     crate::sessions::recent::ffi::keep_ending(
         sessions.iter().map(|(id, session)| (id.as_str(), session)),
@@ -4851,15 +4856,6 @@ pub extern "C" fn nr_terminals_quit() {
             );
         }
         session.stop();
-    }
-    for id in ended {
-        // A throwaway terminal goes to the Trash, and its output with it.
-        if trash_if_throwaway(&id) {
-            if let Some(metadata) = &metadata {
-                keep_transcript(metadata, &id, "");
-                keep_resume(metadata, &id, None);
-            }
-        }
     }
 }
 

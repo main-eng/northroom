@@ -109,9 +109,9 @@ An item in a folder:
 { "id": "…", "name": "Notes", "kind": "page", "size": 1204, "extension": "md" }
 ```
 
-`kind` is `folder`, `page`, `terminal`, `image`, `video`, `audio` or `file`. `size` is in bytes and
-absent for a folder. `name` is as the drive shows it: a page is without its `.md` and a terminal
-without its `.nterm`. `extension` is absent for a folder or a bare name. An id lasts while the computer's Northroom runs; list again after
+`kind` is `folder`, `page`, `image`, `video`, `audio` or `file`. No file is a `terminal` any
+longer: a session is not a file, and is listed with the sessions. `size` is in bytes and
+absent for a folder. `name` is as the drive shows it: a page is without its `.md`. `extension` is absent for a folder or a bare name. An id lasts while the computer's Northroom runs; list again after
 reconnecting.
 
 ## Pages

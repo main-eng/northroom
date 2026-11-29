@@ -111,15 +111,14 @@ fn record(held: Vec<Held>, ending: bool) {
     if wanted.is_empty() {
         return;
     }
-    // A terminal already in the Trash has no name to tell from its title.
+    // A session already ended has no name to tell from its title.
     let names: Vec<String> = with_columns(|columns| {
-        let workspace = columns.workspace();
         wanted
             .iter()
             .map(|held| {
-                workspace
-                    .place_of(&held.file)
-                    .map_or_else(|_| String::new(), |placed| placed.title)
+                columns
+                    .session(&held.file)
+                    .map_or_else(String::new, |session| session.title.clone())
             })
             .collect()
     })
