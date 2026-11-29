@@ -1292,8 +1292,12 @@ impl Columns {
     /// the others.
     pub fn tab_glyph(&self, index: usize) -> crate::list::Glyph {
         use crate::list::Glyph;
+        let page = self
+            .tab_file(index)
+            .is_some_and(|opened| opened.kind == EntryKind::Page);
         match self.tab_kind(index) {
             1 => Glyph::Folder,
+            3 if page => Glyph::FileText,
             3 => Glyph::File,
             5 => Glyph::TerminalWindow,
             7 => Glyph::Gear,
@@ -4757,6 +4761,12 @@ mod tests {
             (columns.tab_glyph(0), columns.tab_glyph(1)),
             (Glyph::Folder, Glyph::House)
         );
+        // A page's tab shows a sheet with lines; any other file's, a plain sheet.
+        columns.select(0, 0).expect("AGENTS");
+        assert_eq!(columns.tab_glyph(1), Glyph::FileText);
+        columns.select_tab(0);
+        columns.select(1, 1).expect("the clip");
+        assert_eq!(columns.tab_glyph(0), Glyph::File);
     }
 
     #[test]

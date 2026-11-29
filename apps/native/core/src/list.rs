@@ -223,7 +223,7 @@ pub fn file_glyph(kind: EntryKind, family: FileFamily) -> Glyph {
         EntryKind::Image => Glyph::Image,
         EntryKind::Video => Glyph::FilmStrip,
         EntryKind::Audio => Glyph::MusicNote,
-        EntryKind::Page => Glyph::File,
+        EntryKind::Page => Glyph::FileText,
         EntryKind::File => match family {
             FileFamily::Code => Glyph::FileCode,
             FileFamily::Archive => Glyph::FileZip,
@@ -663,7 +663,9 @@ mod tests {
     fn a_file_without_a_picture_shows_its_kinds_glyph() {
         let other = FileFamily::Other;
         assert_eq!(file_glyph(EntryKind::Folder, other), Glyph::Folder);
-        assert_eq!(file_glyph(EntryKind::Page, other), Glyph::File);
+        // A page is a sheet with lines, apart from a file of no known kind.
+        assert_eq!(file_glyph(EntryKind::Page, other), Glyph::FileText);
+        assert_eq!(file_glyph(EntryKind::File, other), Glyph::File);
         assert_eq!(
             file_glyph(EntryKind::File, FileFamily::Code),
             Glyph::FileCode

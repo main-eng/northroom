@@ -786,13 +786,13 @@ pub fn file_menu(group: &[File], view: View, desktop: Desktop, language: &str) -
         Entry::item("compress", say(key::MENU_COMPRESS))
             .icon(Glyph::FileZip)
             .enabled(beside == Some(Beside::TakesFiles)),
-        Entry::item("duplicate", say(key::MENU_DUPLICATE)).icon(Glyph::Copy),
+        Entry::item("duplicate", say(key::MENU_DUPLICATE)).icon(Glyph::CopyPlus),
     ]);
-    let mut sending = vec![Entry::item("copy", say(key::MENU_COPY)).icon(Glyph::Clipboard)];
+    let mut sending = vec![Entry::item("copy", say(key::MENU_COPY)).icon(Glyph::Copy)];
     if desktop.shares() {
         sending.push(Entry::item("share", say(key::MENU_SHARE)).icon(Glyph::Export));
     }
-    sending.push(Entry::item("reveal", say(desktop.reveal_words())).icon(Glyph::MagnifyingGlass));
+    sending.push(Entry::item("reveal", say(desktop.reveal_words())).icon(Glyph::ArrowSquareOut));
     let labelling: Vec<Entry> = protection.map(Entry::label).into_iter().collect();
     let groups = [
         opening,
@@ -832,7 +832,7 @@ fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
     if file.folder {
         opening.push(
             Entry::item("new-terminal-inside", say(key::MENU_NEW_TERMINAL))
-                .icon(Glyph::TerminalWindow),
+                .icon(Glyph::TerminalPlus),
         );
     }
     opening
@@ -874,11 +874,11 @@ pub fn background_menu(
     );
     if open {
         entries.extend([
-            Entry::item("new-terminal", say(key::MENU_NEW_TERMINAL)).icon(Glyph::TerminalWindow),
+            Entry::item("new-terminal", say(key::MENU_NEW_TERMINAL)).icon(Glyph::TerminalPlus),
             Entry::separator(),
-            Entry::item("import", say(key::MENU_IMPORT)).icon(Glyph::UploadSimple),
+            Entry::item("import", say(key::MENU_IMPORT)).icon(Glyph::Import),
             Entry::item("paste", say(key::MENU_PASTE))
-                .icon(Glyph::Clipboard)
+                .icon(Glyph::ClipboardPaste)
                 .enabled(clipboard == Clipboard::Files),
         ]);
     }
@@ -911,7 +911,7 @@ fn sort_entry(sorted_by: Option<SortKey>, language: &str) -> Entry {
         strings::text(language, key::MENU_SORT_BY),
         Menu::new("", choices).wide(144.0),
     )
-    .icon(Glyph::ListNumbers)
+    .icon(Glyph::ArrowUpDown)
 }
 
 /// The action of a folder menu entry.
@@ -1217,7 +1217,7 @@ pub fn page_block_menu(kind: &crate::page::BlockKind, language: &str) -> Menu {
     let say = |key: Key| strings::text(language, key);
     let mut entries = vec![
         Entry::item("duplicate", say(key::MENU_DUPLICATE))
-            .icon(Glyph::Copy)
+            .icon(Glyph::CopyPlus)
             .keys(Shortcut::command('d')),
         Entry::item("delete", say(key::MENU_DELETE))
             .icon(Glyph::Trash)
@@ -1297,7 +1297,7 @@ pub fn sessions_menu(
         START_TERMINAL_ENTRY,
         strings::text(language, key::MENU_NEW_TERMINAL),
     )
-    .icon(Glyph::TerminalWindow)
+    .icon(Glyph::TerminalPlus)
     .keys(START_TERMINAL_KEYS)
     // The button beside the sessions button starts one; the entry only keeps ⌘N working
     // while the menu is open.
@@ -2305,10 +2305,14 @@ mod tests {
             ]
         );
         assert!(separators_are_tidy(&open));
+        // Each entry has a picture of its own: Import and Paste, New page, folder and session.
+        let icons: Vec<Glyph> = open.entries.iter().filter_map(|entry| entry.icon).collect();
+        let distinct: std::collections::HashSet<Glyph> = icons.iter().copied().collect();
+        assert_eq!(icons.len(), distinct.len());
         let paste = open.find("paste").expect("paste");
         assert_eq!(
             (paste.enabled, paste.shortcut.as_str(), paste.icon),
-            (true, "", Some(Glyph::Clipboard))
+            (true, "", Some(Glyph::ClipboardPaste))
         );
         let nothing_to_paste = background_menu(None, Clipboard::Other, View::Columns, None, "en");
         assert!(
@@ -2318,7 +2322,7 @@ mod tests {
         let terminal = open.find("new-terminal").expect("new terminal");
         assert_eq!(
             (terminal.submenu.is_none(), terminal.icon),
-            (true, Some(Glyph::TerminalWindow)),
+            (true, Some(Glyph::TerminalPlus)),
             "one kind of terminal, with nothing to choose"
         );
         assert_eq!(open.min_width, 176.0);
@@ -2547,7 +2551,7 @@ mod tests {
                 duplicate.key.as_str(),
                 duplicate.held
             ),
-            (Some(Glyph::Copy), "⌘D", "d", COMMAND)
+            (Some(Glyph::CopyPlus), "⌘D", "d", COMMAND)
         );
         assert_eq!(
             (delete.icon, delete.shortcut.as_str(), delete.held),

@@ -57,7 +57,7 @@ fn rows(computer: &Seen, language: &str) -> Vec<Entry> {
             format!("{START_ENTRY}{}", computer.key),
             strings::text(language, key::MENU_NEW_TERMINAL),
         )
-        .icon(Glyph::TerminalWindow),
+        .icon(Glyph::TerminalPlus),
     );
     rows.extend(computer.sessions.iter().map(|session| {
         let id = format!("{SESSION_ENTRY}{}:{}", computer.key, session.id);
