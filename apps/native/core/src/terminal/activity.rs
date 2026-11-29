@@ -230,6 +230,8 @@ pub struct Changes {
     pub conversation_folder: Option<String>,
     /// What the hook said the agent asks the person, last.
     pub asked: Option<Asked>,
+    /// What the hook said the agent said as its turn ended, last (`hook_text`).
+    pub said: Option<String>,
 }
 
 /// What a session that needs the person asks them, as its program reported it. Every text is
@@ -283,8 +285,8 @@ fn one_line(text: &str) -> Option<String> {
 }
 
 /// `text` as the JSON string it was cut from reads: each escape as the character it stands
-/// for, a line end or tab as a space, and an escape that is cut short left out.
-fn unescaped(text: &str) -> String {
+/// for, a line end as `line_end`, a tab as a space, and an escape that is cut short left out.
+fn unescaped(text: &str, line_end: char) -> String {
     let mut read = String::with_capacity(text.len());
     let mut letters = text.chars();
     while let Some(letter) = letters.next() {
@@ -293,7 +295,8 @@ fn unescaped(text: &str) -> String {
             continue;
         }
         match letters.next() {
-            Some('n' | 't' | 'r' | 'b' | 'f') => read.push(' '),
+            Some('n') => read.push(line_end),
+            Some('t' | 'r' | 'b' | 'f') => read.push(' '),
             Some('u') => {
                 let code: String = letters.by_ref().take(4).collect();
                 read.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
@@ -307,7 +310,35 @@ fn unescaped(text: &str) -> String {
 
 /// A hook's text, read out of the JSON it was given, as one line to show.
 fn hook_line(text: &str) -> Option<String> {
-    one_line(&unescaped(text))
+    one_line(&unescaped(text, ' '))
+}
+
+/// The most of what an agent said that is kept.
+const SAID_MAX_CHARS: usize = 1200;
+
+/// A hook's text, read out of the JSON it was given, as the lines it was written in: each line
+/// without control characters, with runs of spaces as one, and the empty ones left out. `None`
+/// when nothing is left.
+fn hook_text(text: &str) -> Option<String> {
+    let read = unescaped(text, '\n');
+    // A text cut between the bytes of a character ends in the replacement character.
+    let read: String = read
+        .trim_end_matches('\u{fffd}')
+        .chars()
+        .take(SAID_MAX_CHARS)
+        .collect();
+    let lines: Vec<String> = read
+        .lines()
+        .map(|line| {
+            let spaced: String = line
+                .chars()
+                .map(|letter| if letter.is_control() { ' ' } else { letter })
+                .collect();
+            spaced.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// An OSC longer than this is not a title or notification, so the rest is skipped.
@@ -321,6 +352,8 @@ const SESSION_FOLDER_PREFIX: &str = "northroom;session-dir=";
 const ALLOW_PREFIX: &str = "northroom;allow=";
 const QUESTION_PREFIX: &str = "northroom;question=";
 const NOTICE_PREFIX: &str = "northroom;notice=";
+/// The start of what the agent said as its turn ended.
+const SAID_PREFIX: &str = "northroom;said=";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parser {
@@ -419,14 +452,16 @@ impl Signals {
     }
 }
 
-/// What Northroom's hook reported in one OSC 6973: an activity, what the agent asks, or the
-/// agent's conversation and its folder. An id or folder that is not one is left out, and so is
-/// a question with nothing to show.
+/// What Northroom's hook reported in one OSC 6973: an activity, what the agent asks, what it
+/// said as its turn ended, or its conversation and its folder. An id or folder that is not one
+/// is left out, and so is a question or a saying with nothing to show.
 fn read_hook(text: &str, changes: &mut Changes) {
     if let Some(activity) = text.strip_prefix(ACTIVITY_PREFIX).and_then(Activity::named) {
         changes.activity = Some(activity);
     } else if let Some(asked) = read_asked(text) {
         changes.asked = Some(asked);
+    } else if let Some(said) = text.strip_prefix(SAID_PREFIX) {
+        changes.said = hook_text(said);
     } else if let Some(id) = text
         .strip_prefix(SESSION_PREFIX)
         .filter(|id| crate::terminal::resume::is_conversation_id(id))
@@ -502,6 +537,8 @@ pub struct Session {
     left: Vec<Resumable>,
     /// What the program asks the person. Kept only while the session needs them.
     asked: Option<Asked>,
+    /// What the agent said as its last turn ended. Kept until it works again or leaves.
+    said: Option<String>,
 }
 
 impl Default for Session {
@@ -519,6 +556,7 @@ impl Default for Session {
             launched: Launched::default(),
             left: Vec::new(),
             asked: None,
+            said: None,
         }
     }
 }
@@ -531,7 +569,24 @@ impl Session {
         let before = (self.activity, self.asked.clone());
         self.observe_activity(changes, watched);
         self.hear_asked(changes);
+        self.hear_said(changes);
         before != (self.activity, self.asked.clone())
+    }
+
+    /// Keeps what `changes` says the agent said as its turn ended, and forgets it once the agent
+    /// works again.
+    fn hear_said(&mut self, changes: &Changes) {
+        if self.activity == Activity::Working {
+            self.said = None;
+        } else if let Some(said) = &changes.said {
+            self.said = Some(said.clone());
+        }
+    }
+
+    /// What the agent said as its last turn ended, one line of it per line; `None` while it
+    /// works, and for a program that reports none.
+    pub fn said(&self) -> Option<&str> {
+        self.said.as_deref()
     }
 
     /// Applies the conversation, title and activity `changes` reports.
@@ -635,6 +690,7 @@ impl Session {
         }
         self.agent = agent;
         self.asked = None;
+        self.said = None;
         self.hooked = false;
         self.title_working = false;
         if agent.is_none() && !self.ended {
@@ -1101,6 +1157,50 @@ mod tests {
             (session.activity, session.asked()),
             (Activity::NeedsYou, None)
         );
+    }
+
+    #[test]
+    fn what_an_agent_said_is_kept_from_its_turn_s_end_until_it_works_again() {
+        use crate::terminal::agent::Agent;
+        let mut signals = Signals::default();
+        let mut hear = |session: &mut Session, said: &str| {
+            let changes = signals.observe(&format!("\u{1b}]6973;northroom;{said}\u{7}"));
+            session.observe(&changes, false);
+        };
+        let mut session = Session::default();
+        session.runs(Some(Agent::Claude), true);
+        hear(&mut session, "activity=working");
+        assert_eq!(session.said(), None);
+        // The JSON's escapes are read; each line is tidied and an empty one is left out.
+        hear(&mut session, "activity=finished");
+        hear(
+            &mut session,
+            r#"said=## Done\n\n  The \"login\"\tform   is fixed.\n- 2 tests\u00e9\"#,
+        );
+        assert_eq!(
+            session.said(),
+            Some("## Done\nThe \"login\" form is fixed.\n- 2 testsé")
+        );
+        // Looking at the session keeps it.
+        session.seen();
+        assert_eq!(
+            (session.activity, session.said().is_some()),
+            (Activity::Idle, true)
+        );
+        // Nothing to show changes nothing, and a long one is cut.
+        hear(&mut session, r"said= \n ");
+        assert!(session
+            .said()
+            .is_some_and(|said| said.starts_with("## Done")));
+        hear(&mut session, &format!("said={}", "x".repeat(2000)));
+        assert_eq!(session.said().map(|said| said.chars().count()), Some(1200));
+        // The next turn starts without it, and so does another agent.
+        hear(&mut session, "activity=working");
+        assert_eq!(session.said(), None);
+        hear(&mut session, "activity=finished");
+        hear(&mut session, "said=Done");
+        session.runs(None, false);
+        assert_eq!(session.said(), None);
     }
 
     #[test]

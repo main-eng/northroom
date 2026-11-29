@@ -1,6 +1,7 @@
-//! A glance at a session from the sessions menu: while its row is highlighted, the last lines
-//! its terminal shows, on a small panel beside the menu. The panel takes no pointer or keys. A
-//! shell draws the lines in `FONT` at `line_frame`, on the menu's own surface at `place`.
+//! A glance at a session from the sessions menu: while its row is highlighted, a small panel
+//! beside the menu shows what its agent said as its last turn ended, or, while the agent works
+//! and for any other program, the last lines its terminal shows. The panel takes no pointer or
+//! keys. A shell draws the lines in `FONT` at `line_frame`, on the menu's own surface at `place`.
 
 use crate::board::card::Font;
 use crate::board::Frame;
@@ -62,25 +63,109 @@ pub fn last_lines(rows: &[String], columns: usize) -> Vec<String> {
     lines
 }
 
+/// One line of what an agent said, without the marks Markdown puts around its words: a
+/// heading's hashes, and the asterisks, underscores and backticks of emphasis and code. Empty
+/// for a line that only rules off a table or a section.
+fn plain(line: &str) -> String {
+    let words = line.trim_start_matches('#').trim();
+    if !words.is_empty() && words.chars().all(|letter| "-=|: ".contains(letter)) {
+        return String::new();
+    }
+    words.replace("**", "").replace("__", "").replace('`', "")
+}
+
+/// `word`'s start that fits `columns`, at least one character, and the rest.
+fn split_word(word: &str, columns: usize) -> (&str, &str) {
+    let mut taken = 0;
+    for (at, letter) in word.char_indices() {
+        taken += letter.width().unwrap_or(0);
+        if taken > columns && at > 0 {
+            return word.split_at(at);
+        }
+    }
+    (word, "")
+}
+
+/// `line` as lines no wider than `columns`, broken between words; a word wider than a line is
+/// broken inside.
+fn wrapped(line: &str, columns: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for mut word in line.split_whitespace() {
+        loop {
+            let used = if current.is_empty() {
+                0
+            } else {
+                current.width() + 1
+            };
+            if used + word.width() <= columns {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(word);
+                break;
+            }
+            if current.is_empty() {
+                let (start, rest) = split_word(word, columns);
+                lines.push(start.to_owned());
+                word = rest;
+                if word.is_empty() {
+                    break;
+                }
+            } else {
+                lines.push(std::mem::take(&mut current));
+            }
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+/// The first `LINES` lines of what an agent `said`, as plain words wrapped to `columns`; the
+/// last ends in "…" when more follows.
+pub fn said_lines(said: &str, columns: usize) -> Vec<String> {
+    let mut all = said
+        .lines()
+        .map(plain)
+        .flat_map(|line| wrapped(&line, columns));
+    let mut lines: Vec<String> = all.by_ref().take(LINES).collect();
+    if all.next().is_some() {
+        if let Some(last) = lines.last_mut() {
+            *last = cut(&format!("{last} …"), columns);
+        }
+    }
+    lines
+}
+
 /// How many columns of text `advance` wide fit the panel.
 fn columns_for(advance: f64) -> usize {
     ((WIDTH - 2.0 * PADDING) / advance).floor() as usize
 }
 
-/// The glance at terminal file `file`'s session: the last lines its screen shows now. Empty
-/// when no session runs there or its screen is blank.
+/// The glance at terminal file `file`'s session: what its agent said as its last turn ended
+/// (`said_lines`), or else the last lines its screen shows now. Empty when no session runs
+/// there or it has nothing to show.
 pub fn shown(file: &str) -> Vec<String> {
-    let screen = crate::app()
-        .sessions
-        .relock()
-        .get(file)
-        .and_then(crate::terminal::Terminal::remote_screen);
+    let columns = columns_for(crate::text::typeset::width("0", FONT));
+    let (said, screen) = {
+        let sessions = crate::app().sessions.relock();
+        let terminal = sessions.get(file);
+        (
+            terminal.and_then(crate::terminal::Terminal::said),
+            terminal.and_then(crate::terminal::Terminal::remote_screen),
+        )
+    };
+    if let Some(said) = said {
+        return said_lines(&said, columns);
+    }
     let rows: Vec<String> = screen
         .iter()
         .flat_map(|screen| &screen.rows)
         .map(|row| text_of(row))
         .collect();
-    last_lines(&rows, columns_for(crate::text::typeset::width("0", FONT)))
+    last_lines(&rows, columns)
 }
 
 /// Where a glance of `lines` lines goes in a window `window` wide and tall, for a row whose top
@@ -157,6 +242,42 @@ mod tests {
         assert_eq!(last_lines(&rows(&["abcdefgh", "ok"]), 4), ["abc…", "ok"]);
         // Geist Mono's 6.6 pt advance at 11 pt.
         assert_eq!(columns_for(6.6), 45);
+    }
+
+    #[test]
+    fn what_an_agent_said_is_shown_as_plain_words_wrapped_to_the_panel() {
+        let said = "## Done\nThe **login** form is `fixed` and __checked__.\n|---|:--|\n---\n- 2 tests added";
+        assert_eq!(
+            said_lines(said, 20),
+            [
+                "Done",
+                "The login form is",
+                "fixed and checked.",
+                "- 2 tests added"
+            ]
+        );
+        // A line breaks between words, and a word wider than the panel inside it.
+        assert_eq!(wrapped("ab cd ef", 5), ["ab cd", "ef"]);
+        assert_eq!(wrapped("abcdefgh ij", 5), ["abcde", "fgh", "ij"]);
+        assert_eq!(wrapped("exact", 5), ["exact"]);
+        assert_eq!(wrapped("  ", 5), Vec::<String>::new());
+        // A wide character takes two columns.
+        assert_eq!(wrapped("日本語のテキスト", 6), ["日本語", "のテキ", "スト"]);
+        // Only the start is shown, and it says when more follows.
+        let long: String = (1..=12).map(|line| format!("line {line}\n")).collect();
+        let lines = said_lines(&long, 40);
+        assert_eq!(lines.len(), LINES);
+        assert_eq!(
+            (lines[0].as_str(), lines[7].as_str()),
+            ("line 1", "line 8 …")
+        );
+        let full: String = (1..=9).map(|_| "abcde\n").collect();
+        assert_eq!(
+            said_lines(&full, 5).last().map(String::as_str),
+            Some("abcd…")
+        );
+        assert_eq!(said_lines("one\ntwo", 40), ["one", "two"]);
+        assert_eq!(said_lines("---", 40), Vec::<String>::new());
     }
 
     #[test]

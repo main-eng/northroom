@@ -25,8 +25,8 @@ pub fn quote_shell_word(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// The hook Claude Code runs on each event. It writes the activity, and what a waiting agent
-/// asks, to the agent's terminal as escape sequences the core reads and the screen ignores, so
+/// The hook Claude Code runs on each event. It writes the activity, what a waiting agent asks,
+/// and what the agent said as its turn ended, to the agent's terminal as escape sequences the core reads and the screen ignores, so
 /// no socket or port is needed, and does nothing outside a Northroom terminal. What it asks is
 /// sent as the pieces Claude Code gave, which the core puts into words (`activity::Asked`). Claude Code runs hooks without a terminal, so
 /// the hook uses the terminal of its nearest ancestor that has one. It prints nothing for
@@ -60,6 +60,8 @@ pub fn activity_hook_script() -> String {
         "}",
         "# One line of what was read: no control characters, and no longer than a row shows.",
         r"clean() { tr -d '\000-\037\177' | cut -b1-400; }",
+        "# The start of what the agent said, enough to fill a glance at its session.",
+        r"lead() { tr -d '\000-\037\177' | cut -b1-1200; }",
         "case \"$1\" in",
         "  SessionStart) activity=idle ;;",
         "  UserPromptSubmit) activity=working ;;",
@@ -99,6 +101,10 @@ pub fn activity_hook_script() -> String {
         "  PreToolUse) [ \"$activity\" != needs-you ] || asked=\"question=$(field question | clean)\" ;;",
         "esac",
         "[ -z \"$asked\" ] || printf '\\033]6973;northroom;%s\\007' \"$asked\" > \"$terminal\" 2>/dev/null",
+        "# What the agent said as its turn ended.",
+        "said=",
+        "[ \"$1\" != Stop ] || said=$(field last_assistant_message | lead)",
+        "[ -z \"$said\" ] || printf '\\033]6973;northroom;said=%s\\007' \"$said\" > \"$terminal\" 2>/dev/null",
         "# The conversation and its folder, so a relaunch can resume it (terminal::resume).",
         "session=$(field session_id | tr -d '\\007\\033')",
         "folder=$(field cwd | tr -d '\\007\\033')",
@@ -484,6 +490,36 @@ mod tests {
             (working.activity, working.asked),
             (Some(Activity::Working), None)
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_turn_that_ends_says_what_the_agent_said() {
+        let directory = tempfile::tempdir().expect("directory");
+        let ended = |input: &str| {
+            let said = report_changes(directory.path(), "Stop", input, TerminalContext::Northroom);
+            assert_eq!(said.activity, Some(Activity::Finished), "{input}");
+            said.said
+        };
+        assert_eq!(
+            ended(
+                r###"{"session_id":"s","last_assistant_message":"## Done\n\nThe \"login\" form is fixed.\n- 2 tests added","stop_hook_active":false}"###
+            )
+            .as_deref(),
+            Some("## Done\nThe \"login\" form is fixed.\n- 2 tests added")
+        );
+        // Only the start of a long message is sent.
+        let long = format!(r#"{{"last_assistant_message":"{}"}}"#, "word ".repeat(2000));
+        assert_eq!(ended(&long).map(|said| said.len()), Some(1199));
+        // A turn that ended without words says nothing, and so does any other event.
+        assert_eq!(ended(r#"{"session_id":"s"}"#), None);
+        let working = report_changes(
+            directory.path(),
+            "PostToolUse",
+            r#"{"tool_name":"Bash","last_assistant_message":"x"}"#,
+            TerminalContext::Northroom,
+        );
+        assert_eq!(working.said, None);
     }
 
     #[test]

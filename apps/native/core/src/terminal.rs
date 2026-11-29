@@ -591,6 +591,12 @@ impl Terminal {
         state.session.asked().map(|asked| asked.words(language))
     }
 
+    /// What the agent said as its last turn ended (`activity::Session::said`).
+    pub fn said(&self) -> Option<String> {
+        let state = self.shared.state.relock();
+        state.session.said().map(str::to_owned)
+    }
+
     fn modes(&self) -> Modes {
         self.shared
             .engine()

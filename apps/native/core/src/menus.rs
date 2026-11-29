@@ -156,8 +156,8 @@ pub struct Entry {
     /// The entry id run by an X at the row's far end while the row is highlighted; a session's row
     /// uses it to end the session. Empty for no X.
     pub ends: String,
-    /// The terminal file whose last lines show beside the menu while the row is highlighted
-    /// (`sessions::peek`). Empty for none.
+    /// The terminal file whose session is glanced at beside the menu while the row is
+    /// highlighted (`sessions::peek`). Empty for none.
     pub peek: String,
 }
 
@@ -225,7 +225,8 @@ impl Entry {
         self
     }
 
-    /// Shows terminal file `file`'s last lines beside the menu while the row is highlighted.
+    /// Shows a glance at terminal file `file`'s session beside the menu while the row is
+    /// highlighted.
     pub fn peeking(mut self, file: impl Into<String>) -> Self {
         self.peek = file.into();
         self
@@ -1341,7 +1342,7 @@ pub fn sessions_menu(
 /// A session's row under `group`'s heading, with the group's dot. A session that needs the
 /// person or is working has a second line (`sessions::detail_of`): what it asks when it said,
 /// else its folder, agent and terminal. An idle one is a single line with its folder after its
-/// name. While the row is highlighted the menu shows the terminal's last lines beside it.
+/// name. While the row is highlighted the menu shows a glance at the session beside it.
 fn session_row(
     session: &crate::sessions::Running,
     group: crate::terminal::activity::Activity,

@@ -2,8 +2,8 @@
 //! column's folder (`sessions::ffi::listed_sessions`), the ones that need the person first. A
 //! row shows the session's mark with its activity, as a terminal's tab does, then the task it
 //! reports. A press shows the session beside the columns; the X on the row under the pointer
-//! ends it, and that row's terminal shows its last lines beside the list, as a row of the
-//! sessions menu does (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
+//! ends it, and that row's session is glanced at beside the list (what its agent said last, or
+//! its terminal's last lines), as a row of the sessions menu is (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
 //! (`window::sessions_list_height`).
 
 use super::rename::Said;
@@ -45,11 +45,11 @@ pub struct Sessions {
     /// The row under the pointer, which shows its X, and whether the pointer is on that X.
     pointed: Option<usize>,
     over_end: bool,
-    /// The last lines of the pointed row's terminal, unless the tab already shows it.
+    /// The glance at the pointed row's session (`peek::shown`), unless the tab already shows it.
     peek: Option<Peek>,
 }
 
-/// A terminal's last lines, shown beside the list while the pointer is on its row.
+/// The glance at a session, shown beside the list while the pointer is on its row.
 struct Peek {
     /// The terminal file.
     file: String,

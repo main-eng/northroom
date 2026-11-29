@@ -2,8 +2,8 @@
 //! (`nr_menu_layout`), handles keys and hover (`nr_menu_key`, `nr_menu_hover`) and places it
 //! (`nr_menu_place`). This module draws it on the popover surface with a 1 px border and 10 px
 //! corners, including submenus, the field, ticks, shortcuts and the core's entrance and exit.
-//! While a lit row names a terminal (`Entry::peek`), its last lines show on a panel beside the
-//! menu, read and placed by the core (`sessions::peek`).
+//! While a lit row names a terminal (`Entry::peek`), a glance at its session shows on a panel
+//! beside the menu, read and placed by the core (`sessions::peek`).
 //!
 //! As in GPUI Kit's popover and dialog, open menus share one deferred layer at the window
 //! origin. Each panel's hitbox blocks the pointer from what is under it, as AppKit's menu window
@@ -43,8 +43,8 @@ pub type Again = Rc<dyn Fn(&mut App) -> Menu>;
 /// How far a context menu opens from the pointer.
 const CONTEXT_GAP: f64 = 2.0;
 
-/// A terminal's last lines, shown beside the menu while the row that names it is lit
-/// (`Entry::peek`).
+/// The glance at a terminal's session, shown beside the menu while the row that names it is
+/// lit (`Entry::peek`).
 struct Peek {
     /// The terminal file.
     file: String,
@@ -53,7 +53,7 @@ struct Peek {
     _follow: Task<()>,
 }
 
-/// Draws a terminal's last `lines` (`peek::shown`) on a menu's surface beside `beside`, the
+/// Draws the `lines` of a glance at a session (`peek::shown`) on a menu's surface beside `beside`, the
 /// frame of what holds the row that names the terminal, level with that row's top (`row_top`),
 /// in the muted colour. Nothing is drawn where the core finds no room (`peek::place`).
 pub fn draw_peek_beside(
