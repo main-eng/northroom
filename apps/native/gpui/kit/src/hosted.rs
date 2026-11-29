@@ -415,6 +415,8 @@ mod mac {
     /// A native view under the GPUI view, placed where a hole is cut.
     pub struct HostedView {
         view: Id,
+        /// GPUI's view, which takes the keys back when this view goes away holding them.
+        above: Id,
         layer: Id,
         /// The last frame set, in window points from the top left.
         shown: Option<Bounds<Pixels>>,
@@ -453,6 +455,7 @@ mod mac {
                 Self::put_below(view, above);
                 Self {
                     view,
+                    above,
                     layer,
                     shown: None,
                     number: numbered(),
@@ -478,6 +481,7 @@ mod mac {
                 Self::put_below(view, above);
                 Self {
                     view,
+                    above,
                     layer,
                     shown: None,
                     number: numbered(),
@@ -600,11 +604,40 @@ mod mac {
         });
     }
 
+    impl HostedView {
+        /// Makes GPUI's view the window's first responder if this view or one inside it (a live
+        /// page's web view) is. A screen closed by a key or a notification, with no press on
+        /// GPUI's view, would otherwise leave AppKit sending every key to a view no longer shown,
+        /// so nothing in the window could be typed into until the next press.
+        fn give_back_keys(&self) {
+            // SAFETY: live views and their window, on the main thread.
+            unsafe {
+                let window: Id = msg_send![self.view, window];
+                if window.is_null() {
+                    return;
+                }
+                let keys: Id = msg_send![window, firstResponder];
+                if keys.is_null() {
+                    return;
+                }
+                let is_view: Bool = msg_send![keys, isKindOfClass: class!(NSView)];
+                if !is_view.as_bool() {
+                    return;
+                }
+                let inside: Bool = msg_send![keys, isDescendantOf: self.view];
+                if inside.as_bool() {
+                    let _: Bool = msg_send![window, makeFirstResponder: self.above];
+                }
+            }
+        }
+    }
+
     impl Drop for HostedView {
         /// The view stays under GPUI's view until the frames that showed it are off screen
         /// (`let_go_retired`), because a screen is dropped before the frame without it is drawn.
         fn drop(&mut self) {
             crate::platform::forget_hosted(&crate::platform::hosted_element(self.number));
+            self.give_back_keys();
             RETIRED.with(|retired| {
                 retired.borrow_mut().push(Retired {
                     view: self.view,

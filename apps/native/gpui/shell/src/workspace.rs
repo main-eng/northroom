@@ -514,6 +514,18 @@ impl Workspace {
         }
     }
 
+    /// Whether the open file is a live page whose screen has GPUI focus, so its web view may
+    /// hold AppKit focus.
+    fn page_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.opened.as_ref().is_some_and(|opened| {
+            matches!(opened.kind, NrOpenedViewKind::Html)
+                && opened
+                    .screen
+                    .keys(cx)
+                    .is_some_and(|keys| keys.is_focused(window))
+        })
+    }
+
     /// Logs the first frame once, for window-time and checks.
     fn note_first_frame(&mut self) {
         if !self.first_drawn {
@@ -535,6 +547,12 @@ impl Render for Workspace {
             window.focus(&self.focus, cx);
         }
         self.sync(window, cx);
+        // AppKit focus follows GPUI focus: only a live page whose screen has GPUI focus keeps
+        // the keys on its web view (`hosted_input`). Checked after the sync, which may have replaced the
+        // page.
+        if !self.page_has_keys(window, cx) {
+            kit::hosted_input::keep_keys(window);
+        }
         let laid = self.layout(window);
         self.place_screens(&laid, cx);
         // Back to front: folder, columns and shown file, settings, title bar (or the first

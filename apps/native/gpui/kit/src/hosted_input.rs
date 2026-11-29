@@ -8,7 +8,11 @@
 //! follows GPUI focus (`follow_focus`).
 
 #[cfg(target_os = "macos")]
-pub use mac::{Forward, follow_focus};
+pub use mac::{Forward, follow_focus, keep_keys};
+
+/// No AppKit focus to keep outside macOS.
+#[cfg(not(target_os = "macos"))]
+pub fn keep_keys(_: &gpui::Window) {}
 
 /// No AppKit focus to sync outside macOS.
 #[cfg(not(target_os = "macos"))]
@@ -108,6 +112,27 @@ mod mac {
                 }
             }
             let _: Bool = msg_send![ns_window, makeFirstResponder: to];
+        }
+    }
+
+    /// Makes GPUI's view the first responder of `window` unless it already is. The window calls
+    /// this on every draw while no hosted view's screen has GPUI focus, so AppKit focus can
+    /// never stay on a hosted view (or on the window, after one is removed) while GPUI focus is
+    /// elsewhere: every key would go there, and nothing in the window could be typed into.
+    pub fn keep_keys(window: &Window) {
+        let Some(gpui) = gpui_view(window) else {
+            return;
+        };
+        // SAFETY: GPUI's live view and its window, used on the main thread.
+        unsafe {
+            let ns_window: Id = msg_send![gpui, window];
+            if ns_window.is_null() {
+                return;
+            }
+            let keys: Id = msg_send![ns_window, firstResponder];
+            if keys != gpui {
+                let _: Bool = msg_send![ns_window, makeFirstResponder: gpui];
+            }
         }
     }
 
