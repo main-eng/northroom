@@ -76,10 +76,32 @@ impl Workspace {
             first_drawn: false,
             subscriptions: Vec::new(),
         };
+        let menus = workspace.overlay.menus.clone();
+        workspace.subscriptions.push(cx.subscribe_in(
+            &menus,
+            window,
+            |_, _, _: &kit::menu::Closed, window, cx| Self::menus_closed(window, cx),
+        ));
         workspace.listen(&bar, window, cx);
         workspace.listen(&columns, window, cx);
         workspace.sync(window, cx);
         workspace
+    }
+
+    /// The menus closed. Unless another opened in their place, a row marked for its menu lets
+    /// go of the mark (`nr_rows_context_end`). This waits for the press that closed them to be
+    /// handled, since a right click on another row closes one menu and opens the next.
+    fn menus_closed(window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity();
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                if workspace.overlay.menus.read(cx).is_open() {
+                    return;
+                }
+                northroom_core::window::ffi::nr_rows_context_end();
+                workspace.changed(window, cx);
+            });
+        });
     }
 
     /// Subscribes to `screen`'s asks.

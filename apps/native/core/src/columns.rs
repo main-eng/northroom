@@ -2624,6 +2624,22 @@ impl Columns {
         Ok(group)
     }
 
+    /// The menu a right click opened has closed. A row a column marked for its menu while
+    /// another row was open (`select_alone`) lets go of the mark, so the open row shows
+    /// selected again.
+    pub fn end_context(&mut self) {
+        let mut let_go = false;
+        for shown in &mut self.tab_mut().columns {
+            if shown.selected.is_some() && !shown.chosen.ids.is_empty() {
+                shown.chosen.ids.clear();
+                let_go = true;
+            }
+        }
+        if let_go {
+            self.revision += 1;
+        }
+    }
+
     /// Whether `row` of `table` is a file, not a placeholder or past the rows.
     fn is_file_row(&self, table: Table, row: usize) -> bool {
         match table {
@@ -4762,6 +4778,26 @@ mod tests {
             (1, None)
         );
         assert!(columns.table_selection(Table::Column(0)).rows.is_empty());
+    }
+
+    #[test]
+    fn the_open_row_shows_again_once_a_rows_menu_closes() {
+        let (_root, _metadata, mut columns) = columns();
+        columns.select(0, 2).expect("Films");
+        columns
+            .context_rows(Table::Column(0), Some(0))
+            .expect("AGENTS");
+        assert_eq!(columns.table_selection(Table::Column(0)).rows, [0]);
+        columns.end_context();
+        assert_eq!(columns.table_selection(Table::Column(0)).rows, [2]);
+        assert_eq!(columns.columns().len(), 2, "Films stays open");
+        // With nothing open in the column, the right-clicked row stays selected.
+        columns.settle(0);
+        columns
+            .context_rows(Table::Column(0), Some(0))
+            .expect("AGENTS");
+        columns.end_context();
+        assert_eq!(columns.table_selection(Table::Column(0)).rows, [0]);
     }
 
     #[test]

@@ -853,6 +853,12 @@ pub extern "C" fn nr_rows_context(table_number: i64, row: i64) -> NrRows {
     lend_rows(rows, None)
 }
 
+/// The menu a right click opened has closed (`Columns::end_context`).
+#[no_mangle]
+pub extern "C" fn nr_rows_context_end() {
+    with_columns(|columns| columns.end_context());
+}
+
 /// The column list commands act in: the shown folder, or a folder expanded in place that a menu
 /// or key targeted (`Columns::list_command_column`).
 #[no_mangle]
