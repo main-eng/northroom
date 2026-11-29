@@ -86,41 +86,62 @@ fn split_word(word: &str, columns: usize) -> (&str, &str) {
     (word, "")
 }
 
+/// Lines being filled with words, none wider than `columns`.
+struct Wrapping {
+    lines: Vec<String>,
+    /// The line being filled.
+    current: String,
+    columns: usize,
+}
+
+impl Wrapping {
+    /// Whether `word` fits on the line being filled, after a space when the line holds words.
+    fn fits(&self, word: &str) -> bool {
+        let used = if self.current.is_empty() {
+            0
+        } else {
+            self.current.width() + 1
+        };
+        used + word.width() <= self.columns
+    }
+
+    /// Takes `word`: on the line being filled when it fits there, else on the next; a word
+    /// wider than a line is broken inside (`split_word`).
+    fn take(&mut self, mut word: &str) {
+        if !self.fits(word) && !self.current.is_empty() {
+            self.lines.push(std::mem::take(&mut self.current));
+        }
+        // The line is empty here, so a word that does not fit is wider than a line.
+        while !self.fits(word) {
+            let (start, rest) = split_word(word, self.columns);
+            self.lines.push(start.to_owned());
+            word = rest;
+        }
+        if word.is_empty() {
+            return;
+        }
+        if !self.current.is_empty() {
+            self.current.push(' ');
+        }
+        self.current.push_str(word);
+    }
+}
+
 /// `line` as lines no wider than `columns`, broken between words; a word wider than a line is
 /// broken inside.
 fn wrapped(line: &str, columns: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for mut word in line.split_whitespace() {
-        loop {
-            let used = if current.is_empty() {
-                0
-            } else {
-                current.width() + 1
-            };
-            if used + word.width() <= columns {
-                if !current.is_empty() {
-                    current.push(' ');
-                }
-                current.push_str(word);
-                break;
-            }
-            if current.is_empty() {
-                let (start, rest) = split_word(word, columns);
-                lines.push(start.to_owned());
-                word = rest;
-                if word.is_empty() {
-                    break;
-                }
-            } else {
-                lines.push(std::mem::take(&mut current));
-            }
-        }
+    let mut wrapping = Wrapping {
+        lines: Vec::new(),
+        current: String::new(),
+        columns,
+    };
+    for word in line.split_whitespace() {
+        wrapping.take(word);
     }
-    if !current.is_empty() {
-        lines.push(current);
+    if !wrapping.current.is_empty() {
+        wrapping.lines.push(wrapping.current);
     }
-    lines
+    wrapping.lines
 }
 
 /// The first `LINES` lines of what an agent `said`, as plain words wrapped to `columns`; the

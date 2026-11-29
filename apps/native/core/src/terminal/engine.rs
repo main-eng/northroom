@@ -693,30 +693,44 @@ fn watch_foreground(pty: &tty::Pty, shared: &Arc<Shared>) {
     };
     let shell = i32::try_from(pty.child().id()).unwrap_or_default();
     let shared = Arc::downgrade(shared);
-    let watching = move || {
-        let started = Instant::now();
-        let mut starting = true;
-        loop {
-            std::thread::sleep(if starting {
-                STARTING_EVERY
-            } else {
-                FOREGROUND_EVERY
-            });
-            let Some(shared) = shared.upgrade() else {
-                return;
-            };
-            let seen = look_at_foreground(&shared, terminal.as_raw_fd(), shell);
-            if !seen.alive {
-                return;
-            }
-            starting = starting && !seen.at_prompt && started.elapsed() < STARTING_MOST;
-        }
-    };
+    let watching = move || follow_foreground(&shared, terminal.as_raw_fd(), shell);
     if let Err(error) = std::thread::Builder::new()
         .name("northroom-terminal-foreground".into())
         .spawn(watching)
     {
         eprintln!("terminal\tthe foreground is looked at only as output comes: {error}");
+    }
+}
+
+/// How long to wait between looks: `STARTING_EVERY` while the shell is `starting`, then
+/// `FOREGROUND_EVERY`.
+#[cfg(unix)]
+fn foreground_pause(starting: bool) -> Duration {
+    if starting {
+        STARTING_EVERY
+    } else {
+        FOREGROUND_EVERY
+    }
+}
+
+/// Looks at the foreground of the terminal whose app side is `terminal`, with `shell` as the
+/// shell's process, again and again (`look_at_foreground`) until the session (`shared`) or its
+/// shell is gone. The shell counts as starting until it first waits at its prompt, or
+/// `STARTING_MOST` has passed.
+#[cfg(unix)]
+fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::RawFd, shell: i32) {
+    let started = Instant::now();
+    let mut starting = true;
+    loop {
+        std::thread::sleep(foreground_pause(starting));
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        let seen = look_at_foreground(&shared, terminal, shell);
+        if !seen.alive {
+            return;
+        }
+        starting = starting && !seen.at_prompt && started.elapsed() < STARTING_MOST;
     }
 }
 

@@ -810,20 +810,22 @@ impl Menus {
             _follow: cx.spawn_in(window, async move |menus, cx| {
                 loop {
                     cx.background_executor().timer(PEEK_EVERY).await;
-                    let read = menus.update(cx, |menus, cx| {
-                        let Some(peek) = &mut menus.peek else { return };
-                        let now = peek::shown(&peek.file);
-                        if now != peek.lines {
-                            peek.lines = now;
-                            cx.notify();
-                        }
-                    });
-                    if read.is_err() {
+                    if menus.update(cx, Self::read_peek).is_err() {
                         return;
                     }
                 }
             }),
         });
+    }
+
+    /// Reads the peeked terminal's lines again, and draws them when they have changed.
+    fn read_peek(&mut self, cx: &mut Context<Self>) {
+        let Some(peek) = &mut self.peek else { return };
+        let now = peek::shown(&peek.file);
+        if now != peek.lines {
+            peek.lines = now;
+            cx.notify();
+        }
     }
 
     /// Draws the peek beside the menu of the row that names it (`draw_peek_beside`). It takes

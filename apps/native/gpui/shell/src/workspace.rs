@@ -538,8 +538,10 @@ impl Workspace {
     }
 }
 
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Workspace {
+    /// Before a frame is built: the window takes the keys when no view has them, the core's
+    /// changes are taken in, and the keys leave a web view whose page no longer has them.
+    fn settle_keys_and_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Focus the window when no view has focus (say, the focused list was replaced by the
         // board), as AppKit makes the window first responder. Otherwise keys would never reach
         // the menu bar shortcuts (`keys`).
@@ -548,11 +550,17 @@ impl Render for Workspace {
         }
         self.sync(window, cx);
         // AppKit focus follows GPUI focus: only a live page whose screen has GPUI focus keeps
-        // the keys on its web view (`hosted_input`). Checked after the sync, which may have replaced the
-        // page.
+        // the keys on its web view (`hosted_input`). Checked after the sync, which may have
+        // replaced the page.
         if !self.page_has_keys(window, cx) {
             kit::hosted_input::keep_keys(window);
         }
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle_keys_and_sync(window, cx);
         let laid = self.layout(window);
         self.place_screens(&laid, cx);
         // Back to front: folder, columns and shown file, settings, title bar (or the first

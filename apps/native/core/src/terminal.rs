@@ -1124,7 +1124,9 @@ mod tests {
         assert!(follower.everything_shown().contains("program"));
     }
 
-    /// What a far session was sent from the terminal showing it.
+    /// What a far session was sent from the terminal showing it. Its test runs a real shell,
+    /// which only a Unix check does.
+    #[cfg(unix)]
     #[derive(Default)]
     struct FarSent {
         typed: Mutex<Vec<u8>>,
@@ -1132,6 +1134,7 @@ mod tests {
         left: Mutex<bool>,
     }
 
+    #[cfg(unix)]
     impl Far for FarSent {
         fn input(&self, bytes: Vec<u8>) {
             self.typed.relock().extend(bytes);
@@ -1146,6 +1149,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn shown_by(terminal: &Terminal) -> String {
         terminal
             .shared
