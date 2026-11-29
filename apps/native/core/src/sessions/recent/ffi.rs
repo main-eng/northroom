@@ -227,12 +227,20 @@ mod tests {
     use super::*;
     use crate::terminal::agent::Agent;
 
+    /// A folder that is absolute on the system the tests run on, as a kept conversation's
+    /// must be (`Conversation::is_sound`).
+    const SALES: &str = if cfg!(windows) {
+        r"C:\drive\Sales"
+    } else {
+        "/drive/Sales"
+    };
+
     fn held(id: &str, title: &str) -> Resumable {
         Resumable {
             id: id.to_owned(),
             agent: Agent::Claude,
             command: format!("cd '/drive/Sales' && claude --resume {id}"),
-            folder: "/drive/Sales".to_owned(),
+            folder: SALES.to_owned(),
             title: title.to_owned(),
         }
     }

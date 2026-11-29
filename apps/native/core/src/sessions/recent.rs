@@ -191,12 +191,20 @@ pub(crate) fn when_words(ago: i64, seen: Option<&Local>, language: &str) -> Stri
 mod tests {
     use super::*;
 
+    /// A folder that is absolute on the system the tests run on, as a kept conversation's
+    /// must be (`Conversation::is_sound`).
+    const SALES: &str = if cfg!(windows) {
+        r"C:\drive\Sales"
+    } else {
+        "/drive/Sales"
+    };
+
     fn conversation(id: &str, seen: i64) -> Conversation {
         Conversation {
             id: id.to_owned(),
             agent: "Claude Code".to_owned(),
             command: format!("cd '/drive/Sales' && claude --resume {id}"),
-            folder: "/drive/Sales".to_owned(),
+            folder: SALES.to_owned(),
             task: "Draft the Q4 outreach".to_owned(),
             seen,
         }
