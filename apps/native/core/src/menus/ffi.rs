@@ -455,6 +455,7 @@ fn menu_file(entry: Entry) -> menus::File {
         terminal: entry.kind == EntryKind::Terminal,
         running: entry.kind == EntryKind::Terminal
             && crate::ffi::session_activity(&entry.id).is_some(),
+        folder: entry.kind.holds_files() && entry.protection.is_none(),
         protection: entry
             .protection
             .map(|protection| crate::strings::text(language(), protection.words())),
@@ -607,6 +608,9 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         })),
         FolderCommand::NewTerminal => made(with_columns(|columns| {
             columns.create_terminal(column, language())
+        })),
+        FolderCommand::NewTerminalInside => made(with_columns(|columns| {
+            columns.create_terminal_inside(&menu.clicked, language())
         })),
         FolderCommand::Import => Effect::Import(menus::import_button(language())),
     }

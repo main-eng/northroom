@@ -1150,7 +1150,7 @@ impl Columns {
     }
 
     /// Whether a tab's open file fills it in the folder's place, as it does in board and list
-    /// views. As columns the file shows beside its folder and the tab stays the folder's.
+    /// views. As columns a file that is only selected shows beside its folder.
     fn file_fills_tab(&self, index: usize) -> Option<&Opened> {
         let tab = self.tabs.get(index)?;
         if self.view == View::Columns && !tab.filling {
@@ -1159,13 +1159,19 @@ impl Columns {
         tab.opened.as_ref()
     }
 
+    /// The file a tab shows: the one filling it, or as columns the one shown beside its folder.
+    /// The tab is named and marked for it, so a tab says what is being worked in.
+    fn tab_file(&self, index: usize) -> Option<&Opened> {
+        self.tabs.get(index)?.opened.as_ref()
+    }
+
     /// What a tab holds, for its glyph: 0 the drive's own folder, 1 another folder, 3 a file, 5 a
-    /// terminal, 7 Settings.
+    /// terminal, 7 Settings. A file counts filling the tab or shown beside its folder.
     pub fn tab_kind(&self, index: usize) -> u32 {
         if self.tabs.get(index).is_some_and(|tab| tab.settings) {
             return 7;
         }
-        if let Some(opened) = self.file_fills_tab(index) {
+        if let Some(opened) = self.tab_file(index) {
             return if opened.kind == EntryKind::Terminal {
                 5
             } else {
@@ -1178,10 +1184,10 @@ impl Columns {
         u32::from(tab.columns.len() > 1)
     }
 
-    /// The terminal file filling tab `index`, for the mark and the activity its tab shows;
-    /// `None` when the tab holds anything else.
+    /// The terminal file tab `index` shows (`tab_file`), for the mark and the activity its tab
+    /// shows; `None` when the tab holds anything else.
     pub fn tab_terminal(&self, index: usize) -> Option<&Opened> {
-        self.file_fills_tab(index)
+        self.tab_file(index)
             .filter(|opened| opened.kind == EntryKind::Terminal)
     }
 
@@ -1227,9 +1233,9 @@ impl Columns {
         }
     }
 
-    /// The name a tab shows: the file that fills it, or the folder it is in.
+    /// The name a tab shows: the file it shows (`tab_file`), or the folder it is in.
     pub fn tab_title(&self, index: usize) -> String {
-        if let Some(opened) = self.file_fills_tab(index) {
+        if let Some(opened) = self.tab_file(index) {
             return opened.title.clone();
         }
         let Some(location) = self.tabs.get(index).map(Tab::location) else {
@@ -1538,6 +1544,37 @@ impl Columns {
         let id = self.create_terminal_file(&location, language)?;
         self.refresh_and_select(column, &id)?;
         Ok(Some(id))
+    }
+
+    /// Makes a terminal file inside the folder with `id`, for the folder's own menu. As columns
+    /// the folder opens as the next column with the terminal selected there and shown beside
+    /// it, ready to rename in place, and its id is returned. As a board or a list the terminal
+    /// opens in a tab of its own (`start_terminal_in`), and `None` is returned.
+    pub fn create_terminal_inside(
+        &mut self,
+        id: &str,
+        language: &str,
+    ) -> DriveResult<Option<String>> {
+        let listed = self.column_of(id).and_then(|column| {
+            let row = self.columns()[column]
+                .rows
+                .iter()
+                .position(|entry| entry.id == id)?;
+            Some((column, row))
+        });
+        match listed {
+            Some((column, row)) if self.view == View::Columns => {
+                self.select(column, row)?;
+                self.create_terminal(column + 1, language)
+            }
+            _ => {
+                let inside = Location {
+                    folder_id: Some(id.to_owned()),
+                };
+                self.start_terminal_in(&inside, language)?;
+                Ok(None)
+            }
+        }
     }
 
     /// Makes a terminal file at the top of the drive, named as `create_terminal` names one and
@@ -2567,7 +2604,8 @@ impl Columns {
     /// selection is selected alone first. In a column this opens nothing, as in Finder: the row
     /// shows selected while its menu is open, and the open row shows again at the next change.
     /// The list's commands then act in the clicked file's folder. A column's empty space is its
-    /// own folder and clears the selection. Returns the rows the menu is about: the selected
+    /// own folder: a group chosen in it clears, and what is open stays open. Returns the rows
+    /// the menu is about: the selected
     /// files (in the list, only those in the clicked file's folder); none for empty space.
     pub fn context_rows(&mut self, table: Table, row: Option<usize>) -> DriveResult<Vec<usize>> {
         let Some(row) = row.filter(|&row| self.is_file_row(table, row)) else {
@@ -2601,13 +2639,17 @@ impl Columns {
     }
 
     /// A right click on `table`'s empty space: the list's commands act in the folder shown
-    /// again, and a column's selection clears.
+    /// again. A column keeps its open row, with the folder or file it shows, so making
+    /// something in the column's folder closes nothing; only a group chosen in it clears.
     fn right_click_empty(&mut self, table: Table) {
         match table {
             Table::List => self.list_scope = None,
             Table::Column(column) => {
-                if !self.table_selection(table).rows.is_empty() {
+                let open = self.columns().get(column).and_then(|shown| shown.selected);
+                if open.is_none() && !self.table_selection(table).rows.is_empty() {
                     self.settle(column);
+                } else if let Some(shown) = self.tab_mut().columns.get_mut(column) {
+                    shown.chosen.ids.clear();
                 }
             }
         }
@@ -2955,8 +2997,25 @@ mod tests {
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
             (3, "cut.mp4")
         );
-        // As columns the file shows beside its folder, and the tab stays the folder's.
+        // As columns the file shows beside its folder, and the tab is still named for it.
         columns.set_view(View::Columns);
+        assert!(!columns.opened_fills_tab());
+        assert_eq!(
+            (columns.tab_kind(0), columns.tab_title(0).as_str()),
+            (3, "cut.mp4")
+        );
+        // A terminal selected in a column marks the tab as one filling it does.
+        columns.select(0, 1).expect("the terminal");
+        assert_eq!(
+            (columns.tab_kind(0), columns.tab_title(0).as_str()),
+            (5, "Claude Code")
+        );
+        assert_eq!(
+            columns.tab_terminal(0).map(|opened| opened.title.as_str()),
+            Some("Claude Code")
+        );
+        // With a folder selected, nothing is open and the tab is that folder's again.
+        columns.select(0, 2).expect("Films");
         assert_eq!(
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
             (1, "Films")
@@ -3005,7 +3064,7 @@ mod tests {
         );
         assert_eq!(
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
-            (1, "Five")
+            (3, "Deep page")
         );
 
         columns.open_row(5, row).expect("opened");
@@ -4703,6 +4762,58 @@ mod tests {
             (1, None)
         );
         assert!(columns.table_selection(Table::Column(0)).rows.is_empty());
+    }
+
+    #[test]
+    fn a_right_click_on_a_columns_empty_space_keeps_what_is_open() {
+        let (_root, _metadata, mut columns) = columns();
+        columns.select(0, 1).expect("the terminal");
+        let open = columns.opened().map(|opened| opened.id.clone());
+        assert!(open.is_some());
+        // Another row's menu was up first; the empty space's then clears only that mark.
+        columns
+            .context_rows(Table::Column(0), Some(0))
+            .expect("AGENTS");
+        assert_eq!(
+            columns.context_rows(Table::Column(0), None).expect("empty"),
+            Vec::<usize>::new()
+        );
+        assert_eq!(columns.opened().map(|opened| opened.id.clone()), open);
+        assert_eq!(columns.table_selection(Table::Column(0)).rows, [1]);
+        // An open folder's column stays open too.
+        columns.select(0, 2).expect("Films");
+        columns.context_rows(Table::Column(0), None).expect("empty");
+        assert_eq!(columns.columns().len(), 2);
+    }
+
+    #[test]
+    fn a_terminal_made_from_a_folders_menu_is_inside_that_folder() {
+        let (root, _metadata, mut columns) = columns();
+        let films = columns.columns()[0].rows[2].id.clone();
+        // As columns the folder opens with the new terminal selected and shown beside it.
+        columns.select(0, 1).expect("the terminal already open");
+        let made = columns
+            .create_terminal_inside(&films, "en")
+            .expect("made")
+            .expect("its id, to rename");
+        assert!(root.path().join("Films/Terminal.nterm").exists());
+        assert_eq!(columns.tab_count(), 1, "no tab opens");
+        assert_eq!(columns.columns().len(), 2);
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.as_str()),
+            Some(&*made)
+        );
+        assert!(!columns.opened_fills_tab(), "the columns stay");
+        assert_eq!(columns.tab_title(0), "Terminal");
+        // As a list it opens in a tab of its own, as ⌘N's does.
+        columns.set_view(View::List);
+        assert_eq!(
+            columns.create_terminal_inside(&films, "en").expect("made"),
+            None
+        );
+        assert!(root.path().join("Films/Terminal 2.nterm").exists());
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!(columns.tab_title(1), "Terminal 2");
     }
 
     #[test]

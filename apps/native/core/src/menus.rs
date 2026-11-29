@@ -721,6 +721,8 @@ pub struct File {
     pub terminal: bool,
     /// A terminal file with a running session, which its menu can end.
     pub running: bool,
+    /// A folder that accepts new files, which its menu can start a terminal in.
+    pub folder: bool,
 }
 
 /// View ▸ as Board, as List, as Columns, at the end of every drive menu. The three choices form
@@ -810,8 +812,9 @@ pub fn file_menu(group: &[File], view: View, desktop: Desktop, language: &str) -
     Menu::new("", entries).wide(192.0)
 }
 
-/// Open and Open in New Tab for one file, with End Session for a running terminal; Open alone
-/// for terminals selected together, which open side by side in one tab.
+/// Open and Open in New Tab for one file, with End Session for a running terminal and New
+/// terminal for a folder, which starts one inside it; Open alone for terminals selected
+/// together, which open side by side in one tab.
 fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
     let say = |key: Key| strings::text(language, key);
     let open = || Entry::item("open", say(key::MENU_OPEN)).icon(Glyph::FolderOpen);
@@ -825,6 +828,12 @@ fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
     ];
     if file.running {
         opening.push(Entry::item("end-session", say(key::MENU_END_SESSION)).icon(Glyph::Close));
+    }
+    if file.folder {
+        opening.push(
+            Entry::item("new-terminal-inside", say(key::MENU_NEW_TERMINAL))
+                .icon(Glyph::TerminalWindow),
+        );
     }
     opening
 }
@@ -931,6 +940,8 @@ pub enum FolderCommand {
     NewPage,
     NewFolder,
     NewTerminal,
+    /// A terminal inside the clicked folder (`Columns::create_terminal_inside`).
+    NewTerminalInside,
     Import,
     /// Copies the clipboard's files into the folder.
     Paste,
@@ -964,6 +975,7 @@ pub fn folder_command(id: &str) -> Option<FolderCommand> {
         "new-page" => FolderCommand::NewPage,
         "new-folder" => FolderCommand::NewFolder,
         "new-terminal" => FolderCommand::NewTerminal,
+        "new-terminal-inside" => FolderCommand::NewTerminalInside,
         "import" => FolderCommand::Import,
         "paste" => FolderCommand::Paste,
         _ => return None,
@@ -1602,6 +1614,7 @@ mod tests {
             beside: Beside::TakesFiles,
             terminal: false,
             running: false,
+            folder: false,
         }
     }
 
@@ -2605,6 +2618,28 @@ mod tests {
         assert_eq!(page_block_command("turn:11"), None);
         assert_eq!(page_block_command("turn:x"), None);
         assert_eq!(page_block_command("open"), None);
+    }
+
+    #[test]
+    fn a_folders_menu_starts_a_terminal_inside_it() {
+        let folder = File {
+            folder: true,
+            ..file("Films", None)
+        };
+        let menu = file_menu(&[folder.clone()], View::Columns, Desktop::Mac, "en");
+        assert_eq!(
+            titles(&menu)[..3],
+            ["Open", "Open in New Tab", "New terminal"]
+        );
+        assert_eq!(
+            folder_command("new-terminal-inside"),
+            Some(FolderCommand::NewTerminalInside)
+        );
+        // A file has no inside, and several folders have no one place to start it.
+        let page = file_menu(&[file("a", None)], View::Columns, Desktop::Mac, "en");
+        assert!(page.find("new-terminal-inside").is_none());
+        let both = file_menu(&[folder.clone(), folder], View::Columns, Desktop::Mac, "en");
+        assert!(both.find("new-terminal-inside").is_none());
     }
 
     #[test]
