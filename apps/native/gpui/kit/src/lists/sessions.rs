@@ -9,9 +9,9 @@
 use super::rename::Said;
 use super::scroll::Scroller;
 use super::{Item, file_icon, selection_bar};
+use crate::controls::close;
 use crate::core::{c, contains, frame};
 use crate::draw::fill;
-use crate::icons::{self, Glyph};
 use crate::menu::{PEEK_EVERY, draw_peek_beside};
 use crate::motion::now;
 use crate::text::draw_line;
@@ -36,18 +36,15 @@ pub enum Event {
     Said(Said),
 }
 
-/// The side of the X's square, and of its glyph.
-const END: f32 = 20.0;
-const END_GLYPH: f32 = 12.0;
-
 #[derive(Default)]
 pub struct Sessions {
     rows: Vec<ListedSession>,
     /// The list's frame in the window; `None` while it has no rows.
     frame: Option<Bounds<Pixels>>,
     scroller: Scroller,
-    /// The row under the pointer, which shows its X.
+    /// The row under the pointer, which shows its X, and whether the pointer is on that X.
     pointed: Option<usize>,
+    over_end: bool,
     /// The last lines of the pointed row's terminal, unless the tab already shows it.
     peek: Option<Peek>,
 }
@@ -69,6 +66,7 @@ impl Sessions {
         if self.rows != rows {
             self.rows = rows;
             self.pointed = None;
+            self.over_end = false;
             self.peek = None;
             cx.notify();
         }
@@ -108,10 +106,10 @@ impl Sessions {
         let at = self.row_frame(view, row);
         let caret = nr_column_row_layout().caret as f32;
         frame(
-            f32::from(at.origin.x) + caret + 6.0 - END / 2.0,
-            f32::from(at.origin.y) + (SESSION_ROW_HEIGHT as f32 - END) / 2.0,
-            END,
-            END,
+            f32::from(at.origin.x) + caret + 6.0 - close::SIDE / 2.0,
+            f32::from(at.origin.y) + (SESSION_ROW_HEIGHT as f32 - close::SIDE) / 2.0,
+            close::SIDE,
+            close::SIDE,
         )
     }
 
@@ -147,9 +145,14 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let pointed = self.row_at(view, at);
+        let over_end = pointed.is_some_and(|row| contains(&self.end_frame(view, row), at));
         if self.pointed != pointed {
             self.pointed = pointed;
             self.follow_peek(window, cx);
+            cx.notify();
+        }
+        if self.over_end != over_end {
+            self.over_end = over_end;
             cx.notify();
         }
     }
@@ -283,15 +286,9 @@ impl Sessions {
             None,
         );
         if pointed {
+            let state = close::State::of(self.over_end);
             let end = self.end_frame(view, row);
-            let inset = (END - END_GLYPH) / 2.0;
-            icons::draw(
-                window,
-                cx,
-                Glyph::Close,
-                crate::core::inset(end, inset, inset),
-                crate::theme::faded(ink, 0.6),
-            );
+            close::draw(window, cx, end, state, close::Shown::REST);
         }
     }
 

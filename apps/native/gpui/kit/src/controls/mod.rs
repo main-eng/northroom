@@ -5,6 +5,7 @@
 //! control shows the focus ring (`nr_dialog_focus`).
 
 pub mod button;
+pub mod close;
 pub mod edit;
 pub mod heard;
 pub mod input;

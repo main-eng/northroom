@@ -27,9 +27,10 @@ const TAB_PADDING: f64 = 8.0;
 const TAB_GLYPH: f64 = 14.0;
 const TAB_LABEL: f64 = TAB_PADDING + TAB_GLYPH + 6.0;
 const TAB_CHROME: f64 = TAB_LABEL + TAB_PADDING;
-/// A tab's cross: 16 pt square, 4 pt inside the tab's right edge.
-const CLOSE: f64 = 16.0;
-const CLOSE_INSET: f64 = 4.0;
+/// A tab's cross: the close mark's 20 pt square (`kit::controls::close`), 3 pt inside the tab's
+/// right edge, which is also what it has above and below.
+const CLOSE: f64 = 20.0;
+const CLOSE_INSET: f64 = 3.0;
 /// A name is fully faded this far before a cross drawn over it.
 const CLOSE_CLEAR: f64 = 2.0;
 /// A name that does not fit fades over this length, capped at half its room.
@@ -896,10 +897,10 @@ mod tests {
             layout.tabs[1].close,
             Some(Close {
                 frame: Frame {
-                    x: 220.0 + 96.0 - 20.0,
-                    y: 13.0,
-                    width: 16.0,
-                    height: 16.0
+                    x: 220.0 + 96.0 - 23.0,
+                    y: 11.0,
+                    width: 20.0,
+                    height: 20.0
                 },
                 shown: false
             })
@@ -939,13 +940,13 @@ mod tests {
         let cross = pointed.tabs[1].close.expect("it can close");
         assert!(cross.shown);
         assert_eq!(cross.frame, rested.tabs[1].close.expect("a cross").frame);
-        // The name runs from 248 to 308; the cross starts at 296. Nothing of the name is
+        // The name runs from 248 to 308; the cross starts at 293. Nothing of the name is
         // left 2 before it, after a fade of 16.
         assert_eq!(
             pointed.tabs[1].fade,
             Some(Fade {
-                start: 278.0,
-                end: 294.0
+                start: 275.0,
+                end: 291.0
             })
         );
         // The other tab, selected or not, shows no cross and its whole name.
@@ -995,7 +996,7 @@ mod tests {
                 end: 310.0
             })
         );
-        // On hover it is gone 2 before the cross, which starts at 298.
+        // On hover it is gone 2 before the cross, which starts at 295.
         let pointed = bar
             .lay_out(&Shown {
                 pointer: Some((150.0, 20.0)),
@@ -1005,8 +1006,8 @@ mod tests {
         assert_eq!(
             pointed.tabs[0].fade,
             Some(Fade {
-                start: 280.0,
-                end: 296.0
+                start: 277.0,
+                end: 293.0
             })
         );
     }
@@ -1035,8 +1036,8 @@ mod tests {
         assert_eq!(
             pointed.tabs[0].fade,
             Some(Fade {
-                start: 177.0,
-                end: 184.0
+                start: 175.5,
+                end: 181.0
             })
         );
         assert_eq!(bar.hit(190.0, 20.0), Control::Close(0));

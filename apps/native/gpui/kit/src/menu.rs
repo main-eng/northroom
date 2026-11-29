@@ -255,15 +255,16 @@ fn lay_out(menu: &Menu) -> Laid {
     }
 }
 
-/// Where a row's X goes (`Entry::ends`): 20 pt square, 4 pt from the far end, vertically
-/// centred.
+/// Where a row's X goes (`Entry::ends`): the close mark's square, 4 pt from the far end,
+/// vertically centred.
 fn end_mark(frame: Bounds<Pixels>) -> Bounds<Pixels> {
+    use crate::controls::close::SIDE;
     let middle = frame.center();
     crate::core::frame(
-        f32::from(frame.origin.x + frame.size.width) - 24.0,
-        f32::from(middle.y) - 10.0,
-        20.0,
-        20.0,
+        f32::from(frame.origin.x + frame.size.width) - 4.0 - SIDE,
+        f32::from(middle.y) - SIDE / 2.0,
+        SIDE,
+        SIDE,
     )
 }
 
@@ -1095,22 +1096,15 @@ impl RowPainter<'_> {
         }
     }
 
-    /// The lit row's X at its far end, with a highlight behind it while hovered.
+    /// The lit row's X at its far end (`controls::close`).
     fn draw_end(&self, window: &mut Window, cx: &mut App, frame: Bounds<Pixels>) {
-        let mark = end_mark(frame);
-        let ink = if self.panel.over_end {
-            self.fill(window, mark, mixed(Token::Foreground, 0.14), 10.0);
-            self.text
-        } else {
-            self.muted
+        use crate::controls::close::{Shown, State, draw};
+        let shown = Shown {
+            opacity: self.pose.opacity,
+            scale: self.pose.scale,
         };
-        icons::draw(
-            window,
-            cx,
-            Glyph::Close,
-            self.pose.rect(crate::core::inset(mark, 4.0, 4.0)),
-            self.pose.color(ink),
-        );
+        let square = self.pose.rect(end_mark(frame));
+        draw(window, cx, square, State::of(self.panel.over_end), shown);
     }
 
     /// The hovered row's highlight, in the destructive colour or the text colour.

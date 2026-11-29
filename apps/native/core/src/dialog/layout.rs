@@ -100,10 +100,11 @@ const CONTROL: f64 = button::HEIGHT;
 const WORDS_DOWN: f64 = 8.0;
 /// Gap between a dialog's parts.
 const SPACE: f64 = 16.0;
-/// The close mark: 16 pt square, 17 pt from the panel's top and 33 pt from its right.
-const CLOSE: f64 = 16.0;
-const CLOSE_TOP: f64 = 17.0;
-const CLOSE_RIGHT: f64 = 33.0;
+/// The close mark: its 20 pt square (`kit::controls::close`), 15 pt from the panel's top and
+/// 35 pt from its right.
+const CLOSE: f64 = 20.0;
+const CLOSE_TOP: f64 = 15.0;
+const CLOSE_RIGHT: f64 = 35.0;
 
 /// Centres a `width` × `height` panel in a `view_width` × `view_height` view, on whole points.
 fn centred(view_width: f64, view_height: f64, width: f64, height: f64) -> Rect {
@@ -765,7 +766,7 @@ mod tests {
         );
         // 25 + 18, 16 + 36 of field, 16 + 36 of buttons, 25.
         assert_eq!(placed.panel, Rect::new(384.0, 314.0, 512.0, 172.0));
-        assert_eq!(placed.close, Some(Rect::new(863.0, 331.0, 16.0, 16.0)));
+        assert_eq!(placed.close, Some(Rect::new(861.0, 329.0, 20.0, 20.0)));
         assert_eq!(
             placed.title.expect("a title"),
             Line::new(

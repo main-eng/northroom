@@ -20,13 +20,13 @@ use crate::controls::Line;
 use crate::controls::input::{Command, Field, Ground, Keys};
 use crate::controls::{Drawn, Faced, Frame};
 use crate::core::{c, contains, inset, text};
-use crate::icons::{self, Glyph};
 use crate::motion::{Move, Pose};
 use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable, HitboxBehavior, Hsla,
-    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, PathBuilder, Pixels,
-    Point, Render, Rgba, ScrollEvent, Subscription, Task, Window, canvas, div, prelude::*, px,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, Point, Render, Rgba, ScrollEvent, Subscription, Task, Window, canvas, div,
+    prelude::*, px,
 };
 use northroom_core::dialog::layout::{Button, CodePlace, CornerMark, Foot, PromptLayout as Layout};
 use northroom_core::ffi::{NrKeyPress, NrMotion};
@@ -78,6 +78,8 @@ struct Open {
     _ticking: Option<Task<()>>,
     placed: Layout,
     pressed: Option<Part>,
+    /// The pointer is on the close mark.
+    close_pointed: bool,
     shade: Move,
     panel: Move,
     done: Done,
@@ -215,6 +217,7 @@ impl Dialogs {
             _ticking: ticking,
             placed,
             pressed: None,
+            close_pointed: false,
             shade: Move::entering(NrMotion::Shade),
             panel: Move::entering(NrMotion::Dialog),
             done,
@@ -360,6 +363,17 @@ impl Dialogs {
         }
     }
 
+    fn mouse_move(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        let pointed = open.is_on(Part::Close, at);
+        if open.close_pointed != pointed {
+            open.close_pointed = pointed;
+            cx.notify();
+        }
+    }
+
     fn mouse_up(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
@@ -468,6 +482,17 @@ impl Dialogs {
             window.request_animation_frame();
         }
         Self::listen_to_pointer(window, cx);
+        Self::listen_to_moves(window, cx);
+    }
+
+    /// Follows the pointer for this frame, so the close mark answers it.
+    fn listen_to_moves(window: &mut Window, cx: &mut Context<Self>) {
+        let dialogs = cx.entity();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                dialogs.update(cx, |dialogs, cx| dialogs.mouse_move(event.position, cx));
+            }
+        });
     }
 
     /// Captures pointer events for this frame so nothing under the dialog receives them.
@@ -629,21 +654,19 @@ impl DialogPainter<'_> {
         );
     }
 
-    /// Draws the close mark, muted until pressed.
+    /// Draws the close mark (`controls::close`).
     fn draw_close(&self, window: &mut Window, cx: &mut App, close: Bounds<Pixels>) {
-        let strength = if self.open.pressed == Some(Part::Close) {
-            1.0
+        use crate::controls::close::{Shown, State, draw};
+        let state = if self.open.pressed == Some(Part::Close) {
+            State::Pressed
         } else {
-            0.7
+            State::of(self.open.close_pointed)
         };
-        let ink = color(Token::Foreground);
-        icons::draw(
-            window,
-            cx,
-            Glyph::Close,
-            self.pose.rect(close),
-            self.pose.color(ink.alpha(ink.a * strength)),
-        );
+        let shown = Shown {
+            opacity: self.pose.opacity,
+            scale: self.pose.scale,
+        };
+        draw(window, cx, self.pose.rect(close), state, shown);
     }
 
     /// Draws the field's background and focus ring: a 1 px line plus 2 px at 30% around it.

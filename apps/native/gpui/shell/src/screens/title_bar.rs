@@ -659,22 +659,15 @@ fn paint_corner_dot(window: &mut Window, cx: &App, slot: Bounds<Pixels>, sign: &
     kit::signs::paint(window, cx, sign, at, shade);
 }
 
-/// Paints a tab's close button, highlighted and in the text colour on hover.
+/// Paints a tab's close mark (`kit::controls::close`).
 fn paint_tab_close(window: &mut Window, cx: &mut App, place: &Placed, close: Bounds<Pixels>) {
-    if place.lit(close) {
-        place.light(window, close, 0.08);
-    }
-    let shade = if place.lit(close) {
-        color(Token::Foreground)
-    } else {
-        color(Token::MutedForeground)
-    };
-    icons::draw(
+    use kit::controls::close::{Shown, State, draw};
+    draw(
         window,
         cx,
-        Glyph::Close,
-        place.at(kit::core::inset(close, 2.0, 2.0)),
-        shade,
+        place.at(close),
+        State::of(place.lit(close)),
+        Shown::REST,
     );
 }
 
