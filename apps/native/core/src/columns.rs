@@ -1309,7 +1309,13 @@ impl Columns {
         let Some(folder) = self.sessions.get(id).map(|session| session.folder.clone()) else {
             return 0;
         };
-        let inside = self.session_location(&folder);
+        self.folder_column(&folder)
+    }
+
+    /// The column of the active tab that lists what belongs to `folder`, a session or a past
+    /// conversation: the one showing it, else the deepest one showing a folder that holds it.
+    pub fn folder_column(&mut self, folder: &std::path::Path) -> usize {
+        let inside = self.session_location(folder);
         let Ok(folders) = self.workspace.path(&inside) else {
             return 0;
         };

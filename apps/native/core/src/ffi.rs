@@ -1280,8 +1280,10 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             *app().columns.relock() = Some(columns);
             *app().support.relock() = Some((support.to_path_buf(), directory.to_path_buf()));
             watch_open_columns();
-            // The sessions open at the last quit come back.
+            // The sessions open at the last quit come back, and their folders' past
+            // conversations are read.
             start_kept_sessions();
+            crate::sessions::ffi::read_past();
             open_waiting_path();
             true
         }
@@ -1320,6 +1322,7 @@ pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
         Ok(columns) => {
             *app().columns.relock() = Some(columns);
             start_kept_sessions();
+            crate::sessions::ffi::read_past();
             NrDriveStart::Open
         }
         Err(error) => {
@@ -4798,6 +4801,8 @@ pub(crate) fn end_session(id: &str) {
         keep_transcript(&metadata, id, "");
         keep_resume(&metadata, id, None);
     }
+    // Its conversation is one of its folder's past ones now.
+    crate::sessions::ffi::read_past();
     watch_open_columns();
 }
 

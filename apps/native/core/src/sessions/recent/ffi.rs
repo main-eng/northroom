@@ -152,7 +152,7 @@ pub(crate) fn keep_ending<'a>(terminals: impl IntoIterator<Item = (&'a str, &'a 
 }
 
 /// The ids of the conversations open in a terminal now, known from each agent's hook.
-fn running() -> Vec<String> {
+pub(crate) fn running() -> Vec<String> {
     let sessions = crate::app().sessions.relock();
     sessions
         .values()

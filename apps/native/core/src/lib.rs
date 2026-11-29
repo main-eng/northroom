@@ -88,6 +88,9 @@ pub(crate) struct App {
     pub files: Mutex<ffi::NrFileSystem>,
     /// Shell callback for changes made off its thread.
     pub changed: Mutex<Option<extern "C" fn()>>,
+    /// The conversations agents keep for the open drive's folders (`sessions::history`), and
+    /// when they were read, in seconds since the epoch.
+    pub past: Mutex<(Vec<sessions::history::Past>, i64)>,
     /// The app support folder and the open drive folder.
     pub support: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
     /// Goes up when something the shell draws changed outside the columns
@@ -174,6 +177,7 @@ pub(crate) fn start() {
         watcher: Mutex::new(None),
         files: Mutex::new(ffi::NrFileSystem::NONE),
         changed: Mutex::new(None),
+        past: Mutex::new((Vec::new(), 0)),
         support: Mutex::new(None),
         redraws: Mutex::new(0),
         appearance: Mutex::new((settings::appearance::Settings::default(), true)),

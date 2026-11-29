@@ -83,18 +83,23 @@ impl Columns {
         self.scroller.offset()
     }
 
-    /// Reads the open sessions again and gives each column's list the ones in its folder
-    /// (`listed_sessions`). The columns are placed again, since a list's height follows its
+    /// Reads the open sessions and the past conversations again and gives each column's list
+    /// the ones in its folder (`listed_sessions`, `listed_past`). The columns are placed again, since a list's height follows its
     /// rows.
     pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
-        let listed = listed_sessions();
+        let (listed, past) = (listed_sessions(), listed_past());
         for (index, list) in self.lists.iter().enumerate() {
             let rows = listed
                 .iter()
                 .filter(|session| session.column == index)
                 .cloned()
                 .collect();
-            list.update(cx, |list, cx| list.show(rows, cx));
+            let earlier = past
+                .iter()
+                .filter(|conversation| conversation.column == index)
+                .cloned()
+                .collect();
+            list.update(cx, |list, cx| list.show(rows, earlier, cx));
         }
         self.place_columns(cx);
     }
