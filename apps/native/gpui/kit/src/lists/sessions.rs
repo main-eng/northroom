@@ -1,57 +1,67 @@
-//! The sessions list at the bottom of the window's first column: every open terminal's session
-//! (`sessions::ffi::listed_sessions`), the ones that need the person first. A row shows the
-//! session's mark with its activity, as a terminal's row and tab do, then the task it reports.
-//! A press shows the session beside the columns. The core lays the list out
-//! (`NrWindowLayout::sessions`) and decides the rows and their order.
+//! A column's sessions list, at its bottom: the open terminals' sessions that run in the
+//! column's folder (`sessions::ffi::listed_sessions`), the ones that need the person first. A
+//! row shows the session's mark with its activity, as a terminal's tab does, then the task it
+//! reports. A press shows the session beside the columns; the X on the row under the pointer
+//! ends it. The core decides the rows, their order and their column, and how tall the list is
+//! (`window::sessions_list_height`).
 
+use super::rename::Said;
 use super::scroll::Scroller;
 use super::{Item, file_icon, selection_bar};
-use crate::core::{contains, frame};
+use crate::core::{c, contains, frame};
 use crate::draw::fill;
+use crate::icons::{self, Glyph};
 use crate::motion::now;
 use crate::text::draw_line;
 use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, EventEmitter, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div,
-    prelude::*,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled,
+    Window, canvas, div, prelude::*,
 };
 use northroom_core::ffi::{NrFileKind, nr_column_row_layout};
-use northroom_core::sessions::ffi::{ListedSession, listed_sessions, show_listed_session};
-use northroom_core::window::{SESSION_ROW_HEIGHT, SESSIONS_INSET};
+use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
+use northroom_core::sessions::ffi::{ListedSession, end_listed_session_entry, show_listed_session};
+use northroom_core::window::{SESSION_ROW_HEIGHT, SESSIONS_INSET, sessions_list_height};
 
-/// A session was shown; the window should refresh.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shown;
+/// What a sessions list asks of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    /// A session was shown; the window should refresh.
+    Shown,
+    /// The core's reply to ending a session, to be carried out.
+    Said(Said),
+}
 
+/// The side of the X's square, and of its glyph.
+const END: f32 = 20.0;
+const END_GLYPH: f32 = 12.0;
+
+#[derive(Default)]
 pub struct Sessions {
     rows: Vec<ListedSession>,
-    /// The list's frame in the window; `None` while it is not drawn.
+    /// The list's frame in the window; `None` while it has no rows.
     frame: Option<Bounds<Pixels>>,
     scroller: Scroller,
+    /// The row under the pointer, which shows its X.
+    pointed: Option<usize>,
 }
 
-impl EventEmitter<Shown> for Sessions {}
-
-impl Default for Sessions {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+impl EventEmitter<Event> for Sessions {}
 
 impl Sessions {
-    pub fn new() -> Self {
-        Self {
-            rows: Vec::new(),
-            frame: None,
-            scroller: Scroller::default(),
+    /// Shows `rows`, the sessions of this list's column.
+    pub fn show(&mut self, rows: Vec<ListedSession>, cx: &mut Context<Self>) {
+        if self.rows != rows {
+            self.rows = rows;
+            self.pointed = None;
+            cx.notify();
         }
     }
 
-    /// Reads the sessions again. Returns how many there are, which the layout asks for.
-    pub fn reload(&mut self) -> usize {
-        self.rows = listed_sessions();
-        self.rows.len()
+    /// How tall the list is at the bottom of a column `column_height` tall; 0 with no rows.
+    pub fn height(&self, column_height: f32) -> f32 {
+        sessions_list_height(self.rows.len(), f64::from(column_height)) as f32
     }
 
     /// Places the list at `frame`, or hides it.
@@ -62,16 +72,6 @@ impl Sessions {
         }
     }
 
-    /// The list's frame in the window while it is drawn.
-    pub fn frame(&self) -> Option<Bounds<Pixels>> {
-        self.frame
-    }
-
-    /// What each row says, top to bottom, for a check.
-    pub fn words(&self) -> Vec<String> {
-        self.rows.iter().map(|row| row.words.clone()).collect()
-    }
-
     /// The window point at the middle of the row saying `words`, for a check.
     pub fn point_of(&self, words: &str) -> Option<Point<Pixels>> {
         let row = self.rows.iter().position(|row| row.words == words)?;
@@ -79,14 +79,24 @@ impl Sessions {
     }
 
     fn row_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
+        let top = SESSIONS_INSET as f32 + row as f32 * SESSION_ROW_HEIGHT as f32;
         frame(
             f32::from(view.origin.x),
-            f32::from(view.origin.y)
-                + SESSIONS_INSET as f32
-                + row as f32 * SESSION_ROW_HEIGHT as f32
-                - self.scroller.offset(),
+            f32::from(view.origin.y) + top - self.scroller.offset(),
             f32::from(view.size.width),
             SESSION_ROW_HEIGHT as f32,
+        )
+    }
+
+    /// The square of row `row`'s X, where a folder's row has its caret.
+    fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
+        let at = self.row_frame(view, row);
+        let caret = nr_column_row_layout().caret as f32;
+        frame(
+            f32::from(at.origin.x) + caret + 6.0 - END / 2.0,
+            f32::from(at.origin.y) + (SESSION_ROW_HEIGHT as f32 - END) / 2.0,
+            END,
+            END,
         )
     }
 
@@ -95,14 +105,31 @@ impl Sessions {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, view: Bounds<Pixels>, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         if event.button != MouseButton::Left {
             return;
         }
-        if let Some(row) = self.row_at(view, event.position) {
-            show_listed_session(&self.rows[row].id);
-            cx.emit(Shown);
+        let Some(row) = self.row_at(view, event.position) else {
+            return;
+        };
+        let id = &self.rows[row].id;
+        if contains(&self.end_frame(view, row), event.position) {
+            let entry = c(&end_listed_session_entry(id));
+            // SAFETY: a NUL-terminated string.
+            let effect = unsafe { nr_menu_run(NrMenu::Sessions, entry.as_ptr()) };
+            cx.emit(Event::Said(Said::of(&effect)));
+        } else {
+            show_listed_session(id);
         }
-        cx.stop_propagation();
+        cx.emit(Event::Shown);
+    }
+
+    fn mouse_move(&mut self, at: Point<Pixels>, view: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let pointed = self.row_at(view, at);
+        if self.pointed != pointed {
+            self.pointed = pointed;
+            cx.notify();
+        }
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
@@ -124,7 +151,6 @@ impl Sessions {
             f32::from(view.size.height),
             self.rows.len() as f32 * SESSION_ROW_HEIGHT as f32 + 2.0 * SESSIONS_INSET as f32,
         );
-        fill(window, view, color(Token::Background));
         // The same hairlines as a column's edge: above the list and at its right.
         let (left, top) = (f32::from(view.origin.x), f32::from(view.origin.y));
         let (wide, tall) = (f32::from(view.size.width), f32::from(view.size.height));
@@ -144,7 +170,8 @@ impl Sessions {
     }
 
     /// Draws row `row`: the session's mark and activity in the 24 pt slot a column's row uses,
-    /// then its words; the session the tab shows has the selection's bar.
+    /// then its words, and its X while the pointer is on it; the session the tab shows has the
+    /// selection's bar.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
         let session = &self.rows[row];
         let at = self.row_frame(view, row);
@@ -179,6 +206,8 @@ impl Sessions {
             ink,
         );
         let (name, caret) = (layout.name as f32, layout.caret as f32);
+        let pointed = self.pointed == Some(row);
+        let trailing = if pointed { caret - 6.0 } else { caret + 12.0 };
         draw_line(
             window,
             cx,
@@ -188,9 +217,20 @@ impl Sessions {
             left + name,
             top + 6.0,
             16.0,
-            caret + 12.0 - name,
+            trailing - name,
             None,
         );
+        if pointed {
+            let end = self.end_frame(view, row);
+            let inset = (END - END_GLYPH) / 2.0;
+            icons::draw(
+                window,
+                cx,
+                Glyph::Close,
+                crate::core::inset(end, inset, inset),
+                crate::theme::faded(ink, 0.6),
+            );
+        }
     }
 
     fn listen(
@@ -204,6 +244,12 @@ impl Sessions {
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && over.is_hovered(window) {
                 list.update(cx, |list, cx| list.mouse_down(event, view, cx));
+            }
+        });
+        let list = cx.entity();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                list.update(cx, |list, cx| list.mouse_move(event.position, view, cx));
             }
         });
         let (list, over) = (cx.entity(), hitbox.clone());

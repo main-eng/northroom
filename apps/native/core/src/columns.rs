@@ -1249,6 +1249,24 @@ impl Columns {
         self.open_session(id, Shown::Beside)
     }
 
+    /// The column of the active tab that lists the session of terminal file `id`: the one
+    /// showing the session's folder, else the deepest one showing a folder that holds it, so a
+    /// session deep in folders not open yet is still listed, in the nearest folder that is.
+    pub fn session_column(&mut self, id: &str) -> usize {
+        let Ok(placed) = self.workspace.place_of(id) else {
+            return 0;
+        };
+        self.columns()
+            .iter()
+            .rposition(|column| {
+                placed
+                    .folders
+                    .iter()
+                    .any(|crumb| crumb.location == column.location)
+            })
+            .unwrap_or(0)
+    }
+
     /// Opens terminal file `id` in the active tab, which no column lists: nothing is selected
     /// in the last column, and the session shows beside the columns or fills the tab.
     fn open_session(&mut self, id: &str, shown: Shown) -> DriveResult<()> {
@@ -3770,6 +3788,12 @@ mod tests {
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*id)
         );
+        // Its row is in its own folder's column; with that folder closed, in the drive's.
+        assert_eq!(columns.session_column(&id), 1);
+        columns.settle(0);
+        assert_eq!(columns.session_column(&id), 0);
+        columns.select(0, 1).expect("Films again");
+        columns.show_session(&id).expect("shown");
         // The tab comes back at the next launch with the session beside its columns.
         columns.keep_tabs();
         let again = Workspace::open(root.path(), metadata.path()).expect("open");

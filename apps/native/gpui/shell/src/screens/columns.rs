@@ -8,8 +8,9 @@
 //! newly opened column or newly shown file scrolls into view (`reveal_start`, `reveal_end`), as
 //! does the column ← or → moves to.
 //!
-//! The sessions list (`kit::lists::sessions`) sits at the bottom of the window's first column
-//! and stays there as the columns scroll; a column over it ends where the list starts.
+//! Under each column is its sessions list (`kit::lists::sessions`): the sessions that run in
+//! its folder, so a session deep in the drive shows in its own folder's column. The column ends
+//! where its list starts.
 //!
 //! The core decides what presses, keys, drags and renames do. This screen creates and places
 //! the columns, gives the keys to the column ← or → moves to, and turns column requests into
@@ -27,7 +28,7 @@ use kit::core::{contains, frame, rect, text};
 use kit::lists::column::{self, Column};
 use kit::lists::scroll::{Route, Scroller};
 use kit::lists::selected;
-use kit::lists::sessions::{Sessions, Shown};
+use kit::lists::sessions::{self, Sessions};
 use kit::motion::now;
 use kit::nr::*;
 use std::rc::Rc;
@@ -53,20 +54,16 @@ pub struct Columns {
     /// Identifies the shown file, to detect a newly shown one (`nr_opened_identity`).
     opened_key: String,
     events: Vec<Subscription>,
-    /// The sessions list, and its frame while the core's layout shows it.
-    sessions: Entity<Sessions>,
-    sessions_frame: Option<Bounds<Pixels>>,
-    _session_shown: Subscription,
+    /// Each column's sessions list, and what hears it.
+    lists: Vec<Entity<Sessions>>,
+    list_events: Vec<Subscription>,
 }
 
 impl Columns {
-    pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sessions = cx.new(|_| Sessions::new());
-        let session_shown = cx.subscribe(&sessions, |_, _, _: &Shown, cx| cx.emit(Ask::Changed));
+    pub fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
         Self {
-            sessions,
-            sessions_frame: None,
-            _session_shown: session_shown,
+            lists: Vec::new(),
+            list_events: Vec::new(),
             columns: Vec::new(),
             frame: Bounds::default(),
             width: 0.0,
@@ -86,30 +83,42 @@ impl Columns {
         self.scroller.offset()
     }
 
-    /// Reads the sessions the list shows again. Returns how many there are, which the window's
-    /// layout asks for.
-    pub fn reload_sessions(&mut self, cx: &mut Context<Self>) -> usize {
-        self.sessions.update(cx, |sessions, cx| {
-            cx.notify();
-            sessions.reload()
-        })
+    /// Reads the open sessions again and gives each column's list the ones in its folder
+    /// (`listed_sessions`). The columns are placed again, since a list's height follows its
+    /// rows.
+    pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
+        let listed = listed_sessions();
+        for (index, list) in self.lists.iter().enumerate() {
+            let rows = listed
+                .iter()
+                .filter(|session| session.column == index)
+                .cloned()
+                .collect();
+            list.update(cx, |list, cx| list.show(rows, cx));
+        }
+        self.place_columns(cx);
     }
 
-    /// Column `index`'s window frame. A column over the sessions list ends where the list
-    /// starts.
-    fn frame_of(&self, index: usize) -> Bounds<Pixels> {
+    fn list_event(&mut self, event: &sessions::Event, cx: &mut Context<Self>) {
+        match event {
+            sessions::Event::Shown => cx.emit(Ask::Changed),
+            sessions::Event::Said(said) => cx.emit(Ask::Said(said.clone())),
+        }
+    }
+
+    /// Column `index`'s window frame, and under it the frame of its sessions list when it has
+    /// rows: the column ends where its list starts.
+    fn frames_of(&self, index: usize, cx: &App) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
         let left = f32::from(self.frame.origin.x) + index as f32 * self.width - self.scroll();
         let top = f32::from(self.frame.origin.y);
-        let bottom = match self.sessions_frame {
-            Some(list)
-                if left < f32::from(list.origin.x + list.size.width)
-                    && left + self.width > f32::from(list.origin.x) =>
-            {
-                f32::from(list.origin.y)
-            }
-            _ => top + f32::from(self.frame.size.height),
-        };
-        frame(left, top, self.width, bottom - top)
+        let tall = f32::from(self.frame.size.height);
+        let list = self
+            .lists
+            .get(index)
+            .map_or(0.0, |list| list.read(cx).height(tall));
+        let column = frame(left, top, self.width, tall - list);
+        let under = (list > 0.0).then(|| frame(left, top + tall - list, self.width, list));
+        (column, under)
     }
 
     /// Gives column `index` the keys and scrolls it into view.
@@ -154,11 +163,14 @@ impl Columns {
         across < 0.0 && across.abs() > down.abs() && self.scroll() < furthest - 0.5
     }
 
-    /// Places each column at the row's current scroll.
+    /// Places each column, and its sessions list, at the row's current scroll.
     fn place_columns(&self, cx: &mut App) {
         for (index, column) in self.columns.iter().enumerate() {
-            let at = self.frame_of(index);
+            let (at, under) = self.frames_of(index, cx);
             column.update(cx, |column, cx| column.place(at, cx));
+            if let Some(list) = self.lists.get(index) {
+                list.update(cx, |list, cx| list.place(under, cx));
+            }
         }
     }
 
@@ -319,6 +331,8 @@ impl Screen for Columns {
         }
         self.columns.truncate(count);
         self.events.truncate(count);
+        self.lists.truncate(count);
+        self.list_events.truncate(count);
         // Scroll a newly opened column or newly shown file into view.
         let key = text(&nr_opened_identity());
         self.revealing |= self.columns.len() < count || (key != self.opened_key && !key.is_empty());
@@ -329,15 +343,22 @@ impl Screen for Columns {
             self.events
                 .push(cx.subscribe_in(&column, window, Self::column_event));
             self.columns.push(column);
+            let list = cx.new(|_| Sessions::default());
+            self.list_events.push(
+                cx.subscribe(&list, |columns, _, event: &sessions::Event, cx| {
+                    columns.list_event(event, cx)
+                }),
+            );
+            self.lists.push(list);
         }
-        for (index, column) in self.columns.iter().enumerate() {
-            let at = self.frame_of(index);
+        for column in &self.columns {
             column.update(cx, |column, cx| {
                 column.reload();
-                column.place(at, cx);
                 cx.notify();
             });
         }
+        // A session's column follows the folders open, so the lists are dealt again.
+        self.reload_sessions(cx);
         cx.notify();
     }
 
@@ -348,10 +369,6 @@ impl Screen for Columns {
         self.content = f32::from(rect(&laid.columns_content).size.width);
         self.scroller
             .set_extent(f32::from(frame.size.width), self.content);
-        self.sessions_frame = laid.sessions_shown.then(|| rect(&laid.sessions));
-        let list = self.sessions_frame;
-        self.sessions
-            .update(cx, |sessions, cx| sessions.place(list, cx));
         if std::mem::take(&mut self.revealing) {
             // The file is last in the row and is what to reveal.
             if laid.reveals {
@@ -416,7 +433,7 @@ impl Screen for Columns {
             .find_map(|column| column.read(cx).scrolled_at(at))
     }
 
-    /// The row named `title` in the last column holding it, else the row of the sessions list
+    /// The row named `title` in the last column holding it, else the row of a sessions list
     /// that says it.
     fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>> {
         self.columns
@@ -424,7 +441,11 @@ impl Screen for Columns {
             .rev()
             .find_map(|column| column.read(cx).row_frame(title))
             .map(|frame| frame.center())
-            .or_else(|| self.sessions.read(cx).point_of(title))
+            .or_else(|| {
+                self.lists
+                    .iter()
+                    .find_map(|list| list.read(cx).point_of(title))
+            })
     }
 }
 
@@ -446,7 +467,7 @@ impl Render for Columns {
                     .left(-frame.origin.x)
                     .top(-frame.origin.y)
                     .children(self.columns.clone())
-                    .child(self.sessions.clone()),
+                    .children(self.lists.clone()),
             )
             .child(
                 // The horizontal scrollbar, and wheel handling over any column.

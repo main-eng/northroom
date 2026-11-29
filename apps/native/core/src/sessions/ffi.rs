@@ -117,20 +117,31 @@ pub struct ListedSession {
     pub activity: u32,
     /// The active tab shows it.
     pub shown: bool,
+    /// The column of the active tab whose list holds its row (`Columns::session_column`).
+    pub column: usize,
 }
 
-/// Every open terminal's session, as the list beside the columns shows them
-/// (`sessions::listed`): shells waiting at their prompt too, since no folder lists a terminal
-/// file and the list is the way back to one.
+/// Every open terminal's session, as the columns' sessions lists show them (`sessions::listed`),
+/// each in the column of its folder: shells waiting at their prompt too, since no folder lists
+/// a terminal file and its row is the way back to one.
 pub fn listed_sessions() -> Vec<ListedSession> {
     let running = running_for_devices();
-    let shown =
-        with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
-    sessions::listed(&running)
+    let listed = sessions::listed(&running);
+    let (shown, places) = with_columns(|columns| {
+        let places: Vec<usize> = listed
+            .iter()
+            .map(|session| columns.session_column(&session.id))
+            .collect();
+        (columns.tab_terminal_ids(columns.active_tab()), places)
+    })
+    .unwrap_or_default();
+    listed
         .into_iter()
-        .map(|session| {
+        .zip(places)
+        .map(|(session, column)| {
             let state = crate::ffi::running_session(&session.id);
             ListedSession {
+                column,
                 id: session.id.clone(),
                 words: sessions::row_words(session).to_owned(),
                 logo: state.as_ref().map_or("", |state| state.logo()),
@@ -149,6 +160,13 @@ pub fn show_listed_session(id: &str) {
         eprintln!("the session was not shown: {error}");
     }
     crate::ffi::watch_open_columns();
+}
+
+/// The sessions menu entry that ends the session of terminal file `id`, as the X on its row in
+/// a column's sessions list does when run (`nr_menu_run` with `NrMenu::Sessions`): it asks first
+/// while the session is working or waiting.
+pub fn end_listed_session_entry(id: &str) -> String {
+    crate::menus::end_session_entry_of(id)
 }
 
 /// The longest task a tab shows before it is cut with "…".

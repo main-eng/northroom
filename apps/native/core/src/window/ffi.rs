@@ -223,15 +223,10 @@ pub struct NrWindowLayout {
     pub reveals: bool,
     pub reveal_start: f64,
     pub reveal_end: f64,
-    /// The sessions list at the bottom of the window's first column, in window points; empty
-    /// (`sessions_shown` false) with no sessions or no columns.
-    pub sessions: NrRect,
-    pub sessions_shown: bool,
 }
 
 /// Lays out a `width` × `height` window with `columns` columns, the open file in view `opened`
-/// (as `NrOpenedView::view`), settings when shown, and `sessions` sessions in the list beside
-/// the columns (`sessions::ffi::listed_sessions`).
+/// (as `NrOpenedView::view`), and settings when shown.
 #[no_mangle]
 pub extern "C" fn nr_window_layout(
     width: f64,
@@ -239,7 +234,6 @@ pub extern "C" fn nr_window_layout(
     columns: usize,
     opened: NrOpenedViewKind,
     settings: bool,
-    sessions: usize,
 ) -> NrWindowLayout {
     let laid = crate::window::layout(
         width,
@@ -248,7 +242,6 @@ pub extern "C" fn nr_window_layout(
             columns,
             opened: view_of(opened),
             settings,
-            sessions,
         },
     );
     let (reveal_start, reveal_end) = laid.reveal.unwrap_or((0.0, 0.0));
@@ -267,8 +260,6 @@ pub extern "C" fn nr_window_layout(
         reveals: laid.reveal.is_some(),
         reveal_start,
         reveal_end,
-        sessions: rect(laid.sessions),
-        sessions_shown: laid.sessions.is_some(),
     }
 }
 
