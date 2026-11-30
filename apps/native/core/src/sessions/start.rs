@@ -3,14 +3,19 @@
 //!
 //! The settings file's `agents` key lists the person's own, each a name and the command it
 //! runs, flags included. One named as a known agent replaces that agent's row, which is how its
-//! flags are set; any other adds a row, which is how a new agent is used the day it ships:
+//! flags are set; any other adds a row, which is how a new agent is used the day it ships. One
+//! marked `hidden` takes a known agent's row off the menu:
 //!
 //! ```json
 //! "agents": [
 //!   { "name": "Claude Code", "command": "claude --dangerously-skip-permissions" },
-//!   { "name": "Aider", "command": "aider" }
+//!   { "name": "Aider", "command": "aider" },
+//!   { "name": "Antigravity", "hidden": true }
 //! ]
 //! ```
+//!
+//! The menu writes the key too: its X on a row takes the row off (`removed`), and Add Agent
+//! adds a row from the command typed (`added`).
 //!
 //! The person or their agent edits that file (ADR-0014), so a command in it may be one the
 //! person never saw. It runs only once they have approved it (`Approved`): the first start of
@@ -53,6 +58,9 @@ pub fn customs(settings: &Map<String, Value>) -> Vec<Custom> {
     let listed = settings.get(AGENTS).and_then(Value::as_array);
     let mut customs: Vec<Custom> = Vec::new();
     for entry in listed.into_iter().flatten() {
+        if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let read = |key: &str, most: usize| typeable(entry.get(key)?.as_str()?, most);
         let (Some(name), Some(command)) = (
             read("name", NAME_MAX_CHARS),
@@ -69,6 +77,73 @@ pub fn customs(settings: &Map<String, Value>) -> Vec<Custom> {
 
 fn same_name(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
+}
+
+/// The entry's name, when it has one.
+fn name_in(entry: &Value) -> Option<&str> {
+    entry.get("name")?.as_str().map(str::trim)
+}
+
+/// The known agents `settings` takes off the menu: those with an entry of their name marked
+/// `hidden`.
+pub fn hidden(settings: &Map<String, Value>) -> Vec<Agent> {
+    let listed = settings.get(AGENTS).and_then(Value::as_array);
+    let marked: Vec<&str> = listed
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("hidden").and_then(Value::as_bool) == Some(true))
+        .filter_map(name_in)
+        .collect();
+    Agent::ALL
+        .into_iter()
+        .filter(|agent| marked.iter().any(|name| same_name(name, agent.label())))
+        .collect()
+}
+
+/// The known agent called `name`.
+fn known_named(name: &str) -> Option<Agent> {
+    Agent::ALL
+        .into_iter()
+        .find(|agent| same_name(name, agent.label()))
+}
+
+/// The `agents` key's entries, `listed`, once the row called `name` is off the menu: every
+/// entry of that name goes, and a known agent's name is then marked `hidden`, since the agent
+/// would list again by being installed. Other entries are kept as written.
+pub fn removed(listed: &[Value], name: &str) -> Vec<Value> {
+    let mut kept: Vec<Value> = listed
+        .iter()
+        .filter(|entry| !name_in(entry).is_some_and(|their| same_name(their, name)))
+        .cloned()
+        .collect();
+    if let Some(agent) = known_named(name) {
+        kept.push(serde_json::json!({ "name": agent.label(), "hidden": true }));
+    }
+    kept
+}
+
+/// The `agents` key's entries, `listed`, with a row that runs `command`, typed by the person,
+/// and that row's name: a known agent's name when the command starts one, so it replaces that
+/// agent's row (and shows it again if it was taken off), else the program's own name. `None`
+/// for a command that is not one line of a sensible length.
+pub fn added(listed: &[Value], command: &str) -> Option<(Vec<Value>, String)> {
+    let command = typeable(command, COMMAND_MAX_CHARS)?;
+    let program = command.split_whitespace().next()?;
+    let name = match agent_of(&command) {
+        Some(agent) => agent.label().to_owned(),
+        None => program
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(program)
+            .to_owned(),
+    };
+    let mut kept: Vec<Value> = listed
+        .iter()
+        .filter(|entry| !name_in(entry).is_some_and(|their| same_name(their, &name)))
+        .cloned()
+        .collect();
+    kept.push(serde_json::json!({ "name": name, "command": command }));
+    Some((kept, name))
 }
 
 /// Where a row's command comes from, which decides whether it is asked about before it runs.
@@ -331,6 +406,52 @@ mod tests {
         // Flags the person typed themselves: the row of the same program.
         assert_eq!(default_of(&listed, Some("claude --model opus")), Some(0));
         assert_eq!(default_of(&listed, Some("aider")), None);
+    }
+
+    #[test]
+    fn the_menus_x_takes_a_row_off_and_add_agent_puts_one_on() {
+        let listed = vec![
+            json!({ "name": "aider", "command": "aider", "theme": "kept" }),
+            json!({ "name": "Claude Code", "command": "claude --yolo" }),
+            json!({ "name": "Codex (fast)", "command": "codex -m mini" }),
+        ];
+        // The person's own row goes, and so does its entry.
+        let off = removed(&listed, "Aider");
+        assert_eq!(off, listed[1..]);
+        // A known agent is marked hidden, as it would list again by being installed.
+        let off = removed(&off, "Antigravity");
+        let settings = json!({ "agents": off })
+            .as_object()
+            .expect("an object")
+            .clone();
+        assert_eq!(hidden(&settings), [Agent::Antigravity]);
+        assert_eq!(
+            customs(&settings).len(),
+            2,
+            "a hidden mark is no row of its own"
+        );
+        let off = removed(&off, "claude code");
+        assert_eq!(
+            off.last(),
+            Some(&json!({ "name": "Claude Code", "hidden": true }))
+        );
+        // A typed command that starts a known agent takes its name and shows it again.
+        let (on, name) = added(&off, " agy --flag ").expect("a command");
+        assert_eq!(name, "Antigravity");
+        assert_eq!(
+            on.last(),
+            Some(&json!({ "name": "Antigravity", "command": "agy --flag" }))
+        );
+        let settings = json!({ "agents": on.clone() })
+            .as_object()
+            .expect("an object")
+            .clone();
+        assert_eq!(hidden(&settings), [Agent::Claude]);
+        // Any other is named by its program.
+        let (_, name) = added(&on, "/opt/bin/goose session").expect("a command");
+        assert_eq!(name, "goose");
+        assert!(added(&on, "  ").is_none());
+        assert!(added(&on, "two\nlines").is_none());
     }
 
     #[test]

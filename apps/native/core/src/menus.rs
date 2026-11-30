@@ -1386,12 +1386,20 @@ pub fn session_entry_of(file: &str) -> String {
 
 /// The id prefix of a row of the new-session button's menu, before the row's place in it.
 const START_ENTRY: &str = "start:";
+/// The id prefix of a row's X in that menu, which takes the row off it.
+const REMOVE_START_ENTRY: &str = "remove-start:";
+/// The id of that menu's Add Agent entry.
+pub const ADD_AGENT_ENTRY: &str = "add-agent";
 
 /// The menu of the title bar's new-session button: what a session can start with
-/// (`sessions::start::choices`), each row with the command it runs under its name so the
-/// person sees what a press starts, the one a plain press starts ticked (`default`), and the
-/// plain terminal after a line.
-pub fn start_menu(choices: &[crate::sessions::start::Choice], default: Option<usize>) -> Menu {
+/// (`sessions::start::choices`), by name alone, the one a plain press starts ticked
+/// (`default`), then the plain terminal and Add Agent after a line. Each agent's row has an X
+/// that takes it off the menu.
+pub fn start_menu(
+    choices: &[crate::sessions::start::Choice],
+    default: Option<usize>,
+    language: &str,
+) -> Menu {
     use crate::sessions::start::Source;
     let mut entries = Vec::new();
     for (at, choice) in choices.iter().enumerate() {
@@ -1400,21 +1408,43 @@ pub fn start_menu(choices: &[crate::sessions::start::Choice], default: Option<us
         }
         let row = Entry::item(format!("{START_ENTRY}{at}"), choice.name.clone())
             .ticked(default == Some(at));
-        entries.push(if choice.command.is_empty() {
+        entries.push(if choice.source == Source::Terminal {
             row
         } else {
-            row.detail(choice.command.clone())
+            row.ending(format!("{REMOVE_START_ENTRY}{at}"))
         });
     }
-    Menu {
-        quiet_labels: true,
-        ..Menu::new("", entries).wide(260.0)
-    }
+    entries.push(Entry::item(
+        ADD_AGENT_ENTRY,
+        strings::text(language, key::MENU_ADD_AGENT),
+    ));
+    Menu::new("", entries).wide(200.0)
 }
 
 /// The place in the new-session button's menu of the row with entry `id`.
 pub fn start_entry(id: &str) -> Option<usize> {
     id.strip_prefix(START_ENTRY)?.parse().ok()
+}
+
+/// The place in the new-session button's menu of the row whose X is entry `id`.
+pub fn remove_start_entry(id: &str) -> Option<usize> {
+    id.strip_prefix(REMOVE_START_ENTRY)?.parse().ok()
+}
+
+/// The dialog that asks for the command a new row of the new-session menu runs.
+pub fn add_agent_prompt(language: &str) -> Prompt {
+    Prompt {
+        message: Some(strings::text(language, key::DIALOG_ADD_AGENT_MESSAGE).to_owned()),
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_ADD_AGENT_ACTION),
+            cancel: strings::text(language, key::ACCOUNT_CANCEL),
+        }),
+        ..naming(
+            strings::text(language, key::DIALOG_ADD_AGENT_TITLE),
+            "",
+            language,
+        )
+    }
 }
 
 /// The question before a command from the settings file runs for the first time
@@ -2683,7 +2713,7 @@ mod tests {
     }
 
     #[test]
-    fn the_new_session_menu_shows_each_rows_command_and_ticks_the_one_a_press_starts() {
+    fn the_new_session_menu_lists_names_ticks_the_one_a_press_starts_and_can_change() {
         use crate::sessions::start::{choices, Custom};
         use crate::terminal::agent::Agent;
         let own = [Custom {
@@ -2691,13 +2721,19 @@ mod tests {
             command: "aider --model local".to_owned(),
         }];
         let listed = choices(&[Agent::Claude], &own, "Terminal");
-        let menu = start_menu(&listed, Some(1));
-        assert_eq!(titles(&menu), ["Claude Code", "Aider", "-", "Terminal"]);
+        let menu = start_menu(&listed, Some(1), "en");
+        assert_eq!(
+            titles(&menu),
+            ["Claude Code", "Aider", "-", "Terminal", "Add Agent…"]
+        );
         let row = |id: &str| menu.find(id).expect("a row");
-        assert_eq!(row("start:1").detail, "aider --model local");
-        assert_eq!(row("start:2").detail, "", "a plain terminal runs nothing");
+        assert_eq!(row("start:1").detail, "", "a row is its name alone");
+        assert_eq!(remove_start_entry(&row("start:1").ends), Some(1));
+        assert_eq!(row("start:2").ends, "", "the terminal stays");
         assert_eq!(start_entry("start:2"), Some(2));
         assert_eq!(start_entry("start:x"), None);
+        assert_eq!(remove_start_entry("start:1"), None);
+        assert_eq!(add_agent_prompt("en").value.as_deref(), Some(""));
         // The question names the row and shows the command whole.
         let asked = start_command_prompt("Aider", "aider --model local", "en");
         assert_eq!(asked.title, "Start Aider?");

@@ -351,15 +351,16 @@ fn started_running(outcome: Option<DriveResult<Option<String>>>, command: Option
 /// entries name by place.
 static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
-/// What a new session can start with now (`start::choices`): the known agents installed, the
-/// person's own from the settings file as it stands, and a plain terminal. A settings file
-/// that does not read lists none of the person's own.
+/// What a new session can start with now (`start::choices`): the known agents installed and
+/// not taken off the menu, the person's own from the settings file as it stands, and a plain
+/// terminal. A settings file that does not read lists none of the person's own.
 fn start_choices() -> Vec<Choice> {
-    let installed = crate::app().installed_agents.relock().clone();
-    let settings = crate::settings::file::read(&crate::paths::get().settings_file);
-    let customs = settings
-        .map(|settings| start::customs(&settings))
-        .unwrap_or_default();
+    let settings =
+        crate::settings::file::read(&crate::paths::get().settings_file).unwrap_or_default();
+    let hidden = start::hidden(&settings);
+    let mut installed = crate::app().installed_agents.relock().clone();
+    installed.retain(|agent| !hidden.contains(agent));
+    let customs = start::customs(&settings);
     let terminal = crate::strings::text(language(), crate::strings::key::TERMINAL_SHELL_LABEL);
     start::choices(&installed, &customs, terminal)
 }
@@ -368,7 +369,7 @@ fn start_choices() -> Vec<Choice> {
 pub fn menu_start_session() -> menus::Menu {
     let choices = start_choices();
     let default = start::default_of(&choices, crate::ffi::agent_started_last().as_deref());
-    let menu = menus::start_menu(&choices, default);
+    let menu = menus::start_menu(&choices, default, language());
     *START_MENU.relock() = choices;
     menu
 }
@@ -392,6 +393,59 @@ fn run_start(at: usize) -> Effect {
         let prompt = menus::start_command_prompt(&choice.name, &choice.command, language());
         ask(Ask::StartCommand(choice), prompt)
     }
+}
+
+/// Runs entry `id` of the new-session button's menu: a row starts its session, a row's X takes
+/// it off the menu, and Add Agent asks for a command.
+fn run_start_menu(id: &str) -> Effect {
+    if id == menus::ADD_AGENT_ENTRY {
+        return ask(Ask::AddAgent, menus::add_agent_prompt(language()));
+    }
+    if let Some(at) = menus::remove_start_entry(id) {
+        let Some(choice) = START_MENU.relock().get(at).cloned() else {
+            return Effect::Nothing;
+        };
+        return write_agents(|listed| Some(start::removed(listed, &choice.name)));
+    }
+    menus::start_entry(id).map_or(Effect::Nothing, run_start)
+}
+
+/// Adds a row to the new-session menu that runs `command`, typed by the person, so it runs
+/// without asking (`start::Approved`).
+fn add_agent(command: &str) -> Effect {
+    write_agents(|listed| {
+        let (agents, _) = start::added(listed, command)?;
+        let support = crate::paths::get().support;
+        if let Err(error) = start::Approved::read(&support).approve(&support, command.trim()) {
+            eprintln!("the added command was not kept as approved, and asks once: {error}");
+        }
+        Some(agents)
+    })
+}
+
+/// Writes the settings file's `agents` key as `change` makes it from what it holds now. A
+/// file that does not read is left alone for whoever broke it (`settings::file`).
+fn write_agents(
+    change: impl FnOnce(&[serde_json::Value]) -> Option<Vec<serde_json::Value>>,
+) -> Effect {
+    let file = crate::paths::get().settings_file;
+    let Ok(settings) = crate::settings::file::read(&file) else {
+        return Effect::Nothing;
+    };
+    let listed = settings
+        .get(start::AGENTS)
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let Some(agents) = change(&listed) else {
+        return Effect::Nothing;
+    };
+    if let Err(error) =
+        crate::settings::file::write(&file, start::AGENTS, serde_json::Value::Array(agents))
+    {
+        eprintln!("the agents were not written to the settings file: {error}");
+    }
+    Effect::Nothing
 }
 
 /// Starts a session in the folder on screen with `choice`, which the next plain press then
@@ -788,7 +842,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
                 .or_else(|| run_far(&id))
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
-        NrMenu::StartSession => menus::start_entry(&id).map_or(Effect::Nothing, run_start),
+        NrMenu::StartSession => run_start_menu(&id),
         NrMenu::PageBlock => menus::page_block_command(&id).map_or(Effect::Nothing, |command| {
             crate::ffi::run_page_block_menu(command);
             Effect::Page
@@ -883,6 +937,8 @@ enum Ask {
     /// Start a session with this row of the new-session menu, whose command comes from the
     /// settings file and has not run before, once confirmed.
     StartCommand(Choice),
+    /// Add a row to the new-session menu running the command typed.
+    AddAgent,
     /// Quit once confirmed.
     Quit,
     /// A phone's pairing code is on screen; either answer takes it off.
@@ -1147,6 +1203,7 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
             changed(None)
         }
         Ask::StartCommand(choice) => approve_and_start(&choice),
+        Ask::AddAgent => add_agent(name),
         Ask::ForgetPhone(key) => {
             if let Err(why) = crate::remote::app::forget(&key) {
                 eprintln!("phone link\ta phone was not forgotten: {why}");
