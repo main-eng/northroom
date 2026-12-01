@@ -103,6 +103,9 @@ struct State {
     own_grid: GridSize,
     /// The grid a watching phone fits (`hold_grid`); the view's own when no phone watches.
     held_grid: Option<GridSize>,
+    /// The grid was fitted to a view here. False for a session started with no view showing
+    /// it, until a view's size reaches it (`fit_unfitted`).
+    fitted: bool,
     /// Where the cursor was last drawn, in the view's pixels from its top left.
     cursor_rect: [f32; 4],
     /// The theme's colours, which change while the session runs.
@@ -182,6 +185,7 @@ impl Shared {
                 grid: grid_size(view),
                 own_grid: grid_size(view),
                 held_grid: None,
+                fitted: true,
                 cursor_rect: [0.0; 4],
                 palette,
                 told: false,
@@ -485,6 +489,7 @@ impl Terminal {
         let own = grid_size(view);
         let area = {
             let mut state = self.shared.state.relock();
+            state.fitted = true;
             state.own_grid = own;
             let grid = state.held_grid.unwrap_or(own);
             if state.grid == grid && state.cell == view.cell {
@@ -496,6 +501,21 @@ impl Terminal {
         };
         self.shared.fit(area);
         self.shared.changed();
+    }
+
+    /// Marks a session started with no view showing it, at a stand-in size: the next view
+    /// shown here fits it (`fit_unfitted`).
+    pub fn mark_unfitted(&self) {
+        self.shared.state.relock().fitted = false;
+    }
+
+    /// Fits the grid to `view` unless a view here already fitted it. A session started off
+    /// screen takes the size of the first view shown, so its program draws at that size while
+    /// still off screen and its tab opens with nothing left to redraw.
+    pub fn fit_unfitted(&self, view: ViewSize) {
+        if !self.shared.state.relock().fitted {
+            self.resize(view);
+        }
     }
 
     /// Holds the grid at `held` while a paired phone watches the session, so its program lays
@@ -1238,6 +1258,31 @@ mod tests {
                 lines: 5
             }
         );
+    }
+
+    /// A session started off screen takes the first view's size while still off screen, so its
+    /// tab opens with nothing to redraw; once fitted, only its own view resizes it.
+    #[test]
+    fn a_session_started_off_screen_takes_the_first_views_size() {
+        let shared = Shared::for_tests();
+        let terminal = Terminal {
+            shared: Arc::clone(&shared),
+        };
+        terminal.detach();
+        terminal.mark_unfitted();
+        let cell = shared.state.relock().cell;
+        let view = |width, height| ViewSize {
+            width,
+            height,
+            cell,
+        };
+        let first = view(800, 240);
+        terminal.fit_unfitted(first);
+        assert_eq!(shared.text_area().grid, grid_size(first));
+        // Another tab's view, laid out differently, leaves it alone.
+        terminal.fit_unfitted(view(400, 120));
+        assert_eq!(shared.text_area().grid, grid_size(first));
+        assert!(!shared.state.relock().shown);
     }
 
     /// A Windows session under ConPTY gets the variables the terminal keeps and Northroom's own

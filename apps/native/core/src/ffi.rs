@@ -567,7 +567,17 @@ fn show_session(session: &Session, view: crate::terminal::ViewSize) -> u64 {
         // The sessions list gains its row.
         crate::notify_changed();
     }
+    fit_unfitted(view);
     app.shown_terminals.relock().show(id)
+}
+
+/// Fits every session started off screen and never shown to `view`, the size of a view here,
+/// so each tab opens on a screen its program has already drawn at that size. A resize on
+/// opening would have the program clear and redraw it in view.
+fn fit_unfitted(view: crate::terminal::ViewSize) {
+    for session in app().sessions.relock().values() {
+        session.fit_unfitted(view);
+    }
 }
 
 /// The terminal that shows the session on another computer that `session` names
@@ -652,6 +662,7 @@ fn start_unshown(session: &Session) {
     }
     let started = start_session(session, UNSHOWN_VIEW);
     started.detach();
+    started.mark_unfitted();
     app().sessions.relock().insert(session.id.clone(), started);
 }
 
@@ -4381,6 +4392,7 @@ pub unsafe extern "C" fn nr_theme_color(name: *const c_char, out: *mut NrColor) 
 #[no_mangle]
 pub extern "C" fn nr_terminal_resize(number: u64, view: NrTerminalView) {
     with_shown(number, |terminal| terminal.resize(view.size()));
+    fit_unfitted(view.size());
 }
 
 /// Sends `length` bytes to the terminal's process, as typed.
