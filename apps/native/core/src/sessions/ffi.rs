@@ -168,6 +168,17 @@ pub fn listed_sessions() -> Vec<ListedSession> {
 /// Shows the session of terminal file `id`, as a press on its row in the list does
 /// (`Columns::show_session`). A session whose file has gone is not shown, and says why in the
 /// log.
+/// The share of a column its sessions list may take (`window::sessions_list_height`).
+pub fn sessions_share() -> f64 {
+    with_columns(|columns| columns.sessions_share()).unwrap_or(crate::window::SESSIONS_SHARE)
+}
+
+/// Sets that share as the line above a list is dragged, and keeps it when the drag ends
+/// (`keep`).
+pub fn set_sessions_share(share: f64, keep: bool) {
+    with_columns(|columns| columns.set_sessions_share(share, keep));
+}
+
 pub fn show_listed_session(id: &str) {
     if let Some(Err(error)) = with_columns(|columns| columns.show_session(id)) {
         eprintln!("the session was not shown: {error}");

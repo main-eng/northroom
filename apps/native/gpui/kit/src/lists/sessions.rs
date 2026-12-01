@@ -6,7 +6,8 @@
 //! right click opens the menu of the selected rows, or of the row alone when it is not among
 //! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it, and that row's session is glanced at beside the list (what its agent said last, or
 //! its terminal's last lines), as a row of the sessions menu is (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
-//! (`window::sessions_list_height`).
+//! (`window::sessions_list_height`); the line above the list is dragged in the columns screen,
+//! which sets how much of the column the lists may take.
 
 use super::rename::Said;
 use super::scroll::Scroller;
@@ -25,9 +26,13 @@ use gpui::{
 };
 use northroom_core::ffi::{NrFileKind, nr_column_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
-use northroom_core::sessions::ffi::{ListedSession, end_listed_session_entry, show_listed_session};
+use northroom_core::sessions::ffi::{
+    ListedSession, end_listed_session_entry, sessions_share, show_listed_session,
+};
 use northroom_core::sessions::peek;
-use northroom_core::window::{SESSION_ROW_HEIGHT, SESSIONS_INSET, sessions_list_height};
+use northroom_core::window::{
+    SESSION_ROW_HEIGHT, SESSIONS_INSET, sessions_list_height, sessions_share_dragged,
+};
 
 /// What a sessions list asks of the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -89,7 +94,13 @@ impl Sessions {
 
     /// How tall the list is at the bottom of a column `column_height` tall; 0 with no rows.
     pub fn height(&self, column_height: f32) -> f32 {
-        sessions_list_height(self.count(), f64::from(column_height)) as f32
+        sessions_list_height(self.count(), f64::from(column_height), sessions_share()) as f32
+    }
+
+    /// The share a drag sets when it puts the line above this list `height` above the foot of
+    /// a column `column_height` tall (`window::sessions_share_dragged`).
+    pub fn dragged_share(&self, height: f32, column_height: f32) -> f64 {
+        sessions_share_dragged(self.count(), f64::from(height), f64::from(column_height))
     }
 
     /// How many rows the list has.

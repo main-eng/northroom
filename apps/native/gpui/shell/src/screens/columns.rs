@@ -10,7 +10,8 @@
 //!
 //! Under each column is its sessions list (`kit::lists::sessions`): the sessions that run in
 //! its folder, so a session deep in the drive shows in its own folder's column. The column ends
-//! where its list starts.
+//! where its list starts. Dragging the line between them moves it in every column
+//! (`window::sessions_share_dragged`), kept for the drive; a double click puts it back.
 //!
 //! The core decides what presses, keys, drags and renames do. This screen creates and places
 //! the columns, gives the keys to the column ← or → moves to, and turns column requests into
@@ -20,8 +21,9 @@ use super::{Ask, Folder, Open, Screen, folder_menu, on_bubble};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route as Way, Step, Table, workspace};
 use gpui::{
-    App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable,
-    HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
+    App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity, EventEmitter,
+    FocusHandle, Focusable, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
     Subscription, Window, canvas, div,
 };
 use kit::core::{contains, frame, rect, text};
@@ -32,6 +34,9 @@ use kit::lists::sessions::{self, Sessions};
 use kit::motion::now;
 use kit::nr::*;
 use std::rc::Rc;
+
+/// How far either side of the line above a sessions list a press takes hold of it.
+const LINE_REACH: f32 = 3.0;
 
 pub struct Columns {
     pub columns: Vec<Entity<Column>>,
@@ -57,6 +62,8 @@ pub struct Columns {
     /// Each column's sessions list, and what hears it.
     lists: Vec<Entity<Sessions>>,
     list_events: Vec<Subscription>,
+    /// The list whose top line is being dragged, and how far below that line it was pressed.
+    dragging: Option<(usize, f32)>,
 }
 
 impl Columns {
@@ -64,6 +71,7 @@ impl Columns {
         Self {
             lists: Vec::new(),
             list_events: Vec::new(),
+            dragging: None,
             columns: Vec::new(),
             frame: Bounds::default(),
             width: 0.0,
@@ -130,6 +138,61 @@ impl Columns {
         let column = frame(left, top, self.width, tall - list);
         let under = (list > 0.0).then(|| frame(left, top + tall - list, self.width, list));
         (column, under)
+    }
+
+    /// The lines above the sessions lists that a drag moves, by list: `LINE_REACH` either side
+    /// of each hairline, across its column.
+    fn lines(&self, cx: &App) -> Vec<(usize, Bounds<Pixels>)> {
+        if self.hidden {
+            return Vec::new();
+        }
+        (0..self.lists.len())
+            .filter_map(|index| {
+                let under = self.frames_of(index, cx).1?;
+                let line = frame(
+                    f32::from(under.origin.x),
+                    f32::from(under.origin.y) - LINE_REACH,
+                    f32::from(under.size.width) - 1.0,
+                    2.0 * LINE_REACH,
+                );
+                Some((index, line))
+            })
+            .collect()
+    }
+
+    /// A press on the line above list `index`: takes hold of it, or with a double click puts
+    /// it back where it starts.
+    fn press_line(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count == 2 {
+            self.dragging = None;
+            set_sessions_share(northroom_core::window::SESSIONS_SHARE, true);
+        } else if let Some(under) = self.frames_of(index, cx).1 {
+            self.dragging = Some((index, f32::from(event.position.y - under.origin.y)));
+        }
+        self.place_columns(cx);
+        cx.notify();
+    }
+
+    /// Moves the line being dragged to the pointer at `at`, in every column, and keeps where it
+    /// is when let go (`done`).
+    fn drag_line(&mut self, at: Point<Pixels>, done: bool, cx: &mut Context<Self>) {
+        let Some((index, grab)) = self.dragging else {
+            return;
+        };
+        if done {
+            self.dragging = None;
+        }
+        let Some(list) = self.lists.get(index) else {
+            return;
+        };
+        let tall = f32::from(self.frame.size.height);
+        let foot = f32::from(self.frame.origin.y) + tall;
+        let share = list
+            .read(cx)
+            .dragged_share(foot - (f32::from(at.y) - grab), tall);
+        set_sessions_share(share, done);
+        self.place_columns(cx);
+        cx.notify();
     }
 
     /// Gives column `index` the keys and scrolls it into view.
@@ -514,6 +577,74 @@ impl Render for Columns {
                 .absolute()
                 .size_full(),
             )
+            .child(
+                // The lines above the sessions lists, over the columns and lists they divide.
+                canvas(
+                    {
+                        let columns = cx.entity();
+                        move |_, window, cx| {
+                            let lines = columns.read(cx).lines(cx);
+                            lines
+                                .into_iter()
+                                .map(|(index, line)| {
+                                    (
+                                        index,
+                                        window.insert_hitbox(line, HitboxBehavior::BlockMouse),
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                    },
+                    {
+                        let columns = cx.entity();
+                        move |_, lines, window, cx| Self::listen_lines(&columns, lines, window, cx)
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
+    }
+}
+
+impl Columns {
+    /// Shows the up-down cursor over each line above a sessions list, takes hold of one when
+    /// pressed, and follows the pointer anywhere in the window until it is let go.
+    fn listen_lines(
+        columns: &Entity<Self>,
+        lines: Vec<(usize, gpui::Hitbox)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for (index, hitbox) in lines {
+            window.set_cursor_style(CursorStyle::ResizeUpDown, &hitbox);
+            let columns = columns.clone();
+            on_bubble(window, move |event: &MouseDownEvent, window, cx| {
+                if event.button == MouseButton::Left && hitbox.is_hovered(window) {
+                    columns.update(cx, |columns, cx| columns.press_line(index, event, cx));
+                    cx.stop_propagation();
+                }
+            });
+        }
+        if columns.read(cx).dragging.is_none() {
+            return;
+        }
+        window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+        let moving = columns.clone();
+        on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
+            moving.update(cx, |columns, cx| {
+                columns.drag_line(event.position, false, cx)
+            });
+            window.refresh();
+        });
+        let letting_go = columns.clone();
+        on_bubble(window, move |event: &MouseUpEvent, window, cx| {
+            if event.button == MouseButton::Left {
+                letting_go.update(cx, |columns, cx| {
+                    columns.drag_line(event.position, true, cx)
+                });
+                window.refresh();
+            }
+        });
     }
 }
 

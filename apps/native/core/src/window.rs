@@ -24,17 +24,45 @@ const INSET: f64 = 4.0;
 /// above its first row and below its last.
 pub const SESSION_ROW_HEIGHT: f64 = 28.0;
 pub const SESSIONS_INSET: f64 = 6.0;
-/// The most of a column's height its sessions list takes; past it the list scrolls.
-const SESSIONS_MOST: f64 = 0.4;
+/// The share of a column's height its sessions list takes at most until the person drags the
+/// line above it; past it the list scrolls.
+pub const SESSIONS_SHARE: f64 = 0.4;
+/// The height a dragged line always leaves the column's files above the list.
+const FILES_FEWEST: f64 = 120.0;
 
 /// How tall the sessions list at the bottom of a column `column_height` tall is for `sessions`
-/// sessions: its rows up to `SESSIONS_MOST` of the column, and nothing with no sessions.
-pub fn sessions_list_height(sessions: usize, column_height: f64) -> f64 {
+/// sessions when it may take `share` of the column: its rows up to that share, never less than
+/// one row, and nothing with no sessions.
+pub fn sessions_list_height(sessions: usize, column_height: f64, share: f64) -> f64 {
     if sessions == 0 {
         return 0.0;
     }
-    let rows = sessions as f64 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET;
-    rows.min((column_height * SESSIONS_MOST).floor())
+    let rows = sessions_rows_height(sessions);
+    let most = (column_height * share)
+        .round()
+        .min(column_height - FILES_FEWEST)
+        .max(sessions_rows_height(1));
+    rows.min(most)
+}
+
+/// The share a drag sets when it puts the line above a list of `sessions` rows `height` above
+/// the column's foot. The line stops at the list's last row, at one row, and where the files
+/// above would have less than `FILES_FEWEST`, so where it is let go is where it stays.
+pub fn sessions_share_dragged(sessions: usize, height: f64, column_height: f64) -> f64 {
+    if column_height <= 0.0 || !height.is_finite() {
+        return SESSIONS_SHARE;
+    }
+    let height = height
+        .min(sessions_rows_height(sessions))
+        .min(column_height - FILES_FEWEST)
+        .max(sessions_rows_height(1));
+    // A whole point, so the height laid out again is the one dragged to.
+    (height.round() / column_height).clamp(0.0, 1.0)
+}
+
+/// A sessions list's rows and the inset above and below them.
+fn sessions_rows_height(sessions: usize) -> f64 {
+    sessions as f64 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
 }
 
 /// Tab width in spaces for source files, matching a browser's `pre` (`tab-size: 8`).
@@ -264,13 +292,33 @@ mod tests {
 
     #[test]
     fn a_columns_sessions_list_is_as_tall_as_its_rows_up_to_a_limit() {
-        assert_eq!(sessions_list_height(0, 758.0), 0.0);
+        assert_eq!(sessions_list_height(0, 758.0, SESSIONS_SHARE), 0.0);
         assert_eq!(
-            sessions_list_height(3, 758.0),
+            sessions_list_height(3, 758.0, SESSIONS_SHARE),
             3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
         );
         // Past two fifths of the column it scrolls.
-        assert_eq!(sessions_list_height(40, 758.0), 303.0);
+        assert_eq!(sessions_list_height(40, 758.0, SESSIONS_SHARE), 303.0);
+        // A dragged share holds at least one row and leaves the files room.
+        assert_eq!(sessions_list_height(40, 758.0, 0.0), 40.0);
+        assert_eq!(sessions_list_height(40, 758.0, 1.0), 638.0);
+    }
+
+    #[test]
+    fn the_line_above_a_sessions_list_stays_where_it_is_let_go() {
+        let tall = 758.0;
+        for dragged in [40.0, 100.5, 303.0, 500.0] {
+            let share = sessions_share_dragged(40, dragged, tall);
+            assert_eq!(sessions_list_height(40, tall, share), dragged.round());
+        }
+        // It stops at the list's last row, at one row, and short of the column's top.
+        let three = 3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET;
+        let share = sessions_share_dragged(3, 600.0, tall);
+        assert_eq!(sessions_list_height(3, tall, share), three);
+        let share = sessions_share_dragged(40, 2.0, tall);
+        assert_eq!(sessions_list_height(40, tall, share), 40.0);
+        let share = sessions_share_dragged(40, 900.0, tall);
+        assert_eq!(sessions_list_height(40, tall, share), 638.0);
     }
 
     #[test]

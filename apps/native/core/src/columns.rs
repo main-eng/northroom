@@ -421,6 +421,9 @@ struct ViewChoices {
     hidden_shown: bool,
     /// How many columns the board is zoomed to; absent means the default.
     board_columns: Option<usize>,
+    /// The share of a column its sessions list may take, once the person drags the line above
+    /// it; absent means the default (`window::SESSIONS_SHARE`).
+    sessions_share: Option<f64>,
 }
 
 const VIEW_CHOICES_FILE: &str = "view.json";
@@ -439,6 +442,8 @@ pub struct Columns {
     list_widths: std::collections::HashMap<crate::list::Column, f64>,
     /// The board's zoom: how many columns it shows when it is wide enough for them.
     board_columns: usize,
+    /// The share of a column its sessions list may take (`window::sessions_list_height`).
+    sessions_share: f64,
     /// The folders opened in place in the list, by id.
     expanded: std::collections::HashSet<String>,
     /// The folder a command names when it is not a column's: an open folder of the list.
@@ -485,6 +490,7 @@ impl Columns {
             list_columns: crate::list::Column::DEFAULT.to_vec(),
             list_widths: std::collections::HashMap::new(),
             board_columns: crate::board::DEFAULT_COLUMN_COUNT,
+            sessions_share: crate::window::SESSIONS_SHARE,
             expanded: std::collections::HashSet::new(),
             scope: None,
             list_shown: Vec::new(),
@@ -525,6 +531,12 @@ impl Columns {
             columns.folders_first = kept.list_folders_first;
             if let Some(count) = kept.board_columns {
                 columns.board_columns = crate::board::normalize_column_count(count as f64);
+            }
+            if let Some(share) = kept
+                .sessions_share
+                .filter(|share| (0.0..=1.0).contains(share))
+            {
+                columns.sessions_share = share;
             }
         }
         // List the drive once on open, in the kept order, asking the file index only when the
@@ -632,6 +644,7 @@ impl Columns {
             list_folders_first: self.folders_first,
             hidden_shown: self.workspace.hidden_shown(),
             board_columns: Some(self.board_columns),
+            sessions_share: Some(self.sessions_share),
         };
         let directory = self.workspace.metadata_directory();
         if let Err(error) = write_kept(directory, VIEW_CHOICES_FILE, &choices) {
@@ -762,6 +775,22 @@ impl Columns {
         let count = crate::board::normalize_column_count(count as f64);
         if self.board_columns != count {
             self.board_columns = count;
+            self.keep_choices();
+        }
+    }
+
+    /// The share of a column its sessions list may take (`window::sessions_list_height`).
+    pub fn sessions_share(&self) -> f64 {
+        self.sessions_share
+    }
+
+    /// Sets the share as a drag moves the line above a sessions list, and keeps it for next
+    /// time (`keep`) when the drag ends. The lists are placed again by the shell; no revision.
+    pub fn set_sessions_share(&mut self, share: f64, keep: bool) {
+        if (0.0..=1.0).contains(&share) {
+            self.sessions_share = share;
+        }
+        if keep {
             self.keep_choices();
         }
     }
@@ -4476,6 +4505,23 @@ mod tests {
         let reopened = Columns::open(Workspace::open(root.path(), metadata.path()).expect("open"))
             .expect("columns");
         assert_eq!(reopened.board_columns(), 3);
+    }
+
+    #[test]
+    fn the_sessions_line_is_kept_once_a_drag_ends() {
+        let (root, metadata, mut columns) = columns();
+        assert_eq!(columns.sessions_share(), crate::window::SESSIONS_SHARE);
+        let reopen = |root: &tempfile::TempDir, metadata: &tempfile::TempDir| {
+            Columns::open(Workspace::open(root.path(), metadata.path()).expect("open"))
+                .expect("columns")
+        };
+        // Moving is not yet kept; letting go is, and a share past the column is ignored.
+        columns.set_sessions_share(0.25, false);
+        assert_eq!(columns.sessions_share(), 0.25);
+        columns.set_sessions_share(0.6, true);
+        columns.set_sessions_share(7.0, false);
+        drop(columns);
+        assert_eq!(reopen(&root, &metadata).sessions_share(), 0.6);
     }
 
     #[test]
