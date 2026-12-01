@@ -1054,6 +1054,22 @@ impl Columns {
             self.tabs.remove(self.active);
             self.active = before;
             self.revision += 1;
+            return opened;
+        }
+        // A file the window can't show stays listed in its folder. It is not handed on to its
+        // application: another program sent it here, and when Northroom is that application it
+        // would come straight back and open one more tab each time.
+        if self.elsewhere.take().is_some() {
+            let folder = self.tab().location();
+            let new = self.active;
+            if let Some(index) = (0..self.tabs.len()).find(|&index| {
+                let tab = &self.tabs[index];
+                index != new && tab.opened.is_none() && !tab.settings && tab.location() == folder
+            }) {
+                self.tabs.remove(new);
+                self.active = if index > new { index - 1 } else { index };
+                self.revision += 1;
+            }
         }
         opened
     }
@@ -3552,6 +3568,25 @@ mod tests {
             .open_from_outside(&root.path().join("missing"))
             .is_err());
         assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
+    }
+
+    #[test]
+    fn a_file_another_program_sends_that_cannot_show_is_not_handed_back() {
+        let (root, _metadata, mut columns) = columns();
+        fs::write(root.path().join("installer.dmg"), b"not shown").expect("image");
+        columns.refresh().expect("refresh");
+        let image = root.path().join("installer.dmg");
+        // The first ask shows its folder in a new tab and hands nothing on, so an app that
+        // is the file's default can't send it back.
+        columns.open_from_outside(&image).expect("a file");
+        assert_eq!(columns.tab_count(), 2);
+        assert!(columns.take_opened_elsewhere().is_none(), "not handed on");
+        // Asked again and again, it goes to the tab that shows its folder.
+        for _ in 0..5 {
+            columns.open_from_outside(&image).expect("again");
+        }
+        assert_eq!(columns.tab_count(), 2);
+        assert!(columns.take_opened_elsewhere().is_none());
     }
 
     #[test]
