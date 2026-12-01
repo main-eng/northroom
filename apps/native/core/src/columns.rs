@@ -1286,12 +1286,15 @@ impl Columns {
     }
 
     /// Shows the session of terminal file `id`, as its row in the sessions list or a new
-    /// session does. As columns it shows beside the columns of the active tab, which stay; as a
-    /// board or a list it takes a tab of its own (`show_in_tab`).
+    /// session does. As columns it shows beside the column that lists it (`session_column`),
+    /// and the columns after that one close, as a file's do when it is selected; as a board or
+    /// a list it takes a tab of its own (`show_in_tab`).
     pub fn show_session(&mut self, id: &str) -> DriveResult<()> {
         if self.view != View::Columns || self.tab().settings {
             return self.show_in_tab(id);
         }
+        let column = self.session_column(id);
+        self.close_columns_after(column);
         if self
             .tab_terminal_ids(self.active)
             .iter()
@@ -1327,6 +1330,24 @@ impl Columns {
                     .any(|crumb| crumb.location == column.location)
             })
             .unwrap_or(0)
+    }
+
+    /// Closes the columns of the active tab after `column`, which keeps no row selected. Leaving
+    /// a folder is a visit, as selecting a row is: it joins the history and ends any way forward.
+    fn close_columns_after(&mut self, column: usize) {
+        if column + 1 >= self.columns().len() {
+            return;
+        }
+        let before = self.tab().location();
+        let tab = self.tab_mut();
+        tab.columns.truncate(column + 1);
+        tab.columns[column].selected = None;
+        tab.columns[column].chosen.ids.clear();
+        if tab.location() != before {
+            tab.past.push(before);
+            tab.future.clear();
+        }
+        self.revision += 1;
     }
 
     /// Opens terminal file `id` in the active tab, which no column lists: nothing is selected
@@ -3761,6 +3782,29 @@ mod tests {
         assert_ne!(second, id);
         assert_eq!(columns.tab_count(), 3);
         assert_eq!(columns.sessions().len(), 2);
+    }
+
+    #[test]
+    fn a_session_pressed_in_the_drives_list_closes_the_folders_open_after_it() {
+        let (_root, _metadata, mut columns) = columns();
+        let id = columns
+            .start_terminal("en")
+            .expect("a session in the drive");
+        columns.select(0, 2).expect("Films");
+        columns.select(1, 0).expect("Shots");
+        assert_eq!(columns.columns().len(), 3);
+        assert_eq!(columns.session_column(&id), 0);
+        // Its row is in the drive's column, so the session shows beside that one.
+        columns.show_session(&id).expect("shown");
+        assert_eq!(columns.columns().len(), 1);
+        assert_eq!(columns.columns()[0].selected, None);
+        assert_eq!(
+            columns.tab_terminal(0).map(|opened| opened.id.as_str()),
+            Some(id.as_str())
+        );
+        // Back goes to the folder that was open.
+        columns.go_back().expect("back");
+        assert_eq!(columns.columns().len(), 3);
     }
 
     #[test]
