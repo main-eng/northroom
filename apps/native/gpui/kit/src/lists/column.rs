@@ -618,17 +618,7 @@ impl Column {
         for (row, item) in self.items.iter().enumerate().take(last).skip(first) {
             let top = f32::from(view.origin.y) + row as f32 * height - scrolled;
             let bar = frame(left + 4.0, top, rows_width - 9.0, height);
-            let is_selected = selected.binary_search(&row).is_ok();
-            if is_selected {
-                let above = row > 0 && selected.binary_search(&(row - 1)).is_ok();
-                let below = selected.binary_search(&(row + 1)).is_ok();
-                selection_bar(window, bar, worked_in, above, below);
-            } else if self.pointed == Some(row) {
-                hover_bar(window, bar);
-            }
-            if self.drop_target == Some(row) {
-                drop_ring(window, bar, is_selected);
-            }
+            let is_selected = self.paint_row_bar(window, bar, row, &selected, worked_in);
             let ink = if is_selected && worked_in {
                 color(Token::AccentForeground)
             } else {
@@ -636,6 +626,30 @@ impl Column {
             };
             self.paint_item(window, cx, item, (left, top), ink);
         }
+    }
+
+    /// Paints `row`'s selection or hover bar and its drop ring behind it, and says whether the
+    /// row is selected.
+    fn paint_row_bar(
+        &self,
+        window: &mut Window,
+        bar: Bounds<Pixels>,
+        row: usize,
+        selected: &[usize],
+        worked_in: bool,
+    ) -> bool {
+        let is_selected = selected.binary_search(&row).is_ok();
+        if is_selected {
+            let above = row > 0 && selected.binary_search(&(row - 1)).is_ok();
+            let below = selected.binary_search(&(row + 1)).is_ok();
+            selection_bar(window, bar, worked_in, above, below);
+        } else if self.pointed == Some(row) {
+            hover_bar(window, bar);
+        }
+        if self.drop_target == Some(row) {
+            drop_ring(window, bar, is_selected);
+        }
+        is_selected
     }
 
     /// Draws one row at (`left`, `top`) in `ink`: icon, name (left to the rename field while

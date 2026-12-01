@@ -75,21 +75,7 @@ impl Listed {
                 .flatten()
         };
         for entry in entries(AGENTS) {
-            // A file from before 2026-11-30: `{ "name", "command" }` or `{ "name", "hidden" }`.
-            if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
-                let known = entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(known_named);
-                if let Some(agent) = known {
-                    push(&mut listed.hidden, plain(agent));
-                }
-                continue;
-            }
-            let command = entry.as_str().or_else(|| entry.get("command")?.as_str());
-            if let Some(command) = command.and_then(|text| typeable(text, COMMAND_MAX_CHARS)) {
-                push(&mut listed.commands, &command);
-            }
+            listed.read_agent(entry);
         }
         for entry in entries(AGENTS_HIDDEN) {
             if let Some(command) = entry
@@ -100,6 +86,25 @@ impl Listed {
             }
         }
         listed
+    }
+
+    /// Takes one `AGENTS` entry: a command, or from a file before 2026-11-30,
+    /// `{ "name", "command" }` or `{ "name", "hidden" }`.
+    fn read_agent(&mut self, entry: &Value) {
+        if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
+            let known = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(known_named);
+            if let Some(agent) = known {
+                push(&mut self.hidden, plain(agent));
+            }
+            return;
+        }
+        let command = entry.as_str().or_else(|| entry.get("command")?.as_str());
+        if let Some(command) = command.and_then(|text| typeable(text, COMMAND_MAX_CHARS)) {
+            push(&mut self.commands, &command);
+        }
     }
 
     /// The two keys as the settings file holds them, `AGENTS` then `AGENTS_HIDDEN`.
