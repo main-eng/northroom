@@ -563,14 +563,23 @@ impl Default for Session {
 
 impl Session {
     /// Applies what a chunk of output reported. `watched` says whether the session is on screen;
-    /// a turn that ends while watched counts as seen. Returns whether the activity or what the
-    /// session asks changed.
+    /// a turn that ends while watched counts as seen. Returns whether anything a row or a tab
+    /// shows changed: the activity, what the session asks, or the words of its title. A spinner
+    /// turning at the title's start changes no words (`sessions::doing_of`), so it redraws
+    /// nothing.
     pub fn observe(&mut self, changes: &Changes, watched: bool) -> bool {
-        let before = (self.activity, self.asked.clone());
+        let shown = |session: &Self| {
+            (
+                session.activity,
+                session.asked.clone(),
+                crate::sessions::doing_of(&session.title),
+            )
+        };
+        let before = shown(self);
         self.observe_activity(changes, watched);
         self.hear_asked(changes);
         self.hear_said(changes);
-        before != (self.activity, self.asked.clone())
+        before != shown(self)
     }
 
     /// Keeps what `changes` says the agent said as its turn ended, and forgets it once the agent
@@ -1013,6 +1022,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_task_in_the_title_is_a_change_and_a_turning_spinner_is_not() {
+        let mut session = Session::default();
+        session.observe(&Changes::default(), false);
+        session.observe(&titled("Claude Code"), false);
+        assert!(
+            session.observe(&titled("Trading profit withdrawal"), false),
+            "the task the program reports is new words for the row and the tab"
+        );
+        session.observe(&titled("⠙ Trading profit withdrawal"), false);
+        assert!(
+            !session.observe(&titled("⠹ Trading profit withdrawal"), false),
+            "only the spinner turned"
+        );
+        assert!(!session.observe(&titled("⠹ Trading profit withdrawal"), false));
+    }
+
+    #[test]
     fn a_spinner_title_is_working_and_its_end_is_a_finished_turn() {
         let mut session = Session::default();
         assert!(
@@ -1054,9 +1080,10 @@ mod tests {
         };
         session.observe(&hooked, false);
         assert_eq!(session.activity, Activity::Working);
-        // Once a program reports through hooks, its title and notifications are ignored.
+        // Once a program reports through hooks, its title and notifications say nothing of its
+        // activity. Its title's words are still what its row and tab show.
         assert!(!session.observe(&notified("Turn complete"), false));
-        assert!(!session.observe(&titled("◇ ready"), false));
+        assert!(session.observe(&titled("◇ ready"), false), "new words");
         assert_eq!(session.activity, Activity::Working);
         session.ended(crate::terminal::exit::Exit { code: Some(0) }, true);
         assert_eq!(session.activity.label("en"), "Ended");
