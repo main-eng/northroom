@@ -1,47 +1,38 @@
 //! What a new session can start with (ADR-0005): the agents Northroom knows that are installed
-//! on this computer, the person's own from the settings file, and a plain terminal.
+//! on this computer, the person's own commands from the settings file, and a plain terminal.
 //!
-//! The settings file's `agents` key lists the person's own, each a name and the command it
-//! runs, flags included. One named as a known agent replaces that agent's row, which is how its
-//! flags are set; any other adds a row, which is how a new agent is used the day it ships. One
-//! marked `hidden` takes a known agent's row off the menu:
+//! An agent is the command that starts it, and its row shows that command as typed. Two rows
+//! are the same only when their commands are, so one agent can be listed twice with different
+//! flags. The settings file's `agents` key is the person's own, each a command, flags
+//! included; `agents_hidden` holds the known agents' commands taken off the menu, since they
+//! would list again by being installed:
 //!
 //! ```json
-//! "agents": [
-//!   { "name": "Claude Code", "command": "claude --dangerously-skip-permissions" },
-//!   { "name": "Aider", "command": "aider" },
-//!   { "name": "Antigravity", "hidden": true }
-//! ]
+//! "agents": ["claude --dangerously-skip-permissions", "aider --model sonnet"],
+//! "agents_hidden": ["agy"]
 //! ```
 //!
-//! The menu writes the key too: its X on a row takes the row off (`removed`), and Add Agent
-//! adds a row from the command typed (`added`).
+//! The menu writes both keys: its X on a row takes that command off, and Add Agent adds the
+//! command typed. Files from before 2026-11-30 list objects with a `name` and a `command`, or a
+//! known agent's name marked `hidden`; they still read, and the menu's next change writes them
+//! as commands.
 //!
 //! The person or their agent edits that file (ADR-0014), so a command in it may be one the
 //! person never saw. It runs only once they have approved it (`Approved`): the first start of
-//! a command from the file asks, naming the command, and each later one runs.
-//!
-//! A later version that takes more about a row adds a key to its object; an entry is read by
-//! the keys it has, so a file written for this version still reads.
+//! a command from the file asks, showing the command, and each later one runs.
 
 use crate::terminal::agent::Agent;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-/// The settings file's key for the person's own agents.
+/// The settings file's key for the person's own commands.
 pub const AGENTS: &str = "agents";
-/// The longest name and command taken from the settings file, in characters.
-const NAME_MAX_CHARS: usize = 60;
+/// The settings file's key for the known agents' commands taken off the menu.
+pub const AGENTS_HIDDEN: &str = "agents_hidden";
+/// The longest command taken from the settings file, in characters.
 const COMMAND_MAX_CHARS: usize = 400;
 /// The file in the app's own folder that keeps the approved commands.
 const APPROVED_FILE: &str = "approved-commands.json";
-
-/// One of the person's own agents, as the settings file gives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Custom {
-    pub name: String,
-    pub command: String,
-}
 
 /// One line a person could have typed: something, no control characters, at most `most` long.
 fn typeable(text: &str, most: usize) -> Option<String> {
@@ -51,99 +42,104 @@ fn typeable(text: &str, most: usize) -> Option<String> {
     sound.then(|| line.to_owned())
 }
 
-/// The person's own agents in `settings` (`AGENTS`), in their order. An entry that is not a
-/// name and a command, each one line of a sensible length, is passed over, and so is a second
-/// entry under a name already taken.
-pub fn customs(settings: &Map<String, Value>) -> Vec<Custom> {
-    let listed = settings.get(AGENTS).and_then(Value::as_array);
-    let mut customs: Vec<Custom> = Vec::new();
-    for entry in listed.into_iter().flatten() {
-        if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let read = |key: &str, most: usize| typeable(entry.get(key)?.as_str()?, most);
-        let (Some(name), Some(command)) = (
-            read("name", NAME_MAX_CHARS),
-            read("command", COMMAND_MAX_CHARS),
-        ) else {
-            continue;
-        };
-        if !customs.iter().any(|taken| same_name(&taken.name, &name)) {
-            customs.push(Custom { name, command });
-        }
-    }
-    customs
+/// The command a known agent's row runs: its program with nothing added.
+fn plain(agent: Agent) -> &'static str {
+    agent.programs()[0]
 }
 
-fn same_name(left: &str, right: &str) -> bool {
-    left.eq_ignore_ascii_case(right)
-}
-
-/// The entry's name, when it has one.
-fn name_in(entry: &Value) -> Option<&str> {
-    entry.get("name")?.as_str().map(str::trim)
-}
-
-/// The known agents `settings` takes off the menu: those with an entry of their name marked
-/// `hidden`.
-pub fn hidden(settings: &Map<String, Value>) -> Vec<Agent> {
-    let listed = settings.get(AGENTS).and_then(Value::as_array);
-    let marked: Vec<&str> = listed
-        .into_iter()
-        .flatten()
-        .filter(|entry| entry.get("hidden").and_then(Value::as_bool) == Some(true))
-        .filter_map(name_in)
-        .collect();
-    Agent::ALL
-        .into_iter()
-        .filter(|agent| marked.iter().any(|name| same_name(name, agent.label())))
-        .collect()
-}
-
-/// The known agent called `name`.
+/// The known agent named `name` in a file from before commands were the rows.
 fn known_named(name: &str) -> Option<Agent> {
     Agent::ALL
         .into_iter()
-        .find(|agent| same_name(name, agent.label()))
+        .find(|agent| agent.label().eq_ignore_ascii_case(name.trim()))
 }
 
-/// The `agents` key's entries, `listed`, once the row called `name` is off the menu: every
-/// entry of that name goes, and a known agent's name is then marked `hidden`, since the agent
-/// would list again by being installed. Other entries are kept as written.
-pub fn removed(listed: &[Value], name: &str) -> Vec<Value> {
-    let mut kept: Vec<Value> = listed
-        .iter()
-        .filter(|entry| !name_in(entry).is_some_and(|their| same_name(their, name)))
-        .cloned()
-        .collect();
-    if let Some(agent) = known_named(name) {
-        kept.push(serde_json::json!({ "name": agent.label(), "hidden": true }));
+/// The person's own commands and the known agents' commands taken off the menu, as the
+/// settings file lists them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub commands: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+impl Listed {
+    /// What `settings` lists, in its order. An entry that is not one line of a sensible length
+    /// is passed over, and so is a command listed already.
+    pub fn read(settings: &Map<String, Value>) -> Self {
+        let mut listed = Self::default();
+        let entries = |key: &str| {
+            settings
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        for entry in entries(AGENTS) {
+            // A file from before 2026-11-30: `{ "name", "command" }` or `{ "name", "hidden" }`.
+            if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
+                let known = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .and_then(known_named);
+                if let Some(agent) = known {
+                    push(&mut listed.hidden, plain(agent));
+                }
+                continue;
+            }
+            let command = entry.as_str().or_else(|| entry.get("command")?.as_str());
+            if let Some(command) = command.and_then(|text| typeable(text, COMMAND_MAX_CHARS)) {
+                push(&mut listed.commands, &command);
+            }
+        }
+        for entry in entries(AGENTS_HIDDEN) {
+            if let Some(command) = entry
+                .as_str()
+                .and_then(|text| typeable(text, COMMAND_MAX_CHARS))
+            {
+                push(&mut listed.hidden, &command);
+            }
+        }
+        listed
     }
-    kept
+
+    /// The two keys as the settings file holds them, `AGENTS` then `AGENTS_HIDDEN`.
+    pub fn values(&self) -> [(&'static str, Value); 2] {
+        let list = |commands: &[String]| {
+            Value::Array(commands.iter().cloned().map(Value::String).collect())
+        };
+        [
+            (AGENTS, list(&self.commands)),
+            (AGENTS_HIDDEN, list(&self.hidden)),
+        ]
+    }
+
+    /// The list once the row that runs `command` is off the menu: the person's own command of
+    /// it goes, and a known agent's plain command is marked hidden, since it would list again
+    /// by being installed.
+    pub fn removed(mut self, command: &str) -> Self {
+        self.commands.retain(|listed| listed != command);
+        if Agent::ALL.into_iter().any(|agent| plain(agent) == command) {
+            push(&mut self.hidden, command);
+        }
+        self
+    }
+
+    /// The list with a row that runs `command`, typed by the person, and that command as kept.
+    /// A command listed already changes nothing, and a hidden known agent's shows again.
+    /// `None` for a command that is not one line of a sensible length.
+    pub fn added(mut self, command: &str) -> Option<(Self, String)> {
+        let command = typeable(command, COMMAND_MAX_CHARS)?;
+        self.hidden.retain(|hidden| *hidden != command);
+        push(&mut self.commands, &command);
+        Some((self, command))
+    }
 }
 
-/// The `agents` key's entries, `listed`, with a row that runs `command`, typed by the person,
-/// and that row's name: a known agent's name when the command starts one, so it replaces that
-/// agent's row (and shows it again if it was taken off), else the program's own name. `None`
-/// for a command that is not one line of a sensible length.
-pub fn added(listed: &[Value], command: &str) -> Option<(Vec<Value>, String)> {
-    let command = typeable(command, COMMAND_MAX_CHARS)?;
-    let program = command.split_whitespace().next()?;
-    let name = match agent_of(&command) {
-        Some(agent) => agent.label().to_owned(),
-        None => program
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or(program)
-            .to_owned(),
-    };
-    let mut kept: Vec<Value> = listed
-        .iter()
-        .filter(|entry| !name_in(entry).is_some_and(|their| same_name(their, &name)))
-        .cloned()
-        .collect();
-    kept.push(serde_json::json!({ "name": name, "command": command }));
-    Some((kept, name))
+/// Adds `command` to `list` unless it is there already.
+fn push(list: &mut Vec<String>, command: &str) {
+    if !list.iter().any(|listed| listed == command) {
+        list.push(command.to_owned());
+    }
 }
 
 /// Where a row's command comes from, which decides whether it is asked about before it runs.
@@ -160,6 +156,7 @@ pub enum Source {
 /// One row of what a new session can start with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
+    /// What the row shows: its command as typed, or the terminal's name for a plain terminal.
     pub name: String,
     /// The command it runs; empty for a plain terminal.
     pub command: String,
@@ -171,52 +168,49 @@ pub struct Choice {
 /// The known agent `command` starts, by its first word.
 fn agent_of(command: &str) -> Option<Agent> {
     let program = command.split_whitespace().next()?;
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
     Agent::ALL
         .into_iter()
         .find(|agent| agent.programs().contains(&program))
 }
 
-/// What a new session can start with: each of `installed` (a known agent, replaced by the
-/// person's own entry of its name), then the person's other entries, then a plain terminal
-/// called `terminal`.
-pub fn choices(installed: &[Agent], customs: &[Custom], terminal: &str) -> Vec<Choice> {
-    let own = |custom: &Custom| Choice {
-        name: custom.name.clone(),
-        command: custom.command.clone(),
-        agent: agent_of(&custom.command),
-        source: Source::Settings,
-    };
-    let replacing = |agent: Agent| {
-        customs
-            .iter()
-            .find(|custom| same_name(&custom.name, agent.label()))
-    };
-    let known = installed.iter().map(|&agent| match replacing(agent) {
-        Some(custom) => own(custom),
-        None => Choice {
-            name: agent.label().to_owned(),
-            command: agent.programs()[0].to_owned(),
+/// The program `command` starts, which names it in the question before it first runs.
+pub fn program_of(command: &str) -> &str {
+    let program = command.split_whitespace().next().unwrap_or(command);
+    program.rsplit(['/', '\\']).next().unwrap_or(program)
+}
+
+/// What a new session can start with: each of `installed` not hidden in `listed`, by its plain
+/// command, then the person's own commands, then a plain terminal called `terminal`.
+pub fn choices(installed: &[Agent], listed: &Listed, terminal: &str) -> Vec<Choice> {
+    let mut rows: Vec<Choice> = installed
+        .iter()
+        .filter(|&&agent| !listed.hidden.iter().any(|hidden| hidden == plain(agent)))
+        .map(|&agent| Choice {
+            name: plain(agent).to_owned(),
+            command: plain(agent).to_owned(),
             agent: Some(agent),
             source: Source::Known,
-        },
-    });
-    let others = customs
-        .iter()
-        .filter(|custom| {
-            !installed
-                .iter()
-                .any(|agent| same_name(&custom.name, agent.label()))
         })
-        .map(own);
-    known
-        .chain(others)
-        .chain(std::iter::once(Choice {
-            name: terminal.to_owned(),
-            command: String::new(),
-            agent: None,
-            source: Source::Terminal,
-        }))
-        .collect()
+        .collect();
+    for command in &listed.commands {
+        if rows.iter().any(|row| row.command == *command) {
+            continue;
+        }
+        rows.push(Choice {
+            name: command.clone(),
+            command: command.clone(),
+            agent: agent_of(command),
+            source: Source::Settings,
+        });
+    }
+    rows.push(Choice {
+        name: terminal.to_owned(),
+        command: String::new(),
+        agent: None,
+        source: Source::Terminal,
+    });
+    rows
 }
 
 /// The row of `choices` a new session starts with at one press, given the command started
@@ -310,11 +304,8 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn settings(agents: Value) -> Map<String, Value> {
-        json!({ "agents": agents })
-            .as_object()
-            .expect("an object")
-            .clone()
+    fn settings(value: Value) -> Map<String, Value> {
+        value.as_object().expect("an object").clone()
     }
 
     fn rows(choices: &[Choice]) -> Vec<(&str, &str, Source)> {
@@ -324,80 +315,119 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn the_persons_own_agents_are_read_and_a_broken_entry_is_passed_over() {
-        let read = customs(&settings(json!([
-            { "name": " Aider ", "command": "aider --model local" },
-            { "name": "No command" },
-            { "name": "Two\nlines", "command": "x" },
-            { "name": "Control", "command": "x\u{1b}[2J" },
-            "not an object",
-            { "name": "aider", "command": "second of the name" },
-            { "name": "Later key", "command": "amp", "mark": "amp" },
-        ])));
-        assert_eq!(
-            read,
-            [
-                Custom {
-                    name: "Aider".to_owned(),
-                    command: "aider --model local".to_owned()
-                },
-                Custom {
-                    name: "Later key".to_owned(),
-                    command: "amp".to_owned()
-                },
-            ]
-        );
-        // No key, or a key that is not a list, is no agents of the person's own.
-        assert!(customs(&Map::new()).is_empty());
-        assert!(customs(&settings(json!("claude"))).is_empty());
+    fn own(commands: &[&str]) -> Listed {
+        Listed {
+            commands: commands.iter().map(|&command| command.to_owned()).collect(),
+            hidden: Vec::new(),
+        }
     }
 
     #[test]
-    fn installed_agents_come_first_the_persons_own_replace_or_follow_and_a_terminal_ends() {
-        let own = customs(&settings(json!([
-            { "name": "claude code", "command": "claude --dangerously-skip-permissions" },
-            { "name": "Codex (fast)", "command": "codex --model mini" },
-            { "name": "Aider", "command": "aider" },
-        ])));
-        let listed = choices(&[Agent::Claude, Agent::Codex], &own, "Terminal");
+    fn the_persons_own_commands_are_read_and_a_broken_entry_is_passed_over() {
+        let read = Listed::read(&settings(json!({
+            "agents": [
+                " aider --model local ",
+                "two\nlines",
+                "x\u{1b}[2J",
+                "",
+                3,
+                "aider --model local",
+                "claude --model opus",
+            ],
+            "agents_hidden": ["agy", 7],
+        })));
         assert_eq!(
-            rows(&listed),
+            read.commands,
+            ["aider --model local", "claude --model opus"]
+        );
+        assert_eq!(read.hidden, ["agy"]);
+        // No key, or a key that is not a list, is nothing of the person's own.
+        assert_eq!(Listed::read(&Map::new()), Listed::default());
+        assert_eq!(
+            Listed::read(&settings(json!({ "agents": "claude" }))),
+            Listed::default()
+        );
+    }
+
+    #[test]
+    fn a_file_from_before_commands_were_the_rows_still_reads() {
+        let read = Listed::read(&settings(json!({
+            "agents": [
+                { "name": "Claude Code", "command": "claude --yolo" },
+                { "name": "Aider" },
+                { "name": "Antigravity", "hidden": true },
+                { "name": "Not known", "hidden": true },
+            ],
+        })));
+        assert_eq!(read.commands, ["claude --yolo"]);
+        assert_eq!(read.hidden, ["agy"]);
+        // The next change writes it as commands.
+        let [(agents, commands), (hidden_key, hidden)] = read.values();
+        assert_eq!((agents, commands), (AGENTS, json!(["claude --yolo"])));
+        assert_eq!((hidden_key, hidden), (AGENTS_HIDDEN, json!(["agy"])));
+    }
+
+    #[test]
+    fn each_row_shows_its_command_and_the_same_agent_can_be_listed_twice() {
+        let listed = Listed {
+            commands: vec![
+                "claude --dangerously-skip-permissions".to_owned(),
+                "claude --model opus".to_owned(),
+                "codex".to_owned(),
+                "/opt/bin/aider".to_owned(),
+            ],
+            hidden: vec!["agy".to_owned()],
+        };
+        let rows_now = choices(
+            &[Agent::Claude, Agent::Codex, Agent::Antigravity],
+            &listed,
+            "Terminal",
+        );
+        assert_eq!(
+            rows(&rows_now),
             [
+                ("claude", "claude", Source::Known),
+                ("codex", "codex", Source::Known),
                 (
-                    "claude code",
+                    "claude --dangerously-skip-permissions",
                     "claude --dangerously-skip-permissions",
                     Source::Settings
                 ),
-                ("Codex", "codex", Source::Known),
-                ("Codex (fast)", "codex --model mini", Source::Settings),
-                ("Aider", "aider", Source::Settings),
+                (
+                    "claude --model opus",
+                    "claude --model opus",
+                    Source::Settings
+                ),
+                ("/opt/bin/aider", "/opt/bin/aider", Source::Settings),
                 ("Terminal", "", Source::Terminal),
-            ]
+            ],
+            "codex is listed once, and hidden agy not at all"
         );
-        // Its mark is the known agent its command starts, whatever it is called.
+        // Its mark is the known agent its command starts.
         assert_eq!(
-            listed.iter().map(|choice| choice.agent).collect::<Vec<_>>(),
+            rows_now
+                .iter()
+                .map(|choice| choice.agent)
+                .collect::<Vec<_>>(),
             [
                 Some(Agent::Claude),
                 Some(Agent::Codex),
-                Some(Agent::Codex),
+                Some(Agent::Claude),
+                Some(Agent::Claude),
                 None,
                 None
             ]
         );
+        assert_eq!(program_of("/opt/bin/aider --yes"), "aider");
         // With nothing installed and nothing of the person's own there is still a terminal.
-        assert_eq!(rows(&choices(&[], &[], "Terminal")).len(), 1);
+        assert_eq!(rows(&choices(&[], &Listed::default(), "Terminal")).len(), 1);
     }
 
     #[test]
     fn one_press_starts_what_was_started_last() {
         let listed = choices(
             &[Agent::Claude, Agent::Codex],
-            &[Custom {
-                name: "Codex (fast)".to_owned(),
-                command: "codex --model mini".to_owned(),
-            }],
+            &own(&["codex --model mini"]),
             "Terminal",
         );
         assert_eq!(default_of(&listed, None), None, "nothing started yet");
@@ -409,49 +439,30 @@ mod tests {
     }
 
     #[test]
-    fn the_menus_x_takes_a_row_off_and_add_agent_puts_one_on() {
-        let listed = vec![
-            json!({ "name": "aider", "command": "aider", "theme": "kept" }),
-            json!({ "name": "Claude Code", "command": "claude --yolo" }),
-            json!({ "name": "Codex (fast)", "command": "codex -m mini" }),
-        ];
-        // The person's own row goes, and so does its entry.
-        let off = removed(&listed, "Aider");
-        assert_eq!(off, listed[1..]);
-        // A known agent is marked hidden, as it would list again by being installed.
-        let off = removed(&off, "Antigravity");
-        let settings = json!({ "agents": off })
-            .as_object()
-            .expect("an object")
-            .clone();
-        assert_eq!(hidden(&settings), [Agent::Antigravity]);
+    fn the_menus_x_takes_a_command_off_and_add_agent_puts_one_on() {
+        let listed = own(&["aider", "claude --yolo"]);
+        // The person's own command goes.
+        let off = listed.clone().removed("aider");
+        assert_eq!(off, own(&["claude --yolo"]));
+        // A known agent's plain command is marked hidden, as it would list again by being
+        // installed; its flagged rows stay.
+        let off = off.removed("claude");
+        assert_eq!(off.commands, ["claude --yolo"]);
+        assert_eq!(off.hidden, ["claude"]);
+        assert_eq!(rows(&choices(&[Agent::Claude], &off, "T")).len(), 2);
+        // Adding a command lists it once, and shows a hidden known agent again.
+        let (on, kept) = off.added(" claude ").expect("a command");
+        assert_eq!(kept, "claude");
+        assert!(on.hidden.is_empty());
+        let (again, _) = on.clone().added("claude").expect("a command");
+        assert_eq!(again, on, "a command listed already changes nothing");
+        let (more, _) = on.clone().added("claude --model opus").expect("a command");
         assert_eq!(
-            customs(&settings).len(),
-            2,
-            "a hidden mark is no row of its own"
+            more.commands,
+            ["claude --yolo", "claude", "claude --model opus"]
         );
-        let off = removed(&off, "claude code");
-        assert_eq!(
-            off.last(),
-            Some(&json!({ "name": "Claude Code", "hidden": true }))
-        );
-        // A typed command that starts a known agent takes its name and shows it again.
-        let (on, name) = added(&off, " agy --flag ").expect("a command");
-        assert_eq!(name, "Antigravity");
-        assert_eq!(
-            on.last(),
-            Some(&json!({ "name": "Antigravity", "command": "agy --flag" }))
-        );
-        let settings = json!({ "agents": on.clone() })
-            .as_object()
-            .expect("an object")
-            .clone();
-        assert_eq!(hidden(&settings), [Agent::Claude]);
-        // Any other is named by its program.
-        let (_, name) = added(&on, "/opt/bin/goose session").expect("a command");
-        assert_eq!(name, "goose");
-        assert!(added(&on, "  ").is_none());
-        assert!(added(&on, "two\nlines").is_none());
+        assert!(on.clone().added("  ").is_none());
+        assert!(on.added("two\nlines").is_none());
     }
 
     #[test]
@@ -473,14 +484,7 @@ mod tests {
     #[test]
     fn a_command_from_the_settings_file_runs_only_once_approved_to_the_letter() {
         let support = tempfile::tempdir().expect("support");
-        let listed = choices(
-            &[Agent::Claude],
-            &[Custom {
-                name: "Aider".to_owned(),
-                command: "aider".to_owned(),
-            }],
-            "Terminal",
-        );
+        let listed = choices(&[Agent::Claude], &own(&["aider"]), "Terminal");
         let (claude, aider, terminal) = (&listed[0], &listed[1], &listed[2]);
         let mut approved = Approved::read(support.path());
         assert!(approved.lets_run(claude) && approved.lets_run(terminal));
@@ -492,7 +496,7 @@ mod tests {
         let again = Approved::read(support.path());
         assert_eq!(again, approved);
         assert!(again.lets_run(aider));
-        // The same name with another command asks again.
+        // Another command asks again.
         let changed = Choice {
             command: "aider --yes-always".to_owned(),
             ..aider.clone()

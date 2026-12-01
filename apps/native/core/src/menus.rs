@@ -1392,7 +1392,7 @@ const REMOVE_START_ENTRY: &str = "remove-start:";
 pub const ADD_AGENT_ENTRY: &str = "add-agent";
 
 /// The menu of the title bar's new-session button: what a session can start with
-/// (`sessions::start::choices`), by name alone, the one a plain press starts ticked
+/// (`sessions::start::choices`), each by its command as typed, the one a plain press starts ticked
 /// (`default`), then the plain terminal and Add Agent after a line. Each agent's row has an X
 /// that takes it off the menu.
 pub fn start_menu(
@@ -1448,7 +1448,7 @@ pub fn add_agent_prompt(language: &str) -> Prompt {
 }
 
 /// The question before a command from the settings file runs for the first time
-/// (`sessions::start::Approved`): it names the row and shows the command whole.
+/// (`sessions::start::Approved`): it names the program and shows the command whole.
 pub fn start_command_prompt(name: &str, command: &str, language: &str) -> Prompt {
     Prompt {
         title: strings::text(language, key::DIALOG_START_COMMAND_TITLE).replace("{name}", name),
@@ -2824,30 +2824,36 @@ mod tests {
     }
 
     #[test]
-    fn the_new_session_menu_lists_names_ticks_the_one_a_press_starts_and_can_change() {
-        use crate::sessions::start::{choices, Custom};
+    fn the_new_session_menu_lists_commands_ticks_the_one_a_press_starts_and_can_change() {
+        use crate::sessions::start::{choices, Listed};
         use crate::terminal::agent::Agent;
-        let own = [Custom {
-            name: "Aider".to_owned(),
-            command: "aider --model local".to_owned(),
-        }];
+        let own = Listed {
+            commands: vec!["aider --model local".to_owned()],
+            hidden: Vec::new(),
+        };
         let listed = choices(&[Agent::Claude], &own, "Terminal");
         let menu = start_menu(&listed, Some(1), "en");
         assert_eq!(
             titles(&menu),
-            ["Claude Code", "Aider", "-", "Terminal", "Add Agent…"]
+            [
+                "claude",
+                "aider --model local",
+                "-",
+                "Terminal",
+                "Add Agent…"
+            ]
         );
         let row = |id: &str| menu.find(id).expect("a row");
-        assert_eq!(row("start:1").detail, "", "a row is its name alone");
+        assert_eq!(row("start:1").detail, "", "a row is its command alone");
         assert_eq!(remove_start_entry(&row("start:1").ends), Some(1));
         assert_eq!(row("start:2").ends, "", "the terminal stays");
         assert_eq!(start_entry("start:2"), Some(2));
         assert_eq!(start_entry("start:x"), None);
         assert_eq!(remove_start_entry("start:1"), None);
         assert_eq!(add_agent_prompt("en").value.as_deref(), Some(""));
-        // The question names the row and shows the command whole.
-        let asked = start_command_prompt("Aider", "aider --model local", "en");
-        assert_eq!(asked.title, "Start Aider?");
+        // The question names the program and shows the command whole.
+        let asked = start_command_prompt("aider", "aider --model local", "en");
+        assert_eq!(asked.title, "Start aider?");
         assert!(asked
             .message
             .is_some_and(|message| message.contains("“aider --model local”")));

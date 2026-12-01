@@ -352,17 +352,14 @@ fn started_running(outcome: Option<DriveResult<Option<String>>>, command: Option
 static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
 /// What a new session can start with now (`start::choices`): the known agents installed and
-/// not taken off the menu, the person's own from the settings file as it stands, and a plain
-/// terminal. A settings file that does not read lists none of the person's own.
+/// not taken off the menu, the person's own commands from the settings file as it stands, and
+/// a plain terminal. A settings file that does not read lists none of the person's own.
 fn start_choices() -> Vec<Choice> {
     let settings =
         crate::settings::file::read(&crate::paths::get().settings_file).unwrap_or_default();
-    let hidden = start::hidden(&settings);
-    let mut installed = crate::app().installed_agents.relock().clone();
-    installed.retain(|agent| !hidden.contains(agent));
-    let customs = start::customs(&settings);
+    let installed = crate::app().installed_agents.relock().clone();
     let terminal = crate::strings::text(language(), crate::strings::key::TERMINAL_SHELL_LABEL);
-    start::choices(&installed, &customs, terminal)
+    start::choices(&installed, &start::Listed::read(&settings), terminal)
 }
 
 /// The new-session button's menu (`menus::start_menu`), the row a plain press starts ticked.
@@ -390,7 +387,11 @@ fn run_start(at: usize) -> Effect {
     if start::Approved::read(&crate::paths::get().support).lets_run(&choice) {
         start_with(&choice)
     } else {
-        let prompt = menus::start_command_prompt(&choice.name, &choice.command, language());
+        let prompt = menus::start_command_prompt(
+            start::program_of(&choice.command),
+            &choice.command,
+            language(),
+        );
         ask(Ask::StartCommand(choice), prompt)
     }
 }
@@ -405,7 +406,7 @@ fn run_start_menu(id: &str) -> Effect {
         let Some(choice) = START_MENU.relock().get(at).cloned() else {
             return Effect::Nothing;
         };
-        return write_agents(|listed| Some(start::removed(listed, &choice.name)));
+        return write_agents(|listed| Some(listed.removed(&choice.command)));
     }
     menus::start_entry(id).map_or(Effect::Nothing, run_start)
 }
@@ -414,35 +415,27 @@ fn run_start_menu(id: &str) -> Effect {
 /// without asking (`start::Approved`).
 fn add_agent(command: &str) -> Effect {
     write_agents(|listed| {
-        let (agents, _) = start::added(listed, command)?;
+        let (listed, kept) = listed.added(command)?;
         let support = crate::paths::get().support;
-        if let Err(error) = start::Approved::read(&support).approve(&support, command.trim()) {
+        if let Err(error) = start::Approved::read(&support).approve(&support, &kept) {
             eprintln!("the added command was not kept as approved, and asks once: {error}");
         }
-        Some(agents)
+        Some(listed)
     })
 }
 
-/// Writes the settings file's `agents` key as `change` makes it from what it holds now. A
-/// file that does not read is left alone for whoever broke it (`settings::file`).
-fn write_agents(
-    change: impl FnOnce(&[serde_json::Value]) -> Option<Vec<serde_json::Value>>,
-) -> Effect {
+/// Writes the settings file's `agents` and `agents_hidden` keys as `change` makes them from
+/// what it lists now (`start::Listed`). A file that does not read is left alone for whoever
+/// broke it (`settings::file`).
+fn write_agents(change: impl FnOnce(start::Listed) -> Option<start::Listed>) -> Effect {
     let file = crate::paths::get().settings_file;
     let Ok(settings) = crate::settings::file::read(&file) else {
         return Effect::Nothing;
     };
-    let listed = settings
-        .get(start::AGENTS)
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let Some(agents) = change(&listed) else {
+    let Some(listed) = change(start::Listed::read(&settings)) else {
         return Effect::Nothing;
     };
-    if let Err(error) =
-        crate::settings::file::write(&file, start::AGENTS, serde_json::Value::Array(agents))
-    {
+    if let Err(error) = crate::settings::file::write_keys(&file, listed.values()) {
         eprintln!("the agents were not written to the settings file: {error}");
     }
     Effect::Nothing

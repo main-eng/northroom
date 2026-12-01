@@ -55,8 +55,19 @@ pub fn read(path: &Path) -> Result<Map<String, Value>, String> {
 /// file and renames it over, so the file is never seen half written. Fails when the file exists
 /// but does not parse as settings.
 pub fn write(path: &Path, key: &str, value: Value) -> std::io::Result<()> {
+    write_keys(path, [(key, value)])
+}
+
+/// Writes each of `keys` into the settings file at `path` in one replacement, as `write` does
+/// one key, so a reader never sees some of them changed and not the rest.
+pub fn write_keys<'a>(
+    path: &Path,
+    keys: impl IntoIterator<Item = (&'a str, Value)>,
+) -> std::io::Result<()> {
     let mut settings = read(path).map_err(std::io::Error::other)?;
-    settings.insert(key.to_owned(), value);
+    for (key, value) in keys {
+        settings.insert(key.to_owned(), value);
+    }
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
