@@ -8,7 +8,8 @@ use super::rename::{Ended, Rename, Renamed, Said};
 use super::rows::{Key, Rows};
 use super::scroll::{Route, Scroller};
 use super::{
-    DriveCommands, Item, drop_ring, file_icon, rows_of, selected, selection_bar, voiceover,
+    DriveCommands, Item, drop_ring, file_icon, hover_bar, rows_of, selected, selection_bar,
+    voiceover,
 };
 use crate::core::{c, contains, frame, text, zeroed};
 use crate::draw::fill;
@@ -67,6 +68,8 @@ pub struct Column {
     /// Vertical gestures belong to the column; the rest go to the row of columns.
     route: Route,
     drop_target: Option<usize>,
+    /// The row under the pointer, which shows the hover bar.
+    pointed: Option<usize>,
     rename: Option<Rename>,
     /// The file the last single press chose. A second press completing a double click applies
     /// to this file, even if the columns have moved its row since.
@@ -99,6 +102,7 @@ impl Column {
             scroller: Scroller::default(),
             route: Route::new(false),
             drop_target: None,
+            pointed: None,
             rename: None,
             chosen: None,
         };
@@ -330,6 +334,7 @@ impl Column {
     ) {
         let at = event.position;
         let view = self.scroller_frame();
+        self.point_at(over.then_some(at), cx);
         if self.scroller.is_held() {
             self.scroller.pointer(at, view, now());
             cx.notify();
@@ -360,6 +365,18 @@ impl Column {
             return;
         }
         if self.scroller.pointer(at, view, now()) {
+            cx.notify();
+        }
+    }
+
+    /// Keeps `pointed` on the row under `at`; none while a drag or the scroll bar is held.
+    fn point_at(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let pointed = at
+            .filter(|_| !self.scroller.is_held() && chip::current().is_none())
+            .and_then(|at| self.row_at(at))
+            .and_then(|row| usize::try_from(row).ok());
+        if self.pointed != pointed {
+            self.pointed = pointed;
             cx.notify();
         }
     }
@@ -432,6 +449,8 @@ impl Column {
             moved |= self.scroller.wheel(&own, now);
         }
         if moved {
+            // The rows moved under a still pointer.
+            self.point_at(Some(event.position), cx);
             cx.notify();
         }
     }
@@ -604,6 +623,8 @@ impl Column {
                 let above = row > 0 && selected.binary_search(&(row - 1)).is_ok();
                 let below = selected.binary_search(&(row + 1)).is_ok();
                 selection_bar(window, bar, worked_in, above, below);
+            } else if self.pointed == Some(row) {
+                hover_bar(window, bar);
             }
             if self.drop_target == Some(row) {
                 drop_ring(window, bar, is_selected);

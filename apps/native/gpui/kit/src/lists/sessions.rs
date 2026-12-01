@@ -11,7 +11,7 @@
 
 use super::rename::Said;
 use super::scroll::Scroller;
-use super::{Item, asks_for_menu, file_icon, selection_bar};
+use super::{Item, asks_for_menu, file_icon, hover_bar, selection_bar};
 use crate::controls::close;
 use crate::core::{c, contains, frame};
 use crate::draw::fill;
@@ -332,26 +332,29 @@ impl Sessions {
     }
 
     /// Draws row `row`: the session's mark and activity in the 24 pt slot a column's row uses,
-    /// then its words, and its X while the pointer is on it; the session the tab shows has the
-    /// selection's bar.
+    /// then its words, and its X and the hover bar while the pointer is on it; the session the
+    /// tab shows has the selection's bar.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
         let Some(session) = self.rows.get(row) else {
             return;
         };
         let at = self.row_frame(view, row);
         let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
+        let bar = frame(
+            left + 4.0,
+            top,
+            f32::from(at.size.width) - 9.0,
+            f32::from(at.size.height),
+        );
         let ink = if self.lit(row) {
-            let bar = frame(
-                left + 4.0,
-                top,
-                f32::from(at.size.width) - 9.0,
-                f32::from(at.size.height),
-            );
             // Selected rows next to each other read as one shape.
             let (above, below) = (row > 0 && self.lit(row - 1), self.lit(row + 1));
             selection_bar(window, bar, true, above, below);
             color(Token::AccentForeground)
         } else {
+            if self.pointed == Some(row) {
+                hover_bar(window, bar);
+            }
             color(Token::Foreground)
         };
         let layout = nr_column_row_layout();

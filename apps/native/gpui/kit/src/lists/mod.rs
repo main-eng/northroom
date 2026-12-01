@@ -184,6 +184,11 @@ pub fn selected(table: i64) -> Vec<usize> {
     rows_of(&nr_rows_selected(table))
 }
 
+/// The bar behind the row under the pointer: the hover overlay, the text colour at 8%.
+pub fn hover_bar(window: &mut Window, bar: Bounds<Pixels>) {
+    rounded(window, bar, mixed(Token::Foreground, 0.08), CONTROL_RADIUS);
+}
+
 /// Draws a selected row's bar. A run of selected rows reads as one shape, rounded only at its
 /// ends, with a hairline between rows inset 16 px. The active table uses the accent surface (a
 /// raised grey, never the inverted primary); other tables use the muted surface.
