@@ -1449,11 +1449,6 @@ impl Columns {
         opened.together.iter().map(|(id, _)| id.clone()).collect()
     }
 
-    /// Whether a tab shows the terminal file `id`, alone or beside others.
-    pub fn shows_terminal(&self, id: &str) -> bool {
-        (0..self.tabs.len()).any(|index| self.tab_terminal_ids(index).iter().any(|each| each == id))
-    }
-
     /// Closes every tab the file `id` fills, alone or beside other terminals, as ending its
     /// session does. The last tab stays open on its folder.
     pub fn close_tabs_of(&mut self, id: &str) {
@@ -3874,7 +3869,6 @@ mod tests {
         assert!(columns.tab_terminal_ids(0).is_empty());
         let session = columns.start_terminal("en").expect("started");
         assert_eq!(columns.tab_terminal_ids(0), std::slice::from_ref(&session));
-        assert!(columns.shows_terminal(&session));
     }
 
     #[test]

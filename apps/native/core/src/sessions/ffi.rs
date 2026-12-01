@@ -3,10 +3,8 @@
 
 use crate::columns::Columns;
 use crate::ffi::with_columns;
-use crate::sessions::history::{self, Past};
-use crate::sessions::{self, recent, Running, Signal};
+use crate::sessions::{self, Running, Signal};
 use crate::terminal::activity::{look, Activity, Sign};
-use crate::terminal::agent::Agent;
 use crate::theme::Token;
 use crate::Relock;
 
@@ -223,146 +221,6 @@ pub(crate) fn find_installed_agents() {
     });
 }
 
-// MARK: Past conversations
-
-/// How long the conversations read from the agents' stores stand before they are read again.
-const PAST_FRESH_SECONDS: i64 = 30;
-/// How many past conversations a column lists under its sessions.
-const PAST_SHOWN: usize = 5;
-
-fn now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs() as i64)
-}
-
-/// Reads the conversations the agents keep for the open drive (`history::read`), off this
-/// thread, and tells the shell when they are in. The read is marked as started first, so a
-/// second one does not start beside it.
-pub(crate) fn read_past() {
-    let Some(drive) = with_columns(|columns| columns.workspace().root().to_path_buf()) else {
-        return;
-    };
-    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
-        return;
-    };
-    crate::app().past.relock().1 = now_seconds();
-    std::thread::spawn(move || {
-        let read = history::read(&home, &drive);
-        let mut past = crate::app().past.relock();
-        let changed = past.0 != read;
-        past.0 = read;
-        drop(past);
-        if changed {
-            crate::notify_changed();
-        }
-    });
-}
-
-/// The conversations last read, read again when they have stood for `PAST_FRESH_SECONDS`.
-fn past_now() -> Vec<Past> {
-    let (past, read_at) = crate::app().past.relock().clone();
-    if now_seconds() - read_at >= PAST_FRESH_SECONDS {
-        read_past();
-    }
-    past
-}
-
-/// A past conversation's row in a column's sessions list, under the sessions.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListedPast {
-    /// The id its agent resumes it by.
-    pub id: String,
-    /// What it was about (`history::Past::title`).
-    pub words: String,
-    /// The name of its agent's mark among the app's pictures; empty for none.
-    pub logo: &'static str,
-    /// The column of the active tab whose list holds its row (`Columns::folder_column`).
-    pub column: usize,
-}
-
-/// Whether `past` is open in a session now: by its id where the agent reports one, else by
-/// its agent running in its folder, since that agent resumes the folder's latest.
-fn is_open(past: &Past, open_ids: &[String], open_in: &[(Agent, std::path::PathBuf)]) -> bool {
-    open_ids.contains(&past.id)
-        || (past.agent != Agent::Claude
-            && open_in
-                .iter()
-                .any(|(agent, folder)| *agent == past.agent && *folder == past.folder))
-}
-
-/// The past conversations each column lists (`history`): those of its folder that no session
-/// has open, most recent first, at most `PAST_SHOWN` to a column. One in a folder that is not
-/// open is listed in the deepest open folder that holds it, as a session is.
-pub fn listed_past() -> Vec<ListedPast> {
-    let past = past_now();
-    if past.is_empty() {
-        return Vec::new();
-    }
-    let open_ids = recent::ffi::running();
-    let agents: Vec<(String, Agent)> = crate::app()
-        .sessions
-        .relock()
-        .iter()
-        .filter_map(|(id, session)| Some((id.clone(), session.agent()?)))
-        .collect();
-    with_columns(|columns| {
-        let open_in: Vec<(Agent, std::path::PathBuf)> = agents
-            .iter()
-            .filter_map(|(id, agent)| Some((*agent, columns.session(id)?.folder.clone())))
-            .collect();
-        let mut listed: Vec<ListedPast> = Vec::new();
-        for each in past
-            .iter()
-            .filter(|each| !is_open(each, &open_ids, &open_in))
-        {
-            let column = columns.folder_column(&each.folder);
-            if listed.iter().filter(|row| row.column == column).count() < PAST_SHOWN {
-                listed.push(ListedPast {
-                    id: each.id.clone(),
-                    words: each.title.clone(),
-                    logo: each.agent.logo().unwrap_or(""),
-                    column,
-                });
-            }
-        }
-        listed
-    })
-    .unwrap_or_default()
-}
-
-/// Resumes the past conversation `id`, as a press on its row does: a session starts in its
-/// folder with the agent's own command to open it again typed and entered. Nothing happens for
-/// a conversation no longer in the store, or whose folder has gone.
-pub fn resume_listed_past(id: &str) {
-    let found = crate::app()
-        .past
-        .relock()
-        .0
-        .iter()
-        .find(|each| each.id == id)
-        .cloned();
-    let Some(past) = found else {
-        return;
-    };
-    let Some(resume) = crate::terminal::resume::command(past.agent, Some(&past.id), None, &[])
-    else {
-        return;
-    };
-    let started = with_columns(|columns| {
-        let inside = columns.workspace().location_at(&past.folder)?;
-        columns.start_terminal_in(&inside, crate::ffi::interface_language())
-    });
-    match started {
-        Some(Ok(session)) => {
-            crate::ffi::run_at_start(&session, &resume.command);
-        }
-        Some(Err(error)) => eprintln!("the conversation was not resumed: {error}"),
-        None => {}
-    }
-    crate::ffi::watch_open_columns();
-}
-
 /// The sessions menu entry that ends the session of terminal file `id`, as the X on its row in
 /// a column's sessions list does when run (`nr_menu_run` with `NrMenu::Sessions`): it asks first
 /// while the session is working or waiting.
@@ -537,27 +395,6 @@ fn notice_body(session: &Running, language: &str) -> String {
 mod tests {
     use super::*;
     use crate::workspace::{Crumb, Location};
-
-    #[test]
-    fn a_past_conversation_is_open_by_its_id_or_by_its_agent_running_in_its_folder() {
-        let past = |agent: Agent, id: &str| Past {
-            agent,
-            id: id.to_owned(),
-            folder: "/drive/Films".into(),
-            title: "Cut".to_owned(),
-            seen: 0,
-        };
-        let ids = ["aaaa".to_owned()];
-        // Claude Code says which conversation it has open, so only that one is.
-        assert!(is_open(&past(Agent::Claude, "aaaa"), &ids, &[]));
-        let claude_there = [(Agent::Claude, "/drive/Films".into())];
-        assert!(!is_open(&past(Agent::Claude, "bbbb"), &ids, &claude_there));
-        // Codex does not: one running in the folder has the folder's conversation.
-        let codex_there = [(Agent::Codex, "/drive/Films".into())];
-        assert!(is_open(&past(Agent::Codex, "cccc"), &[], &codex_there));
-        let codex_elsewhere = [(Agent::Codex, "/drive".into())];
-        assert!(!is_open(&past(Agent::Codex, "cccc"), &[], &codex_elsewhere));
-    }
 
     #[test]
     fn the_button_is_a_pill_of_words_only_while_a_session_needs_the_person() {

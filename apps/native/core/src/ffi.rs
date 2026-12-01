@@ -1287,10 +1287,8 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             *app().columns.relock() = Some(columns);
             *app().support.relock() = Some((support.to_path_buf(), directory.to_path_buf()));
             watch_open_columns();
-            // The sessions open at the last quit come back, and their folders' past
-            // conversations are read.
+            // The sessions open at the last quit come back.
             start_kept_sessions();
-            crate::sessions::ffi::read_past();
             crate::sessions::ffi::find_installed_agents();
             open_waiting_path();
             true
@@ -1330,7 +1328,6 @@ pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
         Ok(columns) => {
             *app().columns.relock() = Some(columns);
             start_kept_sessions();
-            crate::sessions::ffi::read_past();
             crate::sessions::ffi::find_installed_agents();
             NrDriveStart::Open
         }
@@ -2653,28 +2650,15 @@ pub extern "C" fn nr_tab_reopen_closed() {
     watch_open_columns();
 }
 
-/// Closes a tab. The last one stays open. A terminal in it that runs nothing but its shell,
-/// and that no other tab shows, ends with it (`session_at_rest`); an agent or a program at
-/// work runs on and stays in the sessions list.
+/// Closes a tab. The last one stays open. A session it showed runs on and stays in the
+/// sessions list: only the person ends one, by its X or End Session.
 #[no_mangle]
 pub extern "C" fn nr_tab_close(index: usize) {
-    let terminals: Vec<String> = with_columns(|columns| {
-        if !columns.can_close_tab(index) {
-            return Vec::new();
+    with_columns(|columns| {
+        if columns.can_close_tab(index) {
+            columns.close_tab(index);
         }
-        let terminals = columns.tab_terminal_ids(index);
-        columns.close_tab(index);
-        terminals
-            .into_iter()
-            .filter(|id| !columns.shows_terminal(id))
-            .collect()
-    })
-    .unwrap_or_default();
-    for id in terminals {
-        if session_at_rest(&id) {
-            end_session(&id);
-        }
-    }
+    });
     watch_open_columns();
 }
 
@@ -4810,24 +4794,7 @@ pub(crate) fn end_session(id: &str) {
         keep_transcript(&metadata, id, "");
         keep_resume(&metadata, id, None);
     }
-    // Its conversation is one of its folder's past ones now.
-    crate::sessions::ffi::read_past();
     watch_open_columns();
-}
-
-/// Whether the session of the terminal file `id` runs nothing but its shell at the prompt, or
-/// has ended: no agent, no program at work, nothing waiting to be seen. Closing its last tab
-/// ends it, as nothing in it would be lost.
-fn session_at_rest(id: &str) -> bool {
-    let sessions = app().sessions.relock();
-    sessions.get(id).is_some_and(|session| {
-        crate::sessions::listed_activity(
-            session.activity(),
-            session.agent().is_some(),
-            session.busy(),
-        )
-        .is_none()
-    })
 }
 
 /// Keeps the open tabs for the next launch (`Columns::keep_tabs`). Call when the app quits,

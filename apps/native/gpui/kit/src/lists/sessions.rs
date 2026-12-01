@@ -1,16 +1,16 @@
 //! A column's sessions list, at its bottom: the open terminals' sessions that run in the
 //! column's folder (`sessions::ffi::listed_sessions`), the ones that need the person first. A
 //! row shows the session's mark with its activity, as a terminal's tab does, then the task it
-//! reports. Under the sessions are the folder's past conversations, muted, from whichever app
-//! they were had in (`sessions::ffi::listed_past`); a press resumes one in a session of its
-//! own. A press on a session shows it beside the columns; the X on the row under the pointer
-//! ends it, and that row's session is glanced at beside the list (what its agent said last, or
+//! reports. A press on a session shows it beside the columns; Command-click adds a row to the
+//! selection or takes it out, and Shift-click selects the rows from the last one clicked; a
+//! right click opens the menu of the selected rows, or of the row alone when it is not among
+//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it, and that row's session is glanced at beside the list (what its agent said last, or
 //! its terminal's last lines), as a row of the sessions menu is (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
 //! (`window::sessions_list_height`).
 
 use super::rename::Said;
 use super::scroll::Scroller;
-use super::{Item, file_icon, selection_bar};
+use super::{Item, asks_for_menu, file_icon, selection_bar};
 use crate::controls::close;
 use crate::core::{c, contains, frame};
 use crate::draw::fill;
@@ -25,9 +25,7 @@ use gpui::{
 };
 use northroom_core::ffi::{NrFileKind, nr_column_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
-use northroom_core::sessions::ffi::{
-    ListedPast, ListedSession, end_listed_session_entry, resume_listed_past, show_listed_session,
-};
+use northroom_core::sessions::ffi::{ListedSession, end_listed_session_entry, show_listed_session};
 use northroom_core::sessions::peek;
 use northroom_core::window::{SESSION_ROW_HEIGHT, SESSIONS_INSET, sessions_list_height};
 
@@ -38,13 +36,21 @@ pub enum Event {
     Shown,
     /// The core's reply to ending a session, to be carried out.
     Said(Said),
+    /// A right click at `at` asks for the menu of the sessions of terminal files `files`: the
+    /// selected rows, or the clicked one alone.
+    Menu {
+        files: Vec<String>,
+        at: Point<Pixels>,
+    },
 }
 
 #[derive(Default)]
 pub struct Sessions {
     rows: Vec<ListedSession>,
-    /// The folder's past conversations, listed under its sessions.
-    past: Vec<ListedPast>,
+    /// The terminal files of the selected rows, in the order they are listed.
+    selected: Vec<String>,
+    /// The row a Shift-click selects from: the last one clicked.
+    anchor: Option<usize>,
     /// The list's frame in the window; `None` while it has no rows.
     frame: Option<Bounds<Pixels>>,
     scroller: Scroller,
@@ -68,15 +74,12 @@ impl EventEmitter<Event> for Sessions {}
 
 impl Sessions {
     /// Shows `rows`, the sessions of this list's column.
-    pub fn show(
-        &mut self,
-        rows: Vec<ListedSession>,
-        past: Vec<ListedPast>,
-        cx: &mut Context<Self>,
-    ) {
-        if self.rows != rows || self.past != past {
+    pub fn show(&mut self, rows: Vec<ListedSession>, cx: &mut Context<Self>) {
+        if self.rows != rows {
+            self.selected
+                .retain(|file| rows.iter().any(|row| &row.id == file));
+            self.anchor = None;
             self.rows = rows;
-            self.past = past;
             self.pointed = None;
             self.over_end = false;
             self.peek = None;
@@ -89,9 +92,9 @@ impl Sessions {
         sessions_list_height(self.count(), f64::from(column_height)) as f32
     }
 
-    /// How many rows the list has: its sessions, then its past conversations.
+    /// How many rows the list has.
     fn count(&self) -> usize {
-        self.rows.len() + self.past.len()
+        self.rows.len()
     }
 
     /// Places the list at `frame`, or hides it.
@@ -108,7 +111,6 @@ impl Sessions {
             .rows
             .iter()
             .map(|row| &row.words)
-            .chain(self.past.iter().map(|row| &row.words))
             .position(|said| said == words)?;
         Some(self.row_frame(self.frame?, row).center())
     }
@@ -141,24 +143,84 @@ impl Sessions {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, view: Bounds<Pixels>, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        let Some((row, session)) = self
+            .row_at(view, event.position)
+            .and_then(|row| Some((row, self.rows.get(row)?)))
+        else {
+            return;
+        };
+        if asks_for_menu(event) {
+            let files = if self.selected.contains(&session.id) {
+                self.selected.clone()
+            } else {
+                vec![session.id.clone()]
+            };
+            cx.emit(Event::Menu {
+                files,
+                at: event.position,
+            });
+            return;
+        }
         if event.button != MouseButton::Left {
             return;
         }
-        let Some(row) = self.row_at(view, event.position) else {
+        if event.modifiers.platform || event.modifiers.shift {
+            self.select(row, event.modifiers.shift);
+            cx.notify();
             return;
-        };
-        match self.rows.get(row) {
-            Some(session) if contains(&self.end_frame(view, row), event.position) => {
-                let entry = c(&end_listed_session_entry(&session.id));
-                // SAFETY: a NUL-terminated string.
-                let effect = unsafe { nr_menu_run(NrMenu::Sessions, entry.as_ptr()) };
-                cx.emit(Event::Said(Said::of(&effect)));
-            }
-            Some(session) => show_listed_session(&session.id),
-            // A past conversation resumes in a session of its own.
-            None => resume_listed_past(&self.past[row - self.rows.len()].id),
+        }
+        let (file, ends) = (
+            session.id.clone(),
+            contains(&self.end_frame(view, row), event.position),
+        );
+        self.selected.clear();
+        self.anchor = Some(row);
+        cx.notify();
+        if ends {
+            let entry = c(&end_listed_session_entry(&file));
+            // SAFETY: a NUL-terminated string.
+            let effect = unsafe { nr_menu_run(NrMenu::Sessions, entry.as_ptr()) };
+            cx.emit(Event::Said(Said::of(&effect)));
+        } else {
+            show_listed_session(&file);
         }
         cx.emit(Event::Shown);
+    }
+
+    /// Command-click on `row` adds it to the selection or takes it out; Shift-click (`range`)
+    /// selects the rows from the anchor to it, as a column's rows do.
+    fn select(&mut self, row: usize, range: bool) {
+        let ids: Vec<&String> = self.rows.iter().map(|row| &row.id).collect();
+        match self.anchor.filter(|_| range) {
+            Some(anchor) => {
+                let (first, last) = (anchor.min(row), anchor.max(row));
+                self.selected = ids[first..=last].iter().map(|id| (*id).clone()).collect();
+            }
+            None => {
+                let id = ids[row];
+                if let Some(at) = self.selected.iter().position(|each| each == id) {
+                    self.selected.remove(at);
+                } else {
+                    self.selected.push(id.clone());
+                    // Kept in the order the rows are listed.
+                    self.selected
+                        .sort_by_key(|each| ids.iter().position(|listed| *listed == each));
+                }
+                self.anchor = Some(row);
+            }
+        }
+    }
+
+    /// Whether row `row` is drawn selected: one of the selection, else, with none, the session
+    /// the tab shows.
+    fn lit(&self, row: usize) -> bool {
+        self.rows.get(row).is_some_and(|session| {
+            if self.selected.is_empty() {
+                session.shown
+            } else {
+                self.selected.contains(&session.id)
+            }
+        })
     }
 
     fn mouse_move(
@@ -169,9 +231,7 @@ impl Sessions {
         cx: &mut Context<Self>,
     ) {
         let pointed = self.row_at(view, at);
-        // Only a session has an X; a past conversation has nothing to end.
-        let over_end = pointed
-            .is_some_and(|row| row < self.rows.len() && contains(&self.end_frame(view, row), at));
+        let over_end = pointed.is_some_and(|row| contains(&self.end_frame(view, row), at));
         if self.pointed != pointed {
             self.pointed = pointed;
             self.follow_peek(window, cx);
@@ -265,18 +325,20 @@ impl Sessions {
     /// selection's bar.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
         let Some(session) = self.rows.get(row) else {
-            return self.paint_past(window, cx, view, row);
+            return;
         };
         let at = self.row_frame(view, row);
         let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
-        let ink = if session.shown {
+        let ink = if self.lit(row) {
             let bar = frame(
                 left + 4.0,
                 top,
                 f32::from(at.size.width) - 9.0,
                 f32::from(at.size.height),
             );
-            selection_bar(window, bar, true, false, false);
+            // Selected rows next to each other read as one shape.
+            let (above, below) = (row > 0 && self.lit(row - 1), self.lit(row + 1));
+            selection_bar(window, bar, true, above, below);
             color(Token::AccentForeground)
         } else {
             color(Token::Foreground)
@@ -318,45 +380,6 @@ impl Sessions {
             let end = self.end_frame(view, row);
             close::draw(window, cx, end, state, close::Shown::REST);
         }
-    }
-
-    /// Draws row `row`, a past conversation: its agent's mark with no activity, and what it was
-    /// about in the muted colour, as something that is not running.
-    fn paint_past(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
-        let past = &self.past[row - self.rows.len()];
-        let at = self.row_frame(view, row);
-        let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
-        let ink = color(Token::MutedForeground);
-        let layout = nr_column_row_layout();
-        let mark = Item {
-            id: past.id.clone(),
-            title: past.words.clone(),
-            kind: NrFileKind::Terminal,
-            glyph: None,
-            holds_files: false,
-            terminal_activity: 0,
-            terminal_logo: past.logo.to_owned(),
-        };
-        file_icon(
-            window,
-            cx,
-            &mark,
-            frame(left + layout.icon as f32, top + 2.0, 24.0, 24.0),
-            ink,
-        );
-        let (name, caret) = (layout.name as f32, layout.caret as f32);
-        draw_line(
-            window,
-            cx,
-            &past.words,
-            Face::sans(12.0, 400.0),
-            ink,
-            left + name,
-            top + 6.0,
-            16.0,
-            caret + 12.0 - name,
-            None,
-        );
     }
 
     fn listen(

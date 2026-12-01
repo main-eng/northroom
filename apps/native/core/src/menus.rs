@@ -1565,6 +1565,88 @@ pub fn forget_recent_entry(id: &str) -> Option<&str> {
     id.strip_prefix(FORGET_RECENT_ENTRY)
 }
 
+// MARK: A column's sessions list row menu
+
+/// The id prefix of the Open in New Tab entry of a sessions list row's menu, before the
+/// terminal file's id.
+const SESSION_TAB_ENTRY: &str = "session-tab:";
+
+/// The right click menu of a running session's row in a column's sessions list, for terminal
+/// file `id`: Open in New Tab, then End Session, which asks first as the row's X does.
+pub fn listed_session_menu(id: &str, language: &str) -> Menu {
+    let say = |key: Key| strings::text(language, key);
+    Menu::new(
+        "",
+        vec![
+            Entry::item(
+                format!("{SESSION_TAB_ENTRY}{id}"),
+                say(key::MENU_OPEN_IN_NEW_TAB),
+            )
+            .icon(Glyph::Plus),
+            Entry::item(end_session_entry_of(id), say(key::MENU_END_SESSION)).icon(Glyph::Close),
+        ],
+    )
+    .wide(192.0)
+}
+
+/// The terminal file whose session the Open in New Tab entry `id` shows in a tab of its own.
+pub fn session_tab_entry(id: &str) -> Option<&str> {
+    id.strip_prefix(SESSION_TAB_ENTRY)
+}
+
+/// The id prefix of the entry that ends several sessions, before their terminal files' ids
+/// joined by commas, which an id never holds (`sessions::open`).
+const END_SESSIONS_ENTRY: &str = "end-sessions:";
+
+/// The right click menu of the rows `ids` selected together in a column's sessions list: one
+/// row's menu (`listed_session_menu`) for one, else End N Sessions, which asks once first while
+/// any of them is working or waiting.
+pub fn listed_sessions_menu(ids: &[String], language: &str) -> Menu {
+    let [one] = ids else {
+        let words = strings::format(
+            language,
+            key::MENU_END_SESSIONS,
+            &[("count", &ids.len().to_string())],
+        );
+        return Menu::new(
+            "",
+            vec![
+                Entry::item(format!("{END_SESSIONS_ENTRY}{}", ids.join(",")), words)
+                    .icon(Glyph::Close),
+            ],
+        )
+        .wide(192.0);
+    };
+    listed_session_menu(one, language)
+}
+
+/// The terminal files whose sessions the End N Sessions entry `id` ends.
+pub fn end_sessions_entry(id: &str) -> Option<Vec<&str>> {
+    let ids = id.strip_prefix(END_SESSIONS_ENTRY)?;
+    Some(ids.split(',').filter(|one| !one.is_empty()).collect())
+}
+
+/// The question asked before ending `count` sessions together, while any of them is working or
+/// waiting (`busy`); `None` when none is.
+pub fn end_sessions_prompt(count: usize, busy: bool, language: &str) -> Option<Prompt> {
+    busy.then(|| Prompt {
+        title: strings::format(
+            language,
+            key::DIALOG_END_SESSIONS_TITLE,
+            &[("count", &count.to_string())],
+        ),
+        message: Some(strings::text(language, key::DIALOG_END_SESSIONS_BUSY).to_owned()),
+        value: None,
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_END_SESSIONS_ACTION),
+            cancel: strings::text(language, key::ACCOUNT_CANCEL),
+        }),
+        destructive: true,
+        secret: false,
+        code: None,
+    })
+}
+
 // MARK: A tab's menu
 
 /// The entry of a tab's menu that closes it.
@@ -1927,6 +2009,35 @@ mod tests {
             ["Outreach · Needs you", "-", "Open Northroom"]
         );
         assert_eq!(tray.entries[0].id, "session:o");
+    }
+
+    #[test]
+    fn a_sessions_list_row_s_menu_opens_it_in_a_tab_or_ends_it() {
+        let menu = listed_session_menu("t1", "en");
+        assert_eq!(titles(&menu), ["Open in New Tab", "End Session"]);
+        assert_eq!(session_tab_entry(&menu.entries[0].id), Some("t1"));
+        // End Session is the X's own entry, which asks first while the agent works.
+        assert_eq!(end_session_entry(&menu.entries[1].id), Some("t1"));
+        assert_eq!(session_tab_entry(&menu.entries[1].id), None);
+        assert_eq!(session_tab_entry("session:t1"), None);
+    }
+
+    #[test]
+    fn rows_selected_together_end_together_after_one_question_while_any_is_busy() {
+        let one = listed_sessions_menu(&["t1".to_owned()], "en");
+        assert_eq!(titles(&one), ["Open in New Tab", "End Session"]);
+        let three: Vec<String> = ["t1", "t2", "t3"].map(str::to_owned).into();
+        let menu = listed_sessions_menu(&three, "en");
+        assert_eq!(titles(&menu), ["End 3 Sessions"]);
+        assert_eq!(
+            end_sessions_entry(&menu.entries[0].id),
+            Some(vec!["t1", "t2", "t3"])
+        );
+        assert_eq!(end_sessions_entry("end-session:t1"), None);
+        assert!(end_sessions_prompt(3, false, "en").is_none());
+        let asked = end_sessions_prompt(3, true, "en").expect("asks while one is busy");
+        assert_eq!(asked.title, "End 3 sessions?");
+        assert!(asked.destructive);
     }
 
     #[test]

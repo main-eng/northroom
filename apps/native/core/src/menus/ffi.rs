@@ -481,6 +481,48 @@ pub fn menu_sessions() -> menus::Menu {
     menu
 }
 
+/// The right click menu of the rows `ids` selected together in a column's sessions list
+/// (`menus::listed_sessions_menu`); its entries run as the sessions menu's.
+pub fn menu_listed_sessions(ids: &[String]) -> menus::Menu {
+    menus::listed_sessions_menu(ids, language())
+}
+
+/// Runs sessions menu entry `id` when it is of a sessions list row menu: Open in New Tab
+/// (`menus::session_tab_entry`) shows that session in a tab of its own, and End N Sessions
+/// (`menus::end_sessions_entry`) ends them. `None` for any other entry.
+fn run_listed(id: &str) -> Option<Effect> {
+    if let Some(file) = menus::session_tab_entry(id) {
+        return Some(changed(with_columns(|columns| columns.show_in_tab(file))));
+    }
+    menus::end_sessions_entry(id).map(|files| end_sessions_or_ask(&files))
+}
+
+/// Ends the sessions of terminal files `ids` together, asking once first while any of them is
+/// working or waiting (`menus::end_sessions_prompt`).
+fn end_sessions_or_ask(ids: &[&str]) -> Effect {
+    use crate::terminal::activity::Activity;
+    let ids: Vec<String> = ids
+        .iter()
+        .filter(|id| crate::ffi::session_activity(id).is_some())
+        .map(|id| (*id).to_owned())
+        .collect();
+    let busy = ids.iter().any(|id| {
+        matches!(
+            crate::ffi::session_activity(id),
+            Some(Activity::Working | Activity::NeedsYou)
+        )
+    });
+    match menus::end_sessions_prompt(ids.len(), busy, language()) {
+        Some(prompt) => ask(Ask::EndSessions(ids), prompt),
+        None => {
+            for id in &ids {
+                crate::ffi::end_session(id);
+            }
+            changed(None)
+        }
+    }
+}
+
 /// Runs sessions menu entry `id` when it is of a paired computer (`menus::far`): starts a
 /// terminal there, which opens here once that computer says which it is, or opens one of its
 /// sessions here. `None` for any other entry.
@@ -839,6 +881,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             (Some(file), _) => show_session(file),
             (_, Some(file)) => end_session_or_ask(file),
             _ => run_recent(&id)
+                .or_else(|| run_listed(&id))
                 .or_else(|| run_far(&id))
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
@@ -934,6 +977,8 @@ enum Ask {
     Unlock(std::path::PathBuf),
     /// End this terminal file's session once confirmed.
     EndSession(String),
+    /// End these terminal files' sessions once confirmed.
+    EndSessions(Vec<String>),
     /// Start a session with this row of the new-session menu, whose command comes from the
     /// settings file and has not run before, once confirmed.
     StartCommand(Choice),
@@ -1200,6 +1245,12 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
         }
         Ask::EndSession(id) => {
             crate::ffi::end_session(&id);
+            changed(None)
+        }
+        Ask::EndSessions(ids) => {
+            for id in &ids {
+                crate::ffi::end_session(id);
+            }
             changed(None)
         }
         Ask::StartCommand(choice) => approve_and_start(&choice),

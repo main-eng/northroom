@@ -91,9 +91,6 @@ pub(crate) struct App {
     /// The known agents installed on this computer (`sessions::start::installed_in`), found
     /// once the person's shell has said where it looks for programs.
     pub installed_agents: Mutex<Vec<terminal::agent::Agent>>,
-    /// The conversations agents keep for the open drive's folders (`sessions::history`), and
-    /// when they were read, in seconds since the epoch.
-    pub past: Mutex<(Vec<sessions::history::Past>, i64)>,
     /// The app support folder and the open drive folder.
     pub support: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
     /// Goes up when something the shell draws changed outside the columns
@@ -181,7 +178,6 @@ pub(crate) fn start() {
         files: Mutex::new(ffi::NrFileSystem::NONE),
         changed: Mutex::new(None),
         installed_agents: Mutex::new(Vec::new()),
-        past: Mutex::new((Vec::new(), 0)),
         support: Mutex::new(None),
         redraws: Mutex::new(0),
         appearance: Mutex::new((settings::appearance::Settings::default(), true)),

@@ -83,23 +83,18 @@ impl Columns {
         self.scroller.offset()
     }
 
-    /// Reads the open sessions and the past conversations again and gives each column's list
-    /// the ones in its folder (`listed_sessions`, `listed_past`). The columns are placed again, since a list's height follows its
+    /// Reads the open sessions again and gives each column's list the ones in its folder
+    /// (`listed_sessions`). The columns are placed again, since a list's height follows its
     /// rows.
     pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
-        let (listed, past) = (listed_sessions(), listed_past());
+        let listed = listed_sessions();
         for (index, list) in self.lists.iter().enumerate() {
             let rows = listed
                 .iter()
                 .filter(|session| session.column == index)
                 .cloned()
                 .collect();
-            let earlier = past
-                .iter()
-                .filter(|conversation| conversation.column == index)
-                .cloned()
-                .collect();
-            list.update(cx, |list, cx| list.show(rows, earlier, cx));
+            list.update(cx, |list, cx| list.show(rows, cx));
         }
         self.place_columns(cx);
     }
@@ -108,6 +103,17 @@ impl Columns {
         match event {
             sessions::Event::Shown => cx.emit(Ask::Changed),
             sessions::Event::Said(said) => cx.emit(Ask::Said(said.clone())),
+            // A row's menu runs its entries as the sessions menu's.
+            sessions::Event::Menu { files, at } => {
+                let files = files.clone();
+                let again: kit::menu::Again = Rc::new(move |_| menu_listed_sessions(&files));
+                cx.emit(Ask::Menu {
+                    which: NrMenu::Sessions,
+                    again,
+                    at: *at,
+                    below: false,
+                });
+            }
         }
     }
 
