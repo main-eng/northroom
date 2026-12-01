@@ -137,18 +137,18 @@ fn a_computer_that_forgets_this_one_or_never_took_its_code_is_not_kept() {
     let stale = local(&link.invite());
     link.withdraw_invite();
     assert!(reach.pair(&stale));
-    found("the refused computer is unlisted", || {
-        reach.computers().is_empty().then_some(())
+    found("the refused computer is unlisted and let go", || {
+        (reach.computers().is_empty() && !Reach::keeps_any(here.path())).then_some(())
     });
-    assert!(!Reach::keeps_any(here.path()));
 
     // Paired, then forgotten on the other computer: this one is turned away and lets go.
     assert!(reach.pair(&local(&link.invite())));
     connected(&reach);
     let this = crate::remote::devices::parse_key_hex(&link.devices()[0].0).unwrap();
     link.forget(&this, &desk).unwrap();
-    found("the computer that forgot this one is unlisted", || {
-        reach.computers().is_empty().then_some(())
-    });
-    assert!(!Reach::keeps_any(here.path()));
+    // It is unlisted first and let go of on disk just after, so both are waited for.
+    found(
+        "the computer that forgot this one is unlisted and let go",
+        || (reach.computers().is_empty() && !Reach::keeps_any(here.path())).then_some(()),
+    );
 }
