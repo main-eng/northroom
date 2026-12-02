@@ -1,6 +1,7 @@
 //! The agent conversations last seen in a terminal, kept per drive so one that has ended can be
 //! opened again from the sessions menu's "Recent" group. Only a conversation whose id its agent
-//! reported is kept, since only that one can be resumed exactly (`terminal::resume`).
+//! reported is kept, since only that one can be resumed exactly (`terminal::resume`), and only
+//! one that named a task, since rows that all read as their agent's name cannot be told apart.
 //!
 //! The list is a JSON file in the drive's app data, most recent first. It is read strictly: a
 //! file that does not parse, or holds a value that could not have been written here, counts as
@@ -50,6 +51,12 @@ impl Conversation {
             && !self.command.chars().any(char::is_control)
             && Path::new(&self.folder).is_absolute()
     }
+
+    /// Whether its title reported a task, which its row is told by. Without one `task` is the
+    /// agent's label.
+    pub fn has_task(&self) -> bool {
+        self.task != self.agent
+    }
 }
 
 /// The kept conversations, most recent first, each id once.
@@ -60,9 +67,10 @@ pub struct Recent {
 }
 
 impl Recent {
-    /// The list `text` holds, or an empty one when it is not a list written here.
+    /// The list `text` holds, or an empty one when it is not a list written here. Conversations
+    /// with no task, which earlier lists kept, are left out.
     pub fn parse(text: &str) -> Self {
-        let Ok(read) = serde_json::from_str::<Self>(text) else {
+        let Ok(mut read) = serde_json::from_str::<Self>(text) else {
             return Self::default();
         };
         let sound = read.conversations.len() <= KEPT
@@ -73,6 +81,7 @@ impl Recent {
                     .all(|earlier| earlier.id != each.id)
             });
         if sound {
+            read.conversations.retain(Conversation::has_task);
             read
         } else {
             Self::default()
@@ -84,10 +93,25 @@ impl Recent {
         serde_json::to_string_pretty(self).expect("a list of texts and numbers is JSON")
     }
 
+    /// Whether `record` would keep `conversation`: it names a task, or one is kept under its id.
+    pub fn takes(&self, conversation: &Conversation) -> bool {
+        conversation.has_task() || self.find(&conversation.id).is_some()
+    }
+
     /// Puts `conversation` first, in place of what was kept under its id, and drops the oldest
-    /// beyond `KEPT`.
-    pub fn record(&mut self, conversation: Conversation) {
-        self.conversations.retain(|kept| kept.id != conversation.id);
+    /// beyond `KEPT`. One with no task keeps the task kept under its id, as a title that went
+    /// back to its program's name when the session ended says nothing new; with none kept it is
+    /// not recorded (`takes`).
+    pub fn record(&mut self, mut conversation: Conversation) {
+        let kept = self
+            .conversations
+            .iter()
+            .position(|kept| kept.id == conversation.id)
+            .map(|at| self.conversations.remove(at));
+        if !conversation.has_task() {
+            let Some(kept) = kept else { return };
+            conversation.task = kept.task;
+        }
         self.conversations.insert(0, conversation);
         self.conversations.truncate(KEPT);
     }
@@ -227,6 +251,34 @@ mod tests {
         assert_eq!(ids(&recent.shown(&[])), ["a", "b"]);
         assert_eq!(recent.find("a"), Some(&later));
         assert_eq!(recent.find("c"), None);
+    }
+
+    #[test]
+    fn a_conversation_that_named_no_task_is_not_kept() {
+        let unnamed = |id: &str, seen: i64| Conversation {
+            task: "Claude Code".to_owned(),
+            ..conversation(id, seen)
+        };
+        let mut recent = Recent::default();
+        assert!(!recent.takes(&unnamed("a", 10)));
+        recent.record(unnamed("a", 10));
+        assert_eq!(recent, Recent::default());
+        // Once it names one it is kept, and a title that goes back to the program's name as
+        // the session ends moves it first under the task it had.
+        recent.record(conversation("a", 20));
+        recent.record(conversation("b", 30));
+        assert!(recent.takes(&unnamed("a", 40)));
+        recent.record(unnamed("a", 40));
+        assert_eq!(ids(&recent.shown(&[])), ["a", "b"]);
+        let kept = recent.find("a").expect("kept");
+        assert_eq!(
+            (kept.task.as_str(), kept.seen),
+            ("Draft the Q4 outreach", 40)
+        );
+        // A list written when those with no task were kept reads without them.
+        let mut earlier = recent.clone();
+        earlier.conversations.push(unnamed("c", 5));
+        assert_eq!(Recent::parse(&earlier.written()), recent);
     }
 
     #[test]

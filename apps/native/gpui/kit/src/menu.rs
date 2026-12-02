@@ -619,8 +619,8 @@ impl Menus {
         window.defer(cx, move |window, cx| run(&entry, window, cx));
     }
 
-    /// Replaces the deepest open menu with `menu`, keeping its top-left and scroll. Used after
-    /// an entry that keeps the menu open.
+    /// Replaces the deepest open menu with `menu`, keeping its top-left and its scroll, as far
+    /// as the new rows reach. Used after an entry that keeps the menu open.
     fn replace_last(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         let Some(old) = self.panels.pop() else {
             return;
@@ -629,6 +629,7 @@ impl Menus {
         let view_height = f64::from(window.viewport_size().height);
         let top = view_height - f64::from(old.at.y);
         let bottom = nr_menu_replacing_y(top, f64::from(laid.height), 0.0);
+        let rows = laid.rows.len();
         self.panels.push(Panel {
             serial: old.serial,
             menu,
@@ -640,8 +641,9 @@ impl Menus {
             slide: Point::default(),
             origin: Point::default(),
             motion: None,
-            lit: old.lit,
-            offset: old.offset,
+            // A menu read again with fewer rows lights none past its end.
+            lit: old.lit.filter(|&lit| lit < rows),
+            offset: old.offset.min((laid.content_height - laid.height).max(0.0)),
             from_row: old.from_row,
             pointed: old.pointed,
             over_end: false,
@@ -708,14 +710,21 @@ impl Menus {
             return;
         };
         if panel.on_end(found, at) {
-            // The X runs its own entry, then the menu closes.
+            // The X runs its own entry and the menu stays open, read again as it now stands, so
+            // the next row's X is under the pointer. A dialog the entry asks for closes it.
             let ending = Entry {
                 id: panel.entry(found).ends.clone(),
                 ..panel.entry(found).clone()
             };
             let Some(run) = self.run.clone() else { return };
-            self.close_all(window, cx);
-            window.defer(cx, move |window, cx| run(&ending, window, cx));
+            let menus = cx.entity();
+            window.defer(cx, move |window, cx| {
+                run(&ending, window, cx);
+                menus.update(cx, |menus, cx| {
+                    menus.read_again(window, cx);
+                    menus.mouse_move(window.mouse_position(), window, cx);
+                });
+            });
             return;
         }
         if panel.entry(found).submenu.is_none() {

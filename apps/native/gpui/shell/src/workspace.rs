@@ -330,6 +330,10 @@ impl Workspace {
 
     /// Shows the dialog the core describes (`nr_prompt`).
     pub fn show_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A menu that stayed open for its row's X gives way to the question.
+        self.overlay
+            .menus
+            .update(cx, |menus, cx| menus.close_all(window, cx));
         self.overlay.dialog(window, cx);
     }
 

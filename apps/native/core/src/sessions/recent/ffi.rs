@@ -95,7 +95,8 @@ fn conversation_of(held: Resumable, name: &str, seen: i64) -> Conversation {
 }
 
 /// Records `held` in the open drive's list: every conversation that left its terminal, and each
-/// open one when `ending` (its terminal is closing) or when the list does not hold it yet.
+/// open one when `ending` (its terminal is closing) or when the list does not hold it yet. Only
+/// those the list takes are recorded (`Recent::takes`).
 fn record(held: Vec<Held>, ending: bool) {
     if held.is_empty() {
         return;
@@ -124,10 +125,19 @@ fn record(held: Vec<Held>, ending: bool) {
     })
     .unwrap_or_default();
     let seen = now_seconds();
+    let said = wanted
+        .into_iter()
+        .zip(names)
+        .map(|(held, name)| conversation_of(held.conversation, &name, seen));
+    // One that has named no task yet is left for a later change, and nothing is written for it.
+    let taken: Vec<Conversation> = with_list(&metadata, |list| {
+        said.filter(|each| list.takes(each)).collect()
+    });
+    if taken.is_empty() {
+        return;
+    }
     change_list(&metadata, |list| {
-        for (held, name) in wanted.into_iter().zip(names) {
-            list.record(conversation_of(held.conversation, &name, seen));
-        }
+        taken.into_iter().for_each(|each| list.record(each));
     });
 }
 
@@ -272,8 +282,8 @@ mod tests {
     fn a_drive_s_list_is_read_once_and_written_on_every_change() {
         let metadata = tempfile::tempdir().expect("metadata");
         change_list(metadata.path(), |list| {
-            list.record(conversation_of(held("a", ""), "", 10));
-            list.record(conversation_of(held("b", ""), "", 20));
+            list.record(conversation_of(held("a", "Draft the outreach"), "", 10));
+            list.record(conversation_of(held("b", "Send the outreach"), "", 20));
         });
         assert_eq!(recent::read(metadata.path()).shown(&[]).len(), 2);
         assert!(change_list(metadata.path(), |list| list.forget("a")));
