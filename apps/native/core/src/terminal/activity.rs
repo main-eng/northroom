@@ -181,6 +181,9 @@ pub fn look(activity: Option<Activity>) -> Look {
     }
 }
 
+/// What starts Claude Code's title while it waits for the person's next prompt.
+const RESTING_MARK: char = '✳';
+
 /// What a title says the program is doing, or `None` if nothing. A leading braille spinner frame
 /// is the default in Codex and many other programs; the other marks are Gemini CLI's.
 pub fn read_title_activity(title: &str) -> Option<Activity> {
@@ -537,7 +540,7 @@ pub struct Session {
     left: Vec<Resumable>,
     /// What the program asks the person. Kept only while the session needs them.
     asked: Option<Asked>,
-    /// What the agent said as its last turn ended. Kept until it works again or leaves.
+    /// What the agent said as its last turn ended. Kept until another turn ends or it leaves.
     said: Option<String>,
 }
 
@@ -582,19 +585,20 @@ impl Session {
         before != shown(self)
     }
 
-    /// Keeps what `changes` says the agent said as its turn ended, and forgets it once the agent
-    /// works again.
+    /// Keeps what `changes` says the agent said as its turn ended. A turn the person interrupts
+    /// says nothing as it ends, so the turn before it is the last that did.
     fn hear_said(&mut self, changes: &Changes) {
-        if self.activity == Activity::Working {
-            self.said = None;
-        } else if let Some(said) = &changes.said {
+        if let Some(said) = &changes.said {
             self.said = Some(said.clone());
         }
     }
 
     /// What the agent said as its last turn ended, one line of it per line; `None` while it
-    /// works, and for a program that reports none.
+    /// works or asks, when its terminal shows more, and for a program that reports none.
     pub fn said(&self) -> Option<&str> {
+        if matches!(self.activity, Activity::Working | Activity::NeedsYou) {
+            return None;
+        }
         self.said.as_deref()
     }
 
@@ -654,12 +658,23 @@ impl Session {
             self.hooked = true;
             return Some(reported);
         }
-        if !self.hooked {
-            if let Some(read) = self.read_unhooked(changes) {
-                return Some(read);
-            }
-        }
-        (self.activity == Activity::Starting).then_some(Activity::Idle)
+        let read = if self.hooked {
+            self.read_interrupted(changes)
+        } else {
+            self.read_unhooked(changes)
+        };
+        read.or_else(|| (self.activity == Activity::Starting).then_some(Activity::Idle))
+    }
+
+    /// The end of a turn the person interrupted. Claude Code runs no hook for it, so a session
+    /// its hooks left working is idle once its title goes back to the mark it rests under.
+    fn read_interrupted(&self, changes: &Changes) -> Option<Activity> {
+        let rests = changes
+            .title
+            .as_ref()?
+            .trim_start()
+            .starts_with(RESTING_MARK);
+        (rests && self.activity == Activity::Working).then_some(Activity::Idle)
     }
 
     /// The activity of a program without hooks, read from its notifications and title. A title that
@@ -1187,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn what_an_agent_said_is_kept_from_its_turn_s_end_until_it_works_again() {
+    fn what_an_agent_said_is_kept_from_one_turn_s_end_to_the_next() {
         use crate::terminal::agent::Agent;
         let mut signals = Signals::default();
         let mut hear = |session: &mut Session, said: &str| {
@@ -1221,13 +1236,63 @@ mod tests {
             .is_some_and(|said| said.starts_with("## Done")));
         hear(&mut session, &format!("said={}", "x".repeat(2000)));
         assert_eq!(session.said().map(|said| said.chars().count()), Some(1200));
-        // The next turn starts without it, and so does another agent.
+        // While the next turn runs or asks, the terminal shows more than the last one's end.
         hear(&mut session, "activity=working");
         assert_eq!(session.said(), None);
+        hear(&mut session, "activity=needs-you");
+        assert_eq!(session.said(), None);
+        // A turn that ends saying nothing leaves what the one before it said.
         hear(&mut session, "activity=finished");
+        assert!(session.said().is_some_and(|said| said.starts_with('x')));
         hear(&mut session, "said=Done");
+        assert_eq!(session.said(), Some("Done"));
+        // Another agent starts without it.
         session.runs(None, false);
         assert_eq!(session.said(), None);
+    }
+
+    #[test]
+    fn a_turn_the_person_interrupts_ends_when_the_title_rests() {
+        use crate::terminal::agent::Agent;
+        let mut signals = Signals::default();
+        let mut hear = |session: &mut Session, heard: &str| {
+            let changes = signals.observe(&format!("\u{1b}]{heard}\u{7}"));
+            session.observe(&changes, true)
+        };
+        let mut session = Session::default();
+        session.runs(Some(Agent::Claude), true);
+        // Claude Code's own order, with and without an interruption (2.1.334).
+        hear(&mut session, "0;✳ Claude Code");
+        hear(&mut session, "6973;northroom;activity=idle");
+        hear(&mut session, "0;◐ Claude Code");
+        hear(&mut session, "6973;northroom;activity=working");
+        hear(&mut session, "0;◑ Essay about rivers");
+        hear(&mut session, "6973;northroom;activity=finished");
+        hear(&mut session, "6973;northroom;said=Rivers are patient.");
+        hear(&mut session, "0;✳ Essay about rivers");
+        assert_eq!(session.activity, Activity::Idle);
+        // The next turn is interrupted: no hook says it ended, and the title rests.
+        hear(&mut session, "0;◐ Essay about rivers");
+        hear(&mut session, "6973;northroom;activity=working");
+        assert_eq!(
+            (session.activity, session.said()),
+            (Activity::Working, None)
+        );
+        assert!(hear(&mut session, "0;✳ Essay about rivers"));
+        assert_eq!(
+            (session.activity, session.said()),
+            (Activity::Idle, Some("Rivers are patient."))
+        );
+        // A resting title ends nothing else: a session that asks keeps asking, and a program
+        // without hooks is read as before.
+        hear(&mut session, "6973;northroom;activity=needs-you");
+        hear(&mut session, "0;✳ Essay about rivers");
+        assert_eq!(session.activity, Activity::NeedsYou);
+        let mut unhooked = Session::default();
+        unhooked.runs(Some(Agent::Claude), true);
+        hear(&mut unhooked, "9;Claude needs your permission");
+        hear(&mut unhooked, "0;✳ Claude Code");
+        assert_eq!(unhooked.activity, Activity::NeedsYou);
     }
 
     #[test]
