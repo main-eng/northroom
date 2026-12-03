@@ -374,6 +374,8 @@ pub struct Signals {
     state: Parser,
     osc: String,
     overflowed: bool,
+    /// The last report of each kind, oldest first (`again`).
+    reported: Vec<(&'static str, String)>,
 }
 
 impl Default for Signals {
@@ -382,11 +384,62 @@ impl Default for Signals {
             state: Parser::Ground,
             osc: String::new(),
             overflowed: false,
+            reported: Vec::new(),
         }
     }
 }
 
+/// Which kind of report an OSC is, for keeping the last of each (`Signals::again`). `None`
+/// for one that reports nothing read here.
+fn report_kind(osc: &str) -> Option<&'static str> {
+    let (code, text) = osc.split_once(';').unwrap_or((osc, ""));
+    match code {
+        "0" | "2" => Some("title"),
+        "9" if !text.starts_with("4;") => Some("notification"),
+        "777" if text.starts_with("notify;") => Some("notification"),
+        ACTIVITY_OSC => Some(hook_kind(text)),
+        _ => None,
+    }
+}
+
+/// Which kind of report the hook's `text` is. The three ways of asking are one kind, since
+/// each replaces the others.
+fn hook_kind(text: &str) -> &'static str {
+    [
+        (ACTIVITY_PREFIX, "activity"),
+        (SAID_PREFIX, "said"),
+        (SESSION_PREFIX, "session"),
+        (SESSION_FOLDER_PREFIX, "session-dir"),
+        (ALLOW_PREFIX, "asked"),
+        (QUESTION_PREFIX, "asked"),
+        (NOTICE_PREFIX, "asked"),
+    ]
+    .into_iter()
+    .find(|(prefix, _)| text.starts_with(prefix))
+    .map_or("hook", |(_, kind)| kind)
+}
+
 impl Signals {
+    /// The program's last report of each kind, as the escape sequences that say them again
+    /// in the order they were last said. A terminal shown these after its screen
+    /// (`engine::replay`) knows what the session is doing, asks and is called as well as one
+    /// that read every byte.
+    pub fn again(&self) -> String {
+        self.reported
+            .iter()
+            .map(|(_, osc)| format!("\u{1b}]{osc}\u{7}"))
+            .collect()
+    }
+
+    /// Keeps `osc` as the last report of its kind.
+    fn keep(&mut self, osc: &str) {
+        let Some(kind) = report_kind(osc) else {
+            return;
+        };
+        self.reported.retain(|(kept, _)| *kept != kind);
+        self.reported.push((kind, osc.to_owned()));
+    }
+
     pub fn observe(&mut self, piece: &str) -> Changes {
         let mut changes = Changes::default();
         for character in piece.chars() {
@@ -439,6 +492,7 @@ impl Signals {
             return;
         }
         let osc = std::mem::take(&mut self.osc);
+        self.keep(&osc);
         let (code, text) = osc.split_once(';').unwrap_or((&osc, ""));
         match code {
             "0" | "2" => changes.title = Some(text.chars().take(TITLE_MAX_CHARS).collect()),
@@ -817,6 +871,43 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_report_of_each_kind_is_said_again_in_order() {
+        let mut signals = Signals::default();
+        let osc = |text: &str| format!("\u{1b}]{text}\u{7}");
+        let said = [
+            "2;first title",
+            "6973;northroom;activity=working",
+            "6973;northroom;question=Which one?",
+            "9;4;1;50",
+            "2;second title",
+            "6973;northroom;notice=Look here",
+            "6973;northroom;activity=needs-you",
+            "52;c;copied",
+        ];
+        for text in said {
+            signals.observe(&osc(text));
+        }
+        // A progress bar and a copy report nothing; each kind keeps only its last.
+        let again = signals.again();
+        assert_eq!(
+            again,
+            [
+                "2;second title",
+                "6973;northroom;notice=Look here",
+                "6973;northroom;activity=needs-you",
+            ]
+            .map(osc)
+            .concat()
+        );
+        // Said again to a fresh reader, they leave it where the first one is.
+        let mut fresh = Signals::default();
+        let changes = fresh.observe(&again);
+        assert_eq!(changes.title.as_deref(), Some("second title"));
+        assert_eq!(changes.asked, Some(Asked::Notice("Look here".to_owned())));
+        assert_eq!(fresh.again(), again);
+    }
 
     #[test]
     fn the_hook_s_conversation_resumes_the_agent_until_it_leaves() {

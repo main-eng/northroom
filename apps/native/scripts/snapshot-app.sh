@@ -21,6 +21,8 @@ mkdir -p "$into/app.writing"
   set -eu
   [ -f "$1/northroom-gpui" ] || { echo "snapshot-app.sh: no $1/northroom-gpui (run scripts/build.sh first)" >&2; exit 2; }
   cp "$1/northroom-gpui" "$2/Northroom"
+  # The keeper goes with it, for a check that names a folder for keepers (NR_KEEPERS).
+  [ ! -f "$1/northroom-keeper" ] || cp "$1/northroom-keeper" "$2/northroom-keeper"
 ' snapshot "$built" "$into/app.writing"
 rm -rf "$into/app"
 mv "$into/app.writing" "$into/app"

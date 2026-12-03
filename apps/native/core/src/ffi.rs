@@ -713,6 +713,21 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     let first = resume.or(asked).map(|command| command.trim().to_owned());
     let by_shell = runs_first(HOST_SHELL, &shell);
     let launch = build_launch(&directory, &environment, &shell, &session);
+    // The keeper that holds the session's shell while the app is away (ADR-0017). One still
+    // running holds the session as the last quit, update or crash left it: nothing is started.
+    let keep = metadata.as_deref().and_then(|metadata| {
+        crate::sessions::kept::keep_of(crate::paths::get().keepers.as_deref(), metadata, id)
+    });
+    let rejoined = keep
+        .clone()
+        .and_then(|keep| Terminal::rejoin(view, launch.clone(), keep, palette));
+    if let Some(rejoined) = rejoined {
+        // What was kept in case its keeper was gone is not shown above a session that is.
+        if let Some(metadata) = &metadata {
+            crate::terminal::transcript::take(metadata, id);
+        }
+        return rejoined;
+    }
     let launch = match &first {
         Some(command) if by_shell => launch.running_first(HOST_SHELL, command),
         Some(_) | None => launch,
@@ -723,7 +738,7 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
         .and_then(|metadata| crate::terminal::transcript::take(metadata, id))
         .map(|text| crate::terminal::transcript::shown(&text, interface_language()))
         .unwrap_or_default();
-    let started = Terminal::start(view, launch, palette, &restored);
+    let started = Terminal::start_under(view, launch, keep, palette, &restored);
     if let Some(command) = first.filter(|_| !by_shell) {
         started.type_ahead(format!("{command}\r").into_bytes());
     }
@@ -4437,6 +4452,50 @@ pub enum NrMouseButton {
     Right,
 }
 
+/// The keys that make a click on a path in a terminal open it: Command on a Mac, Control
+/// elsewhere.
+const PATH_KEYS: u32 = if cfg!(target_os = "macos") {
+    NR_HELD_COMMAND
+} else {
+    NR_HELD_COMMAND | NR_HELD_CONTROL
+};
+
+/// Opens the file or folder named under a click made with `PATH_KEYS` held, in a tab of its
+/// own as a path another program asks for (`Columns::open_from_outside`). True when the event
+/// was that click or its release, so the terminal's program and the selection get neither.
+/// A word that names nothing in the drive is clicked as any other.
+fn opens_path(
+    number: u64,
+    action: &NrMouseAction,
+    button: &NrMouseButton,
+    at: (f32, f32),
+    clicks: u32,
+    held: u32,
+) -> bool {
+    static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    use std::sync::atomic::Ordering;
+    if !matches!(button, NrMouseButton::Left) {
+        return false;
+    }
+    if !matches!(action, NrMouseAction::Pressed) {
+        return matches!(action, NrMouseAction::Released) && OPENED.swap(false, Ordering::AcqRel);
+    }
+    if clicks != 1 || held & PATH_KEYS == 0 {
+        return false;
+    }
+    let Some(path) = with_shown(number, |terminal| terminal.path_at(at.0, at.1)).flatten() else {
+        return false;
+    };
+    let opened = with_columns(|columns| columns.open_from_outside(&path));
+    if !matches!(opened, Some(Ok(()))) {
+        return false;
+    }
+    watch_open_columns();
+    crate::notify_changed();
+    OPENED.store(true, Ordering::Release);
+    true
+}
+
 /// The mouse over the terminal, at `x`, `y` in the view's pixels from its top left. `clicks`
 /// is 2 for a double click and 3 for a triple; `modifiers` the keys held (`NR_HELD_*`).
 #[no_mangle]
@@ -4449,6 +4508,9 @@ pub extern "C" fn nr_terminal_mouse(
     clicks: u32,
     modifiers: u32,
 ) {
+    if opens_path(number, &action, &button, (x, y), clicks, modifiers) {
+        return;
+    }
     use crate::terminal::input::MouseAction;
     let action = match action {
         NrMouseAction::Pressed => MouseAction::Press,
@@ -4757,12 +4819,14 @@ pub extern "C" fn nr_terminal_watch_frames(changed: extern "C" fn()) {
     crate::terminal::watch_frames(changed);
 }
 
-/// How many sessions are working or waiting for the person: what quitting would interrupt.
+/// How many sessions quitting would interrupt: the ones working or waiting for the person
+/// that end with the app. One a keeper holds runs on (ADR-0017), so it is not counted.
 pub(crate) fn sessions_at_work() -> usize {
     use crate::terminal::activity::Activity;
     let sessions = app().sessions.relock();
     sessions
         .values()
+        .filter(|session| !session.outlives_the_app())
         .filter_map(|session| {
             crate::sessions::listed_activity(
                 session.activity(),
@@ -4816,8 +4880,10 @@ pub extern "C" fn nr_tabs_keep() {
     with_columns(Columns::keep_tabs);
 }
 
-/// Ends every terminal session, keeping each one's output to show above its next session
-/// (`terminal::transcript`). Call when the app quits.
+/// Leaves every terminal session as the app quits. One a keeper holds runs on and comes back
+/// as it is (ADR-0017); any other ends. Each one's output and its agent's conversation are
+/// kept all the same (`terminal::transcript`), to show above and resume in the session that
+/// replaces one whose keeper is gone by the next launch, as after the computer restarts.
 #[no_mangle]
 pub extern "C" fn nr_terminals_quit() {
     let app = app();
@@ -4848,7 +4914,7 @@ pub extern "C" fn nr_terminals_quit() {
                 resume.map(|(_, resume)| resume.command.as_str()),
             );
         }
-        session.stop();
+        session.leave();
     }
 }
 

@@ -6,7 +6,8 @@
 //!
 //! A check names its own folders: `NR_SUPPORT` moves the app's folder (and the logs and
 //! downloads into it), `NR_WORKSPACE` the drive, and `NR_METADATA` what the app keeps for that
-//! drive. A variable set to nothing counts as not set.
+//! drive. A variable set to nothing counts as not set. A check's sessions end with it unless
+//! `NR_KEEPERS` names a folder for their keepers.
 
 use crate::Relock;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,9 @@ use std::sync::Mutex;
 const APP_FOLDER: &str = "Northroom Native";
 /// What the app keeps for a check's drive when the check names none, in the base's app folder.
 const CHECK_METADATA: &str = "Northroom Native/drive";
+/// The sessions' keepers' sockets, in the app's folder. Short, since a socket's path has little
+/// room.
+const KEEPERS: &str = "keepers";
 /// Inside a check's `NR_SUPPORT`.
 const CHECK_LOGS: &str = "Logs";
 const CHECK_CACHES: &str = "Caches";
@@ -70,6 +74,9 @@ pub struct Paths {
     pub check_metadata: PathBuf,
     /// Where the page host keeps its compiled network block list.
     pub scene_host: PathBuf,
+    /// Where the sessions' keepers listen (`sessions::kept`): in the app's folder. A check's
+    /// sessions end with it, so it has none unless it names a folder for them (`NR_KEEPERS`).
+    pub keepers: Option<PathBuf>,
 }
 
 impl Paths {
@@ -81,9 +88,16 @@ impl Paths {
         };
         let check_support = set("NR_SUPPORT");
         let fixed_drive = set("NR_WORKSPACE");
+        let named_metadata = set("NR_METADATA");
+        let checks = check_support.is_some() || fixed_drive.is_some() || named_metadata.is_some();
         let check_metadata =
-            set("NR_METADATA").unwrap_or_else(|| bases.application_support.join(CHECK_METADATA));
+            named_metadata.unwrap_or_else(|| bases.application_support.join(CHECK_METADATA));
         Self {
+            keepers: if checks {
+                set("NR_KEEPERS")
+            } else {
+                Some(bases.application_support.join(APP_FOLDER).join(KEEPERS))
+            },
             support: check_support
                 .clone()
                 .unwrap_or_else(|| bases.application_support.join(APP_FOLDER)),
@@ -195,6 +209,12 @@ mod tests {
         );
         assert_eq!(paths.fixed_drive, None);
         assert_eq!(
+            paths.keepers.as_deref(),
+            Some(Path::new(
+                "/Users/someone/Library/Application Support/Northroom Native/keepers"
+            ))
+        );
+        assert_eq!(
             paths.settings_file,
             Path::new("/Users/someone/.config/northroom/settings.json")
         );
@@ -242,6 +262,16 @@ mod tests {
         remove_change_review_data(support.path()).expect("removed");
         assert!(link.symlink_metadata().is_err());
         assert!(elsewhere.path().join("mine.txt").is_file());
+    }
+
+    #[test]
+    fn a_check_s_sessions_have_keepers_only_where_it_names_a_folder_for_them() {
+        for named in ["NR_SUPPORT", "NR_WORKSPACE", "NR_METADATA"] {
+            let check = resolve(&[("HOME", "/Users/someone"), (named, "/tmp/run/it")]);
+            assert_eq!(check.keepers, None, "{named}");
+        }
+        let kept = resolve(&[("NR_SUPPORT", "/tmp/run/support"), ("NR_KEEPERS", "/tmp/k")]);
+        assert_eq!(kept.keepers.as_deref(), Some(Path::new("/tmp/k")));
     }
 
     #[test]

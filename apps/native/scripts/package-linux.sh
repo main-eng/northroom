@@ -5,6 +5,7 @@
 #   AppRun                        launcher (scripts/linux/AppRun)
 #   northroom.desktop, northroom.png, .DirIcon   desktop entry and icon
 #   app/northroom                 northroom-gpui, with the core linked in
+#   app/northroom-keeper          holds a session's shell while the app is away (ADR-0017)
 #   app/Resources/SceneHost/      the page host's pinned GSAP, three.js and fonts
 #   app/Resources/Licenses/       licences for everything copied in
 #   app/Resources/release.json    version and identifier for the updater
@@ -57,6 +58,7 @@ cp "$here/scripts/linux/northroom.desktop" "$appdir/northroom.desktop"
 cp "$here/gpui/shell/Northroom.png" "$appdir/northroom.png"
 cp "$here/gpui/shell/Northroom.png" "$appdir/.DirIcon"
 install -m 755 "$build/northroom-gpui" "$appdir/app/northroom"
+install -m 755 "$build/northroom-keeper" "$appdir/app/northroom-keeper"
 cp -R "$resources" "$appdir/app/Resources/SceneHost"
 licences="$appdir/app/Resources/Licenses"
 cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
@@ -67,7 +69,7 @@ printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$appdi
 chmod 755 "$appdir/AppRun"
 
 # Fail on any rpath, which could point at the build machine.
-for program in "$appdir/app/northroom"; do
+for program in "$appdir/app/northroom" "$appdir/app/northroom-keeper"; do
   if readelf -d "$program" | grep -E 'RPATH|RUNPATH' >/dev/null; then
     echo "$program names a folder to load libraries from:" >&2
     readelf -d "$program" | grep -E 'RPATH|RUNPATH' >&2

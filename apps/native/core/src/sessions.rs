@@ -6,6 +6,7 @@
 //! by folder and name, so a row stays put while the sessions around it change.
 
 pub mod ffi;
+pub mod kept;
 pub mod open;
 pub mod peek;
 pub mod recent;

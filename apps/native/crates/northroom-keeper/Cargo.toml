@@ -1,0 +1,26 @@
+[package]
+name = "northroom-keeper"
+version = "0.1.0"
+edition = "2021"
+description = "Northroom's keeper: a small program that holds a session's shell open while the app quits, updates or crashes, and the app's side of talking to it"
+
+[[bin]]
+name = "northroom-keeper"
+path = "src/main.rs"
+
+[dependencies]
+# The pseudo-terminal, the passing of its descriptor to the app, signals and `poll`: the
+# system's own calls, which the standard library does not wrap.
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 1
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

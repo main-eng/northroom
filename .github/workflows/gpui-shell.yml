@@ -80,12 +80,14 @@ jobs:
         run: |
           (cd core && cargo fmt --check)
           (cd gpui && cargo fmt --check)
+          (cd crates/northroom-keeper && cargo fmt --check)
 
       - name: Clippy, warnings as errors
         if: ${{ !cancelled() }}
         run: |
           (cd core && cargo clippy --locked -j 4 --all-targets -- -D warnings)
           (cd gpui && cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings)
+          (cd crates/northroom-keeper && cargo clippy --locked -j 4 --all-targets -- -D warnings)
 
   tests:
     name: Tests (${{ matrix.os }})
@@ -141,6 +143,7 @@ jobs:
             apps/native/core -> target
             apps/native/crates/northroom-media -> target
             apps/native/crates/northroom-link -> target
+            apps/native/crates/northroom-keeper -> target
 
       - name: Test kit and the shell
         working-directory: apps/native/gpui
@@ -151,6 +154,13 @@ jobs:
       - name: Test the core
         working-directory: apps/native/core
         run: cargo test --release --locked -j 4 --lib
+
+      - name: Test the sessions' keeper
+        # Starts real keepers holding real shells on macOS and Linux (ADR-0017). Windows has
+        # none, so there it only checks that the crate builds empty.
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/crates/northroom-keeper
+        run: cargo test --release --locked -j 4
 
       - name: Test the core's media on this platform
         # Compares the Windows and Linux media backends with FFmpeg on files made on the runner

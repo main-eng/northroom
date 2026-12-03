@@ -17,6 +17,9 @@ northroom-link = { path = "../crates/northroom-link" }
 # author (MIT, no dependencies). The format's masks and error correction are a specification's
 # worth of tables to copy by hand.
 qrcodegen = "1.8"
+# The keeper that holds a session's shell open while the app is away (`terminal::engine::kept`),
+# and the app's side of talking to it. Its program is built from the same crate.
+northroom-keeper = { path = "../crates/northroom-keeper" }
 wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }
 libc = "0.2"
 alacritty_terminal = "0.26"

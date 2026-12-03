@@ -11,7 +11,7 @@ use super::cells::{
 };
 use super::input::{CellAt, Modifiers, MouseAction};
 use super::launch::Launch;
-use super::{Queried, Shared, TextArea};
+use super::{Keep, Queried, Shared, TextArea};
 use crate::Relock;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
@@ -29,6 +29,8 @@ use northroom_media::{MediaError, MediaResult};
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, TryLockError};
 
+#[cfg(unix)]
+pub(super) mod kept;
 mod replay;
 #[cfg(unix)]
 use std::time::{Duration, Instant};
@@ -74,6 +76,9 @@ pub(super) struct Engine {
     /// Parses output that arrives in pieces from another computer (`Engine::feed_on`), so a
     /// sequence cut between two pieces is still read whole.
     parser: Mutex<Processor>,
+    /// What is said to the keeper that holds the session's shell, while one does.
+    #[cfg(unix)]
+    side: Mutex<Option<Arc<kept::Side>>>,
 }
 
 /// Takes each piece of a session's output as it is read.
@@ -115,6 +120,8 @@ impl Engine {
             term: Arc::new(FairMutex::new(term)),
             sender: Mutex::new(None),
             parser: Mutex::new(Processor::new()),
+            #[cfg(unix)]
+            side: Mutex::new(None),
         }
     }
 
@@ -143,19 +150,68 @@ impl Engine {
         self.parser.relock().advance(&mut *self.term.lock(), bytes);
     }
 
-    /// Starts `launch` on a pseudo-terminal `area` large, read by this emulator.
+    /// Starts `launch` on a pseudo-terminal `area` large, read by this emulator. With `keep`
+    /// a keeper holds the shell, so it outlives this app (ADR-0017); a keeper that can't be
+    /// started is said so, and the shell runs under this app as it would with none.
     pub(super) fn spawn(
         &self,
         shared: &Arc<Shared>,
         launch: &Launch,
+        keep: Option<&Keep>,
         area: TextArea,
     ) -> MediaResult<()> {
+        #[cfg(unix)]
+        if let Some(keep) = keep {
+            match kept::start(keep, launch, area) {
+                Ok(link) => return self.join(shared, link).map(|_| ()),
+                Err(error) => eprintln!("terminal\tno keeper holds the session: {error}"),
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = keep;
         let pty = tty::new(&process_options(launch), window_size(area), 0)
             .map_err(|cause| terminal_error("start the shell process", cause))?;
+        self.read_from(
+            shared,
+            TappedPty::new(Process::Own(pty), Arc::clone(shared)),
+        )
+    }
+
+    /// Shows the session the keeper behind `link` holds: first what the keeper kept of its
+    /// output, then what its shell writes from here on. What a program asked the terminal in
+    /// the kept output was answered when it asked, and is not answered again: the emulator
+    /// has nothing to write to until the reader starts.
+    ///
+    /// The kept output was laid out for the terminal's size as the shell's program knows it,
+    /// so the emulator takes that size to show it. Returns it, for the session to fit to its
+    /// view from.
+    #[cfg(unix)]
+    pub(super) fn join(
+        &self,
+        shared: &Arc<Shared>,
+        link: northroom_keeper::link::Link,
+    ) -> MediaResult<Option<GridSize>> {
+        let joined = |cause| terminal_error("join the session's keeper", cause);
+        let mut kept = kept::Kept::of(link).map_err(joined)?;
+        let earlier = kept.take_kept().map_err(joined)?;
+        let grid = kept.grid();
+        if let Some(grid) = grid {
+            self.term.lock().resize(Dims(grid));
+        }
+        *self.side.relock() = Some(kept.side());
+        let mut pty = TappedPty::new(Process::Kept(kept), Arc::clone(shared));
+        // The agent is found before its earlier reports are heard, as it would have been.
+        pty.follow_agent();
+        self.feed(&earlier);
+        pty.tap(&earlier);
+        self.read_from(shared, pty)?;
+        Ok(grid)
+    }
+
+    /// Has the emulator read `pty` on a thread of its own.
+    fn read_from(&self, shared: &Arc<Shared>, pty: TappedPty) -> MediaResult<()> {
         #[cfg(unix)]
-        watch_foreground(&pty, shared);
-        // Tap the output on its way to the emulator, for what the emulator drops.
-        let pty = TappedPty::new(pty, Arc::clone(shared));
+        watch_foreground(&pty.inner, shared);
         let event_loop = EventLoop::new(
             Arc::clone(&self.term),
             Listener(Arc::clone(shared)),
@@ -172,13 +228,86 @@ impl Engine {
     /// The process has ended; nothing more is sent to it.
     pub(super) fn ended(&self) {
         *self.sender.relock() = None;
+        #[cfg(unix)]
+        self.side.relock().take();
     }
 
-    /// Ends the process and its reader.
+    /// Ends the process and its reader. A shell a keeper holds is told to end; one this app
+    /// runs ends as its terminal closes.
     pub(super) fn shut_down(&self) {
+        #[cfg(unix)]
+        if let Some(side) = self.side.relock().take() {
+            side.end();
+        }
+        self.stop_reading();
+    }
+
+    /// Stops reading the process. A shell a keeper holds runs on.
+    fn stop_reading(&self) {
         if let Some(sender) = self.sender.relock().take() {
             let _ = sender.send(Msg::Shutdown);
         }
+    }
+
+    /// Stops without telling the keeper anything, as an app that crashed does.
+    #[cfg(all(test, unix))]
+    pub(super) fn vanish(&self) {
+        self.side.relock().take();
+        self.stop_reading();
+    }
+
+    /// Whether a keeper holds the session's shell, so it outlives this app.
+    pub(super) fn is_kept(&self) -> bool {
+        #[cfg(unix)]
+        return self.side.relock().is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// Leaves the session to its keeper as the app quits: the keeper is given the screen as
+    /// it is now, for the app that joins next, and the shell runs on. A session with no keeper
+    /// ends, as `shut_down`.
+    pub(super) fn leave(&self, shared: &Shared) {
+        #[cfg(unix)]
+        if self.is_kept() {
+            self.keep_head(shared);
+            self.side.relock().take();
+            return self.stop_reading();
+        }
+        #[cfg(not(unix))]
+        let _ = shared;
+        self.shut_down();
+    }
+
+    /// Gives the keeper a new head once the shell has written enough since the last one.
+    #[cfg(unix)]
+    pub(super) fn keep_head_if_due(&self, shared: &Shared) {
+        let due = self
+            .side
+            .relock()
+            .as_ref()
+            .is_some_and(|side| side.head_is_due());
+        if due {
+            self.keep_head(shared);
+        }
+    }
+
+    /// Gives the keeper the session as it shows now: the emulator's state as the bytes that
+    /// bring a fresh one to it (`replay`), then the program's last reports about itself
+    /// (`Signals::again`). The reader is held still as for a follower (`follow`), so this is
+    /// what every byte read so far came to, and the keeper lets go of those bytes.
+    #[cfg(unix)]
+    fn keep_head(&self, shared: &Shared) {
+        let Some(side) = self.side.relock().clone() else {
+            return;
+        };
+        let (at, mut bytes) = {
+            let _still = shared.followers.relock();
+            let term = self.term.lock();
+            (side.mark(), replay::of(&term))
+        };
+        bytes.extend_from_slice(shared.signals.relock().again().as_bytes());
+        side.head(at, &bytes);
     }
 
     /// Sends bytes to the process, if one is running.
@@ -260,6 +389,20 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// The whole line its program wrote that shows at `column` of visible `line`, over every
+    /// row it wraps across, and how many of its bytes end with that cell. `None` on a blank.
+    pub(super) fn line_around(&self, line: usize, column: usize) -> Option<(String, usize)> {
+        let term = self.term.lock();
+        let offset = term.grid().display_offset();
+        let point = viewport_to_point(offset, Point::new(line, Column(column)));
+        if term.grid()[point].c.is_whitespace() {
+            return None;
+        }
+        let (start, end) = (term.line_search_left(point), term.line_search_right(point));
+        let upto = term.bounds_to_string(start, point).len();
+        Some((term.bounds_to_string(start, end), upto))
     }
 
     /// The selected text, or an empty string.
@@ -499,13 +642,41 @@ impl EventListener for Listener {
     }
 }
 
+/// What runs a session's shell: this app, on a pseudo-terminal of its own, or a keeper the
+/// app has joined.
+enum Process {
+    Own(tty::Pty),
+    #[cfg(unix)]
+    Kept(kept::Kept),
+}
+
+#[cfg(unix)]
+impl Process {
+    /// The shell's process.
+    fn shell(&self) -> i32 {
+        match self {
+            Self::Own(pty) => i32::try_from(pty.child().id()).unwrap_or_default(),
+            Self::Kept(kept) => kept.shell(),
+        }
+    }
+
+    /// The terminal's app side.
+    fn terminal(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        match self {
+            Self::Own(pty) => pty.file().as_raw_fd(),
+            Self::Kept(kept) => kept.terminal(),
+        }
+    }
+}
+
 /// The emulator's process with a tap on its output. The emulator reports a program's title and
 /// exit but drops its notifications and the escape sequence Northroom's launch hooks write to
-/// report activity. Output is read through the process's own reader (a Unix pty, or ConPTY's
-/// pipe on Windows) and inspected here on the way. Everything else passes straight through.
+/// report activity. Output is read through the process's own reader (a Unix pty, a keeper's
+/// connection, or ConPTY's pipe on Windows) and inspected here on the way. Everything else
+/// passes straight through.
 struct TappedPty {
-    inner: tty::Pty,
-    signals: crate::terminal::activity::Signals,
+    inner: Process,
     /// Which agent the person started in the shell, checked as output is read.
     #[cfg(unix)]
     agent: crate::terminal::agent::Watch,
@@ -513,14 +684,11 @@ struct TappedPty {
 }
 
 impl TappedPty {
-    fn new(inner: tty::Pty, shared: Arc<Shared>) -> Self {
+    fn new(inner: Process, shared: Arc<Shared>) -> Self {
         Self {
             #[cfg(unix)]
-            agent: crate::terminal::agent::Watch::new(
-                i32::try_from(inner.child().id()).unwrap_or_default(),
-            ),
+            agent: crate::terminal::agent::Watch::new(inner.shell()),
             inner,
-            signals: crate::terminal::activity::Signals::default(),
             shared,
         }
     }
@@ -530,8 +698,7 @@ impl TappedPty {
     #[cfg(unix)]
     fn follow_agent(&mut self) {
         use crate::terminal::agent::{arguments_of, folder_of, foreground_group};
-        use std::os::fd::AsRawFd;
-        let Some(group) = foreground_group(self.inner.file().as_raw_fd()) else {
+        let Some(group) = foreground_group(self.inner.terminal()) else {
             return;
         };
         let busy = !self.agent.is_shell(group);
@@ -543,29 +710,14 @@ impl TappedPty {
         };
         self.shared.foreground(agent, busy, launched);
     }
-}
 
-impl std::io::Read for TappedPty {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        use tty::EventedReadWrite;
-        // While someone starts following the session nothing more is read, so what they are
-        // given first and what they are told after meet exactly (`Engine::follow`).
-        let shared = Arc::clone(&self.shared);
-        let followers = match shared.followers.try_lock() {
-            Ok(followers) => followers,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => return Err(std::io::ErrorKind::WouldBlock.into()),
-        };
-        let count = self.inner.reader().read(buffer)?;
-        followers.tell(&buffer[..count]);
-        drop(followers);
-        // Check before applying what was read, so an agent's first output is attributed to it,
-        // not to the previous program.
-        #[cfg(unix)]
-        self.follow_agent();
+    /// Reads what the program reports about itself in `output` and tells the session.
+    fn tap(&mut self, output: &[u8]) {
         let mut changes = self
+            .shared
             .signals
-            .observe(&String::from_utf8_lossy(&buffer[..count]));
+            .relock()
+            .observe(&String::from_utf8_lossy(output));
         // The emulator supplies complete titles; a chunk here may end mid-title.
         changes.title = None;
         if changes.notification.is_some()
@@ -575,14 +727,62 @@ impl std::io::Read for TappedPty {
         {
             self.shared.heard(&changes);
         }
+    }
+
+    /// Reads from whatever runs the shell.
+    fn read_process(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::Read;
+        use tty::EventedReadWrite;
+        match &mut self.inner {
+            Process::Own(pty) => pty.reader().read(buffer),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.read(buffer),
+        }
+    }
+}
+
+impl std::io::Read for TappedPty {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        // While someone starts following the session nothing more is read, so what they are
+        // given first and what they are told after meet exactly (`Engine::follow`).
+        let shared = Arc::clone(&self.shared);
+        let followers = match shared.followers.try_lock() {
+            Ok(followers) => followers,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return Err(std::io::ErrorKind::WouldBlock.into()),
+        };
+        let count = self.read_process(buffer)?;
+        followers.tell(&buffer[..count]);
+        drop(followers);
+        // Check before applying what was read, so an agent's first output is attributed to it,
+        // not to the previous program.
+        #[cfg(unix)]
+        self.follow_agent();
+        self.tap(&buffer[..count]);
         Ok(count)
     }
 }
 
+impl std::io::Write for TappedPty {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        use tty::EventedReadWrite;
+        match &mut self.inner {
+            Process::Own(pty) => pty.writer().write(bytes),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 impl tty::EventedReadWrite for TappedPty {
-    // The emulator reads through this, which reads from the process's own reader.
+    // The emulator reads and writes through this, which reads from and writes to whatever
+    // runs the shell.
     type Reader = Self;
-    type Writer = <tty::Pty as tty::EventedReadWrite>::Writer;
+    type Writer = Self;
 
     unsafe fn register(
         &mut self,
@@ -591,7 +791,13 @@ impl tty::EventedReadWrite for TappedPty {
         mode: polling::PollMode,
     ) -> std::io::Result<()> {
         // SAFETY: the process outlives its registration, as the caller promises of `self`.
-        unsafe { self.inner.register(poller, interest, mode) }
+        unsafe {
+            match &mut self.inner {
+                Process::Own(pty) => pty.register(poller, interest, mode),
+                #[cfg(unix)]
+                Process::Kept(kept) => kept.register(poller, interest, mode),
+            }
+        }
     }
 
     fn reregister(
@@ -600,50 +806,75 @@ impl tty::EventedReadWrite for TappedPty {
         interest: polling::Event,
         mode: polling::PollMode,
     ) -> std::io::Result<()> {
-        self.inner.reregister(poller, interest, mode)
+        match &mut self.inner {
+            Process::Own(pty) => pty.reregister(poller, interest, mode),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.reregister(poller, interest, mode),
+        }
     }
 
     fn deregister(&mut self, poller: &Arc<polling::Poller>) -> std::io::Result<()> {
-        self.inner.deregister(poller)
+        match &mut self.inner {
+            Process::Own(pty) => pty.deregister(poller),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.deregister(poller),
+        }
     }
 
     fn reader(&mut self) -> &mut Self {
         self
     }
 
-    fn writer(&mut self) -> &mut Self::Writer {
-        self.inner.writer()
+    fn writer(&mut self) -> &mut Self {
+        self
     }
 }
 
 impl tty::EventedPty for TappedPty {
     fn next_child_event(&mut self) -> Option<tty::ChildEvent> {
-        self.inner.next_child_event()
+        match &mut self.inner {
+            Process::Own(pty) => pty.next_child_event(),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.next_child_event(),
+        }
     }
 }
 
 impl alacritty_terminal::event::OnResize for TappedPty {
     fn on_resize(&mut self, window_size: WindowSize) {
-        self.inner.on_resize(window_size);
+        match &mut self.inner {
+            Process::Own(pty) => pty.on_resize(window_size),
+            #[cfg(unix)]
+            Process::Kept(kept) => kept.on_resize(window_size),
+        }
     }
 }
 
-/// The emulator options for the process `launch` describes. On macOS and Linux it gets exactly
-/// the launch's environment and nothing from this process (`env -i` starts empty, sets each
-/// variable, then runs the shell).
+/// What starts `launch`'s shell on macOS and Linux, the program first: the shell gets exactly
+/// the launch's environment and nothing from the process that starts it (`env -i` starts
+/// empty, sets each variable, then runs the shell).
 #[cfg(unix)]
-fn process_options(launch: &Launch) -> tty::Options {
-    let mut arguments = vec!["-i".to_owned()];
-    arguments.extend(
+fn program_of(launch: &Launch) -> Vec<String> {
+    let mut program = vec!["/usr/bin/env".to_owned(), "-i".to_owned()];
+    program.extend(
         launch
             .env
             .iter()
             .map(|(name, value)| format!("{name}={value}")),
     );
-    arguments.push(launch.file.clone());
-    arguments.extend(launch.args.iter().skip(1).cloned());
+    program.push(launch.file.clone());
+    program.extend(launch.args.iter().skip(1).cloned());
+    program
+}
+
+/// The emulator options for the process `launch` describes, on macOS and Linux
+/// (`program_of`).
+#[cfg(unix)]
+fn process_options(launch: &Launch) -> tty::Options {
+    let mut program = program_of(launch);
+    let arguments = program.split_off(1);
     tty::Options {
-        shell: Some(tty::Shell::new("/usr/bin/env".to_owned(), arguments)),
+        shell: Some(tty::Shell::new(program.remove(0), arguments)),
         working_directory: Some(launch.cwd.clone()),
         drain_on_exit: false,
         env: std::collections::HashMap::new(),
@@ -686,12 +917,14 @@ const STARTING_MOST: Duration = Duration::from_secs(5);
 /// (`TappedPty::follow_agent`). Until the shell first waits at its prompt it checks every
 /// `STARTING_EVERY`. Stops once the session or its shell is gone.
 #[cfg(unix)]
-fn watch_foreground(pty: &tty::Pty, shared: &Arc<Shared>) {
-    use std::os::fd::{AsFd, AsRawFd};
-    let Ok(terminal) = pty.file().as_fd().try_clone_to_owned() else {
+fn watch_foreground(process: &Process, shared: &Arc<Shared>) {
+    use std::os::fd::{AsRawFd, BorrowedFd};
+    // SAFETY: the process holds its terminal open for as long as it is borrowed here.
+    let terminal = unsafe { BorrowedFd::borrow_raw(process.terminal()) };
+    let Ok(terminal) = terminal.try_clone_to_owned() else {
         return;
     };
-    let shell = i32::try_from(pty.child().id()).unwrap_or_default();
+    let shell = process.shell();
     let shared = Arc::downgrade(shared);
     let watching = move || follow_foreground(&shared, terminal.as_raw_fd(), shell);
     if let Err(error) = std::thread::Builder::new()
@@ -730,6 +963,10 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::Ra
         if !seen.alive {
             return;
         }
+        // A keeper is given the screen as the shell writes on (`Engine::keep_head`).
+        if let Some(engine) = shared.engine() {
+            engine.keep_head_if_due(&shared);
+        }
         starting = starting && !seen.at_prompt && started.elapsed() < STARTING_MOST;
     }
 }
@@ -753,6 +990,7 @@ fn look_at_foreground(shared: &Shared, terminal: std::os::fd::RawFd, shell: i32)
     let foreground = crate::terminal::agent::foreground_group(terminal);
     let busy = alive && foreground.is_some_and(|group| group != shell);
     shared.foreground(None, busy, crate::terminal::activity::Launched::default());
+    shared.works_in(foreground, shell);
     // A shell reading a line at its prompt turns the terminal's echo off to draw it itself.
     let at_prompt = alive && foreground == Some(shell) && !echoes(terminal);
     shared.send_typed_ahead(at_prompt);
@@ -786,6 +1024,20 @@ mod tests {
         );
         engine.feed(output.as_bytes());
         engine
+    }
+
+    #[test]
+    fn the_line_around_a_cell_is_whole_across_the_rows_it_wraps_over() {
+        // 20 columns: the path runs from the first row onto the second.
+        let engine = showing("see src/terminal/engine.rs:12 now\r\nnext");
+        let (text, upto) = engine.line_around(1, 2).expect("a word");
+        assert_eq!(text.trim_end(), "see src/terminal/engine.rs:12 now");
+        assert_eq!(
+            crate::terminal::paths::word_at(&text, upto),
+            Some("src/terminal/engine.rs:12")
+        );
+        assert_eq!(engine.line_around(0, 3), None, "the space after `see`");
+        assert_eq!(engine.line_around(3, 5), None, "an empty row");
     }
 
     fn select(

@@ -5,6 +5,7 @@
 #   Northroom.app/Contents/
 #     Info.plist
 #     MacOS/Northroom               northroom-gpui, with the core linked in
+#     MacOS/northroom-keeper        holds a session's shell while the app is away (ADR-0017)
 #     Resources/Northroom.icns      the app icon
 #     Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                   (gpui/webhost/resources), found relative to Contents/MacOS
@@ -31,6 +32,7 @@ out=${1:?usage: bundle.sh <output folder>}
 build="$here/gpui/target/release"
 resources="$here/gpui/webhost/resources"
 [ -f "$build/northroom-gpui" ] || { echo "no $build/northroom-gpui: run scripts/build.sh first" >&2; exit 2; }
+[ -f "$build/northroom-keeper" ] || { echo "no $build/northroom-keeper: run scripts/build.sh first" >&2; exit 2; }
 app="$out/Northroom.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
@@ -40,7 +42,8 @@ loads() { otool -L "$1" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibi
 rpaths() { otool -l "$1" | awk '/LC_RPATH/ {getline; getline; print $2}'; }
 
 cp "$build/northroom-gpui" "$app/Contents/MacOS/Northroom"
-chmod u+w "$app/Contents/MacOS/Northroom"
+cp "$build/northroom-keeper" "$app/Contents/MacOS/northroom-keeper"
+chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper"
 
 # Page host files and the licences for what they include.
 cp -R "$resources" "$app/Contents/Resources/SceneHost"
@@ -104,6 +107,8 @@ PLIST
 # system libraries load.
 if [ "$identity" = - ]; then timestamp=--timestamp=none; else timestamp=--timestamp; fi
 sign() { said=$(codesign --force --options runtime "$timestamp" --sign "$identity" "$@" 2>&1) || { echo "$said" >&2; return 1; }; }
+# The keeper is signed first, as code inside the app; it needs no entitlement of its own.
+sign --identifier "$identifier.keeper" "$app/Contents/MacOS/northroom-keeper"
 sign --entitlements "$here/gpui/shell/Northroom.entitlements" "$app"
 codesign --deep --strict --verify "$app"
 

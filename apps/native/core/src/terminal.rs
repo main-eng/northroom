@@ -16,6 +16,7 @@ pub mod harness;
 pub mod input;
 pub mod launch;
 pub mod palette;
+pub mod paths;
 pub mod resume;
 pub(crate) mod screen;
 pub mod transcript;
@@ -151,13 +152,28 @@ struct Shared {
     runs: Runs,
     /// Who follows the session's output from another computer (`Terminal::follow`).
     followers: Mutex<engine::Followers>,
+    /// What the program reports about itself, read from its output as it comes.
+    signals: Mutex<crate::terminal::activity::Signals>,
+    /// The folders the session's programs work in now, the foreground one's first: where a
+    /// path in its output is looked for (`Terminal::path_at`).
+    folders: Mutex<Vec<std::path::PathBuf>>,
 }
 
 /// What a session shows: a shell on this computer, or a session on another one.
 enum Runs {
-    /// What the session runs, again when Return restarts it.
-    Here(Launch),
+    /// What the session runs, again when Return restarts it, and the keeper that holds its
+    /// shell, if one is to.
+    Here(Launch, Option<Keep>),
     There(Arc<dyn Far>),
+}
+
+/// The keeper a session's shell runs under, so the shell and the agent in it keep running
+/// while the app quits, updates or crashes (ADR-0017): the keeper's program and the socket it
+/// listens at, which is the session's own. Only macOS and Linux have keepers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keep {
+    pub program: std::path::PathBuf,
+    pub socket: std::path::PathBuf,
 }
 
 /// A session on another computer, as the terminal showing it here uses it. Its output comes
@@ -196,6 +212,8 @@ impl Shared {
             pointer: Mutex::new(Pointer::default()),
             runs,
             followers: Mutex::new(engine::Followers::default()),
+            signals: Mutex::new(crate::terminal::activity::Signals::default()),
+            folders: Mutex::new(Vec::new()),
         }
     }
 
@@ -219,7 +237,7 @@ impl Shared {
             },
         };
         Arc::new(Self::new(
-            Runs::Here(launch),
+            Runs::Here(launch, None),
             Palette::on([17, 17, 17], [238, 238, 240], [60, 60, 90]),
             view,
         ))
@@ -245,7 +263,7 @@ impl Shared {
     /// Sends bytes to the process, if one is running, or to the session on another computer.
     fn send(&self, bytes: Vec<u8>) {
         match &self.runs {
-            Runs::Here(_) => {
+            Runs::Here(..) => {
                 if let Some(engine) = self.engine() {
                     engine.send(bytes);
                 }
@@ -257,7 +275,7 @@ impl Shared {
     /// Sends the emulator's own answer to a program's question. A session on another computer
     /// is answered by the emulator there, so the one here stays silent.
     fn reply(&self, bytes: Vec<u8>) {
-        if matches!(self.runs, Runs::Here(_)) {
+        if matches!(self.runs, Runs::Here(..)) {
             self.send(bytes);
         }
     }
@@ -265,10 +283,10 @@ impl Shared {
     /// Starts what the session runs here on `engine`. A session on another computer has
     /// nothing to start: it is running there.
     fn spawn(self: &Arc<Self>, engine: &Engine) {
-        let Runs::Here(launch) = &self.runs else {
+        let Runs::Here(launch, keep) = &self.runs else {
             return;
         };
-        if let Err(error) = engine.spawn(self, launch, self.text_area()) {
+        if let Err(error) = engine.spawn(self, launch, keep.as_ref(), self.text_area()) {
             eprintln!("terminal\tthe shell did not start: {error}");
         }
     }
@@ -332,6 +350,18 @@ impl Shared {
     }
 
     /// Records what holds the terminal's foreground: `agent` when the agent changed (`Some(None)`
+    /// Notes the folders the program in the `foreground` and the `shell` work in now.
+    #[cfg(unix)]
+    fn works_in(&self, foreground: Option<i32>, shell: i32) {
+        let folders: Vec<std::path::PathBuf> = foreground
+            .into_iter()
+            .chain((foreground != Some(shell)).then_some(shell))
+            .filter_map(crate::terminal::agent::folder_of)
+            .map(Into::into)
+            .collect();
+        *self.folders.relock() = folders;
+    }
+
     /// for none now), how it was `launched`, and whether something the person started holds it
     /// (`busy`). Windows exposes no foreground program.
     #[cfg(unix)]
@@ -400,7 +430,19 @@ impl Terminal {
     /// Starts a new session of `launch` on screen in `view`, showing `shown_first` before the
     /// shell's own output (`transcript::shown`; empty for nothing).
     pub fn start(view: ViewSize, launch: Launch, palette: Palette, shown_first: &[u8]) -> Self {
-        let shared = Arc::new(Shared::new(Runs::Here(launch), palette, view));
+        Self::start_under(view, launch, None, palette, shown_first)
+    }
+
+    /// As `start`, with the shell under the keeper `keep` names, when it names one, so the
+    /// session outlives the app.
+    pub fn start_under(
+        view: ViewSize,
+        launch: Launch,
+        keep: Option<Keep>,
+        palette: Palette,
+        shown_first: &[u8],
+    ) -> Self {
+        let shared = Arc::new(Shared::new(Runs::Here(launch, keep), palette, view));
         let engine = Arc::new(Engine::new(&shared, grid_size(view)));
         *shared.engine.relock() = Some(Arc::clone(&engine));
         if !shown_first.is_empty() {
@@ -408,6 +450,66 @@ impl Terminal {
         }
         shared.spawn(&engine);
         Self { shared }
+    }
+
+    /// Shows in `view` the session whose shell the keeper `keep` names still holds, as it is:
+    /// its screen and scrollback, what its agent is doing, and its shell taking what is typed.
+    /// `None` when no keeper listens there, as after the computer restarted. `launch` is what
+    /// Return starts once that shell has ended.
+    #[cfg(unix)]
+    pub fn rejoin(view: ViewSize, launch: Launch, keep: Keep, palette: Palette) -> Option<Self> {
+        let link = northroom_keeper::link::join(&keep.socket).ok()?;
+        let shared = Arc::new(Shared::new(Runs::Here(launch, Some(keep)), palette, view));
+        let engine = Arc::new(Engine::new(&shared, grid_size(view)));
+        *shared.engine.relock() = Some(Arc::clone(&engine));
+        let grid = match engine.join(&shared, link) {
+            Ok(grid) => grid,
+            Err(error) => {
+                eprintln!("terminal\tthe session's keeper was not joined: {error}");
+                return None;
+            }
+        };
+        // It is shown at the size its program last laid its screen out for, until a view
+        // here fits it (`fit_unfitted`).
+        if let Some(grid) = grid {
+            let mut state = shared.state.relock();
+            state.grid = grid;
+            state.fitted = false;
+        }
+        Some(Self { shared })
+    }
+
+    /// The app ends without a word, as when it crashes: the session's keeper is told nothing
+    /// and runs on with what it has.
+    #[cfg(all(test, unix))]
+    fn vanish(self) {
+        let engine = self.shared.engine.relock().take();
+        if let Some(engine) = engine {
+            engine.vanish();
+        }
+    }
+
+    /// Windows has no keepers, so there is never a session to rejoin.
+    #[cfg(not(unix))]
+    pub fn rejoin(_: ViewSize, _: Launch, _: Keep, _: Palette) -> Option<Self> {
+        None
+    }
+
+    /// Whether the session outlives the app: a keeper holds its shell.
+    pub fn outlives_the_app(&self) -> bool {
+        self.shared.engine().is_some_and(|engine| engine.is_kept())
+    }
+
+    /// Leaves the session as the app quits. One a keeper holds runs on, and comes back as it
+    /// is when the app next starts (`rejoin`); any other ends, as `stop`.
+    pub fn leave(self) {
+        let engine = self.shared.engine.relock().take();
+        if let Some(engine) = engine {
+            engine.leave(&self.shared);
+        }
+        if let Runs::There(far) = &self.shared.runs {
+            far.leave();
+        }
     }
 
     /// Shows a session that runs on another computer in `view`: what is typed goes to `far`,
@@ -687,6 +789,29 @@ impl Terminal {
             }
         }
         self.input(&encode_key(key, modifiers, modes));
+    }
+
+    /// The file or folder named by the word at `x`, `y` in view pixels from the top-left, if
+    /// it names one that exists: a path as programs print them (`terminal::paths`), looked for
+    /// in the folders the session's programs work in, then the one it started in.
+    pub fn path_at(&self, x: f32, y: f32) -> Option<std::path::PathBuf> {
+        let engine = self.shared.engine()?;
+        let (cell, grid) = {
+            let state = self.shared.state.relock();
+            (state.cell, state.grid)
+        };
+        let at = cell_at(x, y, (cell.width, cell.height), grid.columns);
+        let line = usize::try_from(at.line)
+            .ok()
+            .filter(|line| *line < grid.lines)?;
+        let (text, upto) = engine.line_around(line, at.column)?;
+        let word = paths::word_at(&text, upto)?;
+        let mut folders = self.shared.folders.relock().clone();
+        if let Runs::Here(launch, _) = &self.shared.runs {
+            folders.push(launch.cwd.clone());
+        }
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        paths::named(word, &folders, home.as_deref())
     }
 
     /// A mouse event at `x`, `y` in view pixels from the top-left. `button`: 0 left, 1 middle,
@@ -1334,5 +1459,199 @@ mod tests {
         let own = terminal.remote_screen().expect("a screen");
         assert_eq!((own.columns, own.lines), (50, 8));
         terminal.stop();
+    }
+
+    /// The keeper's program, built from its crate once for the tests that run a session
+    /// under one.
+    #[cfg(unix)]
+    fn keeper_program() -> std::path::PathBuf {
+        static BUILT: OnceLock<std::path::PathBuf> = OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                let crate_folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../crates/northroom-keeper");
+                let built = std::process::Command::new(env!("CARGO"))
+                    .args(["build", "--locked", "--manifest-path"])
+                    .arg(crate_folder.join("Cargo.toml"))
+                    .status()
+                    .expect("cargo runs");
+                assert!(built.success(), "the keeper did not build");
+                crate_folder.join("target/debug/northroom-keeper")
+            })
+            .clone()
+    }
+
+    /// A session under a keeper of its own, and what starts and finds it again.
+    #[cfg(unix)]
+    struct KeptSession {
+        folder: std::path::PathBuf,
+        keep: Keep,
+        launch: Launch,
+    }
+
+    #[cfg(unix)]
+    impl KeptSession {
+        const VIEW: ViewSize = ViewSize {
+            width: 800,
+            height: 240,
+            cell: CELL,
+        };
+
+        fn new() -> Self {
+            use crate::terminal::launch::{build_launch, choose_shell};
+            static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let number = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // Short, since a socket's path has little room.
+            let folder =
+                std::path::PathBuf::from(format!("/tmp/nrt-{}-{number}", std::process::id()));
+            let environment: Vec<(String, String)> = std::env::vars().collect();
+            Self {
+                keep: Keep {
+                    program: keeper_program(),
+                    socket: folder.join("s.sock"),
+                },
+                launch: build_launch(
+                    &std::env::temp_dir(),
+                    &environment,
+                    &choose_shell(None),
+                    &[],
+                ),
+                folder,
+            }
+        }
+
+        fn palette() -> Palette {
+            Palette::on([17, 17, 17], [238, 238, 240], [60, 60, 90])
+        }
+
+        fn start(&self) -> Terminal {
+            let terminal = Terminal::start_under(
+                Self::VIEW,
+                self.launch.clone(),
+                Some(self.keep.clone()),
+                Self::palette(),
+                &[],
+            );
+            assert!(terminal.outlives_the_app(), "a keeper holds the session");
+            // Typed once the shell has drawn its prompt.
+            wait_until(&terminal, |text| !text.trim().is_empty());
+            terminal
+        }
+
+        fn rejoin(&self) -> Option<Terminal> {
+            Terminal::rejoin(
+                Self::VIEW,
+                self.launch.clone(),
+                self.keep.clone(),
+                Self::palette(),
+            )
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for KeptSession {
+        fn drop(&mut self) {
+            if let Some(left) = self.rejoin() {
+                left.stop();
+            }
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// Waits until what `terminal` shows passes `shows`, and returns it.
+    #[cfg(unix)]
+    fn wait_until(terminal: &Terminal, shows: impl Fn(&str) -> bool) -> String {
+        let started = Instant::now();
+        loop {
+            let text = terminal.transcript();
+            if shows(&text) {
+                return text;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "never shown: {text}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(unix)]
+    fn has_line(text: &str, line: &str) -> bool {
+        text.lines().any(|each| each.trim() == line)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_session_runs_on_when_the_app_leaves_and_comes_back_as_it_was() {
+        let kept = KeptSession::new();
+        let terminal = kept.start();
+        terminal.input(b"echo kept-$((20+3)); sleep 2; echo later-$((30+4))\r");
+        wait_until(&terminal, |text| has_line(text, "kept-23"));
+        // The app quits while the shell is still at work.
+        terminal.leave();
+        std::thread::sleep(Duration::from_millis(2500));
+        let back = kept.rejoin().expect("its keeper still holds it");
+        assert!(back.outlives_the_app());
+        // What it showed before the app left, and what it wrote with no app there.
+        let text = wait_until(&back, |text| has_line(text, "later-34"));
+        assert!(has_line(&text, "kept-23"), "{text}");
+        // The same shell takes what is typed.
+        back.input(b"echo back-$((40+5))\r");
+        wait_until(&back, |text| has_line(text, "back-45"));
+        // Ending it ends its shell and its keeper: nothing is left to rejoin.
+        back.stop();
+        let started = Instant::now();
+        while kept.keep.socket.exists() {
+            assert!(started.elapsed() < Duration::from_secs(30), "never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(kept.rejoin().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rejoined_session_knows_what_its_program_reported_and_is_called() {
+        use crate::terminal::activity::Activity;
+        let kept = KeptSession::new();
+        let terminal = kept.start();
+        // The agent's hook and its title, as a program writes them.
+        terminal.input(
+            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1))\r",
+        );
+        wait_until(&terminal, |text| has_line(text, "said-2"));
+        let started = Instant::now();
+        while terminal.activity() != Activity::Working {
+            assert!(started.elapsed() < Duration::from_secs(30), "never working");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        terminal.leave();
+        let back = kept.rejoin().expect("its keeper still holds it");
+        assert_eq!(back.activity(), Activity::Working);
+        assert_eq!(back.title(), "my task");
+        back.stop();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_app_crashed_comes_back_and_old_questions_are_not_answered_again() {
+        let kept = KeptSession::new();
+        let terminal = kept.start();
+        // A program asks the terminal what it is; the emulator answers it then and there.
+        // The program reads the five bytes of the answer itself, so none reach the prompt.
+        terminal.input(
+            b"sh -c \"stty raw -echo; printf '\\033[c'; dd bs=1 count=5 >/dev/null 2>&1; stty sane\"; echo asked-$((2+2))\r",
+        );
+        wait_until(&terminal, |text| has_line(text, "asked-4"));
+        terminal.vanish();
+        let back = kept.rejoin().expect("its keeper still holds it");
+        let text = wait_until(&back, |text| has_line(text, "asked-4"));
+        // Shown the question again, the emulator stays silent: an answer now would be typed
+        // into the shell's prompt.
+        std::thread::sleep(Duration::from_millis(500));
+        back.input(b"echo clean-$((3+3))\r");
+        let after = wait_until(&back, |text| has_line(text, "clean-6"));
+        let new = &after[text.len().min(after.len())..];
+        assert!(!new.contains("6c"), "{new}");
+        back.stop();
     }
 }

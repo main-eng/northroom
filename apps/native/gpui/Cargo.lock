@@ -5110,6 +5110,7 @@ dependencies = [
  "md-5",
  "minisign-verify",
  "miniz_oxide 0.9.1",
+ "northroom-keeper",
  "northroom-link",
  "northroom-media",
  "notify",
@@ -5127,6 +5128,13 @@ dependencies = [
  "wgpu 30.0.2",
  "windows 0.62.2",
  "zune-jpeg",
+]
+
+[[package]]
+name = "northroom-keeper"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
