@@ -151,8 +151,7 @@ pub fn drag_files_out(files: &[Carried], window: &mut gpui::Window, _: &mut gpui
         if event.is_null() {
             return false;
         }
-        let kind: usize = msg_send![event, r#type];
-        if kind != LEFT_MOUSE_DRAGGED && kind != LEFT_MOUSE_DOWN {
+        if !starts_a_drag(event) {
             return false;
         }
         let in_window: Point = msg_send![event, locationInWindow];
@@ -174,6 +173,17 @@ pub fn drag_files_out(files: &[Carried], window: &mut gpui::Window, _: &mut gpui
         let _: () = msg_send![session, setAnimatesToStartingPositionsOnCancelOrFail: false];
         true
     }
+}
+
+/// Whether `event` is one a dragging session can start from: a left press or a left drag.
+///
+/// # Safety
+/// `event` is a live `NSEvent`.
+unsafe fn starts_a_drag(event: Id) -> bool {
+    // SAFETY: per the caller. The selector is `type`; `r#type` would be sent as written, which
+    // no event answers.
+    let kind: usize = unsafe { msg_send![event, type] };
+    kind == LEFT_MOUSE_DRAGGED || kind == LEFT_MOUSE_DOWN
 }
 
 /// An autoreleased array of dragging items for `files`, each the file's `NSURL` in a
@@ -294,10 +304,41 @@ fn image_of(picture: &gpui::RenderImage) -> Option<(Id, Size)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Carried, Id, PICTURE_POINTS, Point, Rect, dragging_items};
+    use super::{
+        Carried, Id, LEFT_MOUSE_DRAGGED, PICTURE_POINTS, Point, Rect, dragging_items, starts_a_drag,
+    };
     use objc2::runtime::Bool;
     use objc2::{class, msg_send};
     use std::sync::Arc;
+
+    /// A left drag starts a session and a plain move doesn't, read from real events.
+    #[test]
+    fn a_left_drag_starts_a_session_and_a_move_does_not() {
+        /// `NSEventTypeMouseMoved`.
+        const MOUSE_MOVED: usize = 5;
+        objc2::rc::autoreleasepool(|_| {
+            for (kind, starts) in [(LEFT_MOUSE_DRAGGED, true), (MOUSE_MOVED, false)] {
+                // SAFETY: AppKit's constructor for a mouse event, in no window.
+                let event: Id = unsafe {
+                    msg_send![
+                        class!(NSEvent),
+                        mouseEventWithType: kind,
+                        location: Point { x: 0.0, y: 0.0 },
+                        modifierFlags: 0usize,
+                        timestamp: 0.0f64,
+                        windowNumber: 0isize,
+                        context: std::ptr::null_mut::<objc2::runtime::AnyObject>(),
+                        eventNumber: 0isize,
+                        clickCount: 1isize,
+                        pressure: 1.0f32
+                    ]
+                };
+                assert!(!event.is_null());
+                // SAFETY: the event just made.
+                assert_eq!(unsafe { starts_a_drag(event) }, starts);
+            }
+        });
+    }
 
     /// Two files make two items, each with its URL and either the fitted thumbnail or the icon.
     #[test]
