@@ -88,8 +88,8 @@ impl Overlay {
                     workspace.update(cx, |workspace, cx| workspace.changed(window, cx));
                     return;
                 }
-                (NrEffect::ImportFiles, Some(folder)) => {
-                    effects::import_files(folder.column, &said.text, workspace.clone(), window, cx);
+                (NrEffect::ImportFiles, Some(_)) => {
+                    effects::import_files(&said.text, workspace.clone(), window, cx);
                     return;
                 }
                 (NrEffect::Share, _) => {

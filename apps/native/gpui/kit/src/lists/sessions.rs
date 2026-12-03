@@ -1,13 +1,15 @@
-//! A column's sessions list, at its bottom: the open terminals' sessions that run in the
-//! column's folder (`sessions::ffi::listed_sessions`), the ones that need the person first. A
+//! The sidebar's sessions list, under the tree: the drive's open sessions
+//! (`sessions::ffi::listed_sessions`), the ones that need the person first. A
 //! row shows the session's mark with its activity, as a terminal's tab does, then the task it
-//! reports. A press on a session shows it beside the columns; Command-click adds a row to the
+//! reports. A press on a session shows it beside the sidebar; Command-click adds a row to the
 //! selection or takes it out, and Shift-click selects the rows from the last one clicked; a
 //! right click opens the menu of the selected rows, or of the row alone when it is not among
-//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it, and that row's session is glanced at beside the list (what its agent said last, or
-//! its terminal's last lines), as a row of the sessions menu is (`menu::draw_peek_beside`). The core decides the rows, their order and their column, and how tall the list is
-//! (`window::sessions_list_height`); the line above the list is dragged in the columns screen,
-//! which sets how much of the column the lists may take.
+//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it, and that
+//! row's session is glanced at beside the list (what its agent said last, or its terminal's
+//! last lines), as a row of the sessions menu is (`menu::draw_peek_beside`). The core decides
+//! the rows, their order and how tall the list is (`window::sessions_list_height`); the line
+//! above the list is dragged in the sidebar screen, which sets how much of the sidebar the list
+//! may take.
 
 use super::rename::Said;
 use super::scroll::Scroller;
@@ -24,7 +26,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled, Task,
     Window, canvas, deferred, div, prelude::*,
 };
-use northroom_core::ffi::{NrFileKind, nr_column_row_layout};
+use northroom_core::ffi::{NrFileKind, nr_session_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{
     ListedSession, end_listed_session_entry, sessions_share, show_listed_session,
@@ -92,7 +94,7 @@ impl Sessions {
         }
     }
 
-    /// How tall the list is at the bottom of a column `column_height` tall; 0 with no rows.
+    /// How tall the list is at the foot of a sidebar `column_height` tall; 0 with no rows.
     pub fn height(&self, column_height: f32) -> f32 {
         sessions_list_height(self.count(), f64::from(column_height), sessions_share()) as f32
     }
@@ -139,7 +141,7 @@ impl Sessions {
     /// The square of row `row`'s X, where a folder's row has its caret.
     fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let at = self.row_frame(view, row);
-        let caret = nr_column_row_layout().caret as f32;
+        let caret = nr_session_row_layout().caret as f32;
         frame(
             f32::from(at.origin.x) + caret + 6.0 - close::SIDE / 2.0,
             f32::from(at.origin.y) + (SESSION_ROW_HEIGHT as f32 - close::SIDE) / 2.0,
@@ -199,7 +201,7 @@ impl Sessions {
     }
 
     /// Command-click on `row` adds it to the selection or takes it out; Shift-click (`range`)
-    /// selects the rows from the anchor to it, as a column's rows do.
+    /// selects the rows from the anchor to it, as the tree's rows do.
     fn select(&mut self, row: usize, range: bool) {
         let ids: Vec<&String> = self.rows.iter().map(|row| &row.id).collect();
         match self.anchor.filter(|_| range) {
@@ -313,7 +315,7 @@ impl Sessions {
             f32::from(view.size.height),
             self.count() as f32 * SESSION_ROW_HEIGHT as f32 + 2.0 * SESSIONS_INSET as f32,
         );
-        // The same hairlines as a column's edge: above the list and at its right.
+        // The sidebar's hairlines: above the list and at its right.
         let (left, top) = (f32::from(view.origin.x), f32::from(view.origin.y));
         let (wide, tall) = (f32::from(view.size.width), f32::from(view.size.height));
         let hairline = mixed(Token::Foreground, 0.06);
@@ -331,7 +333,7 @@ impl Sessions {
         self.listen(view, hitbox, window, cx);
     }
 
-    /// Draws row `row`: the session's mark and activity in the 24 pt slot a column's row uses,
+    /// Draws row `row`: the session's mark and activity in the 24 pt slot a tree row uses,
     /// then its words, and its X and the hover bar while the pointer is on it; the session the
     /// tab shows has the selection's bar.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
@@ -357,7 +359,7 @@ impl Sessions {
             }
             color(Token::Foreground)
         };
-        let layout = nr_column_row_layout();
+        let layout = nr_session_row_layout();
         let mark = Item {
             id: session.id.clone(),
             title: session.words.clone(),
@@ -447,7 +449,7 @@ impl Render for Sessions {
                 )
                 .size_full(),
             )
-            // Over the file beside the columns, which is drawn after them.
+            // Over the file beside the sidebar, which is drawn after it.
             .child(deferred(
                 canvas(
                     |_, _, _| (),

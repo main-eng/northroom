@@ -804,8 +804,7 @@ pub enum NrFileKind {
     File,
 }
 
-/// One row of a drive column. `holds_files` is true for a folder or a timeline: its selection
-/// opens the next column, and the list opens it in place. For a terminal, `terminal::activity`
+/// One row of the tree. `holds_files` is true for a folder: the tree opens it in place. For a terminal, `terminal::activity`
 /// is 0 not running, 1 idle, 2 starting, 3 working, 4 needs you, 5 finished, 6 ended.
 ///
 /// `id` names the file in every command that takes ids.
@@ -947,7 +946,7 @@ pub(crate) fn ids_of(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The file filling the window beside the columns. `kind` as in `NrFileRow`.
+/// The file shown beside the sidebar. `kind` as in `NrFileRow`.
 #[repr(C)]
 pub struct NrOpened {
     pub title: NrText,
@@ -994,7 +993,7 @@ pub(crate) fn with_columns<T>(action: impl FnOnce(&mut Columns) -> T) -> Option<
     columns.as_mut().map(action)
 }
 
-/// Goes up whenever a column or the open file changes. A shell redraws when it differs from
+/// Goes up whenever the tree, a tab or the open file changes. A shell redraws when it differs from
 /// the value it last drew.
 #[no_mangle]
 pub extern "C" fn nr_columns_revision() -> u64 {
@@ -1047,87 +1046,7 @@ pub extern "C" fn nr_settings_tab() -> i32 {
 /// opens.
 #[no_mangle]
 pub extern "C" fn nr_settings_open() {
-    if let Some(Err(error)) = with_columns(|columns| columns.open_settings_tab()) {
-        eprintln!("the Settings tab did not open: {error}");
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn nr_column_row_count(column: usize) -> usize {
-    with_columns(|columns| {
-        columns
-            .columns()
-            .get(column)
-            .map_or(0, |column| column.rows.len())
-    })
-    .unwrap_or(0)
-}
-
-/// Fills `out` with one row. The text is valid until the next call that changes the columns
-/// (`nr_column_select`, `nr_columns_refresh`, `nr_drive_start`, `nr_selection_choose`); copy it
-/// before then.
-///
-/// # Safety
-/// `out` must point to writable storage for one `NrFileRow`.
-#[no_mangle]
-pub unsafe extern "C" fn nr_column_row(column: usize, row: usize, out: *mut NrFileRow) -> bool {
-    with_columns(|columns| {
-        let Some(entry) = columns
-            .columns()
-            .get(column)
-            .and_then(|column| column.rows.get(row))
-        else {
-            return false;
-        };
-        let session = running_session(&entry.id);
-        // SAFETY: the caller passes storage for one row.
-        unsafe { out.write(file_row_with(entry, session.as_ref())) };
-        true
-    })
-    .unwrap_or(false)
-}
-
-/// Selects one row: a folder opens as the next column, a file fills the window.
-#[no_mangle]
-pub extern "C" fn nr_column_select(column: usize, row: usize) {
-    with_columns(|columns| {
-        if let Err(error) = columns.select(column, row) {
-            eprintln!("the selection did not open: {error}");
-        }
-    });
-    watch_open_columns();
-}
-
-/// A column's row menu's Open: the terminals selected with the row open together, filling the
-/// tab side by side (`Columns::open_terminals_together`); any other row is selected, as a
-/// press selects it.
-#[no_mangle]
-pub extern "C" fn nr_column_open_from_menu(column: usize, row: usize) {
-    with_columns(|columns| {
-        let opened =
-            columns
-                .open_terminals_together(column, row)
-                .and_then(|together| match together {
-                    true => Ok(()),
-                    false => columns.select(column, row),
-                });
-        if let Err(error) = opened {
-            eprintln!("the row did not open: {error}");
-        }
-    });
-    watch_open_columns();
-}
-
-/// Opens one row as a double click, ⌘↓ or ⌘O does: a folder becomes the next column, a file
-/// fills the tab in the columns' place (`Columns::open_row`).
-#[no_mangle]
-pub extern "C" fn nr_column_open(column: usize, row: usize) {
-    with_columns(|columns| {
-        if let Err(error) = columns.open_row(column, row) {
-            eprintln!("the row did not open: {error}");
-        }
-    });
-    watch_open_columns();
+    with_columns(|columns| columns.open_settings_tab());
 }
 
 /// The path of the open file, or an empty text when none is open.
@@ -1144,14 +1063,7 @@ pub extern "C" fn nr_opened_path() -> NrText {
     )
 }
 
-/// Shows the folder the shown folder is in (`Columns::open_parent`).
-#[no_mangle]
-pub extern "C" fn nr_folder_open_parent() {
-    with_columns(Columns::open_parent);
-    watch_open_columns();
-}
-
-/// Keeps the watched folders in step with the open columns and the live HTML pages.
+/// Keeps the watched folders in step with the folders the tree lists and the live HTML pages.
 pub(crate) fn watch_open_columns() {
     let Some(mut folders) = with_columns(Columns::directories) else {
         return;
@@ -1166,7 +1078,7 @@ pub(crate) fn watch_open_columns() {
     }
 }
 
-/// Asks to be told when a folder an open column lists changes on disk. `changed` is called on
+/// Asks to be told when a folder the tree lists changes on disk. `changed` is called on
 /// a thread of the core's own; the shell hops to its UI thread and calls `nr_columns_refresh`.
 #[no_mangle]
 pub extern "C" fn nr_columns_watch(changed: extern "C" fn()) {
@@ -1203,8 +1115,8 @@ const TRASH_LANDED_CAPACITY: usize = 3 * 32_767;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NrFileSystem {
-    /// The platform's file index. Without it the columns and details that come from the index
-    /// stay unknown.
+    /// The platform's file index. Without it the details that come from the index stay
+    /// unknown.
     pub file_index: Option<NrFileIndex>,
     /// The platform's name for a file's kind ("PNG image"), as Finder's Kind column says it,
     /// written as `NrFileIndex` writes its lines, or nothing when the platform has none.
@@ -1470,104 +1382,62 @@ pub(crate) fn file_operation(
     NrText::lend_into(&REFUSAL, refusal)
 }
 
-/// Renames a row's file. Returns why not, or an empty text.
-///
-/// # Safety
-/// `title` must point to a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_column_rename(
-    column: usize,
-    row: usize,
-    title: *const c_char,
-) -> NrText {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let title = unsafe { text_of(title) };
-    file_operation(|columns| columns.rename(column, row, &title))
-}
-
 /// Whether a running terminal's row takes files dropped on it, by its session.
 pub(crate) fn takes_references_now() -> impl Fn(&crate::workspace::Entry) -> bool {
     let running = running_sessions();
     move |entry| file_row(entry, &running).takes_references
 }
 
-/// Where a drag of the drive's files `ids` (one per line), from the column that lists them,
-/// lands over row `row` of column `column` (-1: its empty space).
+/// The paths `paths` holds, one absolute path per line.
 ///
 /// # Safety
-/// `ids` must point to a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_column_drop_place(
-    ids: *const c_char,
-    column: usize,
-    row: i64,
-) -> crate::window::ffi::NrDropPlace {
-    use crate::columns::ColumnDrop;
-    use crate::window::ffi::NrDropPlace;
+/// `paths` must point to a NUL-terminated string.
+unsafe fn listed_paths(paths: *const c_char) -> Vec<PathBuf> {
     // SAFETY: the caller passes a NUL-terminated string.
-    let ids = ids_of(&unsafe { text_of(ids) });
-    let takes = takes_references_now();
-    let place = with_columns(|columns| {
-        columns.column_drop_place(&ids, column, usize::try_from(row).ok(), takes)
-    });
-    match place {
-        Some(ColumnDrop::Folder(_)) => NrDropPlace::Folder,
-        Some(ColumnDrop::Terminal(_)) => NrDropPlace::Terminal,
-        Some(ColumnDrop::Column) => NrDropPlace::Shown,
-        Some(ColumnDrop::Nowhere) | None => NrDropPlace::Nowhere,
-    }
+    ids_of(&unsafe { text_of(paths) })
+        .into_iter()
+        .map(PathBuf::from)
+        .collect()
 }
 
-/// Drops the drive's files `ids` (one per line) where `nr_column_drop_place` puts them: into
-/// a folder's row or the column's own folder. A terminal's row takes nothing here: it is
-/// handed them by `nr_folder_drop`. Returns why not, or an empty text.
-///
-/// # Safety
-/// `ids` must point to a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_column_drop(ids: *const c_char, column: usize, row: i64) -> NrText {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let ids = ids_of(&unsafe { text_of(ids) });
-    let takes = takes_references_now();
-    file_operation(|columns| columns.column_drop(&ids, column, usize::try_from(row).ok(), takes))
-}
-
-/// The column whose folder is the one shown: the last one. The list and the board show that
-/// folder alone.
-#[no_mangle]
-pub extern "C" fn nr_shown_column() -> usize {
-    with_columns(|columns| columns.columns().len().saturating_sub(1)).unwrap_or(0)
-}
-
-/// Copies files and folders into a column's folder (`Columns::import`): the open panel's
-/// choice, or files dropped from another app. `paths` holds one absolute path per line. The
-/// copies are one change to undo.
+/// Copies the open panel's choice of files and folders into the folder the tree's commands
+/// act in (`Columns::import`). `paths` holds one absolute path per line. The copies are one
+/// change to undo. Returns why not, or an empty text.
 ///
 /// # Safety
 /// `paths` must point to a NUL-terminated string.
 #[no_mangle]
-pub unsafe extern "C" fn nr_folder_import(column: usize, paths: *const c_char) -> NrText {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let sources: Vec<PathBuf> = ids_of(&unsafe { text_of(paths) })
-        .into_iter()
-        .map(PathBuf::from)
-        .collect();
-    file_operation(|columns| columns.import(column, &sources))
+pub unsafe extern "C" fn nr_folder_import(paths: *const c_char) -> NrText {
+    // SAFETY: as documented.
+    let sources = unsafe { listed_paths(paths) };
+    file_operation(|columns| {
+        let folder = columns.command_folder();
+        columns.import(&folder, &sources)
+    })
 }
 
-/// Renames the file with `id` in a column's folder.
+/// Copies files and folders dropped on the tree from another app into the folder a paste
+/// goes to (`Columns::import_dropped`). `paths` holds one absolute path per line. The copies
+/// are one change to undo. Returns why not, or an empty text.
+///
+/// # Safety
+/// `paths` must point to a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn nr_drive_import(paths: *const c_char) -> NrText {
+    // SAFETY: as documented.
+    let sources = unsafe { listed_paths(paths) };
+    file_operation(|columns| columns.import_dropped(&sources))
+}
+
+/// Renames the file with `id` as typed. Returns why not, or an empty text.
 ///
 /// # Safety
 /// `id` and `title` must point to NUL-terminated strings.
 #[no_mangle]
-pub unsafe extern "C" fn nr_folder_rename(
-    column: usize,
-    id: *const c_char,
-    title: *const c_char,
-) -> NrText {
+pub unsafe extern "C" fn nr_folder_rename(id: *const c_char, title: *const c_char) -> NrText {
     // SAFETY: the caller passes NUL-terminated strings.
     let (id, title) = unsafe { (text_of(id), text_of(title)) };
-    file_operation(|columns| columns.rename_id(column, &id, &title))
+    file_operation(|columns| columns.rename_id(&id, &title))
 }
 
 /// How many bytes the file with `id` holds on disk; 0 when it has gone.
@@ -1657,7 +1527,7 @@ fn opened_details() -> Option<OpenedDetails> {
         let read = (opened.kind == EntryKind::File).then(|| crate::workspace::read_file(&path));
         let shows = crate::preview::details::shows(opened.kind, read.as_ref());
         let details = crate::preview::player::Details {
-            // The platform's own words for a file's kind, as the list's Kind column has them.
+            // The platform's own words for a file's kind.
             kind: (opened.kind != EntryKind::Folder)
                 .then(|| columns.workspace().kind_description_at(&path))
                 .flatten()
@@ -1870,10 +1740,10 @@ fn take_opened_elsewhere() -> String {
     path.unwrap_or_default()
 }
 
-/// Why a column's folder takes no new files; `None` when it does.
-pub(crate) fn folder_refusal(column: usize) -> Option<&'static str> {
+/// Why the folder the tree's commands act in takes no new files; `None` when it does.
+pub(crate) fn folder_refusal() -> Option<&'static str> {
     let protection = with_columns(|columns| {
-        let location = columns.columns().get(column)?.location.clone();
+        let location = columns.command_folder();
         let workspace = columns.workspace();
         let directory = workspace.require_directory(&location).ok()?;
         workspace
@@ -1884,296 +1754,13 @@ pub(crate) fn folder_refusal(column: usize) -> Option<&'static str> {
     protection.map(|protection| crate::strings::text(interface_language(), protection.words()))
 }
 
-/// Lists the folder shown as its board shows it and returns how many cards it has.
-#[no_mangle]
-pub extern "C" fn nr_board_load() -> usize {
-    let rows = with_columns(|columns| columns.board_rows()).unwrap_or_default();
-    let count = rows.len();
-    // What each card shows, from what the drive reads of its file.
-    let faces: Vec<crate::board::CardFace> = rows
-        .iter()
-        .zip(board_reads_of(&rows))
-        .map(|(entry, read)| {
-            crate::board::card_face(
-                entry.kind,
-                entry.family == crate::workspace::FileFamily::Code,
-                read.as_deref(),
-            )
-        })
-        .collect();
-    *BOARD_FACES.relock() = faces;
-    *BOARD_PICTURE_SIZES.relock() = board_picture_sizes(&rows);
-    *app().board_rows.relock() = rows;
-    crate::board::ffi::forget_previews();
-    count
-}
-
-/// Each card's picture or video size as last loaded, which sets the card's shape
-/// (`board::card_shape`). `None` for other files, or when the file does not say.
-static BOARD_PICTURE_SIZES: std::sync::Mutex<Vec<Option<(u32, u32)>>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// The width and height of card `index`'s picture or video, as last loaded; none for any other
-/// card, or a file that does not say.
-pub(crate) fn board_picture_size(index: usize) -> Option<(u32, u32)> {
-    BOARD_PICTURE_SIZES.relock().get(index).copied().flatten()
-}
-
-/// The width and height of each of `rows`' pictures and videos, read from their files on
-/// several threads, once per version of each file.
-fn board_picture_sizes(rows: &[crate::workspace::Entry]) -> Vec<Option<(u32, u32)>> {
-    let paths: Vec<Option<(EntryKind, PathBuf)>> = with_columns(|columns| {
-        rows.iter()
-            .map(|entry| {
-                matches!(entry.kind, EntryKind::Image | EntryKind::Video)
-                    .then(|| columns.workspace().path_of(&entry.id).ok())
-                    .flatten()
-                    .map(|path| (entry.kind, path))
-            })
-            .collect()
-    })
-    .unwrap_or_default();
-    crate::threads::each_on_threads(&paths, crate::workspace::LISTING_SPREAD, |file| {
-        let (kind, path) = file.as_ref()?;
-        match kind {
-            EntryKind::Video => crate::media::probe_once(path).dimensions,
-            _ => crate::media::picture_size_once(path),
-        }
-    })
-}
-
-/// What each card last loaded shows.
-static BOARD_FACES: std::sync::Mutex<Vec<crate::board::CardFace>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// The files read for the board, by id, with the size and time each was read at: a board
-/// reloads often, and a file is read again only when it has changed.
-type BoardRead = (
-    Option<u64>,
-    i64,
-    Option<std::sync::Arc<crate::workspace::FileRead>>,
-);
-static BOARD_READS: std::sync::Mutex<Option<std::collections::HashMap<String, BoardRead>>> =
-    std::sync::Mutex::new(None);
-
-/// A file on the board as the drive reads it (`workspace::read_file`).
-fn board_read_of(
-    entry: &crate::workspace::Entry,
-) -> Option<std::sync::Arc<crate::workspace::FileRead>> {
-    let mut reads = BOARD_READS.relock();
-    let reads = reads.get_or_insert_with(std::collections::HashMap::new);
-    if let Some((size, modified, read)) = reads.get(&entry.id) {
-        if *size == entry.size_bytes && *modified == entry.modified_seconds {
-            return read.clone();
-        }
-    }
-    let path = with_columns(|columns| columns.workspace().path_of(&entry.id).ok()).flatten();
-    let read = path.map(|path| std::sync::Arc::new(crate::workspace::read_file(&path)));
-    reads.insert(
-        entry.id.clone(),
-        (entry.size_bytes, entry.modified_seconds, read.clone()),
-    );
-    read
-}
-
-/// What the drive reads of each card's file (`board_read_of`), `None` for a card whose file is
-/// not read: the files not read before, or changed since, are read on several threads at once.
-fn board_reads_of(
-    rows: &[crate::workspace::Entry],
-) -> Vec<Option<std::sync::Arc<crate::workspace::FileRead>>> {
-    let read_for =
-        |entry: &crate::workspace::Entry| matches!(entry.kind, EntryKind::File | EntryKind::Page);
-    let mut reads = BOARD_READS.relock();
-    let reads = reads.get_or_insert_with(std::collections::HashMap::new);
-    let unread: Vec<&crate::workspace::Entry> = rows
-        .iter()
-        .filter(|entry| {
-            read_for(entry)
-                && reads.get(&entry.id).is_none_or(|(size, modified, _)| {
-                    *size != entry.size_bytes || *modified != entry.modified_seconds
-                })
-        })
-        .collect();
-    let paths: Vec<Option<PathBuf>> = with_columns(|columns| {
-        unread
-            .iter()
-            .map(|entry| columns.workspace().path_of(&entry.id).ok())
-            .collect()
-    })
-    .unwrap_or_default();
-    let read = crate::threads::each_on_threads(&paths, crate::workspace::LISTING_SPREAD, |path| {
-        path.as_deref()
-            .map(|path| std::sync::Arc::new(crate::workspace::read_file(path)))
-    });
-    for (entry, read) in unread.iter().zip(read) {
-        reads.insert(
-            entry.id.clone(),
-            (entry.size_bytes, entry.modified_seconds, read),
-        );
-    }
-    rows.iter()
-        .map(|entry| {
-            read_for(entry)
-                .then(|| reads.get(&entry.id).and_then(|(_, _, read)| read.clone()))
-                .flatten()
-        })
-        .collect()
-}
-
-/// The text a board card shows for a plain file. Only a file read as text counts, never a PDF,
-/// an HTML page or another file whose bytes happen to be plain. A database shows the top of its
-/// first table.
-pub(crate) fn board_text_of(entry: &crate::workspace::Entry) -> Option<std::sync::Arc<str>> {
-    match board_read_of(entry)?.as_ref() {
-        crate::workspace::FileRead::Text(text) | crate::workspace::FileRead::Database(text) => {
-            Some(std::sync::Arc::from(text.as_str()))
-        }
-        _ => None,
-    }
-}
-
-/// What the card at `index` of the board shows, as last loaded.
-pub(crate) fn board_card_face(index: usize) -> crate::board::CardFace {
-    BOARD_FACES
-        .relock()
-        .get(index)
-        .copied()
-        .unwrap_or(crate::board::CardFace::Own)
-}
-
-/// Fills `out` with one card of the board as last loaded. Text is valid until the next
-/// `nr_board_load`.
-///
-/// # Safety
-/// `out` must point to writable storage for one `NrFileRow`.
-#[no_mangle]
-pub unsafe extern "C" fn nr_board_row(index: usize, out: *mut NrFileRow) -> bool {
-    let rows = app().board_rows.relock();
-    let Some(entry) = rows.get(index) else {
-        return false;
-    };
-    let session = running_session(&entry.id);
-    // SAFETY: the caller passes storage for one row.
-    unsafe { out.write(file_row_with(entry, session.as_ref())) };
-    true
-}
-
-/// A rectangle in points from the board's top-left corner, y downwards.
+/// A rectangle in points from its space's top-left corner, y downwards.
 #[repr(C)]
 pub struct NrRect {
     pub x: f64,
     pub y: f64,
     pub width: f64,
     pub height: f64,
-}
-
-/// The kind of each card last loaded.
-fn board_kinds() -> Vec<EntryKind> {
-    app()
-        .board_rows
-        .relock()
-        .iter()
-        .map(|entry| entry.kind)
-        .collect()
-}
-
-/// The board's zoom: how many columns it shows when it is wide enough for them.
-pub(crate) fn board_zoom() -> usize {
-    with_columns(|columns| columns.board_columns()).unwrap_or(crate::board::DEFAULT_COLUMN_COUNT)
-}
-
-/// One wheel event over a board `width` points wide. `delta_y` is positive towards the
-/// person, as a web page counts it, in `delta_mode` units (0 pixels, 1 lines, 2 pages). With
-/// ⌘ or ctrl held it zooms: returns the column count now shown once the wheel has travelled
-/// far enough for a step, and 0 until then. -1 is a wheel that does not zoom, which the
-/// caller scrolls with.
-pub(crate) fn board_zoom_wheel(
-    delta_y: f64,
-    delta_mode: u32,
-    ctrl: bool,
-    meta: bool,
-    width: f64,
-) -> i64 {
-    // The travel of the zoom gesture so far that has not yet made a step.
-    static PENDING: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
-    if !crate::board::is_zoom_wheel(ctrl, meta, delta_y) {
-        return -1;
-    }
-    let mut pending = PENDING.relock();
-    let pixels = crate::board::wheel_pixel_delta(delta_y, delta_mode);
-    with_columns(|columns| {
-        let stepped =
-            crate::board::zoom_wheel(&mut pending, columns.board_columns(), width, pixels)?;
-        columns.set_board_columns(stepped);
-        Some(stepped as i64)
-    })
-    .flatten()
-    .unwrap_or(0)
-}
-
-/// Lays the cards last loaded out on a board `width` points wide showing up to `zoom`
-/// columns (0: the board's own zoom). Returns the height the cards take.
-pub(crate) fn board_layout(width: f64, zoom: usize) -> f64 {
-    let zoom = if zoom == 0 { board_zoom() } else { zoom };
-    let kinds = board_kinds();
-    let faces = BOARD_FACES.relock().clone();
-    let sizes = BOARD_PICTURE_SIZES.relock().clone();
-    let cards: Vec<f64> = kinds
-        .iter()
-        .enumerate()
-        .map(|(index, kind)| {
-            crate::board::card_shape(
-                *kind,
-                faces
-                    .get(index)
-                    .copied()
-                    .unwrap_or(crate::board::CardFace::Own),
-                sizes.get(index).copied().flatten(),
-            )
-        })
-        .collect();
-    let (frames, height) = crate::board::layout_shapes(&cards, width, zoom);
-    *app().board_frames.relock() = frames;
-    height
-}
-
-/// Where card `index` sits, as last laid out.
-///
-/// # Safety
-/// `out` must point to writable storage for one `NrRect`.
-#[no_mangle]
-pub unsafe extern "C" fn nr_board_frame(index: usize, out: *mut NrRect) -> bool {
-    let frames = app().board_frames.relock();
-    let Some(frame) = frames.get(index) else {
-        return false;
-    };
-    // SAFETY: the caller passes storage for one rectangle.
-    unsafe {
-        out.write(NrRect {
-            x: frame.x,
-            y: frame.y,
-            width: frame.width,
-            height: frame.height,
-        });
-    }
-    true
-}
-
-/// Opens the file with `id` in the folder shown: a folder becomes the folder shown, a file
-/// fills the window.
-///
-/// # Safety
-/// `id` must point to a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_folder_open(id: *const c_char) {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let id = unsafe { text_of(id) };
-    with_columns(|columns| {
-        if let Err(error) = columns.open_in_folder(&id) {
-            eprintln!("the file did not open: {error}");
-        }
-    });
-    watch_open_columns();
 }
 
 /// Opens the film or video `id` in the folder shown and starts it playing as its view opens:
@@ -2200,17 +1787,7 @@ pub extern "C" fn nr_opened_takes_play() -> bool {
     with_columns(Columns::take_starts_playing).unwrap_or(false)
 }
 
-/// How folders are shown: as columns while no drive is open.
-pub(crate) fn folder_view() -> crate::columns::View {
-    with_columns(|columns| columns.view()).unwrap_or_default()
-}
-
-/// Shows folders as `view`.
-pub(crate) fn set_folder_view(view: crate::columns::View) {
-    with_columns(|columns| columns.set_view(view));
-}
-
-/// One row of the list view. Text is valid until the next `nr_list_load`.
+/// One row of the tree. Text is valid until the next `nr_list_load`.
 #[repr(C)]
 pub struct NrListRow {
     pub title: NrText,
@@ -2225,14 +1802,11 @@ pub struct NrListRow {
     pub placeholder: NrText,
 }
 
-/// Lists the folder shown, in the list's order, and returns how many rows it has.
+/// Lists the tree and returns how many rows it has.
 #[no_mangle]
 pub extern "C" fn nr_list_load() -> usize {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, crate::drive::file_stat::seconds);
     let rows = with_columns(|columns| {
-        let rows = columns.list_rows(now);
+        let rows = columns.list_rows();
         columns.show_list(&rows);
         rows
     })
@@ -2242,7 +1816,7 @@ pub extern "C" fn nr_list_load() -> usize {
     count
 }
 
-/// Fills `out` with one row of the list as last loaded.
+/// Fills `out` with one row of the tree as last loaded.
 ///
 /// # Safety
 /// `out` must point to writable storage for one `NrListRow`.
@@ -2270,26 +1844,9 @@ pub unsafe extern "C" fn nr_list_row(index: usize, out: *mut NrListRow) -> bool 
     true
 }
 
-/// Opens a row of the list as last loaded: a folder becomes the folder shown, a file fills
-/// the window.
-pub(crate) fn list_open(index: usize) {
-    let id = app()
-        .list_rows
-        .relock()
-        .get(index)
-        .map(|row| row.entry.id.clone());
-    if let Some(id) = id {
-        with_columns(|columns| {
-            if let Err(error) = columns.open_in_folder(&id) {
-                eprintln!("the file did not open: {error}");
-            }
-        });
-        watch_open_columns();
-    }
-}
-
-/// Opens the file with `id` that is in the folder with `parent_id` (empty: the drive's own):
-/// that folder becomes the folder shown, then the file opens.
+/// Opens the file with `id` that is in the folder with `parent_id` (empty: the drive's own),
+/// as Return on its row does (`Columns::open_in`): a folder opens in place or closes, a file
+/// shows beside the sidebar.
 ///
 /// # Safety
 /// Both arguments must point to NUL-terminated strings.
@@ -2333,29 +1890,16 @@ impl From<crate::list::RowLayout> for NrRowLayout {
     }
 }
 
-/// A list row `depth` open folders deep, from the left of its Name column.
+/// A row of the tree `depth` open folders deep, from the sidebar's left.
 #[no_mangle]
 pub extern "C" fn nr_list_row_layout(depth: u32) -> NrRowLayout {
     crate::list::list_row_layout(depth).into()
 }
 
-/// A column's row, from its left.
+/// A row of the sessions list, from the sidebar's left.
 #[no_mangle]
-pub extern "C" fn nr_column_row_layout() -> NrRowLayout {
-    crate::list::column_row_layout().into()
-}
-
-/// What the list's header says after "Name": how many rows are `selected`, or how many files
-/// the list as last loaded lists when none is.
-#[no_mangle]
-pub extern "C" fn nr_list_count_label(selected: usize) -> NrText {
-    let listed = app()
-        .list_rows
-        .relock()
-        .iter()
-        .filter(|row| row.placeholder.is_none())
-        .count();
-    lend(crate::list::count_label(listed, selected))
+pub extern "C" fn nr_session_row_layout() -> NrRowLayout {
+    crate::list::session_row_layout().into()
 }
 
 /// The name on the chip that follows the pointer while `count` files are dragged, the first
@@ -2370,7 +1914,7 @@ pub unsafe extern "C" fn nr_drag_label(count: usize, first_title: *const c_char)
     lend(crate::list::drag_label(count, &title))
 }
 
-/// Opens the folder with `id` in place in the list, or closes it.
+/// Opens the folder with `id` in place in the tree, or closes it.
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
@@ -2379,60 +1923,9 @@ pub unsafe extern "C" fn nr_list_toggle_expanded(id: *const c_char) {
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
     with_columns(|columns| columns.toggle_expanded(&id));
+    watch_open_columns();
 }
 
-/// The list's sort: `key` is a column's number (`list::Column::number`), or -1 for the
-/// folder's own order; `ascending` says which way.
-#[repr(C)]
-pub struct NrListSort {
-    pub key: i32,
-    pub ascending: bool,
-}
-
-#[no_mangle]
-pub extern "C" fn nr_list_sort() -> NrListSort {
-    with_columns(|columns| columns.list_sort())
-        .flatten()
-        .map_or(
-            NrListSort {
-                key: -1,
-                ascending: true,
-            },
-            |sort| NrListSort {
-                key: sort.key.number() as i32,
-                ascending: sort.ascending,
-            },
-        )
-}
-
-/// A click on a list header: a new column sorts ascending, the same one flips direction.
-pub(crate) fn list_toggle_sort(key: u32) {
-    if let Some(column) = crate::list::Column::numbered(key) {
-        with_columns(|columns| columns.toggle_list_sort(column));
-    }
-}
-
-/// How many columns the list shows, Name first.
-#[no_mangle]
-pub extern "C" fn nr_list_column_count() -> usize {
-    with_columns(|columns| columns.list_columns().len()).unwrap_or(0)
-}
-
-/// Shows a column at the list's right end, or takes it away. Name stays.
-pub(crate) fn list_toggle_column(key: u32) {
-    if let Some(column) = crate::list::Column::numbered(key) {
-        with_columns(|columns| columns.toggle_list_column(column));
-    }
-}
-
-/// Moves a shown column to place `to` among the columns (1 is the first after Name).
-pub(crate) fn list_move_column(key: u32, to: usize) {
-    if let Some(column) = crate::list::Column::numbered(key) {
-        with_columns(|columns| columns.move_list_column(column, to));
-    }
-}
-
-/// The command palette while it is open (`commands::Palette`).
 static PALETTE: std::sync::Mutex<Option<crate::commands::Palette>> = std::sync::Mutex::new(None);
 
 /// The commands the palette offers: while a drive is open, the drive's and then one for each
@@ -2548,26 +2041,6 @@ pub(crate) fn toggle_hidden_files() {
     watch_open_columns();
 }
 
-/// Sets a column's width in points, within its limits; 0 gives it back its own.
-pub(crate) fn list_set_width(key: u32, width: f64) {
-    if let Some(column) = crate::list::Column::numbered(key) {
-        with_columns(|columns| columns.set_list_width(column, width));
-    }
-}
-
-/// What row `row` says in shown column `column` (1 is the first after Name), as last loaded.
-#[no_mangle]
-pub extern "C" fn nr_list_cell(row: usize, column: usize) -> NrText {
-    let rows = app().list_rows.relock();
-    let cell = rows
-        .get(row)
-        .and_then(|listed| listed.cells.get(column.wrapping_sub(1)))
-        .cloned()
-        .unwrap_or_default();
-    drop(rows);
-    lend(cell)
-}
-
 #[no_mangle]
 pub extern "C" fn nr_tabs_count() -> usize {
     with_columns(|columns| columns.tab_count()).unwrap_or(0)
@@ -2608,11 +2081,7 @@ pub extern "C" fn nr_tab_title(index: usize) -> NrText {
 /// Opens a new tab beside the active one and makes it active.
 #[no_mangle]
 pub extern "C" fn nr_tab_open() {
-    with_columns(|columns| {
-        if let Err(error) = columns.open_tab() {
-            eprintln!("the tab did not open: {error}");
-        }
-    });
+    with_columns(|columns| columns.open_tab());
     watch_open_columns();
 }
 
@@ -2668,11 +2137,7 @@ pub extern "C" fn nr_tab_reopenable() -> bool {
 /// Brings back the tab closed last (`Columns::reopen_closed_tab`) and makes it active.
 #[no_mangle]
 pub extern "C" fn nr_tab_reopen_closed() {
-    with_columns(|columns| {
-        if let Err(error) = columns.reopen_closed_tab() {
-            eprintln!("the closed tab did not reopen: {error}");
-        }
-    });
+    with_columns(|columns| columns.reopen_closed_tab());
     watch_open_columns();
 }
 
@@ -2701,25 +2166,17 @@ pub extern "C" fn nr_history_can_go_forward() -> bool {
 /// Back: closes an open file, else the folder shown before, else the enclosing folder.
 #[no_mangle]
 pub extern "C" fn nr_history_back() {
-    with_columns(|columns| {
-        if let Err(error) = columns.go_back() {
-            eprintln!("could not go back: {error}");
-        }
-    });
+    with_columns(|columns| columns.go_back());
     watch_open_columns();
 }
 
 #[no_mangle]
 pub extern "C" fn nr_history_forward() {
-    with_columns(|columns| {
-        if let Err(error) = columns.go_forward() {
-            eprintln!("could not go forward: {error}");
-        }
-    });
+    with_columns(|columns| columns.go_forward());
     watch_open_columns();
 }
 
-/// Lists every open column again, after the folder changed on disk.
+/// Lists the tree again, after a folder changed on disk.
 #[no_mangle]
 pub extern "C" fn nr_columns_refresh() {
     with_columns(|columns| {
@@ -3820,10 +3277,7 @@ fn set_page_title(title: &str) -> bool {
             let Some(id) = app().page_file.relock().as_ref().map(|file| file.0.clone()) else {
                 return true;
             };
-            let refusal = file_operation(|columns| {
-                let column = columns.columns().len().saturating_sub(1);
-                columns.rename_id(column, &id, &title)
-            });
+            let refusal = file_operation(|columns| columns.rename_id(&id, &title));
             if refusal.length > 0 {
                 return false;
             }

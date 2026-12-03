@@ -78,9 +78,9 @@ pub(crate) struct App {
     /// The command each session not yet started runs when it starts, by the session's id
     /// (`ffi::run_at_start`).
     pub run_at_start: Mutex<std::collections::HashMap<String, String>>,
-    /// The drive's columns, once a workspace folder is open.
+    /// The open drive: its tree, tabs and sessions, once a workspace folder is open.
     pub columns: Mutex<Option<columns::Columns>>,
-    /// Watches the folders the open columns list.
+    /// Watches the folders the tree lists.
     pub watcher: Mutex<Option<drive::watch::FolderWatch>>,
     pub theme: Mutex<theme::Theme>,
     /// Platform callbacks for file index, kind and trash (`nr_drive_start`), kept so a newly
@@ -93,7 +93,7 @@ pub(crate) struct App {
     pub installed_agents: Mutex<Vec<terminal::agent::Agent>>,
     /// The app support folder and the open drive folder.
     pub support: Mutex<Option<(std::path::PathBuf, std::path::PathBuf)>>,
-    /// Goes up when something the shell draws changed outside the columns
+    /// Goes up when something the shell draws changed outside the open drive
     /// (`nr_columns_revision`).
     pub redraws: Mutex<u64>,
     /// Appearance settings, and whether the system is in dark mode.
@@ -103,12 +103,8 @@ pub(crate) struct App {
     /// The open page's players, and which one is active.
     pub page_players: Mutex<crate::page::players::PagePlayers>,
     pub page_history: Mutex<crate::page::edit::History>,
-    /// The list rows last requested, kept alive so the shell can borrow their text.
+    /// The tree's rows last requested, kept alive so the shell can borrow their text.
     pub list_rows: Mutex<Vec<columns::ListRow>>,
-    /// The board cards last requested, kept alive for the same reason.
-    pub board_rows: Mutex<Vec<workspace::Entry>>,
-    /// The frames of those cards from the last layout.
-    pub board_frames: Mutex<Vec<board::Frame>>,
     /// The open page's file id, and the text last read or written.
     pub page_file: Mutex<Option<(String, String)>>,
 }
@@ -171,8 +167,6 @@ pub(crate) fn start() {
         page_players: Mutex::new(crate::page::players::PagePlayers::default()),
         page_history: Mutex::new(crate::page::edit::History::default()),
         list_rows: Mutex::new(Vec::new()),
-        board_rows: Mutex::new(Vec::new()),
-        board_frames: Mutex::new(Vec::new()),
         page_file: Mutex::new(None),
         watcher: Mutex::new(None),
         files: Mutex::new(ffi::NrFileSystem::NONE),

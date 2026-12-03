@@ -1,15 +1,13 @@
-//! The window content: title bar, folder list or board, columns, settings, welcome and the
-//! open file, each its own screen (`screens`), with overlays above (`overlay`).
+//! The window content: title bar, sidebar, settings, welcome and the open file, each its own
+//! screen (`screens`), with overlays above (`overlay`).
 //! It keeps no core state. It syncs the screens when the core's revision changes (`sync`), places them per
 //! `nr_window_layout`, and handles what screens ask (`asked`). Focus is GPUI's; keys no view
 //! takes go to the window (`keys`).
 
 use crate::overlay::Overlay;
-use crate::screens::board::Board;
-use crate::screens::columns::Columns;
-use crate::screens::list::ListScreen;
 use crate::screens::onboarding::Onboarding;
 use crate::screens::settings::Settings;
+use crate::screens::sidebar::Sidebar;
 use crate::screens::title_bar::TitleBar;
 use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
@@ -19,7 +17,7 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, Render, Styled,
     Subscription, Window, canvas, div, prelude::*,
 };
-use kit::core::{contains, frame, rect, text};
+use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
 use kit::nr::*;
 use kit::theme::Token;
@@ -37,9 +35,7 @@ pub struct Workspace {
     /// The window's own focus, held while no view is focused.
     focus: FocusHandle,
     pub bar: Entity<TitleBar>,
-    pub list: Option<Entity<ListScreen>>,
-    pub board: Option<Entity<Board>>,
-    pub columns: Entity<Columns>,
+    pub sidebar: Entity<Sidebar>,
     pub settings: Option<Entity<Settings>>,
     pub onboarding: Option<Entity<Onboarding>>,
     pub opened: Option<Opened>,
@@ -59,13 +55,11 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let bar = cx.new(|cx| TitleBar::new(window, cx));
-        let columns = cx.new(|cx| Columns::new(window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
-            list: None,
-            board: None,
-            columns: columns.clone(),
+            sidebar: sidebar.clone(),
             settings: None,
             onboarding: None,
             opened: None,
@@ -76,32 +70,10 @@ impl Workspace {
             first_drawn: false,
             subscriptions: Vec::new(),
         };
-        let menus = workspace.overlay.menus.clone();
-        workspace.subscriptions.push(cx.subscribe_in(
-            &menus,
-            window,
-            |_, _, _: &kit::menu::Closed, window, cx| Self::menus_closed(window, cx),
-        ));
         workspace.listen(&bar, window, cx);
-        workspace.listen(&columns, window, cx);
+        workspace.listen(&sidebar, window, cx);
         workspace.sync(window, cx);
         workspace
-    }
-
-    /// The menus closed. Unless another opened in their place, a row marked for its menu lets
-    /// go of the mark (`nr_rows_context_end`). This waits for the press that closed them to be
-    /// handled, since a right click on another row closes one menu and opens the next.
-    fn menus_closed(window: &mut Window, cx: &mut Context<Self>) {
-        let workspace = cx.entity();
-        window.defer(cx, move |window, cx| {
-            workspace.update(cx, |workspace, cx| {
-                if workspace.overlay.menus.read(cx).is_open() {
-                    return;
-                }
-                northroom_core::window::ffi::nr_rows_context_end();
-                workspace.changed(window, cx);
-            });
-        });
     }
 
     /// Subscribes to `screen`'s asks.
@@ -173,13 +145,7 @@ impl Workspace {
     }
 
     fn screens(&self) -> Vec<&dyn Hosted> {
-        let mut all: Vec<&dyn Hosted> = vec![&self.bar, &self.columns];
-        if let Some(list) = &self.list {
-            all.push(list);
-        }
-        if let Some(board) = &self.board {
-            all.push(board);
-        }
+        let mut all: Vec<&dyn Hosted> = vec![&self.bar, &self.sidebar];
         if let Some(settings) = &self.settings {
             all.push(settings);
         }
@@ -192,7 +158,7 @@ impl Workspace {
         all
     }
 
-    /// Syncs the screens with the core's columns and open file.
+    /// Syncs the screens with the core's tree and open file.
     pub fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if news::take_refresh() {
             nr_columns_refresh();
@@ -210,9 +176,9 @@ impl Workspace {
             return;
         }
         self.drawn_revision = revision;
-        self.sync_folder_views(&nr_shell_view(), window, cx);
-        self.columns
-            .update(cx, |columns, cx| columns.reload(window, cx));
+        self.sync_settings(nr_shell_view().settings, window, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.reload(window, cx));
         self.sync_opened(window, cx);
         if let Some(opened) = &self.opened {
             opened.screen.reload(window, cx);
@@ -232,14 +198,9 @@ impl Workspace {
         ready
     }
 
-    /// Creates or drops settings, list and board to match `shown`, and reloads those that stay.
-    fn sync_folder_views(
-        &mut self,
-        shown: &NrShellView,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match (shown.settings, self.settings.is_some()) {
+    /// Creates or drops settings to match `shown`, and reloads it when it stays.
+    fn sync_settings(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
+        match (shown, self.settings.is_some()) {
             (true, false) => self.settings = Some(self.made(Settings::new, window, cx)),
             (false, true) => self.settings = None,
             _ => {}
@@ -247,28 +208,10 @@ impl Workspace {
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.reload(window, cx));
         }
-        let as_list = shown.folder == NrFolderView::List;
-        match (as_list, self.list.is_some()) {
-            (true, false) => self.list = Some(self.made(ListScreen::new, window, cx)),
-            (false, true) => self.list = None,
-            _ => {}
-        }
-        if let Some(list) = &self.list {
-            list.update(cx, |list, cx| list.reload(window, cx));
-        }
-        let as_board = shown.folder == NrFolderView::Board;
-        match (as_board, self.board.is_some()) {
-            (true, false) => self.board = Some(self.made(Board::new, window, cx)),
-            (false, true) => self.board = None,
-            _ => {}
-        }
-        if let Some(board) = &self.board {
-            board.update(cx, |board, cx| board.reload(window, cx));
-        }
     }
 
     /// Replaces the file view when the shown file changes: another file, another tab, or the
-    /// same file moving from beside its column to filling the tab.
+    /// same file moving from beside the sidebar to filling the tab.
     fn sync_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let key = text(&nr_opened_identity());
         if key == self.opened_key {
@@ -280,7 +223,7 @@ impl Workspace {
         let Some((screen, name)) = screens::opened(file.view, &text(&file.path), window, cx) else {
             return;
         };
-        // Focus a view that takes keys; a view beside its column leaves focus with the column.
+        // Focus a view that takes keys; a view beside the sidebar leaves focus with the tree.
         if file.takes_keys
             && let Some(keys) = screen.keys(cx)
         {
@@ -304,8 +247,8 @@ impl Workspace {
         self.sync(window, cx);
         self.bar.update(cx, |bar, cx| bar.reload(window, cx));
         // Sessions start, end and change what they need without the drive changing.
-        self.columns
-            .update(cx, |columns, cx| columns.reload_sessions(cx));
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.reload_sessions(cx));
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
         // Refresh open menus, such as the sessions menu as sessions change state.
@@ -337,22 +280,19 @@ impl Workspace {
         self.overlay.dialog(window, cx);
     }
 
-    /// Starts an in-place rename of `id` in the list or a column, or falls back to the rename
+    /// Starts an in-place rename of `id` in the tree, or falls back to the rename
     /// dialog (`nr_prompt_rename`). Syncs first so a just-created file (New Folder) is listed.
     pub fn rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.sync(window, cx);
-        let in_place = match &self.list {
-            Some(list) => list.update(cx, |list, cx| list.rename(id, window, cx)),
-            None => self
-                .columns
-                .update(cx, |columns, cx| columns.rename(id, window, cx)),
-        };
+        let in_place = self
+            .sidebar
+            .update(cx, |sidebar, cx| sidebar.rename(id, window, cx));
         if in_place {
             return;
         }
         let named = kit::core::c(id);
         // SAFETY: a NUL-terminated id.
-        if unsafe { nr_prompt_rename(nr_shown_column(), named.as_ptr()) } {
+        if unsafe { nr_prompt_rename(named.as_ptr()) } {
             self.show_dialog(window, cx);
         }
     }
@@ -376,7 +316,7 @@ impl Workspace {
         nr_window_layout(
             f64::from(view.width),
             f64::from(view.height),
-            nr_shell_view().columns,
+            nr_shell_view().sidebar_hidden,
             self.opened
                 .as_ref()
                 .map_or(NrOpenedViewKind::None, |opened| opened.kind),
@@ -384,21 +324,9 @@ impl Workspace {
         )
     }
 
-    /// The open file's frame. Beside the columns, it scrolls with them.
-    fn opened_frame(&self, laid: &NrWindowLayout, cx: &App) -> Bounds<Pixels> {
-        let opened = rect(&laid.opened);
-        if !laid.beside {
-            return opened;
-        }
-        let scroll = rect(&laid.columns_scroll);
-        let content = rect(&laid.columns_content);
-        let scrolled = self.columns.read(cx).scroll();
-        frame(
-            f32::from(scroll.origin.x + content.origin.x + opened.origin.x) - scrolled,
-            f32::from(scroll.origin.y + content.origin.y + opened.origin.y),
-            f32::from(opened.size.width),
-            f32::from(opened.size.height),
-        )
+    /// The sidebar's frame; `None` while it is hidden.
+    fn sidebar_frame(laid: &NrWindowLayout) -> Option<Bounds<Pixels>> {
+        (!laid.sidebar_hidden).then(|| rect(&laid.sidebar))
     }
 
     // MARK: Check reports
@@ -407,13 +335,6 @@ impl Workspace {
     pub fn probe(&self, window: &Window, cx: &App) -> Probe {
         let mut probe = Probe {
             settings: self.settings.is_some(),
-            folder: if self.list.is_some() {
-                NrFolderView::List
-            } else if self.board.is_some() {
-                NrFolderView::Board
-            } else {
-                NrFolderView::Columns
-            },
             keys: if self.focus.is_focused(window) || window.focused(cx).is_none() {
                 "WorkspaceWindow".to_owned()
             } else {
@@ -435,18 +356,9 @@ impl Workspace {
         probe
     }
 
-    /// The centre of the row or card named `title`, in window points.
+    /// The centre of the row named `title`, in window points.
     pub fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>> {
-        let folder = self
-            .list
-            .as_ref()
-            .and_then(|list| list.point_of(title, cx))
-            .or_else(|| {
-                self.board
-                    .as_ref()
-                    .and_then(|board| board.point_of(title, cx))
-            });
-        folder.or_else(|| self.columns.point_of(title, cx))
+        self.sidebar.point_of(title, cx)
     }
 
     /// For the scroller a wheel at `at` would move: offset, visible height and content height.
@@ -470,22 +382,17 @@ impl Workspace {
     }
 
     /// The name of the screen under `at`, for checks.
-    pub fn hit(&self, at: Point<Pixels>, window: &Window, cx: &App) -> &'static str {
+    pub fn hit(&self, at: Point<Pixels>, window: &Window, _: &App) -> &'static str {
         let laid = self.layout(window);
         let opened = self.opened.as_ref().filter(|_| !laid.opened_hidden);
         if contains(&rect(&laid.title_bar), at) {
             "TitleBarView"
-        } else if let Some(opened) = opened.filter(|_| contains(&self.opened_frame(&laid, cx), at))
-        {
+        } else if let Some(opened) = opened.filter(|_| contains(&rect(&laid.opened), at)) {
             opened.name
         } else if self.settings.is_some() {
             "SettingsView"
-        } else if !laid.columns_hidden && contains(&rect(&laid.columns_scroll), at) {
-            "ColumnView"
-        } else if self.list.is_some() {
-            "ListView"
-        } else if self.board.is_some() {
-            "BoardCanvas"
+        } else if Self::sidebar_frame(&laid).is_some_and(|sidebar| contains(&sidebar, at)) {
+            "SidebarView"
         } else {
             "WorkspaceRootView"
         }
@@ -505,16 +412,11 @@ impl Workspace {
         if let Some(settings) = &self.settings {
             settings.place(content, laid, cx);
         }
-        if let Some(list) = &self.list {
-            list.place(content, laid, cx);
+        if let Some(sidebar) = Self::sidebar_frame(laid) {
+            self.sidebar.place(sidebar, laid, cx);
         }
-        if let Some(board) = &self.board {
-            board.place(content, laid, cx);
-        }
-        self.columns.place(rect(&laid.columns_scroll), laid, cx);
-        let opened_frame = self.opened_frame(laid, cx);
         if let Some(opened) = &self.opened {
-            opened.screen.place(opened_frame, laid, cx);
+            opened.screen.place(rect(&laid.opened), laid, cx);
         }
     }
 
@@ -546,8 +448,7 @@ impl Workspace {
     /// Before a frame is built: the window takes the keys when no view has them, the core's
     /// changes are taken in, and the keys leave a web view whose page no longer has them.
     fn settle_keys_and_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Focus the window when no view has focus (say, the focused list was replaced by the
-        // board), as AppKit makes the window first responder. Otherwise keys would never reach
+        // Focus the window when no view has focus (say, the focused sidebar was hidden), as AppKit makes the window first responder. Otherwise keys would never reach
         // the menu bar shortcuts (`keys`).
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
@@ -567,34 +468,14 @@ impl Render for Workspace {
         self.settle_keys_and_sync(window, cx);
         let laid = self.layout(window);
         self.place_screens(&laid, cx);
-        // Back to front: folder, columns and shown file, settings, title bar (or the first
+        // Back to front: the sidebar and the shown file, settings, title bar (or the first
         // screen in its place), then overlays.
         let mut shown: Vec<AnyView> = Vec::new();
-        if !laid.folder_hidden {
-            shown.extend(self.list.as_ref().map(|list| list.view()));
-            shown.extend(self.board.as_ref().map(|board| board.view()));
+        if !laid.sidebar_hidden {
+            shown.push(self.sidebar.view());
         }
-        let opened = (!laid.opened_hidden)
-            .then(|| self.opened.as_ref().map(|opened| opened.screen.view()))
-            .flatten();
-        // The columns and the file beside them share one scroll area, which VoiceOver reads.
-        let columns = (!laid.columns_hidden).then(|| {
-            div()
-                .id("columns-scroll")
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .role(kit::lists::voiceover::SCROLL_AREA)
-                .a11y_synthetic_children(kit::lists::voiceover::scroll_area_at(
-                    rect(&laid.columns_scroll),
-                    window.scale_factor(),
-                ))
-                .child(self.columns.view())
-                .children(opened.clone())
-        });
-        if columns.is_none() {
-            shown.extend(opened);
+        if !laid.opened_hidden {
+            shown.extend(self.opened.as_ref().map(|opened| opened.screen.view()));
         }
         let mut above: Vec<AnyView> = Vec::new();
         above.extend(self.settings.as_ref().map(|settings| settings.view()));
@@ -606,9 +487,9 @@ impl Render for Workspace {
         // sits at the window origin.
         let filling = screens::preview::filling_screen(cx)
             .map(|player| div().absolute().top_0().left_0().size_full().child(player));
-        let (shown, columns, above) = match filling {
-            Some(_) => (Vec::new(), None, Vec::new()),
-            None => (shown, columns, above),
+        let (shown, above) = match filling {
+            Some(_) => (Vec::new(), Vec::new()),
+            None => (shown, above),
         };
         let whole = self.picture_whole;
         let workspace = cx.entity();
@@ -639,7 +520,6 @@ impl Render for Workspace {
                 .size_full(),
             )
             .children(shown)
-            .children(columns)
             .children(above)
             .children(filling)
             .child(

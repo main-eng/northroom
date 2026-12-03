@@ -6,7 +6,7 @@
 //! The typesetter (`typeset`) decides wrapping: the page asks a `Measure` how many lines some
 //! text takes, as a page card does, and stacks the blocks accordingly.
 
-use crate::board::card::{list_marker, plain, styled, Font, Ink, Lines, Mark, Measure, Run, Words};
+use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
 use crate::page::inline::Segment;
@@ -266,7 +266,6 @@ impl Setter<'_, '_, '_> {
                     kind.weight,
                     kind.color,
                     kind.struck,
-                    Lines::Kept,
                 ));
                 continue;
             }

@@ -1,4 +1,4 @@
-//! Thumbnails for the list, columns and board cards: image and video pictures, system
+//! Thumbnails for the tree's rows and a file's details: image and video pictures, system
 //! thumbnails for files Northroom does not draw itself (`FileRead::shows_system_thumbnail`),
 //! and terminal program marks. Pictures load off the UI thread (images one at a time, video
 //! frames four, system thumbnails two) and the window redraws when one is ready (`wake`).
@@ -179,13 +179,6 @@ pub fn picture_unreadable(id: &str, pixels: u32) -> bool {
     kept(|kept| matches!(kept.slots.get(&key), Some(Slot::Ready(None))))
 }
 
-/// Video file `id`'s frame at `seconds`, at most `pixels`, for skimming a card. `None` while
-/// loading or when it has none. Counts as drawn in the current frame.
-pub fn video_moment(id: &str, pixels: u32, seconds: f64) -> Option<Arc<RenderImage>> {
-    let at_millis = (seconds.max(0.0) * 1000.0).round() as u64;
-    picture_from(id, pixels, Source::VideoFrame { at_millis })
-}
-
 /// The frame at `seconds` of the video at `path`, at most `pixels`, for a scrub bar preview.
 /// `None` while loading or when it has none. Once read, the caller owns the frame, drawn or
 /// not, and must return it with `let_go` to free its atlas slot.
@@ -349,9 +342,8 @@ const LOGOS: [(&str, &[u8]); 4] = [
 
 /// A logo's viewBox side, in its own units.
 const LOGO_BOX: f32 = 24.0;
-/// Logo render scales, in pixels per viewBox unit. 2 covers a row's 16 pt slot at 2×; a board
-/// card takes the first scale that covers it. Few sizes keep zooming from caching one render
-/// per width.
+/// Logo render scales, in pixels per viewBox unit. 2 covers a row's 16 pt slot at 2×; a larger
+/// slot takes the first scale that covers it.
 const LOGO_SCALES: [u32; 4] = [2, 4, 8, 16];
 
 /// Rendered logos by program name and scale; `None` when the app has no mark for the name.

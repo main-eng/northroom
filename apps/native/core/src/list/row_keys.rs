@@ -1,11 +1,10 @@
-//! What a key does in the list and in a column.
+//! What a key does in the sidebar's tree.
 //!
 //! A shell names the key it was given (`Key`) and says which of ⌘, Control, ⌥ and ⇧ are held.
 //!
 //! Typing a name (`Intent::TypeAhead`) finds the first row whose name starts with the letters
 //! typed lately (`Typed`, `typed_row`), as AppKit's type-select does.
 
-use crate::columns::Table;
 use std::time::{Duration, Instant};
 
 /// The keys the rows answer to; any other key is `Other`.
@@ -53,16 +52,11 @@ pub enum Intent {
     /// Closes the folder opened in place, or goes to the row of the folder this one is in.
     Collapse,
     Open,
-    OpenParent,
     Rename,
     Delete,
     Clear,
     SelectAll,
     TypeAhead(char),
-    /// In the columns: the column to the left takes the keys.
-    PreviousColumn,
-    /// In the columns: the open folder's column takes the keys.
-    NextColumn,
 }
 
 /// The keys held with the key.
@@ -74,7 +68,7 @@ pub struct Held {
     pub shift: bool,
 }
 
-/// What `key` asks of the list.
+/// What `key` asks of the tree. `None` for a key the tree leaves alone.
 pub fn list_intent(key: Key, held: Held) -> Option<Intent> {
     let command = held.command || held.control;
     let reach = if held.shift {
@@ -92,7 +86,8 @@ pub fn list_intent(key: Key, held: Held) -> Option<Intent> {
         Key::Escape => Some(Intent::Clear),
         Key::Down if command => Some(Intent::Open),
         Key::Down => Some(Intent::Move(Direction::Next, reach)),
-        Key::Up if command || held.option => Some(Intent::OpenParent),
+        // The tree starts at the drive's own folder, which has none above it to go to.
+        Key::Up if command || held.option => None,
         Key::Up => Some(Intent::Move(Direction::Previous, reach)),
         Key::Home => Some(Intent::Move(Direction::First, reach)),
         Key::End => Some(Intent::Move(Direction::Last, reach)),
@@ -104,22 +99,6 @@ pub fn list_intent(key: Key, held: Held) -> Option<Intent> {
         Key::Character(typed) if !command && !held.option => Some(Intent::TypeAhead(typed)),
         Key::Character(_) | Key::Other => None,
     }
-}
-
-/// What `key` asks of a column: the keys that move between columns, and for every other key
-/// what the list makes of it.
-pub fn column_intent(key: Key, held: Held) -> Option<Intent> {
-    let command = held.command || held.control;
-    if !held.shift {
-        match key {
-            Key::Left if !command && !held.option => return Some(Intent::PreviousColumn),
-            Key::Right if !command && !held.option => return Some(Intent::NextColumn),
-            // Finder's "enclosing folder": the folder a column is in is the column to its left.
-            Key::Up if command || held.option => return Some(Intent::PreviousColumn),
-            _ => {}
-        }
-    }
-    list_intent(key, held)
 }
 
 /// The row a move lands on among `count` rows on screen, from the row last acted on.
@@ -136,27 +115,26 @@ pub fn destination(focus: Option<usize>, count: usize, direction: Direction) -> 
 /// Letters typed within this interval form one search, as in AppKit's type-select.
 pub const TYPED_TOGETHER: Duration = Duration::from_millis(1000);
 
-/// The letters typed lately in one table, to find a row by its name.
+/// The letters typed lately in the tree, to find a row by its name.
 #[derive(Clone, Debug, Default)]
 pub struct Typed {
     letters: String,
-    /// The table they were typed in and when the last was typed.
-    last: Option<(Table, Instant)>,
+    /// When the last letter was typed.
+    last: Option<Instant>,
 }
 
 impl Typed {
-    /// Adds `letter` typed in `table` at `now`. It extends the search when typed in the same table
-    /// within `TYPED_TOGETHER` of the previous letter, and starts a new one otherwise. Returns the
-    /// search so far.
-    pub fn add(&mut self, table: Table, letter: char, now: Instant) -> &str {
-        let joins = self.last.is_some_and(|(typed_in, at)| {
-            typed_in == table && now.saturating_duration_since(at) <= TYPED_TOGETHER
-        });
+    /// Adds `letter` typed at `now`. It extends the search when typed within `TYPED_TOGETHER`
+    /// of the previous letter, and starts a new one otherwise. Returns the search so far.
+    pub fn add(&mut self, letter: char, now: Instant) -> &str {
+        let joins = self
+            .last
+            .is_some_and(|at| now.saturating_duration_since(at) <= TYPED_TOGETHER);
         if !joins {
             self.letters.clear();
         }
         self.letters.push(letter);
-        self.last = Some((table, now));
+        self.last = Some(now);
         &self.letters
     }
 }
@@ -218,12 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn command_arrows_open_and_go_to_the_enclosing_folder() {
+    fn command_down_opens_and_command_up_is_left_alone() {
         assert_eq!(list_intent(Key::Down, COMMAND), Some(Intent::Open));
         assert_eq!(list_intent(Key::Down, CONTROL), Some(Intent::Open));
-        assert_eq!(list_intent(Key::Up, COMMAND), Some(Intent::OpenParent));
-        assert_eq!(list_intent(Key::Up, CONTROL), Some(Intent::OpenParent));
-        assert_eq!(list_intent(Key::Up, OPTION), Some(Intent::OpenParent));
+        assert_eq!(list_intent(Key::Up, COMMAND), None);
+        assert_eq!(list_intent(Key::Up, CONTROL), None);
+        assert_eq!(list_intent(Key::Up, OPTION), None);
         assert_eq!(
             list_intent(Key::Character('o'), COMMAND),
             Some(Intent::Open)
@@ -289,48 +267,14 @@ mod tests {
     }
 
     #[test]
-    fn letters_typed_together_in_one_table_make_one_name() {
+    fn letters_typed_together_make_one_name() {
         let mut typed = Typed::default();
         let start = Instant::now();
-        assert_eq!(typed.add(Table::List, 't', start), "t");
-        assert_eq!(
-            typed.add(Table::List, 'o', start + Duration::from_millis(400)),
-            "to"
-        );
+        assert_eq!(typed.add('t', start), "t");
+        assert_eq!(typed.add('o', start + Duration::from_millis(400)), "to");
         // Within a second of the last letter, not of the first.
-        assert_eq!(
-            typed.add(Table::List, 'n', start + Duration::from_millis(1400)),
-            "ton"
-        );
-        assert_eq!(
-            typed.add(Table::List, 'a', start + Duration::from_millis(2401)),
-            "a"
-        );
-        // Another table starts a name of its own.
-        assert_eq!(
-            typed.add(Table::Column(0), 's', start + Duration::from_millis(2500)),
-            "s"
-        );
-    }
-
-    #[test]
-    fn a_column_steps_sideways_and_keeps_the_lists_other_keys() {
-        assert_eq!(column_intent(Key::Left, NONE), Some(Intent::PreviousColumn));
-        assert_eq!(column_intent(Key::Right, NONE), Some(Intent::NextColumn));
-        assert_eq!(
-            column_intent(Key::Up, COMMAND),
-            Some(Intent::PreviousColumn)
-        );
-        assert_eq!(column_intent(Key::Up, OPTION), Some(Intent::PreviousColumn));
-        // With ⇧ held the column asks the list.
-        assert_eq!(column_intent(Key::Left, SHIFT), Some(Intent::Collapse));
-        assert_eq!(column_intent(Key::Left, COMMAND), Some(Intent::Collapse));
-        assert_eq!(column_intent(Key::Down, COMMAND), Some(Intent::Open));
-        assert_eq!(column_intent(Key::Return, NONE), Some(Intent::Rename));
-        assert_eq!(
-            column_intent(Key::Up, NONE),
-            Some(Intent::Move(Direction::Previous, Reach::Replace))
-        );
+        assert_eq!(typed.add('n', start + Duration::from_millis(1400)), "ton");
+        assert_eq!(typed.add('a', start + Duration::from_millis(2401)), "a");
     }
 
     #[test]

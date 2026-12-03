@@ -323,7 +323,7 @@ pub extern "C" fn nr_hover_settled(now: f64) -> bool {
 pub enum NrFrame {
     /// A popup or dialog transition, or a hover fade.
     Move,
-    /// Other animation, such as a spinner or the board.
+    /// Other animation, such as a spinner.
     Moving,
     /// Player controls tracking playback.
     Follow,
@@ -664,16 +664,6 @@ pub extern "C" fn nr_choose_refused() -> NrText {
             crate::strings::key::ONBOARDING_CHOOSE_REFUSED,
         )
         .to_owned(),
-    )
-}
-
-/// Placeholder text for an empty folder's column.
-#[no_mangle]
-pub extern "C" fn nr_column_empty_text() -> NrText {
-    lend(
-        crate::columns::Placeholder::Empty
-            .words(crate::ffi::interface_language())
-            .to_owned(),
     )
 }
 

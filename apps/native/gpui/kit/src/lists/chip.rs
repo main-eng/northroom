@@ -50,19 +50,13 @@ fn paint_chip(chip: &DragChip, window: &mut Window, cx: &mut App, at: Point<Pixe
     chip.words.draw(window, cx, bounds.origin, None);
 }
 
-/// The `Drag::from` value for a drag that left the board.
-pub const BOARD: i64 = -2;
-
 /// A drag of the drive's files under way inside the window.
 #[derive(Clone)]
 pub struct Drag {
-    /// The source table: -1 the list, `BOARD` the board, otherwise a column number.
-    pub from: i64,
     pub ids: Vec<String>,
     pub chip: DragChip,
     pub at: Point<Pixels>,
-    /// The files' pictures at pickup, one per file. Pictures of cards leaving the board are
-    /// released once no frame draws them.
+    /// The files' pictures at pickup, one per file.
     pictures: Vec<Option<Arc<RenderImage>>>,
     /// The files left as a platform drag (`carry_out`). The in-window drag ends once every
     /// table has heard the move that took them out.
@@ -79,11 +73,10 @@ thread_local! {
     static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
 }
 
-/// Files `ids` titled `titles` left table `from`, the pointer at `at`.
-pub fn begin(from: i64, ids: Vec<String>, titles: &[String], at: Point<Pixels>) {
+/// Files `ids` titled `titles` left the tree, the pointer at `at`.
+pub fn begin(ids: Vec<String>, titles: &[String], at: Point<Pixels>) {
     let pictures = ids.iter().map(|id| thumbs::kept_picture(id)).collect();
     let drag = Drag {
-        from,
         ids,
         chip: chip_of(titles),
         at,

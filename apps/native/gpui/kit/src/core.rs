@@ -60,7 +60,6 @@ unsafe impl Zeroed for northroom_core::ffi::NrListRow {}
 unsafe impl Zeroed for northroom_core::ffi::NrPreviewPicture {}
 unsafe impl Zeroed for northroom_core::ffi::NrSyntaxRun {}
 unsafe impl Zeroed for northroom_core::ffi::NrTerminalFrame {}
-unsafe impl Zeroed for northroom_core::menus::ffi::NrListPlaced {}
 unsafe impl Zeroed for northroom_core::script::ffi::NrScriptPicture {}
 unsafe impl Zeroed for northroom_core::script::ffi::NrScriptPress {}
 unsafe impl Zeroed for northroom_core::window::ffi::NrTitleBar {}

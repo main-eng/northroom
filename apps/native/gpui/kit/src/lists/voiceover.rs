@@ -31,24 +31,6 @@ pub fn scroll_area() -> impl FnOnce(&mut A11ySubtreeBuilder) + 'static {
     |builder| stands_for(builder, "AXScrollArea")
 }
 
-/// `scroll_area` for an element larger than the area: sets its bounds to `at` (window points)
-/// at `scale` pixels per point.
-pub fn scroll_area_at(
-    at: Bounds<Pixels>,
-    scale: f32,
-) -> impl FnOnce(&mut A11ySubtreeBuilder) + 'static {
-    move |builder| {
-        stands_for(builder, "AXScrollArea");
-        let pixel = |value: Pixels| f64::from(f32::from(value) * scale);
-        builder.parent_node().set_bounds(gpui::accesskit::Rect {
-            x0: pixel(at.origin.x),
-            y0: pixel(at.origin.y),
-            x1: pixel(at.origin.x + at.size.width),
-            y1: pixel(at.origin.y + at.size.height),
-        });
-    }
-}
-
 /// On macOS, describes `builder`'s element as AppKit `role`, which AccessKit has no role for.
 fn stands_for(builder: &mut A11ySubtreeBuilder, role: &str) {
     if cfg!(target_os = "macos") {

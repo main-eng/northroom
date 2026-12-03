@@ -111,8 +111,8 @@ pub enum EntryKind {
 }
 
 impl EntryKind {
-    /// Whether the entry is a folder whose files the drive lists. The list expands it in place,
-    /// the columns show its files as the next column, and it can be the shown folder.
+    /// Whether the entry is a folder whose files the drive lists. The tree opens it in
+    /// place.
     pub fn holds_files(self) -> bool {
         self == Self::Folder
     }
@@ -126,28 +126,12 @@ pub struct Entry {
     /// is.
     pub title: String,
     pub size_bytes: Option<u64>,
-    pub modified_seconds: i64,
     /// Why the system protects this file from changes; `None` for an ordinary file.
     pub protection: Option<Protection>,
     /// A plain file's family by extension; `Other` otherwise.
     pub family: FileFamily,
-    pub created_seconds: Option<i64>,
-    pub accessed_seconds: Option<i64>,
-    /// When the file's attributes last changed.
-    pub changed_seconds: Option<i64>,
     /// The file's extension without the dot, as written; `None` for a folder or a bare name.
     pub extension: Option<String>,
-    /// The folder the file is in, as a path.
-    pub location: String,
-    /// The owner's account name, or its number when it has no name.
-    pub owner: String,
-    /// The file's permission bits as four octal digits.
-    pub permissions: String,
-    /// File index data; `None` until requested.
-    pub indexed: Option<Indexed>,
-    /// The platform's kind name ("PNG image", "Markdown Document"), as in Finder's Kind column;
-    /// `None` for a folder or when unavailable.
-    pub kind_description: Option<String>,
 }
 
 /// Data only the system's file index has about a file. Every field may be unknown.
@@ -928,10 +912,8 @@ pub struct Workspace {
     trash: Option<Trash>,
     /// The person's home folder, which cannot move, nor can its ancestors.
     home: PathBuf,
-    /// The platform file index, and whether listings query it. It is queried once per file, so
-    /// only while something shown needs it.
+    /// The platform file index, queried for one file at a time (`indexed`).
     index: Option<FileIndex>,
-    index_wanted: bool,
     kind_describer: Option<KindDescriber>,
 }
 
@@ -966,7 +948,6 @@ impl Workspace {
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             index: None,
-            index_wanted: false,
             kind_describer: None,
         })
     }
@@ -1006,15 +987,6 @@ impl Workspace {
         self.kind_describer
             .as_ref()
             .and_then(|describe| describe(path))
-    }
-
-    /// Sets whether listings query the file index for each file.
-    pub fn set_index_wanted(&mut self, wanted: bool) {
-        self.index_wanted = wanted;
-    }
-
-    pub fn index_wanted(&self) -> bool {
-        self.index_wanted
     }
 
     /// Queries the file index for `id` now.
@@ -1869,15 +1841,11 @@ impl Workspace {
             // A folder listed as a file (an application, a document package) has no single
             // size.
             size_bytes: stat.is_file().then_some(stat.len()),
-            modified_seconds: crate::drive::file_stat::modified(&stat).0,
             protection: self.protection_of(&record.path),
             family: match kind {
                 EntryKind::File => FileFamily::of_extension(&extension),
                 _ => FileFamily::Other,
             },
-            created_seconds: crate::drive::file_stat::created(&stat),
-            accessed_seconds: crate::drive::file_stat::accessed(&stat).map(|(seconds, _)| seconds),
-            changed_seconds: crate::drive::file_stat::changed(&stat).map(|(seconds, _)| seconds),
             extension: (shape != Shape::Folder)
                 .then(|| {
                     record
@@ -1887,22 +1855,6 @@ impl Workspace {
                 })
                 .flatten()
                 .filter(|written| !written.is_empty()),
-            location: record
-                .path
-                .parent()
-                .map(|parent| parent.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            owner: crate::drive::file_stat::owner(&stat),
-            permissions: crate::drive::file_stat::permissions(&stat),
-            indexed: if self.index_wanted {
-                self.index_of(&record.path, kind)
-            } else {
-                None
-            },
-            kind_description: match shape {
-                Shape::Folder => None,
-                Shape::File => self.kind_description_at(&record.path),
-            },
         })
     }
 

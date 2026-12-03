@@ -81,29 +81,6 @@ pub fn mixed(token: Token, fraction: f32) -> Hsla {
     color(token).alpha(fraction)
 }
 
-/// `token` at `fraction` over the opaque `ground`, blended as Core Graphics does in AppKit's
-/// backing store: each channel mixed from whole bytes and truncated to a byte. GPUI blends in
-/// floating point and rounds, which makes faint shades one step lighter on dark grounds (the
-/// dark list stripes come out 24 where AppKit draws 23).
-pub fn laid_over(token: Token, fraction: f32, ground: Token) -> Hsla {
-    composite(color(token).into(), color(ground).into(), fraction).into()
-}
-
-/// `over` at `fraction` on the opaque `under`, truncated to whole bytes.
-fn composite(over: Rgba, under: Rgba, fraction: f32) -> Rgba {
-    let channel = |over: f32, under: f32| {
-        let (over, under) = ((over * 255.0).round(), (under * 255.0).round());
-        // Nudge up so a mix that lands exactly on a byte isn't truncated to the one below.
-        ((under * (1.0 - fraction) + over * fraction) + 1e-3).floor() / 255.0
-    };
-    Rgba {
-        r: channel(over.r, under.r),
-        g: channel(over.g, under.g),
-        b: channel(over.b, under.b),
-        a: 1.0,
-    }
-}
-
 /// A colour the core names (a theme token or `#rrggbb`) in the window's colour space.
 pub fn named(name: &str) -> Hsla {
     if name.starts_with('#') {
@@ -213,39 +190,5 @@ impl Face {
                 FontStyle::Normal
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn byte(value: u8) -> f32 {
-        f32::from(value) / 255.0
-    }
-
-    fn bytes(color: Rgba) -> [u8; 3] {
-        [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u8)
-    }
-
-    #[test]
-    fn a_faint_shade_is_mixed_in_whole_bytes_as_the_references_draw_it() {
-        let gray = |r: u8, g: u8, b: u8| Rgba {
-            r: byte(r),
-            g: byte(g),
-            b: byte(b),
-            a: 1.0,
-        };
-        // List stripes are 3% of the text colour on the ground. AppKit draws 23 in dark
-        // (rounding would give 24) and 243 in light.
-        let dark = composite(gray(0xee, 0xee, 0xf0), gray(0x11, 0x11, 0x11), 0.03);
-        assert_eq!(bytes(dark), [23, 23, 23]);
-        let light = composite(gray(0x11, 0x11, 0x13), gray(0xfa, 0xfa, 0xfb), 0.03);
-        assert_eq!(bytes(light), [243, 243, 244]);
-        // 0% leaves the ground; 100% leaves the overlay.
-        assert_eq!(
-            bytes(composite(gray(200, 10, 0), gray(17, 17, 17), 0.0)),
-            [17, 17, 17]
-        );
     }
 }

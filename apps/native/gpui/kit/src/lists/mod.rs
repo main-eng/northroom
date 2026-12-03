@@ -1,8 +1,8 @@
-//! The drive's lists: the list and its `header`, a folder's `column`, the shared `scroll`er,
+//! The drive's lists: the tree (`list`), the `sessions` list under it, the shared `scroll`er,
 //! the `rename` field, the command `palette` and the drag `chip`.
 //!
 //! The core owns rows, their order, pitch and layout (`nr_list_row_layout`,
-//! `nr_column_row_layout`), and what presses and keys do to the selection (`nr_rows_press`,
+//! `nr_session_row_layout`), and what presses and keys do to the selection (`nr_rows_press`,
 //! `nr_rows_key`, `nr_rows_pick_up`, `nr_rows_selected`). Only visible rows are built and drawn.
 //!
 //! The technique is GPUI Kit's virtual list, reimplemented without its code (no notice owed): a
@@ -10,8 +10,6 @@
 //! the same arithmetic. A followed press is heard through the window's mouse listeners.
 
 pub mod chip;
-pub mod column;
-pub mod header;
 pub mod list;
 pub mod palette;
 pub mod rename;
@@ -41,7 +39,7 @@ pub(crate) fn asks_for_menu(event: &MouseDownEvent) -> bool {
         || (event.button == MouseButton::Left && event.modifiers.control)
 }
 
-/// What a row of the list or a column shows of its file (`NrFileRow`).
+/// What a row of the tree shows of its file (`NrFileRow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub id: String,
@@ -68,7 +66,7 @@ impl Item {
     }
 }
 
-/// The key context of the drive's file views: the list, a column and the board.
+/// The key context of the tree.
 pub const CONTEXT: &str = "KitRows";
 
 actions!(kit_rows, [Duplicate]);
@@ -91,23 +89,18 @@ pub type OnSaid = Rc<dyn Fn(rename::Said, &mut Window, &mut App)>;
 
 /// Lets a drive view's element take the drive's file commands.
 pub trait DriveCommands: InteractiveElement + Sized {
-    /// Handles Copy, Paste, Duplicate, Undo and Redo on `table` (-1 the list, otherwise a column
-    /// number) while `focus` has the keys, passing each reply to `said`. A focused field inside,
-    /// such as a rename, keeps these keys for itself.
-    fn take_drive_commands(
-        self,
-        focus: &FocusHandle,
-        table: impl Fn() -> i64 + Clone + 'static,
-        said: OnSaid,
-    ) -> Self {
+    /// Handles Copy, Paste, Duplicate, Undo and Redo on the selection while `focus` has the
+    /// keys, passing each reply to `said`. A focused field inside, such as a rename, keeps
+    /// these keys for itself.
+    fn take_drive_commands(self, focus: &FocusHandle, said: OnSaid) -> Self {
         let editing = |edit: NrDriveEdit| {
-            let (focus, table, said) = (focus.clone(), table.clone(), said.clone());
+            let (focus, said) = (focus.clone(), said.clone());
             move |window: &mut Window, cx: &mut App| {
                 if !focus.is_focused(window) {
                     cx.propagate();
                     return;
                 }
-                said(edit_files(edit, table()), window, cx);
+                said(edit_files(edit), window, cx);
             }
         };
         let (copy, duplicate, undo, redo) = (
@@ -126,7 +119,7 @@ pub trait DriveCommands: InteractiveElement + Sized {
                     cx.propagate();
                     return;
                 }
-                if let Some(pasted) = paste_files(table(), cx) {
+                if let Some(pasted) = paste_files(cx) {
                     said(pasted, window, cx);
                 }
             })
@@ -135,14 +128,14 @@ pub trait DriveCommands: InteractiveElement + Sized {
 
 impl<E: InteractiveElement> DriveCommands for E {}
 
-/// Copies, duplicates, undoes or redoes in `table` (`nr_drive_edit`).
-pub fn edit_files(edit: NrDriveEdit, table: i64) -> rename::Said {
-    rename::Said::of(&nr_drive_edit(edit, table))
+/// Copies, duplicates or trashes the selection, or undoes or redoes (`nr_drive_edit`).
+pub fn edit_files(edit: NrDriveEdit) -> rename::Said {
+    rename::Said::of(&nr_drive_edit(edit))
 }
 
-/// Pastes the clipboard's files into `table`'s folder (`nr_drive_paste`). `None` when the
-/// clipboard holds no files.
-pub fn paste_files(table: i64, cx: &App) -> Option<rename::Said> {
+/// Pastes the clipboard's files into the folder being worked in (`nr_drive_paste`). `None`
+/// when the clipboard holds no files.
+pub fn paste_files(cx: &App) -> Option<rename::Said> {
     let files = crate::platform::read_clipboard_files(cx);
     if files.is_empty() {
         return None;
@@ -153,13 +146,12 @@ pub fn paste_files(table: i64, cx: &App) -> Option<rename::Said> {
         .collect();
     let lines = crate::core::c(&lines.join("\n"));
     // SAFETY: a NUL-terminated list.
-    Some(rename::Said::of(&unsafe {
-        nr_drive_paste(table, lines.as_ptr())
-    }))
+    Some(rename::Said::of(&unsafe { nr_drive_paste(lines.as_ptr()) }))
 }
 
-/// Copies files dropped from outside the app into `column`'s folder (`nr_folder_import`).
-pub fn import(column: usize, dropped: &gpui::ExternalPaths) -> rename::Said {
+/// Copies files dropped from outside the app into the folder a paste goes to
+/// (`nr_drive_import`).
+pub fn import(dropped: &gpui::ExternalPaths) -> rename::Said {
     let paths: Vec<String> = dropped
         .paths()
         .iter()
@@ -167,7 +159,7 @@ pub fn import(column: usize, dropped: &gpui::ExternalPaths) -> rename::Said {
         .collect();
     let paths = crate::core::c(&paths.join("\n"));
     // SAFETY: a NUL-terminated list.
-    rename::Said::refused(&unsafe { northroom_core::ffi::nr_folder_import(column, paths.as_ptr()) })
+    rename::Said::refused(&unsafe { northroom_core::ffi::nr_drive_import(paths.as_ptr()) })
 }
 
 /// Copies the rows the core lent.
@@ -179,9 +171,9 @@ pub fn rows_of(rows: &NrRows) -> Vec<usize> {
     unsafe { std::slice::from_raw_parts(rows.rows, rows.count) }.to_vec()
 }
 
-/// The selected rows of `table`, sorted and unique, so lookups can binary search.
-pub fn selected(table: i64) -> Vec<usize> {
-    rows_of(&nr_rows_selected(table))
+/// The tree's selected rows, sorted and unique, so lookups can binary search.
+pub fn selected() -> Vec<usize> {
+    rows_of(&nr_rows_selected())
 }
 
 /// The bar behind the row under the pointer: the hover overlay, the text colour at 8%.

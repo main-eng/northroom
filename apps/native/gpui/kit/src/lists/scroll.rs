@@ -187,12 +187,6 @@ impl Route {
         }
     }
 
-    /// Whether this scroller owns an ongoing trackpad gesture, including momentum, wherever the
-    /// pointer goes. Wheel clicks are independent and never latch.
-    pub fn owns_gesture(&self) -> bool {
-        self.latch == NrLatch::Own
-    }
-
     /// The events this scroller should apply: `event` plus any held before it. Empty when the
     /// gesture belongs to the enclosing scroller or is still held.
     pub fn own(&mut self, event: &ScrollEvent) -> Vec<ScrollEvent> {

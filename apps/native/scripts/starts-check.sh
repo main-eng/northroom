@@ -15,7 +15,7 @@ mkdir -p "$out/support" "$out/metadata" "$out/trash" "$out/drive" "$out/picture"
 out=$(cd "$out" && pwd -P)
 sh "$here/scripts/scratch-drive.sh" "$out/drive" >/dev/null
 NR_APP="$program" NR_SCRATCH="$out" NR_SUPPORT="$out/support" NR_METADATA="$out/metadata" \
-  NR_TRASH="$out/trash" NR_WORKSPACE="$out/drive" NR_DO=board NR_SNAPSHOT_DIR="$out/picture" \
+  NR_TRASH="$out/trash" NR_WORKSPACE="$out/drive" NR_SNAPSHOT_DIR="$out/picture" \
   NR_SNAPSHOT_AFTER=3 sh "$here/scripts/native-run.sh" "$seconds" "$out/stderr.txt"
 if [ -f "$out/picture/window.png" ]; then
   echo "starts-check: the app started and drew its window"

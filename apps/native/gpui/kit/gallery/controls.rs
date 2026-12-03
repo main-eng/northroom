@@ -311,7 +311,7 @@ impl Stage {
         let content = nr_window_layout(
             f64::from(WINDOW.0),
             f64::from(WINDOW.1),
-            0,
+            false,
             NrOpenedViewKind::None,
             true,
         )

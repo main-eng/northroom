@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 pub struct Step {
     pub kind: NrScriptKind,
     pub event: NrScriptEvent,
-    pub columns: NrColumnsScript,
     pub sync: bool,
     pub x: f64,
     pub y: f64,
@@ -40,7 +39,6 @@ impl Step {
         Self {
             kind: step.kind,
             event: step.event,
-            columns: step.columns,
             sync: step.sync,
             x: step.x,
             y: step.y,
@@ -137,8 +135,6 @@ impl Table {
 fn table() -> Table {
     let mut table = Table::default();
     events::register(&mut table);
-    crate::screens::columns::register(&mut table);
-    crate::screens::board::register(&mut table);
     crate::screens::html::register(&mut table);
     crate::screens::title_bar::register(&mut table);
     crate::menu_bar::register(&mut table);

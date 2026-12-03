@@ -107,7 +107,7 @@ pub fn grouped(running: &[Running]) -> Vec<(Activity, Vec<&Running>)> {
         .collect()
 }
 
-/// The sessions in the order the list beside the columns shows them: by what they need of the
+/// The sessions in the order the sidebar's sessions list shows them: by what they need of the
 /// person (`GROUPS`), so one that waits is never below one that does not.
 pub fn listed(running: &[Running]) -> Vec<&Running> {
     grouped(running)

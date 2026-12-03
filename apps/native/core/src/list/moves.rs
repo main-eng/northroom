@@ -72,7 +72,7 @@ pub struct Over<'a> {
     pub takes_references: bool,
 }
 
-/// Where a drag of the list's own rows lands.
+/// Where a drag of the tree's own rows lands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drop {
     Nowhere,
@@ -80,7 +80,7 @@ pub enum Drop {
     Folder(usize),
     /// To the running terminal at this row.
     Terminal(usize),
-    /// Into the folder shown, over the list's empty space.
+    /// Into the drive's own folder, over the tree's empty space.
     Shown,
 }
 

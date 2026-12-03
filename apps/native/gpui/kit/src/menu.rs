@@ -363,11 +363,6 @@ impl Panel {
     }
 }
 
-/// Every menu has closed, whether an entry was chosen or not.
-pub struct Closed;
-
-impl gpui::EventEmitter<Closed> for Menus {}
-
 /// The open menus, deepest last, plus those leaving.
 pub struct Menus {
     focus: FocusHandle,
@@ -509,7 +504,6 @@ impl Menus {
         }
         let gone = std::mem::take(&mut self.panels);
         gone.into_iter().for_each(|panel| self.dismiss(panel));
-        cx.emit(Closed);
         if self.focus.is_focused(window) {
             match self.previous_focus.take() {
                 Some(previous) => window.focus(&previous, cx),

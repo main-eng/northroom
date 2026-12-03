@@ -8,9 +8,7 @@
 use crate::ffi::{text_of, NrKey, NrText};
 use crate::Relock;
 
-use crate::script::{
-    self, ColumnsStep, Due, Event, Next, Plan, PreviewStep, Settle, Step, TerminalStep, Wheel,
-};
+use crate::script::{self, Due, Event, Next, Plan, PreviewStep, Settle, Step, TerminalStep, Wheel};
 use crate::terminal::input::Modifiers;
 use std::ffi::{c_char, CString};
 use std::sync::{LazyLock, Mutex};
@@ -39,15 +37,13 @@ pub extern "C" fn nr_script_run() -> NrScriptRun {
 /// Work a step defers.
 #[derive(Clone, Debug, PartialEq)]
 enum Later {
-    /// Check the columns' or board's scroll again (`Settle`).
+    /// Check the scroll under the last point again (`Settle`).
     Look,
     /// A screenshot taken once queued events are handled and drawn.
     Shot {
         path: String,
         alone: bool,
     },
-    /// Screenshots of the open menus, named `<stem><n>.png`, once drawn.
-    SaveMenus(String),
     /// The open menus' positions and screenshots.
     ReportMenus {
         tag: String,
@@ -66,20 +62,9 @@ const MENU_DRAWN_AFTER: f64 = 0.3;
 const UPDATE_LOOK: f64 = 0.2;
 const QUIT_AFTER: f64 = 1.0;
 
-/// The scroller a look waits on to settle.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Scrolled {
-    Columns,
-    Board,
-    /// The scroller under the last point.
-    Under,
-}
-
 struct Runner {
     plan: Plan<Later>,
     settle: Settle,
-    /// The scroller the current look is watching.
-    looking: Scrolled,
     /// The `at:` step whose point the shell is locating: its event name and the row name.
     at: Option<(String, String)>,
     /// The last monotonic time from the shell, for scheduling deferred work.
@@ -91,7 +76,6 @@ static RUNNER: LazyLock<Mutex<Runner>> = LazyLock::new(|| {
     Mutex::new(Runner {
         plan: Plan::new(script::get()),
         settle: Settle::default(),
-        looking: Scrolled::Columns,
         at: None,
         now: 0.0,
         lent: (String::new(), String::new()),
@@ -114,9 +98,9 @@ enum Shell {
         path: String,
         alone: bool,
     },
-    /// Report how far the columns or the board are scrolled (`nr_script_looked`).
-    LookAt(Scrolled),
-    /// Locate the row or card with that name (`nr_script_at`).
+    /// Report how far the scroller under the last point is scrolled (`nr_script_looked`).
+    LookUnder,
+    /// Locate the row with that name (`nr_script_at`).
     At(String),
     MenuBar,
     MenuKeys,
@@ -124,9 +108,6 @@ enum Shell {
     Gutter {
         plus: bool,
     },
-    CardMenu,
-    BackgroundMenu,
-    SaveMenus(String),
     ReportMenus {
         tag: String,
         stem: String,
@@ -152,7 +133,6 @@ enum Shell {
         tag: String,
         stem: String,
     },
-    Columns(ColumnsStep, String),
     MenuRow(i64),
     /// The preview step, with its audio, after reporting the page players' state (`page`).
     Preview {
@@ -170,7 +150,7 @@ pub enum NrScriptKind {
     Nothing,
     /// An event (`event` says which).
     Event,
-    /// Find the row or card `name` and call `nr_script_at`.
+    /// Find the row `name` and call `nr_script_at`.
     At,
     /// Report the menu bar's titles.
     MenuBar,
@@ -180,12 +160,6 @@ pub enum NrScriptKind {
     TrayMenu,
     /// The page's block gutter on row 1 (`number` 1 for its "+").
     Gutter,
-    /// Open the board's third card's menu.
-    CardMenu,
-    /// Open the folder's background menu.
-    BackgroundMenu,
-    /// Save screenshots of the open menus as `text<n>.png`.
-    SaveMenus,
     /// Report the open menus' positions (tagged `text`) and save screenshots as `name<n>.png`
     /// (none when `name` is empty).
     ReportMenus,
@@ -212,9 +186,6 @@ pub enum NrScriptKind {
     HtmlProbe,
     /// A right click at `x`, `y`, tagged `text`, with menu screenshots saved as `name<n>.png`.
     RightClick,
-    /// A columns step (`columns`; `number` is the column, -1 for none; `x`..`y` the rows, -1 for
-    /// none; `key`, `modifiers`), reported as `name`.
-    Columns,
     /// Rest the pointer on row `number` of the last open menu.
     MenuRow,
     /// The preview step `name`, with its audio (`previewpage` reports the page players' state
@@ -274,24 +245,8 @@ pub enum NrScriptEvent {
     Drop,
     /// Report what is under the last point.
     Say,
-    /// Report the columns' scroll (`nr_script_looked`).
-    LookColumns,
-    /// Report the board's scroll (likewise).
-    LookBoard,
-    /// Report the scroll of the scroller under the last point (likewise).
+    /// Report the scroll of the scroller under the last point (`nr_script_looked`).
     LookUnder,
-}
-
-/// A columns' step (`NrScriptStep::columns`).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NrColumnsScript {
-    None,
-    Focus,
-    Group,
-    Key,
-    /// Report only.
-    Say,
 }
 
 /// A step for the shell. Modifiers are `NR_HELD_*`.
@@ -303,7 +258,6 @@ pub struct NrScriptStep {
     pub over: bool,
     pub kind: NrScriptKind,
     pub event: NrScriptEvent,
-    pub columns: NrColumnsScript,
     /// Redraw the window from core state once the step is done.
     pub sync: bool,
     pub x: f64,
@@ -321,7 +275,6 @@ pub struct NrScriptStep {
 struct Handed {
     kind: NrScriptKind,
     event: NrScriptEvent,
-    columns: NrColumnsScript,
     x: f64,
     y: f64,
     dx: f64,
@@ -339,7 +292,6 @@ impl Handed {
         Self {
             kind,
             event: NrScriptEvent::None,
-            columns: NrColumnsScript::None,
             x: 0.0,
             y: 0.0,
             dx: 0.0,
@@ -387,9 +339,7 @@ fn handed(shell: Shell) -> Handed {
             text: path,
             ..H::made(NrScriptEvent::Shot)
         },
-        Shell::LookAt(Scrolled::Columns) => H::made(NrScriptEvent::LookColumns),
-        Shell::LookAt(Scrolled::Board) => H::made(NrScriptEvent::LookBoard),
-        Shell::LookAt(Scrolled::Under) => H::made(NrScriptEvent::LookUnder),
+        Shell::LookUnder => H::made(NrScriptEvent::LookUnder),
         Shell::At(name) => H {
             name,
             ..H::kind(NrScriptKind::At)
@@ -401,9 +351,6 @@ fn handed(shell: Shell) -> Handed {
             number: i64::from(plus),
             ..H::kind(NrScriptKind::Gutter)
         },
-        Shell::CardMenu => H::kind(NrScriptKind::CardMenu),
-        Shell::BackgroundMenu => H::kind(NrScriptKind::BackgroundMenu),
-        Shell::SaveMenus(stem) => H::text(NrScriptKind::SaveMenus, &stem),
         Shell::ReportMenus { tag, stem } => H {
             name: stem,
             ..H::text(NrScriptKind::ReportMenus, &tag)
@@ -432,7 +379,6 @@ fn handed(shell: Shell) -> Handed {
             name: stem,
             ..H::text(NrScriptKind::RightClick, &tag)
         },
-        Shell::Columns(step, words) => handed_columns(step, words),
         Shell::MenuRow(row) => H {
             number: row,
             ..H::kind(NrScriptKind::MenuRow)
@@ -515,9 +461,7 @@ fn handed_event(event: Event) -> Handed {
         },
         Event::Say => H::made(NrScriptEvent::Say),
         // Each defers work or does nothing; none reaches the shell.
-        Event::Shot { .. } | Event::Columns | Event::Board | Event::Scrolled | Event::Wait => {
-            H::kind(NrScriptKind::Nothing)
-        }
+        Event::Shot { .. } | Event::Scrolled | Event::Wait => H::kind(NrScriptKind::Nothing),
     }
 }
 
@@ -530,40 +474,6 @@ fn wheel_event(wheel: Wheel) -> NrScriptEvent {
     }
 }
 
-/// The shell step for a columns step, reported as `words`.
-fn handed_columns(step: ColumnsStep, words: String) -> Handed {
-    use Handed as H;
-    let columns = |step: NrColumnsScript, column: Option<usize>| H {
-        columns: step,
-        number: column.map_or(-1, |column| column as i64),
-        x: -1.0,
-        y: -1.0,
-        name: words.clone(),
-        ..H::kind(NrScriptKind::Columns)
-    };
-    match step {
-        ColumnsStep::Focus(column) => columns(NrColumnsScript::Focus, column),
-        ColumnsStep::Group(column, rows) => {
-            let (first, last) =
-                rows.map_or((-1.0, -1.0), |(first, last)| (first as f64, last as f64));
-            H {
-                x: first,
-                y: last,
-                ..columns(NrColumnsScript::Group, column)
-            }
-        }
-        ColumnsStep::Key(column, key) => match key {
-            Some((key, held)) => H {
-                key: script::key_code(key),
-                modifiers: held,
-                ..columns(NrColumnsScript::Key, column)
-            },
-            None => columns(NrColumnsScript::Say, None),
-        },
-        ColumnsStep::Say => columns(NrColumnsScript::Say, None),
-    }
-}
-
 fn hand(runner: &mut Runner, shell: Shell, sync: bool, delay: f64, over: bool) -> NrScriptStep {
     let handed = handed(shell);
     runner.lent = (handed.text, handed.name);
@@ -572,7 +482,6 @@ fn hand(runner: &mut Runner, shell: Shell, sync: bool, delay: f64, over: bool) -
         over,
         kind: handed.kind,
         event: handed.event,
-        columns: handed.columns,
         sync,
         x: handed.x,
         y: handed.y,
@@ -608,17 +517,6 @@ fn owned(text: NrText) -> String {
 /// The file stem for menu screenshots, when the run saves screenshots.
 fn menu_stem(name: &str) -> Option<String> {
     script::get().picture_path(name)
-}
-
-/// Saves screenshots of the menus opening now, once drawn, alongside the run's other
-/// screenshots (names starting with `prefix`), when the run saves screenshots.
-fn save_menus_when_drawn(runner: &mut Runner, prefix: &str) {
-    if let Some(stem) = menu_stem(prefix) {
-        let now = runner.now;
-        runner
-            .plan
-            .after(now, MENU_DRAWN_AFTER, Due::Later(Later::SaveMenus(stem)));
-    }
 }
 
 /// Opens Connect Device's dialog, for the shell to show when the link started.
@@ -658,17 +556,12 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         Step::Look(dark) => return Shell::Look(dark),
         Step::Theme => eprintln!("{}", theme_line()),
         Step::Expand => expand_two_folders(),
-        Step::CardMenu => {
-            save_menus_when_drawn(runner, "menu-");
-            return Shell::CardMenu;
-        }
-        Step::BackgroundMenu => {
-            save_menus_when_drawn(runner, "background-menu-");
-            return Shell::BackgroundMenu;
+        Step::Sidebar => {
+            with_columns(crate::columns::Columns::toggle_sidebar);
         }
         Step::New(command) => {
-            let column = nr_shown_column();
-            crate::menus::ffi::menu_folder(crate::menus::ffi::NrMenu::Background, column, "", &[]);
+            crate::window::ffi::nr_rows_context(-1);
+            crate::menus::ffi::menu_folder(crate::menus::ffi::NrMenu::Background, "", &[]);
             let command = c(&command);
             // SAFETY: a NUL-terminated command.
             let effect = unsafe {
@@ -682,29 +575,16 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
             }
         }
         Step::Dialog => {
-            let column = nr_shown_column();
-            let first = with_columns(|columns| {
-                Some(columns.columns().get(column)?.rows.first()?.id.clone())
-            })
-            .flatten();
-            if let Some(id) = first.map(|id| c(&id)) {
+            let first = top_rows().into_iter().next();
+            if let Some(id) = first.map(|(_, id)| c(&id)) {
                 // SAFETY: a NUL-terminated id.
-                if unsafe { crate::menus::ffi::nr_prompt_rename(column, id.as_ptr()) } {
+                if unsafe { crate::menus::ffi::nr_prompt_rename(id.as_ptr()) } {
                     // The core's naming dialog is ready.
                     return Shell::Dialog;
                 }
             }
         }
         Step::Phone => return pairing_dialog(),
-        Step::View(view) => set_folder_view(view),
-        Step::Sort(key) => list_toggle_sort(key),
-        Step::ListColumns(keys, width) => {
-            set_folder_view(crate::columns::View::List);
-            keys.iter().for_each(|key| list_toggle_column(*key));
-            if let Some((key, width)) = width {
-                list_set_width(key, width);
-            }
-        }
         Step::EditFirst => return Shell::EditFirst,
         Step::BoldWord => {
             change_page(|page| {
@@ -753,7 +633,7 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
             runner.at = Some((event, name.clone()));
             return Shell::At(name);
         }
-        Step::AtNothing(words) => eprintln!("at\tno row or card named {words}"),
+        Step::AtNothing(words) => eprintln!("at\tno row named {words}"),
         Step::HtmlProbe => return Shell::HtmlProbe,
         Step::RightClick(at) => {
             let tag = format!("rightclick {} {}", at.x as i64, at.y as i64);
@@ -765,7 +645,6 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
                 stem,
             };
         }
-        Step::Columns(step, words) => return Shell::Columns(step, words),
         Step::MenuRow(row) => {
             let stem = menu_stem("menurow-menu-").unwrap_or_default();
             runner.plan.after(
@@ -785,10 +664,9 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
     Shell::Nothing
 }
 
-/// Opens the first two folders of the list in place.
+/// Opens the first two folders of the tree in place.
 fn expand_two_folders() {
     use crate::ffi::*;
-    set_folder_view(crate::columns::View::List);
     let mut opened = 0;
     let mut index = 0;
     nr_list_load();
@@ -808,7 +686,7 @@ fn expand_two_folders() {
     }
 }
 
-/// Row `index` of the list as last loaded: file id, whether it is a folder, whether it is
+/// Row `index` of the tree as last loaded: file id, whether it is a folder, whether it is
 /// expanded, whether it is a placeholder for an expanded folder's files, and its depth.
 fn app_list_row(index: usize) -> Option<(String, bool, bool, bool, u32)> {
     let rows = crate::app().list_rows.relock();
@@ -822,19 +700,25 @@ fn app_list_row(index: usize) -> Option<(String, bool, bool, bool, u32)> {
     ))
 }
 
-/// The first column's rows: title and id, in order.
-fn first_column_rows() -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    let mut index = 0;
-    loop {
-        // SAFETY: storage for one row; its text is copied before the next call.
-        let mut row = unsafe { std::mem::zeroed::<crate::ffi::NrFileRow>() };
-        if !unsafe { crate::ffi::nr_column_row(0, index, &mut row) } {
-            return rows;
-        }
-        rows.push((owned(row.title), owned(row.id)));
-        index += 1;
+/// Opens the drive's first file, as Return on its row does.
+fn open_first() {
+    if let Some((_, id)) = top_rows().into_iter().next() {
+        let (top, id) = (c(""), c(&id));
+        // SAFETY: NUL-terminated ids.
+        unsafe { crate::ffi::nr_list_open_in(top.as_ptr(), id.as_ptr()) };
     }
+}
+
+/// The drive's own files: title and id, in order.
+fn top_rows() -> Vec<(String, String)> {
+    crate::ffi::with_columns(|columns| {
+        columns
+            .top()
+            .iter()
+            .map(|entry| (entry.title.clone(), entry.id.clone()))
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// Quits as a person would once a downloaded update is ready (and Later was pressed), so the
@@ -860,20 +744,17 @@ fn event_step(runner: &mut Runner, event: Event) -> Shell {
             }
             Shell::Nothing
         }
-        Event::Columns => look_at(runner, Scrolled::Columns),
-        Event::Board => look_at(runner, Scrolled::Board),
-        Event::Scrolled => look_at(runner, Scrolled::Under),
+        Event::Scrolled => look_under(runner),
         Event::Wait => Shell::Nothing,
         event => Shell::Event(event),
     }
 }
 
-/// Makes later steps wait for the columns or the board to stop scrolling.
-fn look_at(runner: &mut Runner, scrolled: Scrolled) -> Shell {
+/// Makes later steps wait for the scroller under the last point to stop scrolling.
+fn look_under(runner: &mut Runner) -> Shell {
     runner.plan.hold(true);
     runner.settle = Settle::default();
-    runner.looking = scrolled;
-    Shell::LookAt(scrolled)
+    Shell::LookUnder
 }
 
 /// The effective theme, the one views are drawn in, and the choice in Settings.
@@ -948,7 +829,7 @@ fn preview_step(step: PreviewStep) -> Shell {
             );
         }
         PreviewStep::Page => return Shell::Preview { page: true },
-        PreviewStep::Use => list_open(0),
+        PreviewStep::Use => open_first(),
         PreviewStep::Rate(rate) => preview_set_rate(rate),
         PreviewStep::Key(key) => {
             if let Some(key) = crate::preview::player::Key::from_press(key) {
@@ -1014,8 +895,7 @@ fn terminal_step(step: TerminalStep) -> Shell {
         },
         TerminalStep::Refer => {
             // A title listed twice names its last row.
-            let ids: std::collections::HashMap<String, String> =
-                first_column_rows().into_iter().collect();
+            let ids: std::collections::HashMap<String, String> = top_rows().into_iter().collect();
             if let Some(terminal) = settings.refer.first().and_then(|title| ids.get(title)) {
                 let files: Vec<String> = settings.refer[1..]
                     .iter()
@@ -1045,22 +925,6 @@ fn terminal_step(step: TerminalStep) -> Shell {
 
 fn run_due(runner: &mut Runner, due: Due<Later>) -> (Shell, bool) {
     match due {
-        Due::Select(column, row) => {
-            crate::ffi::nr_column_select(column, row);
-            (Shell::Nothing, true)
-        }
-        Due::Type { words, .. } => {
-            let typed = format!("{words}\r");
-            // SAFETY: `typed` is readable for its length.
-            unsafe {
-                crate::ffi::nr_terminal_input(
-                    crate::ffi::front_terminal(),
-                    typed.as_ptr(),
-                    typed.len(),
-                )
-            };
-            (Shell::Nothing, false)
-        }
         Due::Trace => (Shell::Trace, false),
         Due::Window => (
             script::get()
@@ -1073,9 +937,8 @@ fn run_due(runner: &mut Runner, due: Due<Later>) -> (Shell, bool) {
             (run_step(runner, step), sync)
         }
         Due::Later(later) => match later {
-            Later::Look => (Shell::LookAt(runner.looking), false),
+            Later::Look => (Shell::LookUnder, false),
             Later::Shot { path, alone } => (Shell::Shot { path, alone }, false),
-            Later::SaveMenus(stem) => (Shell::SaveMenus(stem), false),
             Later::ReportMenus { tag, stem } => (Shell::ReportMenus { tag, stem }, false),
             Later::WaitForUpdate => {
                 wait_for_update(runner);
@@ -1112,8 +975,8 @@ pub extern "C" fn nr_script_next(now: f64) -> NrScriptStep {
     }
 }
 
-/// Receives the centre of the row or card an `at:` step named, in points from the window's
-/// top-left, or `found` false when no visible row or card has that name. Returns the event to
+/// Receives the centre of the row an `at:` step named, in points from the window's
+/// top-left, or `found` false when no visible row has that name. Returns the event to
 /// perform there (numbered as in `nr_script_next`; nothing else is due in it).
 #[no_mangle]
 pub extern "C" fn nr_script_at(found: bool, x: f64, y: f64) -> NrScriptStep {
@@ -1122,7 +985,7 @@ pub extern "C" fn nr_script_at(found: bool, x: f64, y: f64) -> NrScriptStep {
         return hand(&mut runner, Shell::Nothing, false, 0.0, false);
     };
     if !found {
-        eprintln!("at\tno row or card named {event}:{name}");
+        eprintln!("at\tno row named {event}:{name}");
         return hand(&mut runner, Shell::Nothing, false, 0.0, false);
     }
     let words = format!("{event}:{}:{}", x.round() as i64, y.round() as i64);
@@ -1130,18 +993,14 @@ pub extern "C" fn nr_script_at(found: bool, x: f64, y: f64) -> NrScriptStep {
     hand(&mut runner, shell, false, 0.0, false)
 }
 
-/// Receives the scroll state a look asked for, of the columns, the board or the scroller under
-/// the last point: `offset` is the clip's left (top for the board and scroller), `shown` its
-/// width (height), `extent` the total columns width (content height), plus whether the window
-/// is visible and uncovered. Once it settles, the line is reported and the steps continue.
+/// Receives the scroll state a look asked for, of the scroller under the last point: `offset`
+/// is the clip's top, `shown` its height, `extent` the content's height, plus whether the
+/// window is visible and uncovered. Once it settles, the line is reported and the steps
+/// continue.
 #[no_mangle]
 pub extern "C" fn nr_script_looked(offset: f64, shown: f64, extent: f64, visible: bool) {
     let mut runner = runner();
-    let seen = match runner.looking {
-        Scrolled::Columns => script::columns_line(offset, shown, extent),
-        Scrolled::Board => script::board_line(crate::ffi::board_zoom(), offset, shown, extent),
-        Scrolled::Under => script::scrolled_line(offset, shown, extent),
-    };
+    let seen = script::scrolled_line(offset, shown, extent);
     match runner.settle.look(seen, visible) {
         Some(line) => {
             eprintln!("{line}");
@@ -1203,52 +1062,16 @@ fn window_state() -> script::Window {
     // SAFETY: storage for one file; its title is copied at once.
     let mut file = unsafe { std::mem::zeroed::<NrOpened>() };
     let opened = unsafe { nr_opened(&mut file) }.then(|| owned(file.title));
-    let (mut header, sort) = with_columns(|columns| {
-        let header: Vec<String> = columns
-            .list_columns()
-            .iter()
-            .map(|column| column.label().to_owned())
-            .collect();
-        (header, columns.list_sort())
-    })
-    .unwrap_or_default();
-    if let Some(sort) = sort {
-        header.push(format!(
-            "sort {} {}",
-            sort.key.label(),
-            if sort.ascending {
-                "ascending"
-            } else {
-                "descending"
-            }
-        ));
-    }
-    let focus = crate::board::ffi::nr_board_focus();
-    let cards: Vec<String> = crate::app()
-        .board_rows
-        .relock()
-        .iter()
-        .map(|entry| entry.title.clone())
-        .collect();
-    let card = |index: i64| {
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| cards.get(index).cloned())
-    };
     script::Window {
-        view: folder_view(),
         tabs,
         active: nr_tabs_active(),
         back: nr_history_can_go_back(),
         forward: nr_history_can_go_forward(),
         settings_tab: nr_settings_tab(),
+        sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
         opened,
         fills: with_columns(|columns| columns.opened_fills_tab()).unwrap_or(false),
         opened_key: owned(crate::window::ffi::nr_opened_identity()),
-        header,
-        card_selected: card(focus.selected),
-        card_focused: card(focus.focused),
-        cards,
     }
 }
 

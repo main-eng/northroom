@@ -1,5 +1,5 @@
-//! Every menu the app shows, as data: the menu bar, the tray, a folder's card, row and
-//! background menus, and the list header's options. Each entry has the id the shell passes back
+//! Every menu the app shows, as data: the menu bar, the tray, and the tree's row and
+//! background menus. Each entry has the id the shell passes back
 //! when it is chosen (`menus::ffi::nr_menu_run`), its label, glyph, shortcut, whether it is
 //! enabled, ticked, hidden or destructive, and its submenu. A system command (Services, Hide,
 //! Full Screen…) carries a `Role` the platform performs itself.
@@ -13,9 +13,7 @@ pub mod keys;
 pub mod layout;
 pub mod slash;
 
-use crate::columns::View;
 use crate::glyph::Glyph;
-use crate::list::SortKey;
 use crate::strings::{self, key, Key};
 use crate::theme::Token;
 
@@ -356,12 +354,12 @@ pub struct BarState<'a> {
     /// The update item's label and whether it is enabled (`update::controller::Status`).
     pub update_label: &'a str,
     pub update_enabled: bool,
-    /// A folder is on screen: a drive is open and settings is not.
+    /// The drive is on screen: one is open and settings are not.
     pub folder_shows: bool,
     /// The drive can be changed; not in a check that names its own drive.
     pub drive_changeable: bool,
-    /// How folders are shown.
-    pub view: View,
+    /// The sidebar is hidden.
+    pub sidebar_hidden: bool,
     /// The paired phones, each its key and the name it gave, for the item that forgets one.
     pub phones: &'a [(crate::remote::devices::Key, String)],
     /// The interface language code for the labels.
@@ -382,7 +380,7 @@ pub enum BarCommand {
     ConnectPhone,
     /// Forget the paired phone with this key, once confirmed.
     ForgetPhone(crate::remote::devices::Key),
-    ShowView(View),
+    ToggleSidebar,
     Reload,
     ToggleHiddenFiles,
     TogglePalette,
@@ -406,12 +404,8 @@ pub enum BarCommand {
 /// Where Help → Northroom Help goes.
 pub const HELP_ADDRESS: &str = "https://northroom.com";
 
-/// Each view's label and key, in `View::ALL` order. A view's menu bar id is its name.
-const VIEWS: [(Key, View, char); 3] = [
-    (key::MENU_VIEW_BOARD, View::Board, '1'),
-    (key::MENU_VIEW_LIST, View::List, '2'),
-    (key::MENU_VIEW_COLUMNS, View::Columns, '3'),
-];
+/// ⌥⌘S hides or shows the sidebar, as in Finder.
+pub const SIDEBAR_KEYS: Shortcut = Shortcut::with('s', COMMAND | OPTION);
 
 /// The shortcut that jumps to the next session waiting for the person.
 pub const NEXT_SESSION_KEYS: Shortcut = Shortcut::with('u', COMMAND | SHIFT);
@@ -425,16 +419,20 @@ pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT
 /// Finder's shortcut for showing hidden files, also listed in the command palette.
 pub const HIDDEN_FILES_KEYS: Shortcut = Shortcut::with('.', COMMAND | SHIFT);
 
-/// The menu bar. The view choices are enabled while a folder shows, with the current one
-/// ticked. The update item shows the update's status and is disabled while one is in progress.
+/// The menu bar. The sidebar item says what it does next, and is enabled while a folder shows.
+/// The update item shows the update's status and is disabled while one is in progress.
 pub fn menu_bar(state: BarState) -> Vec<Menu> {
     let say = |key: Key| strings::text(state.language, key);
-    let views = VIEWS.iter().map(|(title, view, key)| {
-        Entry::item(view.name(), say(*title))
-            .keys(Shortcut::command(*key))
-            .enabled(state.folder_shows)
-            .ticked(state.folder_shows && state.view == *view)
-    });
+    let sidebar = Entry::item(
+        "sidebar",
+        say(if state.sidebar_hidden {
+            key::MENU_SHOW_SIDEBAR
+        } else {
+            key::MENU_HIDE_SIDEBAR
+        }),
+    )
+    .keys(SIDEBAR_KEYS)
+    .enabled(state.folder_shows);
     let speech = Menu::new(
         say(key::MENU_SPEECH),
         vec![
@@ -518,7 +516,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
         ),
         Menu::new(
             say(key::MENU_VIEW),
-            views
+            [sidebar]
+                .into_iter()
                 .chain([
                     Entry::separator(),
                     Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
@@ -622,9 +621,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "settings" => BarCommand::ShowSettings,
         "change-drive" => BarCommand::ChooseDrive,
         "connect-phone" => BarCommand::ConnectPhone,
-        "board" => BarCommand::ShowView(View::Board),
-        "list" => BarCommand::ShowView(View::List),
-        "columns" => BarCommand::ShowView(View::Columns),
+        "sidebar" => BarCommand::ToggleSidebar,
         "reload" => BarCommand::Reload,
         "hidden-files" => BarCommand::ToggleHiddenFiles,
         "palette" => BarCommand::TogglePalette,
@@ -726,31 +723,6 @@ pub struct File {
     pub folder: bool,
 }
 
-/// View ▸ as Board, as List, as Columns, at the end of every drive menu. The three choices form
-/// one 144 pt group with no gap between rows.
-fn view_entries(shown: View, language: &str) -> [Entry; 2] {
-    let mut choices = Menu::new(
-        "",
-        VIEWS
-            .iter()
-            .map(|(title, view, key)| {
-                Entry::item(
-                    format!("view:{}", view.number()),
-                    strings::text(language, *title),
-                )
-                .keys(Shortcut::command(*key))
-                .ticked(shown == *view)
-            })
-            .collect(),
-    )
-    .wide(144.0);
-    choices.tight = vec![1, 2];
-    [
-        Entry::separator(),
-        Entry::submenu(strings::text(language, key::MENU_VIEW), choices).icon(Glyph::SquaresFour),
-    ]
-}
-
 fn trash_entry(enabled: bool, language: &str) -> Entry {
     Entry::item("trash", strings::text(language, key::MENU_MOVE_TO_TRASH))
         .icon(Glyph::Trash)
@@ -758,14 +730,14 @@ fn trash_entry(enabled: bool, language: &str) -> Entry {
         .destructive()
 }
 
-/// The menu for a board card or a list or column row, about `group` (one card, or the rows from
-/// `menu_group`). It follows Finder's grouping and order: Open, Open in New Tab, Move to Trash,
-/// Rename (for one file), Compress and Duplicate, Copy, Share… and Show in Finder, then why the
-/// first protected file is protected, and the view. Like Finder's, it names neither the file nor
-/// the count and shows no shortcuts. A protected file cannot be renamed or trashed; read-only
+/// The menu for a row of the tree, about `group` (the rows from `menu_group`). It follows
+/// Finder's grouping and order: Open, Open in New Tab, Move to Trash, Rename (for one file),
+/// Compress and Duplicate, Copy, Share… and Show in Finder, then why the first protected file
+/// is protected. Like Finder's, it names neither the file nor the count and shows no shortcuts.
+/// A protected file cannot be renamed or trashed; read-only
 /// actions stay enabled. Compress writes its archive beside the first file, so it is enabled
 /// only where that folder accepts new files.
-pub fn file_menu(group: &[File], view: View, desktop: Desktop, language: &str) -> Menu {
+pub fn file_menu(group: &[File], desktop: Desktop, language: &str) -> Menu {
     let say = |key: Key| strings::text(language, key);
     let protection = group.iter().find_map(|file| file.protection);
     let free = protection.is_none();
@@ -809,13 +781,12 @@ pub fn file_menu(group: &[File], view: View, desktop: Desktop, language: &str) -
         }
         entries.extend(group);
     }
-    entries.extend(view_entries(view, language));
     Menu::new("", entries).wide(192.0)
 }
 
-/// Open and Open in New Tab for one file, with End Session for a running terminal and New
-/// terminal for a folder, which starts one inside it; Open alone for terminals selected
-/// together, which open side by side in one tab.
+/// Open for one file, with Open in New Tab for a file a tab can show, End Session for a
+/// running terminal, and New terminal for a folder, which starts one inside it; Open alone
+/// for terminals selected together.
 fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
     let say = |key: Key| strings::text(language, key);
     let open = || Entry::item("open", say(key::MENU_OPEN)).icon(Glyph::FolderOpen);
@@ -823,10 +794,10 @@ fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
         let together = group.len() > 1 && group.iter().all(|file| file.terminal);
         return if together { vec![open()] } else { Vec::new() };
     };
-    let mut opening = vec![
-        open(),
-        Entry::item("open-new-tab", say(key::MENU_OPEN_IN_NEW_TAB)).icon(Glyph::Plus),
-    ];
+    let mut opening = vec![open()];
+    if !file.folder {
+        opening.push(Entry::item("open-new-tab", say(key::MENU_OPEN_IN_NEW_TAB)).icon(Glyph::Plus));
+    }
     if file.running {
         opening.push(Entry::item("end-session", say(key::MENU_END_SESSION)).icon(Glyph::Close));
     }
@@ -849,17 +820,11 @@ pub fn menu_group<'a>(clicked: &'a str, selected: &'a [String]) -> Vec<&'a str> 
     }
 }
 
-/// The menu for a folder's empty space, 176 pt wide: what can be created in it, import and
-/// paste, the view, and the sort order (`sorted_by`, shared by the board and the list). Paste is
-/// enabled while the clipboard holds files. In a system-protected folder (`refusal`) the new
-/// terminal, import and paste entries are omitted, and New page and New folder are disabled.
-pub fn background_menu(
-    refusal: Option<&str>,
-    clipboard: Clipboard,
-    view: View,
-    sorted_by: Option<SortKey>,
-    language: &str,
-) -> Menu {
+/// The menu for the tree's empty space, 176 pt wide: what can be created in the folder, import
+/// and paste. Paste is enabled while the clipboard holds files. In a system-protected folder
+/// (`refusal`) the new terminal, import and paste entries are omitted, and New page and New
+/// folder are disabled.
+pub fn background_menu(refusal: Option<&str>, clipboard: Clipboard, language: &str) -> Menu {
     let say = |key: Key| strings::text(language, key);
     let open = refusal.is_none();
     let mut entries = Vec::new();
@@ -883,36 +848,7 @@ pub fn background_menu(
                 .enabled(clipboard == Clipboard::Files),
         ]);
     }
-    entries.extend(view_entries(view, language));
-    entries.push(sort_entry(sorted_by, language));
     Menu::new("", entries).wide(176.0)
-}
-
-/// The sort keys a folder's menu offers, as in Finder's Sort By.
-pub const SORT_CHOICES: [SortKey; 6] = [
-    SortKey::Name,
-    SortKey::Kind,
-    SortKey::Modified,
-    SortKey::Created,
-    SortKey::Added,
-    SortKey::Size,
-];
-
-/// Sort By ▸ Name, Kind, the dates and Size, with the folder's sort ticked, or none ticked while
-/// a list column sorts by something else.
-fn sort_entry(sorted_by: Option<SortKey>, language: &str) -> Entry {
-    let choices = SORT_CHOICES
-        .iter()
-        .map(|key| {
-            Entry::item(format!("sort:{}", key.number()), key.label())
-                .ticked(sorted_by == Some(*key))
-        })
-        .collect();
-    Entry::submenu(
-        strings::text(language, key::MENU_SORT_BY),
-        Menu::new("", choices).wide(144.0),
-    )
-    .icon(Glyph::ArrowUpDown)
 }
 
 /// The action of a folder menu entry.
@@ -935,9 +871,6 @@ pub enum FolderCommand {
     /// Shows the files in the system file manager.
     Reveal,
     Trash,
-    ShowView(View),
-    /// Sorts the folder by the list column with this number (`list::Column::number`).
-    SortBy(u32),
     NewPage,
     NewFolder,
     NewTerminal,
@@ -950,18 +883,6 @@ pub enum FolderCommand {
 
 /// The action for folder menu entry `id`.
 pub fn folder_command(id: &str) -> Option<FolderCommand> {
-    if let Some((head, rest)) = id.split_once(':') {
-        return match head {
-            // A number past the last view is rejected instead of mapping to another view.
-            "view" => rest
-                .parse()
-                .ok()
-                .and_then(View::numbered)
-                .map(FolderCommand::ShowView),
-            "sort" => rest.parse().ok().map(FolderCommand::SortBy),
-            _ => None,
-        };
-    }
     Some(match id {
         "open" => FolderCommand::Open,
         "open-new-tab" => FolderCommand::OpenInNewTab,
@@ -1122,88 +1043,6 @@ pub fn add_failed_detail(terminal: &str, language: &str) -> String {
         key::DIALOG_ADD_FAILED_DETAIL,
         &[("terminal", terminal)],
     )
-}
-
-// MARK: The list header's options
-
-/// The header column a right click targets, for its Move items: its key, its position among the
-/// shown columns after Name, and how many there are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Moving {
-    pub key: u32,
-    pub at: usize,
-    pub count: usize,
-}
-
-/// A column option: its key, its name, and whether the list shows it.
-pub type Choice<'a> = (u32, &'a str, bool);
-
-/// The list header's options, capped at 28rem with the rest scrolling, after the column's own
-/// Move items when a column is targeted: the columns to show (Name always, not removable),
-/// folders on top, the Board's order (enabled while a column sorts), and the default view.
-/// Ticks toggle in place and the menu stays open.
-pub fn list_options(
-    moving: Option<Moving>,
-    choices: &[Choice],
-    folders_first: bool,
-    language: &str,
-) -> Menu {
-    let say = |key: Key| strings::text(language, key);
-    let mut entries = Vec::new();
-    if let Some(moving) = moving {
-        for (title, step) in [
-            (key::MENU_MOVE_COLUMN_LEFT, -1i64),
-            (key::MENU_MOVE_COLUMN_RIGHT, 1),
-        ] {
-            let target = moving.at as i64 + step;
-            let enabled = (0..moving.count as i64).contains(&target);
-            entries.push(Entry::item(format!("move:{}", target + 1), say(title)).enabled(enabled));
-        }
-        entries.push(Entry::separator());
-    }
-    entries.push(Entry::label(say(key::MENU_SHOW_COLUMNS)));
-    entries.extend(choices.iter().map(|(key, title, shown)| {
-        Entry::item(format!("column:{key}"), *title)
-            .ticked(*key == 0 || *shown)
-            .enabled(*key != 0)
-            .keeps_open()
-    }));
-    entries.extend([
-        Entry::separator(),
-        Entry::item("folders-first", say(key::MENU_FOLDERS_ON_TOP))
-            .ticked(folders_first)
-            .keeps_open(),
-        Entry::separator(),
-        Entry::item("restore", say(key::MENU_RESTORE_VIEW)),
-    ]);
-    let mut menu = Menu::new("", entries);
-    menu.max_height = 448.0;
-    menu
-}
-
-/// The action of a list header option.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ListCommand {
-    /// Moves the targeted column to position `to` (1 is the first after Name).
-    MoveColumn(usize),
-    ToggleColumn(u32),
-    ToggleFoldersFirst,
-    Restore,
-}
-
-pub fn list_command(id: &str) -> Option<ListCommand> {
-    if let Some((head, rest)) = id.split_once(':') {
-        return match head {
-            "move" => rest.parse().ok().map(ListCommand::MoveColumn),
-            "column" => rest.parse().ok().map(ListCommand::ToggleColumn),
-            _ => None,
-        };
-    }
-    Some(match id {
-        "folders-first" => ListCommand::ToggleFoldersFirst,
-        "restore" => ListCommand::Restore,
-        _ => return None,
-    })
 }
 
 // MARK: The page's menus
@@ -1565,13 +1404,13 @@ pub fn forget_recent_entry(id: &str) -> Option<&str> {
     id.strip_prefix(FORGET_RECENT_ENTRY)
 }
 
-// MARK: A column's sessions list row menu
+// MARK: A sessions list row's menu
 
 /// The id prefix of the Open in New Tab entry of a sessions list row's menu, before the
 /// terminal file's id.
 const SESSION_TAB_ENTRY: &str = "session-tab:";
 
-/// The right click menu of a running session's row in a column's sessions list, for terminal
+/// The right click menu of a running session's row in the sessions list, for terminal
 /// file `id`: Open in New Tab, then End Session, which asks first as the row's X does.
 pub fn listed_session_menu(id: &str, language: &str) -> Menu {
     let say = |key: Key| strings::text(language, key);
@@ -1598,7 +1437,7 @@ pub fn session_tab_entry(id: &str) -> Option<&str> {
 /// joined by commas, which an id never holds (`sessions::open`).
 const END_SESSIONS_ENTRY: &str = "end-sessions:";
 
-/// The right click menu of the rows `ids` selected together in a column's sessions list: one
+/// The right click menu of the rows `ids` selected together in the sessions list: one
 /// row's menu (`listed_session_menu`) for one, else End N Sessions, which asks once first while
 /// any of them is working or waiting.
 pub fn listed_sessions_menu(ids: &[String], language: &str) -> Menu {
@@ -1760,19 +1599,9 @@ mod tests {
             terminal: true,
             ..file(id, None)
         };
-        let together = file_menu(
-            &[terminal("a"), terminal("b")],
-            View::List,
-            Desktop::Mac,
-            "en",
-        );
+        let together = file_menu(&[terminal("a"), terminal("b")], Desktop::Mac, "en");
         assert!(together.find("open").is_some());
-        let mixed = file_menu(
-            &[terminal("a"), file("b", None)],
-            View::List,
-            Desktop::Mac,
-            "en",
-        );
+        let mixed = file_menu(&[terminal("a"), file("b", None)], Desktop::Mac, "en");
         assert!(mixed.find("open").is_none());
     }
 
@@ -1809,7 +1638,7 @@ mod tests {
         update_enabled: true,
         folder_shows: true,
         drive_changeable: true,
-        view: View::List,
+        sidebar_hidden: false,
         phones: &[],
         language: "en",
     };
@@ -1866,7 +1695,7 @@ mod tests {
             [
                 "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
-                "View: as Board | as List | as Columns | - | Reload | Toggle Full Screen",
+                "View: Hide Sidebar | - | Reload | Toggle Full Screen",
                 "Window: Minimize | Zoom | - | Bring All to Front",
                 "Help: Open Diagnostic Logs | - | Northroom Help",
             ]
@@ -2146,9 +1975,7 @@ mod tests {
                 "Paste v 1",
                 "Paste and Match Style v 13",
                 "Select All a 1",
-                "as Board 1 1",
-                "as List 2 1",
-                "as Columns 3 1",
+                "Hide Sidebar s 5",
                 "Reload r 1",
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
@@ -2166,25 +1993,25 @@ mod tests {
     }
 
     #[test]
-    fn the_view_choices_follow_the_folder_and_the_update_item_its_status() {
+    fn the_sidebar_item_follows_the_sidebar_and_the_update_item_its_status() {
         let bar = menu_bar(STATE);
-        let view = |bar: &[Menu], id: &str| {
+        let sidebar = |bar: &[Menu]| {
             bar[2]
-                .find(id)
-                .map(|entry| (entry.enabled, entry.check))
+                .find("sidebar")
+                .map(|entry| (entry.title.clone(), entry.enabled))
                 .expect("entry")
         };
-        assert_eq!(view(&bar, "list"), (true, Check::On));
-        assert_eq!(view(&bar, "board"), (true, Check::Off));
+        assert_eq!(sidebar(&bar), ("Hide Sidebar".to_owned(), true));
+        let hidden = menu_bar(BarState {
+            sidebar_hidden: true,
+            ..STATE
+        });
+        assert_eq!(sidebar(&hidden), ("Show Sidebar".to_owned(), true));
         let settings = menu_bar(BarState {
             folder_shows: false,
             ..STATE
         });
-        assert_eq!(
-            view(&settings, "list"),
-            (false, Check::Off),
-            "nothing is ticked while settings show"
-        );
+        assert!(!sidebar(&settings).1, "no sidebar while settings show");
         let busy = menu_bar(BarState {
             update_label: "Downloading Update…",
             update_enabled: false,
@@ -2196,10 +2023,7 @@ mod tests {
             ("Downloading Update…", false)
         );
         assert_eq!(bar_command("close-tab"), Some(BarCommand::CloseTab));
-        assert_eq!(
-            bar_command("columns"),
-            Some(BarCommand::ShowView(View::Columns))
-        );
+        assert_eq!(bar_command("sidebar"), Some(BarCommand::ToggleSidebar));
         assert_eq!(bar_command("nothing"), None);
         assert_eq!(
             palette_command("drive.toggle-hidden-files"),
@@ -2240,15 +2064,15 @@ mod tests {
         assert_eq!(bar_command("open"), Some(BarCommand::ShowWindow));
     }
 
-    /// A board card's menu: the file menu of that one file.
-    fn card_menu(file: &File, view: View, desktop: Desktop, language: &str) -> Menu {
-        file_menu(std::slice::from_ref(file), view, desktop, language)
+    /// The file menu of one file.
+    fn card_menu(file: &File, desktop: Desktop, language: &str) -> Menu {
+        file_menu(std::slice::from_ref(file), desktop, language)
     }
 
     #[test]
     fn a_files_menu_is_grouped_and_ordered_as_finders() {
         let picture = file("sky", None);
-        let menu = card_menu(&picture, View::Board, Desktop::Mac, "en");
+        let menu = card_menu(&picture, Desktop::Mac, "en");
         assert_eq!(
             titles(&menu),
             [
@@ -2264,8 +2088,6 @@ mod tests {
                 "Copy",
                 "Share…",
                 "Show in Finder",
-                "-",
-                "View"
             ]
         );
         assert!(separators_are_tidy(&menu));
@@ -2277,29 +2099,11 @@ mod tests {
             "every entry has its glyph, so the words line up, and none shows keys, as Finder's"
         );
         assert!(menu.find("trash").expect("trash").destructive);
-        let view = menu
-            .entries
-            .last()
-            .and_then(|entry| entry.submenu.as_ref())
-            .expect("view");
-        assert_eq!((view.min_width, view.tight.clone()), (144.0, vec![1, 2]));
-        assert_eq!(
-            view.entries
-                .iter()
-                .map(|entry| (entry.shortcut.as_str(), entry.check))
-                .collect::<Vec<_>>(),
-            [("⌘1", Check::On), ("⌘2", Check::Off), ("⌘3", Check::Off)]
-        );
     }
 
     #[test]
     fn a_protected_card_still_reads_and_says_why_it_takes_no_change() {
-        let protected = card_menu(
-            &file("Library", Some("protected")),
-            View::Board,
-            Desktop::Mac,
-            "en",
-        );
+        let protected = card_menu(&file("Library", Some("protected")), Desktop::Mac, "en");
         assert_eq!(
             titles(&protected),
             [
@@ -2317,8 +2121,6 @@ mod tests {
                 "Show in Finder",
                 "-",
                 "protected",
-                "-",
-                "View"
             ]
         );
         assert!(separators_are_tidy(&protected));
@@ -2342,7 +2144,7 @@ mod tests {
     #[test]
     fn each_desktop_names_its_file_manager_and_linux_has_no_share() {
         let reveal = |desktop| {
-            let menu = card_menu(&file("a", None), View::Board, desktop, "en");
+            let menu = card_menu(&file("a", None), desktop, "en");
             assert!(separators_are_tidy(&menu));
             (
                 menu.find("reveal").expect("reveal").title.clone(),
@@ -2355,10 +2157,10 @@ mod tests {
             ("Show in File Explorer".to_owned(), true)
         );
         assert_eq!(reveal(Desktop::Linux), ("Show in Folder".to_owned(), false));
-        let linux = file_menu(&[file("a", None)], View::List, Desktop::Linux, "en");
+        let linux = file_menu(&[file("a", None)], Desktop::Linux, "en");
         assert_eq!(
-            titles(&linux)[8..12],
-            ["-", "Copy", "Show in Folder", "-"],
+            titles(&linux)[8..],
+            ["-", "Copy", "Show in Folder"],
             "Copy and the reveal go together with no Share"
         );
         assert!(separators_are_tidy(&linux));
@@ -2379,7 +2181,7 @@ mod tests {
         );
         assert_eq!(menu_group("a", &selected[..1]), ["a"]);
 
-        let one = file_menu(&[file("a", None)], View::List, Desktop::Mac, "en");
+        let one = file_menu(&[file("a", None)], Desktop::Mac, "en");
         assert_eq!(
             titles(&one),
             [
@@ -2395,8 +2197,6 @@ mod tests {
                 "Copy",
                 "Share…",
                 "Show in Finder",
-                "-",
-                "View"
             ],
             "it names neither the file nor how many, as Finder's does not"
         );
@@ -2407,7 +2207,6 @@ mod tests {
         );
         let group = file_menu(
             &[file("a", None), file("b", Some("protected"))],
-            View::List,
             Desktop::Mac,
             "en",
         );
@@ -2424,8 +2223,6 @@ mod tests {
                 "Show in Finder",
                 "-",
                 "protected",
-                "-",
-                "View"
             ]
         );
         assert!(separators_are_tidy(&group));
@@ -2441,30 +2238,18 @@ mod tests {
         let compress = |menu: &Menu| menu.find("compress").expect("compress").enabled;
         let mut kept = file("a", None);
         kept.beside = Beside::Protected;
-        assert!(!compress(&card_menu(
-            &kept,
-            View::Board,
-            Desktop::Mac,
-            "en"
-        )));
+        assert!(!compress(&card_menu(&kept, Desktop::Mac, "en")));
         assert!(!compress(&file_menu(
             &[kept.clone(), file("b", None)],
-            View::List,
             Desktop::Mac,
             "en"
         )));
         assert!(compress(&file_menu(
             &[file("b", None), kept],
-            View::List,
             Desktop::Mac,
             "en"
         )));
-        let free = card_menu(
-            &file("a", Some("protected")),
-            View::Board,
-            Desktop::Mac,
-            "en",
-        );
+        let free = card_menu(&file("a", Some("protected")), Desktop::Mac, "en");
         assert!(compress(&free), "a protected file is read, not changed");
         assert_eq!(
             (
@@ -2478,13 +2263,7 @@ mod tests {
 
     #[test]
     fn a_protected_folder_makes_nothing_new() {
-        let open = background_menu(
-            None,
-            Clipboard::Files,
-            View::Columns,
-            Some(SortKey::Kind),
-            "en",
-        );
+        let open = background_menu(None, Clipboard::Files, "en");
         assert_eq!(
             titles(&open),
             [
@@ -2494,9 +2273,6 @@ mod tests {
                 "-",
                 "Import…",
                 "Paste",
-                "-",
-                "View",
-                "Sort By"
             ]
         );
         assert!(separators_are_tidy(&open));
@@ -2509,7 +2285,7 @@ mod tests {
             (paste.enabled, paste.shortcut.as_str(), paste.icon),
             (true, "", Some(Glyph::ClipboardPaste))
         );
-        let nothing_to_paste = background_menu(None, Clipboard::Other, View::Columns, None, "en");
+        let nothing_to_paste = background_menu(None, Clipboard::Other, "en");
         assert!(
             !nothing_to_paste.find("paste").expect("paste").enabled,
             "Paste waits for files on the clipboard"
@@ -2521,54 +2297,20 @@ mod tests {
             "one kind of terminal, with nothing to choose"
         );
         assert_eq!(open.min_width, 176.0);
-        let protected = background_menu(
-            Some("protected"),
-            Clipboard::Files,
-            View::Columns,
-            None,
-            "en",
-        );
-        assert_eq!(
-            titles(&protected),
-            ["New page", "New folder", "-", "View", "Sort By"]
-        );
-        let sort = open.entries.last().and_then(|entry| entry.submenu.as_ref());
-        let sort = sort.expect("Sort By");
-        assert_eq!(
-            titles(sort),
-            [
-                "Name",
-                "Kind",
-                "Date Modified",
-                "Date Created",
-                "Date Added",
-                "Size"
-            ]
-        );
-        let ticked: Vec<&str> = sort
-            .entries
-            .iter()
-            .filter(|entry| entry.check == Check::On)
-            .map(|entry| entry.title.as_str())
-            .collect();
-        assert_eq!(ticked, ["Kind"]);
+        let protected = background_menu(Some("protected"), Clipboard::Files, "en");
+        assert_eq!(titles(&protected), ["New page", "New folder"]);
         assert!(protected.entries[..2].iter().all(|entry| !entry.enabled));
     }
 
     #[test]
     fn a_folder_menus_ids_say_what_to_do() {
         assert_eq!(
-            folder_command("view:2"),
-            Some(FolderCommand::ShowView(View::Columns))
-        );
-        assert_eq!(folder_command("sort:4"), Some(FolderCommand::SortBy(4)));
-        assert_eq!(
             folder_command("new-terminal"),
             Some(FolderCommand::NewTerminal)
         );
         assert_eq!(folder_command("import"), Some(FolderCommand::Import));
-        assert_eq!(folder_command("view:x"), None);
-        assert_eq!(folder_command("view:3"), None, "no view is numbered 3");
+        assert_eq!(folder_command("view:2"), None, "the drive has one view");
+        assert_eq!(folder_command("sort:4"), None, "the tree has one order");
         assert_eq!(
             [
                 "duplicate",
@@ -2593,14 +2335,9 @@ mod tests {
         // Every entry in a folder's menus maps to a command.
         let picture = file("sky", None);
         let menus = [
-            card_menu(&picture, View::Board, Desktop::Mac, "en"),
-            file_menu(
-                std::slice::from_ref(&picture),
-                View::List,
-                Desktop::Mac,
-                "en",
-            ),
-            background_menu(None, Clipboard::Files, View::Columns, None, "en"),
+            card_menu(&picture, Desktop::Mac, "en"),
+            file_menu(std::slice::from_ref(&picture), Desktop::Mac, "en"),
+            background_menu(None, Clipboard::Files, "en"),
         ];
         for menu in &menus {
             for entry in menu.entries.iter().filter(|entry| entry.kind == Kind::Item) {
@@ -2627,60 +2364,6 @@ mod tests {
             add_failed_detail("Claude Code", "en"),
             "Open Claude Code and try again."
         );
-    }
-
-    #[test]
-    fn the_list_headers_options_list_every_row_in_order() {
-        let choices = [
-            (0, "Name", true),
-            (3, "Size", true),
-            (6, "Date Added", false),
-        ];
-        let moving = Some(Moving {
-            key: 3,
-            at: 0,
-            count: 2,
-        });
-        let menu = list_options(moving, &choices, true, "en");
-        assert_eq!(
-            titles(&menu),
-            [
-                "Move column left",
-                "Move column right",
-                "-",
-                "Show columns",
-                "Name",
-                "Size",
-                "Date Added",
-                "-",
-                "Keep folders on top",
-                "-",
-                "Restore default view",
-            ]
-        );
-        assert_eq!(menu.max_height, 448.0);
-        assert_eq!(
-            (
-                menu.entries[0].enabled,
-                menu.entries[1].enabled,
-                menu.entries[1].id.as_str()
-            ),
-            (false, true, "move:2")
-        );
-        assert_eq!(
-            (menu.entries[4].check, menu.entries[4].enabled),
-            (Check::On, false),
-            "Name stays"
-        );
-        assert_eq!(
-            (menu.entries[6].check, menu.entries[6].keeps_open),
-            (Check::Off, true)
-        );
-        let bare = list_options(None, &choices, false, "en");
-        assert_eq!(titles(&bare)[..2], ["Show columns", "Name"]);
-        assert_eq!(list_command("move:2"), Some(ListCommand::MoveColumn(2)));
-        assert_eq!(list_command("column:6"), Some(ListCommand::ToggleColumn(6)));
-        assert_eq!(list_command(""), None);
     }
 
     #[test]
@@ -2866,24 +2549,20 @@ mod tests {
             folder: true,
             ..file("Films", None)
         };
-        let menu = file_menu(
-            std::slice::from_ref(&folder),
-            View::Columns,
-            Desktop::Mac,
-            "en",
-        );
+        let menu = file_menu(std::slice::from_ref(&folder), Desktop::Mac, "en");
         assert_eq!(
-            titles(&menu)[..3],
-            ["Open", "Open in New Tab", "New session"]
+            titles(&menu)[..2],
+            ["Open", "New session"],
+            "a folder is the tree's, so it has no Open in New Tab"
         );
         assert_eq!(
             folder_command("new-terminal-inside"),
             Some(FolderCommand::NewTerminalInside)
         );
         // A file has no inside, and several folders have no one place to start it.
-        let page = file_menu(&[file("a", None)], View::Columns, Desktop::Mac, "en");
+        let page = file_menu(&[file("a", None)], Desktop::Mac, "en");
         assert!(page.find("new-terminal-inside").is_none());
-        let both = file_menu(&[folder.clone(), folder], View::Columns, Desktop::Mac, "en");
+        let both = file_menu(&[folder.clone(), folder], Desktop::Mac, "en");
         assert!(both.find("new-terminal-inside").is_none());
     }
 
@@ -2894,7 +2573,7 @@ mod tests {
             running: true,
             ..file("t", None)
         };
-        let menu = file_menu(&[running], View::List, Desktop::Mac, "en");
+        let menu = file_menu(&[running], Desktop::Mac, "en");
         assert_eq!(
             titles(&menu)[..3],
             ["Open", "Open in New Tab", "End Session"]
@@ -2907,7 +2586,7 @@ mod tests {
             terminal: true,
             ..file("t", None)
         };
-        let menu = file_menu(&[stopped], View::List, Desktop::Mac, "en");
+        let menu = file_menu(&[stopped], Desktop::Mac, "en");
         assert!(menu.find("end-session").is_none(), "nothing runs to end");
 
         let row = &sessions_menu(
@@ -3022,7 +2701,7 @@ mod tests {
             ..STATE
         });
         assert_eq!(bar[1].entries[0].title, english(key::MENU_UNDO));
-        let card = card_menu(&file("sky", None), View::Board, Desktop::Mac, "en");
+        let card = card_menu(&file("sky", None), Desktop::Mac, "en");
         assert_eq!(
             ["duplicate", "compress", "copy", "share", "reveal"].map(|id| card
                 .find(id)

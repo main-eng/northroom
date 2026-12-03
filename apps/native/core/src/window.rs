@@ -1,6 +1,6 @@
 //! Window layout: which view draws the open file and whether it takes the keyboard, plus the
-//! frames of the title bar, the columns, the open file and the folder's other views. The shell
-//! creates the views and places them as this says.
+//! frames of the title bar, the sidebar and the open file. The shell creates the views and
+//! places them as this says.
 
 pub mod ffi;
 pub mod screen_layout;
@@ -13,51 +13,51 @@ use crate::workspace::EntryKind;
 
 /// The title bar's height.
 pub const TITLE_BAR_HEIGHT: f64 = 42.0;
-/// A column's width, its hairline edge included.
-pub const COLUMN_WIDTH: f64 = 240.0;
+/// The sidebar's width, its hairline edge included.
+pub const SIDEBAR_WIDTH: f64 = 240.0;
 /// The window's initial and minimum size.
 pub const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
 pub const WINDOW_MIN_SIZE: (f64, f64) = (1024.0, 700.0);
 /// Inset of a full-tab terminal from the content area.
 const INSET: f64 = 4.0;
-/// A row of a column's sessions list, as tall as the column's own rows, and the list's inset
-/// above its first row and below its last.
+/// A row of the sessions list, as tall as the tree's rows, and the list's inset above its
+/// first row and below its last.
 pub const SESSION_ROW_HEIGHT: f64 = 28.0;
 pub const SESSIONS_INSET: f64 = 6.0;
-/// The share of a column's height its sessions list takes at most until the person drags the
-/// line above it; past it the list scrolls.
+/// The share of the sidebar's height its sessions list takes at most until the person drags
+/// the line above it; past it the list scrolls.
 pub const SESSIONS_SHARE: f64 = 0.4;
-/// The height a dragged line always leaves the column's files above the list.
+/// The height a dragged line always leaves the tree above the list.
 const FILES_FEWEST: f64 = 120.0;
 
-/// How tall the sessions list at the bottom of a column `column_height` tall is for `sessions`
-/// sessions when it may take `share` of the column: its rows up to that share, never less than
-/// one row, and nothing with no sessions.
-pub fn sessions_list_height(sessions: usize, column_height: f64, share: f64) -> f64 {
+/// How tall the sessions list at the bottom of a sidebar `sidebar_height` tall is for
+/// `sessions` sessions when it may take `share` of the sidebar: its rows up to that share,
+/// never less than one row, and nothing with no sessions.
+pub fn sessions_list_height(sessions: usize, sidebar_height: f64, share: f64) -> f64 {
     if sessions == 0 {
         return 0.0;
     }
     let rows = sessions_rows_height(sessions);
-    let most = (column_height * share)
+    let most = (sidebar_height * share)
         .round()
-        .min(column_height - FILES_FEWEST)
+        .min(sidebar_height - FILES_FEWEST)
         .max(sessions_rows_height(1));
     rows.min(most)
 }
 
 /// The share a drag sets when it puts the line above a list of `sessions` rows `height` above
-/// the column's foot. The line stops at the list's last row, at one row, and where the files
+/// the sidebar's foot. The line stops at the list's last row, at one row, and where the tree
 /// above would have less than `FILES_FEWEST`, so where it is let go is where it stays.
-pub fn sessions_share_dragged(sessions: usize, height: f64, column_height: f64) -> f64 {
-    if column_height <= 0.0 || !height.is_finite() {
+pub fn sessions_share_dragged(sessions: usize, height: f64, sidebar_height: f64) -> f64 {
+    if sidebar_height <= 0.0 || !height.is_finite() {
         return SESSIONS_SHARE;
     }
     let height = height
         .min(sessions_rows_height(sessions))
-        .min(column_height - FILES_FEWEST)
+        .min(sidebar_height - FILES_FEWEST)
         .max(sessions_rows_height(1));
     // A whole point, so the height laid out again is the one dragged to.
-    (height.round() / column_height).clamp(0.0, 1.0)
+    (height.round() / sidebar_height).clamp(0.0, 1.0)
 }
 
 /// A sessions list's rows and the inset above and below them.
@@ -113,7 +113,7 @@ impl OpenedView {
     }
 
     /// Whether the view takes the keyboard when created: a terminal always, a live page or page
-    /// when the file fills the tab. Beside its column a file leaves the keyboard with the column,
+    /// when the file fills the tab. Beside the sidebar a file leaves the keyboard with the tree,
     /// whose row stays accented.
     pub fn takes_keys(self, fills_tab: bool) -> bool {
         match self {
@@ -124,49 +124,39 @@ impl OpenedView {
     }
 }
 
-/// The window's current content, as the shell built it.
+/// The window's current content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holds {
-    /// Columns drawn.
-    pub columns: usize,
+    /// The sidebar is put away.
+    pub sidebar_hidden: bool,
     /// The open file's view, if any.
     pub opened: Option<OpenedView>,
-    /// Settings show in the folder's place.
+    /// Settings show in the place of the sidebar and the open file.
     pub settings: bool,
 }
 
-/// Frames in window points from the top-left, except the columns and a file beside them, which
-/// are in the columns' content coordinates.
+/// Frames in window points from the top-left.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub title_bar: Frame,
-    /// Under the title bar: the list, the board, settings, onboarding.
+    /// Under the title bar: what settings and onboarding fill.
     pub content: Frame,
-    /// The horizontal scroller for the columns and a file beside them, and its content.
-    pub columns_scroll: Frame,
-    pub columns_content: Frame,
-    /// The column at index `n` sits `n × column_width` in.
-    pub column_width: f64,
-    /// The open file's frame, in the columns' content when `beside`.
+    /// The sidebar, down the content's left edge.
+    pub sidebar: Frame,
+    /// The open file: beside the sidebar, or filling the content when the sidebar is put away.
     pub opened: Frame,
+    /// The open file sits beside the sidebar.
     pub beside: bool,
-    /// The list and board are hidden because a file or settings replace them.
-    pub folder_hidden: bool,
-    pub columns_hidden: bool,
+    /// The sidebar is not drawn: it is put away, or settings cover it.
+    pub sidebar_hidden: bool,
+    /// The open file is not drawn: settings cover it.
     pub opened_hidden: bool,
-    /// The details pane fills the tab, as when opened from the board or list.
-    pub details_fills: bool,
-    /// The span to scroll into view after opening a column or file: the file beside the
-    /// columns, else the last column. `None` with no columns.
-    pub reveal: Option<(f64, f64)>,
 }
 
-/// Lays out a `width` × `height` window holding `holds`. A file beside the columns takes all
-/// of the window but one column's width, whatever its kind and however many columns are open.
-/// Its own column stays visible beside it for navigation; earlier columns scroll off to the
-/// left and scroll back.
+/// Lays out a `width` × `height` window holding `holds`. The sidebar is `SIDEBAR_WIDTH` wide
+/// and the open file takes the rest. With the sidebar put away the file fills the content, a
+/// terminal a little inside it.
 pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
-    let covered = holds.settings;
     let top = TITLE_BAR_HEIGHT;
     let below = height - top;
     let content = Frame {
@@ -175,21 +165,12 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         width,
         height: below,
     };
-    let across = holds.columns as f64 * COLUMN_WIDTH;
-    // The core decides whether the file is beside its column or fills the tab
-    // (`Columns::drawn_columns`). While columns are drawn the file is only selected, so any
-    // kind of file, terminals included, sits beside them.
-    let beside = holds.columns > 0 && holds.opened.is_some();
-    let pane = if beside {
-        (width - COLUMN_WIDTH).max(0.0)
-    } else {
-        0.0
-    };
+    let beside = !holds.sidebar_hidden && holds.opened.is_some();
     let opened = match holds.opened {
-        _ if beside => Frame {
-            x: across,
-            y: 0.0,
-            width: pane,
+        _ if !holds.sidebar_hidden => Frame {
+            x: SIDEBAR_WIDTH,
+            y: top,
+            width: (width - SIDEBAR_WIDTH).max(0.0),
             height: below,
         },
         Some(OpenedView::Terminal) => Frame {
@@ -200,10 +181,6 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         },
         _ => content,
     };
-    let last_column = holds
-        .columns
-        .checked_sub(1)
-        .map(|last| last as f64 * COLUMN_WIDTH);
     Layout {
         title_bar: Frame {
             x: 0.0,
@@ -212,30 +189,16 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
             height: top,
         },
         content,
-        columns_scroll: Frame {
+        sidebar: Frame {
             x: 0.0,
             y: top,
-            width: if holds.columns > 0 { width } else { 0.0 },
+            width: SIDEBAR_WIDTH.min(width),
             height: below,
         },
-        columns_content: Frame {
-            x: 0.0,
-            y: 0.0,
-            width: across + pane,
-            height: below,
-        },
-        column_width: COLUMN_WIDTH,
         opened,
         beside,
-        folder_hidden: holds.opened.is_some() || covered,
-        columns_hidden: covered || holds.columns == 0,
-        opened_hidden: covered,
-        details_fills: holds.columns == 0,
-        reveal: if beside {
-            Some((across, across + pane))
-        } else {
-            last_column.map(|x| (x, x + COLUMN_WIDTH))
-        },
+        sidebar_hidden: holds.sidebar_hidden || holds.settings,
+        opened_hidden: holds.settings,
     }
 }
 
@@ -282,22 +245,31 @@ mod tests {
         }
     }
 
-    fn holds(columns: usize, opened: Option<OpenedView>) -> Holds {
+    /// A window with the sidebar shown, holding `opened`.
+    fn shown(opened: Option<OpenedView>) -> Holds {
         Holds {
-            columns,
+            sidebar_hidden: false,
             opened,
             settings: false,
         }
     }
 
+    /// A window with the sidebar put away, holding `opened`.
+    fn hidden(opened: Option<OpenedView>) -> Holds {
+        Holds {
+            sidebar_hidden: true,
+            ..shown(opened)
+        }
+    }
+
     #[test]
-    fn a_columns_sessions_list_is_as_tall_as_its_rows_up_to_a_limit() {
+    fn the_sessions_list_is_as_tall_as_its_rows_up_to_a_limit() {
         assert_eq!(sessions_list_height(0, 758.0, SESSIONS_SHARE), 0.0);
         assert_eq!(
             sessions_list_height(3, 758.0, SESSIONS_SHARE),
             3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
         );
-        // Past two fifths of the column it scrolls.
+        // Past two fifths of the sidebar it scrolls.
         assert_eq!(sessions_list_height(40, 758.0, SESSIONS_SHARE), 303.0);
         // A dragged share holds at least one row and leaves the files room.
         assert_eq!(sessions_list_height(40, 758.0, 0.0), 40.0);
@@ -305,13 +277,13 @@ mod tests {
     }
 
     #[test]
-    fn the_line_above_a_sessions_list_stays_where_it_is_let_go() {
+    fn the_line_above_the_sessions_list_stays_where_it_is_let_go() {
         let tall = 758.0;
         for dragged in [40.0, 100.5, 303.0, 500.0] {
             let share = sessions_share_dragged(40, dragged, tall);
             assert_eq!(sessions_list_height(40, tall, share), dragged.round());
         }
-        // It stops at the list's last row, at one row, and short of the column's top.
+        // It stops at the list's last row, at one row, and short of the sidebar's top.
         let three = 3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET;
         let share = sessions_share_dragged(3, 600.0, tall);
         assert_eq!(sessions_list_height(3, tall, share), three);
@@ -322,54 +294,23 @@ mod tests {
     }
 
     #[test]
-    fn a_file_beside_the_columns_takes_all_but_one_column() {
-        // One column in 1280: the file takes the 1040 beside it and nothing scrolls.
-        let one = layout(1280.0, 800.0, holds(1, Some(OpenedView::Details)));
-        assert!(one.beside);
-        assert_eq!(
-            one.opened,
-            Frame {
-                x: 240.0,
-                y: 0.0,
-                width: 1040.0,
-                height: 758.0
-            }
-        );
-        assert_eq!(one.columns_content.width, 1280.0);
-        assert_eq!(one.reveal, Some((240.0, 1280.0)));
-        // Two columns would leave 800, but the file still takes 1040: the first column scrolls
-        // off and the file's own column alone stays beside it.
-        let two = layout(1280.0, 800.0, holds(2, Some(OpenedView::Page)));
-        assert_eq!(
-            (two.opened.x, two.opened.width, two.columns_content.width),
-            (480.0, 1040.0, 1520.0)
-        );
-        assert_eq!(two.reveal, Some((480.0, 1520.0)));
-        // The same in a wide window, where the columns would leave more than half.
-        let wide = layout(2000.0, 800.0, holds(2, Some(OpenedView::Page)));
-        assert_eq!((wide.opened.x, wide.opened.width), (480.0, 1760.0));
-        // And for any kind of file with more columns open.
-        let three = layout(1280.0, 800.0, holds(3, Some(OpenedView::Terminal)));
-        assert_eq!(
-            (
-                three.opened.x,
-                three.opened.width,
-                three.columns_content.width
-            ),
-            (720.0, 1040.0, 1760.0)
-        );
-        assert_eq!(three.reveal, Some((720.0, 1760.0)));
-        // As do four, and the smallest window still gives it 784.
-        let four = layout(1024.0, 700.0, holds(4, Some(OpenedView::Page)));
-        assert_eq!(
-            (four.opened.x, four.opened.width, four.columns_content.width),
-            (960.0, 784.0, 1744.0)
-        );
-        assert!(four.folder_hidden && !four.details_fills && !four.columns_hidden);
+    fn the_sidebar_stands_down_the_left_with_or_without_a_file() {
+        let sidebar = Frame {
+            x: 0.0,
+            y: 42.0,
+            width: 240.0,
+            height: 758.0,
+        };
+        let alone = layout(1280.0, 800.0, shown(None));
+        assert_eq!(alone.sidebar, sidebar);
+        assert!(!alone.sidebar_hidden && !alone.beside && !alone.opened_hidden);
+        let with_file = layout(1280.0, 800.0, shown(Some(OpenedView::Page)));
+        assert_eq!(with_file.sidebar, sidebar);
+        assert!(!with_file.sidebar_hidden && with_file.beside);
     }
 
     #[test]
-    fn every_kind_of_file_gets_the_same_frame_beside_the_columns() {
+    fn every_kind_of_file_takes_the_rest_of_the_window_beside_the_sidebar() {
         let kinds = [
             OpenedView::Terminal,
             OpenedView::Html,
@@ -380,45 +321,29 @@ mod tests {
             OpenedView::Source,
             OpenedView::Details,
         ];
-        for columns in 1..=5 {
-            for kind in kinds {
-                let laid = layout(1600.0, 900.0, holds(columns, Some(kind)));
-                assert!(laid.beside, "{kind:?} beside {columns}");
-                assert_eq!(
-                    laid.opened,
-                    Frame {
-                        x: columns as f64 * COLUMN_WIDTH,
-                        y: 0.0,
-                        width: 1600.0 - COLUMN_WIDTH,
-                        height: 900.0 - TITLE_BAR_HEIGHT
-                    },
-                    "{kind:?} beside {columns}"
-                );
-            }
+        for kind in kinds {
+            let laid = layout(1600.0, 900.0, shown(Some(kind)));
+            assert!(laid.beside, "{kind:?}");
+            assert_eq!(
+                laid.opened,
+                Frame {
+                    x: SIDEBAR_WIDTH,
+                    y: TITLE_BAR_HEIGHT,
+                    width: 1600.0 - SIDEBAR_WIDTH,
+                    height: 900.0 - TITLE_BAR_HEIGHT
+                },
+                "{kind:?}"
+            );
         }
+        // The smallest window still gives the file 784.
+        let small = layout(1024.0, 700.0, shown(Some(OpenedView::Page)));
+        assert_eq!((small.opened.x, small.opened.width), (240.0, 784.0));
     }
 
     #[test]
-    fn columns_alone_fill_the_scroller_and_show_the_last() {
-        let three = layout(1280.0, 800.0, holds(3, None));
-        assert_eq!(
-            three.columns_scroll,
-            Frame {
-                x: 0.0,
-                y: 42.0,
-                width: 1280.0,
-                height: 758.0
-            }
-        );
-        assert_eq!(three.columns_content.width, 720.0);
-        assert_eq!(three.reveal, Some((480.0, 720.0)));
-        assert!(!three.columns_hidden && !three.folder_hidden);
-    }
-
-    #[test]
-    fn a_file_over_the_folder_fills_the_tab_and_a_terminal_sits_inside() {
-        let page = layout(1280.0, 800.0, holds(0, Some(OpenedView::Page)));
-        assert!(!page.beside && page.folder_hidden && page.columns_hidden && page.details_fills);
+    fn with_the_sidebar_put_away_a_file_fills_the_tab_and_a_terminal_sits_inside() {
+        let page = layout(1280.0, 800.0, hidden(Some(OpenedView::Page)));
+        assert!(page.sidebar_hidden && !page.beside && !page.opened_hidden);
         assert_eq!(
             page.opened,
             Frame {
@@ -428,10 +353,8 @@ mod tests {
                 height: 758.0
             }
         );
-        assert_eq!(page.columns_scroll.width, 0.0);
-        assert_eq!(page.reveal, None);
         assert_eq!(
-            layout(1280.0, 800.0, holds(0, Some(OpenedView::Terminal))).opened,
+            layout(1280.0, 800.0, hidden(Some(OpenedView::Terminal))).opened,
             Frame {
                 x: 4.0,
                 y: 46.0,
@@ -442,18 +365,11 @@ mod tests {
     }
 
     #[test]
-    fn settings_cover_the_folder() {
-        let shown = layout(
-            1280.0,
-            800.0,
-            Holds {
-                settings: true,
-                ..holds(2, Some(OpenedView::Details))
-            },
-        );
-        assert!(shown.folder_hidden && shown.columns_hidden && shown.opened_hidden);
+    fn with_the_sidebar_put_away_and_nothing_open_only_the_content_is_left() {
+        let empty = layout(1280.0, 800.0, hidden(None));
+        assert!(empty.sidebar_hidden && !empty.beside);
         assert_eq!(
-            shown.content,
+            empty.content,
             Frame {
                 x: 0.0,
                 y: 42.0,
@@ -461,5 +377,34 @@ mod tests {
                 height: 758.0
             }
         );
+    }
+
+    #[test]
+    fn settings_cover_the_sidebar_and_the_file() {
+        for holds in [
+            shown(Some(OpenedView::Details)),
+            shown(None),
+            hidden(Some(OpenedView::Details)),
+            hidden(None),
+        ] {
+            let laid = layout(
+                1280.0,
+                800.0,
+                Holds {
+                    settings: true,
+                    ..holds
+                },
+            );
+            assert!(laid.sidebar_hidden && laid.opened_hidden, "{holds:?}");
+            assert_eq!(
+                laid.content,
+                Frame {
+                    x: 0.0,
+                    y: 42.0,
+                    width: 1280.0,
+                    height: 758.0
+                }
+            );
+        }
     }
 }

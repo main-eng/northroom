@@ -48,11 +48,7 @@ pub fn carry_out(
         }
         NrEffect::Reveal => reveal(&paths_of(&said.text)),
         NrEffect::Paste => {
-            let table: i64 = said
-                .text
-                .parse()
-                .expect("the core names the table pasted into");
-            if let Some(pasted) = kit::lists::paste_files(table, cx) {
+            if let Some(pasted) = kit::lists::paste_files(cx) {
                 carry_out(workspace, pasted, window, cx);
             }
         }
@@ -190,9 +186,8 @@ pub fn carry_out_left(workspace: &mut Workspace, window: &mut Window, cx: &mut C
 }
 
 /// Shows the system open panel, labelled `button`, and copies the chosen files and folders into
-/// column `column`'s folder (`nr_folder_import`).
+/// the folder the menu acts in (`nr_folder_import`).
 pub fn import_files(
-    column: usize,
     button: &str,
     workspace: gpui::Entity<Workspace>,
     window: &mut Window,
@@ -216,7 +211,7 @@ pub fn import_files(
         let _ = handle.update(cx, |_, window, cx| {
             let paths = kit::core::c(&paths.join("\n"));
             // SAFETY: a NUL-terminated list.
-            let said = Said::refused(&unsafe { nr_folder_import(column, paths.as_ptr()) });
+            let said = Said::refused(&unsafe { nr_folder_import(paths.as_ptr()) });
             workspace.update(cx, |workspace, cx| carry_out(workspace, said, window, cx));
         });
     })

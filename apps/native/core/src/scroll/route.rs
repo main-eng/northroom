@@ -1,7 +1,7 @@
 //! Scroll routing and scroll distances, decided here instead of in each shell's views.
 //!
 //! * [`route`]: which of two nested scrollers with different axes takes a wheel or trackpad
-//!   event (a column's list inside the row of columns, or a page inside that row). As in
+//!   event (a table's rows inside a view that scrolls sideways). As in
 //!   Chromium, a whole gesture, momentum included, goes to one scroller chosen at its start.
 //! * [`reveal`]: scroll just far enough to show something.
 //! * [`wheel_scroll`], [`wheel_scrolled`]: how far a clicky mouse wheel scrolls whatever is
@@ -241,7 +241,7 @@ mod tests {
 
     #[test]
     fn a_wheel_click_goes_by_its_larger_part() {
-        // A column's list (up and down) inside the row of columns (sideways).
+        // A view that scrolls up and down inside one that scrolls sideways.
         assert_eq!(
             route(wheel(0.0, -40.0), false, Latch::Free),
             (Route::Own, Latch::Free)

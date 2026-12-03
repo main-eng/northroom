@@ -1,4 +1,4 @@
-//! Watches the folders the open columns list, so changes from anything (Finder, an agent in a
+//! Watches the folders the tree lists, so changes from anything (Finder, an agent in a
 //! terminal, another app) show up without a refresh.
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};

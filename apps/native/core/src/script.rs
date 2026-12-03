@@ -1,7 +1,5 @@
 //! A check's script: what an unattended run does and when, read once from its environment.
-//! `NR_SELECT=column:row,…` selects rows 1.5 s apart (`NR_TYPE` and `NR_TYPE2` are typed into
-//! the terminal a selection opens), then `NR_DO=step,…` runs its steps 0.5 s apart, each after
-//! the previous one finished. `NR_TRACE` reports the window layout after 1 s, and
+//! `NR_DO=step,…` runs its steps 0.5 s apart, each after the previous one finished. `NR_TRACE` reports the window layout after 1 s, and
 //! `NR_SNAPSHOT_DIR` saves a window screenshot after `NR_SNAPSHOT_AFTER` seconds (default 2).
 //!
 //! Every step is parsed here. Steps that only call the core run in the core (`script::ffi`); the
@@ -10,7 +8,6 @@
 
 pub mod ffi;
 
-use crate::columns::View;
 use crate::ffi::NrKey;
 use crate::terminal::input::Key;
 use std::collections::{BTreeMap, VecDeque};
@@ -109,17 +106,13 @@ pub enum Event {
         at: Point,
         by: f64,
     },
-    /// The columns' horizontal scroll, once settled (`Settle`).
-    Columns,
-    /// The board's column count and scroll, once settled.
-    Board,
-    /// The vertical scroll of the scroller under the last point, once settled.
+    /// The vertical scroll of the scroller under the last point, once settled (`Settle`).
     Scrolled,
     /// The tab strip's scroll and each tab's width.
     Tabs,
     /// The window state the behaviour check reads, as JSON (`observe`).
     Observe,
-    /// The view, tabs, history, folder, selection, what is open and what has focus (`state`).
+    /// The tabs, history, sidebar, selection, what is open and what has focus (`state`).
     State,
     /// A key down and up. `characters` is what a character key types, shift applied.
     Key {
@@ -187,8 +180,6 @@ impl Event {
                 at: point()?,
                 by: number(3)?,
             },
-            "columns" => Self::Columns,
-            "board" => Self::Board,
             "scrolled" => Self::Scrolled,
             "tabs" => Self::Tabs,
             "observe" => Self::Observe,
@@ -277,57 +268,6 @@ impl PreviewStep {
     }
 }
 
-/// A columns step (`col/`), after which each column's selection is reported.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ColumnsStep {
-    /// Focuses the column, as a click in it does.
-    Focus(Option<usize>),
-    /// Selects rows `first` to `last` together, as ⇧ and ⌘ clicks do.
-    Group(Option<usize>, Option<(usize, usize)>),
-    /// A key pressed in the column.
-    Key(Option<usize>, Option<(Key, u32)>),
-    /// Only reports the selections.
-    Say,
-}
-
-impl ColumnsStep {
-    fn parse(words: &str) -> Self {
-        let parts: Vec<&str> = words.split(':').filter(|part| !part.is_empty()).collect();
-        let column = parts.get(1).and_then(|part| part.parse().ok());
-        match parts.first().copied() {
-            Some("focus") => Self::Focus(column),
-            Some("group") => {
-                let ends: Vec<usize> = parts
-                    .get(2)
-                    .unwrap_or(&"")
-                    .split('-')
-                    .filter_map(|end| end.parse().ok())
-                    .collect();
-                Self::Group(
-                    column,
-                    ends.first()
-                        .zip(ends.last())
-                        .map(|(first, last)| (*first, *last)),
-                )
-            }
-            Some("key") => Self::Key(
-                column,
-                match parts.get(2).copied() {
-                    Some("left") => Some((Key::Left, 0)),
-                    Some("right") => Some((Key::Right, 0)),
-                    Some("up") => Some((Key::Up, 0)),
-                    Some("down") => Some((Key::Down, 0)),
-                    Some("escape") => Some((Key::Escape, 0)),
-                    Some("shiftdown") => Some((Key::Down, SHIFT)),
-                    Some("cmdup") => Some((Key::Up, COMMAND)),
-                    _ => None,
-                },
-            ),
-            _ => Self::Say,
-        }
-    }
-}
-
 /// A terminal step (`term…`), each configured by its `NR_TERM_*` variable.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TerminalStep {
@@ -374,23 +314,14 @@ pub enum Step {
     Look(Option<bool>),
     /// Reports the effective theme from the core (`theme`).
     Theme,
-    /// Expands the first two folders in the list.
+    /// Opens the first two folders of the tree in place.
     Expand,
-    /// Opens and saves the first card's menu and its Tags submenu.
-    CardMenu,
-    /// Opens and saves the folder background menu.
-    BackgroundMenu,
-    /// Opens the naming dialog and leaves it open: Rename for the first file of the shown column,
-    /// as a board asks for a name.
+    /// Puts the sidebar away, or brings it back (`sidebar`).
+    Sidebar,
+    /// Opens the naming dialog and leaves it open: Rename for the drive's first file.
     Dialog,
     /// Connect Device: the pairing dialog with its QR code.
     Phone,
-    /// Shows the folder as a board, a list or columns.
-    View(View),
-    /// Clicks a list header.
-    Sort(u32),
-    /// Toggles list columns, then optionally sets one column's width.
-    ListColumns(&'static [u32], Option<(u32, f64)>),
     EditFirst,
     BoldWord,
     PasteBlocks,
@@ -412,7 +343,7 @@ pub enum Step {
     /// Uses a settings control: action and value.
     Act(String, String),
     Event(Event),
-    /// An event at the centre of the named row or card, wherever it is drawn now: the event name
+    /// An event at the centre of the named row, wherever it is drawn now: the event name
     /// (`click`, `dclick`, …) and the row name.
     At(String, String),
     /// `at:` with no name.
@@ -420,12 +351,10 @@ pub enum Step {
     HtmlProbe,
     /// A right click at that point, reporting where the menu opened.
     RightClick(Point),
-    /// `col/…`: the columns step and its text.
-    Columns(ColumnsStep, String),
     /// Rests the pointer on row n of the last open menu.
     MenuRow(i64),
-    /// `new:folder`, `new:page`, `new:terminal`: runs the background menu's New entry in the shown
-    /// column, as a person would.
+    /// `new:folder`, `new:page`, `new:terminal`: runs the background menu's New entry in the
+    /// drive's own folder, as a person would.
     New(String),
     Preview(PreviewStep),
     Terminal(TerminalStep),
@@ -458,9 +387,6 @@ const PREFIXED_STEPS: &[(&str, ReadStep)] = &[
     }),
     ("at:", |rest, _| Step::at(rest)),
     ("rightclick:", |rest, _| Step::right_click(rest)),
-    ("col/", |rest, text| {
-        Step::Columns(ColumnsStep::parse(rest), text.to_owned())
-    }),
     ("menurow:", |row, _| Step::MenuRow(row.parse().unwrap_or(0))),
     ("new:", |kind, _| Step::New(format!("new-{kind}"))),
     ("preview", |_, text| Step::Preview(PreviewStep::parse(text))),
@@ -496,19 +422,9 @@ impl Step {
             "look:system" => Self::Look(None),
             "theme" => Self::Theme,
             "expand" => Self::Expand,
-            "menu" => Self::CardMenu,
-            "backgroundmenu" => Self::BackgroundMenu,
+            "sidebar" => Self::Sidebar,
             "dialog" => Self::Dialog,
             "phone" => Self::Phone,
-            "board" => Self::View(View::Board),
-            "list" => Self::View(View::List),
-            "columns" => Self::View(View::Columns),
-            "sortname" => Self::Sort(0),
-            "sortsize" => Self::Sort(3),
-            // Date Added, Dimensions and Duration: columns filled only by the file index.
-            "indexcolumns" => Self::ListColumns(&[5, 13, 14], None),
-            // Date Created, Extension and Permissions join the list; Kind is dragged narrow.
-            "morecolumns" => Self::ListColumns(&[2, 9, 12], Some((4, 70.0))),
             "editfirst" => Self::EditFirst,
             "boldword" => Self::BoldWord,
             "pasteblocks" => Self::PasteBlocks,
@@ -564,16 +480,12 @@ impl Step {
         }
     }
 
-    /// Whether the window redraws after the step runs. Events, columns steps and the HTML probe
-    /// leave the window unchanged.
+    /// Whether the window redraws after the step runs. Events and the HTML probe leave the
+    /// window unchanged.
     pub fn redraws(&self) -> bool {
         !matches!(
             self,
-            Self::Event(_)
-                | Self::At(..)
-                | Self::AtNothing(_)
-                | Self::HtmlProbe
-                | Self::Columns(..)
+            Self::Event(_) | Self::At(..) | Self::AtNothing(_) | Self::HtmlProbe
         )
     }
 }
@@ -622,13 +534,7 @@ pub struct TerminalSettings {
 /// The script a run was started with.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Script {
-    /// `NR_SELECT`, one entry per selection. An entry without a column and row selects nothing but
-    /// still takes its time slot.
-    pub selections: Vec<Option<(usize, usize)>>,
     pub steps: Vec<Step>,
-    /// `NR_TYPE`, then `NR_TYPE2` 2 s later, each followed by Return.
-    pub typed: Option<String>,
-    pub typed_again: Option<String>,
     pub trace: bool,
     /// `NR_SNAPSHOT_DIR`: where screenshots and step output go.
     pub pictures: Option<String>,
@@ -650,29 +556,12 @@ impl Script {
                 .collect()
         };
         Self {
-            selections: set("NR_SELECT")
-                .unwrap_or_default()
-                .split(',')
-                .filter(|step| !step.is_empty())
-                .map(|step| {
-                    let parts: Vec<usize> = step
-                        .split(':')
-                        .filter_map(|part| part.parse().ok())
-                        .collect();
-                    match parts[..] {
-                        [column, row] => Some((column, row)),
-                        _ => None,
-                    }
-                })
-                .collect(),
             steps: set("NR_DO")
                 .unwrap_or_default()
                 .split(',')
                 .filter(|step| !step.is_empty())
                 .map(Step::parse)
                 .collect(),
-            typed: set("NR_TYPE"),
-            typed_again: set("NR_TYPE2"),
             trace: set("NR_TRACE").is_some(),
             pictures: set("NR_SNAPSHOT_DIR"),
             picture_after: set("NR_SNAPSHOT_AFTER")
@@ -716,31 +605,18 @@ pub fn get() -> &'static Script {
 
 // MARK: Timing
 
-/// The gap between selections.
-pub const SELECTION_GAP: f64 = 1.5;
-/// Delay from the window opening to the first selection.
-pub const FIRST_SELECTION: f64 = 0.2;
-/// Delay from the last selection's slot to the first step.
+/// Delay from the window opening to the first step.
 pub const FIRST_STEP: f64 = 0.4;
 /// Gap between steps, counted from when the previous one ran.
 pub const STEP_GAP: f64 = 0.5;
 /// How often a held step is rechecked.
 pub const HELD_LOOK: f64 = 0.05;
-/// Delay of `NR_TYPE` after its selection, and of `NR_TYPE2` after `NR_TYPE`.
-pub const TYPE_AFTER: f64 = 1.0;
-pub const TYPE_AGAIN_AFTER: f64 = 2.0;
 /// Delay after the window opens before reporting its layout (`NR_TRACE`).
 pub const TRACE_AFTER: f64 = 1.0;
 
 /// A scheduled item.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Due<T> {
-    Select(usize, usize),
-    /// Text typed into the terminal, then Return: `NR_TYPE` (`first`), or `NR_TYPE2`.
-    Type {
-        words: String,
-        first: bool,
-    },
     Trace,
     /// The window screenshot (`window.png`).
     Window,
@@ -749,18 +625,15 @@ pub enum Due<T> {
     Later(T),
 }
 
-/// The script's timeline on the shell's monotonic clock (seconds): the selections, the steps in
-/// order, and deferred work. `T` is the deferred work type.
+/// The script's timeline on the shell's monotonic clock (seconds): the steps in order, and
+/// deferred work. `T` is the deferred work type.
 pub struct Plan<T> {
     began: Option<f64>,
-    script_selections: Vec<Option<(usize, usize)>>,
     timed: Vec<(f64, Due<T>)>,
     steps: VecDeque<Step>,
     step_due: f64,
     /// A step is still working after it ran, so later steps wait (`hold`).
     holding: bool,
-    typed: Option<String>,
-    typed_again: Option<String>,
     trace: bool,
     window_after: Option<f64>,
 }
@@ -780,13 +653,10 @@ impl<T> Plan<T> {
     pub fn new(script: &Script) -> Self {
         Self {
             began: None,
-            script_selections: script.selections.clone(),
             timed: Vec::new(),
             steps: script.steps.iter().cloned().collect(),
             step_due: 0.0,
             holding: false,
-            typed: script.typed.clone(),
-            typed_again: script.typed_again.clone(),
             trace: script.trace,
             window_after: script.pictures.as_ref().map(|_| script.picture_after),
         }
@@ -795,18 +665,6 @@ impl<T> Plan<T> {
     /// Starts the timeline at `now`, when the window has just opened.
     fn begin(&mut self, now: f64) {
         self.began = Some(now);
-        for (index, selection) in std::mem::take(&mut self.script_selections)
-            .into_iter()
-            .enumerate()
-        {
-            if let Some((column, row)) = selection {
-                self.after(
-                    now,
-                    FIRST_SELECTION + index as f64 * SELECTION_GAP,
-                    Due::Select(column, row),
-                );
-            }
-        }
         if self.trace {
             self.after(now, TRACE_AFTER, Due::Trace);
         }
@@ -850,7 +708,7 @@ impl<T> Plan<T> {
             }
             // Earliest first; on a tie, a timed item runs before a step.
             if self.first_timed() == Some(soonest) {
-                return self.run_first_timed(now);
+                return self.run_first_timed();
             }
             if self.holding {
                 self.step_due = now + HELD_LOOK;
@@ -864,9 +722,8 @@ impl<T> Plan<T> {
 
     /// The first call only starts the clock; nothing runs before the window has finished opening.
     fn start_clock(&mut self, now: f64) -> Next<T> {
-        let selections = self.script_selections.len();
         self.begin(now);
-        self.step_due = now + FIRST_STEP + selections as f64 * SELECTION_GAP;
+        self.step_due = now + FIRST_STEP;
         match self.soonest() {
             None => Next::Over,
             Some(soonest) => Next::Wait((soonest - now).max(0.0)),
@@ -884,28 +741,16 @@ impl<T> Plan<T> {
         self.first_timed().into_iter().chain(step).reduce(f64::min)
     }
 
-    /// Runs the first timed item, scheduling the typing that follows a selection (`NR_TYPE`) or the
-    /// first typing (`NR_TYPE2`).
-    fn run_first_timed(&mut self, now: f64) -> Next<T> {
+    /// Takes the first timed item, which is due.
+    fn run_first_timed(&mut self) -> Next<T> {
         let (_, due) = self.timed.remove(0);
-        let follows = match &due {
-            Due::Select(..) => self.typed.clone().map(|words| (TYPE_AFTER, words, true)),
-            Due::Type { first: true, .. } => self
-                .typed_again
-                .clone()
-                .map(|words| (TYPE_AGAIN_AFTER, words, false)),
-            _ => None,
-        };
-        if let Some((after, words, first)) = follows {
-            self.after(now, after, Due::Type { words, first });
-        }
         Next::Now(due)
     }
 }
 
 // MARK: Scroll settling
 
-/// Reads the columns' scroll until it is unchanged for three reads after the first, up to
+/// Reads a scroller's scroll until it is unchanged for three reads after the first, up to
 /// thirty reads, since a scroller may move on the display's next refresh after a wheel event.
 #[derive(Default)]
 pub struct Settle {
@@ -935,28 +780,6 @@ impl Settle {
     }
 }
 
-/// The columns' horizontal scroll and range: `offset` is the clip's left, `shown` its width,
-/// `width` the total columns width.
-pub fn columns_line(offset: f64, shown: f64, width: f64) -> String {
-    format!(
-        "columns\toffset {} of {}\twidth {}",
-        offset.round() as i64,
-        (width - shown).max(0.0).round() as i64,
-        width as i64
-    )
-}
-
-/// The board's column count and vertical scroll: `offset` is the clip's top, `shown` its
-/// height, `height` the board's.
-pub fn board_line(columns: usize, offset: f64, shown: f64, height: f64) -> String {
-    format!(
-        "board\tcolumns {columns}\toffset {} of {}\theight {}",
-        offset.round() as i64,
-        (height - shown).max(0.0).round() as i64,
-        height.round() as i64
-    )
-}
-
 /// The vertical scroll and range of the scroller under the last point: `offset` from its top,
 /// `shown` its height, `height` its content height.
 pub fn scrolled_line(offset: f64, shown: f64, height: f64) -> String {
@@ -980,137 +803,86 @@ pub fn theme_line(dark: bool, background: [u8; 3], choice: &str) -> String {
 
 // MARK: Window state for checks
 
-/// Window state only the platform views know: which folder view is drawn, the rows the list or
-/// columns draw and select, open menus and dialogs, what has focus, and the open file's view.
+/// Window state only the platform views know: the rows the tree draws and selects, open menus
+/// and dialogs, what has focus, and the open file's view.
 #[derive(serde::Deserialize, Default, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Probe {
-    /// Settings is shown in place of the folder.
+    /// Settings is shown in place of the sidebar and the open file.
     pub settings: bool,
-    /// The folder view drawn.
-    pub folder: View,
-    /// The list's rows, or the last column's.
+    /// The tree's rows, by name.
     pub rows: Vec<String>,
-    /// What the list selects, or each column's selected rows (joined with commas).
+    /// The rows the tree selects.
     pub selected: Vec<String>,
+    /// The folders open in place.
     pub expanded: Vec<String>,
     pub renaming: bool,
-    /// How many columns are drawn.
-    pub columns: usize,
     pub menus: Vec<Vec<String>>,
     pub dialog: String,
     pub keys: String,
-    /// The view the open file is drawn in, and whether it sits beside the columns.
+    /// The view the open file is drawn in, and whether it sits beside the sidebar.
     pub file: String,
     pub beside: bool,
-    /// For `state`: the list or columns selection as one line, the window's child windows, and
-    /// what has focus.
+    /// For `state`: the tree's selection as one line, the window's child windows, and what has
+    /// focus.
     pub said: String,
     pub over: String,
 }
 
 /// The core's part of the window state.
 pub struct Window {
-    pub view: View,
     pub tabs: Vec<(String, u32)>,
     pub active: usize,
     pub back: bool,
     pub forward: bool,
     pub settings_tab: i32,
+    /// The sidebar is put away.
+    pub sidebar_hidden: bool,
     /// The open file's title, and whether it fills the tab.
     pub opened: Option<String>,
     pub fills: bool,
     pub opened_key: String,
-    /// The list's columns' labels and how it is sorted (`sort <label> ascending`).
-    pub header: Vec<String>,
-    /// The board's cards, the selected one and the focused one.
-    pub cards: Vec<String>,
-    pub card_selected: Option<String>,
-    pub card_focused: Option<String>,
 }
 
 /// What a person would see and act on, as one line of JSON for a check driving the app
-/// (`ev:observe`).
+/// (`ev:observe`). A sidebar put away shows no rows.
 pub fn observe_line(window: &Window, probe: &Probe) -> String {
     use serde_json::Value;
     let texts = |list: &[String]| Value::from(list.to_vec());
-    let (mut selected, mut expanded, mut shown, mut header) = match probe.folder {
-        View::List => (
-            probe.selected.clone(),
-            probe.expanded.clone(),
-            probe.rows.clone(),
-            window.header.clone(),
-        ),
-        View::Board => (
-            window.card_selected.iter().cloned().collect(),
-            Vec::new(),
-            window.cards.clone(),
-            Vec::new(),
-        ),
-        View::Columns => (
-            probe
-                .selected
-                .iter()
-                .filter(|titles| !titles.is_empty())
-                .cloned()
-                .collect(),
-            Vec::new(),
-            probe.rows.clone(),
-            vec![format!("{} columns", probe.columns)],
-        ),
+    let tree = |list: &[String]| {
+        if window.sidebar_hidden {
+            texts(&[])
+        } else {
+            texts(list)
+        }
     };
-    let renaming = probe.folder != View::Board && probe.renaming;
-    if window.fills {
-        // The folder view is hidden behind the file.
-        (selected, expanded, shown, header) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    }
-    let view = if probe.settings {
-        "settings"
-    } else {
-        window.view.name()
-    };
+    let view = if probe.settings { "settings" } else { "drive" };
     let tabs: Vec<String> = window.tabs.iter().map(|(title, _)| title.clone()).collect();
+    // An open drawn menu has keyboard focus.
+    let keys = if probe.menus.is_empty() {
+        probe.keys.clone()
+    } else {
+        "menu".to_owned()
+    };
     let state: BTreeMap<&str, Value> = BTreeMap::from([
         ("view", view.into()),
+        ("sidebar", (!window.sidebar_hidden).into()),
         ("tabs", texts(&tabs)),
         ("active", window.active.into()),
         ("back", window.back.into()),
         ("forward", window.forward.into()),
+        ("opened", window.opened.clone().unwrap_or_default().into()),
+        ("fills", window.fills.into()),
+        ("selected", tree(&probe.selected)),
+        ("expanded", tree(&probe.expanded)),
         (
-            "opened",
-            window
-                .opened
-                .clone()
-                .filter(|_| window.fills)
-                .unwrap_or_default()
-                .into(),
+            "renaming",
+            (probe.renaming && !window.sidebar_hidden).into(),
         ),
-        ("selected", texts(&selected)),
-        ("expanded", texts(&expanded)),
-        ("renaming", renaming.into()),
-        ("rows", texts(&shown)),
-        ("header", texts(&header)),
+        ("rows", tree(&probe.rows)),
         ("menus", Value::from(probe.menus.clone())),
         ("dialog", probe.dialog.clone().into()),
-        // An open drawn menu has keyboard focus.
-        (
-            "keys",
-            if probe.menus.is_empty() {
-                probe.keys.clone()
-            } else {
-                "menu".to_owned()
-            }
-            .into(),
-        ),
-        (
-            "card",
-            window
-                .card_focused
-                .clone()
-                .filter(|_| probe.folder == View::Board)
-                .unwrap_or_default()
-                .into(),
-        ),
+        ("keys", keys.into()),
         ("file", probe.file.clone().into()),
         ("beside", probe.beside.into()),
     ]);
@@ -1120,34 +892,30 @@ pub fn observe_line(window: &Window, probe: &Probe) -> String {
     )
 }
 
-/// What the window shows, in one line (`ev:state`): the view, tabs, history, folder, selection,
-/// what is open over it, and what has focus.
+/// What the window shows, in one line (`ev:state`): the tabs, history, Settings, the sidebar,
+/// what is open, the tree's selection, what is over the window, and what has focus.
 pub fn state_line(window: &Window, probe: &Probe) -> String {
     let tabs: Vec<String> = window
         .tabs
         .iter()
         .map(|(title, kind)| format!("{title}:{kind}"))
         .collect();
-    let selected = match probe.folder {
-        View::Board => format!("board {}", window.card_selected.clone().unwrap_or_default()),
-        _ => probe.said.clone(),
-    };
     format!(
-        "state\tview {}\ttabs {}/{} [{}]\thistory {}{}\tsettings {}\topened {} fills {}\tselected {{{}}}\tover [{}]\tkeys {}",
-        window.view.number(),
+        "state\ttabs {}/{} [{}]\thistory {}{}\tsettings {}\tsidebar {}\topened {} fills {}\tselected {{{}}}\tover [{}]\tkeys {}",
         window.active,
         window.tabs.len(),
         tabs.join("|"),
         if window.back { "b" } else { "-" },
         if window.forward { "f" } else { "-" },
         window.settings_tab,
+        if window.sidebar_hidden { "hidden" } else { "shown" },
         if window.opened_key.is_empty() {
             "-"
         } else {
             &window.opened_key
         },
         window.fills,
-        selected,
+        probe.said,
         probe.over,
         probe.keys
     )
@@ -1257,9 +1025,7 @@ mod tests {
     #[test]
     fn every_step_the_checks_use_parses() {
         let cases: Vec<(&str, Step)> = vec![
-            ("board", Step::View(View::Board)),
-            ("list", Step::View(View::List)),
-            ("columns", Step::View(View::Columns)),
+            ("sidebar", Step::Sidebar),
             ("settings", Step::Settings),
             ("tab", Step::NewTab),
             ("menubar", Step::MenuBar),
@@ -1276,21 +1042,6 @@ mod tests {
                 "update:status=downloading",
                 Step::UpdateStatus("downloading".into()),
             ),
-            (
-                "col/focus:0",
-                Step::Columns(ColumnsStep::Focus(Some(0)), "col/focus:0".into()),
-            ),
-            (
-                "col/focus:2",
-                Step::Columns(ColumnsStep::Focus(Some(2)), "col/focus:2".into()),
-            ),
-            (
-                "col/group:0:7-9",
-                Step::Columns(
-                    ColumnsStep::Group(Some(0), Some((7, 9))),
-                    "col/group:0:7-9".into(),
-                ),
-            ),
             ("at:dclick:Kinds", Step::At("dclick".into(), "Kinds".into())),
             (
                 "at:dclick:Media players",
@@ -1305,8 +1056,6 @@ mod tests {
             ("ev:wait", Step::Event(Event::Wait)),
             ("ev:observe", Step::Event(Event::Observe)),
             ("ev:tabs", Step::Event(Event::Tabs)),
-            ("ev:columns", Step::Event(Event::Columns)),
-            ("ev:board", Step::Event(Event::Board)),
             ("ev:scrolled", Step::Event(Event::Scrolled)),
             ("look:light", Step::Look(Some(false))),
             ("look:dark", Step::Look(Some(true))),
@@ -1659,10 +1408,6 @@ mod tests {
             Step::parse("mediadelete"),
             Step::Media("mediadelete".into())
         );
-        assert_eq!(
-            Step::parse("morecolumns"),
-            Step::ListColumns(&[2, 9, 12], Some((4, 70.0)))
-        );
         assert_eq!(Step::parse("update:background"), Step::UpdateCheck(false));
         assert_eq!(Step::parse("termtype"), Step::Terminal(TerminalStep::Type));
         assert_eq!(
@@ -1686,33 +1431,19 @@ mod tests {
             Step::Preview(PreviewStep::Nothing)
         );
         assert_eq!(Step::parse("whatever"), Step::Nothing);
-        assert_eq!(
-            Step::parse("col/key:0:shiftdown"),
-            Step::Columns(
-                ColumnsStep::Key(Some(0), Some((Key::Down, SHIFT))),
-                "col/key:0:shiftdown".into()
-            )
-        );
-        assert_eq!(
-            Step::parse("col/state"),
-            Step::Columns(ColumnsStep::Say, "col/state".into())
-        );
+        // A step of a view the app does not have does nothing.
+        for gone in ["board", "list", "columns", "col/state", "sortname"] {
+            assert_eq!(Step::parse(gone), Step::Nothing, "{gone}");
+        }
     }
 
     #[test]
     fn redrawing_follows_the_step() {
-        assert!(Step::parse("board").redraws());
+        assert!(Step::parse("sidebar").redraws());
         assert!(Step::parse("whatever").redraws());
         assert!(Step::parse("rightclick:1").redraws());
         assert!(Step::parse("update:launched").redraws());
-        for text in [
-            "ev:wait",
-            "ev:bogus",
-            "at:click:x",
-            "at:",
-            "htmlprobe",
-            "col/focus:0",
-        ] {
+        for text in ["ev:wait", "ev:bogus", "at:click:x", "at:", "htmlprobe"] {
             assert!(!Step::parse(text).redraws(), "{text}");
         }
     }
@@ -1727,9 +1458,7 @@ mod tests {
             }
         );
         let read = script(&[
-            ("NR_SELECT", "0:2,1:0,x,,3"),
-            ("NR_DO", "board,,ev:wait"),
-            ("NR_TYPE", "ls"),
+            ("NR_DO", "sidebar,,ev:wait"),
             ("NR_SNAPSHOT_DIR", "/tmp/shots"),
             ("NR_SNAPSHOT_AFTER", "7.5"),
             ("NR_BLOCK", "3"),
@@ -1739,12 +1468,7 @@ mod tests {
             ("NR_TERM_REFER", "term|a.png||b.png"),
             ("NR_TERM_TYPE", "0:4:\u{3}:c;bad;12:2:œ:q"),
         ]);
-        assert_eq!(read.selections, [Some((0, 2)), Some((1, 0)), None, None]);
-        assert_eq!(
-            read.steps,
-            [Step::View(View::Board), Step::Event(Event::Wait)]
-        );
-        assert_eq!(read.typed.as_deref(), Some("ls"));
+        assert_eq!(read.steps, [Step::Sidebar, Step::Event(Event::Wait)]);
         assert_eq!(
             read.picture_path("window.png").as_deref(),
             Some("/tmp/shots/window.png")
@@ -1797,86 +1521,44 @@ mod tests {
     }
 
     #[test]
-    fn selections_then_steps_half_a_second_apart() {
+    fn steps_run_half_a_second_apart() {
         let script = script(&[
-            ("NR_SELECT", "0:1,bad,2:3"),
-            ("NR_DO", "board,list"),
+            ("NR_DO", "sidebar,settings"),
             ("NR_SNAPSHOT_DIR", "/x"),
-            ("NR_SNAPSHOT_AFTER", "5"),
+            ("NR_SNAPSHOT_AFTER", "0.6"),
+            ("NR_TRACE", "1"),
         ]);
         assert_eq!(
             timeline(&script, 10.0),
             [
-                (0.2, Due::Select(0, 1)),
-                (3.2, Due::Select(2, 3)),
-                // After every selection's turn, the bad one's too: 0.4 + 3 × 1.5.
-                (4.9, Due::Step(Step::View(View::Board))),
-                (5.0, Due::Window),
-                (5.4, Due::Step(Step::View(View::List))),
+                (0.4, Due::Step(Step::Sidebar)),
+                (0.6, Due::Window),
+                (0.9, Due::Step(Step::Settings)),
+                (1.0, Due::Trace),
             ]
         );
     }
 
     #[test]
-    fn typing_follows_each_selection() {
-        let script = script(&[
-            ("NR_SELECT", "0:0"),
-            ("NR_TYPE", "ls"),
-            ("NR_TYPE2", "pwd"),
-            ("NR_TRACE", "1"),
-        ]);
-        let seen = timeline(&script, 10.0);
-        assert_eq!(seen[0], (0.2, Due::Select(0, 0)));
-        assert_eq!(seen[1], (1.0, Due::Trace));
-        assert_eq!(
-            seen[2],
-            (
-                1.2,
-                Due::Type {
-                    words: "ls".into(),
-                    first: true
-                }
-            )
-        );
-        assert_eq!(
-            seen[3],
-            (
-                3.2,
-                Due::Type {
-                    words: "pwd".into(),
-                    first: false
-                }
-            )
-        );
-        assert_eq!(seen.len(), 4);
-    }
-
-    #[test]
     fn a_held_step_keeps_the_rest_waiting() {
-        let script = script(&[("NR_DO", "board,list")]);
+        let script = script(&[("NR_DO", "sidebar,settings")]);
         let mut plan: Plan<&str> = Plan::new(&script);
         assert_eq!(plan.elapsed(0.0), None, "the window has not opened");
         assert_eq!(plan.next(0.0), Next::Wait(0.4));
-        assert_eq!(
-            plan.next(0.4),
-            Next::Now(Due::Step(Step::View(View::Board)))
-        );
+        assert_eq!(plan.next(0.4), Next::Now(Due::Step(Step::Sidebar)));
         plan.hold(true);
         plan.after(0.4, 0.1, Due::Later("look"));
         assert_eq!(plan.next(0.5), Next::Now(Due::Later("look")));
         // The next step was due at 0.9; while held, it is rechecked every 50 ms.
         assert!(matches!(plan.next(0.9), Next::Wait(wait) if (wait - HELD_LOOK).abs() < 1e-9));
         plan.hold(false);
-        assert_eq!(
-            plan.next(0.96),
-            Next::Now(Due::Step(Step::View(View::List)))
-        );
+        assert_eq!(plan.next(0.96), Next::Now(Due::Step(Step::Settings)));
         assert_eq!(plan.next(1.0), Next::Over);
         assert_eq!(plan.elapsed(1.0), Some(1.0));
     }
 
     #[test]
-    fn the_columns_settle_after_three_equal_looks() {
+    fn a_view_settles_after_three_equal_looks() {
         let mut settle = Settle::default();
         assert_eq!(
             settle.look("a".into(), true),
@@ -1898,22 +1580,6 @@ mod tests {
             "at most thirty looks"
         );
         assert!(said[..29].iter().all(Option::is_none));
-        assert_eq!(
-            columns_line(319.6, 960.0, 1279.4),
-            "columns\toffset 320 of 319\twidth 1279"
-        );
-        assert_eq!(
-            columns_line(0.0, 1200.0, 800.0),
-            "columns\toffset 0 of 0\twidth 800"
-        );
-        assert_eq!(
-            board_line(2, 79.6, 736.0, 1500.4),
-            "board\tcolumns 2\toffset 80 of 764\theight 1500"
-        );
-        assert_eq!(
-            board_line(6, 0.0, 736.0, 736.0),
-            "board\tcolumns 6\toffset 0 of 0\theight 736"
-        );
         assert_eq!(
             scrolled_line(80.4, 728.0, 1906.6),
             "scrolled\toffset 80 of 1179\theight 1907"
@@ -1938,124 +1604,97 @@ mod tests {
 
     fn window() -> Window {
         Window {
-            view: View::List,
-            tabs: vec![("workspace".into(), 0), ("Notes".into(), 0)],
+            tabs: vec![("workspace".into(), 0), ("Notes".into(), 3)],
             active: 1,
             back: true,
             forward: false,
             settings_tab: -1,
+            sidebar_hidden: false,
             opened: Some("tone.wav".into()),
             fills: false,
             opened_key: "3:1:tone.wav:false".into(),
-            header: vec!["Name".into(), "Kind".into(), "sort Name ascending".into()],
-            cards: vec!["Assets".into(), "tone.wav".into()],
-            card_selected: Some("tone.wav".into()),
-            card_focused: Some("Assets".into()),
         }
     }
 
     #[test]
     fn observe_merges_the_views_probe() {
         let probe = Probe {
-            folder: View::List,
             rows: vec!["Assets".into(), "tone.wav".into()],
             selected: vec!["tone.wav".into()],
             expanded: vec!["Assets".into()],
-            keys: "ListTableView".into(),
+            keys: "KitList".into(),
+            file: "DetailsView".into(),
+            beside: true,
             ..Probe::default()
         };
         assert_eq!(
             observe_line(&window(), &probe),
-            "observe\t{\"active\":1,\"back\":true,\"beside\":false,\"card\":\"\",\"dialog\":\"\",\"expanded\":[\"Assets\"],\
-             \"file\":\"\",\"forward\":false,\"header\":[\"Name\",\"Kind\",\"sort Name ascending\"],\"keys\":\"ListTableView\",\
-             \"menus\":[],\"opened\":\"\",\"renaming\":false,\"rows\":[\"Assets\",\"tone.wav\"],\"selected\":[\"tone.wav\"],\
-             \"tabs\":[\"workspace\",\"Notes\"],\"view\":\"list\"}"
+            "observe\t{\"active\":1,\"back\":true,\"beside\":true,\"dialog\":\"\",\"expanded\":[\"Assets\"],\
+             \"file\":\"DetailsView\",\"fills\":false,\"forward\":false,\"keys\":\"KitList\",\"menus\":[],\
+             \"opened\":\"tone.wav\",\"renaming\":false,\"rows\":[\"Assets\",\"tone.wav\"],\
+             \"selected\":[\"tone.wav\"],\"sidebar\":true,\"tabs\":[\"workspace\",\"Notes\"],\"view\":\"drive\"}"
         );
-        // The core supplies a board's cards; an open menu has focus; a file filling the tab hides
-        // the folder.
-        let board = Probe {
-            folder: View::Board,
-            menus: vec![vec!["Close tab".into()]],
-            keys: "BoardCanvas".into(),
-            ..Probe::default()
-        };
-        let seen: serde_json::Value =
-            serde_json::from_str(observe_line(&window(), &board).split_once('\t').unwrap().1)
-                .unwrap();
-        assert_eq!(seen["rows"], serde_json::json!(["Assets", "tone.wav"]));
-        assert_eq!(seen["selected"], serde_json::json!(["tone.wav"]));
-        assert_eq!(
-            (
-                seen["card"].as_str(),
-                seen["keys"].as_str(),
-                seen["header"].as_array().map(Vec::len)
-            ),
-            (Some("Assets"), Some("menu"), Some(0))
-        );
-        let filled = Window {
+        // An open menu has the keys. A sidebar put away shows no rows, and Settings is its own
+        // view.
+        let hidden = Window {
+            sidebar_hidden: true,
             fills: true,
             ..window()
         };
-        let columns = Probe {
-            folder: View::Columns,
-            columns: 3,
-            selected: vec!["a".into(), String::new()],
-            rows: vec!["x".into()],
+        let settings = Probe {
+            menus: vec![vec!["Close tab".into()]],
+            renaming: true,
             settings: true,
-            ..Probe::default()
+            ..probe
         };
         let seen: serde_json::Value =
-            serde_json::from_str(observe_line(&filled, &columns).split_once('\t').unwrap().1)
+            serde_json::from_str(observe_line(&hidden, &settings).split_once('\t').unwrap().1)
                 .unwrap();
         assert_eq!(
             (
-                seen["opened"].as_str(),
                 seen["view"].as_str(),
-                seen["rows"].as_array().map(Vec::len)
+                seen["keys"].as_str(),
+                seen["sidebar"].as_bool(),
+                seen["fills"].as_bool(),
+                seen["renaming"].as_bool(),
             ),
-            (Some("tone.wav"), Some("settings"), Some(0))
+            (
+                Some("settings"),
+                Some("menu"),
+                Some(false),
+                Some(true),
+                Some(false)
+            )
         );
-        let seen: serde_json::Value = serde_json::from_str(
-            observe_line(&window(), &columns)
-                .split_once('\t')
-                .unwrap()
-                .1,
-        )
-        .unwrap();
-        assert_eq!(
-            (seen["header"].clone(), seen["selected"].clone()),
-            (serde_json::json!(["3 columns"]), serde_json::json!(["a"]))
-        );
+        for tree in ["rows", "selected", "expanded"] {
+            assert_eq!(seen[tree], serde_json::json!([]), "{tree}");
+        }
+        assert_eq!(seen["menus"], serde_json::json!([["Close tab"]]));
     }
 
     #[test]
     fn the_state_line() {
         let probe = Probe {
-            folder: View::List,
-            said: "list 2 rows; selected tone.wav; open ".into(),
+            said: "tree 2 rows; selected tone.wav".into(),
             over: "".into(),
-            keys: "ListTableView".into(),
+            keys: "KitList".into(),
             ..Probe::default()
         };
         assert_eq!(
             state_line(&window(), &probe),
-            "state\tview 1\ttabs 1/2 [workspace:0|Notes:0]\thistory b-\tsettings -1\topened 3:1:tone.wav:false fills false\
-             \tselected {list 2 rows; selected tone.wav; open }\tover []\tkeys ListTableView"
+            "state\ttabs 1/2 [workspace:0|Notes:3]\thistory b-\tsettings -1\tsidebar shown\
+             \topened 3:1:tone.wav:false fills false\tselected {tree 2 rows; selected tone.wav}\tover []\tkeys KitList"
         );
-        let board = Probe {
-            folder: View::Board,
-            keys: "none".into(),
-            ..Probe::default()
-        };
         let line = state_line(
             &Window {
                 opened_key: String::new(),
+                sidebar_hidden: true,
                 ..window()
             },
-            &board,
+            &probe,
         );
         assert!(
-            line.contains("\topened - fills false\tselected {board tone.wav}\t"),
+            line.contains("\tsidebar hidden\topened - fills false\t"),
             "{line}"
         );
     }

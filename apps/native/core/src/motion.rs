@@ -82,12 +82,6 @@ pub const FRAME_SECONDS: f64 = 1.0 / 60.0;
 pub const MOVE_FRAME_SECONDS: f64 = 1.0 / 120.0;
 /// How often a player's controls update to follow the playing clip.
 pub const FOLLOW_SECONDS: f64 = 1.0 / 30.0;
-/// How long the board's zoom label takes to fade in or out.
-pub const ZOOM_HUD_FADE_MS: f64 = 150.0;
-/// How long the zoom label stays after the last zoom step.
-pub const ZOOM_HUD_HOLD_MS: f64 = 900.0;
-/// How far, in points, the zoom label drops as it appears and rises as it leaves.
-pub const ZOOM_HUD_RISE: f64 = 4.0;
 
 /// The animated state of an entering or exiting element at one moment.
 #[derive(Clone, Copy, Debug, PartialEq)]

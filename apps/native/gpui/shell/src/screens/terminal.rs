@@ -1,4 +1,4 @@
-//! A terminal, filling the tab, beside its column, or as one of several tiles (`terminals`). It
+//! A terminal, filling the tab, beside the sidebar, or as one of several tiles (`terminals`). It
 //! draws the core's frame of the grid with the rest of the window, as Zed's terminal element
 //! does: cell backgrounds and lines as quads, and each run of text set in the terminal font by
 //! GPUI's text system with every glyph on its cell. It forwards input to the core: keys,

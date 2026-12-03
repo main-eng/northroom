@@ -1,17 +1,16 @@
 //! The rename field over a row, built on the controls' field. It has no background or border;
 //! the name sits in the row's font 5 pt in, fully selected, in the selected row's colour with
 //! the accent behind selected text. The core places it (the `rename` rect of
-//! `nr_list_row_layout` and `nr_column_row_layout`).
+//! `nr_list_row_layout`).
 //!
-//! Return, or losing focus, hands the name to the core (`nr_folder_rename` in the list,
-//! `nr_column_rename` in a column), which trims it and ignores an unchanged or blank name
-//! (`renamed_title`). Escape cancels.
+//! Return, or losing focus, hands the name to the core (`nr_folder_rename`), which trims it
+//! and ignores an unchanged or blank name (`renamed_title`). Escape cancels.
 
 use crate::controls::input::{Command, Committed, Field, Ground, Keys};
 use crate::core::{c, frame, text};
 use crate::theme::{Face, Token};
 use gpui::{AppContext, Bounds, Context, Entity, Pixels, Subscription, Window};
-use northroom_core::ffi::{NrText, nr_column_rename, nr_folder_rename};
+use northroom_core::ffi::{NrText, nr_folder_rename};
 use northroom_core::menus::ffi::{NrEffect, NrMenuEffect, nr_refused};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -46,32 +45,11 @@ impl Said {
     }
 }
 
-/// Which file is being renamed, as the FFI identifies it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Renamed {
-    /// The file with `id` in `column`'s folder (`nr_folder_rename`), used by the list.
-    File { column: usize, id: String },
-    /// Row `row` of column `column` (`nr_column_rename`).
-    Row { column: usize, row: usize },
-}
-
-impl Renamed {
-    /// Sends the typed name to the core.
-    fn commit(&self, typed: &str) -> Said {
-        let typed = c(typed);
-        let refusal = match self {
-            Renamed::File { column, id } => {
-                let id = c(id);
-                // SAFETY: NUL-terminated strings.
-                unsafe { nr_folder_rename(*column, id.as_ptr(), typed.as_ptr()) }
-            }
-            // SAFETY: a NUL-terminated title.
-            Renamed::Row { column, row } => unsafe {
-                nr_column_rename(*column, *row, typed.as_ptr())
-            },
-        };
-        Said::refused(&refusal)
-    }
+/// Renames the file with `id` as `typed` (`nr_folder_rename`).
+fn rename_file(id: &str, typed: &str) -> Said {
+    let (id, typed) = (c(id), c(typed));
+    // SAFETY: NUL-terminated strings.
+    Said::refused(&unsafe { nr_folder_rename(id.as_ptr(), typed.as_ptr()) })
 }
 
 /// How a rename ended.
@@ -91,11 +69,10 @@ pub struct Rename {
 }
 
 impl Rename {
-    /// Starts renaming `title`, the name of file `id`, sent to the core as `renamed` says.
-    /// `ended` runs once, when the rename commits or is cancelled.
+    /// Starts renaming `title`, the name of file `id`. `ended` runs once, when the rename
+    /// commits or is cancelled.
     pub fn begin<V: 'static>(
         id: &str,
-        renamed: Renamed,
         title: &str,
         window: &mut Window,
         cx: &mut Context<V>,
@@ -110,7 +87,11 @@ impl Rename {
             field.editing.select_all();
             field
         });
-        let (ended, renamed, done) = (Rc::new(ended), Rc::new(renamed), Rc::new(Cell::new(false)));
+        let (ended, renamed, done) = (
+            Rc::new(ended),
+            Rc::new(id.to_owned()),
+            Rc::new(Cell::new(false)),
+        );
         let on_command = {
             let (ended, renamed, done) = (ended.clone(), renamed.clone(), done.clone());
             cx.subscribe_in(
@@ -119,7 +100,7 @@ impl Rename {
                 move |view, field, command: &Command, window, cx| {
                     let end = match command {
                         Command::Return => {
-                            Ended::Committed(renamed.commit(&field.read(cx).editing.content))
+                            Ended::Committed(rename_file(&renamed, &field.read(cx).editing.content))
                         }
                         Command::Escape => Ended::Cancelled,
                         Command::Tab | Command::BackTab => return,
@@ -136,7 +117,12 @@ impl Rename {
             window,
             move |view, _, typed: &Committed, window, cx| {
                 if !done.replace(true) {
-                    ended(view, Ended::Committed(renamed.commit(&typed.0)), window, cx);
+                    ended(
+                        view,
+                        Ended::Committed(rename_file(&renamed, &typed.0)),
+                        window,
+                        cx,
+                    );
                 }
             },
         );

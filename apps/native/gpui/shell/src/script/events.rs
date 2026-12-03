@@ -40,7 +40,7 @@ pub fn register(table: &mut Table) {
     for (event, handler) in events {
         table.answer(Route::Event(event), handler);
     }
-    let kinds: [(NrScriptKind, Handler); 10] = [
+    let kinds: [(NrScriptKind, Handler); 9] = [
         (K::At, at),
         (K::Window, window_picture),
         (K::Quit, quit),
@@ -50,7 +50,6 @@ pub fn register(table: &mut Table) {
         (K::Rename, rename),
         (K::RightClick, report_right_click),
         (K::ReportMenus, report_menus),
-        (K::SaveMenus, save_menus),
     ];
     for (kind, handler) in kinds {
         table.answer(Route::Kind(kind), handler);
@@ -399,12 +398,6 @@ fn report_right_click(
 
 fn report_menus(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
     say_menus(&step.text, &step.name, window, cx);
-    Answer::Done
-}
-
-fn save_menus(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
-    let frames = workspace(window).read(cx).overlay.menu_frames(cx);
-    menu_pictures(&frames, &step.text, window, cx);
     Answer::Done
 }
 

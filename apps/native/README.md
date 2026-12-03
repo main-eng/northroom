@@ -28,6 +28,9 @@ they can't check are in ADR-0010.
 ## Debugging
 
 - `NR_SNAPSHOT_DIR=<folder>` saves a picture of the window.
+- `NR_DO=<steps>` runs check steps in order (`core/src/script.rs`), for example
+  `at:click:Notes,sidebar,ev:observe`: a click on the tree's row, the sidebar put away, and
+  what the window shows as one line of JSON.
 - `NR_KEEPERS=<folder>` gives a check's sessions keepers, listening in that folder. Keep its
   path short, and end the sessions when the check is done: they outlive the app.
 - `NR_AUTOPLAY=1` starts playback.

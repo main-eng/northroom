@@ -1,6 +1,6 @@
 //! A file with no dedicated view, shown the way Finder's Quick Look shows it. The core decides
 //! what shows and where (`nr_details_load`, `details_layout`). A picture, video or sound shows
-//! alone, as large as the pane allows, beside its column or filling the tab (on black,
+//! alone, as large as the pane allows, beside the sidebar or filling the tab (on black,
 //! `NrWindowLayout::details_fills`). Any other file shows its system thumbnail or kind glyph
 //! above its name, kind and size.
 //!
@@ -160,9 +160,10 @@ impl Screen for Details {
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut Context<Self>) {
-        if self.frame != frame || self.fills != laid.details_fills {
+        let fills = !laid.beside;
+        if self.frame != frame || self.fills != fills {
             self.frame = frame;
-            self.fills = laid.details_fills;
+            self.fills = fills;
             cx.notify();
         }
     }

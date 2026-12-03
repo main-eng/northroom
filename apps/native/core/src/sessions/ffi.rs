@@ -117,7 +117,7 @@ fn running_listed(listed: Listed) -> Vec<Running> {
     .unwrap_or_default()
 }
 
-/// A row of the sessions list beside the columns.
+/// A row of the sidebar's sessions list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedSession {
     /// The terminal file's id.
@@ -130,31 +130,21 @@ pub struct ListedSession {
     pub activity: u32,
     /// The active tab shows it.
     pub shown: bool,
-    /// The column of the active tab whose list holds its row (`Columns::session_column`).
-    pub column: usize,
 }
 
-/// Every open terminal's session, as the columns' sessions lists show them (`sessions::listed`),
-/// each in the column of its folder: shells waiting at their prompt too, since no folder lists
-/// a terminal file and its row is the way back to one.
+/// Every open terminal's session, as the sidebar's sessions list shows them
+/// (`sessions::listed`): shells waiting at their prompt too, since no folder lists a terminal
+/// file and its row is the way back to one.
 pub fn listed_sessions() -> Vec<ListedSession> {
     let running = running_for_devices();
     let listed = sessions::listed(&running);
-    let (shown, places) = with_columns(|columns| {
-        let places: Vec<usize> = listed
-            .iter()
-            .map(|session| columns.session_column(&session.id))
-            .collect();
-        (columns.tab_terminal_ids(columns.active_tab()), places)
-    })
-    .unwrap_or_default();
+    let shown =
+        with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
     listed
         .into_iter()
-        .zip(places)
-        .map(|(session, column)| {
+        .map(|session| {
             let state = crate::ffi::running_session(&session.id);
             ListedSession {
-                column,
                 id: session.id.clone(),
                 words: sessions::heading_of(session),
                 logo: state.as_ref().map_or("", |state| state.logo()),
@@ -165,24 +155,21 @@ pub fn listed_sessions() -> Vec<ListedSession> {
         .collect()
 }
 
-/// Shows the session of terminal file `id`, as a press on its row in the list does
-/// (`Columns::show_session`). A session whose file has gone is not shown, and says why in the
-/// log.
-/// The share of a column its sessions list may take (`window::sessions_list_height`).
+/// The share of the sidebar its sessions list may take (`window::sessions_list_height`).
 pub fn sessions_share() -> f64 {
     with_columns(|columns| columns.sessions_share()).unwrap_or(crate::window::SESSIONS_SHARE)
 }
 
-/// Sets that share as the line above a list is dragged, and keeps it when the drag ends
+/// Sets that share as the line above the list is dragged, and keeps it when the drag ends
 /// (`keep`).
 pub fn set_sessions_share(share: f64, keep: bool) {
     with_columns(|columns| columns.set_sessions_share(share, keep));
 }
 
+/// Shows the session `id`, as a press on its row in the sessions list does
+/// (`Columns::show_session`). A session that has ended is not shown.
 pub fn show_listed_session(id: &str) {
-    if let Some(Err(error)) = with_columns(|columns| columns.show_session(id)) {
-        eprintln!("the session was not shown: {error}");
-    }
+    with_columns(|columns| columns.show_session(id));
     crate::ffi::watch_open_columns();
 }
 

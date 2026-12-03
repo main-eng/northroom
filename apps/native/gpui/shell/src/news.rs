@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Asks the UI thread to draw again.
 static WAKE: OnceLock<UnboundedSender<()>> = OnceLock::new();
-/// A listed folder changed on disk; the columns relist before the next draw.
+/// A listed folder changed on disk; the tree relists before the next draw.
 static REFRESH: AtomicBool = AtomicBool::new(false);
 /// The core has news; its effects are taken on the next draw.
 static WOKEN: AtomicBool = AtomicBool::new(false);

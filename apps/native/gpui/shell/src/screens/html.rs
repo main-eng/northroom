@@ -1,5 +1,5 @@
-//! An HTML file on the drive, run as a live page. Selected, it runs beside the columns; opened,
-//! it fills the tab. Only its own folder is served and the network is closed
+//! An HTML file on the drive, run as a live page. It runs beside the sidebar, or fills the
+//! tab when the sidebar is put away. Only its own folder is served and the network is closed
 //! (`webhost::HtmlPage`). When the file, or a folder file the page read, changes on disk, the
 //! page reloads (the core's `page::watch`). A database the page queried (`window.__nr.sql`) is
 //! different: when something else changes it, the page stays and is notified.

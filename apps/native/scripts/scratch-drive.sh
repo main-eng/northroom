@@ -4,7 +4,7 @@
 # and date is identical on every run and platform.
 #
 # Media files are checked in under drive-media because each ffmpeg version writes different
-# bytes, and the list view shows file sizes. Made with ffmpeg 8.0.1 from lavfi sources:
+# bytes, and a file's details show its size. Made with ffmpeg 8.0.1 from lavfi sources:
 #   gradient.png  gradients=s=1280x720:c0=0x1e88e5:c1=0xe53935:x0=0:y0=0:x1=1280:y1=720:seed=7
 #   portrait.png  gradients=s=800x1000:c0=0x43a047:c1=0xfdd835:x0=0:y0=0:x1=800:y1=1000:seed=7
 #   chart.jpg     testsrc2=s=1024x576

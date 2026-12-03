@@ -1,10 +1,9 @@
 //! The window's boundary (ADR-0001): which views it shows and where (`window`), the title bar
-//! (`title_bar`), and row selection in the list and columns (`Columns::table_selection`).
+//! (`title_bar`), and row selection in the tree (`Columns::selection`).
 //! Returned text is borrowed UTF-8 and rows are borrowed numbers, each valid until the next
 //! call here that returns the same kind.
 
 use crate::board::Frame;
-use crate::columns::Table;
 use crate::ffi::{
     file_kind, text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText,
 };
@@ -41,31 +40,25 @@ fn rect(frame: Option<Frame>) -> NrRect {
 
 // MARK: What the window shows
 
-/// How a folder is shown; the core's `#[repr(C)]` type.
-pub use crate::columns::View as NrFolderView;
-
-/// Which drive view the window shows.
+/// What the window shows of the drive.
 #[repr(C)]
 pub struct NrShellView {
-    /// The active tab is the Settings tab, shown in the folder's place.
+    /// The active tab is the Settings tab, shown in the place of the sidebar and the open file.
     pub settings: bool,
-    pub folder: NrFolderView,
-    /// How many columns are drawn: none for a board or list, or while a file opened from them
-    /// fills the tab.
-    pub columns: usize,
+    /// The sidebar is put away (`Columns::sidebar_hidden`).
+    pub sidebar_hidden: bool,
 }
 
 #[no_mangle]
 pub extern "C" fn nr_shell_view() -> NrShellView {
     NrShellView {
         settings: crate::ffi::nr_settings_tab() >= 0,
-        folder: crate::ffi::folder_view(),
-        columns: with_columns(|columns| columns.drawn_columns()).unwrap_or(0),
+        sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
     }
 }
 
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another
-/// file, another tab, or the same file moving from beside its column to filling the tab). Empty
+/// file, another tab, or the same file moving from beside the sidebar to filling the tab). Empty
 /// when no file is open. It uses the file id, so two `index.html` files in different folders
 /// differ.
 #[no_mangle]
@@ -198,40 +191,31 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
     }
 }
 
-/// Window frames (`window::layout`) in points from the top-left; the columns and a file beside
-/// them are in the columns' content coordinates.
+/// Window frames (`window::layout`) in points from the top-left.
 #[repr(C)]
 pub struct NrWindowLayout {
     pub title_bar: NrRect,
-    /// Under the title bar: the list, the board, settings and onboarding.
+    /// Under the title bar: what settings and onboarding fill.
     pub content: NrRect,
-    pub columns_scroll: NrRect,
-    pub columns_content: NrRect,
-    /// Column `n` sits `n × column_width` into the columns' content and is this wide.
-    pub column_width: f64,
+    /// The sidebar, down the content's left edge.
+    pub sidebar: NrRect,
+    /// The open file: beside the sidebar, or filling the content.
     pub opened: NrRect,
-    /// The open file sits beside the columns, in their content coordinates.
+    /// The open file sits beside the sidebar.
     pub beside: bool,
-    /// The list and the board are hidden.
-    pub folder_hidden: bool,
-    pub columns_hidden: bool,
+    /// The sidebar is not drawn.
+    pub sidebar_hidden: bool,
+    /// The open file is not drawn.
     pub opened_hidden: bool,
-    /// The details pane fills the tab.
-    pub details_fills: bool,
-    /// Whether to scroll `reveal_start..reveal_end` into view after opening a column or file;
-    /// false with no columns.
-    pub reveals: bool,
-    pub reveal_start: f64,
-    pub reveal_end: f64,
 }
 
-/// Lays out a `width` × `height` window with `columns` columns, the open file in view `opened`
-/// (as `NrOpenedView::view`), and settings when shown.
+/// Lays out a `width` × `height` window with the sidebar shown or put away, the open file in
+/// view `opened` (as `NrOpenedView::view`), and settings when shown.
 #[no_mangle]
 pub extern "C" fn nr_window_layout(
     width: f64,
     height: f64,
-    columns: usize,
+    sidebar_hidden: bool,
     opened: NrOpenedViewKind,
     settings: bool,
 ) -> NrWindowLayout {
@@ -239,27 +223,19 @@ pub extern "C" fn nr_window_layout(
         width,
         height,
         crate::window::Holds {
-            columns,
+            sidebar_hidden,
             opened: view_of(opened),
             settings,
         },
     );
-    let (reveal_start, reveal_end) = laid.reveal.unwrap_or((0.0, 0.0));
     NrWindowLayout {
         title_bar: rect(Some(laid.title_bar)),
         content: rect(Some(laid.content)),
-        columns_scroll: rect(Some(laid.columns_scroll)),
-        columns_content: rect(Some(laid.columns_content)),
-        column_width: laid.column_width,
+        sidebar: rect(Some(laid.sidebar)),
         opened: rect(Some(laid.opened)),
         beside: laid.beside,
-        folder_hidden: laid.folder_hidden,
-        columns_hidden: laid.columns_hidden,
+        sidebar_hidden: laid.sidebar_hidden,
         opened_hidden: laid.opened_hidden,
-        details_fills: laid.details_fills,
-        reveals: laid.reveal.is_some(),
-        reveal_start,
-        reveal_end,
     }
 }
 
@@ -622,23 +598,6 @@ pub extern "C" fn nr_window_button_place(index: u32) -> crate::board::ffi::NrPoi
     crate::board::ffi::NrPoint { x, y }
 }
 
-/// Positions of the list header and rows in a `width` × `height` list view
-/// (`list::header::place`).
-#[repr(C)]
-pub struct NrListPlace {
-    pub header: NrRect,
-    pub rows: NrRect,
-}
-
-#[no_mangle]
-pub extern "C" fn nr_list_place(width: f64, height: f64) -> NrListPlace {
-    let (header, rows) = crate::list::header::place(width, height);
-    NrListPlace {
-        header: rect(Some(header)),
-        rows: rect(Some(rows)),
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     use crate::window::title_bar::Control;
@@ -688,9 +647,9 @@ pub unsafe extern "C" fn nr_title_bar_tooltip(
     lend(words)
 }
 
-// MARK: The rows of the list and of the columns
+// MARK: The rows of the tree
 
-/// A table's rows, top first, borrowed until the next call here that returns rows.
+/// The tree's rows, top first, borrowed until the next call here that returns rows.
 #[repr(C)]
 pub struct NrRows {
     pub rows: *const usize,
@@ -710,14 +669,8 @@ fn lend_rows(rows: Vec<usize>, focus: Option<usize>) -> NrRows {
     }
 }
 
-/// Maps a shell table number to a table: -1 for the list, otherwise a column number.
-pub(crate) fn table(table: i64) -> Table {
-    usize::try_from(table).map_or(Table::List, Table::Column)
-}
-
-/// Runs a selection change; in a column it may open or close the columns after it.
+/// Runs a selection change, which may show a file beside the sidebar.
 fn changing<T: Default>(
-    table: Table,
     change: impl FnOnce(&mut crate::columns::Columns) -> crate::workspace::DriveResult<T>,
 ) -> T {
     let changed = with_columns(|columns| {
@@ -726,17 +679,13 @@ fn changing<T: Default>(
             T::default()
         })
     });
-    if matches!(table, Table::Column(_)) {
-        watch_open_columns();
-    }
     changed.unwrap_or_default()
 }
 
-/// The table's selected rows and focus row.
+/// The tree's selected rows and focus row.
 #[no_mangle]
-pub extern "C" fn nr_rows_selected(table_number: i64) -> NrRows {
-    let selected =
-        with_columns(|columns| columns.table_selection(table(table_number))).unwrap_or_default();
+pub extern "C" fn nr_rows_selected() -> NrRows {
+    let selected = with_columns(|columns| columns.selection()).unwrap_or_default();
     lend_rows(selected.rows, selected.focus)
 }
 
@@ -755,13 +704,13 @@ pub enum NrDropPlace {
     Folder,
     /// To the running terminal at the row.
     Terminal,
-    /// Into the shown folder, or the column's own.
+    /// Into the drive's own folder.
     Shown,
 }
 
-/// Where a drag of the list's own rows `ids` (one per line) lands over `row` of the last loaded
-/// list (-1 for empty space or between rows), per `list::moves::drop_place`. An "Empty folder"
-/// placeholder row counts as empty space.
+/// Where a drag of the tree's own rows `ids` (one per line) lands over `row` of the tree as
+/// last loaded (-1 for empty space or between rows), per `list::moves::drop_place`. An "Empty
+/// folder" placeholder row counts as empty space.
 ///
 /// # Safety
 /// `ids` must point to a NUL-terminated string.
@@ -790,7 +739,7 @@ pub unsafe extern "C" fn nr_list_drop_place(ids: *const c_char, row: i64) -> NrD
             takes_references: *takes_references,
         });
     let place = with_columns(|columns| {
-        // Both branches read the same columns, but only one runs.
+        // Both branches read the same drive, but only one runs.
         let columns = std::cell::RefCell::new(columns);
         drop_place(
             &ids,
@@ -807,43 +756,23 @@ pub unsafe extern "C" fn nr_list_drop_place(ids: *const c_char, row: i64) -> NrD
     }
 }
 
-/// Handles a click released on `row` (-1 for the space below the rows) with `held` modifiers
-/// (`menus::COMMAND`…); ⇧, ⌘ and Control choose how it selects (`row_pointer`). The shell then
-/// shows the selection; in a column it may have opened a folder or file.
+/// Handles a click released on `row` of the tree (-1 for the space below the rows) with `held`
+/// modifiers (`menus::COMMAND`…); ⇧, ⌘ and Control choose how it selects (`row_pointer`). The
+/// shell then shows the selection; one file selected alone shows beside the sidebar.
 #[no_mangle]
-pub extern "C" fn nr_rows_press(table_number: i64, row: i64, held: u32) {
+pub extern "C" fn nr_rows_press(row: i64, held: u32) {
     use crate::menus::{COMMAND, CONTROL, SHIFT};
-    let table = table(table_number);
     let mode =
         crate::list::row_pointer::mode(held & SHIFT != 0, held & COMMAND != 0, held & CONTROL != 0);
-    changing(table, |columns| {
-        columns.press_row(table, usize::try_from(row).ok(), mode)
-    });
-}
-
-/// Selects `count` rows directly (`rows`), as a check does.
-///
-/// # Safety
-/// `rows` must point to `count` values, or be null when `count` is 0.
-#[no_mangle]
-pub unsafe extern "C" fn nr_rows_set(table_number: i64, rows: *const usize, count: usize) {
-    let rows: Vec<usize> = if count == 0 {
-        Vec::new()
-    } else {
-        // SAFETY: the caller passes `count` values.
-        unsafe { std::slice::from_raw_parts(rows, count) }.to_vec()
-    };
-    let table = table(table_number);
-    changing(table, |columns| columns.set_rows(table, &rows));
+    changing(|columns| columns.press_row(usize::try_from(row).ok(), mode));
 }
 
 /// The items a drag starting on `row` carries (`Columns::pick_up_rows`); none when nothing may
 /// be dragged. The shell then shows the selection, which pick-up may have changed.
 #[no_mangle]
-pub extern "C" fn nr_rows_pick_up(table_number: i64, row: usize) -> NrRows {
-    let table = table(table_number);
+pub extern "C" fn nr_rows_pick_up(row: usize) -> NrRows {
     lend_rows(
-        with_columns(|columns| columns.pick_up_rows(table, row)).unwrap_or_default(),
+        with_columns(|columns| columns.pick_up_rows(row)).unwrap_or_default(),
         None,
     )
 }
@@ -851,28 +780,12 @@ pub extern "C" fn nr_rows_pick_up(table_number: i64, row: usize) -> NrRows {
 /// Handles a right click on `row` (-1 for empty space): updates the selection and returns the
 /// rows the menu applies to, none for empty space (`Columns::context_rows`).
 #[no_mangle]
-pub extern "C" fn nr_rows_context(table_number: i64, row: i64) -> NrRows {
-    let table = table(table_number);
-    let rows = changing(table, |columns| {
-        columns.context_rows(table, usize::try_from(row).ok())
-    });
-    lend_rows(rows, None)
+pub extern "C" fn nr_rows_context(row: i64) -> NrRows {
+    let rows = with_columns(|columns| columns.context_rows(usize::try_from(row).ok()));
+    lend_rows(rows.unwrap_or_default(), None)
 }
 
-/// The menu a right click opened has closed (`Columns::end_context`).
-#[no_mangle]
-pub extern "C" fn nr_rows_context_end() {
-    with_columns(|columns| columns.end_context());
-}
-
-/// The column list commands act in: the shown folder, or a folder expanded in place that a menu
-/// or key targeted (`Columns::list_command_column`).
-#[no_mangle]
-pub extern "C" fn nr_list_command_column() -> usize {
-    with_columns(|columns| columns.list_command_column()).unwrap_or(0)
-}
-
-/// What a key in a table asks the shell to do (`NrRowKey::intent`).
+/// What a key in the tree asks the shell to do (`NrRowKey::intent`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NrRowIntent {
@@ -880,23 +793,19 @@ pub enum NrRowIntent {
     PassOn,
     /// Show the core's selection, scrolling `row` into view unless it is -1.
     Selection,
-    /// A folder expanded or collapsed in place; reload the list.
+    /// A folder opened or closed in place; reload the tree.
     Reload,
     /// Open `row`.
     Open,
-    /// Show the parent of the shown folder.
-    OpenParent,
     /// Rename `row`.
     Rename,
     /// ⌘⌫ or Delete: the shell trashes the selected files immediately, without confirmation,
-    /// via `menus::ffi::nr_drive_edit(NrDriveEdit::Trash, table)`, and shows the result.
+    /// via `menus::ffi::nr_drive_edit(NrDriveEdit::Trash)`, and shows the result.
     Trash,
-    /// Column `row` takes the keyboard.
-    Column,
 }
 
-/// The result of a key in a table (`row_keys`). A `row` of -1 with `Open`, `Rename` or `Column`
-/// does nothing.
+/// The result of a key in the tree (`row_keys`). A `row` of -1 with `Open` or `Rename` does
+/// nothing.
 #[repr(C)]
 pub struct NrRowKey {
     pub intent: NrRowIntent,
@@ -922,70 +831,43 @@ fn key_of(press: NrKeyPress) -> crate::list::row_keys::Key {
     }
 }
 
-/// Handles a key in a table: the list (-1) or a column. Selection changes happen here; what the
-/// shell must do is returned.
+/// Handles a key in the tree. Selection changes happen here; what the shell must do is
+/// returned.
 #[no_mangle]
-pub extern "C" fn nr_rows_key(table_number: i64, press: NrKeyPress) -> NrRowKey {
-    use crate::list::row_keys::{column_intent, list_intent, Intent};
-    let table = table(table_number);
+pub extern "C" fn nr_rows_key(press: NrKeyPress) -> NrRowKey {
+    use crate::list::row_keys::{list_intent, Intent};
     let held = crate::page::keys::held(press.held);
-    let key = key_of(press);
-    let intent = match table {
-        Table::List => list_intent(key, held),
-        Table::Column(_) => column_intent(key, held),
-    };
     let answer = NrRowKey::answer;
-    let focus = || with_columns(|columns| columns.table_selection(table).focus).flatten();
-    match intent {
+    let focus = || with_columns(|columns| columns.selection().focus).flatten();
+    match list_intent(key_of(press), held) {
         None => answer(NrRowIntent::PassOn, None),
         Some(Intent::Move(direction, reach)) => {
-            let to = changing(table, |columns| {
-                columns.step_rows(
-                    table,
-                    direction,
-                    reach == crate::list::row_keys::Reach::Range,
-                )
-            });
+            let range = reach == crate::list::row_keys::Reach::Range;
+            let to = changing(|columns| columns.step_rows(direction, range));
             answer(NrRowIntent::Selection, to)
         }
         Some(Intent::Clear) => {
-            changing(table, |columns| columns.clear_rows(table));
+            changing(|columns| columns.clear_rows());
             answer(NrRowIntent::Selection, None)
         }
         Some(Intent::SelectAll) => {
-            changing(table, |columns| columns.select_all_rows(table));
-            answer(NrRowIntent::Selection, None)
-        }
-        Some(Intent::Expand | Intent::Collapse) if table != Table::List => {
+            changing(|columns| columns.select_all_rows());
             answer(NrRowIntent::Selection, None)
         }
         Some(step @ (Intent::Expand | Intent::Collapse)) => match focus() {
-            Some(row) => step_list_row(table, row, step),
+            Some(row) => step_list_row(row, step),
             None => answer(NrRowIntent::Selection, None),
         },
         Some(Intent::Open) => answer(NrRowIntent::Open, focus()),
-        Some(Intent::OpenParent) if table == Table::List => answer(NrRowIntent::OpenParent, None),
-        Some(Intent::OpenParent) => answer(NrRowIntent::Selection, None),
         Some(Intent::Rename) => answer(
             NrRowIntent::Rename,
-            with_columns(|columns| columns.rename_row(table)).flatten(),
+            with_columns(|columns| columns.rename_row()).flatten(),
         ),
         Some(Intent::Delete) => answer(NrRowIntent::Trash, None),
         Some(Intent::TypeAhead(letter)) => answer(
             NrRowIntent::Selection,
-            changing(table, |columns| {
-                columns.type_ahead(table, letter, std::time::Instant::now())
-            }),
+            changing(|columns| columns.type_ahead(letter, std::time::Instant::now())),
         ),
-        Some(step @ (Intent::PreviousColumn | Intent::NextColumn)) => match table {
-            Table::Column(column) => answer(
-                NrRowIntent::Column,
-                changing(table, |columns| {
-                    columns.step_column(column, step == Intent::PreviousColumn)
-                }),
-            ),
-            Table::List => answer(NrRowIntent::Selection, None),
-        },
     }
 }
 
@@ -998,9 +880,9 @@ impl NrRowKey {
     }
 }
 
-/// → or ← (`step`) on the list's focused `row`: expands or collapses a folder, or moves focus
-/// to its child or parent.
-fn step_list_row(table: Table, row: usize, step: crate::list::row_keys::Intent) -> NrRowKey {
+/// → or ← (`step`) on the tree's focused `row`: opens or closes a folder in place, or moves
+/// focus to its first file or to the folder it is in.
+fn step_list_row(row: usize, step: crate::list::row_keys::Intent) -> NrRowKey {
     use crate::columns::ListStep;
     let decided = {
         let rows = crate::app().list_rows.relock();
@@ -1013,10 +895,11 @@ fn step_list_row(table: Table, row: usize, step: crate::list::row_keys::Intent) 
     match decided {
         ListStep::Toggle(id) => {
             with_columns(|columns| columns.toggle_expanded(&id));
+            watch_open_columns();
             NrRowKey::answer(NrRowIntent::Reload, None)
         }
         ListStep::Focus(row) => {
-            changing(table, |columns| columns.focus_row(table, row));
+            changing(|columns| columns.focus_row(row));
             NrRowKey::answer(NrRowIntent::Selection, Some(row))
         }
         ListStep::Stay => NrRowKey::answer(NrRowIntent::Selection, None),
@@ -1025,7 +908,7 @@ fn step_list_row(table: Table, row: usize, step: crate::list::row_keys::Intent) 
 
 // MARK: A scroller the app draws
 
-/// A scroller the app draws itself, as the GPUI shell's list and columns do
+/// A scroller the app draws itself, as the GPUI shell's tree and sessions list do
 /// (`scroller::Scroller`): a clamped offset and an overlay scrollbar. Times are seconds on the
 /// platform's monotonic clock; frames are in window points. Free it with `nr_scroller_free`.
 pub struct NrScroller(crate::scroll::scroller::Scroller);
@@ -1244,12 +1127,14 @@ mod tests {
         }
         let workspace = Workspace::open(root.path(), metadata.path()).expect("open");
         let mut columns = Columns::open(workspace).expect("columns");
-        columns.select(0, 0).expect("First");
-        columns.select(1, 0).expect("its index.html");
+        let pages: Vec<std::path::PathBuf> = ["First", "Second"]
+            .iter()
+            .map(|folder| root.path().join(folder).join("index.html"))
+            .collect();
+        columns.go_to_path(&pages[0]).expect("the first");
         let first = opened_identity(&columns).expect("a file is open");
         let first_title = columns.opened().expect("open").title.clone();
-        columns.select(0, 1).expect("Second");
-        columns.select(1, 0).expect("its index.html");
+        columns.go_to_path(&pages[1]).expect("the second");
         let second = opened_identity(&columns).expect("a file is open");
         assert_eq!(columns.opened().expect("open").title, first_title);
         assert_ne!(first, second);

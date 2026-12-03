@@ -1,4 +1,4 @@
-//! What the mouse does to the rows of the list and of a column: which rows a press selects,
+//! What the mouse does to the rows of the tree and of the sessions list: which rows a press selects,
 //! when a press becomes a drag, and which rows the drag carries.
 //!
 //! The rules name rows by their position on screen, top first (`Selected`). Between presses a
@@ -185,6 +185,14 @@ impl Chosen {
         match crate::list::row_keys::destination(selected.focus, keys.len(), direction) {
             Some(target) => Self::of(&selected.press(keys.len(), target, mode), keys),
             None => self.clone(),
+        }
+    }
+
+    /// Nothing selected, the anchor and the focus as they were.
+    pub fn cleared(&self) -> Self {
+        Self {
+            ids: Vec::new(),
+            ..self.clone()
         }
     }
 

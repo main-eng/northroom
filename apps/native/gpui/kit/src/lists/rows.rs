@@ -1,4 +1,4 @@
-//! Pointer and key handling shared by the list and columns. A press selects on release, with
+//! Pointer and key handling for the tree's rows. A press selects on release, with
 //! ⌘, ⇧ and Control as the core decides (`nr_rows_press`). A press that moves past the core's
 //! threshold (`nr_drag_starts`) picks up the rows (`nr_rows_pick_up`). Keys, including
 //! type-to-select, go to the core (`nr_rows_key`).
@@ -17,6 +17,17 @@ struct Press {
     double: bool,
 }
 
+/// A press let go, after the core selected by it (`nr_rows_press`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Released {
+    /// The row pressed; `None` for the space below the rows.
+    pub row: Option<usize>,
+    /// The second press of a double click.
+    pub double: bool,
+    /// No key was held, so the press selected the row alone.
+    pub plain: bool,
+}
+
 /// What a key asks of the view that has it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -26,26 +37,21 @@ pub enum Key {
     Selection(Option<usize>),
     /// A folder expanded or collapsed in place; reload the list.
     Reload,
+    /// Open row `n`.
     Open(usize),
-    OpenParent,
+    /// Rename row `n`.
     Rename(usize),
+    /// Move the selection to the trash.
     Trash,
-    /// Column `n` takes the keys.
-    Column(usize),
 }
 
-/// Pointer and key state for a table: `table` is -1 for the list, otherwise a column number.
-#[derive(Debug)]
+/// The press the tree is following, until it moves far enough to drag or is let go.
+#[derive(Debug, Default)]
 pub struct Rows {
-    pub table: i64,
     press: Option<Press>,
 }
 
 impl Rows {
-    pub fn new(table: i64) -> Self {
-        Self { table, press: None }
-    }
-
     /// Records a press on `row` (-1 for the space below the rows) at `at`, with `held`
     /// modifiers (`keys::held`), until it moves or is released.
     pub fn down(&mut self, row: i64, at: Point<Pixels>, held: u32, clicks: usize) {
@@ -73,15 +79,19 @@ impl Rows {
             return None;
         }
         self.press = None;
-        Some(rows_of(&nr_rows_pick_up(self.table, press.row as usize)))
+        Some(rows_of(&nr_rows_pick_up(press.row as usize)))
     }
 
-    /// Handles release: the press selects as the core says. Returns `Some(row)` on a double
-    /// click, which opens the row; `None` when no press was followed.
-    pub fn up(&mut self) -> Option<Option<usize>> {
+    /// Handles release: the press selects as the core says. Returns what was let go; `None`
+    /// when no press was followed.
+    pub fn up(&mut self) -> Option<Released> {
         let press = self.press.take()?;
-        nr_rows_press(self.table, press.row, press.held);
-        Some((press.row >= 0 && press.double).then_some(press.row as usize))
+        nr_rows_press(press.row, press.held);
+        Some(Released {
+            row: usize::try_from(press.row).ok(),
+            double: press.double,
+            plain: press.held == 0,
+        })
     }
 
     /// Drops the followed press (a drag or menu took it).
@@ -90,17 +100,15 @@ impl Rows {
     }
 
     pub fn key(&mut self, keystroke: &Keystroke) -> Key {
-        let asked = nr_rows_key(self.table, key_press(keystroke));
+        let asked = nr_rows_key(key_press(keystroke));
         let row = usize::try_from(asked.row).ok();
         match asked.intent {
             NrRowIntent::PassOn => Key::PassOn,
             NrRowIntent::Selection => Key::Selection(row),
             NrRowIntent::Reload => Key::Reload,
             NrRowIntent::Open => row.map_or(Key::PassOn, Key::Open),
-            NrRowIntent::OpenParent => Key::OpenParent,
             NrRowIntent::Rename => row.map_or(Key::PassOn, Key::Rename),
             NrRowIntent::Trash => Key::Trash,
-            NrRowIntent::Column => row.map_or(Key::PassOn, Key::Column),
         }
     }
 }

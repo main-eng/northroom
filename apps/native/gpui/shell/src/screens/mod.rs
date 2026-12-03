@@ -1,6 +1,6 @@
 //! The window's screens. Each is its own GPUI view, placed at the frame the core lays out for it
-//! (`nr_window_layout`): the title bar, the folder as a list or board, its columns, settings, the
-//! welcome screen when no folder is chosen, and the open file in its view (`nr_opened_view`).
+//! (`nr_window_layout`): the title bar, the sidebar, settings, the welcome screen when no folder
+//! is chosen, and the open file in its view (`nr_opened_view`).
 //!
 //! A screen implements `Screen`. It reads its content from the core (`reload`), takes a frame
 //! (`place`), may take keyboard focus (`keys`) and reports its state to checks (`probe`,
@@ -12,19 +12,17 @@
 //! register its steps. To add another kind of screen, add a module here, a slot in `Workspace`
 //! and a line in `script::table`.
 
-pub mod board;
-pub mod columns;
 pub mod controls;
 pub mod deck;
 pub mod details;
 pub mod html;
-pub mod list;
 pub mod model;
 pub mod onboarding;
 pub mod page;
 pub mod page_players;
 pub mod preview;
 pub mod settings;
+pub mod sidebar;
 pub mod sound;
 pub mod source;
 pub mod table;
@@ -56,8 +54,8 @@ pub enum Ask {
         at: Point<Pixels>,
         below: bool,
     },
-    /// A folder menu, like `Menu`, for the folder in column `folder.column`. Its Open opens the
-    /// file the way the screen does, and Import copies the chosen files into that folder.
+    /// A folder menu, like `Menu`. Its Open opens the file the way the screen does, and
+    /// Import copies the chosen files into the folder the menu acts in.
     FileMenu {
         which: NrMenu,
         again: Again,
@@ -83,11 +81,9 @@ pub enum Ask {
 /// What a folder menu's Open does: open the file the menu was opened on.
 pub type Open = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The folder a folder menu acts on: its column, and what its Open does (`None` for the
-/// empty-space menu).
+/// What a folder menu's Open does (`None` for the empty-space menu).
 #[derive(Clone)]
 pub struct Folder {
-    pub column: usize,
     pub open: Option<Open>,
 }
 
@@ -102,7 +98,7 @@ pub trait Screen: Render + EventEmitter<Ask> + Sized {
     }
     /// What a check reads off the screen (`ev:observe`, `ev:state`).
     fn probe(&self, _probe: &mut Probe, _window: &Window, _cx: &App) {}
-    /// The centre of the drawn row or card titled `title`, for a check's `at:` step.
+    /// The centre of the drawn row titled `title`, for a check's `at:` step.
     fn point_of(&self, _title: &str, _cx: &App) -> Option<Point<Pixels>> {
         None
     }
@@ -210,17 +206,17 @@ pub fn opened(
     })
 }
 
-/// A folder menu (`menus::ffi::menu_folder`) for column `column`: a row's (`File`) or the empty
-/// space's (`Background`). `clicked` is the file pressed and `selected` the files it acts on,
+/// A folder menu (`menus::ffi::menu_folder`): a row's (`File`) or the empty space's
+/// (`Background`). `clicked` is the file pressed and `selected` the files it acts on,
 /// read fresh each time. The empty-space Paste is enabled only when the clipboard holds files,
 /// which the core learns first (`nr_set_clipboard_holds_files`).
-pub fn folder_menu(which: NrMenu, column: usize, clicked: &str, selected: &[String]) -> Again {
+pub fn folder_menu(which: NrMenu, clicked: &str, selected: &[String]) -> Again {
     let (clicked, selected) = (clicked.to_owned(), selected.to_vec());
     std::rc::Rc::new(move |cx| {
         if which == NrMenu::Background {
             kit::nr::nr_set_clipboard_holds_files(kit::platform::clipboard_holds_files(cx));
         }
-        kit::nr::menu_folder(which, column, &clicked, &selected)
+        kit::nr::menu_folder(which, &clicked, &selected)
     })
 }
 

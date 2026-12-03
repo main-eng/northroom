@@ -1,5 +1,5 @@
-//! A vertical scroller the app draws itself, for the list, the columns and every other
-//! scrolling view. A clicky wheel moves 40 pt per click (`scroll::route::wheel_scrolled`);
+//! A vertical scroller the app draws itself, for the tree and every other scrolling
+//! view. A clicky wheel moves 40 pt per click (`scroll::route::wheel_scrolled`);
 //! trackpad travel and the system's momentum pass through as they come. Both are clamped to
 //! the ends, with no overscroll or bounce. The overlay scrollbar shows while scrolling and
 //! fades afterwards, as on macOS, and its knob can be dragged.

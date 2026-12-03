@@ -1,13 +1,13 @@
 //! The FFI for menus, dialogs and their keys (ADR-0001): every menu as JSON (`menus::Menu`),
 //! what choosing an entry does (`nr_menu_run` does the core's part and returns the shell's),
-//! the dialogs a menu opens (`nr_prompt`), keys in drawn menus (`menus::keys`) and dialogs
-//! (`dialog::keys`), and list header presses (`list::header`). Returned text is borrowed UTF-8,
+//! the dialogs a menu opens (`nr_prompt`), and keys in drawn menus (`menus::keys`) and dialogs
+//! (`dialog::keys`). Returned text is borrowed UTF-8,
 //! valid until the next call here that returns the same kind of text.
 
-use crate::columns::{Columns, Table, View};
+use crate::columns::Columns;
 use crate::dialog::keys::{Dialog, Focus};
 use crate::ffi::{text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText};
-use crate::menus::{self, BarCommand, FolderCommand, ListCommand, Prompt};
+use crate::menus::{self, BarCommand, FolderCommand, Prompt};
 use crate::sessions::start::{self, Choice};
 use crate::workspace::{DriveError, DriveResult, Entry, EntryKind};
 use crate::Relock;
@@ -67,8 +67,8 @@ enum Effect {
     Share(Vec<PathBuf>),
     /// Show these files in the system file manager.
     Reveal(Vec<PathBuf>),
-    /// Copy the clipboard's files into this table's folder (`nr_drive_paste`).
-    Paste(i64),
+    /// Copy the clipboard's files into the drive (`nr_drive_paste`).
+    Paste,
     /// The app quits.
     Quit,
 }
@@ -114,8 +114,7 @@ pub enum NrEffect {
     Share,
     /// Show the files `text` in the system file manager.
     Reveal,
-    /// Read the clipboard's files and copy them in with `nr_drive_paste`, for the table `text`
-    /// names (-1 for the list, n for column n).
+    /// Read the clipboard's files and copy them in with `nr_drive_paste`.
     Paste,
     /// The app quits.
     Quit,
@@ -151,7 +150,7 @@ fn hand_over(effect: Effect) -> NrMenuEffect {
         Effect::CopyFiles(paths) => (NrEffect::CopyFiles, joined(&paths), String::new()),
         Effect::Share(paths) => (NrEffect::Share, joined(&paths), String::new()),
         Effect::Reveal(paths) => (NrEffect::Reveal, joined(&paths), String::new()),
-        Effect::Paste(table) => (NrEffect::Paste, table.to_string(), String::new()),
+        Effect::Paste => (NrEffect::Paste, String::new(), String::new()),
         Effect::Quit => (NrEffect::Quit, String::new(), String::new()),
     };
     let mut words = WORDS.relock();
@@ -202,14 +201,10 @@ pub enum NrMenu {
     /// The menu bar.
     Bar,
     Tray,
-    /// A board card's menu (`menu_folder`).
-    Card,
-    /// A list or column row's menu (`menu_folder`).
+    /// A row's menu in the tree (`menu_folder`).
     File,
-    /// The folder background menu (`menu_folder`).
+    /// The menu of the tree's empty space (`menu_folder`).
     Background,
-    /// The list's options (`menu_list_options`).
-    ListOptions,
     /// A page block's menu (`menu_page_block`).
     PageBlock,
     /// A table cell's menu (`menu_page_table`).
@@ -232,7 +227,7 @@ fn bar_state<'a>(
         update_enabled: crate::update::ffi::menu_enabled(),
         folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
-        view: crate::ffi::folder_view(),
+        sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
         language: language(),
     }
 }
@@ -267,7 +262,7 @@ pub extern "C" fn nr_menu_tray_tooltip() -> NrText {
 fn run_bar(command: BarCommand) -> Effect {
     use crate::ffi::{
         nr_history_back, nr_history_forward, nr_settings_open, nr_tab_closable, nr_tab_close,
-        nr_tab_open, nr_tab_reopen_closed, nr_tabs_active, set_folder_view, toggle_hidden_files,
+        nr_tab_open, nr_tab_reopen_closed, nr_tabs_active, toggle_hidden_files,
     };
     match command {
         BarCommand::CheckForUpdates => Effect::CheckForUpdates,
@@ -278,8 +273,8 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::ChooseDrive => Effect::ChooseDrive,
         BarCommand::ConnectPhone => connect_phone(),
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
-        BarCommand::ShowView(view) => {
-            set_folder_view(view);
+        BarCommand::ToggleSidebar => {
+            with_columns(Columns::toggle_sidebar);
             Effect::Changed
         }
         BarCommand::Reload => Effect::Refresh,
@@ -474,7 +469,7 @@ pub fn menu_sessions() -> menus::Menu {
     menu
 }
 
-/// The right click menu of the rows `ids` selected together in a column's sessions list
+/// The right click menu of the rows `ids` selected together in the sessions list
 /// (`menus::listed_sessions_menu`); its entries run as the sessions menu's.
 pub fn menu_listed_sessions(ids: &[String]) -> menus::Menu {
     menus::listed_sessions_menu(ids, language())
@@ -485,7 +480,8 @@ pub fn menu_listed_sessions(ids: &[String]) -> menus::Menu {
 /// (`menus::end_sessions_entry`) ends them. `None` for any other entry.
 fn run_listed(id: &str) -> Option<Effect> {
     if let Some(file) = menus::session_tab_entry(id) {
-        return Some(changed(with_columns(|columns| columns.show_in_tab(file))));
+        with_columns(|columns| columns.show_in_tab(file));
+        return Some(changed(None));
     }
     menus::end_sessions_entry(id).map(|files| end_sessions_or_ask(&files))
 }
@@ -563,7 +559,8 @@ fn resume_recent(id: &str) -> Effect {
 
 /// Shows terminal file `id`'s session (`Columns::show_session`).
 fn show_session(id: &str) -> Effect {
-    changed(with_columns(|columns| columns.show_session(id)))
+    with_columns(|columns| columns.show_session(id));
+    changed(None)
 }
 
 /// Shows a session chosen from outside the window (the menu bar icon, a notification). The
@@ -614,7 +611,6 @@ pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
 /// What the currently open folder menu targets.
 struct FolderMenu {
     which: NrMenu,
-    column: usize,
     clicked: String,
     group: Vec<String>,
 }
@@ -686,61 +682,34 @@ fn clipboard() -> menus::Clipboard {
     }
 }
 
-/// The files `ids` as a column's folder lists them, or as the list shows them inside an
-/// expanded folder, skipping any that are gone.
-fn entries(column: usize, ids: &[String]) -> Vec<Entry> {
-    let listed = with_columns(|columns| columns.entries_of(column, ids))
-        .and_then(Result::ok)
-        .unwrap_or_default();
-    let rows = crate::app().list_rows.relock();
-    ids.iter()
-        .filter_map(|id| {
-            listed.iter().find(|entry| &entry.id == id).or_else(|| {
-                rows.iter()
-                    .map(|row| &row.entry)
-                    .find(|entry| &entry.id == id)
-            })
-        })
-        .cloned()
-        .collect()
+/// The files `ids` as their folders list them, skipping any that are gone.
+fn entries(ids: &[String]) -> Vec<Entry> {
+    with_columns(|columns| columns.entries_of(ids)).unwrap_or_default()
 }
 
-/// A folder menu, remembering its target for `nr_menu_run`. `which` is a board card's
-/// (`clicked`), a list or column row's (`clicked`, plus `selected`, the rows selected with it),
-/// or the folder background's. `column` is the column whose folder the menu acts in.
-pub fn menu_folder(
-    which: NrMenu,
-    column: usize,
-    clicked: &str,
-    selected: &[String],
-) -> menus::Menu {
-    let view = crate::ffi::folder_view();
+/// A menu of the tree, remembering its target for `nr_menu_run`. `which` is a row's
+/// (`clicked`, plus `selected`, the rows selected with it), or the empty space's. Its entries
+/// act in the folder the tree's commands act in (`Columns::command_folder`).
+pub fn menu_folder(which: NrMenu, clicked: &str, selected: &[String]) -> menus::Menu {
     let group: Vec<String> = match which {
         NrMenu::File => menus::menu_group(clicked, selected)
             .into_iter()
             .map(str::to_owned)
             .collect(),
-        NrMenu::Card => vec![clicked.to_owned()],
         _ => Vec::new(),
     };
-    let listed = entries(column, &group);
-    let files: Vec<menus::File> = listed.into_iter().map(menu_file).collect();
+    let files: Vec<menus::File> = entries(&group).into_iter().map(menu_file).collect();
     let desktop = menus::Desktop::this();
     let menu = match which {
-        NrMenu::Card | NrMenu::File if files.is_empty() => menus::Menu::new("", Vec::new()),
-        NrMenu::Card | NrMenu::File => menus::file_menu(&files, view, desktop, language()),
-        NrMenu::Background => menus::background_menu(
-            crate::ffi::folder_refusal(column),
-            clipboard(),
-            view,
-            with_columns(|columns| columns.list_sort().map(|sort| sort.key)).flatten(),
-            language(),
-        ),
+        NrMenu::File if files.is_empty() => menus::Menu::new("", Vec::new()),
+        NrMenu::File => menus::file_menu(&files, desktop, language()),
+        NrMenu::Background => {
+            menus::background_menu(crate::ffi::folder_refusal(), clipboard(), language())
+        }
         _ => menus::Menu::new("", Vec::new()),
     };
     *FOLDER_MENU.relock() = Some(FolderMenu {
         which,
-        column,
         clicked: clicked.to_owned(),
         group,
     });
@@ -748,12 +717,13 @@ pub fn menu_folder(
 }
 
 fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
-    let (column, group) = (menu.column, &menu.group);
+    let group = &menu.group;
     match command {
         FolderCommand::Open => Effect::Open,
         FolderCommand::EndSession => end_session_or_ask(&menu.clicked),
         FolderCommand::OpenInNewTab => {
-            changed(with_columns(|columns| columns.show_in_tab(&menu.clicked)))
+            with_columns(|columns| columns.show_in_tab(&menu.clicked));
+            changed(None)
         }
         FolderCommand::Rename => Effect::Rename(menu.clicked.clone()),
         FolderCommand::Duplicate => changed(with_columns(|columns| columns.duplicate(group))),
@@ -762,25 +732,16 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         FolderCommand::Share => with_paths(group, Effect::Share),
         FolderCommand::Reveal => with_paths(group, Effect::Reveal),
         FolderCommand::Trash => changed(with_columns(|columns| columns.trash(group))),
-        FolderCommand::Paste => Effect::Paste(table_number(column)),
-        FolderCommand::SortBy(number) => {
-            if let Some(key) = crate::list::SortKey::numbered(number) {
-                with_columns(|columns| columns.sort_by(key));
-            }
-            Effect::Changed
-        }
-        FolderCommand::ShowView(view) => {
-            crate::ffi::set_folder_view(view);
-            Effect::Changed
-        }
+        FolderCommand::Paste => Effect::Paste,
         FolderCommand::NewPage => made(with_columns(|columns| {
-            columns.create_page(column, language())
+            columns.create_page(language()).map(Some)
         })),
         FolderCommand::NewFolder => made(with_columns(|columns| {
-            columns.create_folder(column, language())
+            columns.create_folder(language()).map(Some)
         })),
         FolderCommand::NewTerminal => started(with_columns(|columns| {
-            columns.start_terminal_in_column(column, language())
+            let folder = columns.command_folder();
+            columns.start_terminal_in(&folder, language()).map(Some)
         })),
         FolderCommand::NewTerminalInside => started(with_columns(|columns| {
             columns
@@ -789,68 +750,6 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         })),
         FolderCommand::Import => Effect::Import(menus::import_button(language())),
     }
-}
-
-// MARK: The list header's options
-
-static LIST_MOVING: Mutex<Option<u32>> = Mutex::new(None);
-
-/// The keys of the shown columns after Name.
-fn shown_columns() -> Vec<u32> {
-    with_columns(|columns| {
-        columns
-            .list_columns()
-            .iter()
-            .skip(1)
-            .map(|column| column.number())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-/// The list options, after the Move items for column key `moving` (`None` when opened from the
-/// options button).
-pub fn menu_list_options(moving: Option<u32>) -> menus::Menu {
-    let shown = shown_columns();
-    let named = moving.map(|key| menus::Moving {
-        key,
-        at: shown.iter().position(|shown| *shown == key).unwrap_or(0),
-        count: shown.len(),
-    });
-    let menu = with_columns(|columns| {
-        let choices: Vec<menus::Choice> = crate::list::Column::ALL
-            .iter()
-            .map(|column| {
-                (
-                    column.number(),
-                    column.label(),
-                    columns.list_columns().contains(column),
-                )
-            })
-            .collect();
-        menus::list_options(named, &choices, columns.folders_first(), language())
-    })
-    .unwrap_or_else(|| menus::Menu::new("", Vec::new()));
-    *LIST_MOVING.relock() = moving;
-    menu
-}
-
-fn run_list(command: ListCommand) -> Effect {
-    match command {
-        ListCommand::MoveColumn(to) => {
-            if let Some(key) = *LIST_MOVING.relock() {
-                crate::ffi::list_move_column(key, to);
-            }
-        }
-        ListCommand::ToggleColumn(key) => crate::ffi::list_toggle_column(key),
-        ListCommand::ToggleFoldersFirst => {
-            with_columns(|columns| columns.toggle_folders_first());
-        }
-        ListCommand::Restore => {
-            with_columns(|columns| columns.reset_list_options());
-        }
-    }
-    Effect::Changed
 }
 
 /// Runs entry `id` of menu `which`. The core does its part; the effect says what the shell
@@ -869,7 +768,6 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             Some(file) => show_session_in_front(file),
             None => menus::bar_command(&id).map_or(Effect::Nothing, run_bar),
         },
-        NrMenu::ListOptions => menus::list_command(&id).map_or(Effect::Nothing, run_list),
         NrMenu::Sessions => match (menus::session_entry(&id), menus::end_session_entry(&id)) {
             (Some(file), _) => show_session(file),
             (_, Some(file)) => end_session_or_ask(file),
@@ -898,7 +796,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             }
             _ => Effect::Nothing,
         },
-        NrMenu::Card | NrMenu::File | NrMenu::Background => {
+        NrMenu::File | NrMenu::Background => {
             let menu = FOLDER_MENU.relock().take();
             let effect = match (&menu, menus::folder_command(&id)) {
                 (Some(menu), Some(command)) if menu.which == which => run_folder(menu, command),
@@ -965,7 +863,7 @@ pub extern "C" fn nr_shortcut_text(key: u32, held: u32) -> NrText {
 /// The action a dialog's confirmation performs.
 #[derive(Clone, Debug)]
 enum Ask {
-    Rename(usize, String),
+    Rename(String),
     /// Open this locked file with the password typed.
     Unlock(std::path::PathBuf),
     /// End this terminal file's session once confirmed.
@@ -1001,23 +899,20 @@ fn ask(ask: Ask, prompt: Prompt) -> Effect {
     Effect::Prompt
 }
 
-/// Opens a rename dialog for file `id` in a column's folder, for views without inline rename.
-/// False when the file is not there.
+/// Opens a rename dialog for file `id`, for a file no row of the tree shows. False when the
+/// file is not there.
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
 #[no_mangle]
-pub unsafe extern "C" fn nr_prompt_rename(column: usize, id: *const c_char) -> bool {
+pub unsafe extern "C" fn nr_prompt_rename(id: *const c_char) -> bool {
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
-    let Some(file) = entries(column, std::slice::from_ref(&id))
-        .into_iter()
-        .next()
-    else {
+    let Some(file) = entries(std::slice::from_ref(&id)).into_iter().next() else {
         return false;
     };
     ask(
-        Ask::Rename(column, id),
+        Ask::Rename(id),
         menus::rename_prompt(&file.title, language()),
     ) == Effect::Prompt
 }
@@ -1233,9 +1128,7 @@ pub unsafe extern "C" fn nr_prompt_answer(taken: bool, typed: *const c_char) -> 
 /// Does what a confirmed dialog asked, `name` being what was typed in its field.
 fn do_asked(ask: Ask, name: &str) -> Effect {
     match ask {
-        Ask::Rename(column, id) => {
-            changed(with_columns(|columns| columns.rename_id(column, &id, name)))
-        }
+        Ask::Rename(id) => changed(with_columns(|columns| columns.rename_id(&id, name))),
         Ask::EndSession(id) => {
             crate::ffi::end_session(&id);
             changed(None)
@@ -1406,13 +1299,7 @@ fn end_session_or_ask(id: &str) -> Effect {
 
 // MARK: The drive's edits
 
-/// A column's table number as `nr_rows_key` numbers tables. The list's command folder
-/// (`usize::MAX`, `Columns::list_command_column`) maps to the list.
-fn table_number(column: usize) -> i64 {
-    i64::try_from(column).unwrap_or(-1)
-}
-
-/// A drive command from a key or the Edit menu while a drive view has focus.
+/// A drive command from a key or the Edit menu while the tree has focus.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NrDriveEdit {
@@ -1424,24 +1311,14 @@ pub enum NrDriveEdit {
     Undo,
     /// ⇧⌘Z: redoes the last undone change.
     Redo,
-    /// ⌘⌫ or Delete in a table (`NrRowIntent::Trash`): moves the selected files to the Trash at
+    /// ⌘⌫ or Delete in the tree (`NrRowIntent::Trash`): moves the selected files to the Trash at
     /// once.
     Trash,
 }
 
-/// The files selected in `table`. The board selects one card at a time, tracked by the board
-/// (`board::ffi`) and not its column, so while the board shows, the shown column's number
-/// returns the board's selected card.
-fn selected_ids(table: Table) -> Vec<String> {
-    let board_shows = with_columns(|columns| {
-        columns.view() == View::Board
-            && table == Table::Column(columns.columns().len().saturating_sub(1))
-    })
-    .unwrap_or(false);
-    if board_shows {
-        return crate::board::ffi::board_selected_id().into_iter().collect();
-    }
-    with_columns(|columns| columns.selected_ids(table)).unwrap_or_default()
+/// The files selected in the tree.
+fn selected_ids() -> Vec<String> {
+    with_columns(|columns| columns.selected_ids()).unwrap_or_default()
 }
 
 /// The effect of an undo or redo: a redraw, a notice of why it was refused, or nothing when
@@ -1453,40 +1330,38 @@ fn history_changed(outcome: Option<DriveResult<()>>) -> Effect {
     }
 }
 
-/// Applies `change` to `table`'s selected files; does nothing when none is selected.
-fn change_selected(table: Table, change: fn(&mut Columns, &[String]) -> DriveResult<()>) -> Effect {
-    let ids = selected_ids(table);
+/// Applies `change` to the tree's selected files; does nothing when none is selected.
+fn change_selected(change: fn(&mut Columns, &[String]) -> DriveResult<()>) -> Effect {
+    let ids = selected_ids();
     if ids.is_empty() {
         return Effect::Nothing;
     }
     changed(with_columns(|columns| change(columns, &ids)))
 }
 
-/// Runs drive command `edit` for `table`'s selection, with tables numbered as in `nr_rows_key`:
-/// -1 for the list, n ≥ 0 for column n (the board uses its own selected card; see
-/// `selected_ids`). Copy returns `CopyFiles` with the selection's paths, or `Nothing` when
-/// empty. Duplicate, Undo, Redo and Trash run here and return `Changed`, `Toast` with the
-/// drive's refusal, or `Nothing` when there was nothing to do.
+/// Runs drive command `edit` for the tree's selection. Copy returns `CopyFiles` with the
+/// selection's paths, or `Nothing` when empty. Duplicate, Undo, Redo and Trash run here and
+/// return `Changed`, `Toast` with the drive's refusal, or `Nothing` when there was nothing to
+/// do.
 #[no_mangle]
-pub extern "C" fn nr_drive_edit(edit: NrDriveEdit, table: i64) -> NrMenuEffect {
-    let table = crate::window::ffi::table(table);
+pub extern "C" fn nr_drive_edit(edit: NrDriveEdit) -> NrMenuEffect {
     hand_over(match edit {
-        NrDriveEdit::Copy => with_paths(&selected_ids(table), Effect::CopyFiles),
-        NrDriveEdit::Duplicate => change_selected(table, Columns::duplicate),
-        NrDriveEdit::Trash => change_selected(table, Columns::trash),
+        NrDriveEdit::Copy => with_paths(&selected_ids(), Effect::CopyFiles),
+        NrDriveEdit::Duplicate => change_selected(Columns::duplicate),
+        NrDriveEdit::Trash => change_selected(Columns::trash),
         NrDriveEdit::Undo => history_changed(with_columns(Columns::undo).flatten()),
         NrDriveEdit::Redo => history_changed(with_columns(Columns::redo).flatten()),
     })
 }
 
-/// Copies the newline-joined `paths` into `table`'s folder (numbered as in `nr_drive_edit`; the
-/// list pastes into the folder its selected files share, else the shown folder), recorded as
-/// one undoable change. Folders are copied recursively; a name clash gets a number.
+/// Copies the newline-joined `paths` into the folder the tree's selected files share, else the
+/// drive's own, recorded as one undoable change. Folders are copied recursively; a name clash
+/// gets a number.
 ///
 /// # Safety
 /// `paths` must point to a NUL-terminated string.
 #[no_mangle]
-pub unsafe extern "C" fn nr_drive_paste(table: i64, paths: *const c_char) -> NrMenuEffect {
+pub unsafe extern "C" fn nr_drive_paste(paths: *const c_char) -> NrMenuEffect {
     // SAFETY: the caller passes a NUL-terminated string.
     let sources: Vec<PathBuf> = crate::ffi::ids_of(&unsafe { text_of(paths) })
         .into_iter()
@@ -1495,10 +1370,7 @@ pub unsafe extern "C" fn nr_drive_paste(table: i64, paths: *const c_char) -> NrM
     if sources.is_empty() {
         return hand_over(Effect::Nothing);
     }
-    let table = crate::window::ffi::table(table);
-    hand_over(changed(with_columns(|columns| {
-        columns.paste(table, &sources)
-    })))
+    hand_over(changed(with_columns(|columns| columns.paste(&sources))))
 }
 
 // MARK: Compress
@@ -1559,29 +1431,22 @@ pub extern "C" fn nr_drive_work_take() -> NrMenuEffect {
 
 // MARK: Drops
 
-/// Handles drive files `ids` (one per line) dropped on file `target` in a column's folder. A
+/// Handles drive files `ids` (one per line) dropped on file `target`. A
 /// folder receives them by move; a running terminal that accepts drops receives their paths
 /// and stays put. Anything else accepts nothing.
 ///
 /// # Safety
 /// `ids` and `target` must point to NUL-terminated strings.
 #[no_mangle]
-pub unsafe extern "C" fn nr_folder_drop(
-    column: usize,
-    ids: *const c_char,
-    target: *const c_char,
-) -> NrMenuEffect {
+pub unsafe extern "C" fn nr_folder_drop(ids: *const c_char, target: *const c_char) -> NrMenuEffect {
     // SAFETY: the caller passes NUL-terminated strings.
     let (ids, target) = unsafe { (crate::ffi::ids_of(&text_of(ids)), text_of(target)) };
-    let Some(entry) = entries(column, std::slice::from_ref(&target))
-        .into_iter()
-        .next()
-    else {
+    let Some(entry) = entries(std::slice::from_ref(&target)).into_iter().next() else {
         return hand_over(Effect::Nothing);
     };
     if entry.kind == EntryKind::Folder {
         return hand_over(changed(with_columns(|columns| {
-            columns.move_ids(column, &ids, Some(&target))
+            columns.list_drop(&ids, Some(&target))
         })));
     }
     if !crate::ffi::file_row(&entry, &crate::ffi::running_sessions()).takes_references {
@@ -2088,193 +1953,4 @@ pub extern "C" fn nr_menu_replacing_y(top: f64, height: f64, bottom: f64) -> f64
 #[no_mangle]
 pub extern "C" fn nr_menu_light(destructive: bool, dark: bool) -> f64 {
     crate::menus::keys::light(destructive, dark)
-}
-
-// MARK: The list header
-
-/// The header as last laid out, with its column labels.
-struct Header {
-    layout: crate::list::header::Layout,
-    labels: Vec<&'static str>,
-    right_aligned: Vec<bool>,
-}
-
-static HEADER: Mutex<Option<Header>> = Mutex::new(None);
-static HEADER_PRESS: Mutex<Option<(crate::list::header::Layout, crate::list::header::Press)>> =
-    Mutex::new(None);
-
-fn header_layout(width: f64) -> Header {
-    use crate::list::Column;
-    let columns: Vec<(Column, f64)> = with_columns(|columns| {
-        columns
-            .list_columns()
-            .iter()
-            .skip(1)
-            .map(|column| (*column, columns.list_width(*column)))
-            .collect()
-    })
-    .unwrap_or_default();
-    let placed: Vec<(u32, f64)> = columns
-        .iter()
-        .map(|(column, width)| (column.number(), *width))
-        .collect();
-    Header {
-        layout: crate::list::header::lay_out(width, &placed),
-        labels: columns.iter().map(|(column, _)| column.label()).collect(),
-        right_aligned: columns
-            .iter()
-            .map(|(column, _)| *column == Column::Size)
-            .collect(),
-    }
-}
-
-/// The list columns across a `width`-wide row (`list::header::lay_out`): Name's span and label,
-/// the options button at its end, the number of following columns (`nr_list_header_column`),
-/// and the resize hit area either side of a column edge.
-#[repr(C)]
-pub struct NrListHeader {
-    pub name_x: f64,
-    pub name_width: f64,
-    pub name_label: NrText,
-    pub chooser: NrRect,
-    pub count: usize,
-    pub edge_reach: f64,
-}
-
-#[no_mangle]
-pub extern "C" fn nr_list_header_lay_out(width: f64) -> NrListHeader {
-    let header = header_layout(width);
-    let chooser = header.layout.chooser();
-    let laid = NrListHeader {
-        name_x: header.layout.name_x,
-        name_width: header.layout.name_width,
-        name_label: NrText::borrowing(crate::list::Column::Name.label()),
-        chooser: NrRect {
-            x: chooser.x,
-            y: chooser.y,
-            width: chooser.width,
-            height: chooser.height,
-        },
-        count: header.layout.others.len(),
-        edge_reach: crate::list::header::EDGE_REACH,
-    };
-    *HEADER.relock() = Some(header);
-    laid
-}
-
-/// A column after Name as last laid out: its key, name, span, the resize edge before it, and
-/// whether its cells are right-aligned numbers.
-#[repr(C)]
-pub struct NrListPlaced {
-    pub key: u32,
-    pub label: NrText,
-    pub x: f64,
-    pub width: f64,
-    pub edge: f64,
-    pub right_aligned: bool,
-}
-
-/// Fills `out` with column `index` after Name as `nr_list_header_lay_out` last placed it.
-///
-/// # Safety
-/// `out` must point to writable storage for one `NrListPlaced`.
-#[no_mangle]
-pub unsafe extern "C" fn nr_list_header_column(index: usize, out: *mut NrListPlaced) -> bool {
-    let header = HEADER.relock();
-    let Some((header, placed)) = header.as_ref().and_then(|header| {
-        header
-            .layout
-            .others
-            .get(index)
-            .map(|placed| (header, *placed))
-    }) else {
-        return false;
-    };
-    // SAFETY: the caller passes storage for one column; the labels are static.
-    unsafe {
-        out.write(NrListPlaced {
-            key: placed.key,
-            label: NrText::borrowing(header.labels[index]),
-            x: placed.x,
-            width: placed.width,
-            edge: placed.edge(),
-            right_aligned: header.right_aligned[index],
-        });
-    }
-    true
-}
-
-/// The result of a press on the list header.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NrHeaderPress {
-    Nothing,
-    /// The list changed (a width reset, a sort) and is redrawn.
-    Changed,
-    /// Open the options under the button.
-    Options,
-    /// Track the press: send its moves to `nr_list_header_drag` and its release to
-    /// `nr_list_header_release`.
-    Follow,
-}
-
-/// A press at `x`, `y` on a `width`-wide header; `clicks` counts consecutive clicks.
-#[no_mangle]
-pub extern "C" fn nr_list_header_press(width: f64, x: f64, y: f64, clicks: u32) -> NrHeaderPress {
-    use crate::list::header::{press, Pressed};
-    let layout = header_layout(width).layout;
-    match press(&layout, x, y, clicks) {
-        Pressed::Nothing => NrHeaderPress::Nothing,
-        Pressed::ResetWidth(key) => {
-            crate::ffi::list_set_width(key, 0.0);
-            NrHeaderPress::Changed
-        }
-        Pressed::Options => NrHeaderPress::Options,
-        Pressed::Sort(key) => {
-            crate::ffi::list_toggle_sort(key);
-            NrHeaderPress::Changed
-        }
-        Pressed::Follow(followed) => {
-            *HEADER_PRESS.relock() = Some((layout, followed));
-            NrHeaderPress::Follow
-        }
-    }
-}
-
-/// The tracked press moved to `x`. True when the list changed (a column width).
-#[no_mangle]
-pub extern "C" fn nr_list_header_drag(x: f64) -> bool {
-    let resized = HEADER_PRESS
-        .relock()
-        .as_mut()
-        .and_then(|(_, press)| press.drag(x));
-    resized
-        .inspect(|(key, width)| crate::ffi::list_set_width(*key, *width))
-        .is_some()
-}
-
-/// The tracked press was released at `x`: a resize ends, a dragged column moves, and an
-/// undragged one sorts. True when the list changed.
-#[no_mangle]
-pub extern "C" fn nr_list_header_release(x: f64) -> bool {
-    use crate::list::header::Released;
-    nr_list_header_drag(x);
-    let Some((layout, press)) = HEADER_PRESS.relock().take() else {
-        return false;
-    };
-    match press.release(&layout) {
-        Released::Resized => {}
-        Released::Sort(key) => crate::ffi::list_toggle_sort(key),
-        Released::Move(key, place) => crate::ffi::list_move_column(key, place),
-    }
-    true
-}
-
-/// The column under a right click at `x` on a `width`-wide header, for its Move items, or -1.
-#[no_mangle]
-pub extern "C" fn nr_list_header_menu_column(width: f64, x: f64) -> i64 {
-    header_layout(width)
-        .layout
-        .menu_column(x)
-        .map_or(-1, i64::from)
 }

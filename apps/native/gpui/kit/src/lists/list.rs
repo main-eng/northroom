@@ -1,51 +1,49 @@
-//! The folder as a list: a sortable header, then one row per file placed by the core
-//! (`nr_list_place`), drawing only visible rows. Rows alternate shading and the stripes
-//! continue below the last file. The selection uses the accent bar whether or not the list is
-//! focused, and names indent once per expanded parent folder. The core owns the rows, cells
-//! and order (`nr_list_load`) and decides what presses, keys, drags, drops and renames do.
+//! The drive as a tree, in the sidebar: one row per file, placed by the core's row layout
+//! (`nr_list_row_layout`), drawing only visible rows. A folder's files are listed under it,
+//! one step in, while it is open. The selection uses the accent bar whether or not the tree
+//! has the keys. The core owns the rows and their order (`nr_list_load`) and decides what
+//! presses, keys, drags, drops and renames do.
 
 use super::chip;
-use super::header::{self, Columns, Pressed};
-use super::rename::{Ended, Rename, Renamed, Said};
-use super::rows::{Key, Rows};
+use super::rename::{Ended, Rename, Said};
+use super::rows::{Key, Released, Rows};
 use super::scroll::Scroller;
 use super::{
-    DriveCommands, Item, drop_ring, file_icon, rows_of, selected, selection_bar, voiceover,
+    DriveCommands, Item, drop_ring, file_icon, hover_bar, rows_of, selected, selection_bar,
+    voiceover,
 };
-use crate::core::{c, contains, frame, offset, rect, text, zeroed};
+use crate::core::{c, contains, frame, text, zeroed};
 use crate::draw::fill;
 use crate::icons::{self, Glyph};
 use crate::keys::held;
 use crate::motion::now;
 use crate::nr::NrDriveEdit;
-use crate::text::{draw_line, width};
-use crate::theme::{self, Face, Token, color};
+use crate::text::draw_line;
+use crate::theme::{self, Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle, Focusable, Hitbox,
     HitboxBehavior, Hsla, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Window, canvas, div,
-    point, prelude::*,
+    prelude::*,
 };
 use northroom_core::ffi::{
-    NrListRow, nr_folder_open_parent, nr_list_cell, nr_list_column_count, nr_list_count_label,
-    nr_list_load, nr_list_open_in, nr_list_row, nr_list_row_layout, nr_list_toggle_expanded,
+    NrListRow, nr_list_drop, nr_list_load, nr_list_open_in, nr_list_row, nr_list_row_layout,
+    nr_list_toggle_expanded,
 };
-use northroom_core::ffi::{nr_list_drop, nr_shown_column};
 use northroom_core::menus::ffi::nr_folder_drop;
-use northroom_core::window::ffi::{
-    NrDropPlace, nr_list_command_column, nr_list_drop_place, nr_list_place, nr_rows_context,
-    nr_rows_selected,
-};
+use northroom_core::window::ffi::{NrDropPlace, nr_list_drop_place, nr_rows_context};
 use std::rc::Rc;
 
-/// The list's table number in `nr_rows_*`.
-pub const TABLE: i64 = -1;
+/// The space above the first row and below the last.
+const INSET: f32 = 4.0;
+/// A row's bar starts this far in and stops this far short of the tree's right edge.
+const BAR_LEFT: f32 = 4.0;
+const BAR_SHORT: f32 = 9.0;
 
 /// One row as the core lists it (`NrListRow`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub item: Item,
-    pub cells: Vec<String>,
     pub depth: u32,
     pub expanded: bool,
     /// The parent folder's id; empty at the drive root.
@@ -66,11 +64,6 @@ pub enum Event {
         about: Vec<usize>,
         at: Point<Pixels>,
     },
-    /// A right click on the header at `at`: Move items for column `moving` (-1 for none), then
-    /// the list options (`menus::ffi::menu_list_options`).
-    HeaderMenu { moving: i64, at: Point<Pixels> },
-    /// The options button was pressed; open the options below it, right-aligned to it.
-    Options { button: Bounds<Pixels> },
     /// The core's reply to a rename, drop or drive command, to be carried out.
     Said(Said),
 }
@@ -82,9 +75,7 @@ pub struct List {
     frame: Bounds<Pixels>,
     table: Rows,
     pub scroller: Scroller,
-    /// A header press the core is following (a column edge or the column itself).
-    following: bool,
-    /// The hovered row, if any. The list draws no hover; scripted checks read it.
+    /// The row under the pointer, which shows the hover bar.
     hover: Option<usize>,
     /// The folder row the dragged files would drop into.
     drop_target: Option<usize>,
@@ -109,9 +100,8 @@ impl List {
             rows: Vec::new(),
             row_height: nr_list_row_layout(0).height as f32,
             frame: Bounds::default(),
-            table: Rows::new(TABLE),
+            table: Rows::default(),
             scroller: Scroller::default(),
-            following: false,
             hover: None,
             drop_target: None,
             drop_asked: None,
@@ -121,12 +111,11 @@ impl List {
         list
     }
 
-    /// Reloads the folder (`nr_list_load`), keeping the selection.
+    /// Reloads the tree (`nr_list_load`), keeping the selection.
     pub fn reload(&mut self) {
         // The rows may be different files now, so re-ask any drag over them.
         self.drop_asked = None;
         let count = nr_list_load();
-        let cells = nr_list_column_count();
         self.rows = (0..count)
             .filter_map(|index| {
                 let mut row: NrListRow = zeroed();
@@ -136,9 +125,6 @@ impl List {
                 }
                 Some(Row {
                     item: Item::of(&row.file),
-                    cells: (1..cells)
-                        .map(|column| text(&nr_list_cell(index, column)))
-                        .collect(),
                     depth: row.depth,
                     expanded: row.expanded,
                     parent: text(&row.parent),
@@ -149,7 +135,7 @@ impl List {
         self.row_height = nr_list_row_layout(0).height as f32;
     }
 
-    /// Places the list at `frame`, the window's content rect (`nr_window_layout`).
+    /// Places the tree at `frame`, the sidebar's files.
     pub fn place(&mut self, frame: Bounds<Pixels>, cx: &mut Context<Self>) {
         if self.frame != frame {
             self.frame = frame;
@@ -178,30 +164,13 @@ impl List {
         window.focus(&self.focus, cx);
     }
 
-    /// The header and rows frames in the window.
-    fn parts(&self) -> (Bounds<Pixels>, Bounds<Pixels>) {
-        let place = nr_list_place(
-            f64::from(self.frame.size.width),
-            f64::from(self.frame.size.height),
-        );
-        let (x, y) = (
-            f32::from(self.frame.origin.x),
-            f32::from(self.frame.origin.y),
-        );
-        (
-            offset(rect(&place.header), x, y),
-            offset(rect(&place.rows), x, y),
-        )
-    }
-
-    /// The row under `at`: `Some(-1)` for the space below the rows, `None` outside them.
+    /// The row under `at`: `Some(-1)` for the space around the rows, `None` outside the tree.
     pub fn row_at(&self, at: Point<Pixels>) -> Option<i64> {
-        let (_, rows) = self.parts();
-        if !contains(&rows, at) || self.row_height <= 0.0 {
+        if !contains(&self.frame, at) || self.row_height <= 0.0 {
             return None;
         }
-        let row =
-            ((f32::from(at.y - rows.origin.y) + self.scroller.offset()) / self.row_height).floor();
+        let down = f32::from(at.y - self.frame.origin.y) - INSET + self.scroller.offset();
+        let row = (down / self.row_height).floor();
         Some(if row >= 0.0 && (row as usize) < self.rows.len() {
             row as i64
         } else {
@@ -216,19 +185,25 @@ impl List {
     }
 
     fn frame_of(&self, row: usize) -> Bounds<Pixels> {
-        let (_, rows) = self.parts();
-        let top = f32::from(rows.origin.y) + row as f32 * self.row_height - self.scroller.offset();
+        let top = f32::from(self.frame.origin.y) + INSET + row as f32 * self.row_height
+            - self.scroller.offset();
         frame(
-            f32::from(rows.origin.x),
+            f32::from(self.frame.origin.x),
             top,
-            f32::from(rows.size.width),
+            f32::from(self.frame.size.width),
             self.row_height,
         )
     }
 
+    /// How tall the rows are together, with the space above and below them.
+    fn content_height(&self) -> f32 {
+        self.rows.len() as f32 * self.row_height + 2.0 * INSET
+    }
+
     fn reveal(&mut self, row: usize) {
         let top = row as f32 * self.row_height;
-        self.scroller.reveal(top, top + self.row_height);
+        self.scroller
+            .reveal(top, top + self.row_height + 2.0 * INSET);
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -236,7 +211,8 @@ impl List {
         cx.notify();
     }
 
-    /// Opens row `index`: a folder shows its files, a file fills the tab (`nr_list_open_in`).
+    /// Opens row `index`: a folder opens in place or closes, a file shows beside the tree
+    /// (`nr_list_open_in`).
     pub fn open(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self
             .rows
@@ -251,6 +227,7 @@ impl List {
         let (parent, id) = (c(&row.parent), c(&row.item.id));
         // SAFETY: NUL-terminated ids.
         unsafe { nr_list_open_in(parent.as_ptr(), id.as_ptr()) };
+        self.reload();
         self.changed(cx);
     }
 
@@ -266,13 +243,8 @@ impl List {
         }
         let (id, title) = (shown.item.id.clone(), shown.item.title.clone());
         self.reveal(row);
-        let renamed = Renamed::File {
-            column: nr_list_command_column(),
-            id: id.clone(),
-        };
         let rename = Rename::begin(
             &id,
-            renamed,
             &title,
             window,
             cx,
@@ -292,40 +264,29 @@ impl List {
         self.changed(cx);
     }
 
-    /// The rename field's rect over its row (the core's `rename` rect).
+    /// The rename field's rect over its row's name (the core's `rename` offset).
     fn rename_frame(&self, id: &str) -> Option<Bounds<Pixels>> {
         let row = self.rows.iter().position(|row| row.item.id == id)?;
         let bar = self.frame_of(row);
-        let laid = Columns::lay_out(f32::from(bar.size.width));
-        let name_x = f32::from(bar.origin.x) + laid.name_x;
-        let x = name_x + nr_list_row_layout(self.rows[row].depth).rename as f32;
-        Some(frame(
-            x,
-            f32::from(bar.origin.y) + 6.0,
-            name_x + laid.name_width - x,
-            20.0,
-        ))
+        let x = f32::from(bar.origin.x) + nr_list_row_layout(self.rows[row].depth).rename as f32;
+        let end = f32::from(bar.origin.x) + f32::from(bar.size.width) - BAR_SHORT;
+        Some(frame(x, f32::from(bar.origin.y) + 4.0, end - x, 20.0))
     }
 
     // MARK: Pointer
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (header, rows) = self.parts();
         let at = event.position;
-        if self.scroller.press(at, rows, now()) {
+        if self.scroller.press(at, self.frame, now()) {
             cx.notify();
             return;
         }
-        // A press on the list or its header focuses it.
+        // A press on the tree gives it the keys.
         window.focus(&self.focus, cx);
-        if contains(&header, at) {
-            self.header_down(event, header, cx);
-            return;
-        }
         let Some(row) = self.row_at(at) else { return };
         if super::asks_for_menu(event) {
             self.table.forget();
-            let about = rows_of(&nr_rows_context(TABLE, row));
+            let about = rows_of(&nr_rows_context(row));
             cx.emit(Event::RowMenu { row, about, at });
             cx.notify();
             return;
@@ -333,75 +294,24 @@ impl List {
         if event.button != MouseButton::Left {
             return;
         }
-        // A press in a folder's caret slot expands or collapses it.
-        if self.toggle_folder_at(row, at, rows) {
-            self.reload();
-            self.changed(cx);
-            return;
-        }
         self.table
             .down(row, at, held(&event.modifiers), event.click_count);
         cx.notify();
     }
 
-    /// Handles a press on the `header`: its menu, a sort, a width, or the column chooser.
-    fn header_down(
-        &mut self,
-        event: &MouseDownEvent,
-        header: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
-        let at = event.position;
-        let local = point(at.x - header.origin.x, at.y - header.origin.y);
-        let header_width = f32::from(header.size.width);
-        if super::asks_for_menu(event) {
-            let moving = header::menu_column(header_width, f32::from(local.x));
-            cx.emit(Event::HeaderMenu { moving, at });
-            return;
-        }
-        if event.button != MouseButton::Left {
-            return;
-        }
-        match header::press(header_width, local, event.click_count) {
-            Pressed::Nothing => {}
-            Pressed::Changed => {
-                self.reload();
-                self.changed(cx);
-            }
-            Pressed::Options => {
-                let laid = Columns::lay_out(header_width);
-                cx.emit(Event::Options {
-                    button: offset(
-                        laid.chooser,
-                        f32::from(header.origin.x),
-                        f32::from(header.origin.y),
-                    ),
-                });
-            }
-            Pressed::Follow => self.following = true,
-        }
-        cx.notify();
-    }
-
-    /// Expands or collapses the folder at `row` when `at` is in its caret slot. True if it did.
-    fn toggle_folder_at(&self, row: i64, at: Point<Pixels>, rows: Bounds<Pixels>) -> bool {
-        let Some(shown) = usize::try_from(row).ok().and_then(|row| self.rows.get(row)) else {
+    /// Opens the folder at `row` in place, or closes it. False when the row is no folder.
+    fn toggle_folder(&mut self, row: usize) -> bool {
+        let Some(shown) = self.rows.get(row) else {
             return false;
         };
         if !shown.item.holds_files || !shown.placeholder.is_empty() {
             return false;
         }
-        let laid = Columns::lay_out(f32::from(rows.size.width));
-        let caret =
-            f32::from(rows.origin.x) + laid.name_x + nr_list_row_layout(shown.depth).caret as f32;
-        let x = f32::from(at.x);
-        let in_caret = x >= caret && x < caret + 16.0;
-        if in_caret {
-            let id = c(&shown.item.id);
-            // SAFETY: a NUL-terminated id.
-            unsafe { nr_list_toggle_expanded(id.as_ptr()) };
-        }
-        in_caret
+        let id = c(&shown.item.id);
+        // SAFETY: a NUL-terminated id.
+        unsafe { nr_list_toggle_expanded(id.as_ptr()) };
+        self.reload();
+        true
     }
 
     fn mouse_move(
@@ -411,15 +321,9 @@ impl List {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (header, rows) = self.parts();
+        let rows = self.frame;
         let at = event.position;
         let now = now();
-        if self.following {
-            if header::drag(f32::from(at.x - header.origin.x)) {
-                cx.notify();
-            }
-            return;
-        }
         if self.scroller.is_held() {
             self.scroller.pointer(at, rows, now);
             cx.notify();
@@ -445,6 +349,7 @@ impl List {
             .and_then(|row| usize::try_from(row).ok());
         if hover != self.hover {
             self.hover = hover;
+            cx.notify();
         }
         if self.scroller.pointer(at, rows, now) {
             cx.notify();
@@ -462,7 +367,7 @@ impl List {
             .collect();
         let ids = picked.iter().map(|row| row.item.id.clone()).collect();
         let titles: Vec<String> = picked.iter().map(|row| row.item.title.clone()).collect();
-        chip::begin(TABLE, ids, &titles, at);
+        chip::begin(ids, &titles, at);
         self.drag_over(self.row_at(at));
         window.refresh();
     }
@@ -503,15 +408,6 @@ impl List {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, over: bool, cx: &mut Context<Self>) {
-        let (header, _) = self.parts();
-        if self.following {
-            self.following = false;
-            if header::release(f32::from(event.position.x - header.origin.x)) {
-                self.reload();
-                self.changed(cx);
-            }
-            return;
-        }
         if self.scroller.release(now()) {
             cx.notify();
             return;
@@ -526,12 +422,29 @@ impl List {
             cx.notify();
             return;
         }
-        if let Some(open) = self.table.up() {
-            match open {
-                Some(row) => self.open(row, cx),
-                None => self.changed(cx),
+        let Some(released) = self.table.up() else {
+            return;
+        };
+        self.let_go(released, cx);
+    }
+
+    /// A press let go on a row, which the core has selected. A folder pressed alone opens in
+    /// place or closes; the second press of a double click leaves it as the first put it. A
+    /// file shows beside the tree as it is selected, and a double click opens it, which hands
+    /// a file the window cannot show to its application.
+    fn let_go(&mut self, released: Released, cx: &mut Context<Self>) {
+        let folder = released
+            .row
+            .and_then(|row| self.rows.get(row))
+            .is_some_and(|shown| shown.item.holds_files);
+        match released.row {
+            Some(row) if folder && released.plain && !released.double => {
+                self.toggle_folder(row);
             }
+            Some(row) if !folder && released.double => return self.open(row, cx),
+            _ => {}
         }
+        self.changed(cx);
     }
 
     /// Drops `ids` onto `row`, where the core decides.
@@ -559,9 +472,7 @@ impl List {
             NrDropPlace::Terminal => {
                 let terminal = target();
                 // SAFETY: NUL-terminated strings.
-                Said::of(&unsafe {
-                    nr_folder_drop(nr_list_command_column(), joined.as_ptr(), terminal.as_ptr())
-                })
+                Said::of(&unsafe { nr_folder_drop(joined.as_ptr(), terminal.as_ptr()) })
             }
         };
         self.reload();
@@ -575,15 +486,14 @@ impl List {
         }
     }
 
-    /// The scroll offset, visible height and content height when `at` is over the rows
+    /// The scroll offset, visible height and content height when `at` is over the tree
     /// (`ev:scrolled`).
     pub fn scrolled_at(&self, at: Point<Pixels>) -> Option<(f32, f32, f32)> {
-        let (_, rows) = self.parts();
-        contains(&rows, at).then(|| {
+        contains(&self.frame, at).then(|| {
             (
                 self.scroller.offset(),
-                f32::from(rows.size.height),
-                self.rows.len() as f32 * self.row_height,
+                f32::from(self.frame.size.height),
+                self.content_height(),
             )
         })
     }
@@ -616,19 +526,14 @@ impl List {
                 self.changed(cx);
             }
             Key::Open(row) => self.open(row, cx),
-            Key::OpenParent => {
-                nr_folder_open_parent();
-                self.changed(cx);
-            }
             Key::Rename(row) => self.begin_rename(row, window, cx),
             // Trash the selection without asking; ⌘Z undoes it.
             Key::Trash => {
-                let said = super::edit_files(NrDriveEdit::Trash, TABLE);
+                let said = super::edit_files(NrDriveEdit::Trash);
                 self.reload();
                 cx.emit(Event::Said(said));
                 self.changed(cx);
             }
-            Key::Column(_) => {}
         }
         cx.stop_propagation();
     }
@@ -636,27 +541,27 @@ impl List {
     // MARK: Drawing
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
-        let (header, rows_frame) = self.parts();
+        let view = self.frame;
         let now = now();
-        self.scroller.set_extent(
-            f32::from(rows_frame.size.height),
-            self.rows.len() as f32 * self.row_height,
+        self.scroller
+            .set_extent(f32::from(view.size.height), self.content_height());
+        // Right edge: a hairline at 6% of the text colour.
+        fill(
+            window,
+            frame(
+                f32::from(view.origin.x) + f32::from(view.size.width) - 1.0,
+                f32::from(view.origin.y),
+                1.0,
+                f32::from(view.size.height),
+            ),
+            mixed(Token::Foreground, 0.06),
         );
-        let laid = Columns::lay_out(f32::from(header.size.width));
-        window.with_content_mask(Some(gpui::ContentMask { bounds: rows_frame }), |window| {
-            self.paint_rows(window, cx, rows_frame, &laid);
-            self.scroller.paint_bar(window, rows_frame, now);
+        window.with_content_mask(Some(gpui::ContentMask { bounds: view }), |window| {
+            self.paint_rows(window, cx);
+            self.scroller.paint_bar(window, view, now);
         });
-        let count = text(&nr_list_count_label(nr_rows_selected(TABLE).count));
-        header::paint(window, cx, header, &laid, &count);
         if self.scroller.tick(now) {
             window.request_animation_frame();
-        }
-        if self.following
-            || contains(&header, window.mouse_position())
-                && laid.on_edge(f32::from(window.mouse_position().x - header.origin.x))
-        {
-            window.set_cursor_style(gpui::CursorStyle::ResizeLeftRight, hitbox);
         }
         self.listen(hitbox, window, cx);
     }
@@ -698,95 +603,91 @@ impl List {
         });
     }
 
-    fn paint_rows(
-        &self,
-        window: &mut Window,
-        cx: &mut App,
-        rows_frame: Bounds<Pixels>,
-        laid: &Columns,
-    ) {
-        let (x0, y0) = (
-            f32::from(rows_frame.origin.x),
-            f32::from(rows_frame.origin.y),
-        );
-        let row_width = f32::from(rows_frame.size.width);
+    fn paint_rows(&self, window: &mut Window, cx: &mut App) {
         let height = self.row_height;
-        let scrolled = self.scroller.offset();
-        let selected = selected(TABLE);
-        // Visible rows only. Stripes continue below the last file, never above the first.
+        let scrolled = self.scroller.offset() - INSET;
+        let selected = selected();
+        // Visible rows only.
         let first = (scrolled / height).floor().max(0.0) as usize;
-        let last = ((scrolled + f32::from(rows_frame.size.height)) / height)
+        let last = (((scrolled + f32::from(self.frame.size.height)) / height)
             .ceil()
-            .max(0.0) as usize;
-        for index in first..=last {
-            let bounds = frame(x0, y0 + index as f32 * height - scrolled, row_width, height);
-            if index % 2 == 1 {
-                fill(
-                    window,
-                    bounds,
-                    theme::laid_over(Token::Foreground, 0.03, Token::Background),
-                );
-            }
-            let Some(row) = self.rows.get(index) else {
-                continue;
-            };
+            .max(0.0) as usize)
+            .min(self.rows.len());
+        for (index, row) in self.rows.iter().enumerate().take(last).skip(first) {
+            let bounds = self.frame_of(index);
+            let bar = frame(
+                f32::from(bounds.origin.x) + BAR_LEFT,
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width) - BAR_SHORT,
+                height,
+            );
             let is_selected = selected.binary_search(&index).is_ok();
             if is_selected {
                 let above = index > 0 && selected.binary_search(&(index - 1)).is_ok();
                 let below = selected.binary_search(&(index + 1)).is_ok();
-                // The selection uses the accent whether or not the list is focused.
-                selection_bar(window, bounds, true, above, below);
+                // The selection uses the accent whether or not the tree has the keys.
+                selection_bar(window, bar, true, above, below);
+            } else if self.hover == Some(index) && row.placeholder.is_empty() {
+                hover_bar(window, bar);
             }
             if self.drop_target == Some(index) {
-                drop_ring(window, bounds, is_selected);
+                drop_ring(window, bar, is_selected);
             }
             let renaming = self
                 .rename
                 .as_ref()
                 .is_some_and(|rename| rename.id == row.item.id);
-            paint_row(window, cx, row, bounds, laid, is_selected, renaming);
+            paint_row(window, cx, row, bar, is_selected, renaming);
         }
     }
 }
 
-/// Draws one row in one pass. With `renaming`, the field over it draws the name.
+/// Draws one row over its `bar`. With `renaming`, the field over it draws the name.
 fn paint_row(
     window: &mut Window,
     cx: &mut App,
     row: &Row,
-    bounds: Bounds<Pixels>,
-    laid: &Columns,
+    bar: Bounds<Pixels>,
     emphasized: bool,
     renaming: bool,
 ) {
-    let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-    let text_color = if emphasized {
+    let x0 = f32::from(bar.origin.x) - BAR_LEFT;
+    let y0 = f32::from(bar.origin.y);
+    let end = f32::from(bar.origin.x) + f32::from(bar.size.width) - 6.0;
+    let ink = if emphasized {
         color(Token::AccentForeground)
     } else {
         color(Token::Foreground)
     };
     let font = Face::sans(12.0, 400.0);
-    // Indent once per expanded parent folder.
+    // One step in for each open folder the row is inside.
     let layout = nr_list_row_layout(row.depth);
-    let name_x = x0 + laid.name_x;
-    let name_end = name_x + laid.name_width;
-    if !row.placeholder.is_empty() {
-        let x = name_x + layout.placeholder as f32;
+    let words = |window: &mut Window, cx: &mut App, said: &str, x: f32, ink: Hsla| {
         draw_line(
             window,
             cx,
-            &row.placeholder,
+            said,
             font,
-            color(Token::MutedForeground),
+            ink,
             x,
-            y0 + 8.0,
+            y0 + 6.0,
             16.0,
-            name_end - x,
+            end - x,
             None,
+        );
+    };
+    if !row.placeholder.is_empty() {
+        let x = x0 + layout.placeholder as f32;
+        words(
+            window,
+            cx,
+            &row.placeholder,
+            x,
+            color(Token::MutedForeground),
         );
         return;
     }
-    // A 16 px slot for a folder's disclosure caret, a 24 px slot for the icon, then the name.
+    // A 12 px caret for a folder, the 24 px icon slot, then the name.
     if row.item.holds_files {
         let glyph = if row.expanded {
             Glyph::CaretDown
@@ -797,88 +698,19 @@ fn paint_row(
             window,
             cx,
             glyph,
-            frame(name_x + layout.caret as f32 + 2.0, y0 + 10.0, 12.0, 12.0),
-            text_color,
+            frame(x0 + layout.caret as f32, y0 + 8.0, 12.0, 12.0),
+            theme::faded(ink, 0.6),
         );
     }
     file_icon(
         window,
         cx,
         &row.item,
-        frame(name_x + layout.icon as f32, y0 + 4.0, 24.0, 24.0),
-        text_color,
-    );
-    let x = name_x + layout.name as f32;
-    if !renaming {
-        paint_title(window, cx, row, x, y0, name_end, text_color);
-    }
-    // Other cells use the same text colour at 70%.
-    paint_other_cells(window, cx, row, laid, x0, y0, theme::faded(text_color, 0.7));
-}
-
-/// Draws the row's name from `x` to `name_end`.
-fn paint_title(
-    window: &mut Window,
-    cx: &mut App,
-    row: &Row,
-    x: f32,
-    y0: f32,
-    name_end: f32,
-    ink: Hsla,
-) {
-    draw_line(
-        window,
-        cx,
-        &row.item.title,
-        Face::sans(12.0, 400.0),
+        frame(x0 + layout.icon as f32, y0 + 2.0, 24.0, 24.0),
         ink,
-        x,
-        y0 + 8.0,
-        16.0,
-        name_end - x,
-        None,
     );
-}
-
-/// Draws the row's other cells in their columns, in `ink`.
-fn paint_other_cells(
-    window: &mut Window,
-    cx: &mut App,
-    row: &Row,
-    laid: &Columns,
-    x0: f32,
-    y0: f32,
-    ink: Hsla,
-) {
-    let font = Face::sans(12.0, 400.0);
-    for (index, column) in laid.others.iter().enumerate() {
-        let Some(words) = row.cells.get(index) else {
-            break;
-        };
-        // Right-aligned cells are numbers, so use tabular numerals.
-        let face = if column.right_aligned {
-            font.tabular()
-        } else {
-            font
-        };
-        let start = x0 + column.x;
-        let at = if column.right_aligned {
-            start.max(start + column.width - width(words, face))
-        } else {
-            start
-        };
-        draw_line(
-            window,
-            cx,
-            words,
-            face,
-            ink,
-            at,
-            y0 + 8.0,
-            16.0,
-            column.width,
-            None,
-        );
+    if !renaming {
+        words(window, cx, &row.item.title, x0 + layout.name as f32, ink);
     }
 }
 
@@ -888,7 +720,7 @@ impl List {
         if !window.is_a11y_active() {
             return Vec::new();
         }
-        let chosen = selected(TABLE);
+        let chosen = selected();
         self.rows
             .iter()
             .enumerate()
@@ -926,9 +758,10 @@ impl Render for List {
             .h(frame.size.height)
             .role(voiceover::SCROLL_AREA)
             .a11y_synthetic_children(voiceover::scroll_area())
-            // Copy files dropped from outside into the shown folder, wherever they land.
+            // Copy files dropped from outside into the folder a paste goes to, wherever they
+            // land.
             .on_drop(cx.listener(|list, dropped: &gpui::ExternalPaths, _, cx| {
-                let said = super::import(nr_shown_column(), dropped);
+                let said = super::import(dropped);
                 list.reload();
                 cx.emit(Event::Said(said));
                 list.changed(cx);
@@ -957,7 +790,6 @@ impl Render for List {
                     .key_context(super::CONTEXT)
                     .take_drive_commands(
                         &self.focus,
-                        || TABLE,
                         Rc::new(move |said, _, cx| {
                             commanded.update(cx, |list, cx| {
                                 list.reload();
