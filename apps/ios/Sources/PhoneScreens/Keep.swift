@@ -10,12 +10,11 @@ public struct Followed: Codable, Hashable, Identifiable, Sendable {
     public var name: String { path.last ?? "" }
 }
 
-/// One thing the inbox tells of.
+/// One row of the inbox.
 public struct Note: Codable, Hashable, Identifiable, Sendable {
     public enum What: Codable, Hashable, Sendable {
-        /// What the person asked the agent for, and the folder it was asked in.
-        case asked(text: String, folder: String?)
-        /// A session started for an ask, came to need the person, or finished.
+        /// A session started for an ask, came to need the person, or finished. `doing` is what
+        /// it said it was doing, or what was asked of it.
         case session(id: String, name: String, activity: Activity, doing: String)
         /// A file that is new in a followed folder.
         case file(name: String, kind: String, folder: [String])
@@ -23,7 +22,16 @@ public struct Note: Codable, Hashable, Identifiable, Sendable {
 
     public var id = UUID()
     public var at = Date()
+    /// The person has opened it.
+    public var read = false
+    /// The first words of a file, when they could be read.
+    public var preview = ""
     public var what: What
+
+    /// The session the row is for, when it is for one.
+    public var session: String? {
+        if case .session(let id, _, _, _) = what { id } else { nil }
+    }
 }
 
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
@@ -54,7 +62,7 @@ struct Keep {
         nonmutating set { keep(newValue, as: "followed") }
     }
 
-    /// The inbox, oldest first.
+    /// The inbox, in the order its rows came.
     var notes: [Note] {
         get { kept("notes") ?? [] }
         nonmutating set { keep(newValue, as: "notes") }

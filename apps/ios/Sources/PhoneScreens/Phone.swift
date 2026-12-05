@@ -84,7 +84,7 @@ public final class Phone {
     public private(set) var gone = false
     /// The session this device just started, for the sessions screen to open, once.
     public private(set) var started: String?
-    /// The inbox, oldest first: what was asked, what sessions came to, new files.
+    /// The inbox, in the order its rows came: a row a session, a row a new file.
     public private(set) var notes: [Note] = []
     /// The folders whose new files the inbox tells of.
     public private(set) var followed: [Followed] = []
@@ -123,8 +123,12 @@ public final class Phone {
     private var arrivingPictures: [PictureKey: Data] = [:]
     /// The last key sent, which the next one waits for.
     private var sending: Task<Void, Never>?
-    /// The command an ask is waiting to type into the terminal it asked for.
-    private var asking: String?
+    /// What an ask is waiting to type into the terminal it asked for, and what was asked.
+    private var asking: (command: String, prompt: String)?
+    /// The files whose first words are on their way, to the note they are for.
+    private var peeking: [String: UUID] = [:]
+    /// The bytes of a file read for its first words.
+    private static let peekBytes = 4096
     /// Each listed folder's parent and name, by its id, to say where a folder is from the top.
     private var parents: [String: (folder: String?, name: String)] = [:]
     /// How many times each folder has been listed, for a wait on the next.
@@ -255,12 +259,15 @@ public final class Phone {
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true
         case .started(let session):
-            if let command = asking {
+            if let ask = asking {
                 asking = nil
-                let name = sessions.first { $0.id == session }?.name ?? "Terminal"
+                let running = sessions.first { $0.id == session }
                 lastActivity[session] = .working
-                note(.session(id: session, name: name, activity: .working, doing: ""))
-                say(command, to: session)
+                note(
+                    .session(
+                        id: session, name: running.map(Phone.title) ?? "Terminal",
+                        activity: .working, doing: ask.prompt))
+                say(ask.command, to: session)
             } else {
                 started = session
             }
@@ -273,6 +280,8 @@ public final class Phone {
             listings[folder ?? Phone.top, default: 0] += 1
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
+        case .bytes(let file, nil, _, _, let data) where peeking[file] != nil && arriving[file] == nil:
+            peeked(file, data)
         case .bytes(let file, nil, let from, let size, let data):
             arrived(file: file, from: from, size: size, data)
         case .noFile(let file, let picture?):
@@ -305,11 +314,16 @@ public final class Phone {
     }
 
     /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
-    /// for `nil`. The inbox gains the ask, then the session when it runs.
+    /// for `nil`. The inbox gains the session when it runs.
     public func ask(_ prompt: String, in folder: Item?) async {
-        note(.asked(text: prompt, folder: folder?.name))
-        asking = agent + " " + Phone.quoted(prompt)
+        asking = (agent + " " + Phone.quoted(prompt), prompt)
         try? await link?.ask(.start(folder: folder?.id))
+    }
+
+    /// What a session's row is called: its folder, or its own name at the top of the drive.
+    static func title(of session: Session) -> String {
+        let folder = session.folder.split(separator: "/").last.map(String.init) ?? ""
+        return folder.isEmpty ? session.name : folder
     }
 
     /// `text` as one word of a shell command, whatever it holds.
@@ -386,10 +400,65 @@ public final class Phone {
 
     // MARK: The inbox
 
-    private func note(_ what: Note.What) {
-        notes.append(Note(what: what))
+    /// Adds a row. A session has one row: a new one takes the old one's place, and keeps what
+    /// was asked of it when the session says nothing of what it is doing.
+    @discardableResult
+    private func note(_ what: Note.What) -> UUID {
+        var what = what
+        if case .session(let id, let name, let activity, let doing) = what,
+            let old = notes.firstIndex(where: { $0.session == id })
+        {
+            if doing.isEmpty, case .session(_, _, _, let before) = notes[old].what {
+                what = .session(id: id, name: name, activity: activity, doing: before)
+            }
+            notes.remove(at: old)
+        }
+        let note = Note(what: what)
+        notes.append(note)
         if notes.count > Phone.notesKept { notes.removeFirst(notes.count - Phone.notesKept) }
         keep.notes = notes
+        return note.id
+    }
+
+    /// The person opened a row.
+    public func read(_ note: UUID) {
+        guard let index = notes.firstIndex(where: { $0.id == note }), !notes[index].read else { return }
+        notes[index].read = true
+        keep.notes = notes
+    }
+
+    /// The person cleared a row.
+    public func clear(_ note: UUID) {
+        notes.removeAll { $0.id == note }
+        keep.notes = notes
+    }
+
+    /// A file's first bytes came: its first words go on its row.
+    private func peeked(_ file: String, _ data: Data) {
+        guard let note = peeking.removeValue(forKey: file),
+            let index = notes.firstIndex(where: { $0.id == note })
+        else { return }
+        notes[index].preview = Phone.firstWords(of: String(decoding: data, as: UTF8.self))
+        keep.notes = notes
+    }
+
+    /// The first words of a page or a web page's text: what it stresses first when it stresses
+    /// anything, with no tags or marks.
+    static func firstWords(of text: String) -> String {
+        var text = text
+        for cut in ["<style[^>]*>[\\s\\S]*?</style>", "<script[^>]*>[\\s\\S]*?</script>", "<head[^>]*>[\\s\\S]*?</head>"] {
+            text = text.replacingOccurrences(of: cut, with: " ", options: [.regularExpression, .caseInsensitive])
+        }
+        if let stressed = text.range(of: "<strong>[\\s\\S]*?</strong>", options: .regularExpression) {
+            text = String(text[stressed])
+        }
+        text = text.replacingOccurrences(of: "<[^>]*>", with: " ", options: .regularExpression)
+        for (entity, plain) in ["&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&nbsp;": " "] {
+            text = text.replacingOccurrences(of: entity, with: plain)
+        }
+        text = text.replacingOccurrences(of: "[#*_`>]+", with: "", options: .regularExpression)
+        text = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return String(text.trimmingCharacters(in: .whitespaces).prefix(200))
     }
 
     public func clearNotes() {
@@ -407,7 +476,7 @@ public final class Phone {
             else { continue }
             note(
                 .session(
-                    id: session.id, name: session.name, activity: session.activity,
+                    id: session.id, name: Phone.title(of: session), activity: session.activity,
                     doing: session.doing))
         }
         lastActivity = lastActivity.filter { known in running.contains { $0.id == known.key } }
@@ -497,7 +566,13 @@ public final class Phone {
             told[followed.id] = files.map(\.name)
             keep.told = told
             for file in fresh {
-                note(.file(name: file.name, kind: file.kind, folder: followed.path))
+                let row = note(.file(name: file.name, kind: file.kind, folder: followed.path))
+                // Only text has first words to show.
+                let words = ["html", "htm", "md", "txt"].contains(file.fileExtension ?? "")
+                if words || file.kind == "page" {
+                    peeking[file.id] = row
+                    send(.read(file: file.id, from: 0, length: Phone.peekBytes))
+                }
             }
         }
     }

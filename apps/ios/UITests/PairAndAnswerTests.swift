@@ -98,8 +98,8 @@ final class InboxTests: XCTestCase {
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
 
-        let ask = app.descendants(matching: .any)["Ask"]
-        XCTAssertTrue(ask.waitForExistence(timeout: 30), "it paired, and the inbox is first")
+        let pencil = app.buttons["New Ask"]
+        XCTAssertTrue(pencil.waitForExistence(timeout: 30), "it paired, and the inbox is first")
         keep("1 empty inbox")
 
         app.buttons["Files"].tap()
@@ -109,30 +109,34 @@ final class InboxTests: XCTestCase {
         app.buttons["Follow"].tap()
         XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 3), "the folder is followed")
         app.buttons["Inbox"].tap()
-        XCTAssertTrue(app.staticTexts["New in Notes"].waitForExistence(timeout: 15), "its newest file is told of")
+        XCTAssertTrue(app.staticTexts["Plan"].waitForExistence(timeout: 15), "its newest file has a row")
 
+        pencil.tap()
+        let ask = app.descendants(matching: .any)["Ask"]
+        XCTAssertTrue(ask.waitForExistence(timeout: 5))
         ask.tap()
         app.typeText("say it's working")
+        keep("2 new ask")
         app.buttons["Send"].tap()
-        let started = app.staticTexts["Started"]
-        XCTAssertTrue(started.waitForExistence(timeout: 15), "the asked session is told of")
-        sleep(2)
-        keep("2 inbox")
+        let started = app.staticTexts["say it's working"]
+        XCTAssertTrue(started.waitForExistence(timeout: 15), "the asked session has a row")
+        sleep(3)
+        keep("3 inbox")
 
         started.tap()
         let terminal = app.otherElements["Terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 15), "the session opens from its note")
         sleep(3)
-        keep("3 session")
+        keep("4 session")
 
         app.descendants(matching: .any)["Message"].tap()
         app.typeText("echo from the field\n")
         sleep(3)
-        keep("4 message sent")
+        keep("5 message sent")
 
         app.buttons["Keys"].tap()
         sleep(1)
-        keep("5 keys menu")
+        keep("6 keys menu")
     }
 
     @MainActor
