@@ -593,6 +593,39 @@ impl Deck {
         true
     }
 
+    /// The open field's text changed: what the file refused is no longer said once the text
+    /// is another, and the page draws again.
+    fn field_changed(&mut self, field: Entity<Field>, cx: &mut Context<Self>) {
+        if let Some(fill) = &mut self.fill {
+            let changed = fill
+                .refused
+                .as_ref()
+                .is_some_and(|refused| *refused != field.read(cx).editing.content);
+            if changed {
+                fill.refused = None;
+            }
+        }
+        cx.notify();
+    }
+
+    /// A key the open field hands on: Return and Tab keep its text, Escape puts it away.
+    fn field_key(&mut self, key: &FieldKey, window: &mut Window, cx: &mut Context<Self>) {
+        match key {
+            FieldKey::Return | FieldKey::Tab | FieldKey::BackTab => {
+                self.keep_field(cx);
+                // A field whose text was not written stays open with the keys.
+                if self.fill.is_none() {
+                    window.focus(&self.focus, cx);
+                }
+            }
+            FieldKey::Escape => {
+                self.fill = None;
+                window.focus(&self.focus, cx);
+                cx.notify();
+            }
+        }
+    }
+
     fn open_field(
         &mut self,
         slide: usize,
@@ -622,35 +655,11 @@ impl Deck {
             field
         });
         // The page draws a typed run's text and caret, so it follows the field's changes.
-        let drawn = cx.observe(&field, |deck: &mut Self, field, cx| {
-            if let Some(fill) = &mut deck.fill {
-                let changed = fill
-                    .refused
-                    .as_ref()
-                    .is_some_and(|refused| *refused != field.read(cx).editing.content);
-                if changed {
-                    fill.refused = None;
-                }
-            }
-            cx.notify();
-        });
+        let drawn = cx.observe(&field, Self::field_changed);
         let keys = cx.subscribe_in(
             &field,
             window,
-            |deck: &mut Self, _, key: &FieldKey, window, cx| match key {
-                FieldKey::Return | FieldKey::Tab | FieldKey::BackTab => {
-                    deck.keep_field(cx);
-                    // A field whose text was not written stays open with the keys.
-                    if deck.fill.is_none() {
-                        window.focus(&deck.focus, cx);
-                    }
-                }
-                FieldKey::Escape => {
-                    deck.fill = None;
-                    window.focus(&deck.focus, cx);
-                    cx.notify();
-                }
-            },
+            |deck: &mut Self, _, key: &FieldKey, window, cx| deck.field_key(key, window, cx),
         );
         // Focus left the field for somewhere else, which keeps its text.
         let left = cx.subscribe_in(
@@ -1033,17 +1042,7 @@ impl Deck {
             )
         };
         if open.refused.is_some() {
-            let lines = typing_chosen(typing, slide, 0..typing.text.len());
-            let warning = color(Token::Destructive);
-            for line in &lines {
-                let under = Rect::new(line.x, line.y + line.height * REFUSED_DROP, line.width, 0.0);
-                let mut frame = under.at(origin);
-                frame.size.height = px(REFUSED_THICKNESS);
-                fill(window, frame, warning);
-            }
-            if let Some(last) = lines.last() {
-                paint_note(window, cx, refused_note(), last.at(origin), self.frame);
-            }
+            self.paint_refused(typing, slide, window, cx);
         }
         if !chosen.is_empty() {
             let tint = Hsla {
@@ -1054,21 +1053,43 @@ impl Deck {
                 fill(window, line.at(origin), tint);
             }
         } else if focused && shown {
-            let ink = typing_marks(typing, slide)
-                .into_iter()
-                .find_map(|mark| match mark {
-                    Mark::Words(words) if words.origin.as_ref() == Some(typing.origin) => {
-                        Some(hsla(words.colour))
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| color(Token::Accent));
-            if let Some(caret) = typing_caret(typing, slide, caret) {
-                let mut frame = caret.at(origin);
-                frame.origin.x = frame.origin.x.round();
-                frame.size.width = px(CARET_WIDTH);
-                fill(window, frame, ink);
-            }
+            self.paint_typing_caret(typing, slide, caret, window);
+        }
+    }
+
+    /// Draws the warning line under each line of typed text the file refused, and the reason
+    /// under the last.
+    fn paint_refused(&self, typing: Typing, slide: Rect, window: &mut Window, cx: &mut App) {
+        let origin = self.frame.origin;
+        let lines = typing_chosen(typing, slide, 0..typing.text.len());
+        let warning = color(Token::Destructive);
+        for line in &lines {
+            let under = Rect::new(line.x, line.y + line.height * REFUSED_DROP, line.width, 0.0);
+            let mut frame = under.at(origin);
+            frame.size.height = px(REFUSED_THICKNESS);
+            fill(window, frame, warning);
+        }
+        if let Some(last) = lines.last() {
+            paint_note(window, cx, refused_note(), last.at(origin), self.frame);
+        }
+    }
+
+    /// Draws the caret before byte `caret` of the typed text, in the colour of the run's words.
+    fn paint_typing_caret(&self, typing: Typing, slide: Rect, caret: usize, window: &mut Window) {
+        let ink = typing_marks(typing, slide)
+            .into_iter()
+            .find_map(|mark| match mark {
+                Mark::Words(words) if words.origin.as_ref() == Some(typing.origin) => {
+                    Some(hsla(words.colour))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| color(Token::Accent));
+        if let Some(caret) = typing_caret(typing, slide, caret) {
+            let mut frame = caret.at(self.frame.origin);
+            frame.origin.x = frame.origin.x.round();
+            frame.size.width = px(CARET_WIDTH);
+            fill(window, frame, ink);
         }
     }
 

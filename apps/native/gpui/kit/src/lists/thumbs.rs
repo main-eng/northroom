@@ -108,21 +108,24 @@ impl Queue {
         self.ready.notify_one();
     }
 
+    /// The next job in the queue, waited for while there is none.
+    fn next(&self) -> Job {
+        let mut jobs = self.jobs.relock();
+        loop {
+            if let Some(job) = jobs.0.pop_front() {
+                return job;
+            }
+            jobs = self
+                .ready
+                .wait(jobs)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
     /// A reader thread; takes jobs for as long as the app runs.
     fn read(&self) {
         loop {
-            let job = {
-                let mut jobs = self.jobs.relock();
-                loop {
-                    if let Some(job) = jobs.0.pop_front() {
-                        break job;
-                    }
-                    jobs = self
-                        .ready
-                        .wait(jobs)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                }
-            };
+            let job = self.next();
             // Scrolled away before its turn: skip it. It is requested again if it comes back.
             if !kept(|kept| kept.shown.contains(&job.key)) {
                 kept(|kept| kept.slots.remove(&job.key));

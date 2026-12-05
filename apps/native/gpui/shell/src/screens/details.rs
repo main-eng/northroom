@@ -128,6 +128,33 @@ impl Details {
     }
 }
 
+impl Details {
+    /// Stops what plays and, when `loaded` is a file that plays, opens its player. `another`
+    /// says the file is not the one shown before.
+    fn open_player(
+        &mut self,
+        loaded: &NrDetails,
+        another: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Stop the current one before the next opens.
+        self.player = None;
+        if loaded.plays {
+            let (path, video, bytes) = (
+                text(&loaded.path),
+                loaded.shows == NrDetailsShows::Video,
+                loaded.file_bytes,
+            );
+            self.player = Some(cx.new(|cx| Player::open(&path, video, bytes, window, cx)));
+            // Opened from its card's play button, so it plays at once.
+            if another && nr_opened_takes_play() {
+                nr_preview_play();
+            }
+        }
+    }
+}
+
 impl EventEmitter<Ask> for Details {}
 
 impl Screen for Details {
@@ -148,20 +175,7 @@ impl Screen for Details {
             thumbs::forget(&id);
         }
         if id != self.id || rewritten {
-            // Stop the current one before the next opens.
-            self.player = None;
-            if loaded.plays {
-                let (path, video, bytes) = (
-                    text(&loaded.path),
-                    loaded.shows == NrDetailsShows::Video,
-                    loaded.file_bytes,
-                );
-                self.player = Some(cx.new(|cx| Player::open(&path, video, bytes, window, cx)));
-                // Opened from its card's play button, so it plays at once.
-                if id != self.id && nr_opened_takes_play() {
-                    nr_preview_play();
-                }
-            }
+            self.open_player(&loaded, id != self.id, window, cx);
         }
         self.written = written;
         self.id = id;

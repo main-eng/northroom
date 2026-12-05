@@ -317,14 +317,28 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
     if wanted == now {
         return Some(bytes.to_vec());
     }
-    let frame_of = |name: usize, like: Option<&Frame<'_>>| {
-        let id = match (like, NAMES[name].1) {
-            (Some(frame), _) => frame.id,
-            (None, id) if id == YEAR[0] => YEAR[usize::from(tag.version == 4)],
-            (None, id) => id,
-        };
-        text_frame(id, &wanted[name], tag.version, like)
+    let frames = frames_saying(&tag, &now, &wanted);
+    tagged(bytes, &tag, &frames, &wanted)
+}
+
+/// The frame that says `text` for the name `name` in a tag of `version`: written as `like`
+/// when there is one, and otherwise under the name's own id.
+fn frame_saying(version: u8, name: usize, text: &str, like: Option<&Frame<'_>>) -> Vec<u8> {
+    let id = match (like, NAMES[name].1) {
+        (Some(frame), _) => frame.id,
+        (None, id) if id == YEAR[0] => YEAR[usize::from(version == 4)],
+        (None, id) => id,
     };
+    text_frame(id, text, version, like)
+}
+
+/// The frames of `tag`, which says `now`, saying `wanted` instead, and which of `NAMES` they
+/// say. A name's first frame says it, and the frames that say other things keep their bytes.
+fn frames_kept(
+    tag: &Tag<'_>,
+    now: &[String; NAMES.len()],
+    wanted: &[String; NAMES.len()],
+) -> (Vec<u8>, [bool; NAMES.len()]) {
     let mut written = [false; NAMES.len()];
     let mut frames = Vec::new();
     for frame in &tag.frames {
@@ -336,17 +350,40 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
                 if wanted[name] == now[name] {
                     frames.extend_from_slice(frame.bytes);
                 } else {
-                    frames.extend_from_slice(&frame_of(name, Some(frame)));
+                    let said = frame_saying(tag.version, name, &wanted[name], Some(frame));
+                    frames.extend_from_slice(&said);
                 }
             }
             Some(_) => {}
         }
     }
+    (frames, written)
+}
+
+/// The frames of `tag`, which says `now`, saying `wanted` instead: those it holds, then a new
+/// one for each name it did not say.
+fn frames_saying(
+    tag: &Tag<'_>,
+    now: &[String; NAMES.len()],
+    wanted: &[String; NAMES.len()],
+) -> Vec<u8> {
+    let (mut frames, written) = frames_kept(tag, now, wanted);
     for name in 0..NAMES.len() {
         if !written[name] && !wanted[name].is_empty() {
-            frames.extend_from_slice(&frame_of(name, None));
+            frames.extend_from_slice(&frame_saying(tag.version, name, &wanted[name], None));
         }
     }
+    frames
+}
+
+/// The MP3 `bytes` with `frames` as the frames of its `tag`, written over where the tag stands
+/// when there is room. `None` when the tag would be too long, or does not read back as `wanted`.
+fn tagged(
+    bytes: &[u8],
+    tag: &Tag<'_>,
+    frames: &[u8],
+    wanted: &[String; NAMES.len()],
+) -> Option<Vec<u8>> {
     let room = tag.end.saturating_sub(HEADER_BYTES);
     let size = if tag.end > 0 && frames.len() <= room {
         room
@@ -359,11 +396,11 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
     let mut file = Vec::with_capacity(HEADER_BYTES + size + bytes.len() - tag.end);
     file.extend_from_slice(&[b'I', b'D', b'3', tag.version, 0, 0]);
     file.extend_from_slice(&as_synchsafe(size));
-    file.extend_from_slice(&frames);
+    file.extend_from_slice(frames);
     file.resize(HEADER_BYTES + size, 0);
     file.extend_from_slice(&bytes[tag.end..]);
     // It reads back as what was asked.
-    (values(&self::tag(&file)?)? == wanted).then_some(file)
+    (values(&self::tag(&file)?)? == *wanted).then_some(file)
 }
 
 // --- FLAC ----------------------------------------------------------------------------------
@@ -657,17 +694,51 @@ struct Stream<'a> {
     sound: usize,
 }
 
+/// The mark the comments' packet starts with, and how many packets stand before the sound, in
+/// a stream whose first packet is `first`. `None` when it is neither Vorbis nor Opus.
+fn marked(first: &[u8]) -> Option<(&'static [u8], usize)> {
+    if first.starts_with(b"\x01vorbis") {
+        Some((b"\x03vorbis", 2))
+    } else if first.starts_with(b"OpusHead") {
+        Some((b"OpusTags", 1))
+    } else {
+        None
+    }
+}
+
+/// Every segment of every one of `packets`: a packet ends with one that is not full.
+fn segments(packets: &[Vec<u8>]) -> Vec<&[u8]> {
+    let mut segments: Vec<&[u8]> = Vec::new();
+    for packet in packets {
+        segments.extend(packet.chunks(SEGMENT_FULL));
+        if packet.len() % SEGMENT_FULL == 0 {
+            segments.push(&[]);
+        }
+    }
+    segments
+}
+
+/// The page numbered `number` after the page `first`, holding the segments `held`, with its
+/// check. `continues` says it starts in the middle of a packet.
+fn page_of(first: &[u8], number: usize, held: &[&[u8]], continues: bool) -> Vec<u8> {
+    let ends_packet = held.iter().any(|segment| segment.len() < SEGMENT_FULL);
+    let mut page = b"OggS\0".to_vec();
+    page.push(if continues { PAGE_CONTINUES } else { 0 });
+    page.extend_from_slice(if ends_packet { &[0; 8] } else { &NO_POSITION });
+    page.extend_from_slice(&first[14..18]);
+    page.extend_from_slice(&(number as u32 + 1).to_le_bytes());
+    page.extend_from_slice(&[0; 4]);
+    page.push(held.len() as u8);
+    page.extend(held.iter().map(|segment| segment.len() as u8));
+    page.extend(held.iter().flat_map(|segment| segment.iter()));
+    checked(page)
+}
+
 impl<'a> Stream<'a> {
     fn of(bytes: &'a [u8]) -> Option<Self> {
         let pages = pages(bytes)?;
         let first = &bytes[pages.first()?.lengths.end..pages[0].whole.end];
-        let (mark, headers): (&[u8], usize) = if first.starts_with(b"\x01vorbis") {
-            (b"\x03vorbis", 2)
-        } else if first.starts_with(b"OpusHead") {
-            (b"OpusTags", 1)
-        } else {
-            return None;
-        };
+        let (mark, headers) = marked(first)?;
         let mut packets = vec![Vec::new()];
         for (index, page) in pages.iter().enumerate().skip(1) {
             let mut at = page.lengths.end;
@@ -716,32 +787,16 @@ impl<'a> Stream<'a> {
         let after = &self.packets[0][self.mark.len() + comments.end..];
         let mut packets = vec![[self.mark, &comments.with(&now, wanted)?, after].concat()];
         packets.extend_from_slice(&self.packets[1..]);
-        // Every segment of every packet: a packet ends with one that is not full.
-        let mut segments: Vec<&[u8]> = Vec::new();
-        for packet in &packets {
-            segments.extend(packet.chunks(SEGMENT_FULL));
-            if packet.len() % SEGMENT_FULL == 0 {
-                segments.push(&[]);
-            }
-        }
+        let segments = segments(&packets);
         let first = &self.bytes[self.pages[0].whole.clone()];
         let mut file = first.to_vec();
         let mut continues = false;
         let laid = segments.chunks(PAGE_SEGMENTS);
         let count = laid.len();
         for (number, held) in laid.enumerate() {
-            let ends_packet = held.iter().any(|segment| segment.len() < SEGMENT_FULL);
-            let mut page = b"OggS\0".to_vec();
-            page.push(if continues { PAGE_CONTINUES } else { 0 });
-            page.extend_from_slice(if ends_packet { &[0; 8] } else { &NO_POSITION });
-            page.extend_from_slice(&first[14..18]);
-            page.extend_from_slice(&(number as u32 + 1).to_le_bytes());
-            page.extend_from_slice(&[0; 4]);
-            page.push(held.len() as u8);
-            page.extend(held.iter().map(|segment| segment.len() as u8));
-            page.extend(held.iter().flat_map(|segment| segment.iter()));
+            let page = page_of(first, number, held, continues);
             continues = held.last()?.len() == SEGMENT_FULL;
-            file.extend_from_slice(&checked(page));
+            file.extend_from_slice(&page);
         }
         for (index, page) in self.pages.iter().enumerate().skip(self.sound) {
             let mut page = self.bytes[page.whole.clone()].to_vec();
@@ -882,6 +937,28 @@ impl<'a> Wave<'a> {
         if *wanted == now {
             return Some(bytes.to_vec());
         }
+        let held = self.list_saying(&now, wanted)?;
+        let list = self.list.clone().unwrap_or(bytes.len()..bytes.len());
+        let mut file = bytes[..list.start].to_vec();
+        // A list that says nothing is left out.
+        if held.len() > 4 {
+            file.extend_from_slice(&chunk(b"LIST", &held));
+        }
+        file.extend_from_slice(&bytes[list.end..]);
+        let length = u32::try_from(file.len() - 8).ok()?;
+        file[4..8].copy_from_slice(&length.to_le_bytes());
+        let reads_back = Wave::of(&file)?.values()? == *wanted;
+        reads_back.then_some(file)
+    }
+
+    /// What the list, which says `now`, holds when it says `wanted`: each chunk of a changed
+    /// name written again or left out, every other chunk as it was, then the names it did not
+    /// say.
+    fn list_saying(
+        &self,
+        now: &[String; NAMES.len()],
+        wanted: &[String; NAMES.len()],
+    ) -> Option<Vec<u8>> {
         // A value ends with a NUL, as the files that hold these do.
         let said_of = |id: &[u8; 4], text: &str| chunk(id, &[text.as_bytes(), &[0]].concat());
         let mut held = b"INFO".to_vec();
@@ -900,17 +977,7 @@ impl<'a> Wave<'a> {
                 held.extend_from_slice(&said_of(WAVE_NAMES[name]?, &wanted[name]));
             }
         }
-        let list = self.list.clone().unwrap_or(bytes.len()..bytes.len());
-        let mut file = bytes[..list.start].to_vec();
-        // A list that says nothing is left out.
-        if held.len() > 4 {
-            file.extend_from_slice(&chunk(b"LIST", &held));
-        }
-        file.extend_from_slice(&bytes[list.end..]);
-        let length = u32::try_from(file.len() - 8).ok()?;
-        file[4..8].copy_from_slice(&length.to_le_bytes());
-        let reads_back = Wave::of(&file)?.values()? == *wanted;
-        reads_back.then_some(file)
+        Some(held)
     }
 }
 
@@ -1068,6 +1135,23 @@ impl ItemsOf<'_> {
         self.items.values_in(self.bytes)
     }
 
+    /// Where the places of the table `held`, an `stco` or a `co64`, stand, with how many bytes
+    /// each takes. `None` when they run past the file.
+    fn chunk_table(&self, held: &Boxed) -> Option<(std::ops::Range<usize>, usize)> {
+        let wide = if &held.kind == b"co64" { 8 } else { 4 };
+        // After the version, the number of places.
+        let content = held.content();
+        let count = u32::from_be_bytes(
+            self.bytes
+                .get(content.start + 4..content.start + 8)?
+                .try_into()
+                .ok()?,
+        ) as usize;
+        let places = content.start + 8..content.start + 8 + count.checked_mul(wide)?;
+        self.bytes.get(places.clone())?;
+        Some((places, wide))
+    }
+
     /// Where the tables that say where the sound's chunks stand are, with how many bytes each
     /// place takes: every track's `stco` or `co64`.
     fn chunk_tables(&self) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
@@ -1079,21 +1163,7 @@ impl ItemsOf<'_> {
                     b"trak" | b"mdia" | b"minf" | b"stbl" if depth < INDEX_DEPTH => {
                         open.push((held.content(), depth + 1));
                     }
-                    b"stco" | b"co64" => {
-                        let wide = if &held.kind == b"co64" { 8 } else { 4 };
-                        // After the version, the number of places.
-                        let content = held.content();
-                        let count = u32::from_be_bytes(
-                            self.bytes
-                                .get(content.start + 4..content.start + 8)?
-                                .try_into()
-                                .ok()?,
-                        ) as usize;
-                        let places =
-                            content.start + 8..content.start + 8 + count.checked_mul(wide)?;
-                        tables.push((places.clone(), wide));
-                        self.bytes.get(places)?;
-                    }
+                    b"stco" | b"co64" => tables.push(self.chunk_table(&held)?),
                     _ => {}
                 }
             }
@@ -1111,40 +1181,10 @@ impl ItemsOf<'_> {
         if *wanted == now {
             return Some(bytes.to_vec());
         }
-        let item = |kind: &[u8; 4], text: &str| {
-            let data = [&TEXT_DATA[..], text.as_bytes()].concat();
-            let length = |held: usize| ((held + BOX_HEADER_BYTES) as u32).to_be_bytes();
-            let mut item = length(data.len() + BOX_HEADER_BYTES).to_vec();
-            item.extend_from_slice(kind);
-            item.extend_from_slice(&length(data.len()));
-            item.extend_from_slice(b"data");
-            item.extend_from_slice(&data);
-            item
-        };
-        let mut held = Vec::new();
-        for kept in &items.items {
-            match Items::named(kept.kind) {
-                Some(name) if wanted[name] != now[name] => {
-                    if !wanted[name].is_empty() {
-                        held.extend_from_slice(&item(&kept.kind, &wanted[name]));
-                    }
-                }
-                _ => held.extend_from_slice(&bytes[kept.whole.clone()]),
-            }
-        }
-        for name in 0..NAMES.len() {
-            if now[name].is_empty() && !wanted[name].is_empty() {
-                held.extend_from_slice(&item(ITEMS[name]?, &wanted[name]));
-            }
-        }
+        let held = self.list_saying(&now, wanted)?;
         let list = items.path.last()?;
         let (was, is) = (list.content().len(), held.len());
         let mut file = bytes.to_vec();
-        let set_length = |file: &mut Vec<u8>, held: &Boxed, length: usize| {
-            let length = u32::try_from(length).ok()?;
-            file[held.whole.start..held.whole.start + 4].copy_from_slice(&length.to_be_bytes());
-            Some(())
-        };
         // The free room after the list, when it can still be a box once it has given or taken.
         let room = items.free.as_ref().and_then(|free| {
             let length = (free.whole.len() + was).checked_sub(is)?;
@@ -1159,38 +1199,103 @@ impl ItemsOf<'_> {
                 file.splice(list.content().start..free.whole.end, [held, freed].concat());
             }
             None => {
-                for outer in &items.path[..items.path.len() - 1] {
-                    set_length(&mut file, outer, outer.whole.len() + is - was)?;
-                }
-                // Sound that follows the index moves with it.
-                let moves = items
-                    .top
-                    .iter()
-                    .any(|top| &top.kind == b"mdat" && top.whole.start > items.path[0].whole.start);
-                for (places, wide) in self.chunk_tables()?.into_iter().filter(|_| moves) {
-                    for place in places.step_by(wide) {
-                        let stood = &bytes[place..place + wide];
-                        let stood = stood
-                            .iter()
-                            .fold(0u64, |sum, byte| sum << 8 | u64::from(*byte));
-                        let stands = if stood as usize >= list.whole.end {
-                            (stood + is as u64).checked_sub(was as u64)?
-                        } else {
-                            stood
-                        };
-                        if wide == 4 && stands > u64::from(u32::MAX) {
-                            return None;
-                        }
-                        file[place..place + wide]
-                            .copy_from_slice(&stands.to_be_bytes()[8 - wide..]);
-                    }
-                }
+                self.lengthen(&mut file, list, was, is)?;
                 file.splice(list.content(), held);
             }
         }
         let reads_back = Items::of_file(&file)?.values()? == *wanted;
         reads_back.then_some(file)
     }
+
+    /// What the list, which says `now`, holds when it says `wanted`: each item of a changed
+    /// name written again or left out, every other item as it was, then the names it did not
+    /// say.
+    fn list_saying(
+        &self,
+        now: &[String; NAMES.len()],
+        wanted: &[String; NAMES.len()],
+    ) -> Option<Vec<u8>> {
+        let mut held = Vec::new();
+        for kept in &self.items.items {
+            match Items::named(kept.kind) {
+                Some(name) if wanted[name] != now[name] => {
+                    if !wanted[name].is_empty() {
+                        held.extend_from_slice(&text_item(&kept.kind, &wanted[name]));
+                    }
+                }
+                _ => held.extend_from_slice(&self.bytes[kept.whole.clone()]),
+            }
+        }
+        for name in 0..NAMES.len() {
+            if now[name].is_empty() && !wanted[name].is_empty() {
+                held.extend_from_slice(&text_item(ITEMS[name]?, &wanted[name]));
+            }
+        }
+        Some(held)
+    }
+
+    /// Writes in `file` what follows from the content of `list` being `is` bytes long where
+    /// it was `was`, with no free room to take the difference: the boxes it stands in are
+    /// given their new lengths, and sound that follows the index is said to stand that much
+    /// further on.
+    fn lengthen(&self, file: &mut [u8], list: &Boxed, was: usize, is: usize) -> Option<()> {
+        let (bytes, items) = (self.bytes, &self.items);
+        for outer in &items.path[..items.path.len() - 1] {
+            set_length(file, outer, outer.whole.len() + is - was)?;
+        }
+        // Sound that follows the index moves with it.
+        let moves = items
+            .top
+            .iter()
+            .any(|top| &top.kind == b"mdat" && top.whole.start > items.path[0].whole.start);
+        for (places, wide) in self.chunk_tables()?.into_iter().filter(|_| moves) {
+            for place in places.step_by(wide) {
+                let stood = &bytes[place..place + wide];
+                let stands = moved(stood, list.whole.end, was, is)?;
+                file[place..place + wide].copy_from_slice(&stands.to_be_bytes()[8 - wide..]);
+            }
+        }
+        Some(())
+    }
+}
+
+/// An item of an MPEG-4 file's list of the kind `kind` that says `text`.
+fn text_item(kind: &[u8; 4], text: &str) -> Vec<u8> {
+    let data = [&TEXT_DATA[..], text.as_bytes()].concat();
+    let length = |held: usize| ((held + BOX_HEADER_BYTES) as u32).to_be_bytes();
+    let mut item = length(data.len() + BOX_HEADER_BYTES).to_vec();
+    item.extend_from_slice(kind);
+    item.extend_from_slice(&length(data.len()));
+    item.extend_from_slice(b"data");
+    item.extend_from_slice(&data);
+    item
+}
+
+/// Writes in `file` that the box `held` is `length` bytes long. `None` when four bytes do not
+/// hold it.
+fn set_length(file: &mut [u8], held: &Boxed, length: usize) -> Option<()> {
+    let length = u32::try_from(length).ok()?;
+    file[held.whole.start..held.whole.start + 4].copy_from_slice(&length.to_be_bytes());
+    Some(())
+}
+
+/// Where a chunk of sound stands once the list that ended at `end` is `is` bytes long where it
+/// was `was`, read from the place `stood` that said where it stood. `None` when the place, of
+/// four bytes, does not hold it.
+fn moved(stood: &[u8], end: usize, was: usize, is: usize) -> Option<u64> {
+    let wide = stood.len();
+    let stood = stood
+        .iter()
+        .fold(0u64, |sum, byte| sum << 8 | u64::from(*byte));
+    let stands = if stood as usize >= end {
+        (stood + is as u64).checked_sub(was as u64)?
+    } else {
+        stood
+    };
+    if wide == 4 && stands > u64::from(u32::MAX) {
+        return None;
+    }
+    Some(stands)
 }
 
 #[cfg(test)]

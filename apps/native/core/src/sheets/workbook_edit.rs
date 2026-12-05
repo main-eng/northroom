@@ -91,39 +91,46 @@ fn tags(xml: &str) -> Option<Vec<Tag<'_>>> {
         } else if rest.starts_with("<!") {
             return None;
         } else {
-            let mut quote = None;
-            let close = rest.bytes().position(|byte| {
-                match (quote, byte) {
-                    (None, b'"' | b'\'') => quote = Some(byte),
-                    (Some(open), _) if open == byte => quote = None,
-                    (None, b'>') => return true,
-                    _ => {}
-                }
-                false
-            })?;
-            let end = start + close + 1;
-            let inner = &xml[start + 1..end - 1];
-            let (kind, inner) = if let Some(name) = inner.strip_prefix('/') {
-                (TagKind::Close, name)
-            } else if let Some(name) = inner.strip_suffix('/') {
-                (TagKind::Empty, name)
-            } else {
-                (TagKind::Open, inner)
-            };
-            let name_end = inner
-                .find(|character: char| character.is_ascii_whitespace())
-                .unwrap_or(inner.len());
-            tags.push(Tag {
-                start,
-                end,
-                name: &inner[..name_end],
-                attributes: &inner[name_end..],
-                kind,
-            });
-            at = end;
+            let tag = tag_at(xml, start)?;
+            tags.push(tag);
+            at = tag.end;
         }
     }
     Some(tags)
+}
+
+/// The tag of `xml` that starts at `start`, closed by the first `>` outside its quotes. `None`
+/// for a tag that is not closed.
+fn tag_at(xml: &str, start: usize) -> Option<Tag<'_>> {
+    let mut quote = None;
+    let close = xml[start..].bytes().position(|byte| {
+        match (quote, byte) {
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if open == byte => quote = None,
+            (None, b'>') => return true,
+            _ => {}
+        }
+        false
+    })?;
+    let end = start + close + 1;
+    let inner = &xml[start + 1..end - 1];
+    let (kind, inner) = if let Some(name) = inner.strip_prefix('/') {
+        (TagKind::Close, name)
+    } else if let Some(name) = inner.strip_suffix('/') {
+        (TagKind::Empty, name)
+    } else {
+        (TagKind::Open, inner)
+    };
+    let name_end = inner
+        .find(|character: char| character.is_ascii_whitespace())
+        .unwrap_or(inner.len());
+    Some(Tag {
+        start,
+        end,
+        name: &inner[..name_end],
+        attributes: &inner[name_end..],
+        kind,
+    })
 }
 
 /// A cell element: its column, its bytes in the worksheet, its style and type as written, and
@@ -697,22 +704,34 @@ fn changes_one_cell(
         let columns = was.column_count.max(now.column_count);
         (0..rows).all(|at_row| {
             (0..columns).all(|at_column| {
-                let read = cell_of(after, index, at_row, at_column);
-                if worked_out.contains(&(index, at_row, at_column)) {
-                    return read.is_some();
-                }
-                if (index, at_row, at_column) != (sheet, row, column) {
-                    return read == cell_of(before, index, at_row, at_column);
-                }
-                match read {
-                    None => value.is_empty(),
-                    Some(cell) => {
-                        !value.is_empty() && (number_of(value).is_some() || cell.text == value)
-                    }
-                }
+                let at = (index, at_row, at_column);
+                reads_as_changed((before, after), at, (sheet, row, column), value, worked_out)
             })
         })
     })
+}
+
+/// Whether the cell at `at` of `after` reads as it should once the cell at `changed` of
+/// `before` says `value` (`changes_one_cell`): filled when its formula was worked out, the
+/// value when it is the changed cell, and as it was otherwise.
+fn reads_as_changed(
+    (before, after): (&Workbook, &Workbook),
+    at: Place,
+    changed: Place,
+    value: &str,
+    worked_out: &HashSet<Place>,
+) -> bool {
+    let read = cell_of(after, at.0, at.1, at.2);
+    if worked_out.contains(&at) {
+        return read.is_some();
+    }
+    if at != changed {
+        return read == cell_of(before, at.0, at.1, at.2);
+    }
+    match read {
+        None => value.is_empty(),
+        Some(cell) => !value.is_empty() && (number_of(value).is_some() || cell.text == value),
+    }
 }
 
 /// The workbook `bytes` with `splice` made in the XML of its part `part`.

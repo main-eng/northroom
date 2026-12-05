@@ -340,21 +340,7 @@ impl Sessions {
         let layout = nr_session_row_layout();
         let (name, caret) = (layout.name as f32, layout.caret as f32);
         if shown.kind == Kind::Heading {
-            let face = Face::sans(11.0, 500.0);
-            let ink = color(Token::MutedForeground);
-            let x = left + layout.icon as f32 + 4.0;
-            draw_line(
-                window,
-                cx,
-                &shown.words,
-                face,
-                ink,
-                x,
-                top + 8.0,
-                16.0,
-                caret + 12.0 - x + left,
-                None,
-            );
+            paint_heading(window, cx, shown, left, top);
             return;
         }
         let bar = frame(
@@ -364,21 +350,7 @@ impl Sessions {
             f32::from(at.size.height),
         );
         let pointed = self.pointed == Some(row);
-        let ink = if self.lit(row) {
-            // Selected rows next to each other read as one shape.
-            let (above, below) = (row > 0 && self.lit(row - 1), self.lit(row + 1));
-            selection_bar(window, bar, true, above, below);
-            color(Token::AccentForeground)
-        } else {
-            if pointed {
-                hover_bar(window, bar);
-            }
-            color(if shown.quiet && !pointed {
-                Token::MutedForeground
-            } else {
-                Token::Foreground
-            })
-        };
+        let ink = self.paint_bar(window, bar, row, shown.quiet);
         let tall = f32::from(at.size.height);
         // A row of another computer's drive stands in by its depth, as a tree's row does.
         let left = left + shown.depth as f32 * 14.0;
@@ -388,21 +360,7 @@ impl Sessions {
             24.0,
             24.0,
         );
-        match shown.glyph {
-            Some(glyph) => icons::draw(window, cx, glyph, inset(slot, 4.0, 4.0), ink),
-            None => {
-                let mark = Item {
-                    id: shown.id.clone(),
-                    title: shown.words.clone(),
-                    kind: NrFileKind::Terminal,
-                    glyph: None,
-                    holds_files: false,
-                    terminal_activity: shown.activity,
-                    terminal_logo: shown.logo.to_owned(),
-                };
-                file_icon(window, cx, &mark, slot, ink);
-            }
-        }
+        paint_mark(window, cx, shown, slot, ink);
         let ends = pointed && !shown.ends.is_empty();
         let trailing = if ends { caret - 6.0 } else { caret + 12.0 };
         draw_line(
@@ -422,6 +380,32 @@ impl Sessions {
             let end = self.end_frame(view, row);
             close::draw(window, cx, end, state, close::Shown::REST);
         }
+    }
+
+    /// Draws the bar behind row `row`, the selection's or the hover's, and gives the colour
+    /// its mark and words are drawn in.
+    fn paint_bar(
+        &self,
+        window: &mut Window,
+        bar: Bounds<Pixels>,
+        row: usize,
+        quiet: bool,
+    ) -> gpui::Hsla {
+        let pointed = self.pointed == Some(row);
+        if self.lit(row) {
+            // Selected rows next to each other read as one shape.
+            let (above, below) = (row > 0 && self.lit(row - 1), self.lit(row + 1));
+            selection_bar(window, bar, true, above, below);
+            return color(Token::AccentForeground);
+        }
+        if pointed {
+            hover_bar(window, bar);
+        }
+        color(if quiet && !pointed {
+            Token::MutedForeground
+        } else {
+            Token::Foreground
+        })
     }
 
     fn listen(
@@ -449,6 +433,51 @@ impl Sessions {
                 list.update(cx, |list, cx| list.scroll(event, cx));
             }
         });
+    }
+}
+
+/// Draws a heading row's words, small and muted, from the row's `left` and `top`.
+fn paint_heading(window: &mut Window, cx: &mut App, shown: &Row, left: f32, top: f32) {
+    let layout = nr_session_row_layout();
+    let face = Face::sans(11.0, 500.0);
+    let ink = color(Token::MutedForeground);
+    let x = left + layout.icon as f32 + 4.0;
+    draw_line(
+        window,
+        cx,
+        &shown.words,
+        face,
+        ink,
+        x,
+        top + 8.0,
+        16.0,
+        layout.caret as f32 + 12.0 - x + left,
+        None,
+    );
+}
+
+/// Draws a row's glyph in `slot`, or with none the mark of the terminal it stands for.
+fn paint_mark(
+    window: &mut Window,
+    cx: &mut App,
+    shown: &Row,
+    slot: Bounds<Pixels>,
+    ink: gpui::Hsla,
+) {
+    match shown.glyph {
+        Some(glyph) => icons::draw(window, cx, glyph, inset(slot, 4.0, 4.0), ink),
+        None => {
+            let mark = Item {
+                id: shown.id.clone(),
+                title: shown.words.clone(),
+                kind: NrFileKind::Terminal,
+                glyph: None,
+                holds_files: false,
+                terminal_activity: shown.activity,
+                terminal_logo: shown.logo.to_owned(),
+            };
+            file_icon(window, cx, &mark, slot, ink);
+        }
     }
 }
 

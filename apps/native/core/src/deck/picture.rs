@@ -375,6 +375,76 @@ fn turned_resources(held: &[u8]) -> Option<Vec<u8>> {
     Some(turned)
 }
 
+/// The `count` rows of samples a Photoshop document stores from where `reader` stands, each
+/// `row_bytes` long once unpacked: packed rows are led by all their lengths.
+fn stored_rows(
+    reader: &mut Reader<'_>,
+    count: usize,
+    row_bytes: usize,
+    packed: bool,
+) -> Option<Vec<Vec<u8>>> {
+    let lengths: Vec<usize> = if packed {
+        (0..count)
+            .map(|_| reader.u16().ok().map(usize::from))
+            .collect::<Option<_>>()?
+    } else {
+        vec![row_bytes; count]
+    };
+    lengths
+        .into_iter()
+        .map(|length| {
+            let stored = reader.take(length).ok()?;
+            Some(if packed {
+                unpack_bits(stored, row_bytes)
+            } else {
+                stored.to_vec()
+            })
+        })
+        .collect()
+}
+
+/// The row that comes to stand `down` rows from the top once a channel's rows (`channel`),
+/// `wide` by `tall` and each sample of `sample` bytes, are turned a quarter turn.
+fn turned_row(
+    channel: &[Vec<u8>],
+    down: usize,
+    (wide, tall): (usize, usize),
+    sample: usize,
+    clockwise: bool,
+) -> Vec<u8> {
+    let mut row = Vec::with_capacity(tall * sample);
+    for across in 0..tall {
+        let (from_across, from_down) = if clockwise {
+            (down, tall - 1 - across)
+        } else {
+            (wide - 1 - down, across)
+        };
+        row.extend_from_slice(&channel[from_down][from_across * sample..][..sample]);
+    }
+    row
+}
+
+/// The rows of a Photoshop document's `channels` channels (`rows`), `wide` by `tall`, turned a
+/// quarter turn, and packed again when `packed`.
+fn turned_rows(
+    rows: &[Vec<u8>],
+    channels: usize,
+    (wide, tall): (usize, usize),
+    sample: usize,
+    packed: bool,
+    clockwise: bool,
+) -> Vec<Vec<u8>> {
+    // Each channel's rows once turned: as many as the picture was wide.
+    let mut turned_rows = Vec::with_capacity(channels * wide);
+    for channel in rows.chunks(tall) {
+        for down in 0..wide {
+            let row = turned_row(channel, down, (wide, tall), sample, clockwise);
+            turned_rows.push(if packed { pack_bits(&row) } else { row });
+        }
+    }
+    turned_rows
+}
+
 /// The Photoshop document `bytes` turned a quarter turn, when it is one flat picture with no
 /// layers: its samples are stored whole, so they are put in their new places and none is
 /// changed. A document with layers is left alone, since each layer, mask and line of type
@@ -408,40 +478,8 @@ pub fn photoshop_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
         1 => true,
         _ => return None,
     };
-    let lengths: Vec<usize> = if packed {
-        (0..channels * tall)
-            .map(|_| reader.u16().ok().map(usize::from))
-            .collect::<Option<_>>()?
-    } else {
-        vec![wide * sample; channels * tall]
-    };
-    let rows: Vec<Vec<u8>> = lengths
-        .into_iter()
-        .map(|length| {
-            let stored = reader.take(length).ok()?;
-            Some(if packed {
-                unpack_bits(stored, wide * sample)
-            } else {
-                stored.to_vec()
-            })
-        })
-        .collect::<Option<_>>()?;
-    // Each channel's rows once turned: as many as the picture was wide.
-    let mut turned_rows = Vec::with_capacity(channels * wide);
-    for channel in rows.chunks(tall) {
-        for down in 0..wide {
-            let mut row = Vec::with_capacity(tall * sample);
-            for across in 0..tall {
-                let (from_across, from_down) = if clockwise {
-                    (down, tall - 1 - across)
-                } else {
-                    (wide - 1 - down, across)
-                };
-                row.extend_from_slice(&channel[from_down][from_across * sample..][..sample]);
-            }
-            turned_rows.push(if packed { pack_bits(&row) } else { row });
-        }
-    }
+    let rows = stored_rows(&mut reader, channels * tall, wide * sample, packed)?;
+    let turned_rows = turned_rows(&rows, channels, (wide, tall), sample, packed, clockwise);
     let mut file = bytes[..14].to_vec();
     file.extend_from_slice(&(wide as u32).to_be_bytes());
     file.extend_from_slice(&(tall as u32).to_be_bytes());

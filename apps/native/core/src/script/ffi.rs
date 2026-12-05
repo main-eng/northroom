@@ -559,31 +559,8 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         Step::Sidebar => {
             with_columns(crate::columns::Columns::toggle_sidebar);
         }
-        Step::New(command) => {
-            crate::window::ffi::nr_rows_context(-1);
-            crate::menus::ffi::menu_folder(crate::menus::ffi::NrMenu::Background, "", &[]);
-            let command = c(&command);
-            // SAFETY: a NUL-terminated command.
-            let effect = unsafe {
-                crate::menus::ffi::nr_menu_run(
-                    crate::menus::ffi::NrMenu::Background,
-                    command.as_ptr(),
-                )
-            };
-            if effect.effect == crate::menus::ffi::NrEffect::Rename {
-                return Shell::Rename(owned(effect.text));
-            }
-        }
-        Step::Dialog => {
-            let first = top_rows().into_iter().next();
-            if let Some(id) = first.map(|(_, id)| c(&id)) {
-                // SAFETY: a NUL-terminated id.
-                if unsafe { crate::menus::ffi::nr_prompt_rename(id.as_ptr()) } {
-                    // The core's naming dialog is ready.
-                    return Shell::Dialog;
-                }
-            }
-        }
+        Step::New(command) => return new_step(&command),
+        Step::Dialog => return rename_dialog(),
         Step::Phone => return pairing_dialog(),
         Step::Machine => {
             return if crate::menus::ffi::prompt_machine() {
@@ -667,6 +644,36 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         Step::Preview(step) => return preview_step(step),
         Step::Terminal(step) => return terminal_step(step),
         Step::Nothing => {}
+    }
+    Shell::Nothing
+}
+
+/// Runs `command` of the menu of the tree's empty part, as a click there would. The shell
+/// names what it made when it asks for a name.
+fn new_step(command: &str) -> Shell {
+    crate::window::ffi::nr_rows_context(-1);
+    crate::menus::ffi::menu_folder(crate::menus::ffi::NrMenu::Background, "", &[]);
+    let command = c(command);
+    // SAFETY: a NUL-terminated command.
+    let effect = unsafe {
+        crate::menus::ffi::nr_menu_run(crate::menus::ffi::NrMenu::Background, command.as_ptr())
+    };
+    if effect.effect == crate::menus::ffi::NrEffect::Rename {
+        return Shell::Rename(owned(effect.text));
+    }
+    Shell::Nothing
+}
+
+/// Opens the naming dialog for the drive's first file, for the shell to show when it is
+/// ready.
+fn rename_dialog() -> Shell {
+    let first = top_rows().into_iter().next();
+    if let Some(id) = first.map(|(_, id)| c(&id)) {
+        // SAFETY: a NUL-terminated id.
+        if unsafe { crate::menus::ffi::nr_prompt_rename(id.as_ptr()) } {
+            // The core's naming dialog is ready.
+            return Shell::Dialog;
+        }
     }
     Shell::Nothing
 }

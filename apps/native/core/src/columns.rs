@@ -399,15 +399,7 @@ impl Columns {
         columns.sessions =
             crate::sessions::open::Open::read(columns.workspace.metadata_directory());
         if let Some(kept) = kept {
-            // A space whose folder has gone is not shown: the whole drive is.
-            columns.space = kept.space.and_then(|path| columns.space_at(&path));
-            columns.sidebar_hidden = kept.sidebar_hidden;
-            columns.sessions_share = kept
-                .sessions_dragged
-                .filter(|share| (0.0..=1.0).contains(share));
-            if let Some(width) = kept.sidebar_width.filter(|width| width.is_finite()) {
-                columns.sidebar_width = width;
-            }
+            columns.choose_as(kept);
         }
         columns.top = match columns.workspace.all_contents(&columns.root()) {
             Ok(top) => top,
@@ -424,26 +416,7 @@ impl Columns {
         let mut kept = kept.unwrap_or_default();
         // Each space not shown gets its tabs back too, for when it is shown again.
         for left in std::mem::take(&mut kept.away) {
-            let space = match left.space {
-                Some(path) => match columns.space_at(&path) {
-                    Some(space) => Some(space),
-                    None => continue,
-                },
-                None => None,
-            };
-            if space == columns.space {
-                continue;
-            }
-            columns.restore_tabs(KeptTabs {
-                tabs: left.tabs,
-                active: left.active,
-                away: Vec::new(),
-            });
-            let tabs = std::mem::take(&mut columns.tabs);
-            if !tabs.is_empty() {
-                columns.away.insert(space, (tabs, columns.active));
-            }
-            columns.active = 0;
+            columns.restore_away(left);
         }
         columns.restore_tabs(kept);
         columns.name_space();
@@ -454,6 +427,45 @@ impl Columns {
         }
         columns.choose_opened();
         Ok(columns)
+    }
+
+    /// Shows the window as `kept` says it was left: its space, and the sidebar's width, its
+    /// sessions list's share and whether it is put away.
+    fn choose_as(&mut self, kept: ViewChoices) {
+        // A space whose folder has gone is not shown: the whole drive is.
+        self.space = kept.space.and_then(|path| self.space_at(&path));
+        self.sidebar_hidden = kept.sidebar_hidden;
+        self.sessions_share = kept
+            .sessions_dragged
+            .filter(|share| (0.0..=1.0).contains(share));
+        if let Some(width) = kept.sidebar_width.filter(|width| width.is_finite()) {
+            self.sidebar_width = width;
+        }
+    }
+
+    /// Opens the tabs of `left`, a space not shown, and puts them away for when it is shown
+    /// again. A space whose folder has gone, or the one shown, gets none.
+    fn restore_away(&mut self, left: KeptSpace) {
+        let space = match left.space {
+            Some(path) => match self.space_at(&path) {
+                Some(space) => Some(space),
+                None => return,
+            },
+            None => None,
+        };
+        if space == self.space {
+            return;
+        }
+        self.restore_tabs(KeptTabs {
+            tabs: left.tabs,
+            active: left.active,
+            away: Vec::new(),
+        });
+        let tabs = std::mem::take(&mut self.tabs);
+        if !tabs.is_empty() {
+            self.away.insert(space, (tabs, self.active));
+        }
+        self.active = 0;
     }
 
     /// Opens `kept`'s tabs again in their order, each showing what it showed, and makes the

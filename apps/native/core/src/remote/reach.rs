@@ -788,14 +788,9 @@ impl Inner {
                 break;
             }
             may_set_up |= welcomed;
-            let wants_host = said.contains(MISSING) || said.contains(OLDER);
-            if wants_host && std::mem::take(&mut may_set_up) && self.set_up(linked) {
+            if self.lost(linked, welcomed, &said, &mut may_set_up) {
                 continue;
             }
-            if !welcomed && !wants_host {
-                *linked.why.relock() = install::reason(&said);
-            }
-            self.stands(linked, Standing::OutOfReach);
             wait = if welcomed {
                 RETRY_FIRST
             } else {
@@ -803,6 +798,21 @@ impl Inner {
             };
             self.rest(linked, wait);
         }
+    }
+
+    /// The link to `linked`'s computer was lost, having `said` why. True when a copy of the
+    /// host was made there (`may_set_up`), so the next try is at once; else the computer stands
+    /// out of reach, with why kept for the person.
+    fn lost(&self, linked: &Linked, welcomed: bool, said: &str, may_set_up: &mut bool) -> bool {
+        let wants_host = said.contains(MISSING) || said.contains(OLDER);
+        if wants_host && std::mem::take(may_set_up) && self.set_up(linked) {
+            return true;
+        }
+        if !welcomed && !wants_host {
+            *linked.why.relock() = install::reason(said);
+        }
+        self.stands(linked, Standing::OutOfReach);
+        false
     }
 
     /// Copies this computer's host to `linked`'s machine, which has none or an older one.
@@ -867,6 +877,12 @@ impl Inner {
             });
         }
         linked.ask(&Ask::Hello);
+        self.talk(linked, &client)
+    }
+
+    /// Talks with `linked`'s computer over `client` until the link ends (`connect`), listing
+    /// its sessions and files every so often once it has welcomed this one.
+    fn talk(self: &Arc<Self>, linked: &Arc<Linked>, client: &Client) -> (Ended, bool, String) {
         let mut welcomed = false;
         let mut listed: Option<Instant> = None;
         loop {
@@ -915,12 +931,7 @@ impl Inner {
                     terminal.far_ended();
                 }
             }
-            Told::Output { session, data } => {
-                let heard = crate::remote::bytes::read(&data).zip(linked.terminal(&session));
-                if let Some((bytes, terminal)) = heard {
-                    terminal.heard_far(&bytes);
-                }
-            }
+            Told::Output { session, data } => Self::output(linked, &session, &data),
             Told::Folder {
                 folder,
                 name,
@@ -945,16 +956,7 @@ impl Inner {
             Told::NoFile {
                 file,
                 picture: None,
-            } => {
-                // What it could not read, or could not write.
-                self.fetched(linked, &file, false);
-                if let Some(sent) = linked.writing.relock().remove(&file) {
-                    // Left as changed here, so it is not sent again until it changes again.
-                    let name = sent.path.file_name().unwrap_or_default().to_string_lossy();
-                    self.not_sent(linked, &name);
-                    linked.settled.relock().insert(sent.path, Instant::now());
-                }
-            }
+            } => self.no_file(linked, &file),
             Told::Written {
                 file,
                 size,
@@ -967,6 +969,27 @@ impl Inner {
             Told::Bytes { .. } | Told::NoFile { .. } | Told::Other => {}
         }
         None
+    }
+
+    /// Gives what `session` wrote there, `data`, to the terminal here that shows it.
+    fn output(linked: &Linked, session: &str, data: &str) {
+        let heard = crate::remote::bytes::read(data).zip(linked.terminal(session));
+        if let Some((bytes, terminal)) = heard {
+            terminal.heard_far(&bytes);
+        }
+    }
+
+    /// The computer could not read `file`, or could not write it: its copy here ends, and a
+    /// copy that was being sent is named as not sent.
+    fn no_file(&self, linked: &Linked, file: &str) {
+        // What it could not read, or could not write.
+        self.fetched(linked, file, false);
+        if let Some(sent) = linked.writing.relock().remove(file) {
+            // Left as changed here, so it is not sent again until it changes again.
+            let name = sent.path.file_name().unwrap_or_default().to_string_lossy();
+            self.not_sent(linked, &name);
+            linked.settled.relock().insert(sent.path, Instant::now());
+        }
     }
 
     /// Writes the piece of `file` that starts at `from`, of a file `size` bytes long, and asks
@@ -1108,49 +1131,7 @@ impl Inner {
         let mut lists: Vec<Option<String>> = Vec::new();
         let mut both = Vec::new();
         for mirror in mirrors {
-            let Some(here) = Stamp::of(&mirror.path) else {
-                self.mirrors.relock().forget(&mirror.path);
-                continue;
-            };
-            let found = linked.files.relock().find(&mirror.trail, &mirror.name);
-            lists.extend(found.lists);
-            if found.gone {
-                self.mirrors.relock().forget(&mirror.path);
-                continue;
-            }
-            // A computer that does not say when a file was written keeps no copy in step.
-            let Some(item) = found.item else {
-                continue;
-            };
-            let Some(there) = item.stamp() else {
-                continue;
-            };
-            let settling = linked
-                .settled
-                .relock()
-                .get(&mirror.path)
-                .is_some_and(|written| written.elapsed() < SETTLES_IN);
-            let busy = linked.fetching.relock().contains_key(&item.id)
-                || linked.writing.relock().contains_key(&item.id);
-            if settling || busy {
-                continue;
-            }
-            match mirror.step(here, there) {
-                Step::Nothing => {}
-                Step::Send => self.send(linked, &mirror, &item.id, (here, there)),
-                Step::Take => {
-                    let copy = Copy {
-                        file: item.id,
-                        name: mirror.name,
-                        trail: mirror.trail,
-                        there,
-                        to: mirror.path,
-                        opens: false,
-                    };
-                    self.copy(linked, copy);
-                }
-                Step::Both => both.push(mirror.name),
-            }
+            self.sync_one(linked, mirror, &mut lists, &mut both);
         }
         let changed = std::mem::replace(&mut *linked.both_changed.relock(), both.clone()) != both;
         if changed {
@@ -1163,6 +1144,66 @@ impl Inner {
         for folder in lists.into_iter().filter(|folder| !listed.contains(folder)) {
             linked.ask(&Ask::List { folder });
         }
+    }
+
+    /// Brings the copy `mirror` and its file back to the same (`sync`). The folders to list
+    /// to find its file are added to `lists`, and its name to `both` when both changed.
+    fn sync_one(
+        &self,
+        linked: &Linked,
+        mirror: Mirror,
+        lists: &mut Vec<Option<String>>,
+        both: &mut Vec<String>,
+    ) {
+        let Some(here) = Stamp::of(&mirror.path) else {
+            self.mirrors.relock().forget(&mirror.path);
+            return;
+        };
+        let found = linked.files.relock().find(&mirror.trail, &mirror.name);
+        lists.extend(found.lists);
+        if found.gone {
+            self.mirrors.relock().forget(&mirror.path);
+            return;
+        }
+        // A computer that does not say when a file was written keeps no copy in step.
+        let Some(item) = found.item else {
+            return;
+        };
+        let Some(there) = item.stamp() else {
+            return;
+        };
+        if Self::is_held(linked, &mirror.path, &item.id) {
+            return;
+        }
+        match mirror.step(here, there) {
+            Step::Nothing => {}
+            Step::Send => self.send(linked, &mirror, &item.id, (here, there)),
+            Step::Take => {
+                let copy = Copy {
+                    file: item.id,
+                    name: mirror.name,
+                    trail: mirror.trail,
+                    there,
+                    to: mirror.path,
+                    opens: false,
+                };
+                self.copy(linked, copy);
+            }
+            Step::Both => both.push(mirror.name),
+        }
+    }
+
+    /// Whether the copy at `path` of the file `file` is left alone for now: it was written
+    /// there a moment ago, or it is on its way one way or the other.
+    fn is_held(linked: &Linked, path: &Path, file: &str) -> bool {
+        let settling = linked
+            .settled
+            .relock()
+            .get(path)
+            .is_some_and(|written| written.elapsed() < SETTLES_IN);
+        let busy = linked.fetching.relock().contains_key(file)
+            || linked.writing.relock().contains_key(file);
+        settling || busy
     }
 
     /// Writes the copy `mirror` to the file `file` there, piece by piece, as long as the file

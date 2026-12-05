@@ -113,16 +113,7 @@ fn heading(computer: &Seen, language: &str) -> Entry {
 fn rows(computer: &Seen, language: &str) -> Vec<Placed> {
     let mut rows = vec![Placed::top(heading(computer, language))];
     if computer.standing != Standing::Connected {
-        // Why it is out of reach, in the words of what failed, such as ssh's.
-        if computer.standing == Standing::OutOfReach && !computer.why.is_empty() {
-            let why = match computer.why.strip_prefix(crate::remote::install::NEEDS) {
-                Some(library) => {
-                    strings::text(language, key::COMPUTER_NEEDS).replace("{name}", library)
-                }
-                None => computer.why.clone(),
-            };
-            rows.push(Placed::top(Entry::label(why)));
-        }
+        rows.extend(why_row(computer, language));
         return rows;
     }
     let start = strings::text(language, key::MENU_NEW_TERMINAL);
@@ -151,6 +142,27 @@ fn rows(computer: &Seen, language: &str) -> Vec<Placed> {
             rows.push(Placed::inside(entry, file.depth + 1));
         }
     }
+    rows.extend(note_rows(computer, language));
+    rows
+}
+
+/// The row that says why `computer` is out of reach, in the words of what failed, such as
+/// ssh's; none when it is not out of reach or nothing said why.
+fn why_row(computer: &Seen, language: &str) -> Option<Placed> {
+    if computer.standing != Standing::OutOfReach || computer.why.is_empty() {
+        return None;
+    }
+    let why = match computer.why.strip_prefix(crate::remote::install::NEEDS) {
+        Some(library) => strings::text(language, key::COMPUTER_NEEDS).replace("{name}", library),
+        None => computer.why.clone(),
+    };
+    Some(Placed::top(Entry::label(why)))
+}
+
+/// The rows that name `computer`'s files that were not copied here, not sent there, or
+/// changed on both sides.
+fn note_rows(computer: &Seen, language: &str) -> Vec<Placed> {
+    let mut rows = Vec::new();
     if !computer.not_copied.is_empty() {
         let words = strings::text(language, key::COMPUTER_NOT_COPIED)
             .replace("{name}", &computer.not_copied);

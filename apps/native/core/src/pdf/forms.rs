@@ -182,6 +182,59 @@ fn latin_bytes(text: &str, windows: bool) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// Whether a widget is the field itself, not one of several widgets of a field, one no script
+/// watches, and one that shows upright.
+fn stands_alone(document: &Document, dict: &Dict) -> bool {
+    let own = document.entry(dict, "Subtype").as_name() == Some("Widget")
+        && dict.contains_key("T")
+        && !["Kids", "AA", "A", "RV"]
+            .iter()
+            .any(|key| dict.contains_key(*key));
+    let turned = match document.entry(dict, "MK") {
+        Object::Dict(look) => document.entry(&look, "R").as_i64().unwrap_or(0) != 0,
+        _ => false,
+    };
+    let hidden = document.entry(dict, "F").as_i64().unwrap_or(0) & super::HIDDEN != 0;
+    own && !turned && !hidden
+}
+
+/// What a text field `height` points tall holds, and the size it sets it at, when it takes a
+/// fill.
+fn text_held(document: &Document, form: &Dict, dict: &Dict, height: f64) -> Option<(Value, f64)> {
+    let aligned = match inherited(document, dict, "Q") {
+        Object::Null => document.entry(form, "Q").as_i64().unwrap_or(0),
+        own => own.as_i64().unwrap_or(0),
+    };
+    let look = look_of(&appearance_text(document, form, dict)?, height)?;
+    latin_font(document, form, &look.font)?;
+    if aligned != 0 {
+        return None;
+    }
+    let text = match inherited(document, dict, "V") {
+        Object::String(bytes) => text_of(&bytes),
+        Object::Null => String::new(),
+        _ => return None,
+    };
+    Some((Value::Text(text), look.size))
+}
+
+/// Whether a check box is ticked, and its name for being ticked, when it has one look beside
+/// `Off`.
+fn box_held(document: &Document, dict: &Dict) -> Option<(Value, String)> {
+    let Object::Dict(looks) = document.entry(dict, "AP") else {
+        return None;
+    };
+    let Object::Dict(states) = document.entry(&looks, "N") else {
+        return None;
+    };
+    let mut names = states.keys().filter(|name| *name != "Off");
+    let (Some(on), None) = (names.next().cloned(), names.next()) else {
+        return None;
+    };
+    let checked = document.entry(dict, "AS").as_name() == Some(on.as_str());
+    Some((Value::Checked(checked), on))
+}
+
 /// The field a widget annotation is, when it can be filled in.
 fn held(document: &Document, form: &Dict, page: &Page, annotation: &Object) -> Option<Held> {
     let Object::Ref(reference) = annotation else {
@@ -190,17 +243,7 @@ fn held(document: &Document, form: &Dict, page: &Page, annotation: &Object) -> O
     let Object::Dict(dict) = document.resolve(annotation) else {
         return None;
     };
-    // The field itself, not one of several widgets of a field, and one no script watches.
-    let own = document.entry(&dict, "Subtype").as_name() == Some("Widget")
-        && dict.contains_key("T")
-        && !["Kids", "AA", "A", "RV"]
-            .iter()
-            .any(|key| dict.contains_key(*key));
-    let turned = match document.entry(&dict, "MK") {
-        Object::Dict(look) => document.entry(&look, "R").as_i64().unwrap_or(0) != 0,
-        _ => false,
-    };
-    if !own || turned || document.entry(&dict, "F").as_i64().unwrap_or(0) & super::HIDDEN != 0 {
+    if !stands_alone(document, &dict) {
         return None;
     }
     let rectangle = read_box(document, dict.get("Rect")?)?;
@@ -209,35 +252,12 @@ fn held(document: &Document, form: &Dict, page: &Page, annotation: &Object) -> O
     let kind = inherited(document, &dict, "FT");
     let (value, on, text_size) = match kind.as_name()? {
         "Tx" if flags & NOT_ONE_PLAIN_LINE == 0 => {
-            let aligned = match inherited(document, &dict, "Q") {
-                Object::Null => document.entry(form, "Q").as_i64().unwrap_or(0),
-                own => own.as_i64().unwrap_or(0),
-            };
-            let look = look_of(&appearance_text(document, form, &dict)?, frame.height)?;
-            latin_font(document, form, &look.font)?;
-            if aligned != 0 {
-                return None;
-            }
-            let text = match inherited(document, &dict, "V") {
-                Object::String(bytes) => text_of(&bytes),
-                Object::Null => String::new(),
-                _ => return None,
-            };
-            (Value::Text(text), None, Some(look.size))
+            let (value, size) = text_held(document, form, &dict, frame.height)?;
+            (value, None, Some(size))
         }
         "Btn" if flags & (READ_ONLY | RADIO | PUSH_BUTTON) == 0 => {
-            let Object::Dict(looks) = document.entry(&dict, "AP") else {
-                return None;
-            };
-            let Object::Dict(states) = document.entry(&looks, "N") else {
-                return None;
-            };
-            let mut names = states.keys().filter(|name| *name != "Off");
-            let (Some(on), None) = (names.next().cloned(), names.next()) else {
-                return None;
-            };
-            let checked = document.entry(&dict, "AS").as_name() == Some(on.as_str());
-            (Value::Checked(checked), Some(on), None)
+            let (value, on) = box_held(document, &dict)?;
+            (value, Some(on), None)
         }
         _ => return None,
     };
@@ -300,6 +320,41 @@ fn number(value: f64) -> String {
     }
 }
 
+/// A string as a PDF writes it in hexadecimal.
+fn written_string(bytes: &[u8], out: &mut Vec<u8>) {
+    out.push(b'<');
+    for byte in bytes {
+        out.extend(format!("{byte:02X}").bytes());
+    }
+    out.push(b'>');
+}
+
+/// A name as a PDF writes it, each byte that cannot stand as itself by its number.
+fn written_name(name: &str, out: &mut Vec<u8>) {
+    out.push(b'/');
+    for byte in name.bytes() {
+        let plain = byte.is_ascii_graphic() && byte != b'#' && !super::object::is_delimiter(byte);
+        if plain {
+            out.push(byte);
+        } else {
+            out.extend(format!("#{byte:02X}").bytes());
+        }
+    }
+}
+
+/// An array as a PDF writes it, a space between its items.
+fn written_array(items: &[Object], out: &mut Vec<u8>) -> Option<()> {
+    out.push(b'[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(b' ');
+        }
+        written(item, out)?;
+    }
+    out.push(b']');
+    Some(())
+}
+
 /// `object` as a PDF writes it. `None` for a stream, which stands only as an object of its
 /// own.
 fn written(object: &Object, out: &mut Vec<u8>) -> Option<()> {
@@ -308,35 +363,9 @@ fn written(object: &Object, out: &mut Vec<u8>) -> Option<()> {
         Object::Bool(value) => out.extend(value.to_string().bytes()),
         Object::Integer(value) => out.extend(value.to_string().bytes()),
         Object::Real(value) => out.extend(number(*value).bytes()),
-        Object::String(bytes) => {
-            out.push(b'<');
-            for byte in bytes {
-                out.extend(format!("{byte:02X}").bytes());
-            }
-            out.push(b'>');
-        }
-        Object::Name(name) => {
-            out.push(b'/');
-            for byte in name.bytes() {
-                let plain =
-                    byte.is_ascii_graphic() && byte != b'#' && !super::object::is_delimiter(byte);
-                if plain {
-                    out.push(byte);
-                } else {
-                    out.extend(format!("#{byte:02X}").bytes());
-                }
-            }
-        }
-        Object::Array(items) => {
-            out.push(b'[');
-            for (index, item) in items.iter().enumerate() {
-                if index > 0 {
-                    out.push(b' ');
-                }
-                written(item, out)?;
-            }
-            out.push(b']');
-        }
+        Object::String(bytes) => written_string(bytes, out),
+        Object::Name(name) => written_name(name, out),
+        Object::Array(items) => written_array(items, out)?,
         Object::Dict(dict) => written_dict(dict, out)?,
         Object::Ref(Ref(number, generation)) => {
             out.extend(format!("{number} {generation} R").bytes());
@@ -380,6 +409,61 @@ fn colour(parts: &Object, document: &Document, stroking: bool) -> Option<String>
     Some(format!("{} {operator}", parts.join(" ")))
 }
 
+/// Adds to `content` what draws the ground and the border a field `width` × `height` names,
+/// and gives the border's width: none when the field names no border.
+fn ground_and_border(
+    document: &Document,
+    dict: &Dict,
+    (width, height): (f64, f64),
+    content: &mut String,
+) -> f64 {
+    let Object::Dict(marks) = document.entry(dict, "MK") else {
+        return 0.0;
+    };
+    if let Some(ground) = marks
+        .get("BG")
+        .and_then(|parts| colour(parts, document, false))
+    {
+        *content += &format!(
+            "q {ground} 0 0 {} {} re f Q\n",
+            number(width),
+            number(height)
+        );
+    }
+    let Some(line) = marks
+        .get("BC")
+        .and_then(|parts| colour(parts, document, true))
+    else {
+        return 0.0;
+    };
+    let border = match document.entry(dict, "BS") {
+        Object::Dict(style) => document.entry(&style, "W").as_f64().unwrap_or(1.0),
+        _ => 1.0,
+    };
+    if border > 0.0 {
+        *content += &format!(
+            "q {line} {} w {} {} {} {} re S Q\n",
+            number(border),
+            number(border / 2.0),
+            number(border / 2.0),
+            number(width - border),
+            number(height - border)
+        );
+    }
+    border
+}
+
+/// The bytes of a text as a PDF writes them between brackets.
+fn written_text(text: &[u8], out: &mut Vec<u8>) {
+    for byte in text {
+        match byte {
+            b'(' | b')' | b'\\' => out.extend([b'\\', *byte]),
+            0x20..=0x7E => out.push(*byte),
+            _ => out.extend(format!("\\{byte:03o}").bytes()),
+        }
+    }
+}
+
 /// What draws a text field `width` × `height` saying `text`: its ground and border as the
 /// field names them, then the text on one line in the field's font.
 fn text_look(
@@ -390,38 +474,7 @@ fn text_look(
     (width, height): (f64, f64),
 ) -> Vec<u8> {
     let mut content = String::new();
-    let mut border = 0.0;
-    if let Object::Dict(marks) = document.entry(dict, "MK") {
-        if let Some(ground) = marks
-            .get("BG")
-            .and_then(|parts| colour(parts, document, false))
-        {
-            content += &format!(
-                "q {ground} 0 0 {} {} re f Q\n",
-                number(width),
-                number(height)
-            );
-        }
-        if let Some(line) = marks
-            .get("BC")
-            .and_then(|parts| colour(parts, document, true))
-        {
-            border = match document.entry(dict, "BS") {
-                Object::Dict(style) => document.entry(&style, "W").as_f64().unwrap_or(1.0),
-                _ => 1.0,
-            };
-            if border > 0.0 {
-                content += &format!(
-                    "q {line} {} w {} {} {} {} re S Q\n",
-                    number(border),
-                    number(border / 2.0),
-                    number(border / 2.0),
-                    number(width - border),
-                    number(height - border)
-                );
-            }
-        }
-    }
+    let border = ground_and_border(document, dict, (width, height), &mut content);
     let mut out = content.into_bytes();
     out.extend(
         format!(
@@ -437,13 +490,7 @@ fn text_look(
         )
         .bytes(),
     );
-    for byte in text {
-        match byte {
-            b'(' | b')' | b'\\' => out.extend([b'\\', *byte]),
-            0x20..=0x7E => out.push(*byte),
-            _ => out.extend(format!("\\{byte:03o}").bytes()),
-        }
-    }
+    written_text(text, &mut out);
     out.extend(b") Tj\nET\nQ\nEMC\n");
     out
 }
@@ -456,25 +503,7 @@ type Appended = (Ref, Vec<u8>);
 /// the one before it.
 fn updated(document: &Document, objects: Vec<Appended>, size: u32) -> Option<Vec<u8>> {
     let bytes = &document.bytes;
-    let word = b"startxref";
-    let start = bytes
-        .windows(word.len())
-        .rposition(|window| window == word)?;
-    let mut lexer = super::object::Lexer::new(bytes, start + word.len());
-    let Some(super::object::Token::Integer(previous)) = lexer.next_token() else {
-        return None;
-    };
-    let previous = usize::try_from(previous)
-        .ok()
-        .filter(|at| *at < bytes.len())?;
-    let mut at = previous;
-    while bytes
-        .get(at)
-        .is_some_and(|byte| super::object::is_white(*byte))
-    {
-        at += 1;
-    }
-    let table = bytes[at..].starts_with(b"xref");
+    let (previous, table) = last_section(bytes)?;
 
     let mut out = bytes.clone();
     out.push(b'\n');
@@ -499,45 +528,92 @@ fn updated(document: &Document, objects: Vec<Appended>, size: u32) -> Option<Vec
     );
     let section = out.len();
     if table {
-        trailer.insert("Size".into(), Object::Integer(i64::from(size)));
-        // The head of the list of free objects, which every section of a table restates.
-        out.extend(b"xref\n0 1\n0000000000 65535 f \n");
-        for (Ref(number, generation), place) in &places {
-            if *place > OFFSET_MAX {
-                return None;
-            }
-            out.extend(format!("{number} 1\n{place:010} {generation:05} n \n").bytes());
-        }
-        out.extend(b"trailer\n");
-        written_dict(&trailer, &mut out)?;
+        written_table(&places, trailer, size, &mut out)?;
     } else {
-        // The section is an object of its own, and lists itself.
-        places.push((Ref(size, 0), section));
-        let mut index = Vec::new();
-        let mut entries = Vec::new();
-        for (Ref(number, generation), place) in &places {
-            index.extend([Object::Integer(i64::from(*number)), Object::Integer(1)]);
-            entries.push(1);
-            entries.extend(u32::try_from(*place).ok()?.to_be_bytes());
-            entries.extend(generation.to_be_bytes());
-        }
-        trailer.insert("Type".into(), Object::Name("XRef".into()));
-        trailer.insert("Size".into(), Object::Integer(i64::from(size) + 1));
-        trailer.insert("Index".into(), Object::Array(index));
-        let widths = [1, 4, 2].map(Object::Integer).to_vec();
-        trailer.insert("W".into(), Object::Array(widths));
-        trailer.insert(
-            "Length".into(),
-            Object::Integer(i64::try_from(entries.len()).ok()?),
-        );
-        out.extend(format!("{size} 0 obj\n").bytes());
-        written_dict(&trailer, &mut out)?;
-        out.extend(b"\nstream\n");
-        out.extend(entries);
-        out.extend(b"\nendstream\nendobj");
+        written_stream(places, trailer, size, &mut out)?;
     }
     out.extend(format!("\nstartxref\n{section}\n%%EOF\n").bytes());
     Some(out)
+}
+
+/// Where the cross-reference section the file `bytes` ends with starts, and whether it is a
+/// table.
+fn last_section(bytes: &[u8]) -> Option<(usize, bool)> {
+    let word = b"startxref";
+    let start = bytes
+        .windows(word.len())
+        .rposition(|window| window == word)?;
+    let mut lexer = super::object::Lexer::new(bytes, start + word.len());
+    let Some(super::object::Token::Integer(previous)) = lexer.next_token() else {
+        return None;
+    };
+    let previous = usize::try_from(previous)
+        .ok()
+        .filter(|at| *at < bytes.len())?;
+    let mut at = previous;
+    while bytes
+        .get(at)
+        .is_some_and(|byte| super::object::is_white(*byte))
+    {
+        at += 1;
+    }
+    Some((previous, bytes[at..].starts_with(b"xref")))
+}
+
+/// Adds to `out` a cross-reference table of `places` and its `trailer`, for a file of `size`
+/// objects.
+fn written_table(
+    places: &[(Ref, usize)],
+    mut trailer: Dict,
+    size: u32,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    trailer.insert("Size".into(), Object::Integer(i64::from(size)));
+    // The head of the list of free objects, which every section of a table restates.
+    out.extend(b"xref\n0 1\n0000000000 65535 f \n");
+    for (Ref(number, generation), place) in places {
+        if *place > OFFSET_MAX {
+            return None;
+        }
+        out.extend(format!("{number} 1\n{place:010} {generation:05} n \n").bytes());
+    }
+    out.extend(b"trailer\n");
+    written_dict(&trailer, out)
+}
+
+/// Adds to the end of `out` a cross-reference stream of `places`, which `trailer` heads, as
+/// object `size`.
+fn written_stream(
+    mut places: Vec<(Ref, usize)>,
+    mut trailer: Dict,
+    size: u32,
+    out: &mut Vec<u8>,
+) -> Option<()> {
+    // The section is an object of its own, and lists itself.
+    places.push((Ref(size, 0), out.len()));
+    let mut index = Vec::new();
+    let mut entries = Vec::new();
+    for (Ref(number, generation), place) in &places {
+        index.extend([Object::Integer(i64::from(*number)), Object::Integer(1)]);
+        entries.push(1);
+        entries.extend(u32::try_from(*place).ok()?.to_be_bytes());
+        entries.extend(generation.to_be_bytes());
+    }
+    trailer.insert("Type".into(), Object::Name("XRef".into()));
+    trailer.insert("Size".into(), Object::Integer(i64::from(size) + 1));
+    trailer.insert("Index".into(), Object::Array(index));
+    let widths = [1, 4, 2].map(Object::Integer).to_vec();
+    trailer.insert("W".into(), Object::Array(widths));
+    trailer.insert(
+        "Length".into(),
+        Object::Integer(i64::try_from(entries.len()).ok()?),
+    );
+    out.extend(format!("{size} 0 obj\n").bytes());
+    written_dict(&trailer, out)?;
+    out.extend(b"\nstream\n");
+    out.extend(entries);
+    out.extend(b"\nendstream\nendobj");
+    Some(())
 }
 
 /// The file `bytes` with field `index` of page `number` (as `page_fields` lists them) holding
@@ -563,41 +639,8 @@ pub fn with_field_set(bytes: &[u8], number: usize, index: usize, value: &Value) 
     let mut objects = Vec::new();
     match (value, &held.on) {
         (Value::Text(text), None) => {
-            let look = look_of(
-                &appearance_text(&document, &form, &dict)?,
-                held.field.frame.height,
-            )?;
-            let set = latin_bytes(text, latin_font(&document, &form, &look.font)?)?;
-            let limit = inherited(&document, &dict, "MaxLen").as_i64();
-            if limit
-                .is_some_and(|limit| i64::try_from(set.len()).map_or(true, |length| length > limit))
-            {
-                return None;
-            }
             let frame = held.field.frame;
-            let content = text_look(&document, &dict, &look, &set, (frame.width, frame.height));
-            let mut stream = Dict::new();
-            stream.insert("Type".into(), Object::Name("XObject".into()));
-            stream.insert("Subtype".into(), Object::Name("Form".into()));
-            let corners = [0.0, 0.0, frame.width, frame.height]
-                .map(Object::Real)
-                .to_vec();
-            stream.insert("BBox".into(), Object::Array(corners));
-            stream.insert("Resources".into(), form.get("DR")?.clone());
-            stream.insert(
-                "Length".into(),
-                Object::Integer(i64::try_from(content.len()).ok()?),
-            );
-            let mut body = Vec::new();
-            written_dict(&stream, &mut body)?;
-            body.extend(b"\nstream\n");
-            body.extend(content);
-            body.extend(b"\nendstream");
-            objects.push((Ref(size, 0), body));
-            let mut looks = Dict::new();
-            looks.insert("N".into(), Object::Ref(Ref(size, 0)));
-            dict.insert("AP".into(), Object::Dict(looks));
-            dict.insert("V".into(), Object::String(set));
+            objects.push(text_set(&document, &form, &mut dict, frame, text, size)?);
         }
         (Value::Checked(checked), Some(on)) => {
             let state = Object::Name(if *checked { on.clone() } else { "Off".into() });
@@ -615,12 +658,58 @@ pub fn with_field_set(bytes: &[u8], number: usize, index: usize, value: &Value) 
     // The file reads back as it was, but for this field.
     let (again, pages) = open_pages(file.clone(), None).ok()?;
     let after = fields_of(&again, pages.get(number)?);
-    let only_this = !again.repaired
-        && file.starts_with(bytes)
-        && after.len() == before.len()
+    let only_this =
+        !again.repaired && file.starts_with(bytes) && only_changed(&before, &after, index, value);
+    only_this.then_some(file)
+}
+
+/// Sets the text field `dict`, which shows in `frame`, to say `text`, and gives the look that
+/// draws it, to append as object `size`. `None` when the field cannot hold the text.
+fn text_set(
+    document: &Document,
+    form: &Dict,
+    dict: &mut Dict,
+    frame: Rect,
+    text: &str,
+    size: u32,
+) -> Option<Appended> {
+    let look = look_of(&appearance_text(document, form, dict)?, frame.height)?;
+    let set = latin_bytes(text, latin_font(document, form, &look.font)?)?;
+    let limit = inherited(document, dict, "MaxLen").as_i64();
+    if limit.is_some_and(|limit| i64::try_from(set.len()).map_or(true, |length| length > limit)) {
+        return None;
+    }
+    let content = text_look(document, dict, &look, &set, (frame.width, frame.height));
+    let mut stream = Dict::new();
+    stream.insert("Type".into(), Object::Name("XObject".into()));
+    stream.insert("Subtype".into(), Object::Name("Form".into()));
+    let corners = [0.0, 0.0, frame.width, frame.height]
+        .map(Object::Real)
+        .to_vec();
+    stream.insert("BBox".into(), Object::Array(corners));
+    stream.insert("Resources".into(), form.get("DR")?.clone());
+    stream.insert(
+        "Length".into(),
+        Object::Integer(i64::try_from(content.len()).ok()?),
+    );
+    let mut body = Vec::new();
+    written_dict(&stream, &mut body)?;
+    body.extend(b"\nstream\n");
+    body.extend(content);
+    body.extend(b"\nendstream");
+    let mut looks = Dict::new();
+    looks.insert("N".into(), Object::Ref(Ref(size, 0)));
+    dict.insert("AP".into(), Object::Dict(looks));
+    dict.insert("V".into(), Object::String(set));
+    Some((Ref(size, 0), body))
+}
+
+/// Whether the fields `after` are the fields `before`, but for field `index` holding `value`.
+fn only_changed(before: &[Held], after: &[Held], index: usize, value: &Value) -> bool {
+    after.len() == before.len()
         && after
             .iter()
-            .zip(&before)
+            .zip(before)
             .enumerate()
             .all(|(at, (new, old))| {
                 new.field.frame == old.field.frame
@@ -630,8 +719,7 @@ pub fn with_field_set(bytes: &[u8], number: usize, index: usize, value: &Value) 
                         } else {
                             old.field.value.clone()
                         })
-            });
-    only_this.then_some(file)
+            })
 }
 
 #[cfg(test)]

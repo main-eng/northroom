@@ -444,29 +444,13 @@ pub fn set_cell(
     column: usize,
     value: &str,
 ) -> Option<Splice> {
-    const ESCAPED: [char; 4] = ['\\', ',', ';', '\n'];
     let (line, written) = cell_line(extension, text, row, column)?;
     let control = |character: char| character.is_control() && character != '\n';
     if unescape(&line.value) == value || value.chars().any(control) {
         return None;
     }
     let old = text.contains("VERSION:2.1");
-    let value_written = match written {
-        Written::Text(_) if !old => {
-            let mut escaped = String::new();
-            for character in value.chars() {
-                match character {
-                    '\n' => escaped.push_str("\\n"),
-                    '\\' | ',' | ';' => escaped.extend(['\\', character]),
-                    _ => escaped.push(character),
-                }
-            }
-            escaped
-        }
-        Written::Text(_) if value.contains(ESCAPED) => return None,
-        Written::Plain(_) if value.contains(['\\', '\n']) => return None,
-        Written::Text(_) | Written::Plain(_) => value.to_owned(),
-    };
+    let value_written = value_written(written, value, old)?;
     let after_line = &text[line.at.end..];
     let end = if after_line.starts_with("\r\n") || (after_line.is_empty() && text.contains("\r\n"))
     {
@@ -482,6 +466,40 @@ pub fn set_cell(
     let after = splice.applied(text)?;
     let (before, after) = (read(extension, text), read(extension, &after));
     let (before, after) = (before.sheets.first()?, after.sheets.first()?);
+    changes_one_cell(before, after, (row, column), value).then_some(splice)
+}
+
+/// `value` as a line of the kind `written` says it: escaped as text, or as it is. `old` is
+/// whether the file is vCard 2.1, which has no escapes. `None` when the value cannot be
+/// written there.
+fn value_written(written: Written, value: &str, old: bool) -> Option<String> {
+    const ESCAPED: [char; 4] = ['\\', ',', ';', '\n'];
+    Some(match written {
+        Written::Text(_) if !old => {
+            let mut escaped = String::new();
+            for character in value.chars() {
+                match character {
+                    '\n' => escaped.push_str("\\n"),
+                    '\\' | ',' | ';' => escaped.extend(['\\', character]),
+                    _ => escaped.push(character),
+                }
+            }
+            escaped
+        }
+        Written::Text(_) if value.contains(ESCAPED) => return None,
+        Written::Plain(_) if value.contains(['\\', '\n']) => return None,
+        Written::Text(_) | Written::Plain(_) => value.to_owned(),
+    })
+}
+
+/// Whether `after` reads as `before` did with the cell at `row`, `column` saying `value`: the
+/// same columns and as many rows, and every other cell as it was.
+fn changes_one_cell(
+    before: &Sheet,
+    after: &Sheet,
+    (row, column): (usize, usize),
+    value: &str,
+) -> bool {
     let same_shape =
         before.column_names == after.column_names && before.rows.len() == after.rows.len();
     let said = |sheet: &Sheet, at_row: usize, at_column: usize| {
@@ -490,7 +508,7 @@ pub fn set_cell(
             .and_then(Option::as_ref)
             .map(|cell| cell.text.clone())
     };
-    let only_that = same_shape
+    same_shape
         && (0..before.rows.len()).all(|at_row| {
             (0..before.column_names.len()).all(|at_column| {
                 let now = said(after, at_row, at_column);
@@ -500,8 +518,7 @@ pub fn set_cell(
                     now == said(before, at_row, at_column)
                 }
             })
-        });
-    only_that.then_some(splice)
+        })
 }
 
 #[cfg(test)]

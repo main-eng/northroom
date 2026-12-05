@@ -169,15 +169,9 @@ pub fn said(bytes: &[u8]) -> Option<String> {
     )
 }
 
-/// The font `bytes` calling itself what the lines of `text` say (`said`): every record of a
-/// changed name is written again, for whomever it was written. The file is laid out again
-/// around its new table of names, each table as it was and in its order, and its checks are
-/// worked out anew.
-pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
-    let tables = tables(bytes)?;
-    let names = tables.iter().find(|table| &table.tag == b"name")?;
-    let records = named(&bytes[names.at.clone()])?;
-    let now = values(&records)?;
+/// The name each line of `text` gives to `NAMES`, in their order. `None` for a line that names
+/// none of them or names one twice, for a name that says nothing plain, and for a name left out.
+fn wanted_said(text: &str) -> Option<Vec<&str>> {
     let mut wanted: [Option<&str>; NAMES.len()] = [None; NAMES.len()];
     for line in text.lines() {
         let (name, value) = line.split_once(": ")?;
@@ -187,14 +181,15 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
             return None;
         }
     }
-    let wanted: Vec<&str> = wanted.into_iter().collect::<Option<_>>()?;
-    if wanted.iter().zip(&now).all(|(wanted, now)| wanted == now) {
-        return Some(bytes.to_vec());
-    }
-    // The table of names: its records, then their texts one after another.
+    wanted.into_iter().collect()
+}
+
+/// The table of names that holds `records` with each changed name saying what `wanted` says:
+/// its records, then their texts one after another.
+fn names_table(records: &[Named<'_>], wanted: &[&str], now: &[String]) -> Option<Vec<u8>> {
     let mut list = Vec::new();
     let mut texts = Vec::new();
-    for record in &records {
+    for record in records {
         let stored = match NAMES.iter().position(|(_, number)| *number == record.name) {
             Some(name) if wanted[name] != now[name] => record.stored(wanted[name])?,
             _ => record.text.to_vec(),
@@ -211,13 +206,19 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
     table.extend_from_slice(&u16::try_from(6 + list.len()).ok()?.to_be_bytes());
     table.extend_from_slice(&list);
     table.extend_from_slice(&texts);
-    // The file: its header and list of tables, then each table, padded to four bytes.
+    Some(table)
+}
+
+/// The font `bytes` laid out again around `table` as its table of names: its header and list
+/// of tables, then each of `tables`, padded to four bytes, with its check, and the check of
+/// the whole file.
+fn laid_out(bytes: &[u8], tables: &[Table], table: &[u8]) -> Option<Vec<u8>> {
     let listed = HEADER_BYTES + tables.len() * TABLE_RECORD_BYTES;
     let mut file = bytes.get(..listed)?.to_vec();
     let mut head_at = None;
-    for held in &tables {
+    for held in tables {
         let content = if &held.tag == b"name" {
-            &table[..]
+            table
         } else {
             &bytes[held.at.clone()]
         };
@@ -243,6 +244,24 @@ pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
     let head_at = head_at?;
     file[head_at + WHOLE_CHECK_AT..head_at + WHOLE_CHECK_AT + 4]
         .copy_from_slice(&whole.to_be_bytes());
+    Some(file)
+}
+
+/// The font `bytes` calling itself what the lines of `text` say (`said`): every record of a
+/// changed name is written again, for whomever it was written. The file is laid out again
+/// around its new table of names, each table as it was and in its order, and its checks are
+/// worked out anew.
+pub fn with_said(bytes: &[u8], text: &str) -> Option<Vec<u8>> {
+    let tables = tables(bytes)?;
+    let names = tables.iter().find(|table| &table.tag == b"name")?;
+    let records = named(&bytes[names.at.clone()])?;
+    let now = values(&records)?;
+    let wanted = wanted_said(text)?;
+    if wanted.iter().zip(&now).all(|(wanted, now)| wanted == now) {
+        return Some(bytes.to_vec());
+    }
+    let table = names_table(&records, &wanted, &now)?;
+    let file = laid_out(bytes, &tables, &table)?;
     let reads_back = said(&file)? == text;
     reads_back.then_some(file)
 }

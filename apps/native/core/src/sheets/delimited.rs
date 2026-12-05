@@ -86,6 +86,51 @@ impl Reader {
             end: at,
         });
     }
+
+    /// Takes `character` inside quotes, with `next` after it. Whether `next` is taken with it:
+    /// the second of two doubled quotes.
+    fn take_quoted(&mut self, character: char, next: Option<char>) -> bool {
+        match (character, next) {
+            ('"', Some('"')) => {
+                self.text.push('"');
+                return true;
+            }
+            ('"', _) => self.quoted = false,
+            _ => self.text.push(character),
+        }
+        false
+    }
+
+    /// Takes `character` outside quotes, with `next` after it, where `span` is its bytes in
+    /// the file. Whether `next` is taken with it: the LF of a CRLF.
+    fn take_plain(
+        &mut self,
+        (character, next): (char, Option<char>),
+        delimiter: char,
+        span: Range<usize>,
+    ) -> bool {
+        let (at, after) = (span.start, span.end);
+        if character == '"' && self.text.is_empty() {
+            self.quoted = true;
+            self.started = true;
+        } else if character == delimiter {
+            self.end_field(at);
+            self.from = after;
+            self.started = true;
+        } else if character == '\n' || character == '\r' {
+            self.end_row(at);
+            self.started = false;
+            self.from = after;
+            if character == '\r' && next == Some('\n') {
+                self.from = after + 1;
+                return true;
+            }
+        } else {
+            self.text.push(character);
+            self.started = true;
+        }
+        false
+    }
 }
 
 /// The rows of delimited text with their places in it: a quoted field may hold the delimiter,
@@ -106,33 +151,13 @@ pub fn rows(text: &str, delimiter: char) -> Vec<Row> {
         let at = start + offset;
         let after = at + character.len_utf8();
         let next = characters.peek().map(|&(_, next)| next);
-        if reader.quoted {
-            match (character, next) {
-                ('"', Some('"')) => {
-                    reader.text.push('"');
-                    characters.next();
-                }
-                ('"', _) => reader.quoted = false,
-                _ => reader.text.push(character),
-            }
-        } else if character == '"' && reader.text.is_empty() {
-            reader.quoted = true;
-            reader.started = true;
-        } else if character == delimiter {
-            reader.end_field(at);
-            reader.from = after;
-            reader.started = true;
-        } else if character == '\n' || character == '\r' {
-            reader.end_row(at);
-            reader.started = false;
-            reader.from = after;
-            if character == '\r' && next == Some('\n') {
-                characters.next();
-                reader.from = after + 1;
-            }
+        let skips_next = if reader.quoted {
+            reader.take_quoted(character, next)
         } else {
-            reader.text.push(character);
-            reader.started = true;
+            reader.take_plain((character, next), delimiter, at..after)
+        };
+        if skips_next {
+            characters.next();
         }
     }
     if reader.started {
@@ -322,6 +347,29 @@ mod tests {
         assert_eq!(set_field("a.csv", "a,b,c\n\"d", 1, 2, "x"), None);
     }
 
+    /// Checks that `text`, which reads as `before`, reads with only the cell at `row`,
+    /// `column` changed once that cell is set to `value`. A refused change is passed over.
+    fn check_change(
+        text: &str,
+        before: &[Vec<String>],
+        (row, column): (usize, usize),
+        value: &str,
+    ) {
+        let Some(after) = set("a.csv", text, row, column, value) else {
+            return;
+        };
+        let mut expected = before.to_vec();
+        if expected[row].len() <= column {
+            expected[row].resize(column + 1, String::new());
+        }
+        expected[row][column] = value.to_owned();
+        assert_eq!(
+            parse_delimited(&after, ','),
+            expected,
+            "{row} {column} {value:?}"
+        );
+    }
+
     #[test]
     fn every_cell_of_a_file_can_be_changed_alone() {
         let text = "h1,\"h,2\",h3\r\n1,,\"three\nlines\"\r\n\r\nlast";
@@ -329,19 +377,7 @@ mod tests {
         for row in 0..before.len() {
             for column in 0..3 {
                 for value in ["", "x", "a,b", "\"q\"", " spaced ", "two\nlines"] {
-                    let Some(after) = set("a.csv", text, row, column, value) else {
-                        continue;
-                    };
-                    let mut expected = before.clone();
-                    if expected[row].len() <= column {
-                        expected[row].resize(column + 1, String::new());
-                    }
-                    expected[row][column] = value.to_owned();
-                    assert_eq!(
-                        parse_delimited(&after, ','),
-                        expected,
-                        "{row} {column} {value:?}"
-                    );
+                    check_change(text, &before, (row, column), value);
                 }
             }
         }

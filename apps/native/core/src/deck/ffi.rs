@@ -502,20 +502,26 @@ fn step_run(again: bool) -> bool {
         });
     }
     change_open(&TYPED, holds_runs, |bytes, typed: &mut Typed| {
-        let part = if again {
-            typed.last_undone()
-        } else {
-            typed.last_done()
-        }?
-        .clone();
-        let xml = super::edit::part_xml(bytes, &part)?;
-        let (stepped, _, _) = if again {
-            typed.redo(&xml)
-        } else {
-            typed.undo(&xml)
-        }?;
-        super::edit::with_part(bytes, &part, &stepped)
+        step_typed(bytes, typed, again)
     })
+}
+
+/// The file `bytes` with the last change `typed` in it taken back, or with the one last taken
+/// back made again (`step_run`).
+fn step_typed(bytes: &[u8], typed: &mut Typed, again: bool) -> Option<Vec<u8>> {
+    let part = if again {
+        typed.last_undone()
+    } else {
+        typed.last_done()
+    }?
+    .clone();
+    let xml = super::edit::part_xml(bytes, &part)?;
+    let (stepped, _, _) = if again {
+        typed.redo(&xml)
+    } else {
+        typed.undo(&xml)
+    }?;
+    super::edit::with_part(bytes, &part, &stepped)
 }
 
 /// Takes back the last change made to the open file here: a PDF's fill is cut off the file's

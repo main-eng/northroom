@@ -337,34 +337,45 @@ impl Source {
     fn lines_of(pieces: Vec<Piece>, tab: usize) -> Vec<Line> {
         let mut lines = vec![Line::default()];
         for piece in pieces {
-            for (index, part) in piece.text.split('\n').enumerate() {
-                if index > 0 {
-                    lines.push(Line::default());
-                }
-                if part.is_empty() {
-                    continue;
-                }
-                let line = lines.last_mut().expect("one line at least");
-                let set = expand_tabs(part, line.text.chars().count(), tab);
-                line.text.push_str(&set);
-                line.pieces.push(Piece {
-                    text: set,
-                    ..piece.clone()
-                });
-            }
+            Self::add_piece(&mut lines, &piece, tab);
         }
         // A carriage return before a line feed is part of the line break.
         let broken = lines.len() - 1;
         for line in &mut lines[..broken] {
-            if line.text.ends_with('\r') {
-                line.text.pop();
-                if let Some(last) = line.pieces.last_mut() {
-                    last.text.pop();
-                }
-                line.pieces.retain(|piece| !piece.text.is_empty());
-            }
+            Self::drop_return(line);
         }
         lines
+    }
+
+    /// Adds `piece` to the end of `lines`: each line break in it starts a line, and its tabs
+    /// are set out from where the line has got to.
+    fn add_piece(lines: &mut Vec<Line>, piece: &Piece, tab: usize) {
+        for (index, part) in piece.text.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Line::default());
+            }
+            if part.is_empty() {
+                continue;
+            }
+            let line = lines.last_mut().expect("one line at least");
+            let set = expand_tabs(part, line.text.chars().count(), tab);
+            line.text.push_str(&set);
+            line.pieces.push(Piece {
+                text: set,
+                ..piece.clone()
+            });
+        }
+    }
+
+    /// Takes the carriage return off the end of `line`, and the piece it leaves empty.
+    fn drop_return(line: &mut Line) {
+        if line.text.ends_with('\r') {
+            line.text.pop();
+            if let Some(last) = line.pieces.last_mut() {
+                last.text.pop();
+            }
+            line.pieces.retain(|piece| !piece.text.is_empty());
+        }
     }
 
     /// The columns of text the view is wide enough for.

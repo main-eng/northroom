@@ -2,6 +2,7 @@
 //! other cell, and every other part of the package, as it was (ADR-0015).
 
 use northroom_core::package::ZipArchive;
+use northroom_core::sheets::spreadsheet::Workbook;
 use northroom_core::sheets::workbook::parse;
 use northroom_core::sheets::workbook_edit::{
     cell_text, part_xml, set_cell, takes_changes, with_part_spliced,
@@ -41,49 +42,68 @@ fn a_workbook_takes_changes_when_every_formula_in_it_can_be_read() {
     assert!(set_cell(&bytes, 0, 0, 0, "x").is_err());
 }
 
+/// Checks one change of the workbook named `name`: the cell at `sheet`, `row`, `column` set to
+/// `value` reads back so, every other part keeps its bytes, and taking the change back gives
+/// the workbook, which reads as `before`, back. A refused change must be one that may be
+/// refused.
+fn check_change(
+    name: &str,
+    (bytes, before): (&[u8], &Workbook),
+    (sheet, row, column): (usize, usize, usize),
+    value: &str,
+) {
+    let archive = ZipArchive::open(bytes).unwrap();
+    let was = text_at(bytes, sheet, row, column);
+    let Ok(change) = set_cell(bytes, sheet, row, column, value) else {
+        // Only a cell that is empty and stays so, or one that takes no
+        // change, is refused.
+        assert!(
+            (was.is_empty() && value.is_empty())
+                || cell_text(bytes, sheet, row, column, &was).is_none(),
+            "{name} {sheet} {row} {column} {value:?}"
+        );
+        return;
+    };
+    if value != "42.5" {
+        assert_eq!(text_at(&change.file, sheet, row, column), value);
+    }
+    // Every other part keeps its bytes, packed as it was.
+    let read = ZipArchive::open(&change.file).unwrap();
+    let [(part, splice)] = &change.parts[..] else {
+        panic!("{name}: a workbook without formulas changes in one part");
+    };
+    for part in archive.entry_names().filter(|name| name != part) {
+        assert_eq!(
+            archive.raw_entry(part).unwrap(),
+            read.raw_entry(part).unwrap()
+        );
+    }
+    // Taking the change back gives the worksheet its XML back exactly.
+    let back = with_part_spliced(&change.file, part, &splice.reversed()).unwrap();
+    assert_eq!(part_xml(&back, part), part_xml(bytes, part));
+    assert_eq!(&parse(&back).unwrap(), before);
+}
+
+/// Checks every change of every cell of the sheet at `sheet` of the workbook named `name`,
+/// which reads as `before`.
+fn check_sheet(name: &str, (bytes, before): (&[u8], &Workbook), sheet: usize) {
+    let shown = &before.sheets[sheet];
+    for row in 0..shown.rows.len() {
+        for column in 0..shown.column_count {
+            for value in ["", "words & <marks>", "42.5", "007"] {
+                check_change(name, (bytes, before), (sheet, row, column), value);
+            }
+        }
+    }
+}
+
 #[test]
 fn every_cell_of_a_workbook_can_be_changed_alone() {
     for name in ["Budget.xlsx", "stored.xlsx", "level-1.xlsx"] {
         let bytes = fixture(name);
         let before = parse(&bytes).unwrap();
-        let archive = ZipArchive::open(&bytes).unwrap();
-        for (sheet, shown) in before.sheets.iter().enumerate() {
-            for row in 0..shown.rows.len() {
-                for column in 0..shown.column_count {
-                    for value in ["", "words & <marks>", "42.5", "007"] {
-                        let was = text_at(&bytes, sheet, row, column);
-                        let Ok(change) = set_cell(&bytes, sheet, row, column, value) else {
-                            // Only a cell that is empty and stays so, or one that takes no
-                            // change, is refused.
-                            assert!(
-                                (was.is_empty() && value.is_empty())
-                                    || cell_text(&bytes, sheet, row, column, &was).is_none(),
-                                "{name} {sheet} {row} {column} {value:?}"
-                            );
-                            continue;
-                        };
-                        if value != "42.5" {
-                            assert_eq!(text_at(&change.file, sheet, row, column), value);
-                        }
-                        // Every other part keeps its bytes, packed as it was.
-                        let read = ZipArchive::open(&change.file).unwrap();
-                        let [(part, splice)] = &change.parts[..] else {
-                            panic!("{name}: a workbook without formulas changes in one part");
-                        };
-                        for part in archive.entry_names().filter(|name| name != part) {
-                            assert_eq!(
-                                archive.raw_entry(part).unwrap(),
-                                read.raw_entry(part).unwrap()
-                            );
-                        }
-                        // Taking the change back gives the worksheet its XML back exactly.
-                        let back =
-                            with_part_spliced(&change.file, part, &splice.reversed()).unwrap();
-                        assert_eq!(part_xml(&back, part), part_xml(&bytes, part));
-                        assert_eq!(parse(&back).unwrap(), before);
-                    }
-                }
-            }
+        for sheet in 0..before.sheets.len() {
+            check_sheet(name, (&bytes, &before), sheet);
         }
     }
 }

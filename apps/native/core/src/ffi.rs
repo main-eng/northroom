@@ -1302,6 +1302,7 @@ fn open_fixed(paths: &crate::paths::Paths) -> NrDriveStart {
 /// else the folder chosen on this computer, else the person's home folder. A folder named, or
 /// the home folder taken for want of a choice, is the choice kept from then on. Why not, in
 /// words, when none opens.
+#[cfg(unix)]
 pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
     use crate::drive::selection::Selection;
     let paths = crate::paths::get();

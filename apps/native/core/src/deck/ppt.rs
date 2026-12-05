@@ -388,6 +388,20 @@ fn run_of(text: String, look: Look, role: Role) -> Run {
 /// A run of a line being read: its words, its look, and where its bytes stand in the file.
 type ReadRun = (String, Look, Option<Range<usize>>);
 
+/// Adds `character`, whose bytes stand at `at`, to a line being read: to its last run when
+/// they look the same and neither breaks a line, or as a run of its own.
+fn add_character(line: &mut Vec<ReadRun>, character: char, look: Look, at: Option<Range<usize>>) {
+    match line.last_mut() {
+        // A line break is a run of its own, which is what starts a line
+        // (`layout::break_lines`).
+        Some((words, last, place)) if same(last, &look) && character != '\n' && words != "\n" => {
+            words.push(character);
+            *place = place.take().zip(at).map(|(place, at)| place.start..at.end);
+        }
+        _ => line.push((character.to_string(), look, at)),
+    }
+}
+
 /// A text block's paragraphs: one per carriage return, a vertical tab breaking a line.
 fn paragraphs_of(text: &Text) -> Vec<Paragraph> {
     let width = if text.wide { 2 } else { 1 };
@@ -407,17 +421,7 @@ fn paragraphs_of(text: &Text) -> Vec<Paragraph> {
         let at = (is_plain(*unit) && character != '\n').then(|| start..start + width);
         let look = look_at(&text.looks, index);
         let line = lines.last_mut().expect("a line");
-        match line.last_mut() {
-            // A line break is a run of its own, which is what starts a line
-            // (`layout::break_lines`).
-            Some((words, last, place))
-                if same(last, &look) && character != '\n' && words != "\n" =>
-            {
-                words.push(character);
-                *place = place.take().zip(at).map(|(place, at)| place.start..at.end);
-            }
-            _ => line.push((character.to_string(), look, at)),
-        }
+        add_character(line, character, look, at);
     }
     lines
         .into_iter()
@@ -769,31 +773,47 @@ pub(super) fn with_run_text(bytes: &[u8], at: &Range<usize>, text: &str) -> Opti
     if units.is_empty() || !units.iter().all(|unit| is_plain(*unit)) {
         return None;
     }
-    let written: Vec<u8> = if at.len() == units.len() {
-        units
-            .iter()
-            .map(|unit| u8::try_from(*unit).ok())
-            .collect::<Option<_>>()?
-    } else if at.len() == units.len() * 2 {
-        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
-    } else {
-        return None;
-    };
+    let written = written_over(at, &units)?;
     let compound = Compound::open(bytes).ok()?;
     let patch = compound
         .patch(DOCUMENT_STREAM, at.start, &written)
         .filter(|patch| !patch.is_empty())?;
     let after = runs_said(&patch.applied(bytes)?)?;
-    let only_that = before.len() == after.len()
-        && before.iter().zip(&after).all(|(was, is)| {
+    let only_that = only_changed(&before, &after, at, text);
+    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
+}
+
+/// The bytes that say `units` in the bytes `at` of a run: a byte a character or two, as the
+/// text is written. `None` when they are not as long as the run, or a byte cannot hold one.
+fn written_over(at: &Range<usize>, units: &[u16]) -> Option<Vec<u8>> {
+    if at.len() == units.len() {
+        units
+            .iter()
+            .map(|unit| u8::try_from(*unit).ok())
+            .collect::<Option<_>>()
+    } else if at.len() == units.len() * 2 {
+        Some(units.iter().flat_map(|unit| unit.to_le_bytes()).collect())
+    } else {
+        None
+    }
+}
+
+/// Whether the runs `after` are the runs `before`, but for the one at `at` saying `text`.
+fn only_changed(
+    before: &[(Option<Range<usize>>, String)],
+    after: &[(Option<Range<usize>>, String)],
+    at: &Range<usize>,
+    text: &str,
+) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(was, is)| {
             was.0 == is.0
                 && if was.0.as_ref() == Some(at) {
                     is.1 == text
                 } else {
                     was.1 == is.1
                 }
-        });
-    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
+        })
 }
 
 /// Reads the PowerPoint 97–2003 presentation at `path`.

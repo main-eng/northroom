@@ -349,6 +349,20 @@ impl Table {
         if self.chosen.is_none() && !(keys.key == "z" && held.platform) {
             return;
         }
+        if self.take_key(keys, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    /// Does what key `keys` asks of the chosen cell or of the last change. `false` when the
+    /// key is not one of the table's.
+    fn take_key(
+        &mut self,
+        keys: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let held = keys.modifiers;
         match (keys.key.as_str(), held.platform, held.shift) {
             ("left", false, false) => self.step(Toward::Left, cx),
             ("right", false, false) => self.step(Toward::Right, cx),
@@ -359,25 +373,39 @@ impl Table {
             ("enter", false, false) => self.open_cell(None, window, cx),
             ("backspace" | "delete", false, false) => self.empty_cell(cx),
             // Escape puts away what is said under the cell, then the choice.
-            ("escape", false, false) => {
-                if self.note.take().is_none() {
-                    self.chosen = None;
-                }
-                cx.notify();
-            }
+            ("escape", false, false) => self.put_away(cx),
             ("z", true, false) => self.take_back(false, cx),
             ("z", true, true) => self.take_back(true, cx),
             ("c", true, false) => self.copy_cell(cx),
             ("v", true, false) => self.paste_cell(cx),
-            (_, false, _) => match keys.key_char.as_deref() {
-                Some(typed) if !typed.is_empty() && !typed.chars().any(char::is_control) => {
-                    self.open_cell(Some(typed), window, cx);
-                }
-                _ => return,
-            },
-            _ => return,
+            (_, false, _) => return self.type_in_cell(keys, window, cx),
+            _ => return false,
         }
-        cx.stop_propagation();
+        true
+    }
+
+    /// Escape: puts away what is said under the cell, or with nothing said the choice.
+    fn put_away(&mut self, cx: &mut Context<Self>) {
+        if self.note.take().is_none() {
+            self.chosen = None;
+        }
+        cx.notify();
+    }
+
+    /// Opens the chosen cell with the text key `keys` types. `false` when it types none.
+    fn type_in_cell(
+        &mut self,
+        keys: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match keys.key_char.as_deref() {
+            Some(typed) if !typed.is_empty() && !typed.chars().any(char::is_control) => {
+                self.open_cell(Some(typed), window, cx);
+                true
+            }
+            _ => false,
+        }
     }
 
     // MARK: Edit menu

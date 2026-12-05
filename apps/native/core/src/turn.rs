@@ -119,6 +119,12 @@ fn jpeg_orientation(bytes: &[u8]) -> Option<Oriented> {
     if bytes.get(..2)? != [0xff, 0xd8] {
         return None;
     }
+    jpeg_segments_orientation(bytes)
+}
+
+/// Where the segments of the JPEG `bytes`, which follow its first two bytes, say which way up
+/// it is.
+fn jpeg_segments_orientation(bytes: &[u8]) -> Option<Oriented> {
     let mut at = 2;
     // Metadata goes after the JFIF segment when the file starts with one.
     let mut insert_at = 2;
@@ -420,6 +426,44 @@ const BMP_DENSITY_AT: usize = 38;
 const BMP_PLAIN: u32 = 0;
 const BMP_MASKED: u32 = 3;
 
+/// Where the pixel that comes to stand `across` and `down` stood, across and down, in a
+/// picture `wide` by `tall` before its quarter turn.
+fn turned_from(
+    (across, down): (usize, usize),
+    (wide, tall): (usize, usize),
+    clockwise: bool,
+) -> (usize, usize) {
+    if clockwise {
+        (down, tall - 1 - across)
+    } else {
+        (wide - 1 - down, across)
+    }
+}
+
+/// The rows of a BMP's `pixels`, `wide` by `tall` and each of `pixel` bytes, turned a quarter
+/// turn. Its rows run from the top when `from_top`, and each is padded to four bytes.
+fn bmp_pixels_turned(
+    pixels: &[u8],
+    (wide, tall): (usize, usize),
+    pixel: usize,
+    from_top: bool,
+    clockwise: bool,
+) -> Vec<u8> {
+    let row_bytes = |wide: usize| (wide * pixel).next_multiple_of(4);
+    let row_of = |down: usize, tall: usize| if from_top { down } else { tall - 1 - down };
+    let mut turned = vec![0u8; row_bytes(tall) * wide];
+    for down in 0..wide {
+        for across in 0..tall {
+            // The pixel that comes to stand here.
+            let (from_across, from_down) = turned_from((across, down), (wide, tall), clockwise);
+            let from = row_of(from_down, tall) * row_bytes(wide) + from_across * pixel;
+            let to = row_of(down, wide) * row_bytes(tall) + across * pixel;
+            turned[to..to + pixel].copy_from_slice(&pixels[from..from + pixel]);
+        }
+    }
+    turned
+}
+
 /// The BMP `bytes` turned a quarter turn. A BMP has no place to say which way up it is, but
 /// its pixels are stored as they are, so they are put in their new places and none is
 /// changed. Its palette and whatever else it holds keep their bytes. `None` for one that is
@@ -441,21 +485,7 @@ pub fn bmp_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
         .checked_mul(tall)
         .filter(|_| stored && tall > 0)?;
     let pixels = bytes.get(pixels_at..pixels_at + length)?;
-    let row_of = |down: usize, tall: usize| if from_top { down } else { tall - 1 - down };
-    let mut turned = vec![0u8; row_bytes(tall) * wide];
-    for down in 0..wide {
-        for across in 0..tall {
-            // The pixel that comes to stand here.
-            let (from_across, from_down) = if clockwise {
-                (down, tall - 1 - across)
-            } else {
-                (wide - 1 - down, across)
-            };
-            let from = row_of(from_down, tall) * row_bytes(wide) + from_across * pixel;
-            let to = row_of(down, wide) * row_bytes(tall) + across * pixel;
-            turned[to..to + pixel].copy_from_slice(&pixels[from..from + pixel]);
-        }
-    }
+    let turned = bmp_pixels_turned(pixels, (wide, tall), pixel, from_top, clockwise);
     let mut file = bytes[..pixels_at].to_vec();
     let write = |file: &mut Vec<u8>, at: usize, value: u32| {
         file[at..at + 4].copy_from_slice(&value.to_le_bytes());
@@ -504,35 +534,89 @@ fn gif_blocks(bytes: &[u8], mut at: usize) -> Option<(Vec<u8>, usize)> {
     }
 }
 
+/// The codes of a GIF's packed pixels, read from its bytes low bits first.
+struct GifCodes<'a> {
+    bytes: std::slice::Iter<'a, u8>,
+    bits: u32,
+    held: u32,
+}
+
+impl GifCodes<'_> {
+    /// The next code, which is `wide` bits. `None` when the bytes run out.
+    fn code(&mut self, wide: u32) -> Option<usize> {
+        while self.held < wide {
+            self.bits |= u32::from(*self.bytes.next()?) << self.held;
+            self.held += 8;
+        }
+        let code = (self.bits & ((1 << wide) - 1)) as usize;
+        self.bits >>= wide;
+        self.held -= wide;
+        Some(code)
+    }
+}
+
+/// The pixels `code` says, by the codes made so far (`longer`): the plain ones stand below
+/// `clear`, and the made ones past `end`.
+fn gif_said(code: usize, longer: &[(usize, u8)], clear: usize, end: usize) -> Option<Vec<u8>> {
+    let mut said = Vec::new();
+    let mut code = code;
+    while code > end {
+        let (from, pixel) = *longer.get(code - end - 1)?;
+        said.push(pixel);
+        code = from;
+    }
+    said.push(u8::try_from(code).ok().filter(|_| code < clear)?);
+    said.reverse();
+    Some(said)
+}
+
+/// The pixels `code` says when it follows `last`. `None` for a code that is not yet made and
+/// is not the next one.
+fn gif_run(
+    code: usize,
+    last: Option<usize>,
+    longer: &[(usize, u8)],
+    clear: usize,
+    end: usize,
+) -> Option<Vec<u8>> {
+    let known = end + 1 + longer.len();
+    match last {
+        // A code not yet made says the last run and its own first pixel again.
+        Some(last) if code == known => {
+            let mut run = gif_said(last, longer, clear, end)?;
+            run.push(run[0]);
+            Some(run)
+        }
+        _ if code < known => gif_said(code, longer, clear, end),
+        _ => None,
+    }
+}
+
+/// How wide a code is once `known` of them are made: a bit wider than `wide` when they fill
+/// it, up to the widest a code grows.
+fn gif_code_bits(known: usize, wide: u32) -> u32 {
+    if known == 1 << wide && wide < GIF_CODE_BITS {
+        wide + 1
+    } else {
+        wide
+    }
+}
+
 /// The `count` pixels packed in `data`, whose codes start one bit wider than `least`.
 fn gif_unpacked(data: &[u8], least: u32, count: usize) -> Option<Vec<u8>> {
     let (clear, end) = (1usize << least, (1usize << least) + 1);
     // Each code past the plain ones: the code it goes on from, and the pixel it adds.
     let mut longer: Vec<(usize, u8)> = Vec::new();
     let mut pixels = Vec::with_capacity(count);
-    let (mut bits, mut held, mut wide) = (0u32, 0u32, least + 1);
+    let mut wide = least + 1;
     let mut last: Option<usize> = None;
-    let mut bytes = data.iter();
-    let said = |code: usize, longer: &[(usize, u8)]| {
-        let mut said = Vec::new();
-        let mut code = code;
-        while code > end {
-            let (from, pixel) = *longer.get(code - end - 1)?;
-            said.push(pixel);
-            code = from;
-        }
-        said.push(u8::try_from(code).ok().filter(|_| code < clear)?);
-        said.reverse();
-        Some(said)
+    let mut codes = GifCodes {
+        bytes: data.iter(),
+        bits: 0,
+        held: 0,
     };
     while pixels.len() < count {
-        while held < wide {
-            bits |= u32::from(*bytes.next()?) << held;
-            held += 8;
-        }
-        let code = (bits & ((1 << wide) - 1)) as usize;
-        bits >>= wide;
-        held -= wide;
+        let code = codes.code(wide)?;
         if code == clear {
             longer.clear();
             (wide, last) = (least + 1, None);
@@ -542,21 +626,10 @@ fn gif_unpacked(data: &[u8], least: u32, count: usize) -> Option<Vec<u8>> {
             break;
         }
         let known = end + 1 + longer.len();
-        let run = match last {
-            // A code not yet made says the last run and its own first pixel again.
-            Some(last) if code == known => {
-                let mut run = said(last, &longer)?;
-                run.push(run[0]);
-                run
-            }
-            _ if code < known => said(code, &longer)?,
-            _ => return None,
-        };
+        let run = gif_run(code, last, &longer, clear, end)?;
         if let Some(last) = last.filter(|_| known < GIF_CODES) {
             longer.push((last, run[0]));
-            if end + 1 + longer.len() == 1 << wide && wide < GIF_CODE_BITS {
-                wide += 1;
-            }
+            wide = gif_code_bits(end + 1 + longer.len(), wide);
         }
         pixels.extend_from_slice(&run);
         last = Some(code);
@@ -564,21 +637,44 @@ fn gif_unpacked(data: &[u8], least: u32, count: usize) -> Option<Vec<u8>> {
     (pixels.len() == count).then_some(pixels)
 }
 
+/// The bits of the codes a GIF's pixels are packed as, not yet a whole byte.
+struct GifBits {
+    bits: u32,
+    held: u32,
+}
+
+impl GifBits {
+    /// Writes `code`, `wide` bits of it, low bits first: each whole byte goes onto `packed`.
+    fn write(&mut self, code: usize, wide: u32, packed: &mut Vec<u8>) {
+        self.bits |= (code as u32) << self.held;
+        self.held += wide;
+        while self.held >= 8 {
+            packed.push(self.bits as u8);
+            self.bits >>= 8;
+            self.held -= 8;
+        }
+    }
+}
+
+/// `packed` in blocks, each led by its length and the last empty.
+fn gif_in_blocks(packed: &[u8]) -> Vec<u8> {
+    let mut blocks = Vec::new();
+    for block in packed.chunks(255) {
+        blocks.push(block.len() as u8);
+        blocks.extend_from_slice(block);
+    }
+    blocks.push(0);
+    blocks
+}
+
 /// `pixels` packed as a GIF packs them, in blocks, with codes that start one bit wider than
 /// `least`.
 fn gif_packed(pixels: &[u8], least: u32) -> Vec<u8> {
     let (clear, end) = (1usize << least, (1usize << least) + 1);
     let mut packed = Vec::new();
-    let (mut bits, mut held, mut wide) = (0u32, 0u32, least + 1);
-    let mut write = |code: usize, wide: u32, packed: &mut Vec<u8>| {
-        bits |= (code as u32) << held;
-        held += wide;
-        while held >= 8 {
-            packed.push(bits as u8);
-            bits >>= 8;
-            held -= 8;
-        }
-    };
+    let mut wide = least + 1;
+    let mut bits = GifBits { bits: 0, held: 0 };
+    let mut write = |code: usize, wide: u32, packed: &mut Vec<u8>| bits.write(code, wide, packed);
     let mut longer = std::collections::HashMap::new();
     let mut next = end + 1;
     write(clear, wide, &mut packed);
@@ -606,13 +702,103 @@ fn gif_packed(pixels: &[u8], least: u32) -> Vec<u8> {
     write(end, wide, &mut packed);
     // What is left of the last byte.
     write(0, 7, &mut packed);
-    let mut blocks = Vec::new();
-    for block in packed.chunks(255) {
-        blocks.push(block.len() as u8);
-        blocks.extend_from_slice(block);
+    gif_in_blocks(&packed)
+}
+
+/// The two bytes at `at` of `bytes` as a number, low byte first.
+fn le16(bytes: &[u8], at: usize) -> Option<usize> {
+    Some(usize::from(u16::from_le_bytes(
+        bytes.get(at..at + 2)?.try_into().ok()?,
+    )))
+}
+
+/// How many bytes the table of colours takes that the byte `packed` tells of: none when it
+/// says there is no table.
+fn gif_colours(packed: u8) -> usize {
+    if packed & 0x80 != 0 {
+        3 << ((packed & 7) + 1)
+    } else {
+        0
     }
-    blocks.push(0);
-    blocks
+}
+
+/// Where each row of a GIF picture `tall` rows high is stored, counting stored rows from
+/// the top: an interlaced picture stores its rows in four passes.
+fn gif_rows_stored_at(tall: usize, interlaced: bool) -> Vec<usize> {
+    if interlaced {
+        let order = GIF_PASSES
+            .iter()
+            .flat_map(|(from, step)| (*from..tall).step_by(*step));
+        let mut at = vec![0; tall];
+        for (stored, row) in order.enumerate() {
+            at[row] = stored;
+        }
+        at
+    } else {
+        (0..tall).collect()
+    }
+}
+
+/// The pixels of a GIF picture `wide` by `tall` turned a quarter turn, row after row, from
+/// the `stored` ones, whose rows are found by `row_stored_at`.
+fn gif_pixels_turned(
+    stored: &[u8],
+    row_stored_at: &[usize],
+    (wide, tall): (usize, usize),
+    clockwise: bool,
+) -> Vec<u8> {
+    let mut pixels = Vec::with_capacity(stored.len());
+    for down in 0..wide {
+        for across in 0..tall {
+            let (from_across, from_down) = turned_from((across, down), (wide, tall), clockwise);
+            pixels.push(stored[row_stored_at[from_down] * wide + from_across]);
+        }
+    }
+    pixels
+}
+
+/// Writes onto `turned` the picture that starts at `at` of the GIF `bytes`, turned a quarter
+/// turn on a screen of the size `screen`, wide and tall. Where what follows the picture
+/// starts.
+fn gif_picture_turned(
+    bytes: &[u8],
+    at: usize,
+    (screen_wide, screen_tall): (usize, usize),
+    clockwise: bool,
+    turned: &mut Vec<u8>,
+) -> Option<usize> {
+    let short = |at: usize| le16(bytes, at);
+    let (left, top, wide, tall) = (
+        short(at + 1)?,
+        short(at + 3)?,
+        short(at + 5)?,
+        short(at + 7)?,
+    );
+    let packed = *bytes.get(at + 9)?;
+    let table = at + 10..at + 10 + gif_colours(packed);
+    let least = u32::from(*bytes.get(table.end)?);
+    let (data, next) = gif_blocks(bytes, table.end + 1)?;
+    if !(2..GIF_CODE_BITS).contains(&least) || wide == 0 || tall == 0 {
+        return None;
+    }
+    let stored = gif_unpacked(&data, least, wide * tall)?;
+    // An interlaced picture stores its rows in four passes.
+    let row_stored_at = gif_rows_stored_at(tall, packed & 0x40 != 0);
+    let pixels = gif_pixels_turned(&stored, &row_stored_at, (wide, tall), clockwise);
+    let (new_left, new_top) = if clockwise {
+        (screen_tall.checked_sub(top + tall)?, left)
+    } else {
+        (top, screen_wide.checked_sub(left + wide)?)
+    };
+    turned.push(0x2c);
+    for side in [new_left, new_top, tall, wide] {
+        turned.extend_from_slice(&(side as u16).to_le_bytes());
+    }
+    turned.push(packed & !0x40);
+    turned.extend_from_slice(bytes.get(table)?);
+    turned.push(least as u8);
+    turned.extend_from_slice(&gif_packed(&pixels, least));
+    Some(next)
 }
 
 /// The GIF `bytes` turned a quarter turn. A GIF has no place to say which way up it is, so
@@ -620,18 +806,8 @@ fn gif_packed(pixels: &[u8], least: u32) -> Vec<u8> {
 /// a GIF's packing loses nothing, so every pixel is the one it was. Its colours, its timing
 /// and whatever else it holds keep their bytes.
 pub fn gif_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
-    let short = |at: usize| {
-        Some(usize::from(u16::from_le_bytes(
-            bytes.get(at..at + 2)?.try_into().ok()?,
-        )))
-    };
-    let colours = |packed: u8| {
-        if packed & 0x80 != 0 {
-            3 << ((packed & 7) + 1)
-        } else {
-            0
-        }
-    };
+    let short = |at: usize| le16(bytes, at);
+    let colours = gif_colours;
     let known = matches!(bytes.get(..6)?, b"GIF87a" | b"GIF89a");
     // Pixels that are not square would have to say so the other way round.
     let (screen_wide, screen_tall) = (short(6)?, short(8)?);
@@ -655,58 +831,8 @@ pub fn gif_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
                 at = next;
             }
             0x2c => {
-                let (left, top, wide, tall) = (
-                    short(at + 1)?,
-                    short(at + 3)?,
-                    short(at + 5)?,
-                    short(at + 7)?,
-                );
-                let packed = *bytes.get(at + 9)?;
-                let table = at + 10..at + 10 + colours(packed);
-                let least = u32::from(*bytes.get(table.end)?);
-                let (data, next) = gif_blocks(bytes, table.end + 1)?;
-                if !(2..GIF_CODE_BITS).contains(&least) || wide == 0 || tall == 0 {
-                    return None;
-                }
-                let stored = gif_unpacked(&data, least, wide * tall)?;
-                // An interlaced picture stores its rows in four passes.
-                let row_stored_at: Vec<usize> = if packed & 0x40 != 0 {
-                    let order = GIF_PASSES
-                        .iter()
-                        .flat_map(|(from, step)| (*from..tall).step_by(*step));
-                    let mut at = vec![0; tall];
-                    for (stored, row) in order.enumerate() {
-                        at[row] = stored;
-                    }
-                    at
-                } else {
-                    (0..tall).collect()
-                };
-                let mut pixels = Vec::with_capacity(stored.len());
-                for down in 0..wide {
-                    for across in 0..tall {
-                        let (from_across, from_down) = if clockwise {
-                            (down, tall - 1 - across)
-                        } else {
-                            (wide - 1 - down, across)
-                        };
-                        pixels.push(stored[row_stored_at[from_down] * wide + from_across]);
-                    }
-                }
-                let (new_left, new_top) = if clockwise {
-                    (screen_tall.checked_sub(top + tall)?, left)
-                } else {
-                    (top, screen_wide.checked_sub(left + wide)?)
-                };
-                turned.push(0x2c);
-                for side in [new_left, new_top, tall, wide] {
-                    turned.extend_from_slice(&(side as u16).to_le_bytes());
-                }
-                turned.push(packed & !0x40);
-                turned.extend_from_slice(bytes.get(table)?);
-                turned.push(least as u8);
-                turned.extend_from_slice(&gif_packed(&pixels, least));
-                at = next;
+                let screen = (screen_wide, screen_tall);
+                at = gif_picture_turned(bytes, at, screen, clockwise, &mut turned)?;
             }
             _ => return None,
         }
@@ -715,6 +841,29 @@ pub fn gif_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
 
 // --- HEIC ----------------------------------------------------------------------------------
 
+/// The picture an entry of a HEIC's list of properties is for, read at `at` of `held`, and
+/// where what follows it starts: two bytes in the list's first version, four after.
+fn heic_entry_id(held: &[u8], at: usize, version: u8) -> Option<(u32, usize)> {
+    if version < 1 {
+        let id = u32::from(u16::from_be_bytes(held.get(at..at + 2)?.try_into().ok()?));
+        Some((id, at + 2))
+    } else {
+        let id = u32::from_be_bytes(held.get(at..at + 4)?.try_into().ok()?);
+        Some((id, at + 4))
+    }
+}
+
+/// The places `places` holds, each in `each` bytes.
+fn heic_places(places: &[u8], each: usize) -> Vec<usize> {
+    // The first bit says a reader must know the property.
+    let places = places.chunks(each).map(|place| match place {
+        [one] => usize::from(one & 0x7f),
+        [high, low] => usize::from(high & 0x7f) << 8 | usize::from(*low),
+        _ => 0,
+    });
+    places.collect()
+}
+
 /// The properties, by their place counting from one, that a HEIC's first picture is given in
 /// the list `held` (the content of its `ipma` box).
 fn heic_properties_of(held: &[u8], picture: u32) -> Option<Vec<usize>> {
@@ -722,25 +871,15 @@ fn heic_properties_of(held: &[u8], picture: u32) -> Option<Vec<usize>> {
     let count = u32::from_be_bytes(held.get(4..8)?.try_into().ok()?);
     let mut at = 8;
     for _ in 0..count {
-        let id = if version < 1 {
-            u32::from(u16::from_be_bytes(held.get(at..at + 2)?.try_into().ok()?))
-        } else {
-            u32::from_be_bytes(held.get(at..at + 4)?.try_into().ok()?)
-        };
-        at += if version < 1 { 2 } else { 4 };
+        let (id, after) = heic_entry_id(held, at, version)?;
+        at = after;
         let given = usize::from(*held.get(at)?);
         at += 1;
         let each = if wide { 2 } else { 1 };
         let places = held.get(at..at + given * each)?;
         at += places.len();
         if id == picture {
-            // The first bit says a reader must know the property.
-            let places = places.chunks(each).map(|place| match place {
-                [one] => usize::from(one & 0x7f),
-                [high, low] => usize::from(high & 0x7f) << 8 | usize::from(*low),
-                _ => 0,
-            });
-            return Some(places.collect());
+            return Some(heic_places(places, each));
         }
     }
     None
@@ -841,6 +980,22 @@ fn boxes(file: &mut std::fs::File, from: u64, to: u64) -> Option<Vec<FilmBox>> {
     Some(found)
 }
 
+/// Where the matrix stands in `file` that the track header `held` holds, when its track has
+/// a picture. `None` when the header could not be read.
+fn track_matrix(file: &mut std::fs::File, held: &FilmBox) -> Option<Option<u64>> {
+    let mut version = [0u8; 1];
+    file.seek(SeekFrom::Start(held.content)).ok()?;
+    file.read_exact(&mut version).ok()?;
+    // After the times, the track's number and its length, then ten bytes of layer, group
+    // and volume.
+    let matrix = held.content + if version[0] == 1 { 52 } else { 40 };
+    let mut size = [0u8; 8];
+    file.seek(SeekFrom::Start(matrix + 36)).ok()?;
+    file.read_exact(&mut size).ok()?;
+    // A track of sound has no width or height.
+    Some((matrix + 44 <= held.end && size != [0u8; 8]).then_some(matrix))
+}
+
 /// Where the matrix of each track with a picture stands in `file`.
 fn film_matrices(file: &mut std::fs::File) -> Option<Vec<u64>> {
     let length = file.metadata().ok()?.len();
@@ -852,21 +1007,7 @@ fn film_matrices(file: &mut std::fs::File) -> Option<Vec<u64>> {
         for held in boxes(file, from, to)? {
             match &held.kind {
                 b"trak" if depth < BOX_DEPTH => open.push((held.content, held.end, depth + 1)),
-                b"tkhd" => {
-                    let mut version = [0u8; 1];
-                    file.seek(SeekFrom::Start(held.content)).ok()?;
-                    file.read_exact(&mut version).ok()?;
-                    // After the times, the track's number and its length, then ten bytes
-                    // of layer, group and volume.
-                    let matrix = held.content + if version[0] == 1 { 52 } else { 40 };
-                    let mut size = [0u8; 8];
-                    file.seek(SeekFrom::Start(matrix + 36)).ok()?;
-                    file.read_exact(&mut size).ok()?;
-                    // A track of sound has no width or height.
-                    if matrix + 44 <= held.end && size != [0u8; 8] {
-                        places.push(matrix);
-                    }
-                }
+                b"tkhd" => places.extend(track_matrix(file, &held)?),
                 _ => {}
             }
         }

@@ -45,6 +45,51 @@ struct Readers {
     wide: Vec<Wide>,
 }
 
+impl Readers {
+    /// Notes that the formula at `reader` reads the area of `rows` and `columns` on the sheet
+    /// at `sheet`: cell by cell, or as an area when it is too large to list.
+    fn note(
+        &mut self,
+        sheet: usize,
+        (rows, columns): (RangeInclusive<usize>, RangeInclusive<usize>),
+        reader: Place,
+    ) {
+        let cells = rows.clone().count().saturating_mul(columns.clone().count());
+        if cells > LISTED_AREA_CELLS {
+            self.wide.push(Wide {
+                sheet,
+                rows,
+                columns,
+                reader,
+            });
+            return;
+        }
+        for at_row in rows {
+            for at_column in columns.clone() {
+                self.of_cell
+                    .entry((sheet, at_row, at_column))
+                    .or_default()
+                    .push(reader);
+            }
+        }
+    }
+
+    /// The formulas that read `cell`, by a listed cell first and then by a large area.
+    fn of(&self, cell: Place) -> impl Iterator<Item = Place> + '_ {
+        let listed = self.of_cell.get(&cell).into_iter().flatten().copied();
+        let wide = self
+            .wide
+            .iter()
+            .filter(move |area| {
+                area.sheet == cell.0
+                    && area.rows.contains(&cell.1)
+                    && area.columns.contains(&cell.2)
+            })
+            .map(|area| area.reader);
+        listed.chain(wide)
+    }
+}
+
 /// The sheet named `name` among `sheets`, as Excel matches names: whatever the case.
 fn sheet_named(sheets: &[Held], name: &str) -> Option<usize> {
     sheets
@@ -67,29 +112,7 @@ fn readers(sheets: &[Held]) -> Option<Readers> {
                 else {
                     continue;
                 };
-                let cells = area
-                    .rows
-                    .clone()
-                    .count()
-                    .saturating_mul(area.columns.clone().count());
-                if cells > LISTED_AREA_CELLS {
-                    found.wide.push(Wide {
-                        sheet: read,
-                        rows: area.rows,
-                        columns: area.columns,
-                        reader,
-                    });
-                    continue;
-                }
-                for at_row in area.rows.clone() {
-                    for at_column in area.columns.clone() {
-                        found
-                            .of_cell
-                            .entry((read, at_row, at_column))
-                            .or_default()
-                            .push(reader);
-                    }
-                }
+                found.note(read, (area.rows, area.columns), reader);
             }
         }
     }
@@ -113,17 +136,7 @@ fn dependents(readers: &Readers, changed: Place) -> Option<Vec<Place>> {
         if steps > STEPS_MAX {
             return None;
         }
-        let listed = readers.of_cell.get(&cell).into_iter().flatten().copied();
-        let wide = readers
-            .wide
-            .iter()
-            .filter(|area| {
-                area.sheet == cell.0
-                    && area.rows.contains(&cell.1)
-                    && area.columns.contains(&cell.2)
-            })
-            .map(|area| area.reader);
-        for reader in listed.chain(wide) {
+        for reader in readers.of(cell) {
             if seen.insert(reader) {
                 found.push(reader);
                 waiting.push(reader);

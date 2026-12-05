@@ -890,31 +890,47 @@ impl Field {
             Shape::OneLine => self.words,
             Shape::Wrapped { .. } => self.frame,
         };
-        let line_height = self.line_height();
-        let (ascent, descent) = text::metrics(self.face);
-        let scale = window.scale_factor();
         let selected = self.editing.selected.clone();
         let chosen = (focused && !selected.is_empty()).then_some(selected);
-        let ink = strength(color(self.ink), self.enabled);
         window.with_content_mask(Some(ContentMask { bounds: room }), |window| {
             if let Some(selected) = &chosen {
                 self.paint_selection(window, &lines, selected);
             }
-            let left = f32::from(self.words.origin.x) - self.scroll + self.indent(&lines);
-            for (row, line) in lines.iter().enumerate() {
-                let top = f32::from(self.words.origin.y) + row as f32 * line_height;
-                let baseline = browser_baseline(top, line_height, ascent, descent, scale);
-                self.paint_line(window, cx, line, chosen.as_ref(), ink, left, baseline);
-            }
+            self.paint_lines(window, cx, &lines, chosen.as_ref());
             if focused && chosen.is_none() && self.caret_shown {
-                let at = self.window_point(&lines, self.editing.caret());
-                let caret = Bounds {
-                    origin: point(at.x.round(), at.y),
-                    size: size(px(1.0), px(line_height)),
-                };
-                window.paint_quad(gpui::fill(caret, color(self.ink)));
+                self.paint_caret(window, &lines);
             }
         });
+    }
+
+    /// Paints every line's glyphs, each on its own baseline, with `chosen` as the selection.
+    fn paint_lines(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        lines: &[FieldLine],
+        chosen: Option<&Range<usize>>,
+    ) {
+        let line_height = self.line_height();
+        let (ascent, descent) = text::metrics(self.face);
+        let scale = window.scale_factor();
+        let ink = strength(color(self.ink), self.enabled);
+        let left = f32::from(self.words.origin.x) - self.scroll + self.indent(lines);
+        for (row, line) in lines.iter().enumerate() {
+            let top = f32::from(self.words.origin.y) + row as f32 * line_height;
+            let baseline = browser_baseline(top, line_height, ascent, descent, scale);
+            self.paint_line(window, cx, line, chosen, ink, left, baseline);
+        }
+    }
+
+    /// Draws the caret where it stands in `lines`, one line tall.
+    fn paint_caret(&self, window: &mut Window, lines: &[FieldLine]) {
+        let at = self.window_point(lines, self.editing.caret());
+        let caret = Bounds {
+            origin: point(at.x.round(), at.y),
+            size: size(px(1.0), px(self.line_height())),
+        };
+        window.paint_quad(gpui::fill(caret, color(self.ink)));
     }
 
     /// Draws the background: the settings input with its focus border, or the dialog field
@@ -929,22 +945,7 @@ impl Field {
                     stroke(window, inset(frame, 0.5, 0.5), color(Token::Ring), 5.5, 1.0);
                 }
             }
-            Ground::Dialog { wrong } => {
-                rounded(window, frame, color(Token::Field), 6.0);
-                if wrong {
-                    // An invalid field shows the warning border, focused or not.
-                    stroke(
-                        window,
-                        inset(frame, 0.5, 0.5),
-                        color(Token::Destructive),
-                        5.5,
-                        1.0,
-                    );
-                } else if focused {
-                    soft_ring(window, frame);
-                    stroke(window, inset(frame, 0.5, 0.5), color(Token::Ring), 5.5, 1.0);
-                }
-            }
+            Ground::Dialog { wrong } => self.paint_dialog_ground(window, wrong, focused),
             Ground::Bare => {}
             Ground::Page { wrong } => {
                 window.paint_quad(gpui::fill(frame, color(Token::Paper)));
@@ -957,6 +958,26 @@ impl Field {
                     stroke(window, inset(frame, 1.0, 1.0), color(edge), 1.0, 2.0);
                 }
             }
+        }
+    }
+
+    /// Draws the dialog field's background, with its warning border when `wrong`, else its
+    /// focus ring when `focused`.
+    fn paint_dialog_ground(&self, window: &mut Window, wrong: bool, focused: bool) {
+        let frame = self.frame;
+        rounded(window, frame, color(Token::Field), 6.0);
+        if wrong {
+            // An invalid field shows the warning border, focused or not.
+            stroke(
+                window,
+                inset(frame, 0.5, 0.5),
+                color(Token::Destructive),
+                5.5,
+                1.0,
+            );
+        } else if focused {
+            soft_ring(window, frame);
+            stroke(window, inset(frame, 0.5, 0.5), color(Token::Ring), 5.5, 1.0);
         }
     }
 

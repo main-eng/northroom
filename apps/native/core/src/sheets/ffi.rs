@@ -263,6 +263,40 @@ fn step_workbook(path: &Path, again: bool) -> Option<(usize, usize, usize)> {
     })
 }
 
+/// The workbook `file` with one change, to one of its parts, taken back or made again, and
+/// where that change was made.
+fn part_stepped(
+    file: &[u8],
+    history: &mut History<InWorkbook>,
+    again: bool,
+) -> Option<(Vec<u8>, InWorkbook)> {
+    let part = if again {
+        history.last_undone()
+    } else {
+        history.last_done()
+    }?
+    .part
+    .clone();
+    // A file that is one text and no package is its own part, with no name.
+    let whole = part.is_empty();
+    let xml = if whole {
+        String::from_utf8(file.to_vec()).ok()
+    } else {
+        workbook_edit::part_xml(file, &part)
+    }?;
+    let (stepped, splice, at) = if again {
+        history.redo(&xml)
+    } else {
+        history.undo(&xml)
+    }?;
+    let file = if whole {
+        stepped.into_bytes()
+    } else {
+        workbook_edit::with_part_spliced(file, &part, &splice)?
+    };
+    Some((file, at))
+}
+
 /// The workbook `bytes` with the last change taken back or made again, every change joined to
 /// it included, and the cell that was typed in.
 fn workbook_stepped(
@@ -273,30 +307,8 @@ fn workbook_stepped(
     let mut file = bytes.to_vec();
     let mut typed = None;
     loop {
-        let part = if again {
-            history.last_undone()
-        } else {
-            history.last_done()
-        }?
-        .part
-        .clone();
-        // A file that is one text and no package is its own part, with no name.
-        let whole = part.is_empty();
-        let xml = if whole {
-            String::from_utf8(file.clone()).ok()
-        } else {
-            workbook_edit::part_xml(&file, &part)
-        }?;
-        let (stepped, splice, at) = if again {
-            history.redo(&xml)
-        } else {
-            history.undo(&xml)
-        }?;
-        file = if whole {
-            stepped.into_bytes()
-        } else {
-            workbook_edit::with_part_spliced(&file, &part, &splice)?
-        };
+        let (stepped, at) = part_stepped(&file, history, again)?;
+        file = stepped;
         // The typed cell's change was made first: it is the last taken back, and the first
         // made again.
         let more = if again {
@@ -353,23 +365,31 @@ fn change_database<T>(
 /// Takes back the database's last change (`again` false) or makes the one last taken back
 /// again: the table, row and column of its cell.
 fn step_database(path: &Path, again: bool) -> Option<(usize, usize, usize)> {
-    change_database(path, |state| {
-        let (change, cell) = if again {
-            state.undone.pop()
-        } else {
-            state.done.pop()
-        }?;
-        let value = if again { &change.after } else { &change.before };
-        if !database::edit::put(path, &change, value) {
-            return None;
-        }
-        if again {
-            state.done.push((change, cell));
-        } else {
-            state.undone.push((change, cell));
-        }
-        Some(cell)
-    })
+    change_database(path, |state| database_stepped(state, path, again))
+}
+
+/// Takes back the last of `state`'s changes to the database at `path` (`again` false) or makes
+/// the one last taken back again: the table, row and column of its cell.
+fn database_stepped(
+    state: &mut EditedDatabase,
+    path: &Path,
+    again: bool,
+) -> Option<(usize, usize, usize)> {
+    let (change, cell) = if again {
+        state.undone.pop()
+    } else {
+        state.done.pop()
+    }?;
+    let value = if again { &change.after } else { &change.before };
+    if !database::edit::put(path, &change, value) {
+        return None;
+    }
+    if again {
+        state.done.push((change, cell));
+    } else {
+        state.undone.push((change, cell));
+    }
+    Some(cell)
 }
 
 /// Where the text of a cell of the OpenDocument spreadsheet `bytes` stands, when it can be

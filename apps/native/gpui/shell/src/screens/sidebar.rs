@@ -283,6 +283,12 @@ impl Sidebar {
         let Some(dragging) = sidebar.read(cx).dragging else {
             return;
         };
+        Self::follow_drag(sidebar, dragging, window);
+    }
+
+    /// While `dragging` is held: keeps its cursor over the whole window and follows the
+    /// pointer until the button is let go.
+    fn follow_drag(sidebar: &Entity<Self>, dragging: Drag, window: &mut Window) {
         window.set_window_cursor_style(match dragging {
             Drag::Line(_) => CursorStyle::ResizeUpDown,
             Drag::Edge(_) => CursorStyle::ResizeLeftRight,

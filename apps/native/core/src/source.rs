@@ -33,28 +33,39 @@ pub fn row_spans(text: &str, columns: usize, tab: usize) -> Vec<Range<usize>> {
     let columns = columns.max(1);
     let mut rows = Vec::new();
     for line in line_spans(text) {
-        let mut start = line.start;
-        let mut used = 0;
-        // Where the row could end: after its last space.
-        let mut after_space = None;
-        for (at, character) in text[line.clone()].char_indices() {
-            let at = line.start + at;
-            let wide = if character == '\t' { tab.max(1) } else { 1 };
-            if used + wide > columns && at > start {
-                let end = after_space.filter(|end| *end > start).unwrap_or(at);
-                rows.push(start..end);
-                used = text[end..at].chars().count();
-                start = end;
-                after_space = None;
-            }
-            used += wide;
-            if character == ' ' {
-                after_space = Some(at + 1);
-            }
-        }
-        rows.push(start..line.end);
+        wrap_line(text, line, (columns, tab), &mut rows);
     }
     rows
+}
+
+/// Adds to `rows` each row of the line `line` of `text` when it is wrapped at `columns`
+/// columns, a tab counting as `tab` (`row_spans`).
+fn wrap_line(
+    text: &str,
+    line: Range<usize>,
+    (columns, tab): (usize, usize),
+    rows: &mut Vec<Range<usize>>,
+) {
+    let mut start = line.start;
+    let mut used = 0;
+    // Where the row could end: after its last space.
+    let mut after_space = None;
+    for (at, character) in text[line.clone()].char_indices() {
+        let at = line.start + at;
+        let wide = if character == '\t' { tab.max(1) } else { 1 };
+        if used + wide > columns && at > start {
+            let end = after_space.filter(|end| *end > start).unwrap_or(at);
+            rows.push(start..end);
+            used = text[end..at].chars().count();
+            start = end;
+            after_space = None;
+        }
+        used += wide;
+        if character == ' ' {
+            after_space = Some(at + 1);
+        }
+    }
+    rows.push(start..line.end);
 }
 
 /// The line of `spans` that holds byte `at` of their text; a byte inside a line break belongs

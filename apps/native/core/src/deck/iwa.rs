@@ -140,44 +140,63 @@ fn unpacked_piece(piece: &[u8], out: &mut Vec<u8>) -> Option<()> {
     while at < piece.len() {
         let tag = piece[at];
         at += 1;
-        let little = |count: usize| {
-            let bytes = piece.get(at..at + count)?;
-            Some(
-                bytes
-                    .iter()
-                    .rev()
-                    .fold(0usize, |value, byte| value << 8 | usize::from(*byte)),
-            )
-        };
         if tag & 3 == 0 {
-            let mut count = usize::from(tag >> 2);
-            if count >= 60 {
-                let wide = count - 59;
-                count = little(wide)?;
-                at += wide;
-            }
-            out.extend_from_slice(piece.get(at..at + count + 1)?);
-            at += count + 1;
-            continue;
-        }
-        let (count, back, wide) = match tag & 3 {
-            1 => (
-                usize::from(tag >> 2 & 7) + 4,
-                usize::from(tag >> 5) << 8 | little(1)?,
-                1,
-            ),
-            2 => (usize::from(tag >> 2) + 1, little(2)?, 2),
-            _ => (usize::from(tag >> 2) + 1, little(4)?, 4),
-        };
-        at += wide;
-        if back == 0 || back > out.len() - start || out.len() + count > end {
-            return None;
-        }
-        for _ in 0..count {
-            out.push(out[out.len() - back]);
+            at = unpacked_literal(piece, tag, at, out)?;
+        } else {
+            at = unpacked_copy(piece, tag, at, start..end, out)?;
         }
     }
     (out.len() == end).then_some(())
+}
+
+/// The number the `count` bytes of `piece` at `at` hold, low byte first.
+fn little(piece: &[u8], at: usize, count: usize) -> Option<usize> {
+    let bytes = piece.get(at..at + count)?;
+    Some(
+        bytes
+            .iter()
+            .rev()
+            .fold(0usize, |value, byte| value << 8 | usize::from(*byte)),
+    )
+}
+
+/// The literal bytes that follow `tag`, which ends at `at`, added to `out`: where they end.
+fn unpacked_literal(piece: &[u8], tag: u8, mut at: usize, out: &mut Vec<u8>) -> Option<usize> {
+    let mut count = usize::from(tag >> 2);
+    if count >= 60 {
+        let wide = count - 59;
+        count = little(piece, at, wide)?;
+        at += wide;
+    }
+    out.extend_from_slice(piece.get(at..at + count + 1)?);
+    Some(at + count + 1)
+}
+
+/// The run that `tag`, which ends at `at`, copies from what `out` holds of the piece that
+/// unpacks to `whole` of it: where the tag's own bytes end.
+fn unpacked_copy(
+    piece: &[u8],
+    tag: u8,
+    at: usize,
+    whole: std::ops::Range<usize>,
+    out: &mut Vec<u8>,
+) -> Option<usize> {
+    let (count, back, wide) = match tag & 3 {
+        1 => (
+            usize::from(tag >> 2 & 7) + 4,
+            usize::from(tag >> 5) << 8 | little(piece, at, 1)?,
+            1,
+        ),
+        2 => (usize::from(tag >> 2) + 1, little(piece, at, 2)?, 2),
+        _ => (usize::from(tag >> 2) + 1, little(piece, at, 4)?, 4),
+    };
+    if back == 0 || back > out.len() - whole.start || out.len() + count > whole.end {
+        return None;
+    }
+    for _ in 0..count {
+        out.push(out[out.len() - back]);
+    }
+    Some(at + wide)
 }
 
 /// A packed file unpacked: its pieces, each led by a nothing and its length in three bytes.
@@ -228,44 +247,57 @@ fn with_messages(
         let mut header_now = Vec::new();
         let mut messages = Vec::new();
         for (field, held) in fields(header)? {
-            let Held::Bytes(info) = held else {
-                write_field(&mut header_now, field, held);
-                continue;
+            let info = match held {
+                Held::Bytes(info) if field == HEADER_MESSAGE => info,
+                _ => {
+                    write_field(&mut header_now, field, held);
+                    continue;
+                }
             };
-            if field != HEADER_MESSAGE {
-                write_field(&mut header_now, field, held);
-                continue;
-            }
-            let info_fields = fields(info)?;
-            let value = |wanted: u64| {
-                info_fields.iter().find_map(|(field, held)| match held {
-                    Held::Number(value) if *field == wanted => Some(*value),
-                    _ => None,
-                })
-            };
-            let length = usize::try_from(value(MESSAGE_LENGTH)?).ok()?;
-            let message = file.get(at..at.checked_add(length)?)?;
-            at += length;
-            let now = match value(MESSAGE_KIND)? {
-                kind @ (STORAGE | LIST) => message_of(kind, message)?,
-                _ => None,
-            };
-            let mut info_now = Vec::new();
-            for (field, held) in info_fields {
-                let held = match (&now, field) {
-                    (Some(now), MESSAGE_LENGTH) => Held::Number(now.len() as u64),
-                    _ => held,
-                };
-                write_field(&mut info_now, field, held);
-            }
+            let (info_now, message) = message_now(file, &mut at, info, &mut message_of)?;
             write_field(&mut header_now, HEADER_MESSAGE, Held::Bytes(&info_now));
-            messages.push(now.unwrap_or_else(|| message.to_vec()));
+            messages.push(message);
         }
         write_number(&mut out, header_now.len() as u64);
         out.extend_from_slice(&header_now);
         out.extend(messages.concat());
     }
     Some(out)
+}
+
+/// The number that field `wanted` of a message's fields holds.
+fn number_held(fields: &[(u64, Held<'_>)], wanted: u64) -> Option<u64> {
+    fields.iter().find_map(|(field, held)| match held {
+        Held::Number(value) if *field == wanted => Some(*value),
+        _ => None,
+    })
+}
+
+/// The message of `file` at `at` that a header says `info` of, passed through `message_of`
+/// (`with_messages`): what the header says of it now, and the message. `at` moves past it.
+fn message_now(
+    file: &[u8],
+    at: &mut usize,
+    info: &[u8],
+    message_of: &mut impl FnMut(u64, &[u8]) -> Option<Option<Vec<u8>>>,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let info_fields = fields(info)?;
+    let length = usize::try_from(number_held(&info_fields, MESSAGE_LENGTH)?).ok()?;
+    let message = file.get(*at..at.checked_add(length)?)?;
+    *at += length;
+    let now = match number_held(&info_fields, MESSAGE_KIND)? {
+        kind @ (STORAGE | LIST) => message_of(kind, message)?,
+        _ => None,
+    };
+    let mut info_now = Vec::new();
+    for (field, held) in info_fields {
+        let held = match (&now, field) {
+            (Some(now), MESSAGE_LENGTH) => Held::Number(now.len() as u64),
+            _ => held,
+        };
+        write_field(&mut info_now, field, held);
+    }
+    Some((info_now, now.unwrap_or_else(|| message.to_vec())))
 }
 
 /// Whether `character` parts one line of a run of text from the next: the end of a
@@ -320,29 +352,38 @@ fn storage_with_text(message: &[u8], was: &str, now: &str) -> Option<Vec<u8>> {
             let Held::Bytes(entry) = entry else {
                 return None;
             };
-            let entry_fields = fields(entry)?;
-            let Some((1, Held::Number(place))) = entry_fields.first().copied() else {
-                return None;
-            };
-            if place > before && place < changed_end {
-                return None;
-            }
-            let moved = place >= changed_end && place != before;
-            let place = if moved {
-                place.checked_add_signed(grown)?
-            } else {
-                place
-            };
-            let mut entry_now = Vec::new();
-            write_field(&mut entry_now, 1, Held::Number(place));
-            for (field, held) in &entry_fields[1..] {
-                write_field(&mut entry_now, *field, *held);
-            }
+            let entry_now = entry_moved(entry, before..changed_end, grown)?;
             write_field(&mut table_now, entry_field, Held::Bytes(&entry_now));
         }
         write_field(&mut out, field, Held::Bytes(&table_now));
     }
     Some(out)
+}
+
+/// An entry of a table of places, its place moved by `grown` when it stands after the
+/// `changed` part of the text. `None` when its place is inside that part, or it leads with
+/// no place.
+fn entry_moved(entry: &[u8], changed: std::ops::Range<u64>, grown: i64) -> Option<Vec<u8>> {
+    let (before, changed_end) = (changed.start, changed.end);
+    let entry_fields = fields(entry)?;
+    let Some((1, Held::Number(place))) = entry_fields.first().copied() else {
+        return None;
+    };
+    if place > before && place < changed_end {
+        return None;
+    }
+    let moved = place >= changed_end && place != before;
+    let place = if moved {
+        place.checked_add_signed(grown)?
+    } else {
+        place
+    };
+    let mut entry_now = Vec::new();
+    write_field(&mut entry_now, 1, Held::Number(place));
+    for (field, held) in &entry_fields[1..] {
+        write_field(&mut entry_now, *field, *held);
+    }
+    Some(entry_now)
 }
 
 /// What an entry of a list says, when it is words on one line.
@@ -391,27 +432,44 @@ fn with_lines<'a>(
 ) -> Option<Option<Vec<u8>>> {
     let mut line = || lines.next().filter(|line| !line.contains(parts));
     if kind == STORAGE {
-        let Some(was) = storage_text(message) else {
-            return Some(None);
-        };
-        // The run's text with each line as it is now, parted as it was.
-        let mut now = String::with_capacity(was.len());
-        let mut rest = was;
-        loop {
-            now.push_str(line()?);
-            let Some(parted) = rest.find(parts) else {
-                break;
-            };
-            let part = rest[parted..].chars().next()?;
-            now.push(part);
-            rest = &rest[parted + part.len_utf8()..];
-        }
-        return Some(if now == was {
-            None
-        } else {
-            Some(storage_with_text(message, was, &now)?)
-        });
+        return storage_with_lines(message, &mut line);
     }
+    list_with_lines(message, &mut line)
+}
+
+/// A run's message with each of its lines the next that `line` gives (`with_lines`).
+fn storage_with_lines<'a>(
+    message: &[u8],
+    line: &mut impl FnMut() -> Option<&'a str>,
+) -> Option<Option<Vec<u8>>> {
+    let Some(was) = storage_text(message) else {
+        return Some(None);
+    };
+    // The run's text with each line as it is now, parted as it was.
+    let mut now = String::with_capacity(was.len());
+    let mut rest = was;
+    loop {
+        now.push_str(line()?);
+        let Some(parted) = rest.find(parts) else {
+            break;
+        };
+        let part = rest[parted..].chars().next()?;
+        now.push(part);
+        rest = &rest[parted + part.len_utf8()..];
+    }
+    Some(if now == was {
+        None
+    } else {
+        Some(storage_with_text(message, was, &now)?)
+    })
+}
+
+/// A list's message with the words of each entry the next line that `line` gives
+/// (`with_lines`).
+fn list_with_lines<'a>(
+    message: &[u8],
+    line: &mut impl FnMut() -> Option<&'a str>,
+) -> Option<Option<Vec<u8>>> {
     let Some(entries) = list_entries(message) else {
         return Some(None);
     };

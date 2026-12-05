@@ -503,6 +503,28 @@ struct Reader<'a> {
     text: &'a [Placed],
 }
 
+/// Adds `run`, one character whose bytes stand at `at`, to the runs of a paragraph: to the
+/// last when they look the same and neither breaks a line, or as a run of its own.
+fn add_run(runs: &mut Vec<Run>, run: Run, at: Option<Range<usize>>) {
+    // A line break is a run of its own, which is what starts a line
+    // (`layout::break_lines`).
+    let breaks_line = |run: &Run| run.text == "\n";
+    match runs.last_mut() {
+        Some(last) if same_look(last, &run) && !breaks_line(last) && !breaks_line(&run) => {
+            // The run can be written over while its characters stand end to
+            // end in the stream.
+            last.origin = match (last.origin.take(), at) {
+                (Some(origin), Some(at)) if origin.at.end == at.start => {
+                    Some(Origin::unnamed(origin.at.start..at.end))
+                }
+                _ => None,
+            };
+            last.text.push_str(&run.text);
+        }
+        _ => runs.push(run),
+    }
+}
+
 impl Reader<'_> {
     /// The paragraph that ends at the mark placed at `offset`: its style's look under its own.
     fn paragraph_look(&self, offset: u32) -> Look {
@@ -545,48 +567,38 @@ impl Reader<'_> {
                 // An instruction inside a field before its separator is not shown.
                 _ if field_depth > 0 && !shown.contains(&field_depth) => {}
                 PAGE_BREAK => breaks = true,
-                unit => {
-                    let piece = match unit {
-                        LINE_BREAK => "\n".to_owned(),
-                        TAB_CHARACTER | CELL_END => TAB.to_owned(),
-                        // Objects, pictures and their placeholders, and optional hyphens.
-                        0x01..=0x08 | 0x1f | 0xfffc => continue,
-                        0x1e => "-".to_owned(),
-                        _ => String::from_utf16_lossy(&[unit]),
-                    };
-                    // A character written as itself, outside a field (whose result Word
-                    // works out again), can be written over where it stands.
-                    let at = (is_plain(unit) && field_depth == 0 && unit != LINE_BREAK)
-                        .then(|| placed.at());
-                    let run = Run {
-                        origin: at.clone().map(Origin::unnamed),
-                        ..self.run_of(piece, placed.offset, paragraph)
-                    };
-                    // A line break is a run of its own, which is what starts a line
-                    // (`layout::break_lines`).
-                    let breaks_line = |run: &Run| run.text == "\n";
-                    match runs.last_mut() {
-                        Some(last)
-                            if same_look(last, &run)
-                                && !breaks_line(last)
-                                && !breaks_line(&run) =>
-                        {
-                            // The run can be written over while its characters stand end to
-                            // end in the stream.
-                            last.origin = match (last.origin.take(), at) {
-                                (Some(origin), Some(at)) if origin.at.end == at.start => {
-                                    Some(Origin::unnamed(origin.at.start..at.end))
-                                }
-                                _ => None,
-                            };
-                            last.text.push_str(&run.text);
-                        }
-                        _ => runs.push(run),
-                    }
-                }
+                _ => self.read_unit(placed, field_depth, paragraph, &mut runs),
             }
         }
         (runs, breaks)
+    }
+
+    /// Adds the character `placed`, which stands `field_depth` fields deep, to the `runs` of
+    /// its paragraph: to the last run when it looks the same, or as a run of its own.
+    fn read_unit(
+        &self,
+        placed: &Placed,
+        field_depth: usize,
+        paragraph: &Look,
+        runs: &mut Vec<Run>,
+    ) {
+        let unit = placed.unit;
+        let piece = match unit {
+            LINE_BREAK => "\n".to_owned(),
+            TAB_CHARACTER | CELL_END => TAB.to_owned(),
+            // Objects, pictures and their placeholders, and optional hyphens.
+            0x01..=0x08 | 0x1f | 0xfffc => return,
+            0x1e => "-".to_owned(),
+            _ => String::from_utf16_lossy(&[unit]),
+        };
+        // A character written as itself, outside a field (whose result Word
+        // works out again), can be written over where it stands.
+        let at = (is_plain(unit) && field_depth == 0 && unit != LINE_BREAK).then(|| placed.at());
+        let run = Run {
+            origin: at.clone().map(Origin::unnamed),
+            ..self.run_of(piece, placed.offset, paragraph)
+        };
+        add_run(runs, run, at);
     }
 
     fn read_blocks(&self) -> Vec<Block> {
@@ -809,31 +821,47 @@ pub(super) fn with_run_text(bytes: &[u8], at: &Range<usize>, text: &str) -> Opti
     if units.is_empty() || !units.iter().all(|unit| is_plain(*unit)) {
         return None;
     }
-    let written: Vec<u8> = if at.len() == units.len() {
-        units
-            .iter()
-            .map(|unit| (0..=u8::MAX).find(|byte| byte_unit(*byte) == *unit))
-            .collect::<Option<_>>()?
-    } else if at.len() == units.len() * 2 {
-        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
-    } else {
-        return None;
-    };
+    let written = written_over(at, &units)?;
     let compound = Compound::open(bytes).ok()?;
     let patch = compound
         .patch(DOCUMENT, at.start, &written)
         .filter(|patch| !patch.is_empty())?;
     let after = runs_said(&patch.applied(bytes)?)?;
-    let only_that = before.len() == after.len()
-        && before.iter().zip(&after).all(|(was, is)| {
+    let only_that = only_changed(&before, &after, at, text);
+    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
+}
+
+/// The bytes that say `units` in the bytes `at` of a run: a byte a character or two, as the
+/// run is written. `None` when they are not as long as the run, or a byte cannot hold one.
+fn written_over(at: &Range<usize>, units: &[u16]) -> Option<Vec<u8>> {
+    if at.len() == units.len() {
+        units
+            .iter()
+            .map(|unit| (0..=u8::MAX).find(|byte| byte_unit(*byte) == *unit))
+            .collect::<Option<_>>()
+    } else if at.len() == units.len() * 2 {
+        Some(units.iter().flat_map(|unit| unit.to_le_bytes()).collect())
+    } else {
+        None
+    }
+}
+
+/// Whether the runs `after` are the runs `before`, but for the one at `at` saying `text`.
+fn only_changed(
+    before: &[(Option<Range<usize>>, String)],
+    after: &[(Option<Range<usize>>, String)],
+    at: &Range<usize>,
+    text: &str,
+) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).all(|(was, is)| {
             was.0 == is.0
                 && if was.0.as_ref() == Some(at) {
                     is.1 == text
                 } else {
                     was.1 == is.1
                 }
-        });
-    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
+        })
 }
 
 /// Reads the Word 97–2003 document at `path`.

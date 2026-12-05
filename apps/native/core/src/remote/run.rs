@@ -362,45 +362,55 @@ pub(crate) fn write_piece(
     bytes: &[u8],
     ends: Option<Ends>,
 ) -> std::io::Result<Wrote> {
-    use std::io::Write;
     let waiting = waiting_path(path);
+    let taken = take_piece(path, &waiting, from, bytes, ends);
+    if taken.is_err() {
+        let _ = std::fs::remove_file(&waiting);
+    }
+    taken
+}
+
+/// Adds the piece to the waiting file at `waiting`, and after the last puts it in the place
+/// of the file at `path` (`write_piece`, which removes the waiting file when this fails).
+fn take_piece(
+    path: &Path,
+    waiting: &Path,
+    from: u64,
+    bytes: &[u8],
+    ends: Option<Ends>,
+) -> std::io::Result<Wrote> {
+    use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     if from == 0 {
         options.write(true).create(true).truncate(true);
     } else {
         options.append(true);
     }
-    let taken = (|| {
-        let mut out = options.open(&waiting)?;
-        let held = out.metadata()?.len();
-        if held != from || from + bytes.len() as u64 > WRITE_MOST_BYTES {
-            return Err(std::io::Error::other(
-                "a piece out of place, or past the limit",
-            ));
-        }
-        out.write_all(bytes)?;
-        let Some(ends) = ends else {
-            return Ok(Wrote::More);
-        };
-        let gone = || std::io::Error::other("the file is gone");
-        let now = Stamp::of(path).ok_or_else(gone)?;
-        if ends.was.is_some_and(|was| was != now) {
-            drop(out);
-            std::fs::remove_file(&waiting)?;
-            return Ok(Wrote::Kept(now));
-        }
-        out.sync_all()?;
-        // The file keeps who may read and run it.
-        if let Ok(details) = std::fs::metadata(path) {
-            std::fs::set_permissions(&waiting, details.permissions())?;
-        }
-        std::fs::rename(&waiting, path)?;
-        Stamp::of(path).map(Wrote::Done).ok_or_else(gone)
-    })();
-    if taken.is_err() {
-        let _ = std::fs::remove_file(&waiting);
+    let mut out = options.open(waiting)?;
+    let held = out.metadata()?.len();
+    if held != from || from + bytes.len() as u64 > WRITE_MOST_BYTES {
+        return Err(std::io::Error::other(
+            "a piece out of place, or past the limit",
+        ));
     }
-    taken
+    out.write_all(bytes)?;
+    let Some(ends) = ends else {
+        return Ok(Wrote::More);
+    };
+    let gone = || std::io::Error::other("the file is gone");
+    let now = Stamp::of(path).ok_or_else(gone)?;
+    if ends.was.is_some_and(|was| was != now) {
+        drop(out);
+        std::fs::remove_file(waiting)?;
+        return Ok(Wrote::Kept(now));
+    }
+    out.sync_all()?;
+    // The file keeps who may read and run it.
+    if let Ok(details) = std::fs::metadata(path) {
+        std::fs::set_permissions(waiting, details.permissions())?;
+    }
+    std::fs::rename(waiting, path)?;
+    Stamp::of(path).map(Wrote::Done).ok_or_else(gone)
 }
 
 /// Up to `length` bytes of the file at `path` from byte `from`, and the file's size. A folder

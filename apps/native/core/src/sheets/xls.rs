@@ -604,6 +604,27 @@ pub fn cell_number(bytes: &[u8], sheet: usize, row: usize, column: usize) -> Opt
     (takes_changes(&stream) && !cell.dated).then(|| cell.value.to_string())
 }
 
+/// What every cell of `workbook` says but the one at `skipped` (its sheet, row and column),
+/// with each sheet's name and row count before its cells and a gap after each row.
+fn texts_but(workbook: &Workbook, skipped: (usize, usize, usize)) -> Vec<Option<String>> {
+    let mut cells = Vec::new();
+    for (index, held) in workbook.sheets.iter().enumerate() {
+        cells.push(Some(format!("{}:{}", held.name, held.rows.len())));
+        for (at_row, cells_of) in held.rows.iter().enumerate() {
+            for (at_column, cell) in cells_of.iter().enumerate() {
+                let this = (index, at_row, at_column) == skipped;
+                cells.push(
+                    cell.as_ref()
+                        .filter(|_| !this)
+                        .map(|cell| cell.text.clone()),
+                );
+            }
+            cells.push(None);
+        }
+    }
+    cells
+}
+
 /// The change that makes the cell at `row`, `column` of shown sheet `sheet` hold the number
 /// `value` is typed as. `None` when nothing changes: the cell takes no change (`cell_number`),
 /// `value` is not a number or one the cell's record cannot hold, the cell already holds it,
@@ -628,26 +649,9 @@ pub fn set_number(
     .filter(|patch| !patch.is_empty())?;
     let after = patch.applied(bytes)?;
     let (before, changed) = (parse(bytes).ok()?, parse(&after).ok()?);
-    let texts = |workbook: &Workbook, skipped: bool| -> Vec<Option<String>> {
-        let mut cells = Vec::new();
-        for (index, held) in workbook.sheets.iter().enumerate() {
-            cells.push(Some(format!("{}:{}", held.name, held.rows.len())));
-            for (at_row, cells_of) in held.rows.iter().enumerate() {
-                for (at_column, cell) in cells_of.iter().enumerate() {
-                    let this = (index, at_row, at_column) == (sheet, row, column);
-                    cells.push(
-                        cell.as_ref()
-                            .filter(|_| !(this && skipped))
-                            .map(|cell| cell.text.clone()),
-                    );
-                }
-                cells.push(None);
-            }
-        }
-        cells
-    };
+    let place = (sheet, row, column);
     let read_back = cell_number(&after, sheet, row, column) == Some(number.to_string());
-    (read_back && texts(&before, true) == texts(&changed, true)).then_some(patch)
+    (read_back && texts_but(&before, place) == texts_but(&changed, place)).then_some(patch)
 }
 
 /// Reads an Excel 97–2003 workbook held in memory.

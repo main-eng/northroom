@@ -14,16 +14,24 @@
 //! host's place when it starts, and the sessions pass from one to the other under their
 //! keepers with nothing ended (ADR-0017).
 
+#[cfg(unix)]
 use crate::remote::run::SOCKET;
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// The lock's file, in the app's folder.
+#[cfg(unix)]
 const LOCK: &str = "serving.lock";
 /// Where the host says what went wrong, in the app's logs folder.
+#[cfg(unix)]
 const LOG: &str = "host.log";
 /// The folder a copy of the host is installed in from another computer, under the home folder
 /// (`remote::install`). A copy there is replaced by that computer when it is older.
@@ -41,9 +49,12 @@ pub const MISSING: &str = "northroom-host is not installed here";
 pub const MISSING_STATUS: u8 = 127;
 
 /// How long `connect` waits for a host it started to listen.
+#[cfg(unix)]
 const START_WAIT: Duration = Duration::from_secs(20);
 /// How long a host that was told to stop has to leave its sessions and go.
+#[cfg(unix)]
 const STOP_WAIT: Duration = Duration::from_secs(10);
+#[cfg(unix)]
 const LOOKED_EVERY: Duration = Duration::from_millis(50);
 
 /// This build's version, as `welcome` gives it.
@@ -76,6 +87,7 @@ pub enum Who {
     Host,
 }
 
+#[cfg(unix)]
 impl Who {
     const fn word(self) -> &'static str {
         match self {
@@ -93,6 +105,7 @@ pub struct Holder {
     pub version: String,
 }
 
+#[cfg(any(unix, test))]
 fn read_holder(text: &str) -> Option<Holder> {
     let mut words = text.split_whitespace();
     let who = match words.next()? {
@@ -369,6 +382,7 @@ fn running_programs() -> String {
 /// or earlier), which serves this computer's sessions all the same. A host that joined them
 /// would take every one from its window. This check can go once nobody still runs such a
 /// version.
+#[cfg(any(unix, test))]
 fn older_app_is_open(programs: &str) -> bool {
     programs.lines().map(str::trim).any(|program| {
         program.ends_with("/Northroom.app/Contents/MacOS/Northroom")
@@ -469,7 +483,7 @@ fn connect(wants: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (Ok(mut to_host), Ok(mut from_host)) = (stream.try_clone(), stream.try_clone()) else {
+    let (Ok(mut to_host), Ok(from_host)) = (stream.try_clone(), stream.try_clone()) else {
         return ExitCode::FAILURE;
     };
     // What comes in goes to the host on a thread of its own; when the connection ends, the
@@ -478,6 +492,14 @@ fn connect(wants: Option<&str>) -> ExitCode {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to_host);
         let _ = to_host.shutdown(Shutdown::Both);
     });
+    write_out(from_host);
+    let _ = stream.shutdown(Shutdown::Both);
+    ExitCode::SUCCESS
+}
+
+/// Writes what the host sends to this program's output, until either side ends.
+#[cfg(unix)]
+fn write_out(mut from_host: std::os::unix::net::UnixStream) {
     let mut out = std::io::stdout().lock();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
@@ -490,8 +512,6 @@ fn connect(wants: Option<&str>) -> ExitCode {
             }
         }
     }
-    let _ = stream.shutdown(Shutdown::Both);
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]

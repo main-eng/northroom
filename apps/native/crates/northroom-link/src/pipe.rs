@@ -83,12 +83,7 @@ fn carry(
     let over = Arc::new(AtomicBool::new(false));
     let ending = Arc::clone(&over);
     let reader = std::thread::spawn(move || {
-        let mut output = BufReader::new(output);
-        while let Some(bytes) = wire::read_from(&mut output) {
-            if received.send(bytes).is_err() {
-                break;
-            }
-        }
+        report(output, &received);
         // Nothing more will come: the writer is woken to end the link. Its hold on the queue
         // is weak, so a link nobody sends on any more still ends.
         ending.store(true, Ordering::Relaxed);
@@ -107,6 +102,17 @@ fn carry(
     let _ = child.wait();
     let _ = reader.join();
     let _ = listener.join();
+}
+
+/// Reports each message the program writes to its output, until it writes no more or nobody
+/// takes them.
+fn report(output: ChildStdout, received: &Sender<Vec<u8>>) {
+    let mut output = BufReader::new(output);
+    while let Some(bytes) = wire::read_from(&mut output) {
+        if received.send(bytes).is_err() {
+            break;
+        }
+    }
 }
 
 /// Keeps the last of what the program writes to its error output.
