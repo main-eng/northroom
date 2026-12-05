@@ -2,67 +2,97 @@ import CoreText
 import PhoneLink
 import SwiftUI
 
-/// One session: its terminal, filling the screen, over a bar to write it a message. The bar's
-/// keyboard button swaps it for the keys a terminal takes one at a time. A drag moves through
+/// One session: its terminal under the system's navigation bar, over a field to write it a
+/// message. The keys a phone's keyboard lacks are in the bar's menu. A drag moves through
 /// earlier output.
 struct SessionScreen: View {
     let session: String
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
-    /// The keyboard types straight into the terminal, a key at a time.
+    /// The keyboard types straight into the terminal, a key at a time, in place of the field.
+    @State private var direct = false
+    /// The keyboard is up for typing straight in.
     @State private var typing = false
-    /// The keys row shows in place of the message bar.
-    @State private var raw = false
     @State private var message = ""
     @FocusState private var writing: Bool
     /// The lines the finger's drag has scrolled so far.
     @State private var linesDragged = 0
 
     var body: some View {
-        VStack(spacing: 0) {
-            GeometryReader { space in
-                let grid = Cell.grid(in: space.size)
-                ZStack(alignment: .topLeading) {
-                    ground
-                    if let screen = phone.screen { TerminalText(screen: screen) }
-                    if phone.state != .connected {
-                        Reaching().frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(.regularMaterial)
-                    }
-                    #if canImport(UIKit)
-                        KeyCatcher(
-                            active: $typing, typed: { phone.typed($0) }, erased: { phone.erased() }
-                        )
-                        .frame(width: 0, height: 0)
-                    #endif
+        GeometryReader { space in
+            let grid = Cell.grid(in: space.size)
+            ZStack(alignment: .topLeading) {
+                ground
+                if let screen = phone.screen { TerminalText(screen: screen) }
+                if phone.state != .connected {
+                    Reaching().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(.regularMaterial)
                 }
-                .clipped()
-                .contentShape(Rectangle())
-                .onTapGesture { if raw { typing.toggle() } else { writing.toggle() } }
-                .gesture(scrolling)
-                .accessibilityElement()
-                .accessibilityIdentifier("Terminal")
-                // Waits out the keyboard's slide, then asks for the grid that fits.
-                .task(id: grid) {
-                    try? await Task.sleep(for: .milliseconds(200))
-                    guard !Task.isCancelled else { return }
-                    await phone.watch(session: session, columns: grid.columns, lines: grid.lines)
-                }
+                #if canImport(UIKit)
+                    KeyCatcher(
+                        active: $typing, typed: { phone.typed($0) }, erased: { phone.erased() }
+                    )
+                    .frame(width: 0, height: 0)
+                #endif
             }
-            // Keeps the text off the screen's edges.
-            .padding(.horizontal, 6)
-            if asks { answers }
-            if raw { keys } else { bar }
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture { if direct { typing.toggle() } else { writing.toggle() } }
+            .gesture(scrolling)
+            .accessibilityElement()
+            .accessibilityIdentifier("Terminal")
+            // Waits out the keyboard's slide, then asks for the grid that fits.
+            .task(id: grid) {
+                try? await Task.sleep(for: .milliseconds(200))
+                // A space too small for a terminal, as while the keyboard slides, is not asked for.
+                guard !Task.isCancelled, grid.columns >= 20, grid.lines >= 5 else { return }
+                await phone.watch(session: session, columns: grid.columns, lines: grid.lines)
+            }
         }
+        // Keeps the text off the screen's edges.
+        .padding(.horizontal, 6)
         .background(ground.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                if asks { answers }
+                if !direct { field }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .navigationTitle(running?.name ?? "")
         #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar, .tabBar)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
         #endif
+        .toolbar { Menu { keys } label: { Label("Keys", systemImage: "keyboard") } }
+        // The bar, the field and the status bar dress for the terminal's ground, not the phone's.
+        #if os(iOS)
+            .toolbarColorScheme(dark ? .dark : .light, for: .navigationBar)
+        #endif
+        .environment(\.colorScheme, dark ? .dark : .light)
         .onDisappear { Task { await phone.leave() } }
         .onChange(of: phone.gone) { _, gone in if gone { dismiss() } }
     }
 
     private var ground: Color { Color(hex: phone.screen?.ground) ?? .black }
+
+    /// Whether the terminal's ground is dark; a terminal that has not said is black.
+    private var dark: Bool {
+        guard let hex = phone.screen?.ground, hex.hasPrefix("#"),
+            let value = UInt32(hex.dropFirst().prefix(6), radix: 16)
+        else { return true }
+        let red = Double(value >> 16 & 0xff), green = Double(value >> 8 & 0xff)
+        let blue = Double(value & 0xff)
+        return 0.299 * red + 0.587 * green + 0.114 * blue < 128
+    }
+
+    private var running: Session? { phone.sessions.first { $0.id == session } }
+
+    /// Whether the session is waiting on the person.
+    private var asks: Bool { running?.activity == .needsYou }
+
+    /// Whether an agent runs in the session, which is written to in sentences.
+    private var agentRuns: Bool { running?.agent.isEmpty == false }
 
     /// Dragging moves through earlier output a line at a time, as the finger crosses each one.
     private var scrolling: some Gesture {
@@ -77,33 +107,25 @@ struct SessionScreen: View {
             .onEnded { _ in linesDragged = 0 }
     }
 
-    /// Whether the session is waiting on the person.
-    private var asks: Bool {
-        phone.sessions.first { $0.id == session }?.activity == .needsYou
-    }
-
-    /// Whether an agent runs in the session, which is written to in sentences.
-    private var agentRuns: Bool {
-        phone.sessions.first { $0.id == session }?.agent.isEmpty == false
-    }
-
     /// One-tap answers to what an agent asks: Enter takes the choice it offers, Escape turns it
     /// down.
     private var answers: some View {
         HStack(spacing: 12) {
-            Button("Yes") { Task { await phone.press(.enter) } }
-                .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
-            Button("No") { Task { await phone.press(.escape) } }
-                .buttonStyle(.bordered).frame(maxWidth: .infinity)
+            Button { Task { await phone.press(.enter) } } label: {
+                Text("Yes").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            Button { Task { await phone.press(.escape) } } label: {
+                Text("No").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(.bar)
+        .controlSize(.large)
     }
 
-    /// The way back, a message to write, and the way to the terminal's own keys.
-    private var bar: some View {
-        HStack(spacing: 4) {
-            key(symbol: "chevron.left", named: "Back") { dismiss() }.frame(width: 40)
+    /// A message to write, and the button that sends it.
+    private var field: some View {
+        HStack(spacing: 8) {
             TextField(agentRuns ? "Message" : "Command", text: $message)
                 .focused($writing)
                 .submitLabel(.send)
@@ -112,18 +134,14 @@ struct SessionScreen: View {
                 #if os(iOS)
                     .textInputAutocapitalization(agentRuns ? .sentences : .never)
                 #endif
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.quaternary, in: Capsule())
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(.regularMaterial, in: Capsule())
                 .accessibilityIdentifier("Message")
-            key(symbol: "keyboard", named: "Terminal Keys") {
-                writing = false
-                raw = true
-                typing = true
+            Button(action: sendMessage) {
+                Image(systemName: "arrow.up.circle.fill").font(.title)
             }
-            .frame(width: 40)
+            .accessibilityLabel("Send")
         }
-        .padding(.trailing, 4)
-        .background(.bar)
     }
 
     private func sendMessage() {
@@ -137,42 +155,30 @@ struct SessionScreen: View {
         writing = true
     }
 
-    /// The keys a phone's keyboard lacks, for a terminal typed into a key at a time.
-    private var keys: some View {
-        HStack(spacing: 0) {
-            key(symbol: "chevron.left", named: "Back") { dismiss() }
-            key("esc", .escape)
-            key("tab", .tab)
-            key(symbol: "arrow.left", .left)
-            key(symbol: "arrow.up", .up)
-            key(symbol: "arrow.down", .down)
-            key(symbol: "arrow.right", .right)
-            key("stop", .interrupt).tint(.red)
-            key(symbol: "text.bubble", named: "Message") {
-                typing = false
-                raw = false
+    /// The keys a phone's keyboard lacks, and typing straight into the terminal.
+    @ViewBuilder private var keys: some View {
+        key("Escape", "escape", .escape)
+        key("Tab", "arrow.right.to.line", .tab)
+        ControlGroup {
+            key("Left", "arrow.left", .left)
+            key("Up", "arrow.up", .up)
+            key("Down", "arrow.down", .down)
+            key("Right", "arrow.right", .right)
+        }
+        .controlGroupStyle(.compactMenu)
+        Button("Stop", systemImage: "stop.circle", role: .destructive) {
+            Task { await phone.press(.interrupt) }
+        }
+        Divider()
+        Toggle("Type Straight In", systemImage: "character.cursor.ibeam", isOn: $direct)
+            .onChange(of: direct) { _, direct in
+                writing = false
+                typing = direct
             }
-        }
-        .font(.callout)
-        .background(.bar)
     }
 
-    private func key(_ name: String, _ pressed: PressedKey) -> some View {
-        Button(name) { Task { await phone.press(pressed) } }
-            .frame(maxWidth: .infinity, minHeight: 40)
-    }
-
-    private func key(symbol: String, _ pressed: PressedKey) -> some View {
-        key(symbol: symbol, named: pressed.rawValue) { Task { await phone.press(pressed) } }
-    }
-
-    private func key(symbol: String, named name: String, _ action: @escaping () -> Void)
-        -> some View
-    {
-        Button(action: action) {
-            Image(systemName: symbol).frame(maxWidth: .infinity, minHeight: 40)
-        }
-        .accessibilityLabel(name)
+    private func key(_ name: String, _ symbol: String, _ pressed: PressedKey) -> some View {
+        Button(name, systemImage: symbol) { Task { await phone.press(pressed) } }
     }
 }
 
@@ -228,18 +234,6 @@ struct SessionScreen: View {
             let resigned = super.resignFirstResponder()
             if resigned { keyboardTaken(false) }
             return resigned
-        }
-    }
-
-    /// The edge swipe goes back from a screen whose navigation bar is hidden, as the terminal's is.
-    extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
-        override open func viewDidLoad() {
-            super.viewDidLoad()
-            interactivePopGestureRecognizer?.delegate = self
-        }
-
-        public func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-            viewControllers.count > 1
         }
     }
 #endif

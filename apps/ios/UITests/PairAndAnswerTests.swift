@@ -125,9 +125,9 @@ final class TodayTests: XCTestCase {
         sleep(3)
         keep("4 message sent")
 
-        app.buttons["Terminal Keys"].tap()
+        app.buttons["Keys"].tap()
         sleep(1)
-        keep("5 terminal keys")
+        keep("5 keys menu")
     }
 
     @MainActor
