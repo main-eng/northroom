@@ -47,7 +47,7 @@ struct SessionsScreen: View {
     }
 }
 
-private struct SessionRow: View {
+struct SessionRow: View {
     let session: Session
 
     var body: some View {

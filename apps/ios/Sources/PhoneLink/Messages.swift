@@ -6,8 +6,9 @@ public enum Ask: Equatable, Sendable {
     case hello
     case watch(session: String, columns: Int, lines: Int)
     case leave
-    /// Makes a terminal on the computer and starts its session.
-    case start
+    /// Makes a terminal on the computer and starts its session: at the top of the drive, or in
+    /// `folder`, an id a `list` gave.
+    case start(folder: String? = nil)
     case type(session: String, text: String)
     /// Types `text` as keys pressed one after another, not as a paste.
     case keys(session: String, text: String)
@@ -37,7 +38,8 @@ public enum Ask: Equatable, Sendable {
         case .watch(let session, let columns, let lines):
             fields = ["type": "watch", "session": session, "columns": columns, "lines": lines]
         case .leave: fields = ["type": "leave"]
-        case .start: fields = ["type": "start"]
+        case .start(nil): fields = ["type": "start"]
+        case .start(let folder?): fields = ["type": "start", "folder": folder]
         case .type(let session, let text): fields = ["type": "type", "session": session, "text": text]
         case .keys(let session, let text): fields = ["type": "keys", "session": session, "text": text]
         case .list(let folder?): fields = ["type": "list", "folder": folder]

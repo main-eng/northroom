@@ -2,6 +2,12 @@ import Foundation
 import PhoneLink
 import Security
 
+/// A folder of the computer's drive that Today shows the newest files of.
+public struct Followed: Codable, Hashable, Identifiable, Sendable {
+    public var id: String
+    public var name: String
+}
+
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
 /// paired with.
 struct Keep {
@@ -22,6 +28,24 @@ struct Keep {
             let data = newValue.flatMap { try? JSONEncoder().encode($0) }
             UserDefaults.standard.set(data, forKey: Keep.computerName)
         }
+    }
+
+    /// The folders whose newest files Today shows.
+    var followed: [Followed] {
+        get {
+            UserDefaults.standard.data(forKey: "followed").flatMap {
+                try? JSONDecoder().decode([Followed].self, from: $0)
+            } ?? []
+        }
+        nonmutating set {
+            UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "followed")
+        }
+    }
+
+    /// The command that starts the person's agent in a terminal.
+    var agent: String {
+        get { UserDefaults.standard.string(forKey: "agent") ?? "claude" }
+        nonmutating set { UserDefaults.standard.set(newValue, forKey: "agent") }
     }
 
     /// This device's private key: the one kept, or a new one, kept for next time.
@@ -47,6 +71,7 @@ struct Keep {
     /// Forgets the computer and this device's key, so a later pairing is as a new device.
     func forget() {
         computer = nil
+        followed = []
         SecItemDelete(Keep.secretQuery as CFDictionary)
     }
 }

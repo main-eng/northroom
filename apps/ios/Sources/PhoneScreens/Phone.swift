@@ -84,6 +84,14 @@ public final class Phone {
     public private(set) var gone = false
     /// The session this device just started, for the sessions screen to open, once.
     public private(set) var started: String?
+    /// The session an ask started, for Today to open, once.
+    public private(set) var asked: String?
+    /// The folders whose newest files Today shows.
+    public private(set) var followed: [Followed] = []
+    /// The command that starts the person's agent in a terminal.
+    public var agent: String {
+        didSet { keep.agent = agent }
+    }
     /// The folders listed so far, by id; the top of the drive is `Phone.top`. A folder that is
     /// no longer in the drive is `.gone`.
     public private(set) var folders: [String: Folder] = [:]
@@ -115,9 +123,13 @@ public final class Phone {
     private var arrivingPictures: [PictureKey: Data] = [:]
     /// The last key sent, which the next one waits for.
     private var sending: Task<Void, Never>?
+    /// The command an ask is waiting to type into the terminal it asked for.
+    private var asking: String?
 
     public init() {
         computer = keep.computer
+        followed = keep.followed
+        agent = keep.agent
     }
 
     // MARK: Pairing and connecting
@@ -150,6 +162,7 @@ public final class Phone {
         await drop()
         keep.forget()
         computer = nil
+        followed = []
         sessions = []
         folders = [:]
         fetches.keys.forEach(discard)
@@ -226,7 +239,14 @@ public final class Phone {
         case .sessions(let running): sessions = running
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true
-        case .started(let session): started = session
+        case .started(let session):
+            if let command = asking {
+                asking = nil
+                asked = session
+                say(command, to: session)
+            } else {
+                started = session
+            }
         case .folder(let folder, let name, let items):
             folders[folder ?? Phone.top] = .listed(name: name, items: items)
         case .noFolder(let folder): folders[folder ?? Phone.top] = .gone
@@ -255,7 +275,57 @@ public final class Phone {
 
     /// Asks the computer for a new terminal. `started` names it when it runs.
     public func start() async {
-        try? await link?.ask(.start)
+        try? await link?.ask(.start())
+    }
+
+    /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
+    /// for `nil`. `asked` names the session when it runs.
+    public func ask(_ prompt: String, in folder: String?) async {
+        asking = agent + " " + Phone.quoted(prompt)
+        try? await link?.ask(.start(folder: folder))
+    }
+
+    /// The asked session is open on screen.
+    public func openedAsked() {
+        asked = nil
+    }
+
+    /// `text` as one word of a shell command, whatever it holds.
+    static func quoted(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Sends the watched session a message: the text, then Enter.
+    public func say(_ message: String) {
+        guard let session = watching?.session else { return }
+        say(message, to: session)
+    }
+
+    /// Types `text` into `session` as a paste, then presses Enter once the paste has landed.
+    private func say(_ text: String, to session: String) {
+        send(.type(session: session, text: text))
+        let before = sending
+        sending = Task { [link] in
+            await before?.value
+            try? await Task.sleep(for: .milliseconds(150))
+            try? await link?.ask(.press(session: session, key: .enter))
+        }
+    }
+
+    // MARK: Followed folders
+
+    public func follows(_ folder: String) -> Bool {
+        followed.contains { $0.id == folder }
+    }
+
+    /// Follows `folder`, or stops following it.
+    public func toggleFollow(_ folder: String, name: String) {
+        if follows(folder) {
+            followed.removeAll { $0.id == folder }
+        } else {
+            followed.append(Followed(id: folder, name: name))
+        }
+        keep.followed = followed
     }
 
     /// The started session is open on screen.

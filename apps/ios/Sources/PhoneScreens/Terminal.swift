@@ -2,13 +2,19 @@ import CoreText
 import PhoneLink
 import SwiftUI
 
-/// One session: its terminal, filling the screen. A tap brings up the keyboard, which types
-/// straight into it, and a drag moves through earlier output.
+/// One session: its terminal, filling the screen, over a bar to write it a message. The bar's
+/// keyboard button swaps it for the keys a terminal takes one at a time. A drag moves through
+/// earlier output.
 struct SessionScreen: View {
     let session: String
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
+    /// The keyboard types straight into the terminal, a key at a time.
     @State private var typing = false
+    /// The keys row shows in place of the message bar.
+    @State private var raw = false
+    @State private var message = ""
+    @FocusState private var writing: Bool
     /// The lines the finger's drag has scrolled so far.
     @State private var linesDragged = 0
 
@@ -32,7 +38,7 @@ struct SessionScreen: View {
                 }
                 .clipped()
                 .contentShape(Rectangle())
-                .onTapGesture { typing = true }
+                .onTapGesture { if raw { typing.toggle() } else { writing.toggle() } }
                 .gesture(scrolling)
                 .accessibilityElement()
                 .accessibilityIdentifier("Terminal")
@@ -45,7 +51,8 @@ struct SessionScreen: View {
             }
             // Keeps the text off the screen's edges.
             .padding(.horizontal, 6)
-            if typing { keys }
+            if asks { answers }
+            if raw { keys } else { bar }
         }
         .background(ground.ignoresSafeArea())
         #if os(iOS)
@@ -70,8 +77,67 @@ struct SessionScreen: View {
             .onEnded { _ in linesDragged = 0 }
     }
 
-    /// Above the keyboard: the way back, the keys a phone's keyboard lacks, and the keyboard's
-    /// way down.
+    /// Whether the session is waiting on the person.
+    private var asks: Bool {
+        phone.sessions.first { $0.id == session }?.activity == .needsYou
+    }
+
+    /// Whether an agent runs in the session, which is written to in sentences.
+    private var agentRuns: Bool {
+        phone.sessions.first { $0.id == session }?.agent.isEmpty == false
+    }
+
+    /// One-tap answers to what an agent asks: Enter takes the choice it offers, Escape turns it
+    /// down.
+    private var answers: some View {
+        HStack(spacing: 12) {
+            Button("Yes") { Task { await phone.press(.enter) } }
+                .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+            Button("No") { Task { await phone.press(.escape) } }
+                .buttonStyle(.bordered).frame(maxWidth: .infinity)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    /// The way back, a message to write, and the way to the terminal's own keys.
+    private var bar: some View {
+        HStack(spacing: 4) {
+            key(symbol: "chevron.left", named: "Back") { dismiss() }.frame(width: 40)
+            TextField(agentRuns ? "Message" : "Command", text: $message)
+                .focused($writing)
+                .submitLabel(.send)
+                .onSubmit(sendMessage)
+                .autocorrectionDisabled(!agentRuns)
+                #if os(iOS)
+                    .textInputAutocapitalization(agentRuns ? .sentences : .never)
+                #endif
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.quaternary, in: Capsule())
+                .accessibilityIdentifier("Message")
+            key(symbol: "keyboard", named: "Terminal Keys") {
+                writing = false
+                raw = true
+                typing = true
+            }
+            .frame(width: 40)
+        }
+        .padding(.trailing, 4)
+        .background(.bar)
+    }
+
+    private func sendMessage() {
+        // An empty message is a bare Enter, which a prompt may be waiting for.
+        if message.isEmpty {
+            Task { await phone.press(.enter) }
+        } else {
+            phone.say(message)
+            message = ""
+        }
+        writing = true
+    }
+
+    /// The keys a phone's keyboard lacks, for a terminal typed into a key at a time.
     private var keys: some View {
         HStack(spacing: 0) {
             key(symbol: "chevron.left", named: "Back") { dismiss() }
@@ -82,7 +148,10 @@ struct SessionScreen: View {
             key(symbol: "arrow.down", .down)
             key(symbol: "arrow.right", .right)
             key("stop", .interrupt).tint(.red)
-            key(symbol: "keyboard.chevron.compact.down", named: "Hide Keyboard") { typing = false }
+            key(symbol: "text.bubble", named: "Message") {
+                typing = false
+                raw = false
+            }
         }
         .font(.callout)
         .background(.bar)

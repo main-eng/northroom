@@ -1,7 +1,8 @@
 import PhoneLink
 import SwiftUI
 
-/// The whole app: the scan screen until a computer is paired, then its sessions and its files.
+/// The whole app: the scan screen until a computer is paired, then today, its sessions and its
+/// files.
 public struct Root: View {
     @State private var phone = Phone()
     @Environment(\.scenePhase) private var phase
@@ -14,6 +15,7 @@ public struct Root: View {
                 ScanScreen()
             } else {
                 TabView {
+                    TodayScreen().tabItem { Label("Today", systemImage: "sun.max") }
                     SessionsScreen().tabItem { Label("Sessions", systemImage: "terminal") }
                     FilesScreen().tabItem { Label("Files", systemImage: "folder") }
                 }

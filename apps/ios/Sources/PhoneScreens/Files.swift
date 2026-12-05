@@ -40,6 +40,16 @@ private struct FolderScreen: View {
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
         #endif
+        .toolbar {
+            if let folder {
+                let follows = phone.follows(folder)
+                Button {
+                    phone.toggleFollow(folder, name: title(of: listed))
+                } label: {
+                    Label(follows ? "Unfollow" : "Follow", systemImage: follows ? "star.fill" : "star")
+                }
+            }
+        }
         .task(id: phone.state) { await phone.list(folder: folder) }
         .refreshable { await phone.list(folder: folder) }
     }
@@ -69,7 +79,7 @@ private struct FolderScreen: View {
     }
 }
 
-private struct ItemRow: View {
+struct ItemRow: View {
     let item: Item
 
     var body: some View {
