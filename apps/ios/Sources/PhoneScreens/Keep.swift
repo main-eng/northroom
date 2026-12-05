@@ -2,10 +2,28 @@ import Foundation
 import PhoneLink
 import Security
 
-/// A folder of the computer's drive that Today shows the newest files of.
+/// A folder of the computer's drive whose new files the inbox tells of, by the names that lead
+/// to it from the top: the computer's ids last only while its Northroom runs.
 public struct Followed: Codable, Hashable, Identifiable, Sendable {
-    public var id: String
-    public var name: String
+    public var path: [String]
+    public var id: String { path.joined(separator: "/") }
+    public var name: String { path.last ?? "" }
+}
+
+/// One thing the inbox tells of.
+public struct Note: Codable, Hashable, Identifiable, Sendable {
+    public enum What: Codable, Hashable, Sendable {
+        /// What the person asked the agent for, and the folder it was asked in.
+        case asked(text: String, folder: String?)
+        /// A session started for an ask, came to need the person, or finished.
+        case session(id: String, name: String, activity: Activity, doing: String)
+        /// A file that is new in a followed folder.
+        case file(name: String, kind: String, folder: [String])
+    }
+
+    public var id = UUID()
+    public var at = Date()
+    public var what: What
 }
 
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
@@ -30,16 +48,30 @@ struct Keep {
         }
     }
 
-    /// The folders whose newest files Today shows.
+    /// The folders whose new files the inbox tells of.
     var followed: [Followed] {
-        get {
-            UserDefaults.standard.data(forKey: "followed").flatMap {
-                try? JSONDecoder().decode([Followed].self, from: $0)
-            } ?? []
-        }
-        nonmutating set {
-            UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "followed")
-        }
+        get { kept("followed") ?? [] }
+        nonmutating set { keep(newValue, as: "followed") }
+    }
+
+    /// The inbox, oldest first.
+    var notes: [Note] {
+        get { kept("notes") ?? [] }
+        nonmutating set { keep(newValue, as: "notes") }
+    }
+
+    /// The names of the files already told of, by followed folder.
+    var told: [String: [String]] {
+        get { kept("told") ?? [:] }
+        nonmutating set { keep(newValue, as: "told") }
+    }
+
+    private func kept<T: Decodable>(_ key: String) -> T? {
+        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+    }
+
+    private func keep<T: Encodable>(_ value: T, as key: String) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(value), forKey: key)
     }
 
     /// The command that starts the person's agent in a terminal.
@@ -72,6 +104,8 @@ struct Keep {
     func forget() {
         computer = nil
         followed = []
+        notes = []
+        told = [:]
         SecItemDelete(Keep.secretQuery as CFDictionary)
     }
 }

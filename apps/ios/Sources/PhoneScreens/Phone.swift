@@ -84,9 +84,9 @@ public final class Phone {
     public private(set) var gone = false
     /// The session this device just started, for the sessions screen to open, once.
     public private(set) var started: String?
-    /// The session an ask started, for Today to open, once.
-    public private(set) var asked: String?
-    /// The folders whose newest files Today shows.
+    /// The inbox, oldest first: what was asked, what sessions came to, new files.
+    public private(set) var notes: [Note] = []
+    /// The folders whose new files the inbox tells of.
     public private(set) var followed: [Followed] = []
     /// The command that starts the person's agent in a terminal.
     public var agent: String {
@@ -125,10 +125,19 @@ public final class Phone {
     private var sending: Task<Void, Never>?
     /// The command an ask is waiting to type into the terminal it asked for.
     private var asking: String?
+    /// Each listed folder's parent and name, by its id, to say where a folder is from the top.
+    private var parents: [String: (folder: String?, name: String)] = [:]
+    /// How many times each folder has been listed, for a wait on the next.
+    private var listings: [String: Int] = [:]
+    /// What each session was last seen doing, so a change is told once.
+    private var lastActivity: [String: Activity] = [:]
+    /// The most notes kept.
+    private static let notesKept = 200
 
     public init() {
         computer = keep.computer
         followed = keep.followed
+        notes = keep.notes
         agent = keep.agent
     }
 
@@ -163,6 +172,9 @@ public final class Phone {
         keep.forget()
         computer = nil
         followed = []
+        notes = []
+        parents = [:]
+        lastActivity = [:]
         sessions = []
         folders = [:]
         fetches.keys.forEach(discard)
@@ -207,6 +219,7 @@ public final class Phone {
                     .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
             }
             resumeFetches()
+            Task { await self.checkFollowed() }
         } catch LinkError.refused {
             await turnedAway(pairing: code != nil)
         } catch {
@@ -236,20 +249,28 @@ public final class Phone {
 
     private func take(_ tell: Tell) {
         switch tell {
-        case .sessions(let running): sessions = running
+        case .sessions(let running):
+            sessions = running
+            noteChanges(in: running)
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true
         case .started(let session):
             if let command = asking {
                 asking = nil
-                asked = session
+                let name = sessions.first { $0.id == session }?.name ?? "Terminal"
+                lastActivity[session] = .working
+                note(.session(id: session, name: name, activity: .working, doing: ""))
                 say(command, to: session)
             } else {
                 started = session
             }
         case .folder(let folder, let name, let items):
             folders[folder ?? Phone.top] = .listed(name: name, items: items)
-        case .noFolder(let folder): folders[folder ?? Phone.top] = .gone
+            for item in items where item.isFolder { parents[item.id] = (folder, item.name) }
+            listings[folder ?? Phone.top, default: 0] += 1
+        case .noFolder(let folder):
+            folders[folder ?? Phone.top] = .gone
+            listings[folder ?? Phone.top, default: 0] += 1
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
         case .bytes(let file, nil, let from, let size, let data):
@@ -278,16 +299,17 @@ public final class Phone {
         try? await link?.ask(.start())
     }
 
-    /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
-    /// for `nil`. `asked` names the session when it runs.
-    public func ask(_ prompt: String, in folder: String?) async {
-        asking = agent + " " + Phone.quoted(prompt)
-        try? await link?.ask(.start(folder: folder))
+    /// The started session is open on screen.
+    public func openedStarted() {
+        started = nil
     }
 
-    /// The asked session is open on screen.
-    public func openedAsked() {
-        asked = nil
+    /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
+    /// for `nil`. The inbox gains the ask, then the session when it runs.
+    public func ask(_ prompt: String, in folder: Item?) async {
+        note(.asked(text: prompt, folder: folder?.name))
+        asking = agent + " " + Phone.quoted(prompt)
+        try? await link?.ask(.start(folder: folder?.id))
     }
 
     /// `text` as one word of a shell command, whatever it holds.
@@ -310,27 +332,6 @@ public final class Phone {
             try? await Task.sleep(for: .milliseconds(150))
             try? await link?.ask(.press(session: session, key: .enter))
         }
-    }
-
-    // MARK: Followed folders
-
-    public func follows(_ folder: String) -> Bool {
-        followed.contains { $0.id == folder }
-    }
-
-    /// Follows `folder`, or stops following it.
-    public func toggleFollow(_ folder: String, name: String) {
-        if follows(folder) {
-            followed.removeAll { $0.id == folder }
-        } else {
-            followed.append(Followed(id: folder, name: name))
-        }
-        keep.followed = followed
-    }
-
-    /// The started session is open on screen.
-    public func openedStarted() {
-        started = nil
     }
 
     public func watch(session: String, columns: Int, lines: Int) async {
@@ -381,6 +382,129 @@ public final class Phone {
             await before?.value
             try? await link?.ask(ask)
         }
+    }
+
+    // MARK: The inbox
+
+    private func note(_ what: Note.What) {
+        notes.append(Note(what: what))
+        if notes.count > Phone.notesKept { notes.removeFirst(notes.count - Phone.notesKept) }
+        keep.notes = notes
+    }
+
+    public func clearNotes() {
+        notes = []
+        keep.notes = notes
+    }
+
+    /// Tells of each session that has come to need the person or finished since it was last seen.
+    private func noteChanges(in running: [Session]) {
+        for session in running {
+            let before = lastActivity[session.id] ?? lastNoted(session.id)
+            lastActivity[session.id] = session.activity
+            guard session.activity != before,
+                session.activity == .needsYou || session.activity == .finished
+            else { continue }
+            note(
+                .session(
+                    id: session.id, name: session.name, activity: session.activity,
+                    doing: session.doing))
+        }
+        lastActivity = lastActivity.filter { known in running.contains { $0.id == known.key } }
+    }
+
+    /// What the inbox last told of a session, when this run has not seen it yet.
+    private func lastNoted(_ session: String) -> Activity? {
+        for note in notes.reversed() {
+            if case .session(let id, _, let activity, _) = note.what, id == session { return activity }
+        }
+        return nil
+    }
+
+    // MARK: Followed folders
+
+    /// The names that lead to `folder` from the top of the drive, once the folders above it
+    /// have been listed.
+    private func path(of folder: String) -> [String]? {
+        var names: [String] = []
+        var next: String? = folder
+        while let id = next {
+            guard let above = parents[id] else { return nil }
+            names.insert(above.name, at: 0)
+            next = above.folder
+        }
+        return names
+    }
+
+    public func follows(_ folder: String) -> Bool {
+        guard let path = path(of: folder) else { return false }
+        return followed.contains { $0.path == path }
+    }
+
+    /// Follows `folder`, or stops following it.
+    public func toggleFollow(_ folder: String) {
+        guard let path = path(of: folder) else { return }
+        if let index = followed.firstIndex(where: { $0.path == path }) {
+            var told = keep.told
+            told[followed[index].id] = nil
+            keep.told = told
+            followed.remove(at: index)
+        } else {
+            followed.append(Followed(path: path))
+            Task { await checkFollowed() }
+        }
+        keep.followed = followed
+    }
+
+    /// Lists `folder` and waits for the answer, for a few seconds.
+    private func listed(_ folder: String?) async -> Folder? {
+        let key = folder ?? Phone.top
+        let before = listings[key, default: 0]
+        try? await link?.ask(.list(folder: folder))
+        for _ in 0..<50 where listings[key, default: 0] == before {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return listings[key, default: 0] == before ? nil : folders[key]
+    }
+
+    /// The items of the folder `path` names from the top, listed now.
+    private func items(at path: [String]) async -> [Item]? {
+        var folder: String?
+        for name in path {
+            guard case .listed(_, let items) = await listed(folder),
+                let next = items.first(where: { $0.isFolder && $0.name == name })
+            else { return nil }
+            folder = next.id
+        }
+        if case .listed(_, let items) = await listed(folder) { return items }
+        return nil
+    }
+
+    /// Tells of the files that are new in each followed folder. The first look at a folder
+    /// tells only of its last file by name, the newest of files named by their date.
+    public func checkFollowed() async {
+        for followed in followed {
+            guard let items = await items(at: followed.path) else { continue }
+            let files = items.filter { !$0.isFolder && $0.kind != "terminal" }
+            var told = keep.told
+            let fresh: [Item]
+            if let before = told[followed.id] {
+                fresh = files.filter { !before.contains($0.name) }
+            } else {
+                fresh = files.max { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                    .map { [$0] } ?? []
+            }
+            told[followed.id] = files.map(\.name)
+            keep.told = told
+            for file in fresh {
+                note(.file(name: file.name, kind: file.kind, folder: followed.path))
+            }
+        }
+    }
+
+    /// The file a note tells of, as the computer lists it now.
+    public func file(named name: String, in path: [String]) async -> Item? {
+        await items(at: path)?.first { !$0.isFolder && $0.name == name }
     }
 
     // MARK: Files

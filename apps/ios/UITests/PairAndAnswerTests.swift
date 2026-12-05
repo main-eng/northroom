@@ -79,14 +79,15 @@ final class PairAndAnswerTests: XCTestCase {
     }
 }
 
-/// Today against a running Northroom: follow a folder, ask for something, write to the session.
+/// The inbox against a running Northroom: follow a folder, ask for something, open the session
+/// it started and write to it.
 ///
 /// Needs a computer showing Connect Device…. Pass its pairing link as
 /// `TEST_RUNNER_NR_PAIR_LINK`; without it the test is skipped. The agent is `echo asked:`, so
 /// what is asked is only echoed.
-final class TodayTests: XCTestCase {
+final class InboxTests: XCTestCase {
     @MainActor
-    func testTodayFollowsAFolderAsksAndWritesToTheSession() throws {
+    func testTheInboxTellsOfAFollowedFolderAndAnAsk() throws {
         guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
@@ -98,8 +99,8 @@ final class TodayTests: XCTestCase {
         if open.waitForExistence(timeout: 5) { open.tap() }
 
         let ask = app.descendants(matching: .any)["Ask"]
-        XCTAssertTrue(ask.waitForExistence(timeout: 30), "it paired, and Today is first")
-        keep("1 today")
+        XCTAssertTrue(ask.waitForExistence(timeout: 30), "it paired, and the inbox is first")
+        keep("1 empty inbox")
 
         app.buttons["Files"].tap()
         let notes = app.cells.staticTexts["Notes"]
@@ -107,21 +108,25 @@ final class TodayTests: XCTestCase {
         notes.tap()
         app.buttons["Follow"].tap()
         XCTAssertTrue(app.buttons["Unfollow"].waitForExistence(timeout: 3), "the folder is followed")
-        app.buttons["Today"].tap()
-        XCTAssertTrue(app.staticTexts["Notes"].waitForExistence(timeout: 10), "its files are on Today")
-        sleep(2)
-        keep("2 followed")
+        app.buttons["Inbox"].tap()
+        XCTAssertTrue(app.staticTexts["New in Notes"].waitForExistence(timeout: 15), "its newest file is told of")
 
         ask.tap()
         app.typeText("say it's working")
         app.buttons["Send"].tap()
+        let started = app.staticTexts["Started"]
+        XCTAssertTrue(started.waitForExistence(timeout: 15), "the asked session is told of")
+        sleep(2)
+        keep("2 inbox")
+
+        started.tap()
         let terminal = app.otherElements["Terminal"]
-        XCTAssertTrue(terminal.waitForExistence(timeout: 15), "the asked session opened")
-        sleep(4)
-        keep("3 asked")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15), "the session opens from its note")
+        sleep(3)
+        keep("3 session")
 
         app.descendants(matching: .any)["Message"].tap()
-        app.typeText("echo from the bar\n")
+        app.typeText("echo from the field\n")
         sleep(3)
         keep("4 message sent")
 

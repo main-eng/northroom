@@ -5,7 +5,7 @@ The phone's side of the phone link (ADR-0016). The messages are in
 
 ```
 Sources/PhoneLink/         reading a pairing link, the messages, the connection (no screens)
-Sources/PhoneScreens/      the screens: scan, today, sessions, one session, files
+Sources/PhoneScreens/      the screens: scan, inbox, sessions, one session, files
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
 App/                       the app itself: its entry and the `northroom://` link it opens

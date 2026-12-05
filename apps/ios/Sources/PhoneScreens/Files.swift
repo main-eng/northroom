@@ -44,7 +44,7 @@ private struct FolderScreen: View {
             if let folder {
                 let follows = phone.follows(folder)
                 Button {
-                    phone.toggleFollow(folder, name: title(of: listed))
+                    phone.toggleFollow(folder)
                 } label: {
                     Label(follows ? "Unfollow" : "Follow", systemImage: follows ? "star.fill" : "star")
                 }
