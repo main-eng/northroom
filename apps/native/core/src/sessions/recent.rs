@@ -1,5 +1,5 @@
 //! The agent conversations last seen in a terminal, kept per drive so one that has ended can be
-//! opened again from the sessions menu's "Recent" group. Only a conversation whose id its agent
+//! opened again from the sessions list's "Recent" group. Only a conversation whose id its agent
 //! reported is kept, since only that one can be resumed exactly (`terminal::resume`), and only
 //! one that named a task, since rows that all read as their agent's name cannot be told apart.
 //!
@@ -159,18 +159,21 @@ pub fn keep(metadata: &Path, recent: &Recent) -> std::io::Result<()> {
     fs::rename(staged, path)
 }
 
-/// One row of the menu's "Recent" group.
+/// One row of the sessions list's "Recent" group.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     /// The conversation's id.
     pub id: String,
     /// The row's title: the conversation's task.
     pub task: String,
-    /// The muted second line (`detail`).
+    /// Where it ran and when it was last seen (`detail`), shown beside the row under the
+    /// pointer.
     pub detail: String,
+    /// The name of its agent's mark among the app's pictures; empty for none.
+    pub logo: &'static str,
 }
 
-/// A row's second line: the folder as the sessions list writes it, then when the conversation
+/// A row's detail: the folder as a session's is written, then when the conversation
 /// was last seen. `when` is empty when the day could not be told, and is then left out.
 pub fn detail(folder: &str, when: &str) -> String {
     if when.is_empty() {

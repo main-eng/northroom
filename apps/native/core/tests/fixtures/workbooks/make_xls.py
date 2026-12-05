@@ -30,3 +30,18 @@ notes.write(0, 0, "Long " + "x" * 9000)
 for row in range(1, 900):
     notes.write(row, 0, "note %d" % row)
 book.save(sys.argv[1])
+
+# A second workbook with no formula, whose numbers are written over in place (ADR-0015): pass
+# its path as the second argument.
+if len(sys.argv) > 2:
+    plain = xlwt.Workbook()
+    stock = plain.add_sheet("Stock")
+    for column, heading in enumerate(["Item", "Count", "Price", "Weight", "Since"]):
+        stock.write(0, column, heading, bold)
+    for row, (item, count, price, weight) in enumerate([("Lamp", 4, 19.5, 1.0 / 3.0), ("Desk", 2, 120, 22.25)], 1):
+        stock.write(row, 0, item)
+        stock.write(row, 1, count)
+        stock.write(row, 2, price, money)
+        stock.write(row, 3, weight)
+    stock.write(1, 4, datetime.date(2026, 4, 1), date)
+    plain.save(sys.argv[2])

@@ -12,7 +12,7 @@ use super::font::Font;
 use super::image::{self, Picture};
 use super::layers::Layers;
 use super::object::{Dict, Document, Object, Parser, Ref, Stream, Token};
-use super::raster::{Canvas, Mask, Rgba};
+use super::raster::{Canvas, FillRule, Mask, Rgba};
 use super::shading::{Paint, Shading};
 use super::stroke::Pen;
 use crate::deck::Command;
@@ -169,7 +169,7 @@ pub trait Sink {
     /// Whether the run should load fonts and decode pictures: a planner needs only to know
     /// where marks are.
     fn wants_detail(&self) -> bool;
-    fn fill(&mut self, path: &[Command], colour: Rgba, clip: &Clip);
+    fn fill(&mut self, path: &[Command], rule: FillRule, colour: Rgba, clip: &Clip);
     fn stroke(&mut self, path: &[Command], pen: &Pen, colour: Rgba, clip: &Clip);
     /// Paints each pixel within `clip` the colour `paint` gives it.
     fn shade(&mut self, paint: &dyn Paint, clip: &Clip);
@@ -178,8 +178,8 @@ pub trait Sink {
     /// in `frame` (left, top, width, height), with `crop` of each edge (left, top, right,
     /// bottom, as shares of the picture) cut off by a rectangular clip.
     fn encoded(&mut self, stream: &Stream, frame: [f64; 4], crop: [f64; 4]);
-    /// The clip `clip` narrowed to `path`.
-    fn clip(&mut self, clip: &Clip, path: &[Command]) -> Clip;
+    /// The clip `clip` narrowed to `path`, its inside decided by `rule`.
+    fn clip(&mut self, clip: &Clip, path: &[Command], rule: FillRule) -> Clip;
     /// Paints from here on mix with what is under them in `blend`.
     fn set_blend(&mut self, _blend: Blend) {}
     /// Whether the run should read the text shown (`glyph`), loading fonts for it.
@@ -389,7 +389,8 @@ pub struct Interpreter<'a, S: Sink> {
     path: Vec<Command>,
     point: (f64, f64),
     start: (f64, f64),
-    pending_clip: bool,
+    /// The rule of a clip operator met since the last paint, which that paint's path sets.
+    pending_clip: Option<FillRule>,
     text_matrix: Matrix,
     line_matrix: Matrix,
     operators: usize,
@@ -432,7 +433,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
             path: Vec::new(),
             point: (0.0, 0.0),
             start: (0.0, 0.0),
-            pending_clip: false,
+            pending_clip: None,
             text_matrix: IDENTITY,
             line_matrix: IDENTITY,
             operators: 0,
@@ -565,15 +566,16 @@ impl<'a, S: Sink> Interpreter<'a, S> {
         }
     }
 
-    /// Paints the current path as `fill` and `stroke` say, then sets a pending clip.
-    fn paint(&mut self, fill: bool, stroke: bool, close: bool) {
+    /// Paints the current path, filled by the rule `fill` gives and stroked as `stroke` says,
+    /// then sets a pending clip.
+    fn paint(&mut self, fill: Option<FillRule>, stroke: bool, close: bool) {
         if close {
             self.path.push(Command::Close);
         }
         let path = std::mem::take(&mut self.path);
         let shown = !self.hidden();
-        if fill && shown {
-            self.fill_path(&path);
+        if let (Some(rule), true) = (fill, shown) {
+            self.fill_path(&path, rule);
         }
         if stroke && shown {
             let pen = self.state.device_pen();
@@ -581,9 +583,8 @@ impl<'a, S: Sink> Interpreter<'a, S> {
             self.sink
                 .stroke(&path, &pen, self.state.stroke_colour(), &clip);
         }
-        if self.pending_clip {
-            self.pending_clip = false;
-            self.state.clip = self.sink.clip(&self.state.clip, &path);
+        if let Some(rule) = self.pending_clip.take() {
+            self.state.clip = self.sink.clip(&self.state.clip, &path, rule);
             self.state.clip_area = self.state.clip_area.narrowed(&path);
             self.refresh_paint_clip();
         }
@@ -603,12 +604,12 @@ impl<'a, S: Sink> Interpreter<'a, S> {
         };
     }
 
-    fn fill_path(&mut self, path: &[Command]) {
+    fn fill_path(&mut self, path: &[Command], rule: FillRule) {
         match self.state.fill_pattern.clone() {
-            Some(name) => self.fill_with_pattern(path, &name),
+            Some(name) => self.fill_with_pattern(path, rule, &name),
             None => {
                 let clip = self.ready();
-                self.sink.fill(path, self.state.fill_colour(), &clip);
+                self.sink.fill(path, rule, self.state.fill_colour(), &clip);
             }
         }
     }
@@ -699,9 +700,9 @@ impl<'a, S: Sink> Interpreter<'a, S> {
     }
 
     /// Fills `path` with the pattern `name`: a shading, or a cell of content repeated.
-    fn fill_with_pattern(&mut self, path: &[Command], name: &str) {
+    fn fill_with_pattern(&mut self, path: &[Command], rule: FillRule, name: &str) {
         let paint_clip = self.ready();
-        let clip = self.sink.clip(&paint_clip, path);
+        let clip = self.sink.clip(&paint_clip, path, rule);
         self.paint_pattern(name, &clip);
     }
 
@@ -908,7 +909,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
         }
         let stroke = matches!(mode, 1 | 2 | 5 | 6);
         if matches!(mode, 0 | 2 | 4 | 6) {
-            self.fill_path(&path);
+            self.fill_path(&path, FillRule::Nonzero);
         }
         if stroke {
             let pen = self.state.device_pen();
@@ -949,6 +950,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
                 let point = self.device(0.0, 0.0);
                 self.sink.fill(
                     &[Command::Move(point.0, point.1)],
+                    FillRule::Nonzero,
                     [0.0; 4],
                     &self.state.clip,
                 );
@@ -1032,7 +1034,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
             }
             b"ET" => {
                 if let Some(path) = self.text_clip.take() {
-                    self.state.clip = self.sink.clip(&self.state.clip, &path);
+                    self.state.clip = self.sink.clip(&self.state.clip, &path, FillRule::Nonzero);
                     self.state.clip_area = ClipArea::Shaped;
                     self.refresh_paint_clip();
                 }
@@ -1301,7 +1303,7 @@ impl<'a, S: Sink> Interpreter<'a, S> {
         let mut path: Vec<Command> = corners.iter().map(|&(x, y)| Command::Line(x, y)).collect();
         path[0] = Command::Move(corners[0].0, corners[0].1);
         path.push(Command::Close);
-        self.state.clip = self.sink.clip(&self.state.clip, &path);
+        self.state.clip = self.sink.clip(&self.state.clip, &path, FillRule::Nonzero);
         self.state.clip_area = self.state.clip_area.narrowed(&path);
         self.refresh_paint_clip();
     }
@@ -1474,13 +1476,17 @@ impl<'a, S: Sink> Interpreter<'a, S> {
 
     fn paint_operator(&mut self, operator: &[u8]) {
         match operator {
-            b"f" | b"F" | b"f*" => self.paint(true, false, false),
-            b"S" => self.paint(false, true, false),
-            b"s" => self.paint(false, true, true),
-            b"B" | b"B*" => self.paint(true, true, false),
-            b"b" | b"b*" => self.paint(true, true, true),
-            b"n" => self.paint(false, false, false),
-            b"W" | b"W*" => self.pending_clip = true,
+            b"f" | b"F" => self.paint(Some(FillRule::Nonzero), false, false),
+            b"f*" => self.paint(Some(FillRule::EvenOdd), false, false),
+            b"S" => self.paint(None, true, false),
+            b"s" => self.paint(None, true, true),
+            b"B" => self.paint(Some(FillRule::Nonzero), true, false),
+            b"B*" => self.paint(Some(FillRule::EvenOdd), true, false),
+            b"b" => self.paint(Some(FillRule::Nonzero), true, true),
+            b"b*" => self.paint(Some(FillRule::EvenOdd), true, true),
+            b"n" => self.paint(None, false, false),
+            b"W" => self.pending_clip = Some(FillRule::Nonzero),
+            b"W*" => self.pending_clip = Some(FillRule::EvenOdd),
             _ => {}
         }
     }
@@ -1720,7 +1726,7 @@ impl Sink for Planner {
     fn wants_detail(&self) -> bool {
         false
     }
-    fn fill(&mut self, _: &[Command], _: Rgba, _: &Clip) {
+    fn fill(&mut self, _: &[Command], _: FillRule, _: Rgba, _: &Clip) {
         self.marked = true;
     }
     fn stroke(&mut self, _: &[Command], _: &Pen, _: Rgba, _: &Clip) {
@@ -1743,7 +1749,7 @@ impl Sink for Planner {
             crop,
         });
     }
-    fn clip(&mut self, _: &Clip, _: &[Command]) -> Clip {
+    fn clip(&mut self, _: &Clip, _: &[Command], _: FillRule) -> Clip {
         None
     }
 }
@@ -1794,9 +1800,9 @@ impl Sink for Renderer {
     fn wants_detail(&self) -> bool {
         self.layer <= self.target
     }
-    fn fill(&mut self, path: &[Command], colour: Rgba, clip: &Clip) {
+    fn fill(&mut self, path: &[Command], rule: FillRule, colour: Rgba, clip: &Clip) {
         if self.mark() {
-            self.top().fill(path, colour, clip.as_deref());
+            self.top().fill(path, rule, colour, clip.as_deref());
         }
     }
     fn stroke(&mut self, path: &[Command], pen: &Pen, colour: Rgba, clip: &Clip) {
@@ -1829,11 +1835,11 @@ impl Sink for Renderer {
             self.layer += 1;
         }
     }
-    fn clip(&mut self, clip: &Clip, path: &[Command]) -> Clip {
+    fn clip(&mut self, clip: &Clip, path: &[Command], rule: FillRule) -> Clip {
         if self.layer > self.target {
             return clip.clone();
         }
-        Some(Rc::new(self.canvas.clip_mask(path, clip.as_deref())))
+        Some(Rc::new(self.canvas.clip_mask(path, rule, clip.as_deref())))
     }
     fn set_blend(&mut self, blend: Blend) {
         self.top().mode = blend;
@@ -1911,7 +1917,7 @@ impl Sink for Extractor {
     fn wants_detail(&self) -> bool {
         false
     }
-    fn fill(&mut self, _: &[Command], _: Rgba, _: &Clip) {}
+    fn fill(&mut self, _: &[Command], _: FillRule, _: Rgba, _: &Clip) {}
     fn stroke(&mut self, _: &[Command], _: &Pen, _: Rgba, _: &Clip) {}
     fn shade(&mut self, _: &dyn Paint, _: &Clip) {}
     fn picture(&mut self, _: Option<Picture>, _: Matrix, _: f32, _: &Clip) {}
@@ -1921,7 +1927,7 @@ impl Sink for Extractor {
         }
         self.seen += 1;
     }
-    fn clip(&mut self, _: &Clip, _: &[Command]) -> Clip {
+    fn clip(&mut self, _: &Clip, _: &[Command], _: FillRule) -> Clip {
         None
     }
 }

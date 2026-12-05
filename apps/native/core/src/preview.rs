@@ -612,9 +612,10 @@ fn write_snapshot(
     working_view: &wgpu::TextureView,
     size: (u32, u32),
     source_size: (u32, u32),
+    turns: u8,
     path: &str,
 ) -> MediaResult<()> {
-    let pass = PresentPass::new(&gpu.device, SDR_SURFACE_FORMAT);
+    let pass = PresentPass::new(&gpu.device, SDR_SURFACE_FORMAT, turns);
     let bind = pass.bind(&gpu.device, working_view);
     let bgra = read_presented(gpu, &pass, &bind, size, source_size)?;
     let mut ppm = format!("P6\n{} {}\n255\n", size.0, size.1).into_bytes();
@@ -708,7 +709,8 @@ fn report_hdr_range(
     working_view: &wgpu::TextureView,
     size: (u32, u32),
 ) -> MediaResult<()> {
-    let pass = PresentPass::new(&gpu.device, HDR_SURFACE_FORMAT);
+    // Its largest value is the same whichever way up it is drawn.
+    let pass = PresentPass::new(&gpu.device, HDR_SURFACE_FORMAT, 0);
     let bind = pass.bind(&gpu.device, working_view);
     let extent = wgpu::Extent3d {
         width: size.0,
@@ -896,6 +898,8 @@ struct Presenter<'a> {
     /// The latest seek target: a frame or two before the end, so it lands on a picture.
     last_frame_seconds: f64,
     source_size: (u32, u32),
+    /// The quarter turns clockwise the frames are shown at (`VideoSource::quarter_turns`).
+    turns: u8,
     hdr: bool,
     transform: InputTransform,
     present: PresentPass,
@@ -928,6 +932,7 @@ impl<'a> Presenter<'a> {
         let gpu = gpu()?;
         let mut reader = VideoReader::open(path)?;
         let info = reader.info().clone();
+        let turns = reader.quarter_turns();
         let frame_seconds = 1.0 / info.frames_per_second();
         let hdr = info.color.is_hdr();
         // Show the file as a browser's player does: each layer pixel samples the stored planes
@@ -943,10 +948,10 @@ impl<'a> Presenter<'a> {
             .create_view(&Default::default());
         let transform = gpu.create_input_transform(&shown_color, info.layout())?;
         #[cfg(target_os = "macos")]
-        let present = PresentPass::new(&gpu.device, surface_format(hdr));
+        let present = PresentPass::new(&gpu.device, surface_format(hdr), turns);
         // On Windows and Linux the frame goes into an 8-bit sRGB image, whatever the clip.
         #[cfg(not(target_os = "macos"))]
-        let present = PresentPass::new(&gpu.device, SDR_SURFACE_FORMAT);
+        let present = PresentPass::new(&gpu.device, SDR_SURFACE_FORMAT, turns);
         let bind = present.bind(&gpu.device, &working_view);
         // Draw the first frame into the working texture before the shell provides a layer.
         let shown = reader.frame_at(0.0)?;
@@ -955,7 +960,7 @@ impl<'a> Presenter<'a> {
             draw_video(&gpu, &shown, &transform, &working_view)?;
         }
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-        let Some((layer, size)) = wait_for_layer(shared, &info, hdr) else {
+        let Some((layer, size)) = wait_for_layer(shared, &info, turns, hdr) else {
             return Ok(None);
         };
         #[cfg(target_os = "macos")]
@@ -967,6 +972,7 @@ impl<'a> Presenter<'a> {
             frame_seconds,
             last_frame_seconds: (info.duration_seconds - 2.0 * frame_seconds).max(0.0),
             source_size: (info.width, info.height),
+            turns,
             hdr,
             transform,
             present,
@@ -1139,7 +1145,9 @@ impl<'a> Presenter<'a> {
 
     /// Resizes the working texture to match the layer. Returns whether it was recreated.
     fn fit_working_texture(&mut self) -> bool {
-        let wanted_size = fitted_size(self.source_size, self.size);
+        // A picture shown on its side is fitted to the layer's other sides.
+        let room = crate::preview::present::shown_size(self.size, self.turns);
+        let wanted_size = fitted_size(self.source_size, room);
         if wanted_size == self.working_size {
             return false;
         }
@@ -1229,6 +1237,7 @@ impl<'a> Presenter<'a> {
             &self.working_view,
             self.size,
             self.working_size,
+            self.turns,
             path,
         )?;
         if self.hdr {
@@ -1247,6 +1256,7 @@ impl<'a> Presenter<'a> {
             &self.working_view,
             self.size,
             self.working_size,
+            self.turns,
             path,
         )
     }
@@ -1265,14 +1275,16 @@ impl<'a> Presenter<'a> {
 fn wait_for_layer(
     shared: &Shared,
     info: &VideoInfo,
+    turns: u8,
     hdr: bool,
 ) -> Option<(*mut c_void, (u32, u32))> {
+    let (width, height) = crate::preview::present::shown_size((info.width, info.height), turns);
     let mut state = shared.state.relock();
     state.info = PreviewInfo {
         duration_seconds: info.duration_seconds,
         position_seconds: 0.0,
-        width: info.width,
-        height: info.height,
+        width,
+        height,
         playing: false,
         hdr,
         ready: true,
@@ -1311,6 +1323,72 @@ fn draw_video(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A film stored on its side is drawn the right way up: the present pass shows the
+    /// working texture turned, here a picture red on the left and blue on the right.
+    #[test]
+    fn a_picture_is_presented_turned_as_many_quarter_turns_as_asked() {
+        let gpu = match Gpu::new() {
+            Ok(gpu) => gpu,
+            // A machine with no graphics adapter has nothing to draw with.
+            Err(error) => return eprintln!("not run: {}", error.0),
+        };
+        let extent = wgpu::Extent3d {
+            width: 2,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let working = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("a red and a blue pixel"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            working.as_image_copy(),
+            &[255, 0, 0, 255, 0, 0, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            extent,
+        );
+        let view = working.create_view(&Default::default());
+        // Where the red end is shown, as the corner of the layer it reaches.
+        let red_ends = [
+            ("left", (8, 4)),
+            ("top", (4, 8)),
+            ("right", (8, 4)),
+            ("bottom", (4, 8)),
+        ];
+        for (turns, (red_end, size)) in red_ends.into_iter().enumerate() {
+            let pass = PresentPass::new(&gpu.device, SDR_SURFACE_FORMAT, turns as u8);
+            let bind = pass.bind(&gpu.device, &view);
+            let bgra = read_presented(&gpu, &pass, &bind, size, (2, 1)).expect("presented");
+            let pixel = |x: u32, y: u32| &bgra[((y * size.0 + x) * 4) as usize..][..3];
+            let (last_x, last_y) = (size.0 - 1, size.1 - 1);
+            let (red_at, blue_at) = match red_end {
+                "left" => ((0, 0), (last_x, last_y)),
+                "top" => ((0, 0), (last_x, last_y)),
+                _ => ((last_x, last_y), (0, 0)),
+            };
+            assert_eq!(
+                pixel(red_at.0, red_at.1),
+                [0, 0, 255],
+                "{turns} turns: red at the {red_end}"
+            );
+            assert_eq!(
+                pixel(blue_at.0, blue_at.1),
+                [255, 0, 0],
+                "{turns} turns: blue opposite"
+            );
+        }
+    }
 
     fn state() -> State {
         State {

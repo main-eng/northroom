@@ -15,6 +15,7 @@
 pub mod controls;
 pub mod deck;
 pub mod details;
+pub mod fields;
 pub mod html;
 pub mod model;
 pub mod onboarding;
@@ -195,6 +196,11 @@ pub fn opened(
         NrOpenedViewKind::Model => {
             made(cx.new(|cx| model::Model::new(window, cx)), "ModelFileView")
         }
+        // Text a file holds about itself in labelled lines is a form.
+        NrOpenedViewKind::Source if northroom_core::source::ffi::source_fields().is_some() => made(
+            cx.new(|cx| fields::Fields::new(window, cx)),
+            "FieldsFileView",
+        ),
         NrOpenedViewKind::Source => made(
             cx.new(|cx| source::Source::new(window, cx)),
             "SourceFileView",

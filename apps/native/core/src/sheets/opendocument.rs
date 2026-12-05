@@ -9,7 +9,7 @@
 //! empty runs are skipped without being built and the cells built are counted against
 //! `CELL_LIMIT`.
 
-use crate::package::{read_part, Piece, XmlElement, ZipArchive};
+use crate::package::{read_part, Piece, XmlElement, ZipArchive, PART_MAX_BYTES};
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
 use crate::sheets::workbook::{
     fail, js_number, js_to_string, place_at, Result, WorkbookError, COLUMN_LIMIT, ROW_LIMIT,
@@ -462,6 +462,75 @@ fn read_sheet(name: &str, table: &XmlElement, styles: &Styles, built: &mut usize
     Ok(spreadsheet::sheet(name, rows, column_count, widths))
 }
 
+/// The spreadsheet's tables that are not hidden, which are its shown sheets in order.
+fn shown_tables<'a>(
+    spreadsheet: &'a XmlElement,
+    styles: &'a Styles,
+) -> impl Iterator<Item = &'a XmlElement> {
+    spreadsheet.children_named("table").filter(|table| {
+        !table
+            .attribute("table:style-name")
+            .and_then(|name| styles.get(&key("table", name)))
+            .is_some_and(|style| style.hidden)
+    })
+}
+
+/// Where the text of the cell at `row`, `column` of shown sheet `sheet` stands in the content
+/// part, when the cell can be typed over there (ADR-0015): it holds text, in one paragraph
+/// that is one stretch of characters, and it and its row stand for themselves alone, not for
+/// a run of repeated cells or rows. A number, a date and a formula's result are also written
+/// in the cell's attributes, so they are shown and not changed; a spreadsheet with a formula
+/// anywhere takes no change, since what the formula shows would no longer follow.
+pub(super) fn text_cell_place(
+    archive: &ZipArchive,
+    sheet: usize,
+    row: usize,
+    column: usize,
+) -> Option<std::ops::Range<usize>> {
+    const WRAPPERS: [&str; 3] = ["table-rows", "table-header-rows", "table-row-group"];
+    let raw = archive.read_entry(CONTENT, PART_MAX_BYTES).ok()??;
+    let xml = crate::package::decode_utf8(&raw);
+    if xml.contains("table:formula=") {
+        return None;
+    }
+    let content = crate::package::parse_xml(&xml).ok()?;
+    let mut styles = Styles::new();
+    add_styles(&mut styles, &content);
+    if let Ok(Some(named)) = read_part(archive, STYLES) {
+        add_styles(&mut styles, &named);
+    }
+    let spreadsheet = content.child("body")?.child("spreadsheet")?;
+    let table = shown_tables(spreadsheet, &styles).nth(sheet)?;
+    let mut index = 0usize;
+    let held = flattened(table, "table-row", &WRAPPERS)
+        .into_iter()
+        .find(|held| {
+            let first = index;
+            index = index.saturating_add(repeats(held, "table:number-rows-repeated"));
+            (first..index).contains(&row)
+        })?;
+    let mut at = 0usize;
+    let cell = held
+        .children
+        .iter()
+        .filter(|cell| read_cell(cell).is_some())
+        .find(|cell| {
+            let first = at;
+            at = at.saturating_add(repeats(cell, "table:number-columns-repeated"));
+            (first..at).contains(&column)
+        })?;
+    let alone = repeats(held, "table:number-rows-repeated") == 1
+        && repeats(cell, "table:number-columns-repeated") == 1;
+    let text = cell.name == "table-cell"
+        && cell.attribute("office:value-type") == Some("string")
+        && cell.attribute("office:string-value").is_none()
+        && cell.attribute("calcext:value-type").is_none();
+    match cell.children.as_slice() {
+        [paragraph] if alone && text && paragraph.name == "p" => paragraph.only_text(),
+        _ => None,
+    }
+}
+
 /// Reads the visible sheets of an OpenDocument spreadsheet.
 pub fn parse(archive: &ZipArchive) -> Result<Workbook> {
     let content = read_part(archive, CONTENT)?
@@ -480,14 +549,7 @@ pub fn parse(archive: &ZipArchive) -> Result<Workbook> {
     };
     let mut built = 0;
     let mut sheets = Vec::new();
-    for table in spreadsheet.children_named("table") {
-        let hidden = table
-            .attribute("table:style-name")
-            .and_then(|name| styles.get(&key("table", name)))
-            .is_some_and(|style| style.hidden);
-        if hidden {
-            continue;
-        }
+    for table in shown_tables(spreadsheet, &styles) {
         sheets.push(read_sheet(
             table.attribute("table:name").unwrap_or(""),
             table,
@@ -507,6 +569,38 @@ mod tests {
     use crate::package::parse_xml;
 
     const OPEN: &str = r#"<office:document-content xmlns:office="o" xmlns:table="t" xmlns:text="x" xmlns:style="s" xmlns:fo="f" xmlns:calcext="c">"#;
+
+    #[test]
+    fn only_a_text_cell_that_stands_for_itself_is_typed_over() {
+        let sheet = |cells: &str| {
+            format!(
+                "{OPEN}<office:body><office:spreadsheet><table:table table:name=\"S\">\
+                 <table:table-row>{cells}</table:table-row>\
+                 <table:table-row table:number-rows-repeated=\"2\"><table:table-cell office:value-type=\"string\"><text:p>twice</text:p></table:table-cell></table:table-row>\
+                 </table:table></office:spreadsheet></office:body></office:document-content>"
+            )
+        };
+        let cells = "<table:table-cell office:value-type=\"string\"><text:p>Coffee</text:p></table:table-cell>\
+            <table:table-cell office:value-type=\"float\" office:value=\"7\"><text:p>7</text:p></table:table-cell>\
+            <table:table-cell table:number-columns-repeated=\"2\" office:value-type=\"string\"><text:p>x</text:p></table:table-cell>\
+            <table:table-cell office:value-type=\"string\"><text:p>a <text:span>b</text:span></text:p></table:table-cell>";
+        let place = |xml: &str, row, column| {
+            let zip = crate::package::tests::zip_of(&[(CONTENT, xml.as_bytes())], false);
+            let archive = ZipArchive::open(&zip).expect("zip");
+            text_cell_place(&archive, 0, row, column).map(|at| xml[at].to_owned())
+        };
+        let xml = sheet(cells);
+        assert_eq!(place(&xml, 0, 0).as_deref(), Some("Coffee"));
+        // A number, a repeated cell, a cell of several stretches, a repeated row, no cell.
+        assert_eq!(place(&xml, 0, 1), None);
+        assert_eq!(place(&xml, 0, 2), None);
+        assert_eq!(place(&xml, 0, 4), None);
+        assert_eq!(place(&xml, 1, 0), None);
+        assert_eq!(place(&xml, 0, 9), None);
+        // A formula anywhere, and nothing is typed over.
+        let formula = "<table:table-cell table:formula=\"of:=1\" office:value-type=\"float\" office:value=\"1\"/>";
+        assert_eq!(place(&sheet(&format!("{cells}{formula}")), 0, 0), None);
+    }
 
     /// The styles and sheets of `content.xml` written inside its root element.
     fn read(inside: &str) -> Result<Workbook> {

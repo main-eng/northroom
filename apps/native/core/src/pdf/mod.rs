@@ -20,6 +20,7 @@ pub mod crypt;
 pub mod encoding;
 pub mod filter;
 pub mod font;
+pub mod forms;
 pub mod image;
 pub mod layers;
 pub mod links;
@@ -497,12 +498,12 @@ impl render::Sink for Reader {
             frame: Rect::new(left, top, right - left, bottom - top),
         });
     }
-    fn fill(&mut self, _: &[Command], _: raster::Rgba, _: &render::Clip) {}
+    fn fill(&mut self, _: &[Command], _: raster::FillRule, _: raster::Rgba, _: &render::Clip) {}
     fn stroke(&mut self, _: &[Command], _: &stroke::Pen, _: raster::Rgba, _: &render::Clip) {}
     fn shade(&mut self, _: &dyn shading::Paint, _: &render::Clip) {}
     fn picture(&mut self, _: Option<image::Picture>, _: render::Matrix, _: f32, _: &render::Clip) {}
     fn encoded(&mut self, _: &object::Stream, _: [f64; 4], _: [f64; 4]) {}
-    fn clip(&mut self, _: &render::Clip, _: &[Command]) -> render::Clip {
+    fn clip(&mut self, _: &render::Clip, _: &[Command], _: raster::FillRule) -> render::Clip {
         None
     }
 }
@@ -538,6 +539,21 @@ pub struct Link {
     pub target: links::Target,
 }
 
+/// Where an annotation's rectangle shows on its page, in page points from the top left;
+/// `matrix` is the page's at one pixel to a point.
+fn shown_frame(matrix: Matrix, [x0, y0, x1, y1]: [f64; 4]) -> Rect {
+    let corners = [(x0, y0), (x1, y1)].map(|point| render::apply(matrix, point));
+    let (left, right) = (
+        corners[0].0.min(corners[1].0),
+        corners[0].0.max(corners[1].0),
+    );
+    let (top, bottom) = (
+        corners[0].1.min(corners[1].1),
+        corners[0].1.max(corners[1].1),
+    );
+    Rect::new(left, top, right - left, bottom - top)
+}
+
 /// Page `number`'s links.
 pub fn page_links(bytes: Vec<u8>, password: Option<&[u8]>, number: usize) -> Result<Vec<Link>> {
     let (document, pages) = open_pages(bytes, password)?;
@@ -561,18 +577,8 @@ pub fn page_links(bytes: Vec<u8>, password: Option<&[u8]>, number: usize) -> Res
             if document.entry(dict, "Subtype").as_name() != Some("Link") {
                 return None;
             }
-            let [x0, y0, x1, y1] = read_box(&document, dict.get("Rect")?)?;
-            let corners = [(x0, y0), (x1, y1)].map(|point| render::apply(matrix, point));
-            let (left, right) = (
-                corners[0].0.min(corners[1].0),
-                corners[0].0.max(corners[1].0),
-            );
-            let (top, bottom) = (
-                corners[0].1.min(corners[1].1),
-                corners[0].1.max(corners[1].1),
-            );
             Some(Link {
-                frame: Rect::new(left, top, right - left, bottom - top),
+                frame: shown_frame(matrix, read_box(&document, dict.get("Rect")?)?),
                 target: links::target_of(&document, dict, &numbers)?,
             })
         })
@@ -813,6 +819,29 @@ mod tests {
         assert_eq!(canvas.pixel(10, 10)[3], 255);
         assert_eq!(canvas.pixel(6, 10)[3], 0);
         assert_eq!(canvas.pixel(14, 10)[3], 0);
+    }
+
+    #[test]
+    fn an_even_odd_fill_and_clip_leave_a_hole_where_outlines_nest() {
+        // Each ring is two squares turned the same way: one filled, one clipping a fill.
+        let ring = "re 4 4 12 12 re";
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 40 20] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+            stream(&format!(
+                "0 g 0 0 20 20 {ring} f* 1 0 0 1 20 0 cm 0 0 20 20 {ring} W* n 0 0 20 20 re f"
+            )),
+        ]);
+        let document = Document::open(bytes).expect("open");
+        let pages = pages_of(&document);
+        let mut renderer = render::Renderer::new(40, 20, 0);
+        run_page(&document, &pages[0], &mut renderer, 1.0);
+        let canvas = renderer.canvas;
+        for left in [0, 20] {
+            assert_eq!(canvas.pixel(left + 2, 10)[3], 255, "the ring from {left}");
+            assert_eq!(canvas.pixel(left + 10, 10)[3], 0, "the hole from {left}");
+        }
     }
 
     #[test]

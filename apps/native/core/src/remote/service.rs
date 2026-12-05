@@ -6,7 +6,7 @@ use crate::remote::devices::{Devices, Key};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
 use crate::remote::protocol::{
-    parse_ask, parse_key, Ask, Listing, Piece, Pressed, Refusal, Session, Tell,
+    parse_ask, parse_key, Ask, Listing, Piece, Pressed, Refusal, Session, Stamp, Tell, Wrote,
 };
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row, ROWS_MOST};
@@ -35,8 +35,9 @@ const SCROLL_MOST_LINES: i32 = 500;
 pub trait Desk {
     /// Every open terminal's session, a shell waiting at its prompt included.
     fn sessions(&self) -> Vec<Running>;
-    /// Makes a terminal and starts its session, returning its id; `None` when it can't be made.
-    fn start(&self) -> Option<String>;
+    /// Makes a terminal in `folder`, or at the top of the drive, and starts its session,
+    /// returning its id; `None` when it can't be made.
+    fn start(&self, folder: Option<&str>) -> Option<String>;
     /// What `session`'s terminal shows; `None` when it is not running.
     fn screen(&self, session: &str) -> Option<Screen>;
     /// Holds `session`'s terminal at `grid` while a device watches it, or with `None` gives it
@@ -68,6 +69,18 @@ pub trait Desk {
     /// Moves `session`'s terminal by `lines` as the wheel does, towards older output when
     /// positive.
     fn scroll(&self, session: &str, lines: i32);
+    /// Ends `session`, as the person does at this computer.
+    fn end(&self, session: &str);
+    /// Takes a piece of `file` that starts at byte `from`. After the last one (`ends`) the
+    /// file is all the pieces, unless it is no longer as `ends` says it was. `None` when the
+    /// piece can't be taken, which leaves the file as it was.
+    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote>;
+}
+
+/// The last piece of a write: what the file was when the device last saw it, if it says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ends {
+    pub was: Option<Stamp>,
 }
 
 /// Something to send or do on a link.
@@ -301,6 +314,22 @@ impl Service {
         );
     }
 
+    /// A program of this computer's own person connected on `link`, through the socket only
+    /// they can open: it is let in as a paired device is, with no key and no code.
+    pub fn opened_here(&mut self, link: u64) {
+        self.links.insert(
+            link,
+            Linked {
+                peer: [0; 32],
+                paired: true,
+                watching: None,
+                following: BTreeSet::new(),
+                sessions_told: None,
+                screen_told: None,
+            },
+        );
+    }
+
     /// `link` ended. A terminal its device watched gets its own size back.
     pub fn closed(&mut self, link: u64, desk: &dyn Desk) {
         let Some(linked) = self.links.remove(&link) else {
@@ -357,6 +386,8 @@ impl Service {
     fn welcome(&self) -> Tell {
         Tell::Welcome {
             host: self.host.clone(),
+            version: env!("CARGO_PKG_VERSION"),
+            can: crate::remote::protocol::CAN,
         }
     }
 
@@ -420,7 +451,7 @@ impl Service {
             Ask::Page { file, page, width } => {
                 vec![Out::Tell(link, page_marks(file, page, width, desk))]
             }
-            Ask::Start => self.start(link, desk),
+            Ask::Start { folder } => self.start(link, folder.as_deref(), desk),
             Ask::Scroll { session, lines } => {
                 desk.scroll(&session, lines.clamp(-SCROLL_MOST_LINES, SCROLL_MOST_LINES));
                 // What scrolled into view is sent now, not at the next look for changes.
@@ -450,6 +481,40 @@ impl Service {
                     desk.input(&session, &bytes);
                 }
                 Vec::new()
+            }
+            Ask::Write {
+                file,
+                from,
+                data,
+                last,
+                was,
+            } => {
+                let ends = last.then_some(Ends { was });
+                let taken = crate::remote::bytes::read(&data)
+                    .and_then(|bytes| desk.write(&file, from, &bytes, ends));
+                let told = match taken {
+                    Some(Wrote::More) => return Vec::new(),
+                    Some(Wrote::Done(Stamp { size, changed })) => Tell::Written {
+                        file,
+                        size,
+                        changed,
+                    },
+                    Some(Wrote::Kept(Stamp { size, changed })) => Tell::Kept {
+                        file,
+                        size,
+                        changed,
+                    },
+                    None => Tell::NoFile {
+                        file,
+                        picture: None,
+                    },
+                };
+                vec![Out::Tell(link, told)]
+            }
+            Ask::End { session } => {
+                desk.end(&session);
+                // The list without it is sent now, not at the next look for changes.
+                self.tell_sessions(link, desk)
             }
         }
     }
@@ -514,8 +579,8 @@ impl Service {
     }
 
     /// Starts a session and tells `link`'s device which it is, after the list that holds it.
-    fn start(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
-        let Some(session) = desk.start() else {
+    fn start(&mut self, link: u64, folder: Option<&str>, desk: &dyn Desk) -> Vec<Out> {
+        let Some(session) = desk.start(folder) else {
             return Vec::new();
         };
         let mut out = self.tell_sessions(link, desk);

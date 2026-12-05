@@ -368,6 +368,7 @@ mod tests {
     fn said(text: &str) -> Paragraph {
         Paragraph {
             runs: vec![Run {
+                origin: None,
                 text: text.to_owned(),
                 size: 20.0,
                 bold: false,

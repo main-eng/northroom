@@ -234,6 +234,13 @@ pub trait VideoSource: Sized {
 
     fn info(&self) -> &VideoInfo;
 
+    /// The quarter turns clockwise the frames are to be shown at, when the file stores them
+    /// on their side and the reader hands them out as stored. None for a reader that turns
+    /// them itself.
+    fn quarter_turns(&self) -> u8 {
+        0
+    }
+
     /// The next frame in presentation order, or `None` at the end.
     fn next_frame(&mut self) -> MediaResult<Option<DecodedFrame>>;
 

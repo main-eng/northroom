@@ -17,6 +17,11 @@ pub enum Event {
         link: u64,
         peer: Key,
     },
+    /// A program of this computer's own person connected through its socket (`local`): no
+    /// key names it, and it needs no pairing.
+    OpenedHere {
+        link: u64,
+    },
     Message {
         link: u64,
         bytes: Vec<u8>,

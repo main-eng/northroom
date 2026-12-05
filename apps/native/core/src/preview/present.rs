@@ -17,17 +17,34 @@ pub(crate) unsafe fn layer_surface(
         .map_err(|cause| cause.to_string())
 }
 
+/// A `size` picture's size once shown `turns` quarter turns round: its sides change places
+/// for an odd number. The same holds the other way, for the room a turned picture is given.
+pub fn shown_size(size: (u32, u32), turns: u8) -> (u32, u32) {
+    if turns % 2 == 1 {
+        (size.1, size.0)
+    } else {
+        size
+    }
+}
+
 pub struct PresentPass {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    /// The quarter turns clockwise the working texture is shown at.
+    turns: u8,
 }
 
 impl PresentPass {
-    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat) -> Self {
+    /// A pass that shows the working texture `turns` quarter turns clockwise, as a film whose
+    /// frames are stored on their side asks (`VideoSource::quarter_turns`).
+    pub fn new(device: &wgpu::Device, target: wgpu::TextureFormat, turns: u8) -> Self {
+        let turns = turns % 4;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("preview present"),
-            source: wgpu::ShaderSource::Wgsl(PRESENT_WGSL.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("const TURNS: u32 = {turns}u;\n{PRESENT_WGSL}").into(),
+            ),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("preview present"),
@@ -86,6 +103,7 @@ impl PresentPass {
             layout,
             pipeline,
             sampler,
+            turns,
         }
     }
 
@@ -107,7 +125,8 @@ impl PresentPass {
         })
     }
 
-    /// Records the working texture into `target`, fitted inside it with black bars.
+    /// Records the working texture, `source_size` as stored, into `target`, turned and fitted
+    /// inside it with black bars.
     pub fn draw(
         &self,
         commands: &mut wgpu::CommandEncoder,
@@ -116,6 +135,7 @@ impl PresentPass {
         target_size: (u32, u32),
         source_size: (u32, u32),
     ) {
+        let source_size = shown_size(source_size, self.turns);
         let (target_width, target_height) = (target_size.0 as f32, target_size.1 as f32);
         let scale = (target_width / source_size.0 as f32).min(target_height / source_size.1 as f32);
         let (width, height) = (source_size.0 as f32 * scale, source_size.1 as f32 * scale);

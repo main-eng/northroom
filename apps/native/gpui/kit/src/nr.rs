@@ -6,6 +6,8 @@ pub use northroom_core::ffi::*;
 pub use northroom_core::menus::ffi::*;
 pub use northroom_core::script::ffi::*;
 pub use northroom_core::sessions::ffi::*;
+pub use northroom_core::sheets::ffi::*;
+pub use northroom_core::source::ffi::*;
 pub use northroom_core::update::ffi::*;
 pub use northroom_core::window::ffi::*;
 pub use northroom_core::window::tiles::*;

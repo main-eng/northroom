@@ -402,6 +402,8 @@ struct Reader<'a> {
     styles: Styles,
     lists: Lists,
     pictures: Vec<Source>,
+    /// The part the body is read from, which its runs' text stands in.
+    part: std::sync::Arc<str>,
 }
 
 /// A paragraph being read: its runs, and the pictures and page breaks found among them.
@@ -413,6 +415,7 @@ struct Gathered {
 
 fn run_of(text: &str, look: &Look) -> Run {
     Run {
+        origin: None,
         text: text.to_owned(),
         size: look.size.unwrap_or(DEFAULT_SIZE_POINTS),
         bold: look.bold.unwrap_or(false),
@@ -480,7 +483,13 @@ impl Reader<'_> {
     /// One piece of a run, in order: text, a tab, a break, a picture.
     fn read_run_part(&mut self, part: &XmlElement, look: &Look, gathered: &mut Gathered) {
         match part.name.as_str() {
-            "t" => gathered.runs.push(run_of(&part.text, look)),
+            "t" => gathered.runs.push(Run {
+                origin: Some(super::Origin {
+                    part: self.part.clone(),
+                    at: part.inside.clone(),
+                }),
+                ..run_of(&part.text, look)
+            }),
             "tab" => gathered.runs.push(run_of(TAB, look)),
             "br" | "cr" if part.attribute("w:type") == Some("page") => {
                 gathered.after.push(Block::PageBreak);
@@ -511,8 +520,17 @@ impl Reader<'_> {
         for child in &holder.children {
             match child.name.as_str() {
                 "r" => self.read_run(child, look, gathered),
-                "hyperlink" | "ins" | "smartTag" | "fldSimple" | "sdtContent" | "customXml"
-                | "sdt" => self.gather(child, look, gathered),
+                "hyperlink" | "ins" | "smartTag" | "sdtContent" | "customXml" | "sdt" => {
+                    self.gather(child, look, gathered);
+                }
+                // A field's text is worked out by Word, so it is shown and not changed.
+                "fldSimple" => {
+                    let before = gathered.runs.len();
+                    self.gather(child, look, gathered);
+                    for run in &mut gathered.runs[before..] {
+                        run.origin = None;
+                    }
+                }
                 _ => {}
             }
         }
@@ -686,6 +704,7 @@ pub fn parse(bytes: &[u8]) -> Result<Flow> {
         styles,
         lists,
         pictures: Vec::new(),
+        part: path.into(),
     };
     let mut blocks = Vec::new();
     reader.read_blocks(body, &mut blocks);

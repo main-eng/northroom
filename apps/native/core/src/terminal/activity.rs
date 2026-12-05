@@ -29,7 +29,8 @@ impl Activity {
         Self::Ended,
     ];
 
-    fn named(name: &str) -> Option<Self> {
+    /// The activity a device reads as `name` (`remote::protocol::Session`).
+    pub(crate) fn named(name: &str) -> Option<Self> {
         Some(match name {
             "starting" => Self::Starting,
             "working" => Self::Working,

@@ -1,14 +1,16 @@
 //! The phone link while the app runs: one thread that takes what devices send, answers by the
 //! rules (`service`) against the app's own terminals, and a few times a second sends each device
-//! what changed.
+//! what changed. Devices come in two ways: dialled by key (`northroom_link::Host`), and through
+//! this computer's own socket (`northroom_link::local`), which is how another computer reaches
+//! it over SSH.
 
 use crate::deck::{Deck, Kind};
 use crate::remote::devices::{Devices, Key, FILE};
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Item, Listing, Piece, Pressed, Tell};
+use crate::remote::protocol::{Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
 use crate::remote::screen::Screen;
-use crate::remote::service::{Desk, Out, Service, Sink};
+use crate::remote::service::{Desk, Ends, Out, Service, Sink};
 use crate::remote::tables::{Head, Row};
 use crate::sessions::Running;
 use crate::sheets::layout::Table;
@@ -17,8 +19,9 @@ use crate::terminal::input::Modifiers;
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How often connected devices are sent what changed.
@@ -171,8 +174,8 @@ impl Desk for AppDesk {
         crate::sessions::ffi::running_for_devices()
     }
 
-    fn start(&self) -> Option<String> {
-        crate::ffi::start_unshown_session()
+    fn start(&self, folder: Option<&str>) -> Option<String> {
+        crate::ffi::start_unshown_session(folder)
     }
 
     fn screen(&self, session: &str) -> Option<Screen> {
@@ -230,10 +233,19 @@ impl Desk for AppDesk {
             let workspace = columns.workspace();
             let name = workspace.folder_title(&location).ok()?;
             let entries = workspace.all_contents(&location).ok()?;
-            Some(Listing {
-                name,
-                items: entries.iter().map(Item::of).collect(),
-            })
+            let items = entries
+                .iter()
+                .map(|entry| Item {
+                    // When each file was written, so a computer that keeps a copy of one
+                    // sees it change.
+                    changed: workspace
+                        .listed_path(&entry.id)
+                        .and_then(Stamp::of)
+                        .map(|stamp| stamp.changed),
+                    ..Item::of(entry)
+                })
+                .collect();
+            Some(Listing { name, items })
         })?
     }
 
@@ -303,6 +315,92 @@ impl Desk for AppDesk {
             terminal.scroll_lines(lines);
         }
     }
+
+    fn end(&self, session: &str) {
+        crate::ffi::end_session(session);
+        // The sessions lists lost a row off the shell's thread.
+        crate::notify_changed();
+    }
+
+    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
+        let path = writable_path(file)?;
+        match write_piece(&path, from, bytes, ends) {
+            Ok(wrote) => Some(wrote),
+            Err(error) => {
+                eprintln!("a device's write of {} failed: {error}", path.display());
+                None
+            }
+        }
+    }
+}
+
+/// The largest file a device may write.
+const WRITE_MOST_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The path of the drive's file `file` when it is a file that may be changed: one in the
+/// drive that the system does not protect.
+fn writable_path(file: &str) -> Option<PathBuf> {
+    crate::ffi::with_columns(|columns| {
+        let path = columns.workspace().path_of(file).ok()?;
+        let free = path.is_file() && columns.workspace().protection_of(&path).is_none();
+        free.then_some(path)
+    })?
+}
+
+/// Where the pieces of a file being written wait, beside it and hidden, until the last.
+fn waiting_path(path: &Path) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.nrwrite"))
+}
+
+/// Takes the piece of the file at `path` that starts at byte `from`. The pieces wait beside
+/// the file and take its place together after the last (`ends`), so the file is never half
+/// written, unless the file is no longer as `ends` says it was, which leaves it as it is.
+pub(crate) fn write_piece(
+    path: &Path,
+    from: u64,
+    bytes: &[u8],
+    ends: Option<Ends>,
+) -> std::io::Result<Wrote> {
+    use std::io::Write;
+    let waiting = waiting_path(path);
+    let mut options = std::fs::OpenOptions::new();
+    if from == 0 {
+        options.write(true).create(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let taken = (|| {
+        let mut out = options.open(&waiting)?;
+        let held = out.metadata()?.len();
+        if held != from || from + bytes.len() as u64 > WRITE_MOST_BYTES {
+            return Err(std::io::Error::other(
+                "a piece out of place, or past the limit",
+            ));
+        }
+        out.write_all(bytes)?;
+        let Some(ends) = ends else {
+            return Ok(Wrote::More);
+        };
+        let gone = || std::io::Error::other("the file is gone");
+        let now = Stamp::of(path).ok_or_else(gone)?;
+        if ends.was.is_some_and(|was| was != now) {
+            drop(out);
+            std::fs::remove_file(&waiting)?;
+            return Ok(Wrote::Kept(now));
+        }
+        out.sync_all()?;
+        // The file keeps who may read and run it.
+        if let Ok(details) = std::fs::metadata(path) {
+            std::fs::set_permissions(&waiting, details.permissions())?;
+        }
+        std::fs::rename(&waiting, path)?;
+        Stamp::of(path).map(Wrote::Done).ok_or_else(gone)
+    })();
+    if taken.is_err() {
+        let _ = std::fs::remove_file(&waiting);
+    }
+    taken
 }
 
 /// Up to `length` bytes of the file at `path` from byte `from`, and the file's size. A folder
@@ -337,15 +435,61 @@ pub fn relays_of(settings: &serde_json::Map<String, serde_json::Value>) -> Relay
     }
 }
 
-/// A running phone link. Dropping it ends every device's link: the serving thread sees it is
-/// the host's last holder and lets the host go.
+/// The socket in the app's folder that a program of this computer's own person connects to
+/// (`northroom_link::local`): how another computer comes in over a connection the person made,
+/// such as SSH (`remote::host`).
+pub const SOCKET: &str = "host.sock";
+
+/// What carries the link's messages: the host that devices dial by key, once any may, and this
+/// computer's own socket, where it listens at one.
+#[derive(Default)]
+struct Carriers {
+    host: OnceLock<Host>,
+    #[cfg(unix)]
+    local: Option<northroom_link::local::Local>,
+}
+
+impl Carriers {
+    fn send(&self, link: u64, bytes: Vec<u8>) {
+        #[cfg(unix)]
+        if northroom_link::local::is_local(link) {
+            if let Some(local) = &self.local {
+                local.send(link, bytes);
+            }
+            return;
+        }
+        if let Some(host) = self.host.get() {
+            host.send(link, bytes);
+        }
+    }
+
+    fn close(&self, link: u64) {
+        #[cfg(unix)]
+        if northroom_link::local::is_local(link) {
+            if let Some(local) = &self.local {
+                local.close(link);
+            }
+            return;
+        }
+        if let Some(host) = self.host.get() {
+            host.close(link);
+        }
+    }
+}
+
+/// A running link. Dropping it ends every device's link: the serving thread sees it is the
+/// carriers' last holder and lets them go.
 pub struct Link {
-    host: Arc<Host>,
+    carriers: Arc<Carriers>,
     service: Arc<Mutex<Service>>,
+    /// Where a host started later reports what happens on its links.
+    events: Sender<Event>,
+    /// This computer's key as a host.
+    secret: [u8; 32],
     /// This computer's name, as a pairing link gives it.
     name: String,
     /// Whether the host listens at a relay, which a pairing link then waits for.
-    relayed: bool,
+    relayed: AtomicBool,
 }
 
 impl Link {
@@ -357,72 +501,128 @@ impl Link {
         name: String,
         desk: impl Desk + Send + 'static,
     ) -> Result<Self, northroom_link::Error> {
+        let link = Self::open(folder, None, name, desk)?;
+        link.listen(relays)?;
+        Ok(link)
+    }
+
+    /// Opens the link for the devices kept in `folder`, serving the terminals of `desk` to
+    /// whoever connects at `socket`, this computer's own. No device can dial it by key until
+    /// `listen`: a computer nobody paired listens to no network.
+    pub fn open(
+        folder: &Path,
+        socket: Option<&Path>,
+        name: String,
+        desk: impl Desk + Send + 'static,
+    ) -> Result<Self, northroom_link::Error> {
         let devices = Devices::open(&folder.join(FILE), || Secret::generate().to_bytes());
-        let secret = Secret::from_bytes(&devices.secret());
+        let secret = devices.secret();
         let (events, happened) = std::sync::mpsc::channel();
-        let relayed = relays != Relays::None;
-        let host = Arc::new(Host::start(secret, relays, events)?);
+        let carriers = Arc::new(Carriers {
+            host: OnceLock::new(),
+            #[cfg(unix)]
+            local: socket.and_then(|socket| listen_here(socket, &events)),
+        });
+        #[cfg(not(unix))]
+        let _ = socket;
         let mut service = Service::new(name.clone(), devices);
         // A followed session's output goes out as it is written, not with the answers. The
-        // hold on the host is weak, so it does not keep the link alive.
-        let carrying = Arc::downgrade(&host);
+        // hold on the carriers is weak, so it does not keep the link alive.
+        let carrying = Arc::downgrade(&carriers);
         service.carried_by(Arc::new(move |link, tell: Tell| {
-            if let Some(host) = carrying.upgrade() {
-                host.send(link, tell.encoded());
+            if let Some(carriers) = carrying.upgrade() {
+                carriers.send(link, tell.encoded());
             }
         }));
         let service = Arc::new(Mutex::new(service));
-        let (serving, served) = (Arc::clone(&host), Arc::clone(&service));
+        let (serving, served) = (Arc::clone(&carriers), Arc::clone(&service));
         // The thread is left to itself: it ends within `CHANGES_EVERY` of this link's drop.
         std::thread::Builder::new()
             .name("northroom-phone-link".to_owned())
             .spawn(move || serve(&serving, &served, &happened, &desk))
             .map_err(|failed| northroom_link::Error(failed.to_string()))?;
         Ok(Self {
-            host,
+            carriers,
             service,
+            events,
+            secret,
             name,
-            relayed,
+            relayed: AtomicBool::new(false),
         })
     }
 
-    /// The app's own link: its devices are kept in the app's folder and its terminals are the
-    /// running sessions.
-    pub fn start_for_app() -> Result<Self, northroom_link::Error> {
+    /// Lets devices dial this computer by its key, through `relays` where their networks need
+    /// one. Nothing changes when they already can.
+    pub fn listen(&self, relays: Relays) -> Result<(), northroom_link::Error> {
+        if self.carriers.host.get().is_some() {
+            return Ok(());
+        }
+        let relayed = relays != Relays::None;
+        let secret = Secret::from_bytes(&self.secret);
+        let host = Host::start(secret, relays, self.events.clone())?;
+        // Another thread may have started one meanwhile: that one stays, and this one stops.
+        if self.carriers.host.set(host).is_ok() {
+            self.relayed.store(relayed, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Whether this computer's own socket is listened at.
+    pub fn listens_here(&self) -> bool {
+        #[cfg(unix)]
+        return self.carriers.local.is_some();
+        #[cfg(not(unix))]
+        false
+    }
+
+    /// The app's own link: its devices are kept in the app's folder, its terminals are the
+    /// running sessions, and its socket is in the app's folder too.
+    pub fn open_for_app() -> Result<Self, northroom_link::Error> {
         let paths = crate::paths::get();
-        let settings = crate::settings::file::read(&paths.settings_file).unwrap_or_default();
-        Self::start(
+        Self::open(
             &paths.support,
-            relays_of(&settings),
+            Some(&paths.support.join(SOCKET)),
             computer_name(),
             AppDesk::default(),
         )
     }
 
+    /// Lets devices dial the app's link by key, through the relays the person's settings
+    /// choose.
+    pub fn listen_for_app(&self) -> Result<(), northroom_link::Error> {
+        let paths = crate::paths::get();
+        let settings = crate::settings::file::read(&paths.settings_file).unwrap_or_default();
+        self.listen(relays_of(&settings))
+    }
+
     /// A pairing link to show as a QR code, good for `pairing::OFFER_LASTS`. It replaces any
-    /// shown before.
-    pub fn invite(&self) -> String {
+    /// shown before. `None` before `listen`.
+    pub fn invite(&self) -> Option<String> {
+        let address = self.address_with_relay()?;
         let code = self.service.relock().offer(Instant::now());
-        let address = self.address_with_relay();
-        Invite {
-            key: address.key,
-            code,
-            host: self.name.clone(),
-            relay: address.relay,
-            direct: address.direct,
-        }
-        .link()
+        Some(
+            Invite {
+                key: address.key,
+                code,
+                host: self.name.clone(),
+                relay: address.relay,
+                direct: address.direct,
+            }
+            .link(),
+        )
     }
 
     /// Where the host is, waiting up to `RELAY_WAIT` for it to reach its relay just after it
     /// started: a link without the relay only works on this computer's own network.
-    fn address_with_relay(&self) -> northroom_link::Address {
+    fn address_with_relay(&self) -> Option<northroom_link::Address> {
+        let host = self.carriers.host.get()?;
+        let relayed = self.relayed.load(Ordering::Relaxed);
         let asked = Instant::now();
         loop {
-            let address = self.host.address();
-            let ready = !self.relayed || address.relay.is_some();
+            let address = host.address();
+            let ready = !relayed || address.relay.is_some();
             if ready || asked.elapsed() >= RELAY_WAIT {
-                return address;
+                return Some(address);
             }
             std::thread::sleep(RELAY_ASKED_EVERY);
         }
@@ -457,16 +657,29 @@ impl Link {
     /// Forgets the device with `key` and ends its links.
     pub fn forget(&self, key: &Key, desk: &dyn Desk) -> std::io::Result<()> {
         let out = self.service.relock().forget(key, desk)?;
-        send(&self.host, out);
+        send(&self.carriers, out);
         Ok(())
     }
 }
 
-fn send(host: &Host, out: Vec<Out>) {
+/// Listens at this computer's own `socket`, or says in the log why not: the path is too long
+/// for a socket, or another Northroom already listens there.
+#[cfg(unix)]
+fn listen_here(socket: &Path, events: &Sender<Event>) -> Option<northroom_link::local::Local> {
+    match northroom_link::local::Local::start(socket, events.clone()) {
+        Ok(local) => Some(local),
+        Err(failed) => {
+            eprintln!("phone link\tthis computer's own socket is not listened at: {failed}");
+            None
+        }
+    }
+}
+
+fn send(carriers: &Carriers, out: Vec<Out>) {
     for out in out {
         match out {
-            Out::Tell(link, tell) => host.send(link, tell.encoded()),
-            Out::Close(link) => host.close(link),
+            Out::Tell(link, tell) => carriers.send(link, tell.encoded()),
+            Out::Close(link) => carriers.close(link),
         }
     }
 }
@@ -488,6 +701,10 @@ fn answer_by_rules(service: &mut Service, event: Event, desk: &dyn Desk) -> Vec<
             service.opened(link, peer);
             Vec::new()
         }
+        Event::OpenedHere { link } => {
+            service.opened_here(link);
+            Vec::new()
+        }
         Event::Message { link, bytes } => service.message(link, &bytes, desk, Instant::now()),
         Event::Closed { link } => {
             service.closed(link, desk);
@@ -498,11 +715,17 @@ fn answer_by_rules(service: &mut Service, event: Event, desk: &dyn Desk) -> Vec<
 
 /// Serves devices until the link is dropped: answers each event as it comes, and between them
 /// sends what changed. With no device connected it only waits.
-fn serve(host: &Arc<Host>, service: &Mutex<Service>, happened: &Receiver<Event>, desk: &dyn Desk) {
-    // The loop's own hold on the host must not keep it alive: it ends when `Link` drops its one.
-    while Arc::strong_count(host) > 1 {
+fn serve(
+    carriers: &Arc<Carriers>,
+    service: &Mutex<Service>,
+    happened: &Receiver<Event>,
+    desk: &dyn Desk,
+) {
+    // The loop's own hold on the carriers must not keep them alive: it ends when `Link` drops
+    // its one.
+    while Arc::strong_count(carriers) > 1 {
         match happened.recv_timeout(CHANGES_EVERY) {
-            Ok(event) => send(host, answer(service, event, desk)),
+            Ok(event) => send(carriers, answer(service, event, desk)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -514,7 +737,7 @@ fn serve(host: &Arc<Host>, service: &Mutex<Service>, happened: &Receiver<Event>,
                 Vec::new()
             }
         };
-        send(host, changed);
+        send(carriers, changed);
     }
 }
 

@@ -53,6 +53,17 @@ impl Turn {
         }
     }
 
+    /// The quarter turns clockwise a player shows the stored frames at (`VideoSource::
+    /// quarter_turns`); none for a mirrored stream, which the player shows as stored.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(super) fn shown_quarter_turns(self) -> u8 {
+        if self.mirrored {
+            0
+        } else {
+            self.quarter_turns % 4
+        }
+    }
+
     /// A `width` by `height` picture's size once turned.
     pub(super) fn shown_size(self, width: u32, height: u32) -> (u32, u32) {
         if self.quarter_turns % 2 == 1 {

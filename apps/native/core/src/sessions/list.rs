@@ -1,0 +1,181 @@
+//! The sidebar's sessions list, under the tree: everything there is to do with sessions, with
+//! nothing to open first. Its first row starts a session. Under it come the open sessions, the
+//! ones that need the person first (`sessions::listed`), then the recent conversations that
+//! are not running, under their heading, then each paired computer under its name with the
+//! row that starts a terminal there and the sessions running there.
+//!
+//! A row that is not an open session is a sessions menu entry (`menus::Entry`): a press runs
+//! its id and its X runs what ends it, as choosing it in a menu does (`menus::ffi`).
+
+use crate::glyph::Glyph;
+use crate::menus::{Entry, Kind as EntryKind};
+use crate::window::{SESSIONS_INSET, SESSION_ROW_HEIGHT};
+
+/// What a row of the list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Starts a session with what was started last; a right click lists what it can start.
+    Start,
+    /// An open session: a press shows it, and it is selected with others.
+    Session,
+    /// Words over the rows after it, which take no press.
+    Heading,
+    /// A sessions menu entry: a recent conversation, or a paired computer's row.
+    Entry,
+}
+
+/// A row of the sidebar's sessions list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub kind: Kind,
+    /// An open session's terminal file; empty for any other row.
+    pub id: String,
+    /// The sessions menu entry a press runs; empty for a heading and for the row that starts a
+    /// session, which the shell runs as the menu bar's.
+    pub entry: String,
+    /// The sessions menu entry its X runs; empty for a row with no X.
+    pub ends: String,
+    /// What it says: a session's task or name, as on its tab (`sessions::heading_of`).
+    pub words: String,
+    /// The glyph in its slot, for a row with no mark.
+    pub glyph: Option<Glyph>,
+    /// The name of its agent's mark among the app's pictures; empty for none.
+    pub logo: &'static str,
+    /// What an open session is doing, as a row's `terminal::activity` number; 0 for any other.
+    pub activity: u32,
+    /// The active tab shows it.
+    pub shown: bool,
+    /// Drawn in the muted colour: not something running here now.
+    pub quiet: bool,
+    /// How many open folders it is inside, for a row of another computer's drive; 0 for any
+    /// other. The row is drawn that many steps in.
+    pub depth: u32,
+}
+
+impl Row {
+    fn plain(kind: Kind, words: &str) -> Self {
+        Self {
+            kind,
+            id: String::new(),
+            entry: String::new(),
+            ends: String::new(),
+            words: words.to_owned(),
+            glyph: None,
+            logo: "",
+            activity: 0,
+            shown: false,
+            quiet: false,
+            depth: 0,
+        }
+    }
+
+    /// The row that starts a session, saying `words`.
+    pub fn start(words: &str) -> Self {
+        Self {
+            glyph: Some(Glyph::Plus),
+            ..Self::plain(Kind::Start, words)
+        }
+    }
+
+    /// The row of the open session of terminal file `id`, saying `words`. Its X ends it
+    /// (`ends`).
+    pub fn session(id: &str, words: String, ends: String) -> Self {
+        Self {
+            id: id.to_owned(),
+            words,
+            ends,
+            ..Self::plain(Kind::Session, "")
+        }
+    }
+
+    /// The row of sessions menu entry `entry`: a label is a heading, anything else runs the
+    /// entry. `logo` is the mark of the agent it would run, or empty.
+    pub fn of(entry: &Entry, logo: &'static str) -> Self {
+        let kind = match entry.kind {
+            EntryKind::Label => Kind::Heading,
+            EntryKind::Item | EntryKind::Separator => Kind::Entry,
+        };
+        Self {
+            entry: entry.id.clone(),
+            ends: entry.ends.clone(),
+            glyph: entry.icon,
+            logo,
+            quiet: true,
+            ..Self::plain(kind, &entry.title)
+        }
+    }
+}
+
+/// The list's rows: the one that starts a session, the open `sessions`, then the `others`
+/// (the recent conversations and the paired computers, each under its heading).
+pub fn rows(start: Row, sessions: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
+    let mut rows = vec![start];
+    rows.extend(sessions);
+    rows.extend(others);
+    rows
+}
+
+/// How far under the list's top row `row` of `rows` starts, the inset above the first one
+/// included; with `row` past the last, where the rows end.
+pub fn top_of(rows: &[Row], row: usize) -> f64 {
+    SESSIONS_INSET + row.min(rows.len()) as f64 * SESSION_ROW_HEIGHT
+}
+
+/// How tall `rows` are with the insets above and below them; nothing with no rows
+/// (`window::sessions_list_height`).
+pub fn height(rows: &[Row]) -> f64 {
+    if rows.is_empty() {
+        0.0
+    } else {
+        top_of(rows, rows.len()) + SESSIONS_INSET
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_starts_a_session_then_lists_the_open_ones_and_what_can_be_opened() {
+        let recent = [
+            Entry::label("Recent"),
+            Entry::item("recent:c1", "Fix the build")
+                .detail("Drive · 2h")
+                .ending("forget-recent:c1"),
+        ];
+        let listed = rows(
+            Row::start("New session"),
+            vec![Row::session(
+                "t1",
+                "Write the tests".to_owned(),
+                "end-session:t1".to_owned(),
+            )],
+            recent.iter().map(|entry| Row::of(entry, "codex")).collect(),
+        );
+        let said: Vec<(Kind, &str)> = listed
+            .iter()
+            .map(|row| (row.kind, row.words.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Kind::Start, "New session"),
+                (Kind::Session, "Write the tests"),
+                (Kind::Heading, "Recent"),
+                (Kind::Entry, "Fix the build"),
+            ]
+        );
+        // Only an open session has a terminal file; the others run a menu entry.
+        assert_eq!(listed[0].glyph, Some(Glyph::Plus));
+        assert_eq!((listed[1].id.as_str(), listed[1].quiet), ("t1", false));
+        assert_eq!(listed[1].ends, "end-session:t1");
+        let conversation = &listed[3];
+        assert_eq!(conversation.entry, "recent:c1");
+        assert_eq!(conversation.ends, "forget-recent:c1");
+        assert_eq!((conversation.logo, conversation.quiet), ("codex", true));
+        assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 62.0));
+        assert_eq!((height(&listed), height(&[])), (124.0, 0.0));
+        // With nothing open the row that starts a session is still there.
+        assert_eq!(rows(Row::start("New session"), vec![], vec![]).len(), 1);
+    }
+}

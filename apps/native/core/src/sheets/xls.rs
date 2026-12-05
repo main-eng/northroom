@@ -6,11 +6,11 @@
 //! Left out: Excel 5 and older (BIFF5 and before), fills, colours, merged cells, charts and
 //! pictures, as in `workbook.rs`.
 
-use crate::compound::Compound;
+use crate::compound::{Compound, Patch};
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
 use crate::sheets::workbook::{
-    built_in_format, format_number, place_at, DateSystem, Result, WorkbookError, COLUMN_LIMIT,
-    ROW_LIMIT,
+    built_in_format, format_number, is_date_code, place_at, DateSystem, Result, WorkbookError,
+    COLUMN_LIMIT, ROW_LIMIT,
 };
 
 /// Record types read.
@@ -476,6 +476,180 @@ fn read_sheet(stream: &[u8], listed: &Listed, globals: &Globals) -> Sheet {
     reading.finish(&listed.name)
 }
 
+// --- Changing a number in place (ADR-0015) --------------------------------------------------
+
+const FILE_PASSWORD: u16 = 0x002f;
+const FILE_SHARING: u16 = 0x005b;
+const WRITE_PROTECTION: u16 = 0x0086;
+const PIVOT_VIEW: u16 = 0x00b0;
+/// The protection records: the sheet's or workbook's, its windows', its objects', its scenarios'.
+const PROTECTIONS: [u16; 4] = [0x0012, 0x0019, 0x0063, 0x00dd];
+/// A BOF record's kind for a chart.
+const CHART: u16 = 0x0020;
+/// The stream of a compound file that holds the workbook.
+const WORKBOOK: &str = "Workbook";
+
+/// Whether a number of the workbook stream can be changed and the rest still be true: no
+/// formula, chart or pivot table shows a value worked out from the cells, and the workbook is
+/// not encrypted, shared for writing by password or protected.
+fn takes_changes(stream: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 4 <= stream.len() {
+        let (kind, length) = (u16_at(stream, at), usize::from(u16_at(stream, at + 2)));
+        let Some(data) = stream.get(at + 4..at + 4 + length) else {
+            return false;
+        };
+        let refuses = match kind {
+            FORMULA | FILE_PASSWORD | FILE_SHARING | WRITE_PROTECTION | PIVOT_VIEW => true,
+            BOF => u16_at(data, 2) == CHART,
+            protection if PROTECTIONS.contains(&protection) => u16_at(data, 0) != 0,
+            _ => false,
+        };
+        if refuses {
+            return false;
+        }
+        at += 4 + length;
+    }
+    // A writer may pad the stream past its last record.
+    true
+}
+
+/// How a number is held in a cell record.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    /// Eight bytes: a double.
+    Double,
+    /// Four bytes: an RK value (`rk_value`).
+    Packed,
+}
+
+/// A number cell: where its value stands in the workbook stream, how, what it is, and whether
+/// its format shows it as a date.
+struct NumberAt {
+    at: usize,
+    held: Held,
+    value: f64,
+    dated: bool,
+}
+
+/// The number cell at `row`, `column` of the sheet `listed`.
+fn number_at(
+    stream: &[u8],
+    globals: &Globals,
+    listed: &Listed,
+    row: usize,
+    column: usize,
+) -> Option<NumberAt> {
+    let found = records(stream, listed.start);
+    let (at, held, format) = found.iter().skip(1).find_map(|record| {
+        let data = record.data();
+        // A record's data is a slice of the stream.
+        let start = data.as_ptr() as usize - stream.as_ptr() as usize;
+        let here = usize::from(u16_at(data, 0)) == row;
+        let first = usize::from(u16_at(data, 2));
+        match record.kind {
+            NUMBER if here && first == column && data.len() >= 14 => {
+                Some((start + 6, Held::Double, u16_at(data, 4)))
+            }
+            RK if here && first == column && data.len() >= 10 => {
+                Some((start + 6, Held::Packed, u16_at(data, 4)))
+            }
+            MULTIPLE_RK if here && column >= first => {
+                let index = column - first;
+                let count = data.len().saturating_sub(6) / 6;
+                let at = 4 + index * 6;
+                (index < count).then(|| (start + at + 2, Held::Packed, u16_at(data, at)))
+            }
+            _ => None,
+        }
+    })?;
+    let value = match held {
+        Held::Double => f64_at(stream, at),
+        Held::Packed => rk_value(u32_at(stream, at)),
+    };
+    Some(NumberAt {
+        at,
+        held,
+        value,
+        dated: is_date_code(&globals.look(format).0),
+    })
+}
+
+/// `number` as an RK value, when one holds it exactly: an integer of 30 bits, hundredths of
+/// one, or a double whose low 34 bits are clear.
+fn packed(number: f64) -> Option<u32> {
+    const LIMIT: f64 = 536_870_912.0;
+    let whole = |value: f64, flag: u32| {
+        (value.fract() == 0.0 && (-LIMIT..LIMIT).contains(&value))
+            .then_some(((value as i32) << 2) as u32 | flag)
+    };
+    let bits = number.to_bits();
+    let top = (bits & 0x3_ffff_ffff == 0).then_some((bits >> 32) as u32);
+    [whole(number, 2), whole(number * 100.0, 3), top]
+        .into_iter()
+        .flatten()
+        .find(|rk| rk_value(*rk).to_bits() == bits)
+}
+
+/// The number the cell at `row`, `column` of shown sheet `sheet` holds, as it is typed over.
+/// `None` when the cell takes no change: the workbook takes none (`takes_changes`), or the
+/// cell is not a number, or is shown as a date. A cell of text stands in a table of strings
+/// the whole workbook shares, whose places are counted through the file, so it is shown.
+pub fn cell_number(bytes: &[u8], sheet: usize, row: usize, column: usize) -> Option<String> {
+    let compound = Compound::open(bytes).ok()?;
+    let stream = compound.stream(WORKBOOK).ok()??;
+    let globals = Globals::read(&stream).ok()?;
+    let listed = globals.sheets.get(sheet)?;
+    let cell = number_at(&stream, &globals, listed, row, column)?;
+    (takes_changes(&stream) && !cell.dated).then(|| cell.value.to_string())
+}
+
+/// The change that makes the cell at `row`, `column` of shown sheet `sheet` hold the number
+/// `value` is typed as. `None` when nothing changes: the cell takes no change (`cell_number`),
+/// `value` is not a number or one the cell's record cannot hold, the cell already holds it,
+/// or the file would not read back as the same sheets with that one cell changed.
+pub fn set_number(
+    bytes: &[u8],
+    sheet: usize,
+    row: usize,
+    column: usize,
+    value: &str,
+) -> Option<Patch> {
+    cell_number(bytes, sheet, row, column)?;
+    let number = crate::sheets::workbook_edit::number_of(value)?;
+    let compound = Compound::open(bytes).ok()?;
+    let stream = compound.stream(WORKBOOK).ok()??;
+    let globals = Globals::read(&stream).ok()?;
+    let cell = number_at(&stream, &globals, globals.sheets.get(sheet)?, row, column)?;
+    let patch = match cell.held {
+        Held::Double => compound.patch(WORKBOOK, cell.at, &number.to_le_bytes()),
+        Held::Packed => compound.patch(WORKBOOK, cell.at, &packed(number)?.to_le_bytes()),
+    }
+    .filter(|patch| !patch.is_empty())?;
+    let after = patch.applied(bytes)?;
+    let (before, changed) = (parse(bytes).ok()?, parse(&after).ok()?);
+    let texts = |workbook: &Workbook, skipped: bool| -> Vec<Option<String>> {
+        let mut cells = Vec::new();
+        for (index, held) in workbook.sheets.iter().enumerate() {
+            cells.push(Some(format!("{}:{}", held.name, held.rows.len())));
+            for (at_row, cells_of) in held.rows.iter().enumerate() {
+                for (at_column, cell) in cells_of.iter().enumerate() {
+                    let this = (index, at_row, at_column) == (sheet, row, column);
+                    cells.push(
+                        cell.as_ref()
+                            .filter(|_| !(this && skipped))
+                            .map(|cell| cell.text.clone()),
+                    );
+                }
+                cells.push(None);
+            }
+        }
+        cells
+    };
+    let read_back = cell_number(&after, sheet, row, column) == Some(number.to_string());
+    (read_back && texts(&before, true) == texts(&changed, true)).then_some(patch)
+}
+
 /// Reads an Excel 97–2003 workbook held in memory.
 pub fn parse(bytes: &[u8]) -> Result<Workbook> {
     let compound = Compound::open(bytes).map_err(|error| WorkbookError(error.0))?;
@@ -523,5 +697,11 @@ mod tests {
         assert_eq!(strings.rich(), "abcd");
         assert_eq!(short_string(&[3, 0, b'x', b'y', b'z'], 0, false), "xyz");
         assert_eq!(error_text(0x07), "#DIV/0!");
+        for number in [0.0, 42.0, -7.0, 12.34, 0.5, 536_870_911.0, -536_870_912.0] {
+            assert_eq!(packed(number).map(rk_value), Some(number), "{number}");
+        }
+        // Too large for 30 bits, and a double that needs all its bits.
+        assert_eq!(packed(536_870_912.5), None);
+        assert_eq!(packed(0.1 + 0.2), None);
     }
 }

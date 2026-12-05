@@ -726,6 +726,20 @@ fn read_text_preview(path: &Path, length_bytes: u64) -> FileRead {
     }
 }
 
+/// The text of `path` whatever its name, when it is small enough, NUL-free and valid UTF-8:
+/// what a file shown another way (a page, a picture, a table) says as its source.
+pub fn read_raw_text(path: &Path) -> Option<String> {
+    let stat = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
+    match read_text_preview(path, stat.len()) {
+        FileRead::Text(text) | FileRead::Html(text) => Some(text),
+        FileRead::Media(_)
+        | FileRead::Workbook
+        | FileRead::Deck
+        | FileRead::Database(_)
+        | FileRead::External => None,
+    }
+}
+
 /// The text of `path` when it opens as text (`FileRead::Text` or `Html`): at most
 /// `TEXT_PREVIEW_MAX_BYTES`, NUL-free, valid UTF-8, and not a PDF, media or workbook by name.
 pub fn read_text_file(path: &Path) -> Option<String> {
@@ -744,9 +758,9 @@ pub fn read_text_file(path: &Path) -> Option<String> {
 pub enum TextForm {
     /// Verbatim monospace text: source code and every name not listed below.
     Source,
-    /// `.txt` and `.text`: a read-only page titled by the file name without extension, with a
-    /// paragraph per block of lines between blank lines.
-    PlainPage,
+    /// `.txt` and `.text`: writing, shown verbatim like source with its long lines wrapped to
+    /// the view.
+    Prose,
     /// `.csv` and `.tsv`: a table.
     Table,
 }
@@ -756,18 +770,9 @@ pub enum TextForm {
 pub fn text_form(name: &str) -> TextForm {
     let extension = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
     match extension.as_str() {
-        "txt" | "text" => TextForm::PlainPage,
+        "txt" | "text" => TextForm::Prose,
         delimited if crate::sheets::spreadsheet::is_delimited(delimited) => TextForm::Table,
         _ => TextForm::Source,
-    }
-}
-
-/// A file name without extension, as a plain-text page is titled. A name whose only dot is
-/// leading keeps it.
-pub fn name_without_extension(name: &str) -> &str {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => &name[..dot],
-        _ => name,
     }
 }
 
@@ -1413,12 +1418,35 @@ impl Workspace {
         Ok(id)
     }
 
-    /// Replaces a listed text file's contents, keeping its name and id. Writes beside the file
-    /// and renames over it, so a crash leaves the old file intact.
+    /// Replaces a listed text file's contents, keeping its name and id (`write_bytes`).
     pub fn write_text(&mut self, id: &str, text: &str) -> DriveResult<()> {
+        self.write_bytes(id, text.as_bytes())
+    }
+
+    /// Replaces a listed file's contents, keeping its name and id. Writes beside the file and
+    /// renames over it, so a crash leaves the old file intact.
+    pub fn write_bytes(&mut self, id: &str, bytes: &[u8]) -> DriveResult<()> {
+        self.write_bytes_within(id, None, bytes)
+    }
+
+    /// Replaces the contents of a listed file, or of the file named `within` it when it is a
+    /// package folder, as `write_bytes` does.
+    pub fn write_bytes_within(
+        &mut self,
+        id: &str,
+        within: Option<&str>,
+        bytes: &[u8],
+    ) -> DriveResult<()> {
         let record = self.require_record(id)?;
+        if let Some(name) = within {
+            require_name(name)?;
+            let path = record.path.join(name);
+            let staged = path.with_extension("northroom-writing");
+            fs::write(&staged, bytes).map_err(|cause| io_error("write", &staged, &cause))?;
+            return fs::rename(&staged, &path).map_err(|cause| io_error("replace", &path, &cause));
+        }
         let staged = record.path.with_extension("northroom-writing");
-        fs::write(&staged, text).map_err(|cause| io_error("write", &staged, &cause))?;
+        fs::write(&staged, bytes).map_err(|cause| io_error("write", &staged, &cause))?;
         fs::rename(&staged, &record.path)
             .map_err(|cause| io_error("replace", &record.path, &cause))?;
         // The file has a new inode but is the same listed file.
@@ -1986,14 +2014,11 @@ mod tests {
     fn a_text_files_name_says_how_it_is_shown() {
         assert_eq!(text_form("main.rs"), TextForm::Source);
         assert_eq!(text_form("README"), TextForm::Source);
-        assert_eq!(text_form("notes.TXT"), TextForm::PlainPage);
-        assert_eq!(text_form("a.b.text"), TextForm::PlainPage);
+        assert_eq!(text_form("notes.TXT"), TextForm::Prose);
+        assert_eq!(text_form("a.b.text"), TextForm::Prose);
         assert_eq!(text_form("rows.csv"), TextForm::Table);
         assert_eq!(text_form("rows.tsv"), TextForm::Table);
         assert_eq!(text_form(".gitignore"), TextForm::Source);
-        assert_eq!(name_without_extension("A long name.txt"), "A long name");
-        assert_eq!(name_without_extension(".gitignore"), ".gitignore");
-        assert_eq!(name_without_extension("README"), "README");
     }
 
     #[test]

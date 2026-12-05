@@ -62,9 +62,9 @@ pub fn drive_commands(language: &str) -> Vec<Command> {
     ]
 }
 
-/// One command for each session in `running`, in the sessions menu's order, under the
+/// One command for each session in `running`, in the sessions list's order, under the
 /// "Sessions" heading: titled by the session's task or terminal name and then its folder, and
-/// found by its agent and terminal name too. Its id is its sessions menu row's
+/// found by its agent and terminal name too. Its id is its sessions menu entry's
 /// (`menus::session_entry_of`), and choosing it shows the session as that row does.
 pub fn session_commands(running: &[crate::sessions::Running], language: &str) -> Vec<Command> {
     let group = strings::text(language, key::PALETTE_GROUP_SESSIONS);
@@ -626,7 +626,7 @@ mod tests {
         ];
         assert!(session_commands(&[], "en").is_empty());
         let sessions = session_commands(&running, "en");
-        // In the sessions menu's order, each titled as its row and then its folder.
+        // In the sessions list's order, each titled as its row and then its folder.
         assert_eq!(
             sessions
                 .iter()

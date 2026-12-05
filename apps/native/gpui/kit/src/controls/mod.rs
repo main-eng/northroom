@@ -170,6 +170,17 @@ pub fn left_corners(radius: f32) -> gpui::Corners<Pixels> {
     }
 }
 
+/// A layer inside the `placed` element at `frame` for children that are `placed` at window
+/// frames of their own: it undoes the parent's offset, so each child is laid out, and takes
+/// the pointer, where it draws.
+pub fn at_window_frames(frame: Bounds<Pixels>) -> gpui::Div {
+    use gpui::Styled;
+    gpui::div()
+        .absolute()
+        .left(-frame.origin.x)
+        .top(-frame.origin.y)
+}
+
 /// The absolutely positioned element a control draws in, at its window frame.
 pub fn placed(
     id: &'static str,

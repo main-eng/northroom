@@ -1,7 +1,8 @@
 use super::*;
 use crate::remote::pages::{Drawn, Pages};
-use crate::remote::protocol::{Listing, Piece};
+use crate::remote::protocol::{Item, Listing, Piece, Stamp, Wrote};
 use crate::remote::screen::Run;
+use crate::remote::service::Ends;
 use crate::remote::tables::{Head, Row};
 use crate::terminal::activity::Activity;
 use northroom_link::{Address, Client};
@@ -15,10 +16,28 @@ pub(crate) struct OneTerminal {
     pub(crate) typed: Arc<Mutex<Vec<String>>>,
     /// The sizes it was fitted to, as "session columns x lines".
     pub(crate) fitted: Arc<Mutex<Vec<String>>>,
+    /// The sessions it was asked to end.
+    pub(crate) ended: Arc<Mutex<Vec<String>>>,
+    /// The folders it was asked to start a session in; empty for the top of its drive.
+    pub(crate) started_in: Arc<Mutex<Vec<String>>>,
+    /// What its page holds once it was written, and how many times it was.
+    pub(crate) page: Arc<Mutex<(Option<Vec<u8>>, u64)>>,
     following: Arc<Mutex<Vec<Sink>>>,
 }
 
 impl OneTerminal {
+    /// What its page holds.
+    pub(crate) fn page(&self) -> Vec<u8> {
+        let held = self.page.relock().0.clone();
+        held.unwrap_or_else(|| b"# Notes of the far machine\n".to_vec())
+    }
+
+    /// Something there writes `bytes` as the page.
+    pub(crate) fn rewrite(&self, bytes: &[u8]) {
+        let mut page = self.page.relock();
+        *page = (Some(bytes.to_vec()), page.1 + 1);
+    }
+
     /// The session writes `bytes`, as whoever follows it hears.
     pub(crate) fn writes(&self, bytes: &[u8]) {
         for sink in self.following.relock().iter() {
@@ -72,6 +91,26 @@ impl Desk for OneTerminal {
 
     fn scroll(&self, _session: &str, _lines: i32) {}
 
+    fn end(&self, session: &str) {
+        self.ended.relock().push(session.to_owned());
+    }
+
+    /// Only the page is written, whole in its one piece, while it is as the device says.
+    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
+        let (true, Some(ends)) = (file == "n1" && from == 0, ends) else {
+            return None;
+        };
+        let stamp = |desk: &Self| Stamp {
+            size: desk.page().len() as u64,
+            changed: 1000 + desk.page.relock().1,
+        };
+        if ends.was.is_some_and(|was| was != stamp(self)) {
+            return Some(Wrote::Kept(stamp(self)));
+        }
+        self.rewrite(bytes);
+        Some(Wrote::Done(stamp(self)))
+    }
+
     fn follow(&self, _session: &str, _follower: u64, sink: Sink) -> bool {
         sink(b"state");
         self.following.relock().push(sink);
@@ -88,7 +127,10 @@ impl Desk for OneTerminal {
             .push(String::from_utf8_lossy(bytes).into_owned());
     }
 
-    fn start(&self) -> Option<String> {
+    fn start(&self, folder: Option<&str>) -> Option<String> {
+        self.started_in
+            .relock()
+            .push(folder.unwrap_or_default().to_owned());
         None
     }
 
@@ -96,18 +138,43 @@ impl Desk for OneTerminal {
         self.typed.relock().push(text.to_owned());
     }
 
-    fn folder(&self, _folder: Option<&str>) -> Option<Listing> {
-        None
+    /// Its drive is "Work": the folder "site" with one file in it, and a page.
+    fn folder(&self, folder: Option<&str>) -> Option<Listing> {
+        let item = |id: &str, name: &str, kind: &'static str, extension: Option<&str>| Item {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+            size: (id == "n1").then(|| self.page().len() as u64),
+            extension: extension.map(str::to_owned),
+            changed: (id == "n1").then(|| 1000 + self.page.relock().1),
+        };
+        match folder {
+            None => Some(Listing {
+                name: "Work".to_owned(),
+                items: vec![
+                    item("f1", "site", "folder", None),
+                    item("n1", "Notes", "page", Some("md")),
+                ],
+            }),
+            Some("f1") => Some(Listing {
+                name: "site".to_owned(),
+                items: vec![item("h1", "index.html", "file", Some("html"))],
+            }),
+            Some(_) => None,
+        }
     }
 
-    fn read(
-        &self,
-        _file: &str,
-        _picture: Option<usize>,
-        _from: u64,
-        _length: usize,
-    ) -> Option<Piece> {
-        None
+    /// The page is its words; a piece is at most 4 bytes, so it takes several to read.
+    fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece> {
+        let whole = self.page();
+        if file != "n1" || picture.is_some() {
+            return None;
+        }
+        let rest = whole.get(from as usize..)?;
+        Some(Piece {
+            size: whole.len() as u64,
+            bytes: rest[..rest.len().min(length).min(4)].to_vec(),
+        })
     }
 
     fn pages(&self, _file: &str) -> Option<Pages> {
@@ -156,7 +223,7 @@ fn a_phone_pairs_from_the_link_then_watches_and_types_over_a_real_connection() {
     let folder = tempfile::tempdir().unwrap();
     let desk = OneTerminal::default();
     let link = Link::start(folder.path(), Relays::None, "Mac".to_owned(), desk.clone()).unwrap();
-    let invite = Invite::parse(&link.invite()).expect("the link reads back");
+    let invite = Invite::parse(&link.invite().unwrap()).expect("the link reads back");
     assert_eq!(invite.host, "Mac");
 
     let secret = Secret::generate();
@@ -205,7 +272,7 @@ fn a_device_without_the_code_is_turned_away_over_a_real_connection() {
     let folder = tempfile::tempdir().unwrap();
     let desk = OneTerminal::default();
     let link = Link::start(folder.path(), Relays::None, "Mac".to_owned(), desk.clone()).unwrap();
-    let invite = Invite::parse(&link.invite()).unwrap();
+    let invite = Invite::parse(&link.invite().unwrap()).unwrap();
 
     let stranger = phone(&invite, Secret::generate());
     ask(
@@ -249,4 +316,35 @@ fn the_settings_file_chooses_the_relay() {
         )),
         Relays::At("https://relay.example.com".to_owned())
     );
+}
+
+#[test]
+fn a_written_file_takes_all_its_pieces_at_once_and_only_while_it_is_as_it_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Notes.md");
+    std::fs::write(&path, "before").unwrap();
+    let was = Stamp::of(&path).unwrap();
+    let more = write_piece(&path, 0, b"Hello ", None).unwrap();
+    assert_eq!(more, Wrote::More);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
+    // A piece that does not follow the last is refused, and nothing waits any more.
+    assert!(write_piece(&path, 9, b"there", None).is_err());
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+
+    write_piece(&path, 0, b"Hello ", None).unwrap();
+    let ends = Some(Ends { was: Some(was) });
+    let Wrote::Done(stamp) = write_piece(&path, 6, b"there", ends).unwrap() else {
+        panic!("the file took its pieces");
+    };
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello there");
+    assert_eq!(stamp.size, 11);
+    // Told what the file was before that write, the next leaves it as it is.
+    let kept = write_piece(&path, 0, b"mine", ends).unwrap();
+    assert_eq!(kept, Wrote::Kept(Stamp::of(&path).unwrap()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello there");
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    // A file that is gone is not made.
+    let gone = folder.path().join("gone.md");
+    assert!(write_piece(&gone, 0, b"x", Some(Ends { was: None })).is_err());
+    assert!(!gone.exists());
 }

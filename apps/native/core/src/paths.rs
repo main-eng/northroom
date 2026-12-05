@@ -54,6 +54,32 @@ impl Bases {
             caches: library.join("Caches"),
         }
     }
+
+    /// Where Linux keeps them, as `variable` reads the environment: the XDG folders, or their
+    /// places under `home` when none is named.
+    pub fn linux(home: &Path, variable: impl Fn(&str) -> Option<String>) -> Self {
+        let base = |name: &str, under_home: &str| {
+            variable(name)
+                .filter(|value| !value.is_empty())
+                .map_or_else(|| home.join(under_home), PathBuf::from)
+        };
+        Self {
+            application_support: base("XDG_DATA_HOME", ".local/share"),
+            logs: base("XDG_STATE_HOME", ".local/state"),
+            caches: base("XDG_CACHE_HOME", ".cache"),
+        }
+    }
+
+    /// This system's, for a program no shell starts (`remote::host`): the same folders the
+    /// app's shell gives on a Mac and on Linux, so the app and the host keep one set of files.
+    pub fn here(variable: impl Fn(&str) -> Option<String>) -> Self {
+        let home = variable("HOME").map(PathBuf::from).unwrap_or_default();
+        if cfg!(target_os = "macos") {
+            Self::mac(&home)
+        } else {
+            Self::linux(&home, variable)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -173,6 +199,23 @@ pub fn get() -> Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_keeps_the_app_s_files_in_the_xdg_folders_or_their_places_under_home() {
+        let home = Path::new("/home/someone");
+        let unset = Bases::linux(home, |_| None);
+        assert_eq!(
+            unset.application_support,
+            Path::new("/home/someone/.local/share")
+        );
+        assert_eq!(unset.logs, Path::new("/home/someone/.local/state"));
+        assert_eq!(unset.caches, Path::new("/home/someone/.cache"));
+        let named = Bases::linux(home, |name| {
+            (name == "XDG_DATA_HOME").then(|| "/data".to_owned())
+        });
+        assert_eq!(named.application_support, Path::new("/data"));
+        assert_eq!(named.logs, Path::new("/home/someone/.local/state"));
+    }
 
     fn bases() -> Bases {
         Bases::mac(Path::new("/Users/someone"))

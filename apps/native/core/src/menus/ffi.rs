@@ -211,10 +211,13 @@ pub enum NrMenu {
     PageTable,
     /// A tab's menu (`menu_tab`).
     Tab,
-    /// The title bar sessions button's menu (`menu_sessions`).
+    /// The sessions list's entries (`sessions::list`), and the menu of its rows
+    /// (`menu_listed_sessions`).
     Sessions,
-    /// The title bar new-session button's menu (`menu_start_session`).
+    /// The new-session menu, of the sessions list's first row (`menu_start_session`).
     StartSession,
+    /// The menu of the title bar's space switcher (`menu_spaces`).
+    Spaces,
 }
 
 fn bar_state<'a>(
@@ -228,6 +231,9 @@ fn bar_state<'a>(
         folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
+        shown_as_text: crate::ffi::opened_as_text(),
+        text_is_details: crate::ffi::opened_names_details(),
+        turns: crate::ffi::opened_turns().is_some(),
         language: language(),
     }
 }
@@ -272,10 +278,36 @@ fn run_bar(command: BarCommand) -> Effect {
         }
         BarCommand::ChooseDrive => Effect::ChooseDrive,
         BarCommand::ConnectPhone => connect_phone(),
+        BarCommand::ConnectMachine => {
+            ask(Ask::AddMachine, menus::connect_machine_prompt(language()))
+        }
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
         BarCommand::ToggleSidebar => {
             with_columns(Columns::toggle_sidebar);
             Effect::Changed
+        }
+        BarCommand::ShowSpace(place) => {
+            let space = with_columns(|columns| match place {
+                Some(at) => columns.spaces().get(at).map(|space| Some(space.id.clone())),
+                None => Some(None),
+            })
+            .flatten();
+            // A key past the drive's last folder does nothing.
+            space.map_or(Effect::Nothing, |space| show_space(space.as_deref()))
+        }
+        BarCommand::ToggleSource => {
+            if crate::ffi::toggle_as_text() {
+                Effect::Changed
+            } else {
+                Effect::Nothing
+            }
+        }
+        BarCommand::Turn { clockwise } => {
+            if crate::ffi::turn_opened(clockwise) {
+                Effect::Refresh
+            } else {
+                Effect::Nothing
+            }
         }
         BarCommand::Reload => Effect::Refresh,
         BarCommand::ToggleHiddenFiles => {
@@ -342,7 +374,7 @@ fn started_running(outcome: Option<DriveResult<Option<String>>>, command: Option
 
 // MARK: What a new session starts with
 
-/// The rows of the new-session button's menu as last built (`menu_start_session`), which its
+/// The rows of the new-session menu as last built (`menu_start_session`), which its
 /// entries name by place.
 static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
@@ -357,7 +389,7 @@ fn start_choices() -> Vec<Choice> {
     start::choices(&installed, &start::Listed::read(&settings), terminal)
 }
 
-/// The new-session button's menu (`menus::start_menu`), the row a plain press starts ticked.
+/// The new-session menu (`menus::start_menu`), the row a plain press starts ticked.
 pub fn menu_start_session() -> menus::Menu {
     let choices = start_choices();
     let default = start::default_of(&choices, crate::ffi::agent_started_last().as_deref());
@@ -366,14 +398,119 @@ pub fn menu_start_session() -> menus::Menu {
     menu
 }
 
-/// Whether a press on the new-session button asks what to start: nothing has been started
+/// The spaces the menu of the space switcher last listed, by their folders' ids in its order.
+static SPACES_MENU: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The drive's name: its folder's.
+fn drive_name(columns: &mut Columns) -> String {
+    columns
+        .workspace()
+        .require_directory(&crate::workspace::Location::ROOT)
+        .ok()
+        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+        .unwrap_or_default()
+}
+
+/// What the title bar's space switcher says: the shown space's name, or the drive's with the
+/// whole drive shown. Empty with no drive open.
+pub fn space_shown() -> String {
+    with_columns(|columns| {
+        let shown = columns.spaces().into_iter().find(|space| space.shown);
+        shown.map_or_else(|| drive_name(columns), |space| space.name)
+    })
+    .unwrap_or_default()
+}
+
+/// The menu of the title bar's space switcher (`menus::spaces_menu`): the whole drive, then
+/// each folder at the top of it, the one shown ticked, and each with a session that waits for
+/// the person saying so.
+pub fn menu_spaces() -> menus::Menu {
+    let running = crate::sessions::ffi::running_for_devices();
+    let waiting: Vec<String> = crate::sessions::waiting(&running)
+        .into_iter()
+        .map(|session| session.id.clone())
+        .collect();
+    let listed = with_columns(|columns| {
+        let waits_in: Vec<String> = waiting
+            .iter()
+            .filter_map(|id| {
+                let folder = columns.session(id)?.folder.clone();
+                columns.space_at(&folder)
+            })
+            .collect();
+        let spaces = columns.spaces();
+        let rows: Vec<menus::SpaceRow> = spaces
+            .iter()
+            .map(|space| menus::SpaceRow {
+                name: space.name.clone(),
+                shown: space.shown,
+                waits: waits_in.contains(&space.id),
+            })
+            .collect();
+        let ids: Vec<String> = spaces.into_iter().map(|space| space.id).collect();
+        (drive_name(columns), columns.space().is_none(), rows, ids)
+    });
+    let Some((drive, drive_shown, rows, ids)) = listed else {
+        return menus::Menu::new("", Vec::new());
+    };
+    *SPACES_MENU.relock() = ids;
+    menus::spaces_menu(&drive, drive_shown, &rows, language())
+}
+
+/// Shows the space chosen in the space switcher's menu, or the whole drive.
+fn run_spaces_menu(id: &str) -> Effect {
+    let Some(place) = menus::space_entry(id) else {
+        return Effect::Nothing;
+    };
+    let space = match place {
+        Some(at) => match SPACES_MENU.relock().get(at).cloned() {
+            Some(space) => Some(space),
+            None => return Effect::Nothing,
+        },
+        None => None,
+    };
+    show_space(space.as_deref())
+}
+
+/// Shows space `space`, by its folder's id, or the whole drive.
+fn show_space(space: Option<&str>) -> Effect {
+    let shown = with_columns(|columns| columns.show_space(space));
+    if let Some(Err(error)) = shown {
+        eprintln!("the space was not shown: {error}");
+    }
+    watch_open_columns();
+    Effect::Changed
+}
+
+/// Whether a session waits for the person in a space other than the one shown, so the space
+/// switcher marks itself. Never while the whole drive is shown: its sessions list has them all
+/// in view.
+pub fn space_waits_elsewhere() -> bool {
+    let running = crate::sessions::ffi::running_for_devices();
+    let waiting: Vec<String> = crate::sessions::waiting(&running)
+        .into_iter()
+        .map(|session| session.id.clone())
+        .collect();
+    with_columns(|columns| {
+        let Some(shown) = columns.space().map(str::to_owned) else {
+            return false;
+        };
+        waiting.iter().any(|id| {
+            let folder = columns.session(id).map(|session| session.folder.clone());
+            folder.and_then(|folder| columns.space_at(&folder)) != Some(shown.clone())
+        })
+    })
+    .unwrap_or(false)
+}
+
+/// Whether a press on the sessions list's first row asks what to start: nothing has been started
 /// yet, so there is nothing to start again. It then opens its menu in place of a session.
 #[no_mangle]
 pub extern "C" fn nr_start_session_asks() -> bool {
     crate::ffi::agent_started_last().is_none()
 }
 
-/// Starts a session with row `at` of the new-session button's menu. A command from the
+/// Starts a session with row `at` of the new-session menu. A command from the
 /// settings file that has not run before is asked about first (`start::Approved`).
 fn run_start(at: usize) -> Effect {
     let Some(choice) = START_MENU.relock().get(at).cloned() else {
@@ -391,7 +528,7 @@ fn run_start(at: usize) -> Effect {
     }
 }
 
-/// Runs entry `id` of the new-session button's menu: a row starts its session, a row's X takes
+/// Runs entry `id` of the new-session menu: a row starts its session, a row's X takes
 /// it off the menu, and Add Agent asks for a command.
 fn run_start_menu(id: &str) -> Effect {
     if id == menus::ADD_AGENT_ENTRY {
@@ -457,18 +594,6 @@ fn approve_and_start(choice: &Choice) -> Effect {
     start_with(choice)
 }
 
-/// The title bar sessions button's menu for the current sessions and the recent conversations
-/// that are not running (`menus::sessions_menu`).
-pub fn menu_sessions() -> menus::Menu {
-    let mut menu = menus::sessions_menu(
-        &crate::sessions::ffi::running_now(),
-        &crate::sessions::recent::ffi::recent_rows(),
-        language(),
-    );
-    menus::far::add(&mut menu, &crate::remote::app::computers(), language());
-    menu
-}
-
 /// The right click menu of the rows `ids` selected together in the sessions list
 /// (`menus::listed_sessions_menu`); its entries run as the sessions menu's.
 pub fn menu_listed_sessions(ids: &[String]) -> menus::Menu {
@@ -513,11 +638,19 @@ fn end_sessions_or_ask(ids: &[&str]) -> Effect {
 }
 
 /// Runs sessions menu entry `id` when it is of a paired computer (`menus::far`): starts a
-/// terminal there, which opens here once that computer says which it is, or opens one of its
-/// sessions here. `None` for any other entry.
+/// terminal there, which opens here once that computer says which it is, opens one of its
+/// sessions here, opens or closes a folder of its drive, or copies one of its files here and
+/// opens the copy. `None` for any other entry.
 fn run_far(id: &str) -> Option<Effect> {
     match menus::far::chosen(id)? {
-        menus::far::Chosen::Start(computer) => crate::remote::app::start_far(computer),
+        menus::far::Chosen::Start(computer) => crate::remote::app::start_far(computer, None),
+        menus::far::Chosen::StartIn(computer, folder) => {
+            crate::remote::app::start_far(computer, Some(folder));
+        }
+        menus::far::Chosen::Folder(computer, folder) => {
+            crate::remote::app::toggle_far_folder(computer, folder);
+        }
+        menus::far::Chosen::File(computer, file) => crate::remote::app::fetch_far(computer, file),
         menus::far::Chosen::Session(computer, session) => {
             crate::ffi::show_far_session(computer, session);
         }
@@ -592,7 +725,7 @@ fn show_next_session() -> Effect {
 }
 
 /// Runs a command palette command (`nr_palette_key`'s `run`), with the same effect as its menu
-/// item. A running session's command shows that session, as its row in the sessions menu does.
+/// item. A running session's command shows that session, as its row in the sessions list does.
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
@@ -777,6 +910,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
         NrMenu::StartSession => run_start_menu(&id),
+        NrMenu::Spaces => run_spaces_menu(&id),
         NrMenu::PageBlock => menus::page_block_command(&id).map_or(Effect::Nothing, |command| {
             crate::ffi::run_page_block_menu(command);
             Effect::Page
@@ -875,6 +1009,8 @@ enum Ask {
     StartCommand(Choice),
     /// Add a row to the new-session menu running the command typed.
     AddAgent,
+    /// Reach the machine typed through SSH (ADR-0019).
+    AddMachine,
     /// Quit once confirmed.
     Quit,
     /// A phone's pairing code is on screen; either answer takes it off.
@@ -1141,6 +1277,7 @@ fn do_asked(ask: Ask, name: &str) -> Effect {
         }
         Ask::StartCommand(choice) => approve_and_start(&choice),
         Ask::AddAgent => add_agent(name),
+        Ask::AddMachine => add_machine(name),
         Ask::ForgetPhone(key) => {
             if let Err(why) = crate::remote::app::forget(&key) {
                 eprintln!("phone link\ta phone was not forgotten: {why}");
@@ -1240,6 +1377,22 @@ pub unsafe extern "C" fn nr_pair_paste(pasted: *const c_char) -> NrMenuEffect {
     ))
 }
 
+/// Adds the machine `ssh` reaches at what was `typed` to the paired computers, or says what an
+/// SSH address looks like when that is none.
+fn add_machine(typed: &str) -> Effect {
+    if crate::remote::app::add_machine(typed) {
+        return changed(None);
+    }
+    Effect::Toast(
+        menus::say(language(), crate::strings::key::DIALOG_MACHINE_NOT_A_TARGET),
+        menus::say(
+            language(),
+            crate::strings::key::DIALOG_MACHINE_NOT_A_TARGET_DETAIL,
+        )
+        .to_owned(),
+    )
+}
+
 /// Asks before forgetting the paired phone with `key` (`menus::forget_phone_prompt`). Nothing
 /// when no such phone is paired now.
 fn ask_to_forget_phone(key: crate::remote::devices::Key) -> Effect {
@@ -1256,6 +1409,12 @@ fn ask_to_forget_phone(key: crate::remote::devices::Key) -> Effect {
 /// Opens the pairing dialog for a check's `phone` step. Whether it is ready to show.
 pub(crate) fn prompt_pairing() -> bool {
     matches!(connect_phone(), Effect::Prompt)
+}
+
+/// Opens Connect Over SSH's dialog for a check's `machine` step. Whether it is ready to show.
+pub(crate) fn prompt_machine() -> bool {
+    let asked = ask(Ask::AddMachine, menus::connect_machine_prompt(language()));
+    matches!(asked, Effect::Prompt)
 }
 
 /// Quits, or confirms first while sessions are working or waiting (`menus::quit_prompt`).

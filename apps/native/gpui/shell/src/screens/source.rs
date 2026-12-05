@@ -1,6 +1,15 @@
-//! A source file that is not a page, table or plain text, shown as is. Monospace 12 px on
-//! 16 px lines, inset 16 px, on the panel background. Lines don't wrap, the view scrolls both
-//! ways, and the text can be selected and copied but not edited.
+//! A text file that is not a page or a table, shown as is. Monospace 12 px on 16 px lines,
+//! inset 16 px, on the panel background. A source file's lines don't wrap and the view scrolls
+//! both ways. A file of writing (`source_wraps`: `.txt`) wraps its long lines to the view: the
+//! core says where each row ends (`row_spans`), and a row is a line to everything here. The
+//! text can be selected and copied.
+//!
+//! Where the core says the file can be typed in (`source_takes_changes`, ADR-0015), a press
+//! places a caret and the view is a plain text editor: typing, Return (which keeps the line's
+//! indentation), Tab, Delete, the arrow keys alone or with ⇧, ⌥ and ⌘, cut, copy and paste, and
+//! ⌘Z and ⇧⌘Z. Each change replaces only its own bytes of the file and is written at once by
+//! the core, so tabs and line breaks stay as the file has them. The line typed in keeps its
+//! colours where its text did not change, until the highlighter has coloured the file again.
 //!
 //! Syntax colouring comes from the core's highlighter (`webhost::syntax`), always in the dark
 //! theme's colours, and the text stays plain until the grammars compile. The core shapes each
@@ -14,28 +23,49 @@ use gpui::{
     MouseUpEvent, ParentElement, Pixels, Point, Render, Rgba, ScrollDelta, ScrollEvent, Styled,
     Task, Window, canvas, point, px,
 };
+use kit::controls::edit::{next_grapheme, next_word, previous_grapheme, previous_word};
+use kit::controls::input;
 use kit::controls::placed;
 use kit::core::{c, contains, frame, text};
 use kit::draw::fill;
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
-use kit::platform::write_clipboard;
+use kit::platform::{read_clipboard, write_clipboard};
 use kit::text::{Run, SetLine, Setting, draw_set_lines, set};
 use kit::theme::{Face, Token, color, mixed};
+use northroom_core::source::{
+    expand_tabs, file_at, indent_at, line_of, line_spans, row_spans, shown_at, tab_at,
+    with_line_breaks_of,
+};
+use northroom_core::splice::Splice;
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 /// Monospace 12 px on 16 px lines, inset 16 px.
 const SIZE: f32 = 12.0;
 const LINE: f32 = 16.0;
 const INSET: f32 = 16.0;
 
+/// The caret's width, and how long it shows and hides, as a text field's.
+const CARET: f32 = 1.5;
+const BLINK: Duration = Duration::from_millis(530);
+
+/// The fewest columns a wrapped row holds, however narrow the view.
+const COLUMNS_MIN: usize = 20;
+
 fn face() -> Face {
     Face::mono(SIZE)
 }
 
+fn tab_spaces() -> usize {
+    nr_source_tab_spaces() as usize
+}
+
 /// A run of one line in one colour and style; `color` of `None` is the theme foreground.
+#[derive(Clone)]
 struct Piece {
     text: String,
     color: Option<Hsla>,
@@ -58,6 +88,67 @@ struct Line {
 type Set = (Vec<Run>, Option<SetLine>);
 
 impl Line {
+    /// A line of `text` in the theme foreground.
+    fn plain(text: String) -> Self {
+        let pieces = if text.is_empty() {
+            Vec::new()
+        } else {
+            Source::plain(&text)
+        };
+        Self {
+            text,
+            pieces,
+            setting: RefCell::default(),
+        }
+    }
+
+    /// This line saying `text` instead, after a change inside it: the pieces before and after
+    /// what changed keep their colours, and what is new takes the colour of the piece before it.
+    fn restyled(&self, text: String) -> Self {
+        let old = &self.text;
+        let prefix: usize = old
+            .chars()
+            .zip(text.chars())
+            .take_while(|(was, now)| was == now)
+            .map(|(was, _)| was.len_utf8())
+            .sum();
+        let suffix: usize = old[prefix..]
+            .chars()
+            .rev()
+            .zip(text[prefix..].chars().rev())
+            .take_while(|(was, now)| was == now)
+            .map(|(was, _)| was.len_utf8())
+            .sum();
+        let (tail_from, new) = (old.len() - suffix, &text[prefix..text.len() - suffix]);
+        let (mut pieces, mut tail) = (Vec::new(), Vec::new());
+        let mut start = 0;
+        for piece in &self.pieces {
+            let end = start + piece.text.len();
+            let part = |from: usize, to: usize| Piece {
+                text: piece.text[from - start..to - start].to_owned(),
+                ..piece.clone()
+            };
+            if start < prefix {
+                pieces.push(part(start, end.min(prefix)));
+            }
+            if end > tail_from {
+                tail.push(part(start.max(tail_from), end));
+            }
+            start = end;
+        }
+        match pieces.last_mut() {
+            Some(last) => last.text.push_str(new),
+            None if !new.is_empty() => pieces.extend(Source::plain(new)),
+            None => {}
+        }
+        pieces.extend(tail);
+        Self {
+            text,
+            pieces,
+            setting: RefCell::default(),
+        }
+    }
+
     /// The pieces as kit runs, each in its colour (the theme foreground if it has none) and
     /// style.
     fn runs(&self, foreground: Hsla) -> Vec<Run> {
@@ -127,21 +218,6 @@ fn x_of(places: &[(usize, f32)], at: usize) -> f32 {
         .map_or(0.0, |(_, x)| *x)
 }
 
-/// Expands tabs in `part` to spaces, with stops every `tab` columns. `part` starts `column`
-/// characters into its line.
-pub(super) fn expand_tabs(part: &str, column: usize, tab: usize) -> String {
-    let mut set = String::with_capacity(part.len());
-    for character in part.chars() {
-        if character == '\t' {
-            let column = column + set.chars().count();
-            set.extend(std::iter::repeat_n(' ', tab - column % tab));
-        } else {
-            set.push(character);
-        }
-    }
-    set
-}
-
 /// The x span the selection `start..end` covers on line `index` (shaped as `set`), if any. A
 /// line the selection runs past is covered one space beyond its end.
 fn selected_span(
@@ -168,6 +244,21 @@ fn selected_span(
     Some((from, to))
 }
 
+/// A step of the caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Go {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    LineStart,
+    LineEnd,
+    Start,
+    End,
+    Up,
+    Down,
+}
+
 /// A position in the text: a line and a byte offset in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct Spot {
@@ -191,6 +282,18 @@ pub struct Source {
     selecting: bool,
     /// The pending colouring for the shown text.
     _colouring: Option<Task<()>>,
+    /// Each line's bytes in the shown text, without its line break; each row's when long lines
+    /// wrap.
+    spans: Vec<Range<usize>>,
+    /// Whether long lines wrap to the view, and the columns a row then holds.
+    wraps: bool,
+    columns: usize,
+    /// Whether the core lets the text be typed in.
+    takes_changes: bool,
+    /// The column the caret keeps to while it moves up and down.
+    column: Option<usize>,
+    caret_shown: bool,
+    blink_epoch: usize,
 }
 
 impl Source {
@@ -207,14 +310,31 @@ impl Source {
             head: Spot::default(),
             selecting: false,
             _colouring: None,
+            spans: std::iter::once(0..0).collect(),
+            wraps: false,
+            columns: usize::MAX,
+            takes_changes: false,
+            column: None,
+            caret_shown: false,
+            blink_epoch: 0,
         };
+        cx.on_focus(&source.focus, window, |source, _, cx| {
+            source.start_blinking(cx)
+        })
+        .detach();
+        cx.on_blur(&source.focus, window, |source, _, cx| {
+            source.blink_epoch += 1;
+            source.caret_shown = false;
+            cx.notify();
+        })
+        .detach();
         source.reload(window, cx);
         source
     }
 
-    /// Shows `pieces` (the whole text) split into lines, with the core's tab width.
-    fn show(&mut self, pieces: Vec<Piece>) {
-        let tab = nr_source_tab_spaces() as usize;
+    /// `pieces` (the whole text) split into lines, with tabs set out to stops every `tab`
+    /// columns and no line break left in a line.
+    fn lines_of(pieces: Vec<Piece>, tab: usize) -> Vec<Line> {
         let mut lines = vec![Line::default()];
         for piece in pieces {
             for (index, part) in piece.text.split('\n').enumerate() {
@@ -227,8 +347,57 @@ impl Source {
                 let line = lines.last_mut().expect("one line at least");
                 let set = expand_tabs(part, line.text.chars().count(), tab);
                 line.text.push_str(&set);
-                line.pieces.push(Piece { text: set, ..piece });
+                line.pieces.push(Piece {
+                    text: set,
+                    ..piece.clone()
+                });
             }
+        }
+        // A carriage return before a line feed is part of the line break.
+        let broken = lines.len() - 1;
+        for line in &mut lines[..broken] {
+            if line.text.ends_with('\r') {
+                line.text.pop();
+                if let Some(last) = line.pieces.last_mut() {
+                    last.text.pop();
+                }
+                line.pieces.retain(|piece| !piece.text.is_empty());
+            }
+        }
+        lines
+    }
+
+    /// The columns of text the view is wide enough for.
+    fn columns_shown(&self) -> usize {
+        let advance = kit::text::width(" ", face());
+        let room = f32::from(self.frame.size.width) - 2.0 * INSET;
+        ((room / advance).floor() as usize).max(COLUMNS_MIN)
+    }
+
+    /// Each line of `text` as it is shown: its rows when long lines wrap.
+    fn spans_of(&self, text: &str) -> Vec<Range<usize>> {
+        if self.wraps {
+            row_spans(text, self.columns, tab_spaces())
+        } else {
+            line_spans(text)
+        }
+    }
+
+    /// Shows `pieces`, which are the shown text in colours. Pieces that do not say what the
+    /// text says line for line are not used, and the text shows plain.
+    fn show(&mut self, pieces: Vec<Piece>) {
+        let tab = tab_spaces();
+        let text = self.shown.as_deref().unwrap_or("");
+        let spans = self.spans_of(text);
+        let set = |span: &Range<usize>| expand_tabs(&text[span.clone()], 0, tab);
+        let mut lines = Self::lines_of(pieces, tab);
+        let faithful = lines.len() == spans.len()
+            && lines
+                .iter()
+                .zip(&spans)
+                .all(|(line, span)| line.text == set(span));
+        if !faithful {
+            lines = spans.iter().map(|span| Line::plain(set(span))).collect();
         }
         let advance = kit::text::width(" ", face());
         self.widest = lines
@@ -236,6 +405,7 @@ impl Source {
             .map(|line| line.text.chars().count() as f32 * advance)
             .fold(0.0, f32::max);
         self.lines = lines;
+        self.spans = spans;
         let end = self.end();
         self.anchor = self.anchor.min(end);
         self.head = self.head.min(end);
@@ -341,6 +511,286 @@ impl Source {
         Spot { line, at }
     }
 
+    // MARK: Typing
+
+    /// The byte of the file at `spot`.
+    fn offset(&self, spot: Spot) -> usize {
+        let text = self.shown.as_deref().unwrap_or("");
+        let span = &self.spans[spot.line.min(self.spans.len() - 1)];
+        span.start + file_at(&text[span.clone()], spot.at, tab_spaces())
+    }
+
+    /// Where byte `offset` of the file is shown.
+    fn spot(&self, offset: usize) -> Spot {
+        let text = self.shown.as_deref().unwrap_or("");
+        let line = line_of(&self.spans, offset);
+        let span = &self.spans[line];
+        let at = offset.clamp(span.start, span.end) - span.start;
+        Spot {
+            line,
+            at: shown_at(&text[span.clone()], at, tab_spaces()),
+        }
+    }
+
+    /// The selection as bytes of the file.
+    fn selected_range(&self) -> Range<usize> {
+        let (start, end) = self.ordered();
+        self.offset(start)..self.offset(end)
+    }
+
+    fn select(&mut self, range: Range<usize>) {
+        self.anchor = self.spot(range.start);
+        self.head = self.spot(range.end);
+        self.column = None;
+    }
+
+    /// Shows the caret and starts it blinking, while the text can be typed in.
+    fn start_blinking(&mut self, cx: &mut Context<Self>) {
+        self.blink_epoch += 1;
+        self.caret_shown = self.takes_changes;
+        if !self.takes_changes {
+            return;
+        }
+        let epoch = self.blink_epoch;
+        cx.spawn(async move |source, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                let going = source.update(cx, |source, cx| {
+                    if source.blink_epoch != epoch {
+                        return false;
+                    }
+                    source.caret_shown = !source.caret_shown;
+                    cx.notify();
+                    true
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The x of the caret from the text's left edge.
+    fn caret_x(&self) -> f32 {
+        let line = &self.lines[self.head.line];
+        let kept = line.set(color(Token::Foreground));
+        x_of(&places(line, kept.1.as_ref()), self.head.at)
+    }
+
+    fn set_extents(&mut self) {
+        self.down.set_extent(
+            f32::from(self.frame.size.height),
+            self.lines.len() as f32 * LINE + 2.0 * INSET,
+        );
+        self.across
+            .set_extent(f32::from(self.frame.size.width), self.widest + 2.0 * INSET);
+    }
+
+    /// Scrolls just far enough to show the caret with the text's inset around it.
+    fn reveal_caret(&mut self) {
+        self.set_extents();
+        let top = self.head.line as f32 * LINE;
+        self.down.reveal(top, top + LINE + 2.0 * INSET);
+        let x = self.caret_x();
+        self.across.reveal(x, x + CARET + 2.0 * INSET);
+    }
+
+    /// Replaces bytes `range` of the file with `inserted`, leaving the caret after it.
+    fn replace(&mut self, range: Range<usize>, inserted: &str, cx: &mut Context<Self>) {
+        let Some(text) = self.shown.as_deref() else {
+            return;
+        };
+        let splice = Splice {
+            at: range.start,
+            removed: text[range.clone()].to_owned(),
+            inserted: inserted.to_owned(),
+        };
+        if splice.removed == splice.inserted {
+            return;
+        }
+        let caret = range.start + inserted.len();
+        if source_change(&splice, self.selected_range(), caret..caret) {
+            self.made(&splice, caret..caret, cx);
+        }
+    }
+
+    /// Shows a change the core made to the file, and selects `select`. Only the lines the
+    /// change touched are set again.
+    fn made(&mut self, splice: &Splice, select: Range<usize>, cx: &mut Context<Self>) {
+        let Some(after) = self.shown.as_deref().and_then(|text| splice.applied(text)) else {
+            return;
+        };
+        if self.wraps {
+            // A change moves where every later row of its paragraph ends.
+            self.shown = Some(after.clone());
+            self.show(Self::plain(&after));
+            self.select(select);
+            self.reveal_caret();
+            self.start_blinking(cx);
+            cx.notify();
+            return;
+        }
+        let tab = tab_spaces();
+        let first = line_of(&self.spans, splice.at);
+        let last_before = line_of(&self.spans, splice.at + splice.removed.len());
+        let spans = line_spans(&after);
+        let last_after = line_of(&spans, splice.at + splice.inserted.len());
+        let set = |line: usize| expand_tabs(&after[spans[line].clone()], 0, tab);
+        let lines: Vec<Line> = if first == last_before && first == last_after {
+            vec![self.lines[first].restyled(set(first))]
+        } else {
+            (first..=last_after)
+                .map(|line| Line::plain(set(line)))
+                .collect()
+        };
+        let advance = kit::text::width(" ", face());
+        for line in &lines {
+            self.widest = self.widest.max(line.text.chars().count() as f32 * advance);
+        }
+        self.lines.splice(first..=last_before, lines);
+        self.spans = spans;
+        self.shown = Some(after.clone());
+        self.select(select);
+        self.reveal_caret();
+        self.start_blinking(cx);
+        self.colour(after, cx);
+        cx.notify();
+    }
+
+    /// Types `typed` over the selection.
+    fn type_text(&mut self, typed: &str, cx: &mut Context<Self>) {
+        self.replace(self.selected_range(), typed, cx);
+    }
+
+    /// Return: the file's own line break, and the indentation of the line it leaves.
+    fn break_line(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.shown.as_deref() else {
+            return;
+        };
+        let range = self.selected_range();
+        let broken = format!(
+            "{}{}",
+            northroom_core::source::line_break(text),
+            indent_at(text, range.start)
+        );
+        self.replace(range, &broken, cx);
+    }
+
+    fn type_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.shown.as_deref() else {
+            return;
+        };
+        let range = self.selected_range();
+        let tab = tab_at(text, range.start, tab_spaces());
+        self.replace(range, &tab, cx);
+    }
+
+    /// Deletes the selection, or with none what lies between the caret and one step `toward`.
+    fn delete(&mut self, toward: Go, cx: &mut Context<Self>) {
+        let mut range = self.selected_range();
+        if range.is_empty() {
+            let (caret, to) = (range.start, self.gone(toward));
+            range = caret.min(to)..caret.max(to);
+        }
+        self.replace(range, "", cx);
+    }
+
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        if self.anchor != self.head {
+            write_clipboard(&self.selected_text(), cx);
+            self.type_text("", cx);
+        }
+    }
+
+    /// Pastes the clipboard's text with the file's own line breaks.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let (Some(pasted), Some(text)) = (read_clipboard(cx), self.shown.as_deref()) else {
+            return;
+        };
+        let pasted = with_line_breaks_of(text, &pasted);
+        self.type_text(&pasted, cx);
+    }
+
+    /// Takes the last change back (`again` false) or makes it again.
+    fn take_back(&mut self, again: bool, cx: &mut Context<Self>) {
+        let changed = if again { source_redo() } else { source_undo() };
+        if let Some((splice, select)) = changed {
+            self.made(&splice, select, cx);
+        }
+    }
+
+    /// The byte of the file one step `toward` from the caret. A step across a line's end is
+    /// over its whole line break.
+    fn gone(&mut self, toward: Go) -> usize {
+        let text = self.shown.as_deref().unwrap_or("");
+        let head = self.offset(self.head);
+        let line = self.head.line.min(self.spans.len() - 1);
+        let span = self.spans[line].clone();
+        let (words, at) = (&text[span.clone()], head - span.start);
+        let before = |line: usize| line.checked_sub(1).map(|line| self.spans[line].end);
+        let after = |line: usize| self.spans.get(line + 1).map(|span| span.start);
+        let vertical = |target: Option<usize>, edge: usize, column: usize| {
+            target.map_or(edge, |target| {
+                let shown = &self.lines[target].text;
+                let at = shown
+                    .char_indices()
+                    .nth(column)
+                    .map_or(shown.len(), |(at, _)| at);
+                self.offset(Spot { line: target, at })
+            })
+        };
+        let column = self
+            .column
+            .unwrap_or_else(|| self.lines[line].text[..self.head.at].chars().count());
+        let to = match toward {
+            Go::Left if at > 0 => span.start + previous_grapheme(words, at),
+            Go::WordLeft if at > 0 => span.start + previous_word(words, at),
+            Go::Left | Go::WordLeft => before(line).unwrap_or(head),
+            Go::Right if at < words.len() => span.start + next_grapheme(words, at),
+            Go::WordRight if at < words.len() => span.start + next_word(words, at),
+            Go::Right | Go::WordRight => after(line).unwrap_or(head),
+            Go::LineStart => span.start,
+            Go::LineEnd => span.end,
+            Go::Start => 0,
+            Go::End => text.len(),
+            Go::Up => vertical(line.checked_sub(1), 0, column),
+            Go::Down => vertical(
+                (line + 1 < self.spans.len()).then_some(line + 1),
+                text.len(),
+                column,
+            ),
+        };
+        self.column = matches!(toward, Go::Up | Go::Down).then_some(column);
+        to
+    }
+
+    /// Moves the caret one step `toward`, or with `selecting` the end of the selection. A plain
+    /// step left or right from a selection goes to that end of it.
+    fn go(&mut self, toward: Go, selecting: bool, cx: &mut Context<Self>) {
+        let (start, end) = self.ordered();
+        let collapses = !selecting && start != end;
+        let to = match toward {
+            Go::Left if collapses => start,
+            Go::Right if collapses => end,
+            _ => {
+                let to = self.gone(toward);
+                self.spot(to)
+            }
+        };
+        if collapses {
+            self.column = None;
+        }
+        self.head = to;
+        if !selecting {
+            self.anchor = to;
+        }
+        self.reveal_caret();
+        self.start_blinking(cx);
+        cx.notify();
+    }
+
     fn ordered(&self) -> (Spot, Spot) {
         (self.anchor.min(self.head), self.anchor.max(self.head))
     }
@@ -411,7 +861,10 @@ impl Source {
         if event.button != MouseButton::Left {
             return;
         }
-        let spot = self.spot_at(event.position);
+        // A press inside a tab's spaces lands on the nearer end of the tab.
+        let spot = self.spot(self.offset(self.spot_at(event.position)));
+        self.column = None;
+        self.start_blinking(cx);
         if event.click_count > 1 {
             self.select_around(spot, event.click_count);
         } else {
@@ -432,7 +885,7 @@ impl Source {
             return;
         }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
-            self.head = self.spot_at(event.position);
+            self.head = self.spot(self.offset(self.spot_at(event.position)));
             cx.notify();
             return;
         }
@@ -465,23 +918,125 @@ impl Source {
         }
     }
 
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.anchor = Spot::default();
+        self.head = self.end();
+        cx.notify();
+    }
+
+    fn copy(&self, cx: &mut Context<Self>) {
+        if self.anchor != self.head {
+            write_clipboard(&self.selected_text(), cx);
+        }
+    }
+
+    /// A key that moves the caret, with ⌥ by words and with ⌘ to the ends.
+    fn step_of(key: &str, platform: bool, alt: bool) -> Option<Go> {
+        Some(match (key, platform, alt) {
+            ("left", false, false) => Go::Left,
+            ("right", false, false) => Go::Right,
+            ("up", false, false) => Go::Up,
+            ("down", false, false) => Go::Down,
+            ("left", false, true) => Go::WordLeft,
+            ("right", false, true) => Go::WordRight,
+            ("left", true, false) | ("home", false, false) => Go::LineStart,
+            ("right", true, false) | ("end", false, false) => Go::LineEnd,
+            ("up", true, false) => Go::Start,
+            ("down", true, false) => Go::End,
+            _ => return None,
+        })
+    }
+
+    /// A key that changes the text. False when `key` is none of them.
+    fn edit_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keys = &event.keystroke;
+        let held = keys.modifiers;
+        if let Some(toward) = Self::step_of(&keys.key, held.platform, held.alt) {
+            self.go(toward, held.shift, cx);
+            return true;
+        }
+        match (keys.key.as_str(), held.platform, held.alt) {
+            ("x", true, false) => self.cut(cx),
+            ("v", true, false) => self.paste(cx),
+            ("z", true, false) => self.take_back(held.shift, cx),
+            ("backspace", false, false) => self.delete(Go::Left, cx),
+            ("backspace", false, true) => self.delete(Go::WordLeft, cx),
+            ("backspace", true, false) => self.delete(Go::LineStart, cx),
+            ("delete", false, false) => self.delete(Go::Right, cx),
+            ("delete", false, true) => self.delete(Go::WordRight, cx),
+            ("enter", false, false) => self.break_line(cx),
+            ("tab", false, false) if !held.shift => self.type_tab(cx),
+            (_, false, _) => match keys.key_char.as_deref() {
+                Some(typed) if !typed.is_empty() && !typed.chars().any(char::is_control) => {
+                    self.type_text(typed, cx);
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keys = &event.keystroke;
-        if !keys.modifiers.platform {
+        if keys.modifiers.control {
             return;
         }
-        match keys.key.as_str() {
-            "a" => {
-                self.anchor = Spot::default();
-                self.head = self.end();
-                cx.notify();
+        let command = keys.modifiers.platform && !keys.modifiers.alt;
+        let handled = match keys.key.as_str() {
+            "a" if command => {
+                self.select_all(cx);
+                true
             }
-            "c" if self.anchor != self.head => {
-                write_clipboard(&self.selected_text(), cx);
+            "c" if command => {
+                self.copy(cx);
+                self.anchor != self.head
             }
-            _ => return,
+            _ => self.takes_changes && self.edit_key(event, cx),
+        };
+        if handled {
+            cx.stop_propagation();
         }
-        cx.stop_propagation();
+    }
+
+    // MARK: Edit menu
+
+    fn menu_undo(&mut self, _: &input::Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_changes {
+            self.take_back(false, cx);
+        }
+    }
+
+    fn menu_redo(&mut self, _: &input::Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_changes {
+            self.take_back(true, cx);
+        }
+    }
+
+    fn menu_cut(&mut self, _: &input::Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_changes {
+            self.cut(cx);
+        }
+    }
+
+    fn menu_copy(&mut self, _: &input::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy(cx);
+    }
+
+    fn menu_paste(&mut self, _: &input::Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_changes {
+            self.paste(cx);
+        }
+    }
+
+    fn menu_select_all(&mut self, _: &input::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(cx);
+    }
+
+    fn menu_delete(&mut self, _: &input::DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_changes && self.anchor != self.head {
+            self.type_text("", cx);
+        }
     }
 
     // MARK: Drawing
@@ -490,12 +1045,7 @@ impl Source {
         let now = now();
         let view = self.frame;
         fill(window, view, color(Token::Panel));
-        self.down.set_extent(
-            f32::from(view.size.height),
-            self.lines.len() as f32 * LINE + 2.0 * INSET,
-        );
-        self.across
-            .set_extent(f32::from(view.size.width), self.widest + 2.0 * INSET);
+        self.set_extents();
         window.with_content_mask(Some(gpui::ContentMask { bounds: view }), |window| {
             self.paint_lines(window, cx);
             self.down.paint_bar(window, view, now);
@@ -509,6 +1059,7 @@ impl Source {
     }
 
     fn paint_lines(&self, window: &mut Window, cx: &mut App) {
+        let caret = self.caret_shown && self.focus.is_focused(window);
         let origin = self.origin();
         let (top, bottom) = (
             self.frame.origin.y,
@@ -548,6 +1099,10 @@ impl Source {
                     Setting::Browser,
                     None,
                 );
+            }
+            if caret && index == self.head.line {
+                let x = x_of(&places(line, set.as_ref()), self.head.at);
+                fill(window, frame(left + x, line_top, CARET, LINE), foreground);
             }
         }
     }
@@ -602,9 +1157,13 @@ impl Screen for Source {
             return;
         }
         self.shown = Some(now.clone());
+        self.takes_changes = source_takes_changes();
+        self.wraps = source_wraps();
+        self.columns = self.columns_shown();
         self.show(Self::plain(&now));
         self.anchor = Spot::default();
         self.head = Spot::default();
+        self.column = None;
         self.down = Scroller::default();
         self.across = Scroller::default();
         self.colour(now, cx);
@@ -614,6 +1173,15 @@ impl Screen for Source {
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
         if self.frame != frame {
             self.frame = frame;
+            // A view of another width wraps its rows elsewhere; the selection stays on its text.
+            let columns = self.columns_shown();
+            if self.wraps && columns != self.columns {
+                let selected = self.offset(self.anchor)..self.offset(self.head);
+                self.columns = columns;
+                let text = self.shown.clone().unwrap_or_default();
+                self.show(Self::plain(&text));
+                self.select(selected);
+            }
             cx.notify();
         }
     }
@@ -645,6 +1213,13 @@ impl Render for Source {
         placed("source", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::menu_undo))
+            .on_action(cx.listener(Self::menu_redo))
+            .on_action(cx.listener(Self::menu_cut))
+            .on_action(cx.listener(Self::menu_copy))
+            .on_action(cx.listener(Self::menu_paste))
+            .on_action(cx.listener(Self::menu_select_all))
+            .on_action(cx.listener(Self::menu_delete))
             .child(
                 canvas(
                     |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),

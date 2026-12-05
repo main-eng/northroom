@@ -7,23 +7,61 @@
 //! ground with a line to the right of each. The open tab sits on the background with no top line
 //! and a 2 px primary-colour line below; the others sit under a line and highlight on hover. The
 //! core lays out the table, cells, text and tabs (`table_view`, `table_grid`, `nr_table_tab_at`).
+//!
+//! Where the core says a table's cells can be changed (`table_takes_changes`, ADR-0015), a
+//! press chooses a cell, drawn under a 2 px primary-colour ring, and the arrow keys and Tab move
+//! the choice. Return, a second press or typing opens the cell as a text field in the cell's own
+//! type. Return there keeps the text and moves down, Tab and ⇧Tab keep it and move across,
+//! Escape drops it, and scrolling or pressing elsewhere keeps it. Delete empties the chosen
+//! cell, ⌘C and ⌘V copy and paste its text, and ⌘Z and ⇧⌘Z take a change back and make it
+//! again. Every change is written to the file at once by the core.
 
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Hitbox, HitboxBehavior, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, Styled, Window, canvas, point, px,
+    App, AppContext, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Hitbox,
+    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    Styled, Subscription, Window, canvas, point, px,
 };
-use kit::controls::placed;
+use kit::controls::input::{self, Command as FieldKey, Committed, Field, Ground, Keys};
 use kit::controls::{Drawn, Frame};
+use kit::controls::{at_window_frames, placed};
 use kit::core::{contains, frame};
-use kit::draw::fill;
+use kit::draw::{fill, stroke};
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
-use kit::theme::{Token, color, mixed};
-use northroom_core::sheets::layout::{self, Tabs, View};
+use kit::platform::{read_clipboard, write_clipboard};
+use kit::theme::{Face, Token, color, mixed};
+use northroom_core::geometry::Rect;
+use northroom_core::sheets::ffi::table_refused_note;
+use northroom_core::sheets::layout::{self, Tabs, Toward, View};
+
+/// The ring around the chosen cell.
+const RING: f32 = 2.0;
+/// A cell's text as it is typed: the grid's own 14 px regular.
+const CELL_SIZE: f32 = 14.0;
+const CELL_WEIGHT: f32 = 400.0;
+
+/// The note under a cell whose text the file refused: its text, line, inset and gap.
+const NOTE_SIZE: f32 = 12.0;
+const NOTE_WEIGHT: f32 = 500.0;
+const NOTE_LINE: f32 = 22.0;
+const NOTE_INSET: f32 = 8.0;
+const NOTE_GAP: f32 = 4.0;
+
+/// A cell open as a text field.
+struct Editor {
+    row: usize,
+    column: usize,
+    /// What the cell said when it was opened.
+    before: String,
+    /// Whether the file refused what the cell says now.
+    refused: bool,
+    field: Entity<Field>,
+    _heard: [Subscription; 3],
+}
 
 pub struct Table {
     frame: Bounds<Pixels>,
@@ -36,6 +74,11 @@ pub struct Table {
     placed: Option<View>,
     down: Scroller,
     across: Scroller,
+    /// The chosen cell's row and column.
+    chosen: Option<(usize, usize)>,
+    editor: Option<Editor>,
+    /// What is said under the chosen cell: why it did not take a change.
+    note: Option<&'static str>,
 }
 
 impl Table {
@@ -49,6 +92,9 @@ impl Table {
             placed: None,
             down: Scroller::default(),
             across: Scroller::default(),
+            chosen: None,
+            editor: None,
+            note: None,
         };
         table.reload(window, cx);
         table
@@ -69,8 +115,291 @@ impl Table {
         self.sheet = sheet;
         self.down = Scroller::default();
         self.across = Scroller::default();
+        self.chosen = None;
+        self.editor = None;
         self.place_parts();
         cx.notify();
+    }
+
+    // MARK: The chosen cell
+
+    /// The cell under `at` in the window, where cells can be chosen.
+    fn cell_at(&self, at: Point<Pixels>) -> Option<(usize, usize)> {
+        let grid = self.grid_frame().filter(|grid| contains(grid, at))?;
+        table_cell_at(
+            self.sheet,
+            f64::from(at.x - grid.origin.x),
+            f64::from(at.y - grid.origin.y),
+            self.across.long_offset(),
+            self.down.long_offset(),
+        )
+    }
+
+    /// The chosen cell's frame and text area in the window, and the part of the grid the pinned
+    /// headings leave to cells.
+    fn chosen_frames(&self) -> Option<(Bounds<Pixels>, Bounds<Pixels>, Bounds<Pixels>)> {
+        let (row, column) = self.chosen?;
+        let grid = self.grid_frame()?;
+        let cell = table_chosen(self.sheet, row, column)?;
+        let (across, down) = (self.across.long_offset(), self.down.long_offset());
+        let shown = |rect: Rect| {
+            Rect::new(rect.x - across, rect.y - down, rect.width, rect.height).at(grid.origin)
+        };
+        let (left, top) = (cell.pinned_width as f32, cell.pinned_height as f32);
+        let cells = frame(
+            f32::from(grid.origin.x) + left,
+            f32::from(grid.origin.y) + top,
+            (f32::from(grid.size.width) - left).max(0.0),
+            (f32::from(grid.size.height) - top).max(0.0),
+        );
+        Some((shown(cell.frame), shown(cell.words), cells))
+    }
+
+    /// Chooses the cell at `row`, `column` and scrolls just far enough to show it clear of the
+    /// pinned headings.
+    fn choose(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
+        let Some(cell) = table_chosen(self.sheet, row, column) else {
+            return;
+        };
+        self.chosen = Some((row, column));
+        self.note = None;
+        self.down
+            .reveal_long(cell.frame.y - cell.pinned_height, cell.frame.max_y());
+        self.across
+            .reveal_long(cell.frame.x - cell.pinned_width, cell.frame.max_x());
+        cx.notify();
+    }
+
+    /// Moves the choice one cell `toward`.
+    fn step(&mut self, toward: Toward, cx: &mut Context<Self>) {
+        if let Some((row, column)) = self.chosen {
+            let (row, column) = table_stepped(self.sheet, row, column, toward);
+            self.choose(row, column, cx);
+        }
+    }
+
+    /// Opens the chosen cell as a text field saying `typed`, or what the cell says.
+    fn open_cell(&mut self, typed: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((row, column)) = self.chosen else {
+            return;
+        };
+        let Some(before) = table_cell_text(self.sheet, row, column) else {
+            self.note = northroom_core::sheets::ffi::table_locked_note(self.sheet, row, column);
+            cx.notify();
+            return;
+        };
+        self.choose(row, column, cx);
+        let field = cx.new(|cx| {
+            let mut field = Field::new("", typed.unwrap_or(&before), window, cx);
+            field.keys = Keys::Dialog;
+            field.ground = Ground::Bare;
+            field.face = Face::sans(CELL_SIZE, CELL_WEIGHT);
+            field
+        });
+        let keys = cx.subscribe_in(
+            &field,
+            window,
+            |table: &mut Self, _, key: &FieldKey, window, cx| match key {
+                FieldKey::Return => table.close_cell(Some(Toward::Down), window, cx),
+                FieldKey::Tab => table.close_cell(Some(Toward::Right), window, cx),
+                FieldKey::BackTab => table.close_cell(Some(Toward::Left), window, cx),
+                FieldKey::Escape => table.drop_cell(window, cx),
+            },
+        );
+        // Focus left the field for somewhere else, which keeps its text.
+        let left = cx.subscribe_in(
+            &field,
+            window,
+            |table: &mut Self, _, _: &Committed, _, cx| table.keep_cell(cx),
+        );
+        // Text typed after a refusal is a new try.
+        let typed_again = cx.subscribe(&field, |table: &mut Self, _, _: &input::Changed, cx| {
+            if let Some(editor) = &mut table.editor {
+                editor.refused = false;
+                table.note = None;
+                cx.notify();
+            }
+        });
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.editor = Some(Editor {
+            row,
+            column,
+            before,
+            refused: false,
+            field,
+            _heard: [keys, left, typed_again],
+        });
+        cx.notify();
+    }
+
+    /// Writes the open cell's text to the file if it changed, and closes the cell. Text the
+    /// file cannot hold there is not written: the cell stays open, marked, for the person to
+    /// change it or leave with Escape.
+    fn keep_cell(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editor.as_mut() else {
+            return;
+        };
+        let text = editor.field.read(cx).editing.content.clone();
+        let (row, column) = (editor.row, editor.column);
+        let changed = text != editor.before;
+        if changed && let Err(refused) = table_set_cell(self.sheet, row, column, &text) {
+            editor.refused = true;
+            self.note = Some(table_refused_note(refused));
+            cx.notify();
+            return;
+        }
+        self.editor = None;
+        if changed {
+            self.read_again(cx);
+        }
+        cx.notify();
+    }
+
+    /// Keeps the open cell's text, takes the keys back and moves the choice one cell `toward`.
+    /// A cell whose text was refused stays open with the keys.
+    fn close_cell(&mut self, toward: Option<Toward>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_none() {
+            return;
+        }
+        self.keep_cell(cx);
+        if self.editor.is_some() {
+            return;
+        }
+        window.focus(&self.focus, cx);
+        if let Some(toward) = toward {
+            self.step(toward, cx);
+        }
+    }
+
+    /// Closes the open cell without keeping its text.
+    fn drop_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.note = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Makes a cell say `text` in the file and shows the table as the file now reads.
+    fn set_cell(&mut self, row: usize, column: usize, text: &str, cx: &mut Context<Self>) {
+        match table_set_cell(self.sheet, row, column, text) {
+            Ok(()) => self.read_again(cx),
+            Err(refused) => {
+                self.note = Some(table_refused_note(refused));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Reads the table again after the core changed its file.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.shown = opened_table();
+        self.place_parts();
+        cx.notify();
+    }
+
+    /// Takes the last change back (`again` false) or makes it again, and chooses its cell.
+    fn take_back(&mut self, again: bool, cx: &mut Context<Self>) {
+        let changed = if again { table_redo() } else { table_undo() };
+        if let Some((sheet, row, column)) = changed {
+            if sheet != self.sheet {
+                nr_table_choose_sheet(sheet);
+                self.show(sheet, cx);
+            }
+            self.read_again(cx);
+            self.choose(row, column, cx);
+        }
+    }
+
+    fn copy_cell(&self, cx: &mut Context<Self>) {
+        let text = self
+            .chosen
+            .and_then(|(row, column)| table_cell_text(self.sheet, row, column));
+        if let Some(text) = text {
+            write_clipboard(&text, cx);
+        }
+    }
+
+    /// Pastes the clipboard's text into the chosen cell, without the line break that ends it.
+    fn paste_cell(&mut self, cx: &mut Context<Self>) {
+        let (Some((row, column)), Some(text)) = (self.chosen, read_clipboard(cx)) else {
+            return;
+        };
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        self.set_cell(row, column, text, cx);
+    }
+
+    fn empty_cell(&mut self, cx: &mut Context<Self>) {
+        if let Some((row, column)) = self.chosen {
+            self.set_cell(row, column, "", cx);
+        }
+    }
+
+    /// Keys while no cell is open; an open cell's field has the keys. A change is taken back
+    /// or made again whether or not a cell is chosen, and every other key is the chosen cell's.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() {
+            return;
+        }
+        let keys = &event.keystroke;
+        let held = keys.modifiers;
+        if held.control || held.alt {
+            return;
+        }
+        if self.chosen.is_none() && !(keys.key == "z" && held.platform) {
+            return;
+        }
+        match (keys.key.as_str(), held.platform, held.shift) {
+            ("left", false, false) => self.step(Toward::Left, cx),
+            ("right", false, false) => self.step(Toward::Right, cx),
+            ("up", false, false) => self.step(Toward::Up, cx),
+            ("down", false, false) => self.step(Toward::Down, cx),
+            ("tab", false, false) => self.step(Toward::Right, cx),
+            ("tab", false, true) => self.step(Toward::Left, cx),
+            ("enter", false, false) => self.open_cell(None, window, cx),
+            ("backspace" | "delete", false, false) => self.empty_cell(cx),
+            // Escape puts away what is said under the cell, then the choice.
+            ("escape", false, false) => {
+                if self.note.take().is_none() {
+                    self.chosen = None;
+                }
+                cx.notify();
+            }
+            ("z", true, false) => self.take_back(false, cx),
+            ("z", true, true) => self.take_back(true, cx),
+            ("c", true, false) => self.copy_cell(cx),
+            ("v", true, false) => self.paste_cell(cx),
+            (_, false, _) => match keys.key_char.as_deref() {
+                Some(typed) if !typed.is_empty() && !typed.chars().any(char::is_control) => {
+                    self.open_cell(Some(typed), window, cx);
+                }
+                _ => return,
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    // MARK: Edit menu
+
+    fn menu_undo(&mut self, _: &input::Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.take_back(false, cx);
+    }
+
+    fn menu_redo(&mut self, _: &input::Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.take_back(true, cx);
+    }
+
+    fn menu_copy(&mut self, _: &input::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_cell(cx);
+    }
+
+    fn menu_paste(&mut self, _: &input::Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste_cell(cx);
+    }
+
+    fn menu_delete(&mut self, _: &input::DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
+        self.empty_cell(cx);
     }
 
     /// The grid scroller's window frame, while the grid shows.
@@ -99,11 +428,28 @@ impl Table {
 
     // MARK: Pointer
 
-    fn mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press in the open cell is the field's. One anywhere else keeps what the cell says.
+        let in_open_cell = self.editor.is_some()
+            && self
+                .chosen_frames()
+                .is_some_and(|(cell, _, _)| contains(&cell, event.position));
+        if in_open_cell {
+            return;
+        }
+        self.close_cell(None, window, cx);
         if let Some(grid) = self.grid_frame()
             && self.down.press(event.position, grid, now())
         {
             cx.notify();
+            return;
+        }
+        if let Some((row, column)) = self.cell_at(event.position) {
+            self.choose(row, column, cx);
+            window.focus(&self.focus, cx);
+            if event.click_count > 1 {
+                self.open_cell(None, window, cx);
+            }
         }
     }
 
@@ -139,7 +485,9 @@ impl Table {
         }
     }
 
-    fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // An open cell does not scroll with the grid: scrolling keeps its text and closes it.
+        self.close_cell(None, window, cx);
         let now = now();
         let mut moved = self.down.wheel(event, now);
         // Horizontal travel goes to the horizontal scroller as its own scroll axis.
@@ -179,6 +527,8 @@ impl Table {
             );
             window.with_content_mask(Some(gpui::ContentMask { bounds: grid }), |window| {
                 self.paint_grid(grid, window, cx);
+                self.paint_chosen(window);
+                self.paint_refusal(window, cx);
                 self.down.paint_bar(window, grid, now);
                 self.across.paint_bar_across(window, grid, now);
             });
@@ -220,13 +570,61 @@ impl Table {
         }
     }
 
+    /// The ring around the chosen cell, on the cell's background while it is open so the text
+    /// typed there covers what the cell said. The pinned headings stay over both.
+    fn paint_chosen(&self, window: &mut Window) {
+        let Some((cell, _, cells)) = self.chosen_frames() else {
+            return;
+        };
+        let refused = self.editor.as_ref().is_some_and(|editor| editor.refused);
+        window.with_content_mask(Some(ContentMask { bounds: cells }), |window| {
+            if self.editor.is_some() {
+                fill(window, cell, color(Token::Background));
+            }
+            let ring = if refused {
+                Token::Destructive
+            } else {
+                Token::Primary
+            };
+            stroke(window, cell, color(ring), 0.0, RING);
+        });
+    }
+
+    /// Says under the chosen cell why it did not take a change.
+    fn paint_refusal(&self, window: &mut Window, cx: &mut App) {
+        let (Some(note), Some((cell, _, cells))) = (self.note, self.chosen_frames()) else {
+            return;
+        };
+        let face = Face::sans(NOTE_SIZE, NOTE_WEIGHT);
+        let width = kit::text::width(note, face) + 2.0 * NOTE_INSET;
+        let left = f32::from(cell.origin.x)
+            .min(f32::from(cells.origin.x + cells.size.width) - width - NOTE_INSET)
+            .max(f32::from(cells.origin.x) + NOTE_INSET);
+        let top = f32::from(cell.origin.y + cell.size.height) + NOTE_GAP;
+        let ground = frame(left, top, width, NOTE_LINE);
+        kit::draw::rounded(window, ground, color(Token::Popover), 6.0);
+        stroke(window, ground, color(Token::Border), 6.0, 1.0);
+        kit::text::draw_line(
+            window,
+            cx,
+            note,
+            face,
+            color(Token::Foreground),
+            left + NOTE_INSET,
+            top,
+            NOTE_LINE,
+            f32::MAX,
+            None,
+        );
+    }
+
     /// Registers the pointer handlers while the table is drawn.
     fn listen(&self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let table = entity.clone();
-        on_bubble_over(window, hitbox, move |event: &MouseDownEvent, _, cx| {
+        on_bubble_over(window, hitbox, move |event: &MouseDownEvent, window, cx| {
             if event.button == MouseButton::Left {
-                table.update(cx, |table, cx| table.mouse_down(event, cx));
+                table.update(cx, |table, cx| table.mouse_down(event, window, cx));
             }
         });
         let table = entity.clone();
@@ -242,8 +640,8 @@ impl Table {
             }
         });
         let table = entity;
-        on_bubble_over(window, hitbox, move |event: &ScrollEvent, _, cx| {
-            table.update(cx, |table, cx| table.scroll(event, cx));
+        on_bubble_over(window, hitbox, move |event: &ScrollEvent, window, cx| {
+            table.update(cx, |table, cx| table.scroll(event, window, cx));
         });
     }
 }
@@ -298,6 +696,12 @@ impl Screen for Table {
             return;
         }
         self.shown = table;
+        // A choice outlives a change to the file only while its cell is still there.
+        let gone = |(row, column): (usize, usize)| table_chosen(self.sheet, row, column).is_none();
+        if self.chosen.is_some_and(gone) {
+            self.chosen = None;
+            self.editor = None;
+        }
         let sheet = nr_table_sheet();
         if sheet == self.sheet {
             self.place_parts();
@@ -339,8 +743,18 @@ impl Screen for Table {
 impl Render for Table {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let table = cx.entity();
+        let field = self.editor.as_ref().map(|editor| editor.field.clone());
+        if let (Some(field), Some((cell, words, _))) = (&field, self.chosen_frames()) {
+            field.update(cx, |field, cx| field.place(cell, words, cx));
+        }
         placed("table", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_action(cx.listener(Self::menu_undo))
+            .on_action(cx.listener(Self::menu_redo))
+            .on_action(cx.listener(Self::menu_copy))
+            .on_action(cx.listener(Self::menu_paste))
+            .on_action(cx.listener(Self::menu_delete))
             .child(
                 canvas(
                     |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -350,5 +764,6 @@ impl Render for Table {
                 )
                 .size_full(),
             )
+            .child(at_window_frames(self.frame).children(field))
     }
 }

@@ -433,6 +433,8 @@ pub struct Document {
     /// Object streams decoded once, by their object number.
     object_streams: std::cell::RefCell<HashMap<u32, Rc<ObjectStream>>>,
     pub(super) crypt: Option<super::crypt::Crypt>,
+    /// Whether its cross-reference table was unreadable and its objects were found by scanning.
+    pub(super) repaired: bool,
 }
 
 /// An object stream's decoded bytes and where each object in it starts.
@@ -523,8 +525,10 @@ impl Document {
             cache: Default::default(),
             object_streams: Default::default(),
             crypt: None,
+            repaired: false,
         };
         if document.read_xref_chain().is_err() || !document.trailer.contains_key("Root") {
+            document.repaired = true;
             document.places.clear();
             document.scan_objects();
         }

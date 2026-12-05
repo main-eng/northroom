@@ -1,6 +1,7 @@
-//! The app's one link for devices (ADR-0016): started at launch when a phone or another
-//! computer is paired, and by Connect Device otherwise, so a computer nobody paired listens to
-//! nothing. With it, the app's links out to the computers this one paired with (`reach`).
+//! The app's one link for devices (ADR-0016): at launch it listens at this computer's own
+//! socket, and devices dial it by key once a phone or another computer is paired, or Connect
+//! Device asks, so a computer nobody paired listens to no network. With it, the app's links out
+//! to the computers this one paired with (`reach`).
 
 use crate::remote::devices::{parse_key_hex, Devices, Key, FILE};
 use crate::remote::reach::{Events, Reach, Seen};
@@ -19,6 +20,7 @@ fn reach() -> Arc<Reach> {
         let events = Events {
             changed: Box::new(crate::notify_changed),
             started: Box::new(crate::ffi::show_far_session),
+            fetched: Box::new(crate::ffi::open_fetched),
         };
         let folder = crate::paths::get().support;
         Arc::new(Reach::open(
@@ -44,10 +46,66 @@ pub fn pair_with(link: &str) -> bool {
     reach().pair(link)
 }
 
-/// Asks the computer with `key` to start a session, which then opens here.
-pub fn start_far(key: &str) {
+/// Adds the machine `ssh` reaches at what was `typed`. False when that is no SSH target.
+pub fn add_machine(typed: &str) -> bool {
+    reach().add_machine(typed)
+}
+
+/// Ends `session` on the computer with `key`.
+pub fn end_far(key: &str, session: &str) {
     if let Some(reach) = reach_if_open() {
-        reach.start(key);
+        reach.end(key, session);
+    }
+}
+
+/// Asks the computer with `key` to start a session, in `folder` of its drive or at the top,
+/// which then opens here.
+pub fn start_far(key: &str, folder: Option<&str>) {
+    if let Some(reach) = reach_if_open() {
+        reach.start(key, folder);
+    }
+}
+
+/// Opens `folder` of the computer with `key` in the sidebar's rows, or closes it.
+pub fn toggle_far_folder(key: &str, folder: &str) {
+    if let Some(reach) = reach_if_open() {
+        reach.toggle_folder(key, folder);
+    }
+}
+
+/// Copies `file` of the computer with `key` into the drive, in a folder named after that
+/// computer at the drive's top, and opens the copy once it is here. The copy replaces the one
+/// made before: it is that computer's file as it is now, and changes made to it here stay
+/// here.
+pub fn fetch_far(key: &str, file: &str) {
+    let Some(reach) = reach_if_open() else {
+        return;
+    };
+    let named = reach
+        .computers()
+        .into_iter()
+        .find(|seen| seen.key == key)
+        .map(|seen| copies_folder(&seen.name));
+    let root = crate::ffi::with_columns(|columns| columns.workspace().root().to_owned());
+    if let Some((name, root)) = named.zip(root) {
+        reach.fetch(key, file, &root.join(name));
+    }
+}
+
+/// The name of the folder a computer's copies go in: its name, as one folder's name.
+fn copies_folder(computer: &str) -> String {
+    let name: String = computer
+        .chars()
+        .map(|character| match character {
+            '/' | '\\' | ':' | '\0' => '-',
+            other => other,
+        })
+        .collect();
+    let name = name.trim_matches(|character: char| character == '.' || character.is_whitespace());
+    if name.is_empty() {
+        "Computer".to_owned()
+    } else {
+        name.to_owned()
     }
 }
 
@@ -56,12 +114,19 @@ pub fn show_far(key: &str, session: &str, view: ViewSize, palette: Palette) -> O
     reach_if_open()?.show(key, session, view, palette)
 }
 
-/// Starts the link unless it runs. Its error is in words for a notice.
-fn started(link: &mut Option<Link>) -> Result<&Link, String> {
+/// Opens the link unless it is open. Its error is in words for a notice.
+fn opened(link: &mut Option<Link>) -> Result<&Link, String> {
     if link.is_none() {
-        *link = Some(Link::start_for_app().map_err(|failed| failed.to_string())?);
+        *link = Some(Link::open_for_app().map_err(|failed| failed.to_string())?);
     }
     link.as_ref().ok_or_else(String::new)
+}
+
+/// Opens the link unless it is open, and lets devices dial it by key.
+fn started(link: &mut Option<Link>) -> Result<&Link, String> {
+    let link = opened(link)?;
+    link.listen_for_app().map_err(|failed| failed.to_string())?;
+    Ok(link)
 }
 
 /// Whether a phone was ever paired with this computer.
@@ -109,17 +174,38 @@ pub extern "C" fn nr_phone_link_start() {
     if Reach::keeps_any(&crate::paths::get().support) {
         reach();
     }
-    if !has_devices() {
-        return;
-    }
-    if let Err(failed) = started(&mut LINK.relock()) {
+    // This computer's own socket is listened at from the start, so another computer the
+    // person signs in from reaches it (`remote::host`); devices dial it by key only once one
+    // is paired.
+    let mut link = LINK.relock();
+    let started = if has_devices() {
+        started(&mut link).map(|_| ())
+    } else {
+        opened(&mut link).map(|_| ())
+    };
+    if let Err(failed) = started {
         eprintln!("phone link\tdid not start: {failed}");
     }
 }
 
+/// Starts the link for the host with no window (`remote::host`): it listens at this
+/// computer's own socket, and devices dial it by key when any is paired. False when the
+/// socket can't be listened at, which leaves the host nothing to serve through.
+pub(crate) fn start_for_host() -> bool {
+    nr_phone_link_start();
+    LINK.relock().as_ref().is_some_and(Link::listens_here)
+}
+
+/// Ends the host's links, and with them its socket.
+pub(crate) fn stop_for_host() {
+    *LINK.relock() = None;
+}
+
 /// A fresh pairing link to show, starting the link if it does not run.
 pub fn invite() -> Result<String, String> {
-    Ok(started(&mut LINK.relock())?.invite())
+    started(&mut LINK.relock())?
+        .invite()
+        .ok_or_else(String::new)
 }
 
 /// The share of its time the pairing link on screen still has. Nothing once a phone has used

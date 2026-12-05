@@ -15,7 +15,6 @@ pub mod slash;
 
 use crate::glyph::Glyph;
 use crate::strings::{self, key, Key};
-use crate::theme::Token;
 
 /// Shortcut modifier bits, numbered as `nr_rows_key` numbers them.
 pub const COMMAND: u32 = crate::ffi::NR_HELD_COMMAND;
@@ -113,17 +112,6 @@ pub enum MenuRole {
     Help,
 }
 
-/// A dot before an entry's label in place of a glyph, showing a terminal session's activity as
-/// on its card and tab (`terminal::activity::Look`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Dot {
-    pub colour: Token,
-    /// Multiplies the colour's own opacity.
-    pub fade: f64,
-    /// The shape it takes.
-    pub sign: crate::terminal::activity::Sign,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     /// The id passed to `nr_menu_run` when chosen; empty for an inert entry.
@@ -132,8 +120,6 @@ pub struct Entry {
     pub title: String,
     /// The glyph before its label.
     pub icon: Option<Glyph>,
-    /// A dot before its label in place of a glyph.
-    pub dot: Option<Dot>,
     /// Muted text on a second line under the item's label; empty for none.
     pub detail: String,
     /// The shortcut key (empty for none), its modifiers (`COMMAND`…), and the shortcut as written
@@ -151,12 +137,9 @@ pub struct Entry {
     pub keeps_open: bool,
     pub role: Role,
     pub submenu: Option<Menu>,
-    /// The entry id run by an X at the row's far end while the row is highlighted; a session's row
-    /// uses it to end the session. Empty for no X.
+    /// The entry id run by an X at the row's far end while the row is highlighted; a row of
+    /// the new-session menu uses it to take the row off. Empty for no X.
     pub ends: String,
-    /// The terminal file whose session is glanced at beside the menu while the row is
-    /// highlighted (`sessions::peek`). Empty for none.
-    pub peek: String,
 }
 
 impl Entry {
@@ -166,7 +149,6 @@ impl Entry {
             kind: Kind::Item,
             title: title.into(),
             icon: None,
-            dot: None,
             detail: String::new(),
             key: String::new(),
             held: 0,
@@ -179,7 +161,6 @@ impl Entry {
             role: Role::None,
             submenu: None,
             ends: String::new(),
-            peek: String::new(),
         }
     }
 
@@ -223,18 +204,6 @@ impl Entry {
         self
     }
 
-    /// Shows a glance at terminal file `file`'s session beside the menu while the row is
-    /// highlighted.
-    pub fn peeking(mut self, file: impl Into<String>) -> Self {
-        self.peek = file.into();
-        self
-    }
-
-    pub fn dot(mut self, dot: Dot) -> Self {
-        self.dot = Some(dot);
-        self
-    }
-
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self
@@ -243,13 +212,6 @@ impl Entry {
     pub fn keys(mut self, shortcut: Shortcut) -> Self {
         self.key = shortcut.key.to_string();
         self.held = shortcut.held;
-        self.shortcut = shortcut.text();
-        self
-    }
-
-    /// Shows `shortcut` beside the label without binding it, for a heading that names the keys of
-    /// the rows under it.
-    pub fn written_keys(mut self, shortcut: Shortcut) -> Self {
         self.shortcut = shortcut.text();
         self
     }
@@ -360,6 +322,14 @@ pub struct BarState<'a> {
     pub drive_changeable: bool,
     /// The sidebar is hidden.
     pub sidebar_hidden: bool,
+    /// The open file is text with a view of its own, shown as its text (`true`) or in that
+    /// view (`false`); `None` for any other file.
+    pub shown_as_text: Option<bool>,
+    /// Whether that text is what the file says about itself (a sound's tags, a font's names),
+    /// which its view shows as a form and the menu calls its details.
+    pub text_is_details: bool,
+    /// The open file is a picture or a film that can be turned (`turn::Turns`).
+    pub turns: bool,
     /// The paired phones, each its key and the name it gave, for the item that forgets one.
     pub phones: &'a [(crate::remote::devices::Key, String)],
     /// The interface language code for the labels.
@@ -378,9 +348,19 @@ pub enum BarCommand {
     ChooseDrive,
     /// Show the QR code a phone pairs with (ADR-0016).
     ConnectPhone,
+    /// Ask for the machine to reach through SSH (ADR-0019).
+    ConnectMachine,
     /// Forget the paired phone with this key, once confirmed.
     ForgetPhone(crate::remote::devices::Key),
     ToggleSidebar,
+    /// Shows the open file as its text, to type in, or in its own view again.
+    ToggleSource,
+    /// Turns the open picture or film a quarter turn, clockwise or not.
+    Turn {
+        clockwise: bool,
+    },
+    /// Shows the space at this place among the drive's folders, or the whole drive (`None`).
+    ShowSpace(Option<usize>),
     Reload,
     ToggleHiddenFiles,
     TogglePalette,
@@ -407,11 +387,18 @@ pub const HELP_ADDRESS: &str = "https://northroom.com";
 /// ⌥⌘S hides or shows the sidebar, as in Finder.
 pub const SIDEBAR_KEYS: Shortcut = Shortcut::with('s', COMMAND | OPTION);
 
+/// ⌥⌘U shows a file's source, as it shows a page's in Safari.
+pub const SOURCE_KEYS: Shortcut = Shortcut::with('u', COMMAND | OPTION);
+
+/// ⌘L turns a picture left, as in Preview; ⌥⌘L turns it right, since ⌘R reloads.
+pub const TURN_LEFT_KEYS: Shortcut = Shortcut::command('l');
+pub const TURN_RIGHT_KEYS: Shortcut = Shortcut::with('l', COMMAND | OPTION);
+
 /// The shortcut that jumps to the next session waiting for the person.
 pub const NEXT_SESSION_KEYS: Shortcut = Shortcut::with('u', COMMAND | SHIFT);
 /// The key that starts a terminal in the folder on screen.
 pub const START_TERMINAL_KEYS: Shortcut = Shortcut::command('n');
-/// The entry that starts a terminal, in the menu bar and the sessions menu.
+/// The entry that starts a terminal, in the menu bar; the sessions list's first row runs it.
 pub const START_TERMINAL_ENTRY: &str = "start-terminal";
 /// ⌘⇧T: Reopen Closed Tab, as in every browser.
 pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT);
@@ -470,6 +457,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("change-drive", say(key::MENU_CHANGE_DRIVE_FOLDER))
                     .enabled(state.drive_changeable),
                 Entry::item("connect-phone", say(key::MENU_CONNECT_PHONE)),
+                Entry::item("connect-machine", say(key::MENU_CONNECT_MACHINE)),
             ]
             .into_iter()
             .chain(forget_phone_entry(
@@ -521,6 +509,25 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 .chain([
                     Entry::separator(),
                     Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
+                    Entry::item(
+                        "source",
+                        say(
+                            match (state.shown_as_text == Some(true), state.text_is_details) {
+                                (true, true) => key::MENU_HIDE_DETAILS,
+                                (false, true) => key::MENU_SHOW_DETAILS,
+                                (true, false) => key::MENU_HIDE_SOURCE,
+                                (false, false) => key::MENU_SHOW_SOURCE,
+                            },
+                        ),
+                    )
+                    .keys(SOURCE_KEYS)
+                    .enabled(state.shown_as_text.is_some()),
+                    Entry::item("turn-left", say(key::MENU_TURN_LEFT))
+                        .keys(TURN_LEFT_KEYS)
+                        .enabled(state.turns),
+                    Entry::item("turn-right", say(key::MENU_TURN_RIGHT))
+                        .keys(TURN_RIGHT_KEYS)
+                        .enabled(state.turns),
                     Entry::system(Role::FullScreen, say(key::MENU_TOGGLE_FULL_SCREEN))
                         .keys(Shortcut::with('f', COMMAND | CONTROL)),
                     Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
@@ -551,6 +558,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                         .keys(NEXT_SESSION_KEYS)
                         .hidden(),
                 ])
+                .chain(space_keys())
                 .collect(),
         ),
         window,
@@ -616,13 +624,24 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
     if let Some(key) = id.strip_prefix(FORGET_PHONE_ID) {
         return crate::remote::devices::parse_key_hex(key).map(BarCommand::ForgetPhone);
     }
+    if let Some(place) = id.strip_prefix(SHOW_SPACE_ENTRY) {
+        return match place.parse::<usize>().ok()? {
+            0 => Some(BarCommand::ShowSpace(None)),
+            place @ 1..=9 => Some(BarCommand::ShowSpace(Some(place - 1))),
+            _ => None,
+        };
+    }
     Some(match id {
         "updates" => BarCommand::CheckForUpdates,
         "settings" => BarCommand::ShowSettings,
         "change-drive" => BarCommand::ChooseDrive,
         "connect-phone" => BarCommand::ConnectPhone,
+        "connect-machine" => BarCommand::ConnectMachine,
         "sidebar" => BarCommand::ToggleSidebar,
         "reload" => BarCommand::Reload,
+        "source" => BarCommand::ToggleSource,
+        "turn-left" => BarCommand::Turn { clockwise: false },
+        "turn-right" => BarCommand::Turn { clockwise: true },
         "hidden-files" => BarCommand::ToggleHiddenFiles,
         "palette" => BarCommand::TogglePalette,
         "new-tab" => BarCommand::NewTab,
@@ -1111,126 +1130,26 @@ pub fn page_block_command(id: &str) -> Option<PageBlockCommand> {
     })
 }
 
-// MARK: The sessions' menu
+// MARK: The sessions' entries
 
-/// The id prefix of a sessions menu row, before its terminal file's id.
+/// The id prefix of the entry that shows a session, before its terminal file's id: what a
+/// notice of it and its row in the menu bar icon's menu run.
 const SESSION_ENTRY: &str = "session:";
 const END_SESSION_ENTRY: &str = "end-session:";
-
-/// The sessions menu's maximum height, beyond which its rows scroll.
-const SESSIONS_MENU_MAX_HEIGHT: f64 = 560.0;
-
-/// The menu of the title bar's sessions button: a hidden entry that starts a session, so ⌘N
-/// works while the menu is open (the button beside the sessions button is what shows), then every
-/// running session under its group heading (`sessions::grouped`), each heading showing a count.
-/// Waiting sessions come first, so while one waits the first heading shows the next-session
-/// shortcut, which works while the menu is open. With no session running it says so. Last come
-/// the `recent` conversations that are not running, under their own heading, each of which
-/// opens again in a new terminal. At least 300 pt wide.
-pub fn sessions_menu(
-    running: &[crate::sessions::Running],
-    recent: &[crate::sessions::recent::Row],
-    language: &str,
-) -> Menu {
-    use crate::sessions::{grouped, next};
-    let mut entries = vec![Entry::item(
-        START_TERMINAL_ENTRY,
-        strings::text(language, key::MENU_NEW_TERMINAL),
-    )
-    .icon(Glyph::TerminalPlus)
-    .keys(START_TERMINAL_KEYS)
-    // The button beside the sessions button starts one; the entry only keeps ⌘N working
-    // while the menu is open.
-    .hidden()];
-    for (group, listed) in grouped(running) {
-        let heading = Entry::label(format!("{} · {}", group.label(language), listed.len()));
-        let shows_keys = entries.len() == 1 && next(running, None).is_some();
-        entries.push(if shows_keys {
-            heading.written_keys(NEXT_SESSION_KEYS)
-        } else {
-            heading
-        });
-        entries.extend(
-            listed
-                .into_iter()
-                .map(|session| session_row(session, group)),
-        );
-    }
-    if entries.len() == 1 {
-        entries.push(Entry::label(strings::text(language, key::SESSIONS_NONE)));
-    }
-    if !recent.is_empty() {
-        entries.push(Entry::label(strings::text(language, key::SESSIONS_RECENT)));
-        entries.extend(recent.iter().map(recent_row));
-    }
-    entries.push(
-        Entry::item(
-            "next-session",
-            strings::text(language, key::MENU_NEXT_SESSION),
-        )
-        .keys(NEXT_SESSION_KEYS)
-        .hidden(),
-    );
-    Menu {
-        max_height: SESSIONS_MENU_MAX_HEIGHT,
-        quiet_labels: true,
-        ..Menu::new("", entries).wide(300.0)
-    }
-}
-
-/// A session's row under `group`'s heading, with the group's dot. A session that needs the
-/// person or is working has a second line (`sessions::detail_of`): what it asks when it said,
-/// else its folder, agent and terminal. An idle one is a single line with its folder after its
-/// name. While the row is highlighted the menu shows a glance at the session beside it.
-fn session_row(
-    session: &crate::sessions::Running,
-    group: crate::terminal::activity::Activity,
-) -> Entry {
-    use crate::terminal::activity::{look, Activity};
-    let id = session_entry_of(&session.id);
-    let row = match group {
-        Activity::Idle => Entry::item(
-            id,
-            format!(
-                "{} · {}",
-                crate::sessions::heading_of(session),
-                session.folder
-            ),
-        ),
-        Activity::NeedsYou
-        | Activity::Finished
-        | Activity::Working
-        | Activity::Starting
-        | Activity::Ended => Entry::item(id, crate::sessions::heading_of(session))
-            .detail(crate::sessions::detail_of(session)),
-    };
-    let row = row
-        .ending(end_session_entry_of(&session.id))
-        .peeking(&session.id);
-    let shown = look(Some(group));
-    match shown.dot {
-        Some(colour) => row.dot(Dot {
-            colour,
-            fade: shown.dot_fade,
-            sign: shown.sign,
-        }),
-        None => row,
-    }
-}
 
 /// The id of the entry that shows terminal file `file`'s session.
 pub fn session_entry_of(file: &str) -> String {
     format!("{SESSION_ENTRY}{file}")
 }
 
-/// The id prefix of a row of the new-session button's menu, before the row's place in it.
+/// The id prefix of a row of the new-session menu, before the row's place in it.
 const START_ENTRY: &str = "start:";
 /// The id prefix of a row's X in that menu, which takes the row off it.
 const REMOVE_START_ENTRY: &str = "remove-start:";
 /// The id of that menu's Add Agent entry.
 pub const ADD_AGENT_ENTRY: &str = "add-agent";
 
-/// The menu of the title bar's new-session button: what a session can start with
+/// The new-session menu, of the sessions list's first row: what a session can start with
 /// (`sessions::start::choices`), each by its command as typed, the one a plain press starts ticked
 /// (`default`), then the plain terminal and Add Agent after a line. Each agent's row has an X
 /// that takes it off the menu.
@@ -1260,12 +1179,75 @@ pub fn start_menu(
     Menu::new("", entries).wide(200.0)
 }
 
-/// The place in the new-session button's menu of the row with entry `id`.
+/// What starts the id of the hidden entries whose keys show a space: ⌘1 to ⌘9 for the
+/// drive's folders in their order, and ⌘0 for the whole drive, as Slack's keys choose a
+/// workspace. Control with a digit is left to a terminal, where it types. The digit follows it.
+pub const SHOW_SPACE_ENTRY: &str = "show-space-";
+
+/// The hidden entries whose keys show a space (`SHOW_SPACE_ENTRY`).
+fn space_keys() -> impl Iterator<Item = Entry> {
+    ('0'..='9').map(|digit| {
+        let title = format!("{} {digit}", crate::window::title_bar::SPACE);
+        Entry::item(format!("{SHOW_SPACE_ENTRY}{digit}"), title)
+            .keys(Shortcut::command(digit))
+            .hidden()
+    })
+}
+
+/// What starts the id of a spaces menu entry: the space's place in the menu follows it, and
+/// nothing follows it for the whole drive.
+pub const SPACE_ENTRY: &str = "space:";
+
+/// A space as the spaces menu lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceRow {
+    pub name: String,
+    /// The window shows it now.
+    pub shown: bool,
+    /// One of its sessions waits for the person.
+    pub waits: bool,
+}
+
+/// The menu of the title bar's space switcher: the whole drive, called `drive`, then each
+/// folder at the top of it as a space. The one shown is ticked, and a space with a session
+/// that waits for the person says so under its name, in `language`.
+pub fn spaces_menu(drive: &str, drive_shown: bool, spaces: &[SpaceRow], language: &str) -> Menu {
+    let mut entries = vec![Entry::item(SPACE_ENTRY, drive)
+        .icon(Glyph::Folder)
+        .ticked(drive_shown)];
+    if !spaces.is_empty() {
+        entries.push(Entry::separator());
+    }
+    for (at, space) in spaces.iter().enumerate() {
+        let row = Entry::item(format!("{SPACE_ENTRY}{at}"), space.name.clone())
+            .icon(Glyph::Folder)
+            .ticked(space.shown);
+        entries.push(if space.waits {
+            row.detail(strings::text(language, key::TERMINAL_ACTIVITY_NEEDS_YOU))
+        } else {
+            row
+        });
+    }
+    Menu::new("", entries).wide(200.0)
+}
+
+/// What spaces menu entry `id` shows: the whole drive (`Some(None)`) or the space at a place
+/// in the menu. `None` for any other entry.
+pub fn space_entry(id: &str) -> Option<Option<usize>> {
+    let place = id.strip_prefix(SPACE_ENTRY)?;
+    if place.is_empty() {
+        Some(None)
+    } else {
+        place.parse().ok().map(Some)
+    }
+}
+
+/// The place in the new-session menu of the row with entry `id`.
 pub fn start_entry(id: &str) -> Option<usize> {
     id.strip_prefix(START_ENTRY)?.parse().ok()
 }
 
-/// The place in the new-session button's menu of the row whose X is entry `id`.
+/// The place in the new-session menu of the row whose X is entry `id`.
 pub fn remove_start_entry(id: &str) -> Option<usize> {
     id.strip_prefix(REMOVE_START_ENTRY)?.parse().ok()
 }
@@ -1280,6 +1262,22 @@ pub fn add_agent_prompt(language: &str) -> Prompt {
         }),
         ..naming(
             strings::text(language, key::DIALOG_ADD_AGENT_TITLE),
+            "",
+            language,
+        )
+    }
+}
+
+/// The dialog that asks which machine to reach through SSH: what `ssh` is given for it.
+pub fn connect_machine_prompt(language: &str) -> Prompt {
+    Prompt {
+        message: Some(strings::text(language, key::DIALOG_MACHINE_MESSAGE).to_owned()),
+        buttons: Some(Buttons {
+            action: strings::text(language, key::DIALOG_MACHINE_ACTION),
+            cancel: strings::text(language, key::ACCOUNT_CANCEL),
+        }),
+        ..naming(
+            strings::text(language, key::DIALOG_MACHINE_TITLE),
             "",
             language,
         )
@@ -1366,7 +1364,7 @@ pub fn end_session_prompt(
     })
 }
 
-/// The terminal file for sessions menu row `id`.
+/// The terminal file for sessions menu entry `id`.
 pub fn session_entry(id: &str) -> Option<&str> {
     id.strip_prefix(SESSION_ENTRY)
 }
@@ -1375,23 +1373,21 @@ pub fn session_entry(id: &str) -> Option<&str> {
 const RECENT_ENTRY: &str = "recent:";
 const FORGET_RECENT_ENTRY: &str = "forget-recent:";
 
-/// A recent conversation's row: its task over its folder and when it was last seen. Its X
-/// forgets it. It takes the dot of an ended session, which puts its text in line with the
-/// running sessions' rows.
-fn recent_row(recent: &crate::sessions::recent::Row) -> Entry {
-    use crate::terminal::activity::{look, Activity};
-    let shown = look(Some(Activity::Ended));
-    let row = Entry::item(format!("{RECENT_ENTRY}{}", recent.id), recent.task.as_str())
-        .detail(recent.detail.as_str())
-        .ending(format!("{FORGET_RECENT_ENTRY}{}", recent.id));
-    match shown.dot {
-        Some(colour) => row.dot(Dot {
-            colour,
-            fade: shown.dot_fade,
-            sign: shown.sign,
-        }),
-        None => row,
+/// The sessions list's rows for the `recent` conversations that are not running: their heading,
+/// then each by its task, with its folder and when it was last seen as its detail. A row opens
+/// its conversation again in a new terminal and its X forgets it. Nothing with none.
+pub fn recent_entries(recent: &[crate::sessions::recent::Row], language: &str) -> Vec<Entry> {
+    if recent.is_empty() {
+        return Vec::new();
     }
+    let rows = recent.iter().map(|recent| {
+        Entry::item(format!("{RECENT_ENTRY}{}", recent.id), recent.task.as_str())
+            .detail(recent.detail.as_str())
+            .ending(format!("{FORGET_RECENT_ENTRY}{}", recent.id))
+    });
+    std::iter::once(Entry::label(strings::text(language, key::SESSIONS_RECENT)))
+        .chain(rows)
+        .collect()
 }
 
 /// The conversation that recent row `id` opens again.
@@ -1639,6 +1635,9 @@ mod tests {
         folder_shows: true,
         drive_changeable: true,
         sidebar_hidden: false,
+        shown_as_text: None,
+        text_is_details: false,
+        turns: false,
         phones: &[],
         language: "en",
     };
@@ -1693,9 +1692,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
+                "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
-                "View: Hide Sidebar | - | Reload | Toggle Full Screen",
+                "View: Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen",
                 "Window: Minimize | Zoom | - | Bring All to Front",
                 "Help: Open Diagnostic Logs | - | Northroom Help",
             ]
@@ -1704,132 +1703,36 @@ mod tests {
             (bar[3].role, bar[4].role),
             (MenuRole::Window, MenuRole::Help)
         );
-        assert_eq!(bar[0].entries[7].role, Role::Services);
+        assert_eq!(bar[0].entries[8].role, Role::Services);
     }
 
     #[test]
-    fn the_sessions_menu_lists_each_session_under_what_it_asks() {
+    fn a_session_is_shown_by_its_entry_and_the_menu_bar_icon_lists_the_waiting_ones() {
         use crate::sessions::Running;
         use crate::terminal::activity::Activity;
-        let session = |id: &str, folder: &str, name: &str, doing: &str, activity| Running {
+        let session = |id: &str, name: &str, activity| Running {
             id: id.to_owned(),
             name: name.to_owned(),
-            folder: folder.to_owned(),
-            doing: doing.to_owned(),
+            folder: "Drive".to_owned(),
+            doing: String::new(),
             agent: String::new(),
             question: String::new(),
             activity,
         };
         let running = [
-            session(
-                "b",
-                "Finance",
-                "Bookkeeping",
-                "Reconciling October",
-                Activity::Working,
-            ),
-            session("o", "Sales / Q4 leads", "Outreach", "", Activity::NeedsYou),
-            session("s", "Drive", "Shell", "", Activity::Idle),
+            session("b", "Bookkeeping", Activity::Working),
+            session("o", "Outreach", Activity::NeedsYou),
         ];
-        let menu = sessions_menu(&running, &[], "en");
-        assert_eq!(
-            titles(&menu),
-            [
-                "Needs you · 1",
-                "Outreach",
-                "Working · 1",
-                "Reconciling October",
-                "Idle · 1",
-                "Shell · Drive",
-            ]
-        );
-        assert_eq!((menu.min_width, menu.max_height), (300.0, 560.0));
-        assert!(menu.quiet_labels);
-        let start = &menu.entries[0];
-        assert_eq!(
-            (
-                start.id.as_str(),
-                start.shortcut.as_str(),
-                start.key.as_str()
-            ),
-            ("start-terminal", "⌘N", "n")
-        );
+        assert_eq!(session_entry_of("o"), "session:o");
+        assert_eq!(session_entry("session:o"), Some("o"));
+        assert_eq!(session_entry("next-session"), None);
         assert_eq!(
             bar_command("start-terminal"),
             Some(BarCommand::StartTerminal)
         );
-        let outreach = &menu.entries[2];
-        assert_eq!(
-            (outreach.id.as_str(), outreach.kind),
-            ("session:o", Kind::Item)
-        );
-        assert_eq!(outreach.detail, "Sales / Q4 leads");
-        // Once it says what it asks, the row says that under its name.
-        let asking = Running {
-            question: "Allow Bash: rm -rf build/?".to_owned(),
-            ..running[1].clone()
-        };
-        assert_eq!(
-            sessions_menu(&[asking], &[], "en").entries[2].detail,
-            "Allow Bash: rm -rf build/?"
-        );
-        assert_eq!(
-            outreach.dot,
-            Some(Dot {
-                colour: Token::StatusWarning,
-                fade: 1.0,
-                sign: crate::terminal::activity::Sign::Nudge,
-            })
-        );
-        // A session reporting a task leads with it; its terminal's name moves below.
-        assert_eq!(menu.entries[4].detail, "Finance · Bookkeeping");
-        // An idle session is one line, with its dot.
-        let shell = &menu.entries[6];
-        assert_eq!(
-            (shell.id.as_str(), shell.detail.as_str()),
-            ("session:s", "")
-        );
-        assert_eq!(
-            shell.dot.map(|dot| dot.colour),
-            Some(Token::MutedForeground)
-        );
-        assert_eq!(session_entry("session:o"), Some("o"));
-        assert_eq!(session_entry("next-session"), None);
-        // Only a session's row shows its terminal's last lines beside the menu.
-        let peeked: Vec<&str> = menu
-            .entries
-            .iter()
-            .map(|entry| entry.peek.as_str())
-            .filter(|file| !file.is_empty())
-            .collect();
-        assert_eq!(peeked, ["o", "b", "s"]);
-        // The waiting sessions' heading shows the next-session shortcut without binding it;
-        // a hidden row binds it.
-        let heading = &menu.entries[1];
-        assert_eq!(
-            (heading.shortcut.as_str(), heading.key.as_str()),
-            ("⌘⇧U", "")
-        );
-        let next = menu.entries.last().expect("next");
-        assert_eq!(
-            (next.id.as_str(), next.shortcut.as_str(), next.hidden),
-            ("next-session", "⌘⇧U", true)
-        );
-        // With no session waiting, no heading shows the shortcut.
-        let at_work = sessions_menu(&running[..1], &[], "en");
-        assert_eq!(titles(&at_work)[0], "Working · 1");
-        assert_eq!(at_work.entries[1].shortcut, "");
         assert_eq!(
             bar_command("next-session"),
             Some(BarCommand::ShowNextSession)
-        );
-        // With no session running the menu says so. The entry that starts one is not shown,
-        // as the button beside the sessions button does that; it keeps ⌘N working here.
-        let quiet = sessions_menu(&[], &[], "en");
-        assert_eq!(titles(&quiet)[..1], ["No agents running"]);
-        assert_eq!(
-            (quiet.entries[0].id.as_str(), quiet.entries[0].hidden),
-            (START_TERMINAL_ENTRY, true)
         );
         // The menu bar icon's menu lists the waiting sessions above its own rows.
         let tray = tray("Check for Updates…", true, &running, "en");
@@ -1870,41 +1773,82 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_menu_ends_with_the_recent_conversations_that_are_not_running() {
+    fn the_spaces_menu_lists_the_drive_then_its_folders_and_ticks_the_one_shown() {
+        let space = |name: &str, shown: bool, waits: bool| SpaceRow {
+            name: name.to_owned(),
+            shown,
+            waits,
+        };
+        let spaces = [space("Trading", true, false), space("Website", false, true)];
+        let menu = spaces_menu("My Workspace", false, &spaces, "en");
+        let said: Vec<(&str, &str, Check, &str)> = menu
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Item)
+            .map(|entry| {
+                (
+                    entry.id.as_str(),
+                    entry.title.as_str(),
+                    entry.check,
+                    entry.detail.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("space:", "My Workspace", Check::Off, ""),
+                ("space:0", "Trading", Check::On, ""),
+                ("space:1", "Website", Check::Off, "Needs you"),
+            ]
+        );
+        assert_eq!(space_entry("space:"), Some(None));
+        assert_eq!(space_entry("space:1"), Some(Some(1)));
+        assert_eq!(space_entry("recent:c1"), None);
+        // ⌘1 to ⌘9 show the folders in their order, and ⌘0 the whole drive.
+        assert_eq!(
+            bar_command("show-space-0"),
+            Some(BarCommand::ShowSpace(None))
+        );
+        assert_eq!(
+            bar_command("show-space-3"),
+            Some(BarCommand::ShowSpace(Some(2)))
+        );
+        // A drive with no folders lists itself alone, with no line under it.
+        assert_eq!(spaces_menu("Drive", true, &[], "en").entries.len(), 1);
+    }
+
+    #[test]
+    fn the_recent_conversations_are_listed_under_their_heading_each_with_its_x() {
         use crate::sessions::recent::Row;
-        use crate::terminal::activity::Activity;
         let recent = [
             Row {
                 id: "3f2a-c91".to_owned(),
                 task: "Draft the Q4 outreach".to_owned(),
                 detail: "Sales / Q4 leads · 5m".to_owned(),
+                logo: "claude-code",
             },
             Row {
                 id: "77b0".to_owned(),
-                task: "Claude Code".to_owned(),
+                task: "Sort the receipts".to_owned(),
                 detail: "Finance · Tue".to_owned(),
+                logo: "",
             },
         ];
-        // With nothing running the menu says so, and the recent ones follow.
-        let menu = sessions_menu(&[], &recent, "en");
+        let entries = recent_entries(&recent, "en");
+        let said: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
         assert_eq!(
-            titles(&menu),
-            [
-                "No agents running",
-                "Recent",
-                "Draft the Q4 outreach",
-                "Claude Code",
-            ]
+            said,
+            ["Recent", "Draft the Q4 outreach", "Sort the receipts"]
         );
-        let (heading, row) = (&menu.entries[2], &menu.entries[3]);
+        let (heading, row) = (&entries[0], &entries[1]);
         assert_eq!((heading.kind, heading.id.as_str()), (Kind::Label, ""));
         assert_eq!(
             (row.id.as_str(), row.kind, row.detail.as_str()),
             ("recent:3f2a-c91", Kind::Item, "Sales / Q4 leads · 5m")
         );
-        // Its X forgets it, and its dot is an ended session's.
+        // Its X forgets it.
         assert_eq!(row.ends, "forget-recent:3f2a-c91");
-        assert_eq!(row.peek, "", "no terminal runs to show the last lines of");
         assert_eq!(recent_entry(&row.id), Some("3f2a-c91"));
         assert_eq!(forget_recent_entry(&row.ends), Some("3f2a-c91"));
         assert_eq!(
@@ -1915,33 +1859,8 @@ mod tests {
             (session_entry(&row.id), end_session_entry(&row.ends)),
             (None, None)
         );
-        assert_eq!(
-            row.dot,
-            Some(Dot {
-                colour: Token::MutedForeground,
-                fade: 0.6,
-                sign: crate::terminal::activity::Sign::Dot,
-            })
-        );
-        // They come after the running sessions' groups.
-        let running = [crate::sessions::Running {
-            id: "s".to_owned(),
-            name: "Shell".to_owned(),
-            folder: "Drive".to_owned(),
-            doing: String::new(),
-            agent: String::new(),
-            question: String::new(),
-            activity: Activity::Idle,
-        }];
-        assert_eq!(
-            titles(&sessions_menu(&running, &recent[..1], "en")),
-            [
-                "Idle · 1",
-                "Shell · Drive",
-                "Recent",
-                "Draft the Q4 outreach",
-            ]
-        );
+        // With none there is no heading either.
+        assert!(recent_entries(&[], "en").is_empty());
     }
 
     /// Every key of the menu bar.
@@ -1977,6 +1896,9 @@ mod tests {
                 "Select All a 1",
                 "Hide Sidebar s 5",
                 "Reload r 1",
+                "Show Source u 5",
+                "Rotate Left l 1",
+                "Rotate Right l 5",
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
                 "Command Palette k 1",
@@ -1987,6 +1909,16 @@ mod tests {
                 "Back [ 1",
                 "Forward ] 1",
                 "Next Session That Needs You u 9",
+                "Space 0 0 1",
+                "Space 1 1 1",
+                "Space 2 2 1",
+                "Space 3 3 1",
+                "Space 4 4 1",
+                "Space 5 5 1",
+                "Space 6 6 1",
+                "Space 7 7 1",
+                "Space 8 8 1",
+                "Space 9 9 1",
                 "Minimize m 1",
             ]
         );
@@ -2534,6 +2466,16 @@ mod tests {
         assert_eq!(start_entry("start:x"), None);
         assert_eq!(remove_start_entry("start:1"), None);
         assert_eq!(add_agent_prompt("en").value.as_deref(), Some(""));
+        // The machine's prompt has an empty field too, and says what goes in it.
+        let machine = connect_machine_prompt("en");
+        assert_eq!(machine.value.as_deref(), Some(""));
+        assert!(machine
+            .message
+            .is_some_and(|message| message.contains("user@host")));
+        assert_eq!(
+            bar_command("connect-machine"),
+            Some(BarCommand::ConnectMachine)
+        );
         // The question names the program and shows the command whole.
         let asked = start_command_prompt("aider", "aider --model local", "en");
         assert_eq!(asked.title, "Start aider?");
@@ -2589,22 +2531,8 @@ mod tests {
         let menu = file_menu(&[stopped], Desktop::Mac, "en");
         assert!(menu.find("end-session").is_none(), "nothing runs to end");
 
-        let row = &sessions_menu(
-            &[crate::sessions::Running {
-                id: "t".to_owned(),
-                name: "Terminal".to_owned(),
-                folder: "Films".to_owned(),
-                doing: String::new(),
-                agent: String::new(),
-                question: String::new(),
-                activity: crate::terminal::activity::Activity::Idle,
-            }],
-            &[],
-            "en",
-        )
-        .entries[2];
-        assert_eq!(row.ends, "end-session:t");
-        assert_eq!(end_session_entry(&row.ends), Some("t"));
+        assert_eq!(end_session_entry_of("t"), "end-session:t");
+        assert_eq!(end_session_entry("end-session:t"), Some("t"));
         assert_eq!(end_session_entry("session:t"), None);
     }
 

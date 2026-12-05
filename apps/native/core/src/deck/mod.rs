@@ -10,9 +10,11 @@
 
 pub mod doc;
 pub mod docx;
+pub mod edit;
 pub mod ffi;
 pub mod flow;
 pub mod font;
+pub mod iwa;
 pub mod iwork;
 pub mod layout;
 mod odf;
@@ -464,9 +466,56 @@ pub struct Paragraph {
     pub runs: Vec<Run>,
 }
 
+/// Where a run's text stands in its file: the part of the package, and the bytes of that
+/// part that are the text as written. A rich text file is no package, and its runs stand in
+/// the part with no name: the file. A change to the text is made there and nowhere else
+/// (`edit`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub part: Arc<str>,
+    pub at: std::ops::Range<usize>,
+}
+
+impl Origin {
+    /// Text read from a part not yet named, which `place_runs` names, or from a file that is
+    /// its own one part.
+    pub(crate) fn unnamed(at: std::ops::Range<usize>) -> Self {
+        Self {
+            part: "".into(),
+            at,
+        }
+    }
+}
+
+/// Says where the text of `runs` stands: in `part`, for runs read from it, or nowhere it can
+/// be changed (`None`), for runs read from a part every page shares.
+pub(crate) fn place_runs<'a>(runs: impl Iterator<Item = &'a mut Run>, part: Option<&Arc<str>>) {
+    for run in runs {
+        run.origin = run.origin.take().zip(part).map(|(origin, part)| Origin {
+            part: part.clone(),
+            ..origin
+        });
+    }
+}
+
+/// The runs of the shapes among `items`.
+pub(crate) fn runs_of(items: &mut [Item]) -> impl Iterator<Item = &mut Run> {
+    items
+        .iter_mut()
+        .filter_map(|item| match item {
+            Item::Shape(shape) => shape.text.as_mut(),
+            Item::Picture(_) | Item::Figure(_) => None,
+        })
+        .flat_map(|body| &mut body.paragraphs)
+        .flat_map(|paragraph| &mut paragraph.runs)
+}
+
 /// A stretch of text in one look. A line break is a run whose text is `"\n"`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
+    /// Where the text stands in the file, for a run a Word, PowerPoint or OpenDocument file
+    /// holds as text of its own; `None` for every other run, which is not changed.
+    pub origin: Option<Origin>,
     pub text: String,
     pub size: f64,
     pub bold: bool,

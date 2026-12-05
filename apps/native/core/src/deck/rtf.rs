@@ -11,7 +11,11 @@
 //! footers, notes and fields' instructions (their shown result is kept).
 
 use super::flow::{self, Block, Flow, Page};
-use super::{read_bytes, Align, Colour, Paragraph, ReadError, Result, Run, Source, Spacing};
+use super::{
+    read_bytes, Align, Colour, Origin, Paragraph, ReadError, Result, Run, Source, Spacing,
+};
+use crate::splice::Splice;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -272,6 +276,7 @@ struct Reader {
 impl Reader {
     fn run_of(&self, text: &str) -> Run {
         Run {
+            origin: None,
             text: text.to_owned(),
             size: f64::from(self.state.half_points) / 2.0,
             bold: self.state.bold,
@@ -286,7 +291,9 @@ impl Reader {
         }
     }
 
-    fn add_text(&mut self, text: &str) {
+    /// Adds text written at bytes `at` of the file. It can be changed there when it reads as
+    /// it is written: none of it was skipped or dropped.
+    fn add_text(&mut self, text: &str, at: Option<Range<usize>>) {
         let mut kept = String::new();
         for character in text.chars() {
             if self.skipping > 0 {
@@ -303,16 +310,29 @@ impl Reader {
                 _ => kept.push(character),
             }
         }
-        self.add_kept(&kept);
+        let at = at.filter(|_| kept == text);
+        self.add_kept(&kept, at);
     }
 
-    fn add_kept(&mut self, text: &str) {
+    fn add_kept(&mut self, text: &str, at: Option<Range<usize>>) {
         match self.state.destination {
             Destination::Text if !text.is_empty() => {
-                let run = self.run_of(text);
+                let run = Run {
+                    origin: at.clone().map(Origin::unnamed),
+                    ..self.run_of(text)
+                };
                 // Text that comes in pieces (escapes, words between it) is one run per look.
+                // It can be changed in the file while its pieces stand end to end there.
                 match self.runs.last_mut() {
-                    Some(last) if same_look(last, &run) => last.text.push_str(text),
+                    Some(last) if same_look(last, &run) => {
+                        last.origin = match (last.origin.take(), at) {
+                            (Some(origin), Some(at)) if origin.at.end == at.start => {
+                                Some(Origin::unnamed(origin.at.start..at.end))
+                            }
+                            _ => None,
+                        };
+                        last.text.push_str(text);
+                    }
                     _ => self.runs.push(run),
                 }
             }
@@ -543,8 +563,8 @@ impl Reader {
     fn text_word(&mut self, word: &str, number: Option<i32>) {
         match word {
             "par" | "row" => self.end_paragraph(),
-            "line" => self.add_kept("\n"),
-            "tab" | "cell" => self.add_kept(TAB),
+            "line" => self.add_kept("\n", None),
+            "tab" | "cell" => self.add_kept(TAB, None),
             "page" => {
                 if !self.runs.is_empty() {
                     self.end_paragraph();
@@ -555,16 +575,16 @@ impl Reader {
                 let code = number.unwrap_or(0);
                 let code = if code < 0 { code + 0x1_0000 } else { code };
                 let character = char::from_u32(code as u32).unwrap_or('\u{fffd}');
-                self.add_text(&character.to_string());
+                self.add_text(&character.to_string(), None);
                 self.skipping = self.state.fallback;
             }
-            "emdash" => self.add_kept("—"),
-            "endash" => self.add_kept("–"),
-            "bullet" => self.add_kept("•"),
-            "lquote" => self.add_kept("‘"),
-            "rquote" => self.add_kept("’"),
-            "ldblquote" => self.add_kept("“"),
-            "rdblquote" => self.add_kept("”"),
+            "emdash" => self.add_kept("—", None),
+            "endash" => self.add_kept("–", None),
+            "bullet" => self.add_kept("•", None),
+            "lquote" => self.add_kept("‘", None),
+            "rquote" => self.add_kept("’", None),
+            "ldblquote" => self.add_kept("“", None),
+            "rdblquote" => self.add_kept("”", None),
             _ => {}
         }
     }
@@ -589,30 +609,152 @@ impl Reader {
         self.text_word(word, number);
     }
 
-    fn symbol(&mut self, symbol: u8) {
+    fn symbol(&mut self, symbol: u8, at: Range<usize>) {
         match symbol {
             b'*' => self.optional = true,
             b'\n' | b'\r' => self.text_word("par", None),
-            b'~' => self.add_text("\u{a0}"),
-            b'_' => self.add_text("‑"),
+            b'~' => self.add_text("\u{a0}", Some(at)),
+            // Not a character `escaped` writes, so the run it is in is not changed.
+            b'_' => self.add_text("‑", None),
             b'-' => {}
-            other => self.add_text(&char::from(other).to_string()),
+            other @ (b'\\' | b'{' | b'}') => {
+                self.add_text(&char::from(other).to_string(), Some(at));
+            }
+            other => self.add_text(&char::from(other).to_string(), None),
         }
     }
 
-    fn take(&mut self, token: Token) {
+    /// Takes the token written at bytes `at` of the file.
+    fn take(&mut self, token: Token, at: Range<usize>) {
         match token {
             Token::Open => self.open(),
             Token::Close => self.close(),
             Token::Word(word, number) => self.word(word, number),
-            Token::Symbol(symbol) => self.symbol(symbol),
-            Token::Hex(byte) => self.add_text(&cp1252(byte).to_string()),
+            Token::Symbol(symbol) => self.symbol(symbol, at),
+            Token::Hex(byte) => self.add_text(&cp1252(byte).to_string(), Some(at)),
             Token::Text(bytes) => {
                 let text: String = bytes.iter().map(|byte| cp1252(*byte)).collect();
-                self.add_text(&text);
+                self.add_text(&text, Some(at));
             }
         }
     }
+}
+
+/// The file's tokens, each with its bytes of the file.
+fn tokens(bytes: &[u8]) -> Vec<(Token<'_>, Range<usize>)> {
+    let mut lexer = Lexer { bytes, at: 0 };
+    let mut found = Vec::new();
+    loop {
+        let start = lexer.at;
+        let Some(token) = lexer.next() else {
+            return found;
+        };
+        found.push((token, start..lexer.at));
+    }
+}
+
+/// Control words that say the document is protected against changes.
+const PROTECTIONS: [&str; 5] = [
+    "\\enforceprot",
+    "\\readprot",
+    "\\annotprot",
+    "\\formprot",
+    "\\revprot",
+];
+
+/// The rich text `bytes` as text, a character for each byte, when a run of it can be changed
+/// (ADR-0015): it is not protected against changes. Rich text is bytes in a code page and
+/// almost all of them ASCII; a character for each keeps every byte whatever the page
+/// (`bytes_of` gives them back), and a change is a replacement in this text (`place_in`).
+pub(super) fn text_of(bytes: &[u8]) -> Option<String> {
+    let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
+    let open = text.starts_with("{\\rtf") && !PROTECTIONS.iter().any(|word| text.contains(word));
+    open.then_some(text)
+}
+
+/// The bytes `text_of` read `text` from.
+pub(super) fn bytes_of(text: &str) -> Option<Vec<u8>> {
+    text.chars()
+        .map(|character| u8::try_from(u32::from(character)).ok())
+        .collect()
+}
+
+/// Where byte `at` of `bytes` stands in their text (`text_of`), whose characters past ASCII
+/// are two bytes each.
+fn place_in(bytes: &[u8], at: usize) -> usize {
+    at + bytes[..at].iter().filter(|byte| !byte.is_ascii()).count()
+}
+
+/// What the run written at bytes `at` of the rich text `bytes` says.
+pub(super) fn run_text(bytes: &[u8], at: &Range<usize>) -> Option<String> {
+    text_of(bytes)?;
+    let flow = parse(bytes, None).ok()?;
+    flow.blocks.into_iter().find_map(|block| {
+        let Block::Paragraph(paragraph) = block else {
+            return None;
+        };
+        paragraph
+            .runs
+            .into_iter()
+            .find(|run| run.origin.as_ref().is_some_and(|origin| origin.at == *at))
+            .map(|run| run.text)
+    })
+}
+
+/// `text` as rich text writes it. `None` when it holds a character outside Windows-1252.
+fn escaped(text: &str) -> Option<String> {
+    let mut written = String::new();
+    for character in text.chars() {
+        match character {
+            '\\' | '{' | '}' => {
+                written.push('\\');
+                written.push(character);
+            }
+            ' '..='~' => written.push(character),
+            _ => {
+                let byte = (0x80..=0xff_u8).find(|byte| cp1252(*byte) == character)?;
+                written.push_str(&format!("\\'{byte:02x}"));
+            }
+        }
+    }
+    Some(written)
+}
+
+/// The replacement that makes the run at bytes `at` of the rich text `bytes` say `text`.
+/// `None` when nothing changes, when the text cannot be written, and when the file would not
+/// read back as the same tokens around that run saying `text`.
+pub(super) fn with_run_text(bytes: &[u8], at: &Range<usize>, text: &str) -> Option<Splice> {
+    let source = text_of(bytes)?;
+    if run_text(bytes, at)? == text || text.chars().any(char::is_control) {
+        return None;
+    }
+    let splice = Splice {
+        at: place_in(bytes, at.start),
+        removed: bytes
+            .get(at.clone())?
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect(),
+        inserted: escaped(text)?,
+    };
+    let after = bytes_of(&splice.applied(&source)?)?;
+    let written = at.start..at.start + splice.inserted.len();
+    let around = |bytes: &'_ [u8], run: &Range<usize>| -> Vec<Vec<u8>> {
+        // Each token outside the run, as its bytes; one that crosses an end of it is in
+        // neither half, so the halves no longer match.
+        let (mut before, mut after) = (Vec::new(), vec![Vec::new()]);
+        for (_, token) in tokens(bytes) {
+            if token.end <= run.start {
+                before.push(bytes[token].to_vec());
+            } else if token.start >= run.end {
+                after.push(bytes[token].to_vec());
+            }
+        }
+        before.extend(after);
+        before
+    };
+    let same_around = around(bytes, at) == around(&after, &written);
+    (same_around && run_text(&after, &written).as_deref() == Some(text)).then_some(splice)
 }
 
 /// Reads rich text held in memory. `folder` is the package the text is in, whose pictures it
@@ -637,8 +779,8 @@ pub fn parse(bytes: &[u8], folder: Option<&Path>) -> Result<Flow> {
         drop_mark: false,
         page: flow::LETTER,
     };
-    for token in (Lexer { bytes, at: 0 }) {
-        reader.take(token);
+    for (token, at) in tokens(bytes) {
+        reader.take(token, at);
     }
     if reader.runs.iter().any(|run| !run.text.trim().is_empty()) {
         reader.end_paragraph();
@@ -706,6 +848,58 @@ mod tests {
         };
         assert_eq!((second.left, second.indent), (36.0, -18.0));
         assert!(matches!(flow.blocks[2], Block::PageBreak));
+    }
+
+    #[test]
+    fn a_run_written_end_to_end_is_typed_over_and_nothing_else_changes() {
+        let file = br"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0\fs24 Dear \b Jos\'e9 \{Lovelase\}\b0 , hi\par Second\tab line\par}";
+        let flow = parse(file, None).expect("rich text");
+        let runs: Vec<&Run> = flow
+            .blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(paragraph) => Some(&paragraph.runs),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let bold = runs.iter().find(|run| run.bold).expect("the bold run");
+        assert_eq!(bold.text, "José {Lovelase}");
+        let at = bold.origin.clone().expect("it stands end to end").at;
+        assert_eq!(&file[at.clone()], br"Jos\'e9 \{Lovelase\}");
+        // A run with a tab in it is not one stretch of the file.
+        assert!(runs
+            .iter()
+            .any(|run| run.text.contains("Second") && run.origin.is_none()));
+
+        let splice = with_run_text(file, &at, "Zoë {Lovelace} €5").expect("changed");
+        let after = splice
+            .applied(std::str::from_utf8(file).expect("ascii"))
+            .expect("made");
+        assert_eq!(
+            after,
+            r"{\rtf1\ansi{\fonttbl\f0 Helvetica;}\f0\fs24 Dear \b Zo\'eb \{Lovelace\} \'805\b0 , hi\par Second\tab line\par}"
+        );
+        // A character rich text cannot write here, the same text, and a line break.
+        assert!(with_run_text(file, &at, "日本").is_none());
+        assert!(with_run_text(file, &at, "José {Lovelase}").is_none());
+        assert!(with_run_text(file, &at, "a\nb").is_none());
+        // Text that would join the control word before it is refused.
+        let tight = br"{\rtf1 one\par,two\par}";
+        let comma = 14..18;
+        assert_eq!(run_text(tight, &comma).as_deref(), Some(",two"));
+        assert!(with_run_text(tight, &comma, "2two").is_none());
+        assert!(with_run_text(tight, &comma, ";two").is_some());
+        // A byte past ASCII before the run (TextEdit's mark for an attachment) is kept.
+        let marked = b"{\\rtf1 {\xac}\\par one\\par}";
+        let one = with_run_text(marked, &(15..18), "two").expect("changed");
+        let wide = text_of(marked).expect("text");
+        assert_eq!(
+            bytes_of(&one.applied(&wide).expect("made")).expect("bytes"),
+            b"{\\rtf1 {\xac}\\par two\\par}"
+        );
+        // A protected document takes no change.
+        assert!(text_of(br"{\rtf1\enforceprot1 x}").is_none());
     }
 
     #[test]

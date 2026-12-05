@@ -2,8 +2,6 @@
 //! (`nr_menu_layout`), handles keys and hover (`nr_menu_key`, `nr_menu_hover`) and places it
 //! (`nr_menu_place`). This module draws it on the popover surface with a 1 px border and 10 px
 //! corners, including submenus, the field, ticks, shortcuts and the core's entrance and exit.
-//! While a lit row names a terminal (`Entry::peek`), a glance at its session shows on a panel
-//! beside the menu, read and placed by the core (`sessions::peek`).
 //!
 //! As in GPUI Kit's popover and dialog, open menus share one deferred layer at the window
 //! origin. Each panel's hitbox blocks the pointer from what is under it, as AppKit's menu window
@@ -30,7 +28,6 @@ use northroom_core::menus::ffi::{
     nr_menu_hover, nr_menu_key, nr_menu_layout, nr_menu_light, nr_menu_replacing_y,
     nr_menu_stays_lit,
 };
-use northroom_core::sessions::peek;
 use std::ffi::CString;
 use std::rc::Rc;
 use std::time::Duration;
@@ -42,67 +39,6 @@ pub type Again = Rc<dyn Fn(&mut App) -> Menu>;
 
 /// How far a context menu opens from the pointer.
 const CONTEXT_GAP: f64 = 2.0;
-
-/// The glance at a terminal's session, shown beside the menu while the row that names it is
-/// lit (`Entry::peek`).
-struct Peek {
-    /// The terminal file.
-    file: String,
-    lines: Vec<String>,
-    /// Reads the lines again as the screen changes, for as long as the peek is kept.
-    _follow: Task<()>,
-}
-
-/// Draws the `lines` of a glance at a session (`peek::shown`) on a menu's surface beside `beside`, the
-/// frame of what holds the row that names the terminal, level with that row's top (`row_top`),
-/// in the muted colour. Nothing is drawn where the core finds no room (`peek::place`).
-pub fn draw_peek_beside(
-    lines: &[String],
-    beside: Bounds<Pixels>,
-    row_top: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let view = window.viewport_size();
-    let beside = northroom_core::board::Frame {
-        x: f64::from(beside.origin.x),
-        y: f64::from(beside.origin.y),
-        width: f64::from(beside.size.width),
-        height: f64::from(beside.size.height),
-    };
-    let Some(panel) = peek::place(
-        lines.len(),
-        beside,
-        f64::from(row_top),
-        (f64::from(view.width), f64::from(view.height)),
-    ) else {
-        return;
-    };
-    let bounds = |frame: northroom_core::board::Frame| {
-        crate::core::frame(
-            frame.x as f32,
-            frame.y as f32,
-            frame.width as f32,
-            frame.height as f32,
-        )
-    };
-    let pose = Pose::rest(Point::default());
-    let whole = bounds(panel);
-    draw_surface(pose, whole, window);
-    let face = Face::mono(peek::FONT.size as f32);
-    let ink = color(Token::MutedForeground);
-    let clip = crate::core::inset(whole, 1.0, 1.0);
-    window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-        for (index, line) in lines.iter().enumerate() {
-            let frame = bounds(peek::line_frame(panel, index));
-            let max_width = f32::from(frame.size.width);
-            pose.line(window, cx, line, face, ink, frame, max_width);
-        }
-    });
-}
-
-/// How often a shown peek reads its terminal's screen again.
-pub const PEEK_EVERY: Duration = Duration::from_millis(400);
 
 /// Where one row's parts go, copied from the core's `NrMenuRowPlace`.
 #[derive(Clone, Copy, Debug)]
@@ -194,7 +130,7 @@ fn lay_out(menu: &Menu) -> Laid {
                 title: title.as_ptr(),
                 shortcut: shortcut.as_ptr(),
                 detail: detail.as_ptr(),
-                image: item(kind) && (entry.icon.is_some() || entry.dot.is_some()),
+                image: item(kind) && entry.icon.is_some(),
                 // A row that keeps the menu open toggles its tick in place, so it always reserves
                 // the tick's space and its text never moves.
                 ticked: item(kind) && (entry.check != Check::Off || entry.keeps_open),
@@ -374,8 +310,6 @@ pub struct Menus {
     pending_submenu: Option<Task<()>>,
     run: Option<Run>,
     again: Option<Again>,
-    /// The lit row's terminal, while one is lit that names one.
-    peek: Option<Peek>,
 }
 
 impl Menus {
@@ -389,7 +323,6 @@ impl Menus {
             pending_submenu: None,
             run: None,
             again: None,
-            peek: None,
         }
     }
 
@@ -498,7 +431,6 @@ impl Menus {
     /// Closes every menu with a fade and shrink, and returns focus to where it was.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.pending_submenu = None;
-        self.peek = None;
         if self.panels.is_empty() {
             return;
         }
@@ -790,55 +722,6 @@ impl Menus {
         cx.notify();
     }
 
-    /// The terminal file a lit row names (`Entry::peek`), with its menu's frame and the row's
-    /// top in the window.
-    fn peeked(&self) -> Option<(&str, Bounds<Pixels>, Pixels)> {
-        self.panels.iter().find_map(|panel| {
-            let lit = panel.lit?;
-            let file = panel.entry(lit).peek.as_str();
-            (!file.is_empty()).then(|| (file, panel.bounds(), panel.row_frame(lit).origin.y))
-        })
-    }
-
-    /// Keeps the peek on the terminal the lit row names: read when the row is lit, then again
-    /// every `PEEK_EVERY` while it stays lit, and dropped when no such row is lit.
-    fn follow_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.peeked().map(|(file, ..)| file.to_owned());
-        if wanted.as_deref() == self.peek.as_ref().map(|peek| peek.file.as_str()) {
-            return;
-        }
-        self.peek = wanted.map(|file| Peek {
-            lines: peek::shown(&file),
-            file,
-            _follow: cx.spawn_in(window, async move |menus, cx| {
-                loop {
-                    cx.background_executor().timer(PEEK_EVERY).await;
-                    if menus.update(cx, Self::read_peek).is_err() {
-                        return;
-                    }
-                }
-            }),
-        });
-    }
-
-    /// Reads the peeked terminal's lines again, and draws them when they have changed.
-    fn read_peek(&mut self, cx: &mut Context<Self>) {
-        let Some(peek) = &mut self.peek else { return };
-        let now = peek::shown(&peek.file);
-        if now != peek.lines {
-            peek.lines = now;
-            cx.notify();
-        }
-    }
-
-    /// Draws the peek beside the menu of the row that names it (`draw_peek_beside`). It takes
-    /// no pointer: moving onto it leaves the row, which takes it away.
-    fn draw_peek(&self, window: &mut Window, cx: &mut App) {
-        if let (Some(peek), Some((_, menu, row_top))) = (&self.peek, self.peeked()) {
-            draw_peek_beside(&peek.lines, menu, row_top, window, cx);
-        }
-    }
-
     // For checks.
 
     /// The open menus, back to front, as row titles ("-" for a separator).
@@ -884,8 +767,6 @@ impl Menus {
         for panel in self.leaving.iter().chain(&self.panels) {
             draw_panel(panel, window, cx);
         }
-        self.follow_peek(window, cx);
-        self.draw_peek(window, cx);
         if moving {
             window.request_animation_frame();
         }
@@ -1167,24 +1048,6 @@ impl RowPainter<'_> {
                 *icon,
                 self.pose.rect(place.icon),
                 self.pose.color(glyph),
-            );
-        }
-        if let Some(dot) = &entry.dot {
-            // A session's 7 pt dot, centred in the glyph's place.
-            let middle = place.icon.center();
-            let at = crate::core::frame(
-                f32::from(middle.x) - 3.5,
-                f32::from(middle.y) - 3.5,
-                7.0,
-                7.0,
-            );
-            let ink = crate::theme::faded(color(dot.colour), dot.fade * f64::from(drawn.fade));
-            crate::signs::paint(
-                window,
-                cx,
-                dot.sign.name(),
-                self.pose.rect(at),
-                self.pose.color(ink),
             );
         }
         if !entry.detail.is_empty() {

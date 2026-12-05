@@ -3,7 +3,11 @@
 //! their text (`deck::ffi`); this view draws the marks it is given and scrolls. A slide's
 //! pictures are files the core keeps in the app's caches, loaded like any picture.
 //!
-//! The view is read only: nothing on a slide is selected or edited.
+//! A slide is not laid out again here, but two things on it are changed, each written to the
+//! file by the core at once (ADR-0015). A PDF's form field is filled in: a press on a text
+//! field opens it as a field, a press on a check box ticks or clears it (`pdf::forms`). A run
+//! of text of a document is typed over where it stands: a press on it puts the caret there,
+//! and the page sets what is typed as it sets the file's own text (`deck::edit`).
 
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
@@ -11,10 +15,12 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, Corners, Entity, EventEmitter, FocusHandle,
     Focusable, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, Rgba, ScrollEvent, Styled, Window, canvas, point, px,
+    Render, Rgba, ScrollEvent, Styled, Subscription, Window, canvas, point, px,
 };
-use kit::controls::input::{Changed, Command as FieldKey, Field, Keys, Placeholder};
-use kit::controls::{Frame, placed};
+use kit::controls::input::{
+    Changed, Command as FieldKey, Committed, Field, Ground, Keys, Placeholder, Redo, Undo,
+};
+use kit::controls::{Frame, at_window_frames, placed};
 use kit::core::contains;
 use kit::draw::{fill, oval, rounded, stroke};
 use kit::lists::scroll::Scroller;
@@ -24,16 +30,78 @@ use kit::nr::*;
 use kit::text::draw_line;
 use kit::theme::{Face, Token, color};
 use northroom_core::board::card::Font;
-use northroom_core::deck::ffi::{deck_marks, deck_page, deck_picture, deck_text, opened_deck};
+use northroom_core::deck::ffi::{
+    Typing, deck_make_again, deck_marks, deck_page, deck_picture, deck_take_back, deck_text,
+    field_at, field_frame, field_set, field_text, opened_deck, refused_note, run_at, run_set,
+    typing_caret, typing_chosen, typing_line_from, typing_marks, typing_offset_at,
+};
 use northroom_core::deck::layout::{Mark, Page, Words};
 use northroom_core::deck::text::{glyph_at, text_between};
-use northroom_core::deck::{Colour, Command, Deck as Read, Form, Stroke};
+use northroom_core::deck::{Colour, Command, Deck as Read, Form, Origin, Stroke};
 use northroom_core::geometry::Rect;
+use northroom_core::pdf::forms::Value;
 use northroom_core::pdf::links::Target;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// The most pixels a slide's picture is loaded at, along its longer side.
 const PICTURE_PIXELS_MAX: u32 = 4096;
+
+/// The text size of a form field open for typing, when its page gives none.
+const FILL_SIZE: f32 = 13.0;
+const FILL_WEIGHT: f32 = 400.0;
+/// The space between an open form field's edge and its text.
+const FILL_INSET: f32 = 3.0;
+
+/// How wide the caret in a run of text is, in points.
+const CARET_WIDTH: f32 = 1.5;
+/// How far under a line of refused text its warning line is, as a share of the line's
+/// height, and how thick.
+const REFUSED_DROP: f64 = 0.92;
+const REFUSED_THICKNESS: f32 = 1.5;
+/// The note under refused text: its size, and its gap from the text.
+const NOTE_SIZE: f32 = 12.0;
+const NOTE_WEIGHT: f32 = 500.0;
+const NOTE_LINE: f32 = 22.0;
+const NOTE_INSET: f32 = 8.0;
+const NOTE_GAP: f32 = 4.0;
+
+/// What an open text field writes to.
+enum Filled {
+    /// Field `index` of the slide's form fields.
+    Field(usize),
+    /// A run of a document's text, typed where it stands on the page.
+    Run(Origin),
+}
+
+/// A form field of a PDF, or a run of a document's text, open as a text field.
+struct Fill {
+    slide: usize,
+    filled: Filled,
+    /// What it said when it was opened.
+    before: String,
+    field: Entity<Field>,
+    /// The text the file last refused, until it is changed.
+    refused: Option<String>,
+    /// Where the slide of a typed run sits unscrolled, for the field's moves between lines.
+    stage: Rc<Cell<Rect>>,
+    _heard: [Subscription; 3],
+}
+
+impl Fill {
+    /// The run being typed and what it says now, when this is a run.
+    fn typing<'a>(&'a self, text: &'a str) -> Option<Typing<'a>> {
+        match &self.filled {
+            Filled::Run(origin) => Some(Typing {
+                slide: self.slide,
+                origin,
+                text,
+            }),
+            Filled::Field(_) => None,
+        }
+    }
+}
 
 pub struct Deck {
     frame: Bounds<Pixels>,
@@ -51,9 +119,13 @@ pub struct Deck {
     /// when the press didn't drag.
     pressed_at: Option<Point<Pixels>>,
     finder: Option<Finder>,
+    fill: Option<Fill>,
+    /// Whether a drag is selecting in the run being typed.
+    selecting_typed: bool,
 }
 
-/// The key context of a deck view, where ⌘C copies the selected text and ⌘A selects a page's.
+/// The key context of a deck view, where ⌘C copies the selected text, ⌘A selects a page's and
+/// ⌘Z takes back the last fill of a form field.
 const KEYS: &str = "deck";
 
 gpui::actions!(deck_view, [Find]);
@@ -64,6 +136,8 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("cmd-c", Copy, Some(KEYS)),
         gpui::KeyBinding::new("cmd-a", SelectAll, Some(KEYS)),
         gpui::KeyBinding::new("cmd-f", Find, Some(KEYS)),
+        gpui::KeyBinding::new("cmd-z", Undo, Some(KEYS)),
+        gpui::KeyBinding::new("cmd-shift-z", Redo, Some(KEYS)),
     ]
 }
 
@@ -208,6 +282,39 @@ fn paint_figure(window: &mut Window, commands: &[Command], colour: Colour, origi
     }
 }
 
+/// Draws `note` in the app's own colours just under `under`, kept inside `view`.
+fn paint_note(
+    window: &mut Window,
+    cx: &mut App,
+    note: &str,
+    under: Bounds<Pixels>,
+    view: Bounds<Pixels>,
+) {
+    let face = Face::sans(NOTE_SIZE, NOTE_WEIGHT);
+    let width = kit::text::width(note, face) + 2.0 * NOTE_INSET;
+    let left = f32::from(under.origin.x)
+        .min(f32::from(view.origin.x + view.size.width) - width - NOTE_INSET)
+        .max(f32::from(view.origin.x) + NOTE_INSET);
+    let frame = Bounds {
+        origin: point(px(left), under.origin.y + under.size.height + px(NOTE_GAP)),
+        size: gpui::size(px(width), px(NOTE_LINE)),
+    };
+    rounded(window, frame, color(Token::Popover), 6.0);
+    stroke(window, frame, color(Token::Border), 6.0, 1.0);
+    draw_line(
+        window,
+        cx,
+        note,
+        face,
+        color(Token::Foreground),
+        left + NOTE_INSET,
+        f32::from(frame.origin.y),
+        NOTE_LINE,
+        f32::MAX,
+        None,
+    );
+}
+
 fn paint_words(window: &mut Window, cx: &mut App, words: &Words, origin: Point<Pixels>) {
     draw_line(
         window,
@@ -235,6 +342,8 @@ impl Deck {
             selecting: false,
             pressed_at: None,
             finder: None,
+            fill: None,
+            selecting_typed: false,
         };
         nr_unlock_forget_asked();
         deck.reload(window, cx);
@@ -251,6 +360,25 @@ impl Deck {
     // MARK: Pointer
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A press inside the open form field is the field's own.
+        if self
+            .fill_frame()
+            .is_some_and(|frame| contains(&frame, event.position))
+        {
+            return;
+        }
+        if self.press_typed(event, window, cx) {
+            return;
+        }
+        // A press anywhere else keeps what was typed; text the file refused stays open.
+        self.keep_field(cx);
+        if self
+            .fill
+            .as_ref()
+            .is_some_and(|fill| fill.refused.is_some())
+        {
+            return;
+        }
         window.focus(&self.focus, cx);
         if self.down.press(event.position, self.frame, now()) {
             cx.notify();
@@ -270,7 +398,13 @@ impl Deck {
         })
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting_typed {
+            if let Some((field, at)) = self.typed_at(event.position, cx) {
+                field.update(cx, |field, cx| field.drag_to(at, window, cx));
+            }
+            return;
+        }
         if self.selecting {
             self.extend_selection(event.position, cx);
             return;
@@ -298,15 +432,287 @@ impl Deck {
         }
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.selecting_typed = false;
         self.selecting = false;
-        // A press that didn't drag follows the link under it.
-        if self.pressed_at.is_some() && !self.dragged(event.position) {
+        // A press that didn't drag fills the form field under it, or follows the link there.
+        if self.pressed_at.is_some()
+            && !self.dragged(event.position)
+            && !self.press_field(event.position, window, cx)
+        {
             self.follow_link(event.position, cx);
         }
         self.pressed_at = None;
         if self.down.release(now()) {
             cx.notify();
+        }
+    }
+
+    /// Shows the open file's deck as the core now reads it, when that is not the one shown.
+    fn show_read(&mut self, cx: &mut Context<Self>) {
+        let deck = opened_deck();
+        let same = match (&deck, &self.shown) {
+            (Some(new), Some(old)) => Arc::ptr_eq(new, old),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        if same {
+            return;
+        }
+        self.shown = deck;
+        self.place_slides();
+        // What was selected, found or open for typing belonged to the file as it was.
+        self.selection = None;
+        self.fill = None;
+        if let Some(finder) = &self.finder {
+            let query = finder.field.read(cx).editing.content.clone();
+            self.search(&query, cx);
+        }
+        cx.notify();
+    }
+
+    // MARK: Form fields
+
+    /// Where the open form field shows in the window. A run typed on the page has no frame
+    /// of its own.
+    fn fill_frame(&self) -> Option<Bounds<Pixels>> {
+        let fill = self.fill.as_ref()?;
+        let Filled::Field(index) = &fill.filled else {
+            return None;
+        };
+        let slide = slide_frame(
+            self.page.as_ref()?,
+            fill.slide,
+            f64::from(self.down.offset()),
+        )?;
+        Some(field_frame(fill.slide, *index, slide)?.at(self.frame.origin))
+    }
+
+    /// The size of the open form field's text and its distance from the field's edge, as the
+    /// page draws the field.
+    fn fill_text(&self) -> Option<(f32, f32)> {
+        let (fill, slide) = (self.fill.as_ref()?, self.fill_slide()?);
+        let Filled::Field(index) = &fill.filled else {
+            return None;
+        };
+        let (size, inset) = field_text(fill.slide, *index, slide)?;
+        Some((size as f32, inset as f32))
+    }
+
+    /// Where the slide of the open fill sits in the view, scrolled.
+    fn fill_slide(&self) -> Option<Rect> {
+        let fill = self.fill.as_ref()?;
+        slide_frame(
+            self.page.as_ref()?,
+            fill.slide,
+            f64::from(self.down.offset()),
+        )
+    }
+
+    /// The field of the run being typed and the byte of its text nearest window point `at`.
+    fn typed_at(&self, at: Point<Pixels>, cx: &App) -> Option<(Entity<Field>, usize)> {
+        let (fill, slide) = (self.fill.as_ref()?, self.fill_slide()?);
+        let text = &fill.field.read(cx).editing.content;
+        let offset = typing_offset_at(fill.typing(text)?, slide, self.local(at))?;
+        Some((fill.field.clone(), offset))
+    }
+
+    /// A press on the words of the run being typed moves its caret there, and a drag from
+    /// it selects. False when the press is anywhere else.
+    fn press_typed(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(fill), Some(slide)) = (self.fill.as_ref(), self.fill_slide()) else {
+            return false;
+        };
+        let content = fill.field.read(cx).editing.content.clone();
+        let Some(typing) = fill.typing(&content) else {
+            return false;
+        };
+        let (x, y) = self.local(event.position);
+        let on_words = typing_chosen(typing, slide, 0..content.len())
+            .iter()
+            .any(|line| {
+                x >= line.x && x <= line.x + line.width && y >= line.y && y <= line.y + line.height
+            });
+        let Some(at) = typing_offset_at(typing, slide, (x, y)).filter(|_| on_words) else {
+            return false;
+        };
+        let field = fill.field.clone();
+        field.update(cx, |field, cx| field.press(at, event, window, cx));
+        self.selecting_typed = true;
+        true
+    }
+
+    /// Fills the form field at window point `at`: a check box is ticked or cleared, a text
+    /// field opens for typing. False when no field is there.
+    fn press_field(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(slide) = self.slide_under(at) else {
+            return false;
+        };
+        let scrolled = f64::from(self.down.offset());
+        let Some(frame) = self
+            .page
+            .as_ref()
+            .and_then(|page| slide_frame(page, slide, scrolled))
+        else {
+            return false;
+        };
+        let local = self.local(at);
+        if let Some(found) = field_at(slide, frame, local) {
+            match found.value {
+                Value::Checked(checked) => {
+                    if field_set(slide, found.index, &Value::Checked(!checked)) {
+                        self.show_read(cx);
+                    }
+                }
+                Value::Text(before) => {
+                    self.open_field(slide, Filled::Field(found.index), before, window, cx);
+                }
+            }
+            return true;
+        }
+        let Some(run) = run_at(slide, frame, local) else {
+            return false;
+        };
+        self.open_field(slide, Filled::Run(run.origin), run.text, window, cx);
+        if let Some(fill) = &self.fill {
+            fill.field.update(cx, |field, cx| {
+                field.editing.move_to(run.caret);
+                cx.notify();
+            });
+        }
+        true
+    }
+
+    fn open_field(
+        &mut self,
+        slide: usize,
+        filled: Filled,
+        before: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let stage = Rc::new(Cell::new(Rect::default()));
+        let field = cx.new(|cx| {
+            let mut field = Field::new("", &before, window, cx);
+            field.keys = Keys::Dialog;
+            // A form field is typed in on the page's own paper, in the page's ink.
+            field.ground = Ground::Page { wrong: false };
+            field.ink = Token::Ink;
+            if let Filled::Run(origin) = &filled {
+                let (origin, stage) = (origin.clone(), stage.clone());
+                field.set_elsewhere = Some(Box::new(move |text, caret, lines| {
+                    let typing = Typing {
+                        slide,
+                        origin: &origin,
+                        text,
+                    };
+                    typing_line_from(typing, stage.get(), caret, lines)
+                }));
+            }
+            field
+        });
+        // The page draws a typed run's text and caret, so it follows the field's changes.
+        let drawn = cx.observe(&field, |deck: &mut Self, field, cx| {
+            if let Some(fill) = &mut deck.fill {
+                let changed = fill
+                    .refused
+                    .as_ref()
+                    .is_some_and(|refused| *refused != field.read(cx).editing.content);
+                if changed {
+                    fill.refused = None;
+                }
+            }
+            cx.notify();
+        });
+        let keys = cx.subscribe_in(
+            &field,
+            window,
+            |deck: &mut Self, _, key: &FieldKey, window, cx| match key {
+                FieldKey::Return | FieldKey::Tab | FieldKey::BackTab => {
+                    deck.keep_field(cx);
+                    // A field whose text was not written stays open with the keys.
+                    if deck.fill.is_none() {
+                        window.focus(&deck.focus, cx);
+                    }
+                }
+                FieldKey::Escape => {
+                    deck.fill = None;
+                    window.focus(&deck.focus, cx);
+                    cx.notify();
+                }
+            },
+        );
+        // Focus left the field for somewhere else, which keeps its text.
+        let left = cx.subscribe_in(
+            &field,
+            window,
+            |deck: &mut Self, _, _: &Committed, _, cx| {
+                deck.keep_field(cx);
+            },
+        );
+        field.update(cx, |field, cx| field.focus(window, cx));
+        self.fill = Some(Fill {
+            slide,
+            filled,
+            before,
+            field,
+            refused: None,
+            stage,
+            _heard: [keys, left, drawn],
+        });
+        cx.notify();
+    }
+
+    /// Writes the open field's text to the file if it changed, and closes the field. Text
+    /// the file cannot hold there is not written: the field stays open, marked wrong, for the
+    /// person to change it or leave with Escape.
+    fn keep_field(&mut self, cx: &mut Context<Self>) {
+        let Some(fill) = self.fill.as_ref() else {
+            return;
+        };
+        let text = fill.field.read(cx).editing.content.clone();
+        let written = text == fill.before
+            || match &fill.filled {
+                Filled::Field(index) => field_set(fill.slide, *index, &Value::Text(text.clone())),
+                Filled::Run(origin) => run_set(origin, &text),
+            };
+        if !written {
+            fill.field.update(cx, |field, cx| {
+                field.ground = Ground::Page { wrong: true };
+                cx.notify();
+            });
+            if let Some(fill) = &mut self.fill {
+                fill.refused = Some(text);
+            }
+            cx.notify();
+            return;
+        }
+        if text != fill.before {
+            self.show_read(cx);
+        }
+        self.fill = None;
+        cx.notify();
+    }
+
+    fn menu_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if deck_take_back() {
+            self.show_read(cx);
+        }
+    }
+
+    fn menu_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if deck_make_again() {
+            self.show_read(cx);
         }
     }
 
@@ -566,7 +972,16 @@ impl Deck {
         let origin = self.frame.origin;
         let clip = slide.at(origin).intersect(&self.frame);
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            for mark in deck_marks(index, slide) {
+            let typed = self.fill.as_ref().filter(|fill| fill.slide == index);
+            let content = typed.map(|fill| fill.field.read(cx).editing.content.clone());
+            let typing = typed
+                .zip(content.as_deref())
+                .and_then(|(fill, text)| fill.typing(text));
+            let marks = typing.map_or_else(
+                || deck_marks(index, slide),
+                |typing| typing_marks(typing, slide),
+            );
+            for mark in marks {
                 match mark {
                     Mark::Fill {
                         frame,
@@ -591,7 +1006,70 @@ impl Deck {
             }
             self.paint_matches(index, slide, window);
             self.paint_selection(index, slide, window);
+            if let (Some(fill), Some(typing)) = (typed, typing) {
+                self.paint_typing(fill, typing, slide, window, cx);
+            }
         });
+    }
+
+    /// Draws what typing adds to a run's words: the selection, the caret, and under text the
+    /// file refused a warning line and the reason.
+    fn paint_typing(
+        &self,
+        open: &Fill,
+        typing: Typing,
+        slide: Rect,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let origin = self.frame.origin;
+        let (chosen, caret, shown, focused) = {
+            let field = open.field.read(cx);
+            (
+                field.editing.selected.clone(),
+                field.editing.caret(),
+                field.caret_shown(),
+                field.is_focused(window),
+            )
+        };
+        if open.refused.is_some() {
+            let lines = typing_chosen(typing, slide, 0..typing.text.len());
+            let warning = color(Token::Destructive);
+            for line in &lines {
+                let under = Rect::new(line.x, line.y + line.height * REFUSED_DROP, line.width, 0.0);
+                let mut frame = under.at(origin);
+                frame.size.height = px(REFUSED_THICKNESS);
+                fill(window, frame, warning);
+            }
+            if let Some(last) = lines.last() {
+                paint_note(window, cx, refused_note(), last.at(origin), self.frame);
+            }
+        }
+        if !chosen.is_empty() {
+            let tint = Hsla {
+                a: 0.3,
+                ..color(Token::Accent)
+            };
+            for line in typing_chosen(typing, slide, chosen) {
+                fill(window, line.at(origin), tint);
+            }
+        } else if focused && shown {
+            let ink = typing_marks(typing, slide)
+                .into_iter()
+                .find_map(|mark| match mark {
+                    Mark::Words(words) if words.origin.as_ref() == Some(typing.origin) => {
+                        Some(hsla(words.colour))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| color(Token::Accent));
+            if let Some(caret) = typing_caret(typing, slide, caret) {
+                let mut frame = caret.at(origin);
+                frame.origin.x = frame.origin.x.round();
+                frame.size.width = px(CARET_WIDTH);
+                fill(window, frame, ink);
+            }
+        }
     }
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
@@ -631,13 +1109,13 @@ impl Deck {
             }
         });
         let deck = entity.clone();
-        on_bubble(window, move |event: &MouseMoveEvent, _, cx| {
-            deck.update(cx, |deck, cx| deck.mouse_move(event, cx));
+        on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
+            deck.update(cx, |deck, cx| deck.mouse_move(event, window, cx));
         });
         let deck = entity.clone();
-        on_bubble(window, move |event: &MouseUpEvent, _, cx| {
+        on_bubble(window, move |event: &MouseUpEvent, window, cx| {
             if event.button == MouseButton::Left {
-                deck.update(cx, |deck, cx| deck.mouse_up(event, cx));
+                deck.update(cx, |deck, cx| deck.mouse_up(event, window, cx));
             }
         });
         let deck = entity;
@@ -664,24 +1142,7 @@ impl Screen for Deck {
                 }
             });
         });
-        let deck = opened_deck();
-        let same = match (&deck, &self.shown) {
-            (Some(new), Some(old)) => Arc::ptr_eq(new, old),
-            (None, None) => true,
-            (Some(_), None) | (None, Some(_)) => false,
-        };
-        if same {
-            return;
-        }
-        self.shown = deck;
-        self.place_slides();
-        // What was selected or found belonged to the file as it was.
-        self.selection = None;
-        if let Some(finder) = &self.finder {
-            let query = finder.field.read(cx).editing.content.clone();
-            self.search(&query, cx);
-        }
-        cx.notify();
+        self.show_read(cx);
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
@@ -709,6 +1170,36 @@ impl Screen for Deck {
     }
 }
 
+impl Deck {
+    /// Puts the field of a run being typed at its caret, where the system shows what it
+    /// offers for the text (an input method's choices), and tells it where the slide sits.
+    fn place_typed(&mut self, cx: &mut Context<Self>) {
+        let (Some(fill), Some(page)) = (self.fill.as_ref(), self.page.as_ref()) else {
+            return;
+        };
+        if let Some(unscrolled) = slide_frame(page, fill.slide, 0.0) {
+            fill.stage.set(unscrolled);
+        }
+        let Some(slide) = self.fill_slide() else {
+            return;
+        };
+        let field = fill.field.clone();
+        let caret = {
+            let field = field.read(cx);
+            fill.typing(&field.editing.content)
+                .and_then(|typing| typing_caret(typing, slide, field.editing.caret()))
+        };
+        if let Some(caret) = caret {
+            let bounds = caret.at(self.frame.origin);
+            field.update(cx, |field, cx| {
+                if field.frame != bounds {
+                    field.place(bounds, bounds, cx);
+                }
+            });
+        }
+    }
+}
+
 impl Render for Deck {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let deck = cx.entity();
@@ -726,9 +1217,27 @@ impl Render for Deck {
                 field.place(bounds, Field::settings(bounds), cx)
             });
         }
+        let fill = self.fill.as_ref().map(|fill| fill.field.clone());
+        self.place_typed(cx);
+        if let (Some(field), Some(bounds)) = (&fill, self.fill_frame()) {
+            let (size, inset) = self.fill_text().unwrap_or((FILL_SIZE, FILL_INSET));
+            let words = Bounds {
+                origin: point(bounds.origin.x + px(inset), bounds.origin.y),
+                size: gpui::size(
+                    (bounds.size.width - px(2.0 * inset)).max(px(0.0)),
+                    bounds.size.height,
+                ),
+            };
+            field.update(cx, |field, cx| {
+                field.face = Face::sans(size, FILL_WEIGHT);
+                field.place(bounds, words, cx);
+            });
+        }
         placed("deck", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .key_context(KEYS)
+            .on_action(cx.listener(Self::menu_undo))
+            .on_action(cx.listener(Self::menu_redo))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::find))
@@ -741,6 +1250,6 @@ impl Render for Deck {
                 )
                 .size_full(),
             )
-            .children(finder)
+            .child(at_window_frames(self.frame).children(finder).children(fill))
     }
 }

@@ -1,5 +1,5 @@
-//! The title bar: back and forward, the open tabs, the new-tab button, the sessions button and
-//! the update button, laid out by the core (`nr_title_bar_lay_out`).
+//! The title bar: back and forward, the open tabs, the new-tab button and the update button,
+//! laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
@@ -24,7 +24,7 @@ use kit::core::{c, contains, frame, inset, offset, rect, text, zeroed};
 use kit::draw::{fill, oval, rounded};
 use kit::icons::{self, Glyph};
 use kit::nr::*;
-use kit::text::{draw_fading_line, draw_line, width};
+use kit::text::{draw_fading_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
 use northroom_core::window::title_bar::WindowButtons;
 use std::ffi::CStr;
@@ -47,8 +47,12 @@ struct Bar {
     update: String,
     /// The update is downloading, so the button shows a spinner and ignores presses.
     downloading: bool,
-    /// The sessions button's content (`sessions_button`).
-    sessions: SessionsButton,
+    /// What the space switcher says (`space_shown`) and its width in the tab face; empty with
+    /// no drive open, when there is no switcher.
+    space: String,
+    space_width: f64,
+    /// A session waits in a space that is not shown (`space_waits_elsewhere`).
+    space_waits: bool,
 }
 
 impl Bar {
@@ -56,7 +60,15 @@ impl Bar {
         // With no drive chosen the bar has no tabs but still shows its controls.
         let count = if nr_drive_ready() { nr_tabs_count() } else { 0 };
         let titles: Vec<String> = (0..count).map(|index| text(&nr_tab_title(index))).collect();
+        let space = if nr_drive_ready() {
+            space_shown()
+        } else {
+            String::new()
+        };
         Self {
+            space_width: f64::from(width(&space, title_face())),
+            space_waits: !space.is_empty() && space_waits_elsewhere(),
+            space,
             measured: titles
                 .iter()
                 .map(|title| f64::from(width(title, title_face())))
@@ -71,7 +83,6 @@ impl Bar {
             forward: nr_history_can_go_forward(),
             update: text(&nr_update_button_label()),
             downloading: nr_update_button_downloading(),
-            sessions: sessions_button(),
         }
     }
 }
@@ -135,47 +146,6 @@ impl TitleBar {
     }
 
     /// Converts a bar frame to a window frame.
-    /// A right click at (`x`, `y`) on the bar: the new-session button's menu of what it can
-    /// start, or anywhere else a tab's menu.
-    fn secondary_press(&mut self, at: Point<Pixels>, x: f64, y: f64, cx: &mut Context<Self>) {
-        if nr_title_bar_hit(x, y).control == NrBarControl::StartSession {
-            self.start_session_menu(cx);
-        } else {
-            self.tab_menu(at, x, y, cx);
-        }
-    }
-
-    /// A press on the new-session button: a session starts with what was started last.
-    /// Before anything was started there is nothing to start again, so the person chooses.
-    fn start_session(&mut self, cx: &mut Context<Self>) {
-        if nr_start_session_asks() {
-            self.start_session_menu(cx);
-            return;
-        }
-        let entry = c(northroom_core::menus::START_TERMINAL_ENTRY);
-        // SAFETY: a NUL-terminated string.
-        let effect = unsafe { nr_menu_run(NrMenu::Bar, entry.as_ptr()) };
-        cx.emit(Ask::Said(kit::lists::rename::Said::of(&effect)));
-        cx.emit(Ask::Changed);
-    }
-
-    /// The new-session button's menu: what a session can start with, under the button. The
-    /// core rebuilds it on every opening, so it follows the settings file.
-    fn start_session_menu(&self, cx: &mut Context<Self>) {
-        let button = self.in_window(&self.laid.bar.start_session);
-        let at = point(
-            button.origin.x + button.size.width - px(menu_start_session().min_width as f32),
-            button.origin.y + button.size.height + px(4.0),
-        );
-        let again: kit::menu::Again = Rc::new(|_| menu_start_session());
-        cx.emit(Ask::Menu {
-            which: NrMenu::StartSession,
-            again,
-            at,
-            below: true,
-        });
-    }
-
     fn in_window(&self, frame: &NrRect) -> Bounds<Pixels> {
         offset(
             rect(frame),
@@ -190,7 +160,7 @@ impl TitleBar {
         if event.button == MouseButton::Right
             || (event.button == MouseButton::Left && event.modifiers.control)
         {
-            self.secondary_press(event.position, x, y, cx);
+            self.tab_menu(event.position, x, y, cx);
             return;
         }
         if event.button != MouseButton::Left {
@@ -198,6 +168,10 @@ impl TitleBar {
         }
         let hit = nr_title_bar_hit(x, y);
         match hit.control {
+            NrBarControl::Space => {
+                self.spaces_menu(cx);
+                return;
+            }
             NrBarControl::Back => nr_history_back(),
             NrBarControl::Forward => nr_history_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
@@ -211,14 +185,6 @@ impl TitleBar {
                 if !self.bar.downloading {
                     crate::updates::request(true, cx);
                 }
-                return;
-            }
-            NrBarControl::Sessions => {
-                self.sessions_menu(cx);
-                return;
-            }
-            NrBarControl::StartSession => {
-                self.start_session(cx);
                 return;
             }
             // Anywhere else on the bar moves the window, and a double click does whatever the
@@ -266,6 +232,19 @@ impl TitleBar {
         }
     }
 
+    /// Hangs the menu of the spaces under the space switcher (`menus::spaces_menu`).
+    fn spaces_menu(&self, cx: &mut Context<Self>) {
+        let space = rect(&self.laid.bar.space);
+        let under = gpui::Bounds::new(space.origin + self.frame.origin, space.size);
+        let again: kit::menu::Again = Rc::new(|_| menu_spaces());
+        cx.emit(Ask::Menu {
+            which: NrMenu::Spaces,
+            again,
+            at: gpui::point(under.origin.x, under.origin.y + under.size.height),
+            below: true,
+        });
+    }
+
     /// Opens a tab's menu at the pointer on right click.
     fn tab_menu(&self, at: Point<Pixels>, x: f64, y: f64, cx: &mut Context<Self>) {
         let again: kit::menu::Again = Rc::new(move |_| menu_tab(x, y));
@@ -274,23 +253,6 @@ impl TitleBar {
             again,
             at,
             below: false,
-        });
-    }
-
-    /// The sessions menu, listing every running session by its prompt. The core rebuilds it on
-    /// each read, so it stays current while open. It hangs from the button, right edges aligned.
-    fn sessions_menu(&self, cx: &mut Context<Self>) {
-        let button = self.in_window(&self.laid.bar.sessions);
-        let at = point(
-            button.origin.x + button.size.width - px(menu_sessions().min_width as f32),
-            button.origin.y + button.size.height + px(4.0),
-        );
-        let again: kit::menu::Again = Rc::new(|_| menu_sessions());
-        cx.emit(Ask::Menu {
-            which: NrMenu::Sessions,
-            again,
-            at,
-            below: true,
         });
     }
 
@@ -439,11 +401,6 @@ fn title_face() -> Face {
     Face::sans(12.0, 500.0)
 }
 
-/// The face for the sessions button's text, same as a tab title.
-fn pill_face() -> Face {
-    Face::sans(12.0, 500.0)
-}
-
 /// The bar's window frame and the pointer position, if any, which each part needs to place
 /// itself and show hover.
 struct Placed {
@@ -490,9 +447,6 @@ fn paint(
     let place = Placed { frame, pointer };
     fill(window, frame, color(Token::Frame));
     let measured = &read.measured;
-    // The pill grows out of the button while it has text, and shrinks back when it has none.
-    let words = &read.sessions.words;
-    let grown = fade(window, c"sessions-pill", !words.is_empty());
     // The pointer in the core's bar coordinates; the tab under it shows its close button.
     let pointed = pointer.map(|at| NrPoint {
         x: f64::from(at.x - frame.origin.x),
@@ -510,12 +464,15 @@ fn paint(
             measured.as_ptr(),
             measured.len(),
             !read.update.is_empty(),
-            f64::from(width(words, pill_face())),
-            f64::from(grown),
             pointed
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
             window_buttons,
+            if read.space.is_empty() {
+                -1.0
+            } else {
+                read.space_width
+            },
         )
     };
     let tabs: Vec<NrTitleBarTab> = (0..bar.tab_count)
@@ -526,6 +483,7 @@ fn paint(
             tab
         })
         .collect();
+    paint_space(window, cx, read, &bar, &place);
     paint_ways(window, cx, read, &bar, &place);
 
     let tabs_frame = rect(&bar.tabs);
@@ -555,8 +513,52 @@ fn paint(
         place.at(kit::core::inset(plus, 6.0, 6.0)),
         color(Token::Foreground),
     );
-    paint_controls(window, cx, read, &bar, &place, grown);
+    paint_update(window, cx, read, rect(&bar.update), &place);
     Laid { bar, tabs }
+}
+
+/// Paints the space switcher: a folder, the name of the space shown and a caret, lit under the
+/// pointer. A dot at the folder's corner says a session waits in a space that is not shown.
+fn paint_space(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, place: &Placed) {
+    let space = rect(&bar.space);
+    if read.space.is_empty() || kit::core::is_empty(&space) {
+        return;
+    }
+    let level = fade(window, c"space", place.lit(space));
+    place.light(window, space, 0.08 * level);
+    let ink = color(Token::Foreground);
+    let glyph = place.at(rect(&bar.space_glyph));
+    icons::draw(window, cx, Glyph::Folder, glyph, ink);
+    if read.space_waits {
+        let at = frame(
+            f32::from(glyph.origin.x + glyph.size.width) - 4.0,
+            f32::from(glyph.origin.y) - 2.0,
+            6.0,
+            6.0,
+        );
+        oval(window, inset(at, -1.5, -1.5), color(Token::Frame));
+        oval(window, at, color(Token::StatusWarning));
+    }
+    let top = f32::from(place.at(space).origin.y) + (f32::from(space.size.height) - 16.0) / 2.0;
+    kit::text::draw_line(
+        window,
+        cx,
+        &read.space,
+        title_face(),
+        ink,
+        f32::from(place.frame.origin.x) + bar.space_label_x as f32,
+        top,
+        16.0,
+        bar.space_label_width as f32 + 1.0,
+        None,
+    );
+    icons::draw(
+        window,
+        cx,
+        Glyph::CaretDown,
+        place.at(rect(&bar.space_caret)),
+        color(Token::MutedForeground),
+    );
 }
 
 /// Paints back and forward. Each highlights on hover when enabled and draws its arrow at 50%
@@ -708,111 +710,6 @@ fn paint_tab_close(window: &mut Window, cx: &mut App, place: &Placed, close: Bou
         State::of(place.lit(close)),
         Shown::REST,
     );
-}
-
-/// Paints the controls at the bar's right end: the sessions button, the button that starts a
-/// session, and the update button when shown.
-fn paint_controls(
-    window: &mut Window,
-    cx: &mut App,
-    read: &Bar,
-    bar: &NrTitleBar,
-    place: &Placed,
-    grown: f32,
-) {
-    paint_sessions(window, cx, read, bar, place, grown);
-    paint_start_session(window, cx, rect(&bar.start_session), place);
-    paint_update(window, cx, read, rect(&bar.update), place);
-}
-
-/// Paints the button that starts a session, left of the sessions button: a ghost icon button
-/// showing a terminal with a plus at its corner.
-fn paint_start_session(window: &mut Window, cx: &mut App, button: Bounds<Pixels>, place: &Placed) {
-    let level = fade(window, c"start-session", place.lit(button));
-    place.light(window, button, 0.08 * level);
-    let middle = place.at(button).center();
-    let glyph = Bounds {
-        origin: point(middle.x - px(7.0), middle.y - px(7.0)),
-        size: gpui::size(px(14.0), px(14.0)),
-    };
-    icons::draw(
-        window,
-        cx,
-        Glyph::TerminalPlus,
-        glyph,
-        color(Token::Foreground),
-    );
-}
-
-/// Paints the sessions button, left of the update button: a terminal glyph, muted while no
-/// session runs, with a corner dot for a finished or working session. While sessions need the
-/// person it becomes a pill in that colour showing how many. The pill grows out of the button
-/// and back (`grown`, 0 to 1), its background and text fading with it.
-fn paint_sessions(
-    window: &mut Window,
-    cx: &mut App,
-    read: &Bar,
-    bar: &NrTitleBar,
-    place: &Placed,
-    grown: f32,
-) {
-    let button = rect(&bar.sessions);
-    let slot = place.at(rect(&bar.sessions_glyph));
-    let said = &read.sessions;
-    let ground = theme::faded(color(Token::StatusWarning), f64::from(grown));
-    rounded(window, place.at(button), ground, CONTROL_RADIUS);
-    let level = fade(window, c"sessions", place.lit(button));
-    place.light(window, button, 0.08 * level);
-    let resting = if said.quiet {
-        Token::MutedForeground
-    } else {
-        Token::Foreground
-    };
-    let ink = color(Token::StatusWarningForeground);
-    icons::draw(
-        window,
-        cx,
-        Glyph::TerminalWindow,
-        slot,
-        theme::faded(color(resting), f64::from(1.0 - grown)),
-    );
-    icons::draw(
-        window,
-        cx,
-        Glyph::TerminalWindow,
-        slot,
-        theme::faded(ink, f64::from(grown)),
-    );
-    if let Some(dot) = said.dot {
-        paint_corner_dot(
-            window,
-            cx,
-            slot,
-            said.sign.name(),
-            theme::faded(color(dot), f64::from(1.0 - grown)),
-        );
-    }
-    if said.words.is_empty() {
-        return;
-    }
-    // Clip the text to how far the pill has grown.
-    let clip = gpui::ContentMask {
-        bounds: place.at(button),
-    };
-    window.with_content_mask(Some(clip), |window| {
-        draw_line(
-            window,
-            cx,
-            &said.words,
-            pill_face(),
-            theme::faded(ink, f64::from(grown)),
-            f32::from(place.frame.origin.x) + bar.sessions_words_x as f32,
-            f32::from(place.frame.origin.y) + 13.0,
-            16.0,
-            240.0,
-            None,
-        );
-    });
 }
 
 /// Paints the update button: a ghost icon button in the call-to-action colour showing an arrow

@@ -47,6 +47,8 @@ pub struct NrShellView {
     pub settings: bool,
     /// The sidebar is put away (`Columns::sidebar_hidden`).
     pub sidebar_hidden: bool,
+    /// How wide the person left the sidebar (`nr_window_layout` keeps it in the window).
+    pub sidebar_width: f64,
 }
 
 #[no_mangle]
@@ -54,7 +56,16 @@ pub extern "C" fn nr_shell_view() -> NrShellView {
     NrShellView {
         settings: crate::ffi::nr_settings_tab() >= 0,
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
+        sidebar_width: with_columns(|columns| columns.sidebar_width())
+            .unwrap_or(crate::window::SIDEBAR_WIDTH),
     }
+}
+
+/// Sets the sidebar's width as its edge is dragged, and keeps it for the drive when the drag
+/// ends (`keep`).
+#[no_mangle]
+pub extern "C" fn nr_set_sidebar_width(width: f64, keep: bool) {
+    with_columns(|columns| columns.set_sidebar_width(width, keep));
 }
 
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another
@@ -63,11 +74,15 @@ pub extern "C" fn nr_shell_view() -> NrShellView {
 /// differ.
 #[no_mangle]
 pub extern "C" fn nr_opened_identity() -> NrText {
-    lend(
-        with_columns(|columns| opened_identity(columns))
-            .flatten()
-            .unwrap_or_default(),
-    )
+    let identity = with_columns(|columns| opened_identity(columns))
+        .flatten()
+        .unwrap_or_default();
+    // A file shown as its text is another view of the same file.
+    let shown = match crate::ffi::opened_as_text() {
+        Some(true) => ":text",
+        Some(false) | None => "",
+    };
+    lend(identity + shown)
 }
 
 fn opened_identity(columns: &crate::columns::Columns) -> Option<String> {
@@ -163,11 +178,13 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
     let html = opened_html_path();
     let form = std::cell::OnceCell::new();
     let text_form = || *form.get_or_init(opened_text_form);
+    // A file the person asked to see as its text leaves its own view for the source view.
+    let as_text = crate::ffi::opened_as_text() == Some(true);
     let view = OpenedView::of(kind, |view| match view {
+        OpenedView::Source if as_text => true,
+        _ if as_text => false,
         OpenedView::Html => !html.is_empty(),
-        OpenedView::Page => {
-            kind == crate::workspace::EntryKind::Page || text_form() == Some(TextForm::PlainPage)
-        }
+        OpenedView::Page => kind == crate::workspace::EntryKind::Page,
         OpenedView::Table => {
             text_form() == Some(TextForm::Table)
                 || opened_workbook_path().is_some()
@@ -177,7 +194,9 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
             crate::deck::ffi::opened_deck().is_some() || crate::deck::ffi::opened_locked().is_some()
         }
         OpenedView::Model => !owned(nr_opened_model_path()).is_empty(),
-        OpenedView::Source => text_form() == Some(TextForm::Source),
+        OpenedView::Source => {
+            matches!(text_form(), Some(TextForm::Source | TextForm::Prose))
+        }
         OpenedView::Terminal | OpenedView::Details => false,
     });
     let runs = match view {
@@ -209,13 +228,15 @@ pub struct NrWindowLayout {
     pub opened_hidden: bool,
 }
 
-/// Lays out a `width` × `height` window with the sidebar shown or put away, the open file in
+/// Lays out a `width` × `height` window with the sidebar shown or put away and as wide as
+/// the person left it (`NrShellView::sidebar_width`), the open file in
 /// view `opened` (as `NrOpenedView::view`), and settings when shown.
 #[no_mangle]
 pub extern "C" fn nr_window_layout(
     width: f64,
     height: f64,
     sidebar_hidden: bool,
+    sidebar_width: f64,
     opened: NrOpenedViewKind,
     settings: bool,
 ) -> NrWindowLayout {
@@ -224,6 +245,7 @@ pub extern "C" fn nr_window_layout(
         height,
         crate::window::Holds {
             sidebar_hidden,
+            sidebar_width,
             opened: view_of(opened),
             settings,
         },
@@ -328,6 +350,13 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 /// Title bar control frames (`title_bar::Layout`); a hidden control is all zero.
 #[repr(C)]
 pub struct NrTitleBar {
+    /// The space switcher (empty with no drive open), its glyph and caret, and where its name
+    /// starts and the room it has.
+    pub space: NrRect,
+    pub space_glyph: NrRect,
+    pub space_caret: NrRect,
+    pub space_label_x: f64,
+    pub space_label_width: f64,
     pub back: NrRect,
     pub forward: NrRect,
     /// The visible part of the tab row.
@@ -336,12 +365,6 @@ pub struct NrTitleBar {
     pub clipped: bool,
     pub plus: NrRect,
     pub update: NrRect,
-    /// The sessions button, its glyph, and where its text starts as a pill.
-    pub sessions: NrRect,
-    pub sessions_glyph: NrRect,
-    pub sessions_words_x: f64,
-    /// The button that starts a session.
-    pub start_session: NrRect,
     /// How far the tabs are scrolled.
     pub offset: f64,
     /// How many tabs `nr_title_bar_tab` returns.
@@ -352,16 +375,17 @@ pub struct NrTitleBar {
 
 fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> NrTitleBar {
     NrTitleBar {
+        space: rect(layout.space.map(|space| space.frame)),
+        space_glyph: rect(layout.space.map(|space| space.glyph)),
+        space_caret: rect(layout.space.map(|space| space.caret)),
+        space_label_x: layout.space.map_or(0.0, |space| space.label_x),
+        space_label_width: layout.space.map_or(0.0, |space| space.label_width),
         back: rect(layout.back),
         forward: rect(layout.forward),
         tabs: rect(layout.tabs_view),
         clipped: layout.clipped,
         plus: rect(layout.plus),
         update: rect(layout.update),
-        sessions: rect(layout.sessions),
-        sessions_glyph: rect(layout.sessions_glyph),
-        sessions_words_x: layout.sessions_words_x,
-        start_session: rect(layout.start_session),
         offset: layout.offset,
         tab_count: layout.tabs.len(),
         carried: carried.map_or(-1, |tab| tab as i64),
@@ -382,11 +406,9 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
 }
 
 /// Lays out the title bar for a window `width` wide. `titles` holds `count` tab name widths in
-/// the tab font. `update` shows the update button. `sessions_words` is the width of the sessions
-/// button's text (`sessions::ffi::sessions_button`) in the pill font, 0 for none, and
-/// `sessions_grown` is how far the pill has grown, 0 to 1. `pointer` is the pointer position, or
-/// null when off the bar. `window_buttons` says whether the window buttons sit at the bar's left
-/// end (they are hidden in full screen).
+/// the tab font. `update` shows the update button. `pointer` is the pointer position, or null
+/// when off the bar. `window_buttons` says whether the window buttons sit at the bar's left end
+/// (they are hidden in full screen).
 ///
 /// # Safety
 /// `titles` must point to `count` values, or be null when `count` is 0. `pointer` must point
@@ -397,10 +419,9 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     titles: *const f64,
     count: usize,
     update: bool,
-    sessions_words: f64,
-    sessions_grown: f64,
     pointer: *const crate::board::ffi::NrPoint,
     window_buttons: crate::window::title_bar::WindowButtons,
+    space: f64,
 ) -> NrTitleBar {
     // SAFETY: the caller passes `count` values.
     let titles = unsafe { widths_of(titles, count) };
@@ -425,11 +446,8 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
             active,
             active_id,
             update,
-            sessions: crate::window::title_bar::SessionsShown {
-                words: sessions_words,
-                grown: sessions_grown,
-            },
             window_buttons,
+            space: (space >= 0.0 && active_id.is_some()).then_some(space),
         });
         bar_of(bar.layout(), bar.carried())
     })
@@ -510,14 +528,12 @@ pub extern "C" fn nr_title_bar_scroll(x: f64, y: f64, across: f64, unit: u32) ->
 pub enum NrBarControl {
     /// The bar itself, which moves the window.
     Bar,
+    /// The space switcher.
+    Space,
     Back,
     Forward,
     /// The update button.
     Update,
-    /// The sessions button.
-    Sessions,
-    /// The button that starts a session.
-    StartSession,
     /// A tab's cross.
     Close,
     /// "+".
@@ -603,11 +619,10 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     use crate::window::title_bar::Control;
     let (control, tab) = match with_title_bar(|bar| bar.hit(x, y)) {
         Control::Bar => (NrBarControl::Bar, -1),
+        Control::Space => (NrBarControl::Space, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Update => (NrBarControl::Update, -1),
-        Control::Sessions => (NrBarControl::Sessions, -1),
-        Control::StartSession => (NrBarControl::StartSession, -1),
         Control::Close(tab) => (NrBarControl::Close, tab as i64),
         Control::Plus => (NrBarControl::Plus, -1),
         Control::Tab(tab) => (NrBarControl::Tab, tab as i64),
@@ -633,12 +648,10 @@ pub unsafe extern "C" fn nr_title_bar_tooltip(
         crate::ffi::nr_history_can_go_back(),
         crate::ffi::nr_history_can_go_forward(),
     );
-    let sessions = crate::sessions::ffi::sessions_summary();
     let tips = crate::window::title_bar::Tips {
         can_go_back: back,
         can_go_forward: forward,
         update: &update,
-        sessions: &sessions,
     };
     let said = with_title_bar(|bar| bar.tooltip(x, y, &tips));
     let (place, words) = said.map_or((None, String::new()), |(place, words)| (Some(place), words));

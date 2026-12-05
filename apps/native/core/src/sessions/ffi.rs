@@ -1,11 +1,11 @@
-//! Running sessions (`sessions`) for the shell: where each sits in the drive, for the title
-//! bar's sessions menu, and what the sessions button shows.
+//! Running sessions (`sessions`) for the shell: where each sits in the drive, and the rows of
+//! the sidebar's sessions list (`sessions::list`).
 
 use crate::columns::Columns;
 use crate::ffi::with_columns;
-use crate::sessions::{self, Running, Signal};
-use crate::terminal::activity::{look, Activity, Sign};
-use crate::theme::Token;
+use crate::sessions::list::Row;
+use crate::sessions::{self, Running};
+use crate::terminal::activity::Activity;
 use crate::Relock;
 
 /// What a session is listed as doing, from its activity, whether an agent runs in it and
@@ -117,52 +117,68 @@ fn running_listed(listed: Listed) -> Vec<Running> {
     .unwrap_or_default()
 }
 
-/// A row of the sidebar's sessions list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ListedSession {
-    /// The terminal file's id.
-    pub id: String,
-    /// What it is called (`sessions::heading_of`), the same as on its tab.
-    pub words: String,
-    /// The name of its agent's mark among the app's pictures; empty for none.
-    pub logo: &'static str,
-    /// What it is doing, as a row's `terminal::activity` number.
-    pub activity: u32,
-    /// The active tab shows it.
-    pub shown: bool,
-}
-
-/// Every open terminal's session, as the sidebar's sessions list shows them
-/// (`sessions::listed`): shells waiting at their prompt too, since no folder lists a terminal
-/// file and its row is the way back to one.
-pub fn listed_sessions() -> Vec<ListedSession> {
+/// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
+/// every open terminal's session (`sessions::listed`; shells waiting at their prompt too, since
+/// no folder lists a terminal file and its row is the way back to one), the recent
+/// conversations that are not running, and the paired computers.
+pub fn listed_rows() -> Vec<Row> {
+    use crate::menus;
+    let language = crate::ffi::interface_language();
     let running = running_for_devices();
-    let listed = sessions::listed(&running);
     let shown =
         with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
-    listed
+    let sessions = sessions::listed(&running)
         .into_iter()
         .map(|session| {
             let state = crate::ffi::running_session(&session.id);
-            ListedSession {
-                id: session.id.clone(),
-                words: sessions::heading_of(session),
+            Row {
                 logo: state.as_ref().map_or("", |state| state.logo()),
                 activity: state.map_or(0, |state| state.activity),
                 shown: shown.contains(&session.id),
+                ..Row::session(
+                    &session.id,
+                    sessions::heading_of(session),
+                    menus::end_session_entry_of(&session.id),
+                )
             }
         })
-        .collect()
+        .collect();
+    let recent = sessions::recent::ffi::recent_rows();
+    let conversations = menus::recent_entries(&recent, language);
+    // Each conversation's row follows the heading, so it is one past its place in `recent`.
+    let marks = std::iter::once("").chain(recent.iter().map(|row| row.logo));
+    let computers = menus::far::entries(&crate::remote::app::computers(), language);
+    let others = conversations
+        .iter()
+        .zip(marks)
+        .map(|(entry, logo)| Row::of(entry, logo))
+        .chain(computers.iter().map(|placed| {
+            let row = Row::of(&placed.entry, placed.logo);
+            Row {
+                depth: placed.depth,
+                activity: placed.activity,
+                // A session there is marked as one here is: by its agent and what it does.
+                glyph: row.glyph.filter(|_| placed.activity == 0),
+                ..row
+            }
+        }))
+        .collect();
+    let start = Row::start(crate::strings::text(
+        language,
+        crate::strings::key::MENU_NEW_TERMINAL,
+    ));
+    sessions::list::rows(start, sessions, others)
 }
 
-/// The share of the sidebar its sessions list may take (`window::sessions_list_height`).
-pub fn sessions_share() -> f64 {
-    with_columns(|columns| columns.sessions_share()).unwrap_or(crate::window::SESSIONS_SHARE)
+/// The share of the sidebar its sessions list takes, once the person dragged the line above
+/// it (`window::sessions_list_height`).
+pub fn sessions_share() -> Option<f64> {
+    with_columns(|columns| columns.sessions_share()).flatten()
 }
 
-/// Sets that share as the line above the list is dragged, and keeps it when the drag ends
-/// (`keep`).
-pub fn set_sessions_share(share: f64, keep: bool) {
+/// Sets that share as the line above the list is dragged, or forgets it (`None`), and keeps it
+/// when the drag ends (`keep`).
+pub fn set_sessions_share(share: Option<f64>, keep: bool) {
     with_columns(|columns| columns.set_sessions_share(share, keep));
 }
 
@@ -211,19 +227,12 @@ fn search_folders() -> Vec<std::path::PathBuf> {
 }
 
 /// Finds which known agents are installed (`start::installed_in`), off this thread, for the
-/// new-session button's menu.
+/// new-session menu.
 pub(crate) fn find_installed_agents() {
     std::thread::spawn(|| {
         let found = sessions::start::installed_in(&search_folders());
         *crate::app().installed_agents.relock() = found;
     });
-}
-
-/// The sessions menu entry that ends the session of terminal file `id`, as the X on its row in
-/// a column's sessions list does when run (`nr_menu_run` with `NrMenu::Sessions`): it asks first
-/// while the session is working or waiting.
-pub fn end_listed_session_entry(id: &str) -> String {
-    crate::menus::end_session_entry_of(id)
 }
 
 /// The longest task a tab shows before it is cut with "…".
@@ -253,72 +262,6 @@ pub fn tab_name(id: &str, title: &str) -> Option<String> {
         &sessions::heading_of(&session),
         TAB_TASK_CHARACTERS,
     ))
-}
-
-/// The title bar's sessions button as it stands (`sessions::Signal`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SessionsButton {
-    /// The button's text, such as "2 need you", drawn as a pill in the colour of a session that
-    /// needs the person. Empty when none does, leaving only the glyph.
-    pub words: String,
-    /// The dot at the glyph's corner, as on a card (`terminal::activity::Look`): a session finished
-    /// unseen, or one is working. `None` for no dot.
-    pub dot: Option<Token>,
-    /// The shape the dot takes.
-    pub sign: Sign,
-    /// No session is running, so the glyph is drawn muted.
-    pub quiet: bool,
-}
-
-/// Every session, counted by activity only, so the drive is not asked where the files are.
-fn counted_sessions() -> Vec<Running> {
-    session_states(sessions::listed_activity)
-        .into_iter()
-        .map(|state| Running {
-            id: state.id,
-            name: String::new(),
-            folder: String::new(),
-            doing: String::new(),
-            agent: String::new(),
-            question: String::new(),
-            activity: state.activity,
-        })
-        .collect()
-}
-
-/// The button for what `signal` says, in `language`.
-fn button_of(signal: Signal, language: &str) -> SessionsButton {
-    let dotted = |activity: Activity| {
-        let shown = look(Some(activity));
-        (String::new(), shown.dot, shown.sign)
-    };
-    let (words, dot, sign) = match signal {
-        Signal::NeedsYou(sessions) => {
-            (sessions::needing_words(sessions, language), None, Sign::Dot)
-        }
-        Signal::Finished => dotted(Activity::Finished),
-        Signal::Working => dotted(Activity::Working),
-        Signal::Idle | Signal::Nothing => (String::new(), None, Sign::Dot),
-    };
-    SessionsButton {
-        words,
-        dot,
-        sign,
-        quiet: signal == Signal::Nothing,
-    }
-}
-
-/// What the title bar's sessions button says now.
-pub fn sessions_button() -> SessionsButton {
-    button_of(
-        sessions::signal(&counted_sessions()),
-        crate::ffi::interface_language(),
-    )
-}
-
-/// What the sessions button says when the pointer rests on it (`sessions::summary`).
-pub fn sessions_summary() -> String {
-    sessions::summary(&counted_sessions(), crate::ffi::interface_language())
 }
 
 /// How many sessions wait for the person (`sessions::waiting`), for the Dock's icon.
@@ -393,29 +336,6 @@ fn notice_body(session: &Running, language: &str) -> String {
 mod tests {
     use super::*;
     use crate::workspace::{Crumb, Location};
-
-    #[test]
-    fn the_button_is_a_pill_of_words_only_while_a_session_needs_the_person() {
-        let needing = button_of(Signal::NeedsYou(2), "en");
-        assert_eq!((needing.words.as_str(), needing.dot), ("2 need you", None));
-        assert_eq!(
-            button_of(Signal::Finished, "en"),
-            SessionsButton {
-                words: String::new(),
-                dot: Some(Token::StatusSuccess),
-                sign: Sign::Check,
-                quiet: false,
-            }
-        );
-        let working = button_of(Signal::Working, "en");
-        assert_eq!(
-            (working.dot, working.sign),
-            (Some(Token::StatusInfo), Sign::Comet)
-        );
-        let idle = button_of(Signal::Idle, "en");
-        assert_eq!((idle.dot, idle.quiet), (None, false));
-        assert!(button_of(Signal::Nothing, "en").quiet);
-    }
 
     #[test]
     fn a_notice_says_what_the_session_asks_when_it_is_known() {

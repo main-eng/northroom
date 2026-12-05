@@ -126,6 +126,28 @@ const TABS_FILE: &str = "tabs.json";
 struct KeptTabs {
     tabs: Vec<KeptTab>,
     active: usize,
+    /// The tabs of the spaces not shown at the quit, each as it was left.
+    #[serde(default)]
+    away: Vec<KeptSpace>,
+}
+
+/// The tabs of a space that was not shown at the quit.
+#[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct KeptSpace {
+    /// The space's folder; `None` for the whole drive.
+    space: Option<PathBuf>,
+    tabs: Vec<KeptTab>,
+    active: usize,
+}
+
+/// A space: a folder at the top of the drive that the window can show alone, with the tabs
+/// left open in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+    /// The window shows it now.
+    pub shown: bool,
 }
 
 /// Writes `value` as `name` in `directory`, whole or not at all: staged beside it, then moved
@@ -278,11 +300,16 @@ pub fn renamed_title<'a>(current: &str, typed: &'a str) -> Option<&'a str> {
 #[serde(default, rename_all = "camelCase")]
 struct ViewChoices {
     hidden_shown: bool,
-    /// The share of the sidebar its sessions list may take, once the person drags the line
-    /// above it; absent means the default (`window::SESSIONS_SHARE`).
-    sessions_share: Option<f64>,
+    /// The share of the sidebar its sessions list takes, once the person drags the line above
+    /// it; absent until then, and the list is as tall as its rows
+    /// (`window::sessions_list_height`).
+    sessions_dragged: Option<f64>,
+    /// How wide the person dragged the sidebar; absent means `window::SIDEBAR_WIDTH`.
+    sidebar_width: Option<f64>,
     /// The sidebar is put away, and what a tab shows takes the whole window.
     sidebar_hidden: bool,
+    /// The space shown, by its folder; absent for the whole drive.
+    space: Option<PathBuf>,
 }
 
 /// Where a drive's `ViewChoices` are kept, in its metadata directory.
@@ -295,11 +322,22 @@ pub struct Columns {
     active: usize,
     /// How many tabs have been opened: the next one's id.
     tabs_opened: u64,
-    /// The share of the sidebar its sessions list may take (`window::sessions_list_height`).
-    sessions_share: f64,
+    /// The share of the sidebar its sessions list takes, once dragged
+    /// (`window::sessions_list_height`).
+    sessions_share: Option<f64>,
+    /// How wide the person left the sidebar (`window::sidebar_width`).
+    sidebar_width: f64,
     /// The sidebar is put away (`toggle_sidebar`).
     sidebar_hidden: bool,
-    /// The drive's own folder as listed: the top of the tree, the same in every tab.
+    /// The space shown: a folder at the top of the drive, by id, which the tree then lists
+    /// in the drive's place; `None` for the whole drive (`show_space`).
+    space: Option<String>,
+    /// The shown space's name, read when it is shown and when the tree is listed again.
+    space_name: Option<String>,
+    /// The tabs of the spaces not shown, each as it was left with its active tab, by space.
+    away: std::collections::HashMap<Option<String>, (Vec<Tab>, usize)>,
+    /// The shown space's folder as listed, or the drive's own with no space: the top of the
+    /// tree, the same in every tab.
     top: Vec<Entry>,
     /// The folders opened in place in the tree, by id.
     expanded: std::collections::HashSet<String>,
@@ -340,8 +378,12 @@ impl Columns {
             tabs: Vec::new(),
             active: 0,
             tabs_opened: 0,
-            sessions_share: crate::window::SESSIONS_SHARE,
+            sessions_share: None,
+            sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
+            space: None,
+            space_name: None,
+            away: std::collections::HashMap::new(),
             top: Vec::new(),
             expanded: std::collections::HashSet::new(),
             shown: Vec::new(),
@@ -357,21 +399,54 @@ impl Columns {
         columns.sessions =
             crate::sessions::open::Open::read(columns.workspace.metadata_directory());
         if let Some(kept) = kept {
+            // A space whose folder has gone is not shown: the whole drive is.
+            columns.space = kept.space.and_then(|path| columns.space_at(&path));
             columns.sidebar_hidden = kept.sidebar_hidden;
-            if let Some(share) = kept
-                .sessions_share
-                .filter(|share| (0.0..=1.0).contains(share))
-            {
-                columns.sessions_share = share;
+            columns.sessions_share = kept
+                .sessions_dragged
+                .filter(|share| (0.0..=1.0).contains(share));
+            if let Some(width) = kept.sidebar_width.filter(|width| width.is_finite()) {
+                columns.sidebar_width = width;
             }
         }
-        columns.top = columns.workspace.all_contents(&Location::ROOT)?;
+        columns.top = match columns.workspace.all_contents(&columns.root()) {
+            Ok(top) => top,
+            Err(_) => {
+                columns.space = None;
+                columns.workspace.all_contents(&Location::ROOT)?
+            }
+        };
         // The tabs open at the last quit come back; with none, the drive's root opens.
         let kept: Option<KeptTabs> =
             std::fs::read_to_string(columns.workspace.metadata_directory().join(TABS_FILE))
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok());
-        columns.restore_tabs(kept.unwrap_or_default());
+        let mut kept = kept.unwrap_or_default();
+        // Each space not shown gets its tabs back too, for when it is shown again.
+        for left in std::mem::take(&mut kept.away) {
+            let space = match left.space {
+                Some(path) => match columns.space_at(&path) {
+                    Some(space) => Some(space),
+                    None => continue,
+                },
+                None => None,
+            };
+            if space == columns.space {
+                continue;
+            }
+            columns.restore_tabs(KeptTabs {
+                tabs: left.tabs,
+                active: left.active,
+                away: Vec::new(),
+            });
+            let tabs = std::mem::take(&mut columns.tabs);
+            if !tabs.is_empty() {
+                columns.away.insert(space, (tabs, columns.active));
+            }
+            columns.active = 0;
+        }
+        columns.restore_tabs(kept);
+        columns.name_space();
         if columns.tabs.is_empty() {
             let first = columns.new_tab();
             columns.tabs.push(first);
@@ -402,10 +477,35 @@ impl Columns {
     /// Keeps the open tabs for the next launch (`restore_tabs`). A failure to write is only
     /// reported: the next launch then opens the drive's root.
     pub fn keep_tabs(&mut self) {
-        let tabs: Vec<KeptTab> = (0..self.tabs.len()).map(|tab| self.kept_tab(tab)).collect();
+        let (workspace, sessions) = (&mut self.workspace, &self.sessions);
+        let mut kept_of = |tabs: &[Tab]| -> Vec<KeptTab> {
+            tabs.iter()
+                .map(|tab| Self::kept_tab(workspace, sessions, tab))
+                .collect()
+        };
+        let tabs = kept_of(&self.tabs);
+        let mut away = Vec::new();
+        for (space, (left, active)) in &self.away {
+            away.push((space.clone(), kept_of(left), *active));
+        }
+        let away = away
+            .into_iter()
+            .filter_map(|(space, tabs, active)| {
+                let space = match space {
+                    Some(id) => Some(self.workspace.path_of(&id).ok()?),
+                    None => None,
+                };
+                Some(KeptSpace {
+                    space,
+                    tabs,
+                    active,
+                })
+            })
+            .collect();
         let kept = KeptTabs {
             tabs,
             active: self.active,
+            away,
         };
         let directory = self.workspace.metadata_directory().to_path_buf();
         if let Err(error) = write_kept(&directory, TABS_FILE, &kept) {
@@ -413,15 +513,18 @@ impl Columns {
         }
     }
 
-    /// Tab `index` by path: the file or session it shows, or that it shows Settings.
-    fn kept_tab(&mut self, index: usize) -> KeptTab {
-        let tab = &self.tabs[index];
+    /// `tab` by path: the file or session it shows, or that it shows Settings.
+    fn kept_tab(
+        workspace: &mut Workspace,
+        sessions: &crate::sessions::open::Open,
+        tab: &Tab,
+    ) -> KeptTab {
         let settings = tab.settings;
         let id = tab.opened.as_ref().map(|opened| opened.id.clone());
-        let session = id.clone().filter(|id| self.sessions.get(id).is_some());
+        let session = id.clone().filter(|id| sessions.get(id).is_some());
         KeptTab {
             opened: id
-                .and_then(|id| self.workspace.path_of(&id).ok())
+                .and_then(|id| workspace.path_of(&id).ok())
                 .map(|path| (path, false)),
             session: session.map(|id| (id, false)),
             settings,
@@ -430,10 +533,17 @@ impl Columns {
 
     /// Keeps how the drive looks, so it opens the same way next time. A failure to write is
     /// only reported: the choice still holds for this run.
-    fn keep_choices(&self) {
+    fn keep_choices(&mut self) {
+        let space = self
+            .space
+            .clone()
+            .and_then(|id| self.workspace.path_of(&id).ok());
         let choices = ViewChoices {
+            space,
             hidden_shown: self.workspace.hidden_shown(),
-            sessions_share: Some(self.sessions_share),
+            sessions_dragged: self.sessions_share,
+            sidebar_width: (self.sidebar_width != crate::window::SIDEBAR_WIDTH)
+                .then_some(self.sidebar_width),
             sidebar_hidden: self.sidebar_hidden,
         };
         let directory = self.workspace.metadata_directory();
@@ -559,15 +669,17 @@ impl Columns {
         self.keep_choices();
     }
 
-    /// The share of the sidebar its sessions list may take (`window::sessions_list_height`).
-    pub fn sessions_share(&self) -> f64 {
+    /// The share of the sidebar its sessions list takes, once the person dragged the line
+    /// above it (`window::sessions_list_height`).
+    pub fn sessions_share(&self) -> Option<f64> {
         self.sessions_share
     }
 
-    /// Sets the share as a drag moves the line above the sessions list, and keeps it for next
-    /// time (`keep`) when the drag ends. The list is placed again by the shell; no revision.
-    pub fn set_sessions_share(&mut self, share: f64, keep: bool) {
-        if (0.0..=1.0).contains(&share) {
+    /// Sets the share as a drag moves the line above the sessions list, or forgets it (`None`,
+    /// a double click), and keeps it for next time (`keep`) when the drag ends. The list is
+    /// placed again by the shell; no revision.
+    pub fn set_sessions_share(&mut self, share: Option<f64>, keep: bool) {
+        if share.is_none_or(|share| (0.0..=1.0).contains(&share)) {
             self.sessions_share = share;
         }
         if keep {
@@ -575,16 +687,113 @@ impl Columns {
         }
     }
 
-    /// The drive's own files as listed, by name.
+    /// How wide the person left the sidebar (`window::sidebar_width` keeps it in the window).
+    pub fn sidebar_width(&self) -> f64 {
+        self.sidebar_width
+    }
+
+    /// Sets the sidebar's width as a drag moves its edge, and keeps it for next time (`keep`)
+    /// when the drag ends. The window is laid out again by the shell; no revision.
+    pub fn set_sidebar_width(&mut self, width: f64, keep: bool) {
+        if width.is_finite() {
+            self.sidebar_width = width;
+        }
+        if keep {
+            self.keep_choices();
+        }
+    }
+
+    /// The shown space's files as listed, by name, or the drive's own with no space.
     pub fn top(&self) -> &[Entry] {
         &self.top
+    }
+
+    /// The folder at the top of the tree: the shown space's, or the drive's own.
+    fn root(&self) -> Location {
+        Location {
+            folder_id: self.space.clone(),
+        }
+    }
+
+    /// The space shown, by its folder's id; `None` for the whole drive.
+    pub fn space(&self) -> Option<&str> {
+        self.space.as_deref()
+    }
+
+    /// The spaces the window can show: the folders at the top of the drive, by name.
+    pub fn spaces(&mut self) -> Vec<Space> {
+        let top = self
+            .workspace
+            .all_contents(&Location::ROOT)
+            .unwrap_or_default();
+        top.into_iter()
+            .filter(|entry| entry.kind == EntryKind::Folder)
+            .map(|entry| Space {
+                shown: self.space.as_deref() == Some(entry.id.as_str()),
+                id: entry.id,
+                name: entry.title,
+            })
+            .collect()
+    }
+
+    /// The space the file or folder at `path` is in: the folder at the top of the drive that
+    /// holds it, or is it. `None` for anything at the top of the drive or outside it.
+    pub fn space_at(&mut self, path: &std::path::Path) -> Option<String> {
+        let drive = self.workspace.require_directory(&Location::ROOT).ok()?;
+        let drive = std::fs::canonicalize(drive).ok()?;
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let first = canonical.strip_prefix(&drive).ok()?.components().next()?;
+        let folder = drive.join(first);
+        folder
+            .is_dir()
+            .then(|| self.workspace.location_at(&folder).ok())
+            .flatten()
+            .and_then(|location| location.folder_id)
+    }
+
+    /// Shows space `space` (a folder at the top of the drive, by id), or the whole drive
+    /// (`None`): the tree lists that folder in the drive's place, a new session starts in
+    /// it, and the tabs are the ones left open in it. The tabs of the space shown until now
+    /// are put away as they are, and no session ends. Kept for the next launch.
+    pub fn show_space(&mut self, space: Option<&str>) -> DriveResult<()> {
+        if self.space.as_deref() == space {
+            return Ok(());
+        }
+        let to = Location {
+            folder_id: space.map(str::to_owned),
+        };
+        let top = self.workspace.all_contents(&to)?;
+        let left = std::mem::take(&mut self.tabs);
+        self.away
+            .insert(self.space.take(), (left, std::mem::take(&mut self.active)));
+        self.space = to.folder_id;
+        self.name_space();
+        self.top = top;
+        self.scope = None;
+        if let Some((tabs, active)) = self.away.remove(&self.space) {
+            self.tabs = tabs;
+            self.active = active.min(self.tabs.len().saturating_sub(1));
+        }
+        if self.tabs.is_empty() {
+            let first = self.new_tab();
+            self.tabs.push(first);
+            self.active = 0;
+        }
+        // A file that went while its tab was put away closes.
+        for tab in 0..self.tabs.len() {
+            self.refresh_tab(tab);
+        }
+        self.choose_opened();
+        self.revision += 1;
+        self.keep_choices();
+        Ok(())
     }
 
     /// The tree's rows: the drive's own files by name, and the files of each folder opened in
     /// place nested one level deeper under its row, as in Finder's list.
     pub fn list_rows(&mut self) -> Vec<ListRow> {
         let mut rows = Vec::new();
-        self.push_list_rows(&mut rows, self.top.clone(), &Location::ROOT, 0);
+        self.push_list_rows(&mut rows, self.top.clone(), &self.root(), 0);
         rows
     }
 
@@ -662,9 +871,9 @@ impl Columns {
         self.revision += 1;
     }
 
-    /// Opens a file at the top of the drive by its id (`open_in`).
+    /// Opens a file at the top of the tree by its id (`open_in`).
     pub fn open_in_folder(&mut self, id: &str) -> DriveResult<()> {
-        self.open_in(&Location::ROOT, id)
+        self.open_in(&self.root(), id)
     }
 
     /// Goes to `path` in the active tab: a folder opens in the tree with the folders it is in,
@@ -906,8 +1115,18 @@ impl Columns {
 
     /// Shows the session `id`, as its row in the sessions list or a new session does: beside
     /// the sidebar in the active tab, in place of what that showed. From Settings it takes a
-    /// tab of its own (`show_in_tab`).
+    /// tab of its own (`show_in_tab`). While a space is shown, a session that runs in another
+    /// space shows that space first, among the tabs left there.
     pub fn show_session(&mut self, id: &str) {
+        let folder = self.sessions.get(id).map(|session| session.folder.clone());
+        let runs_in = folder.and_then(|folder| self.space_at(&folder));
+        if let Some(space) =
+            runs_in.filter(|space| self.space.as_ref().is_some_and(|shown| shown != space))
+        {
+            if let Err(error) = self.show_space(Some(&space)) {
+                eprintln!("the session's space was not shown: {error}");
+            }
+        }
         if self.tab().settings {
             return self.show_in_tab(id);
         }
@@ -947,12 +1166,20 @@ impl Columns {
         }
     }
 
-    /// The name a tab shows: the file or session it shows (`tab_file`), or the drive's own.
+    /// The name a tab shows: the file or session it shows (`tab_file`), or the shown space's,
+    /// or the drive's own with no space.
     pub fn tab_title(&self, index: usize) -> String {
-        match self.tab_file(index) {
-            Some(opened) => opened.title.clone(),
-            None => self.workspace.root_label().to_owned(),
+        match (self.tab_file(index), &self.space_name) {
+            (Some(opened), _) => opened.title.clone(),
+            (None, Some(space)) => space.clone(),
+            (None, None) => self.workspace.root_label().to_owned(),
         }
+    }
+
+    /// Reads the shown space's name again.
+    fn name_space(&mut self) {
+        let shown = self.spaces().into_iter().find(|space| space.shown);
+        self.space_name = shown.map(|space| space.name);
     }
 
     /// Whether the active tab is the Settings tab.
@@ -1121,17 +1348,23 @@ impl Columns {
         let open = self.expanded.iter().map(|id| Location {
             folder_id: Some(id.clone()),
         });
-        let locations: Vec<Location> = std::iter::once(Location::ROOT).chain(open).collect();
-        locations
+        // The drive's own stays watched in a space, so a space made or removed is seen.
+        let locations: Vec<Location> = [Location::ROOT, self.root()]
+            .into_iter()
+            .chain(open)
+            .collect();
+        let mut watched: Vec<std::path::PathBuf> = locations
             .iter()
             .filter_map(|location| self.workspace.require_directory(location).ok())
-            .collect()
+            .collect();
+        watched.dedup();
+        watched
     }
 
     /// The folder the tree's commands act in: the folder opened in place that a right click or
     /// a rename last named (`context_rows`, `rename_row`), else the drive's own.
     pub fn command_folder(&self) -> Location {
-        self.scope.clone().unwrap_or(Location::ROOT)
+        self.scope.clone().unwrap_or_else(|| self.root())
     }
 
     /// Makes a folder named "New folder" in `language` ("New folder 2"… when taken) in the
@@ -1187,10 +1420,14 @@ impl Columns {
         Ok(id)
     }
 
-    /// Opens a session at the top of the drive that no tab here shows yet (one a paired phone
-    /// starts). Returns its id.
-    pub fn start_unshown_terminal(&mut self, language: &str) -> DriveResult<String> {
-        self.open_session_at(&Location::ROOT, language)
+    /// Opens a session in the folder at `location` that no tab here shows yet (one a paired
+    /// device starts). Returns its id.
+    pub fn start_unshown_terminal(
+        &mut self,
+        location: &Location,
+        language: &str,
+    ) -> DriveResult<String> {
+        self.open_session_at(location, language)
     }
 
     /// Opens a session in the folder worked in (`worked_in`) and shows it, ready to type into.
@@ -1212,7 +1449,7 @@ impl Columns {
             Some(folder) => Location {
                 folder_id: Some(folder.key.clone()),
             },
-            None => list_scope(&self.shown, &selected).unwrap_or(Location::ROOT),
+            None => list_scope(&self.shown, &selected).unwrap_or_else(|| self.root()),
         }
     }
 
@@ -1448,7 +1685,7 @@ impl Columns {
     /// one opened in place, else the drive's own.
     fn paste_folder(&self) -> Location {
         let selected = self.selection().rows;
-        list_scope(&self.shown, &selected).unwrap_or(Location::ROOT)
+        list_scope(&self.shown, &selected).unwrap_or_else(|| self.root())
     }
 
     /// The file `id` as its folder lists it, with that folder. `None` when it has gone or its
@@ -1771,9 +2008,15 @@ impl Columns {
     /// Lists the tree again, the folders open in place too, and looks again at what each tab
     /// shows.
     pub fn refresh(&mut self) -> DriveResult<()> {
-        if let Ok(top) = self.workspace.all_contents(&Location::ROOT) {
-            self.top = top;
+        match self.workspace.all_contents(&self.root()) {
+            Ok(top) => self.top = top,
+            // The shown space's folder has gone: the whole drive is shown.
+            Err(_) if self.space.is_some() => {
+                return self.show_space(None).and_then(|()| self.refresh())
+            }
+            Err(_) => {}
         }
+        self.name_space();
         self.list_rows();
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
@@ -2636,18 +2879,124 @@ mod tests {
     #[test]
     fn the_sessions_line_is_kept_once_a_drag_ends() {
         let (root, metadata, mut columns) = columns();
-        assert_eq!(columns.sessions_share(), crate::window::SESSIONS_SHARE);
+        assert_eq!(columns.sessions_share(), None);
         let reopen = |root: &tempfile::TempDir, metadata: &tempfile::TempDir| {
             Columns::open(Workspace::open(root.path(), metadata.path()).expect("open"))
                 .expect("columns")
         };
         // Moving is not yet kept; letting go is, and a share past the column is ignored.
-        columns.set_sessions_share(0.25, false);
-        assert_eq!(columns.sessions_share(), 0.25);
-        columns.set_sessions_share(0.6, true);
-        columns.set_sessions_share(7.0, false);
+        columns.set_sessions_share(Some(0.25), false);
+        assert_eq!(columns.sessions_share(), Some(0.25));
+        columns.set_sessions_share(Some(0.6), true);
+        columns.set_sessions_share(Some(7.0), false);
         drop(columns);
-        assert_eq!(reopen(&root, &metadata).sessions_share(), 0.6);
+        let mut columns = reopen(&root, &metadata);
+        assert_eq!(columns.sessions_share(), Some(0.6));
+        // A double click forgets it, so the list is as tall as its rows again.
+        columns.set_sessions_share(None, true);
+        drop(columns);
+        assert_eq!(reopen(&root, &metadata).sessions_share(), None);
+    }
+
+    #[test]
+    fn a_space_shows_one_folder_of_the_drive_with_the_tabs_left_in_it() {
+        let (root, metadata, mut columns) = columns();
+        fs::create_dir(root.path().join("Trading")).expect("a folder");
+        fs::write(root.path().join("Trading").join("plan.md"), b"x").expect("a page");
+        columns.refresh().expect("listed");
+        let spaces = columns.spaces();
+        let names: Vec<&str> = spaces.iter().map(|space| space.name.as_str()).collect();
+        assert_eq!(names, ["Films", "Trading"]);
+        assert!(spaces.iter().all(|space| !space.shown));
+        let (films, trading) = (spaces[0].id.clone(), spaces[1].id.clone());
+        // The whole drive has a file open in a second tab.
+        let page = columns.top()[0].id.clone();
+        columns.open_in_folder(&page).expect("opened");
+        let shown_in_drive = columns.opened().map(|opened| opened.title.clone());
+        // In a space the tree lists that folder alone, and the tabs start afresh.
+        columns.show_space(Some(&films)).expect("shown");
+        assert_eq!(listed(&mut columns), ["Shots", "cut.mp4"]);
+        assert_eq!((columns.tab_count(), columns.opened()), (1, None));
+        assert_eq!(columns.tab_title(0), "Films");
+        assert_eq!(columns.command_folder().folder_id, Some(films.clone()));
+        assert!(columns.spaces()[0].shown);
+        let clip = columns.top()[1].id.clone();
+        columns.open_in_folder(&clip).expect("opened");
+        // A new session starts in the space's folder.
+        let session = columns
+            .start_unshown_terminal(&Location::ROOT, "en")
+            .expect("started");
+        columns.show_space(Some(&trading)).expect("shown");
+        assert_eq!(listed(&mut columns), ["plan"]);
+        let started = columns.start_terminal("en").expect("started");
+        let folder = columns.session(&started).expect("open").folder.clone();
+        assert!(folder.ends_with("Trading"), "{folder:?}");
+        // Each space has its tabs as they were left, and so has the whole drive.
+        columns.show_space(Some(&films)).expect("shown");
+        let shown = columns.opened().map(|opened| opened.title.clone());
+        assert_eq!(shown.as_deref(), Some("cut.mp4"));
+        columns.show_space(None).expect("shown");
+        assert_eq!(
+            columns.opened().map(|opened| opened.title.clone()),
+            shown_in_drive
+        );
+        assert!(listed(&mut columns).contains(&"Trading".to_owned()));
+        // No session ended for any of it.
+        assert!(columns.session(&session).is_some() && columns.session(&started).is_some());
+        // The space shown and every space's tabs come back at the next launch.
+        columns.show_space(Some(&films)).expect("shown");
+        columns.keep_tabs();
+        drop(columns);
+        let mut again = reopened(&root, &metadata);
+        assert_eq!(listed(&mut again), ["Shots", "cut.mp4"]);
+        let shown = again.opened().map(|opened| opened.title.clone());
+        assert_eq!(shown.as_deref(), Some("cut.mp4"));
+        again.show_space(None).expect("shown");
+        assert_eq!(
+            again.opened().map(|opened| opened.title.clone()),
+            shown_in_drive
+        );
+    }
+
+    #[test]
+    fn a_session_of_another_space_shows_its_space_and_a_space_gone_shows_the_drive() {
+        let (root, _metadata, mut columns) = columns();
+        fs::create_dir(root.path().join("Trading")).expect("a folder");
+        columns.refresh().expect("listed");
+        let spaces = columns.spaces();
+        let (films, trading) = (spaces[0].id.clone(), spaces[1].id.clone());
+        columns.show_space(Some(&trading)).expect("shown");
+        let in_trading = columns.start_terminal("en").expect("started");
+        columns.show_space(Some(&films)).expect("shown");
+        columns.show_session(&in_trading);
+        assert_eq!(columns.space(), Some(trading.as_str()));
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.clone()),
+            Some(in_trading.clone())
+        );
+        // From the whole drive it shows where it is: every space is in view there.
+        columns.show_space(None).expect("shown");
+        columns.show_session(&in_trading);
+        assert_eq!(columns.space(), None);
+        // A space whose folder is removed gives way to the whole drive.
+        columns.show_space(Some(&films)).expect("shown");
+        fs::remove_dir_all(root.path().join("Films")).expect("removed");
+        columns.refresh().expect("listed");
+        assert_eq!(columns.space(), None);
+        assert!(listed(&mut columns).contains(&"Trading".to_owned()));
+    }
+
+    #[test]
+    fn the_sidebar_is_as_wide_as_it_was_left() {
+        let (root, metadata, mut columns) = columns();
+        assert_eq!(columns.sidebar_width(), crate::window::SIDEBAR_WIDTH);
+        columns.set_sidebar_width(300.0, false);
+        columns.set_sidebar_width(320.0, true);
+        columns.set_sidebar_width(f64::NAN, false);
+        drop(columns);
+        let columns = Columns::open(Workspace::open(root.path(), metadata.path()).expect("open"))
+            .expect("columns");
+        assert_eq!(columns.sidebar_width(), 320.0);
     }
 
     #[test]
@@ -2711,7 +3060,7 @@ mod tests {
         columns.open_settings_tab();
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
         // The next launch opens the tab again.
-        let kept = columns.kept_tab(1);
+        let kept = Columns::kept_tab(&mut columns.workspace, &columns.sessions, &columns.tabs[1]);
         assert!(kept.settings);
         // It closes with its cross, and Reopen Closed Tab brings it back.
         columns.close_tab(1);

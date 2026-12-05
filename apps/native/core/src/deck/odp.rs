@@ -368,7 +368,13 @@ pub fn parse(bytes: &[u8]) -> Result<Deck> {
             if let Some(master) = master {
                 reader.read_items(master, Slots::Skipped, &mut items);
             }
+            let from_master = items.len();
             reader.read_items(page, Slots::Read, &mut items);
+            // A slide's own text can be changed in the content part. A master page's is on
+            // every slide built on it, so it is shown and not changed.
+            let (shared, own) = items.split_at_mut(from_master);
+            super::place_runs(super::runs_of(shared), None);
+            super::place_runs(super::runs_of(own), Some(&CONTENT.into()));
             Slide { ground, items }
         })
         .collect();

@@ -211,6 +211,32 @@ fn the_sample_opendocument_letter_reads_like_its_word_twin() {
 }
 
 #[test]
+fn a_line_break_in_a_word_97_paragraph_is_a_run_of_its_own() {
+    let flow = northroom_core::deck::doc::read(&fixture("Wholesale letter.doc")).expect("read");
+    let address: Vec<&str> = paragraphs(&flow)
+        .into_iter()
+        .find(|paragraph| text(paragraph).starts_with("Jess Laurent"))
+        .expect("the address")
+        .runs
+        .iter()
+        .map(|run| run.text.as_str())
+        .collect();
+    // The layout starts a line at a run that is a line break and nothing else.
+    assert_eq!(
+        address,
+        [
+            "Jess Laurent",
+            "\n",
+            "Tidewater Café",
+            "\n",
+            "12 Fore Street",
+            "\n",
+            "Portland, ME 04101"
+        ]
+    );
+}
+
+#[test]
 fn the_sample_rich_text_letters_read_like_their_word_twin() {
     let word = docx::read(&fixture("Wholesale letter.docx")).expect("read");
     let words = |flow: &Flow| -> Vec<String> {

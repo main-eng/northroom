@@ -365,6 +365,20 @@ impl Transform {
         _ty: 0.0,
     };
 
+    /// The quarter turns clockwise the transform makes; none for one that mirrors or is not a
+    /// quarter turn. The y axis points down, so x turning towards +y is clockwise.
+    pub(super) fn quarter_turns(&self) -> u8 {
+        let near = |value: f64, wanted: f64| (value - wanted).abs() < 1e-6;
+        let mirrored = self.a * self.d - self.b * self.c < 0.0;
+        match (self.a, self.b) {
+            _ if mirrored => 0,
+            (a, b) if near(a, 0.0) && near(b, 1.0) => 1,
+            (a, b) if near(a, -1.0) && near(b, 0.0) => 2,
+            (a, b) if near(a, 0.0) && near(b, -1.0) => 3,
+            _ => 0,
+        }
+    }
+
     /// The size of a `width` by `height` picture once turned, as `naturalSize` reports it with
     /// the transform applied.
     pub(super) fn shown_size(&self, width: u32, height: u32) -> (u32, u32) {

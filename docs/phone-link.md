@@ -2,7 +2,7 @@
 
 How a phone, or any device, connects to a computer running Northroom: lists its running
 sessions, watches one terminal, types into it, lists the drive's folders and reads its files. Anyone may build a device or a host that
-speaks this. The rules are in `apps/native/core/src/remote/`, the connection in
+speaks this. A computer is reached by its key, as below, or through SSH (see Through SSH). The rules are in `apps/native/core/src/remote/`, the connection in
 `apps/native/crates/northroom-link/`, and a working device in that crate's `Client`.
 
 Protocol number: `northroom/1`. A change an older side can't read takes the next number; adding
@@ -46,7 +46,8 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"hello"}`                                                    | A paired device connected. Answered with `welcome`, then `sessions`.                                                       |
 | `{"type":"watch","session":"<id>","columns":48,"lines":30}`           | Show this session's terminal, fitted to this grid (20 to 300 columns, 5 to 200 lines), until another `watch` or a `leave`. |
 | `{"type":"leave"}`                                                    | Stop watching. The terminal takes back the size of its view on the computer.                                               |
-| `{"type":"start"}`                                                    | Make a terminal at the top of the drive and start its shell. Answered with `sessions`, then `started`.                     |
+| `{"type":"start"}`                                                    | Make a terminal at the top of the drive and start its shell. Answered with `sessions`, then `started`. With `"folder":"<id>"`, an id a `list` gave, the terminal is made in that folder: only for a computer whose `can` lists `start-in`. |
+| `{"type":"write","file":"<id>","from":0,"data":"<base64>","last":true}` | Write a file a `list` gave. The pieces come in order from byte 0, each at most 1 MiB before base64, and the file takes them all at once after the piece with `"last":true`, which is answered with `written`. With `"was":{"size":<bytes>,"changed":<ms>}` on that piece the file takes them only while it is still that size and was last written then; otherwise it is left as it is and the answer is `kept`. A piece that can't be taken is answered with `no-file`. At most 64 MiB. Only for a computer whose `can` lists `write`. |
 | `{"type":"type","session":"<id>","text":"…"}`                         | Type text, as a paste. It does not press Enter.                                                                            |
 | `{"type":"keys","session":"<id>","text":"…"}`                         | Type text as keys pressed one after another, not as a paste.                                                               |
 | `{"type":"list","folder":"<id>"}`                                     | List a folder, or the top of the drive when `folder` is absent. Answered with `folder` or `no-folder`.                     |
@@ -63,6 +64,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"fit","session":"<id>","columns":100,"lines":30}` | Fit a followed session to a new grid, as the terminal showing it now is. |
 | `{"type":"unfollow","session":"<id>"}` | Stop following a session. It keeps running. |
 | `{"type":"input","session":"<id>","data":"<base64>"}` | Send a session bytes as if typed at its terminal: keys, pastes and mouse reports as a terminal encodes them. |
+| `{"type":"end","session":"<id>"}` | End a session: its shell ends, as when the person ends it at the computer. Answered with `sessions`. Only for a computer whose `welcome` lists `end` in `can`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -71,12 +73,14 @@ read, is answered with `refused` and the link closes.
 
 | Message                                                             | Meaning                                                                                                                                                           |
 | ------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{"type":"welcome","host":"<computer's name>"}`                     | The device may stay.                                                                                                                                              |
+| `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write"]}` | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them. |
 | `{"type":"refused","why":"not-paired"}`                             | The device may not, and the link closes. `why` is `not-paired`, `wrong-code` or `not-understood`.                                                                 |
 | `{"type":"sessions","sessions":[…]}`                                | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                              |
 | `{"type":"screen","session":"<id>","screen":{…}}`                   | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                        |
 | `{"type":"gone","session":"<id>"}`                                  | The watched session ended.                                                                                                                                        |
 | `{"type":"started","session":"<id>"}`                               | The session a `start` made. It is in the `sessions` sent just before.                                                                                             |
+| `{"type":"written","file":"<id>","size":<bytes>,"changed":<ms>}` | The file took every piece of a `write`, and is this size, written at this time (milliseconds since 1970). |
+| `{"type":"kept","file":"<id>","size":<bytes>,"changed":<ms>}` | The file was not as a `write` said it `was`: it is left as it is, which is this. |
 | `{"type":"folder","folder":"<id>","name":"…","items":[…]}`          | What a folder holds, in the drive's name order. `folder` is absent for the top of the drive.                                                                      |
 | `{"type":"no-folder","folder":"<id>"}`                              | The folder a `list` named is not in the drive.                                                                                                                    |
 | `{"type":"bytes","file":"<id>","from":0,"size":1204,"data":"…"}`    | Bytes of a file from `from`, as base64, at most 1 MiB a message, and the whole file's `size`. A device asks again from where these end until it has `size` bytes. |
@@ -213,9 +217,37 @@ them to its terminal, which then scrolls, selects and resizes as for a session o
 
 Northroom itself does this between two computers. Northroom > Connect Device… shows the code;
 a press on the code copies the pairing link, and pasting it into the same dialog on the other
-computer pairs that computer as a device of this one. Its sessions menu then lists this
+computer pairs that computer as a device of this one. Its sidebar's sessions list then lists this
 computer's sessions, and one opens there as a terminal file that names this computer and the
 session.
+
+## Through SSH
+
+A computer the person signs in to with SSH is reached with no pairing and no relay, and with
+no window open there (ADR-0019). The messages are the ones above, framed the same way; only
+what carries them differs.
+
+- The computer listens at a Unix socket in the app's folder, `host.sock`, which only the
+  person can open (mode 600). Whoever connects there already runs as that person, so a link
+  through it is let in as a paired device is: `pair` is not needed, and no key names it.
+- `northroom-host connect` joins its input and output to that socket, byte for byte. It starts
+  Northroom with no window (`northroom-host serve`) first when nothing listens. So a link is
+  `ssh <machine> northroom-host connect`: frames go to its input and come from its output.
+  SSH signs in, encrypts and proves which computer it is.
+- The app listens at the same socket while its window is open, so a computer is reached the
+  same way whether the app or the host with no window serves its sessions. One of them serves
+  at a time (`serving.lock` in the app's folder); the app takes the host's place when it
+  starts, and the sessions pass between them under their keepers (ADR-0017).
+- `northroom-host connect --wants <version>` ends with status 126 and a line that starts
+  `northroom-host here is older than` when it is a copy another computer installed and is
+  older than `<version>`. The line a computer runs to find the host ends with status 127 and
+  `northroom-host is not installed here` when there is none. Either way the computer that
+  connects copies a host there (its own for the same system and processor, else the one kept for that system in the app's folder under `hosts/`) into
+  `~/.local/share/northroom/host/`, with the keeper beside it, and connects again.
+- Northroom itself does this from Northroom > Connect Over SSH…, which takes what `ssh` takes:
+  `user@host`, a Host from the SSH config, `user@host:2222` or `ssh://user@host:2222`. It
+  runs `ssh` with `BatchMode=yes`, so a sign-in that needs a password or a code typed fails,
+  and what `ssh` said is shown under the machine's name.
 
 ## Limits
 

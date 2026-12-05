@@ -61,7 +61,7 @@ pub enum Table {
 }
 
 impl Table {
-    fn sheets(&self) -> &[Sheet] {
+    pub(super) fn sheets(&self) -> &[Sheet] {
         match self {
             Self::Sheets(workbook) | Self::Database(workbook) => &workbook.sheets,
             Self::Unreadable(_) => &[],
@@ -355,14 +355,7 @@ pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
     let columns = columns(sheet);
     let widths = &sheet.column_widths[..columns];
     let numbers = numbers_width(sheet, measure);
-    let lefts: Vec<f64> = widths
-        .iter()
-        .scan(numbers, |x, width| {
-            let left = *x;
-            *x += width;
-            Some(left)
-        })
-        .collect();
+    let lefts = column_lefts(widths, numbers);
     let shown = rows_in_view(visible, sheet.row_count);
     let mut cells = Vec::new();
     for index in shown.clone() {
@@ -400,6 +393,96 @@ pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
         measure,
     ));
     cells
+}
+
+/// Each shown column's left edge in the grid, after the row numbers `numbers` wide.
+fn column_lefts(widths: &[f64], numbers: f64) -> Vec<f64> {
+    widths
+        .iter()
+        .scan(numbers, |x, width| {
+            let left = *x;
+            *x += width;
+            Some(left)
+        })
+        .collect()
+}
+
+/// A cell a person has chosen, placed in the whole grid: its frame, where its text is typed,
+/// and how much of the view's left and top the pinned headings cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chosen {
+    pub frame: Rect,
+    pub words: Rect,
+    pub pinned_width: f64,
+    pub pinned_height: f64,
+}
+
+/// Where the cell at `row`, `column` of `sheet` is; `None` when the sheet shows no such cell.
+pub fn chosen(sheet: &Sheet, row: usize, column: usize, measure: &mut Measure) -> Option<Chosen> {
+    let columns = columns(sheet);
+    if row >= sheet.row_count || column >= columns {
+        return None;
+    }
+    let widths = &sheet.column_widths[..columns];
+    let numbers = numbers_width(sheet, measure);
+    let left = column_lefts(widths, numbers)[column];
+    let frame = Rect::new(left, (row + 1) as f64 * ROW, widths[column], ROW);
+    Some(Chosen {
+        frame,
+        words: Rect::new(
+            frame.x + CELL_PADDING,
+            frame.y + CELL_DOWN,
+            frame.width - 2.0 * CELL_PADDING - 1.0,
+            CELL_LINE,
+        ),
+        pinned_width: numbers,
+        pinned_height: ROW,
+    })
+}
+
+/// The row and column of the cell of `sheet` at (`x`, `y`) in the part of the grid shown from
+/// `visible`'s corner; `None` over the pinned headings or past the last row or column.
+pub fn cell_at(
+    sheet: &Sheet,
+    visible: Rect,
+    x: f64,
+    y: f64,
+    measure: &mut Measure,
+) -> Option<(usize, usize)> {
+    let columns = columns(sheet);
+    let widths = &sheet.column_widths[..columns];
+    let numbers = numbers_width(sheet, measure);
+    if x < numbers || y < ROW {
+        return None;
+    }
+    let row = ((visible.y + y) / ROW).trunc() as usize - 1;
+    let across = visible.x + x;
+    let column = column_lefts(widths, numbers)
+        .iter()
+        .zip(widths)
+        .position(|(left, width)| across >= *left && across < left + width)?;
+    (row < sheet.row_count).then_some((row, column))
+}
+
+/// A step from one cell to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// The cell one step `toward` from `row`, `column` in `sheet`, stopping at its edges.
+pub fn stepped(sheet: &Sheet, row: usize, column: usize, toward: Toward) -> (usize, usize) {
+    let last_row = sheet.row_count.saturating_sub(1);
+    let last_column = columns(sheet).saturating_sub(1);
+    match toward {
+        Toward::Left => (row, column.saturating_sub(1)),
+        Toward::Right => (row, (column + 1).min(last_column)),
+        Toward::Up => (row.saturating_sub(1), column),
+        Toward::Down => ((row + 1).min(last_row), column),
+    }
 }
 
 /// Rebases `cells` (from `grid`, for `visible`) onto the visible part's top-left, which is what a
@@ -503,6 +586,66 @@ mod tests {
             row_count: rows.len(),
             rows,
         }
+    }
+
+    #[test]
+    fn a_cell_is_found_under_the_pointer_and_placed_where_it_is_drawn() {
+        let shown = sheet(
+            "Sheet1",
+            vec![
+                vec![
+                    field("a", Alignment::Start),
+                    None,
+                    field("1", Alignment::End),
+                ],
+                vec![field("b", Alignment::Start)],
+            ],
+        );
+        // Row numbers are 52 wide and the letters 26 tall; columns are 100, 80 and 60 wide.
+        let at_top = Rect::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(
+            cell_at(&shown, at_top, 60.0, 30.0, &mut sevens),
+            Some((0, 0))
+        );
+        assert_eq!(
+            cell_at(&shown, at_top, 160.0, 60.0, &mut sevens),
+            Some((1, 1))
+        );
+        assert_eq!(
+            cell_at(&shown, at_top, 240.0, 30.0, &mut sevens),
+            Some((0, 2))
+        );
+        // The pinned headings, and the room past the last row and column, hold no cell.
+        assert_eq!(cell_at(&shown, at_top, 20.0, 30.0, &mut sevens), None);
+        assert_eq!(cell_at(&shown, at_top, 60.0, 10.0, &mut sevens), None);
+        assert_eq!(cell_at(&shown, at_top, 60.0, 90.0, &mut sevens), None);
+        assert_eq!(cell_at(&shown, at_top, 300.0, 30.0, &mut sevens), None);
+        // Scrolled 26 down and 100 across, the same point is a row and a column further on.
+        let scrolled = Rect::new(100.0, 26.0, 400.0, 300.0);
+        assert_eq!(
+            cell_at(&shown, scrolled, 60.0, 30.0, &mut sevens),
+            Some((1, 1))
+        );
+        let placed = chosen(&shown, 1, 1, &mut sevens).unwrap();
+        assert_eq!(placed.frame, Rect::new(152.0, 52.0, 80.0, 26.0));
+        assert_eq!(placed.words, Rect::new(160.0, 54.5, 63.0, 20.0));
+        assert_eq!((placed.pinned_width, placed.pinned_height), (52.0, 26.0));
+        assert_eq!(chosen(&shown, 2, 0, &mut sevens), None);
+        assert_eq!(chosen(&shown, 0, 3, &mut sevens), None);
+    }
+
+    #[test]
+    fn a_step_stops_at_the_sheets_edges() {
+        let shown = sheet(
+            "Sheet1",
+            vec![vec![field("a", Alignment::Start)], vec![], vec![]],
+        );
+        assert_eq!(stepped(&shown, 0, 0, Toward::Left), (0, 0));
+        assert_eq!(stepped(&shown, 0, 0, Toward::Up), (0, 0));
+        assert_eq!(stepped(&shown, 0, 0, Toward::Right), (0, 1));
+        assert_eq!(stepped(&shown, 0, 2, Toward::Right), (0, 2));
+        assert_eq!(stepped(&shown, 1, 2, Toward::Down), (2, 2));
+        assert_eq!(stepped(&shown, 2, 2, Toward::Down), (2, 2));
     }
 
     #[test]

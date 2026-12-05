@@ -1,5 +1,5 @@
-//! All running terminal sessions as one list (ADR-0005): what the title bar's sessions button
-//! shows, what its menu lists, and where the "next session" key goes.
+//! All running terminal sessions as one list (ADR-0005): what the sidebar's sessions list
+//! shows (`list`), and where the "next session" key goes.
 //!
 //! Sessions are grouped by what they need from the person, regardless of folder: those waiting
 //! for an answer, then unseen finished ones, then working, then idle. Within a group they sort
@@ -7,12 +7,11 @@
 
 pub mod ffi;
 pub mod kept;
+pub mod list;
 pub mod open;
-pub mod peek;
 pub mod recent;
 pub mod start;
 
-use crate::strings::{self, key};
 use crate::terminal::activity::Activity;
 use std::collections::HashMap;
 
@@ -142,79 +141,6 @@ pub fn name_of(title: &str, agent: &str, label: &str) -> String {
 /// What joins the folder names of `Running::folder`.
 pub const FOLDER_JOINT: &str = " / ";
 
-/// What the title bar's sessions button shows: the one state most worth the person's attention.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signal {
-    /// This many sessions wait for an answer.
-    NeedsYou(usize),
-    /// None is waiting, and one finished unseen.
-    Finished,
-    /// None is waiting or finished, and one is working.
-    Working,
-    /// Sessions are running, all idle.
-    Idle,
-    /// No session is running.
-    Nothing,
-}
-
-/// How many of `running` are listed in `group`.
-fn count_in(running: &[Running], group: Activity) -> usize {
-    running
-        .iter()
-        .filter(|session| group_of(session.activity) == Some(group))
-        .count()
-}
-
-/// The button state for `running`: the first group in `GROUPS` that holds a session.
-pub fn signal(running: &[Running]) -> Signal {
-    let first = GROUPS
-        .into_iter()
-        .find(|&group| count_in(running, group) > 0);
-    match first {
-        Some(Activity::NeedsYou) => Signal::NeedsYou(count_in(running, Activity::NeedsYou)),
-        Some(Activity::Finished) => Signal::Finished,
-        Some(Activity::Working) => Signal::Working,
-        Some(Activity::Idle) => Signal::Idle,
-        Some(Activity::Starting | Activity::Ended) | None => Signal::Nothing,
-    }
-}
-
-/// The words for `sessions` waiting for an answer: "1 needs you", "3 need you".
-pub fn needing_words(sessions: usize, language: &str) -> String {
-    if sessions == 1 {
-        strings::text(language, key::SESSIONS_NEEDS_YOU).to_owned()
-    } else {
-        counted(language, key::SESSIONS_NEED_YOU, sessions)
-    }
-}
-
-fn counted(language: &str, words: strings::Key, sessions: usize) -> String {
-    strings::format(language, words, &[("count", &sessions.to_string())])
-}
-
-/// The button's tooltip: the count in each group, in group order, such as
-/// "2 need you · 1 finished · 3 working", or a note that none is running.
-pub fn summary(running: &[Running], language: &str) -> String {
-    let said: Vec<String> = GROUPS
-        .into_iter()
-        .map(|group| (group, count_in(running, group)))
-        .filter(|&(_, sessions)| sessions > 0)
-        .map(|(group, sessions)| match group {
-            Activity::NeedsYou => needing_words(sessions, language),
-            Activity::Finished => counted(language, key::SESSIONS_FINISHED, sessions),
-            Activity::Working => counted(language, key::SESSIONS_WORKING, sessions),
-            Activity::Idle | Activity::Starting | Activity::Ended => {
-                counted(language, key::SESSIONS_IDLE, sessions)
-            }
-        })
-        .collect();
-    if said.is_empty() {
-        strings::text(language, key::SESSIONS_NONE).to_owned()
-    } else {
-        said.join(" · ")
-    }
-}
-
 /// The sessions waiting for the person: those that need them, then the finished ones.
 pub fn waiting(running: &[Running]) -> Vec<&Running> {
     let mut waiting = listed_in(running, Activity::NeedsYou);
@@ -296,39 +222,9 @@ pub fn task_said<'a>(doing: &'a str, name: &str, agent: &str) -> Option<&'a str>
     (!only_a_name && !a_place).then_some(doing)
 }
 
-/// What a session is called wherever it is named, in its row, its tab, the sessions menu and
-/// a notice: its task when it reports one, else its name (`Running::name`).
+/// What a session is called wherever it is named, in its row, its tab and a notice: its task when it reports one, else its name (`Running::name`).
 pub fn heading_of(session: &Running) -> String {
     task_of(session).map_or_else(|| session.name.clone(), str::to_owned)
-}
-
-/// A row's muted second line: what the session asks the person when it said, else where and
-/// what it is (`place_of`).
-pub fn detail_of(session: &Running) -> String {
-    if session.question.is_empty() {
-        place_of(session)
-    } else {
-        session.question.clone()
-    }
-}
-
-/// The session's folder, then the agent unless the terminal's name already starts with it, then
-/// the terminal's name when the main line shows the task instead.
-fn place_of(session: &Running) -> String {
-    let mut said = vec![session.folder.as_str()];
-    let agent = session.agent.as_str();
-    if !agent.is_empty()
-        && !session
-            .name
-            .to_lowercase()
-            .starts_with(&agent.to_lowercase())
-    {
-        said.push(agent);
-    }
-    if task_of(session).is_some() {
-        said.push(&session.name);
-    }
-    said.join(" · ")
 }
 
 /// `words` cut to at most `most` characters, ending in "…" when cut.
@@ -421,46 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn the_button_says_the_first_thing_that_asks() {
-        let running = [
-            session("a", "A", "a", Activity::NeedsYou),
-            session("b", "A", "b", Activity::NeedsYou),
-            session("c", "A", "c", Activity::Finished),
-            session("d", "A", "d", Activity::Working),
-            session("e", "A", "e", Activity::Starting),
-        ];
-        assert_eq!(signal(&running), Signal::NeedsYou(2));
-        assert_eq!(signal(&running[2..]), Signal::Finished);
-        assert_eq!(signal(&running[3..]), Signal::Working);
-        assert_eq!(signal(&running[4..]), Signal::Idle, "one starting is idle");
-        assert_eq!(signal(&[]), Signal::Nothing);
-        assert_eq!(
-            signal(&[session("x", "A", "x", Activity::Ended)]),
-            Signal::Nothing
-        );
-    }
-
-    #[test]
-    fn the_button_names_how_many_sessions_each_group_holds() {
-        let running = [
-            session("a", "A", "a", Activity::NeedsYou),
-            session("b", "A", "b", Activity::NeedsYou),
-            session("c", "A", "c", Activity::Finished),
-            session("d", "A", "d", Activity::Working),
-            session("e", "A", "e", Activity::Idle),
-            session("f", "A", "f", Activity::Starting),
-        ];
-        assert_eq!(
-            summary(&running, "en"),
-            "2 need you · 1 finished · 1 working · 2 idle"
-        );
-        assert_eq!(summary(&running[1..3], "en"), "1 needs you · 1 finished");
-        assert_eq!(summary(&[], "en"), "No agents running");
-        assert_eq!(needing_words(1, "en"), "1 needs you");
-        assert_eq!(needing_words(12, "en"), "12 need you");
-    }
-
-    #[test]
     fn the_next_session_is_one_that_waits_and_goes_round_them() {
         let running = [
             session("w", "A", "w", Activity::Working),
@@ -541,20 +397,13 @@ mod tests {
     }
 
     #[test]
-    fn a_row_leads_with_the_task_and_names_folder_agent_and_terminal_below() {
+    fn a_session_is_called_by_its_task_when_it_reports_one() {
         let mut row = session("a", "Sales / Q4 leads", "Terminal 2", Activity::Working);
         // Nothing said: the terminal's name leads.
         assert_eq!(heading_of(&row), "Terminal 2");
-        assert_eq!(detail_of(&row), "Sales / Q4 leads");
         row.agent = "Claude Code".to_owned();
-        assert_eq!(detail_of(&row), "Sales / Q4 leads · Claude Code");
-        // A task: it leads, and the terminal's name moves below.
         row.doing = "Drafting emails".to_owned();
         assert_eq!(heading_of(&row), "Drafting emails");
-        assert_eq!(
-            detail_of(&row),
-            "Sales / Q4 leads · Claude Code · Terminal 2"
-        );
         // The agent's own name is not a task.
         row.doing = "Claude Code".to_owned();
         assert_eq!(heading_of(&row), "Terminal 2");
@@ -563,15 +412,6 @@ mod tests {
         assert_eq!(heading_of(&row), "Terminal 2");
         row.doing = "me@mac:~/drive".to_owned();
         assert_eq!(task_of(&row), None);
-        // A terminal named after its agent doesn't repeat it.
-        row.name = "Claude Code 2".to_owned();
-        row.doing = "Drafting emails".to_owned();
-        assert_eq!(detail_of(&row), "Sales / Q4 leads · Claude Code 2");
-        // A session that says what it asks shows that below instead.
-        row.activity = Activity::NeedsYou;
-        row.question = "Allow Bash: rm -rf build/?".to_owned();
-        assert_eq!(heading_of(&row), "Drafting emails");
-        assert_eq!(detail_of(&row), "Allow Bash: rm -rf build/?");
     }
 
     #[test]

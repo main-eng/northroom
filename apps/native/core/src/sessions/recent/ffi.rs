@@ -1,5 +1,5 @@
 //! Recent conversations (`sessions::recent`) for the app: recording the ones its terminals
-//! hold into the open drive's list, and reading that list for the sessions menu.
+//! hold into the open drive's list, and reading that list for the sidebar's sessions list.
 
 use crate::ffi::with_columns;
 use crate::sessions::recent::{self, Conversation, Recent, Row};
@@ -186,7 +186,7 @@ fn folder_words(workspace: &mut Workspace, folder: &str) -> String {
     }
 }
 
-/// The rows of the sessions menu's "Recent" group (`Recent::shown`). Empty before a drive is
+/// The rows of the sessions list's "Recent" group (`Recent::shown`). Empty before a drive is
 /// open.
 pub fn recent_rows() -> Vec<Row> {
     let Some(metadata) = metadata() else {
@@ -213,6 +213,7 @@ pub fn recent_rows() -> Vec<Row> {
                 );
                 Row {
                     detail: recent::detail(&folder_words(workspace, &conversation.folder), &when),
+                    logo: logo_of(&conversation.agent),
                     id: conversation.id,
                     task: conversation.task,
                 }
@@ -220,6 +221,15 @@ pub fn recent_rows() -> Vec<Row> {
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// The mark of the agent labelled `agent` (`Agent::label`); empty for one with no mark shown.
+fn logo_of(agent: &str) -> &'static str {
+    crate::terminal::agent::Agent::ALL
+        .into_iter()
+        .find(|known| known.label() == agent)
+        .and_then(crate::terminal::agent::Agent::logo)
+        .unwrap_or("")
 }
 
 /// The conversation the open drive's list keeps under `id`.

@@ -711,6 +711,7 @@ impl Numbering {
 
 fn run_of(text: &str, look: &Look) -> Run {
     Run {
+        origin: None,
         text: text.to_owned(),
         size: look.size.unwrap_or(DEFAULT_TEXT_POINTS),
         bold: look.bold.unwrap_or(false),
@@ -729,8 +730,17 @@ fn read_run(child: &XmlElement, paragraph: &Look, palette: &Palette) -> Option<R
                 .child("rPr")
                 .map(|properties| read_run_look(properties, palette))
                 .unwrap_or_default();
-            let text = child.child("t").map_or("", |text| text.text.as_str());
-            Some(run_of(text, &own.over(paragraph)))
+            let held = child.child("t");
+            let text = held.map_or("", |text| text.text.as_str());
+            // A field's text is worked out by PowerPoint, so it is shown and not changed. The
+            // part is named once the slide's own shapes are read (`read_slide`).
+            let origin = held
+                .filter(|_| child.name == "r")
+                .map(|text| super::Origin::unnamed(text.inside.clone()));
+            Some(Run {
+                origin,
+                ..run_of(text, &own.over(paragraph))
+            })
         }
         "br" => Some(run_of("\n", paragraph)),
         _ => None,
@@ -1322,7 +1332,13 @@ fn read_slide(
         read_tree(layout.part.tree(), &scope, Placing::UNMOVED, &mut read);
     }
     let scope = scope_of(&part, Some(&layout));
+    let from_templates = read.items.len();
     read_tree(part.tree(), &scope, Placing::UNMOVED, &mut read);
+    // Text of the slide itself can be changed in its part. Text a layout or master draws is
+    // on every slide built on it, so it is shown and not changed.
+    let (shared, own) = items.split_at_mut(from_templates);
+    super::place_runs(super::runs_of(shared), None);
+    super::place_runs(super::runs_of(own), Some(&path.into()));
     Ok(Slide { ground, items })
 }
 

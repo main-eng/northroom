@@ -136,8 +136,15 @@ pub enum Align {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ground {
     Settings,
-    Dialog { wrong: bool },
+    Dialog {
+        wrong: bool,
+    },
     Bare,
+    /// A field of a document's page: the page's paper, square as the page drew it, with the
+    /// focus ring or, when what it says can't be kept, the warning border.
+    Page {
+        wrong: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,6 +181,9 @@ pub enum Command {
     Escape,
 }
 
+/// Where the caret goes from byte `caret` of `text`, so many lines down.
+pub type LineFrom = Box<dyn Fn(&str, usize, i32) -> usize>;
+
 /// Caret blink phase length, matching `NSTextView`.
 const BLINK: Duration = Duration::from_millis(530);
 /// How far the caret stays from a single-line field's edge while scrolling.
@@ -199,6 +209,11 @@ pub struct Field {
     pub blinks: bool,
     /// A password: each character shows as a bullet, and it can't be copied or cut.
     pub secret: bool,
+    /// Set when another view sets this field's text in lines of its own, as a document's page
+    /// does: that view draws the text and the caret, the field keeps the text and the keys.
+    /// Given the text, the caret and a count of lines down (up when negative), it answers
+    /// where the caret goes.
+    pub set_elsewhere: Option<LineFrom>,
     /// The accessible label; empty means none, as for an untitled AppKit field.
     label: SharedString,
     /// The accessibility identifier (`NSView.identifier`), if not empty. A setting's field
@@ -246,6 +261,7 @@ impl Field {
             enabled: true,
             blinks: true,
             secret: false,
+            set_elsewhere: None,
             label: SharedString::from(label.to_owned()),
             identifier: SharedString::default(),
             scroll: 0.0,
@@ -284,6 +300,11 @@ impl Field {
 
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus.is_focused(window)
+    }
+
+    /// Whether the caret is in its shown half of a blink, for a view that draws it.
+    pub fn caret_shown(&self) -> bool {
+        self.caret_shown
     }
 
     fn start_blinking(&mut self, cx: &mut Context<Self>) {
@@ -726,6 +747,9 @@ impl Field {
 
     /// The offset a line up (`-1`) or down (`1`) from the caret, at the same x.
     fn vertical(&self, lines: i32) -> usize {
+        if let Some(line_from) = &self.set_elsewhere {
+            return line_from(&self.editing.content, self.editing.caret(), lines);
+        }
         match self.shape {
             Shape::OneLine => {
                 if lines < 0 {
@@ -806,6 +830,19 @@ impl Field {
         window.focus(&self.focus, cx);
         self.selecting = true;
         let at = self.index_at(&self.lines(), self.local(event.position));
+        self.press(at, event, window, cx);
+    }
+
+    /// A press at byte `at` of the text: it moves the caret there, selects to there with
+    /// Shift, selects the word there when it is the second of a double click, and everything
+    /// on the third.
+    pub fn press(
+        &mut self,
+        at: usize,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if event.click_count >= 3 {
             self.editing.select_all();
         } else if event.click_count == 2 {
@@ -818,6 +855,11 @@ impl Field {
             self.editing.move_to(at);
         }
         self.changed(false, window, cx);
+    }
+
+    /// A drag that reached byte `at` of the text selects from where the press began to there.
+    pub fn drag_to(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(at, window, cx);
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -834,6 +876,9 @@ impl Field {
     // MARK: Drawing
 
     pub fn paint(&mut self, window: &mut Window, cx: &mut App) {
+        if self.set_elsewhere.is_some() {
+            return;
+        }
         let focused = self.focus.is_focused(window);
         self.paint_ground(window);
         if self.editing.content.is_empty() {
@@ -901,6 +946,17 @@ impl Field {
                 }
             }
             Ground::Bare => {}
+            Ground::Page { wrong } => {
+                window.paint_quad(gpui::fill(frame, color(Token::Paper)));
+                let edge = if wrong {
+                    Some(Token::Destructive)
+                } else {
+                    focused.then_some(Token::Accent)
+                };
+                if let Some(edge) = edge {
+                    stroke(window, inset(frame, 1.0, 1.0), color(edge), 1.0, 2.0);
+                }
+            }
         }
     }
 

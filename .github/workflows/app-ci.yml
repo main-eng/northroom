@@ -100,7 +100,7 @@ jobs:
         libxkbcommon-x11-dev libx11-xcb-dev libxcb1-dev libwayland-dev libegl1 libvulkan1
         mesa-vulkan-drivers
         libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base
-        libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji
+        libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev fonts-noto-cjk fonts-noto-color-emoji netcat-openbsd
 
     steps:
       - name: Checkout

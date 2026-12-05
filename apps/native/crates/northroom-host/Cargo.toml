@@ -1,0 +1,21 @@
+[package]
+name = "northroom-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Northroom with no window: serves a computer's sessions to the person's other computers and phones (ADR-0019)"
+
+[[bin]]
+name = "northroom-host"
+path = "src/main.rs"
+
+[dependencies]
+# Everything the host does is the core's (`northroom_core::remote::host`): this crate is only
+# the program that links it without a shell.
+northroom-core = { path = "../../core" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 1

@@ -6,9 +6,17 @@
 //! the emulator: it carries bytes and decides nothing. Who may connect and what a message means
 //! are the core's rules (`northroom_core::remote`). A link is one connection carrying messages
 //! both ways, each sent as its length (four bytes, big-endian) and then its bytes.
+//!
+//! A link may also run over a connection the person made themselves, such as SSH: the dialling
+//! end talks through a program it starts (`Client::through`), and the accepting end listens at
+//! a socket of its own computer (`local`). The messages are the same; who is at the other end
+//! is then that connection's to prove.
 
 mod client;
 mod host;
+#[cfg(unix)]
+pub mod local;
+mod pipe;
 mod wire;
 
 pub use client::{Client, Heard, Sending};

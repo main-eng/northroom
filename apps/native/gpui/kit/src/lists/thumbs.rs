@@ -133,7 +133,13 @@ impl Queue {
                 image::ImageBuffer::from_raw(width, height, bgra)
                     .map(|buffer| Arc::new(RenderImage::new([image::Frame::new(buffer)])))
             });
-            kept(|kept| kept.slots.insert(job.key, Slot::Ready(image)));
+            // A picture forgotten while it was read (`forget`) is of the file as it was: it is
+            // dropped, and read again when next drawn.
+            kept(|kept| {
+                if let Some(slot) = kept.slots.get_mut(&job.key) {
+                    *slot = Slot::Ready(image);
+                }
+            });
             crate::wake::wake();
         }
     }
@@ -204,6 +210,27 @@ static LET_GO: Mutex<Vec<Arc<RenderImage>>> = Mutex::new(Vec::new());
 /// paints. Needs no window, so an owner can call it from `Drop`.
 pub fn let_go(images: impl IntoIterator<Item = Arc<RenderImage>>) {
     LET_GO.relock().extend(images);
+}
+
+/// Forgets the pictures read from file `id`, whatever their size: the file has changed, and
+/// they are read again when next drawn.
+pub fn forget(id: &str) {
+    let of_file = format!("{id}:");
+    let read = kept(|kept| {
+        let keys: Vec<String> = kept
+            .slots
+            .keys()
+            .filter(|key| key.starts_with(&of_file))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| match kept.slots.remove(&key) {
+                Some(Slot::Ready(image)) => image,
+                Some(Slot::Loading) | None => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let_go(read);
 }
 
 /// The picture file at `path` outside the drive (a 3D model's still,

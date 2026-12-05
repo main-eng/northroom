@@ -290,7 +290,7 @@ fn round_to_ten_digits(value: f64) -> f64 {
 
 /// Decodes Excel's `_xHHHH_` escapes for characters XML cannot carry, joining split surrogate
 /// pairs.
-fn decode_escaped_characters(text: &str) -> String {
+pub(super) fn decode_escaped_characters(text: &str) -> String {
     if !text.contains("_x") {
         return text.to_owned();
     }
@@ -468,6 +468,11 @@ fn is_date_section(tokens: &[Token]) -> bool {
             matches!(letter.to_ascii_lowercase(), 'd' | 'm' | 'y' | 'h' | 's')
                 || letter == '\u{17f}'
         })
+}
+
+/// Whether the number format `code` shows a positive number as a date or time.
+pub(super) fn is_date_code(code: &str) -> bool {
+    is_date_section(&tokenize_sections(code)[0])
 }
 
 /// A plain number as Excel's General shows it: up to ten significant digits.
@@ -1047,8 +1052,8 @@ pub fn format_number(value: f64, code: &str, system: DateSystem) -> Result<Strin
 
 /// How a cell style renders its cell.
 #[derive(Clone, Debug)]
-struct CellFormat {
-    code: String,
+pub(super) struct CellFormat {
+    pub(super) code: String,
     bold: bool,
     /// `None` for `general`: text left, numbers right, booleans and errors centred.
     alignment: Option<Alignment>,
@@ -1066,8 +1071,14 @@ fn at_index<T>(items: &[T], index: f64) -> Option<&T> {
         .then(|| &items[index as usize])
 }
 
+/// The texts of a workbook's shared strings part, in order; none for a workbook without one.
+pub(super) fn read_shared_strings(part: Option<&XmlElement>) -> Vec<String> {
+    part.map(|strings| strings.children_named("si").map(read_string_item).collect())
+        .unwrap_or_default()
+}
+
 /// A string item's text: its `<t>`, or its rich-text runs joined, skipping phonetic guides.
-fn read_string_item(item: &XmlElement) -> String {
+pub(super) fn read_string_item(item: &XmlElement) -> String {
     let mut text = item.child("t").map(|t| t.text.clone()).unwrap_or_default();
     for run in item.children_named("r") {
         text.push_str(run.child("t").map_or("", |t| t.text.as_str()));
@@ -1119,7 +1130,7 @@ fn read_format_codes(styles: &XmlElement) -> Vec<(f64, String)> {
 }
 
 /// The styles part's cell formats, in the index order cells use.
-fn read_cell_formats(styles: Option<&XmlElement>) -> Vec<CellFormat> {
+pub(super) fn read_cell_formats(styles: Option<&XmlElement>) -> Vec<CellFormat> {
     let Some(styles) = styles else {
         return Vec::new();
     };
@@ -1332,6 +1343,43 @@ fn read_sheet(name: &str, worksheet: &XmlElement, context: &Context) -> Result<S
     Ok(spreadsheet::sheet(name, rows, column_count, widths))
 }
 
+/// A workbook's relationships: each one's id, kind and part path.
+type Relationships = [(String, String, String)];
+
+/// Every worksheet of `workbook` as its name, its part's path and whether it is visible, in the
+/// workbook's order. Chart and macro sheets are not cell grids and are left out.
+pub(super) fn worksheets<'a>(
+    workbook: &'a XmlElement,
+    relationships: &'a Relationships,
+) -> impl Iterator<Item = (&'a str, &'a str, bool)> {
+    workbook
+        .child("sheets")
+        .into_iter()
+        .flat_map(|list| list.children_named("sheet"))
+        .filter_map(|sheet| {
+            let (_, _, path) = relationships
+                .iter()
+                .find(|(id, _, _)| id == sheet.attribute("r:id").unwrap_or(""))
+                .filter(|(_, kind, _)| kind.ends_with("/worksheet"))?;
+            Some((
+                sheet.attribute("name").unwrap_or(""),
+                path.as_str(),
+                sheet.attribute("state").unwrap_or("visible") == "visible",
+            ))
+        })
+}
+
+/// The worksheets a workbook's view shows, in order: the visible ones, each as its name and its
+/// part's path.
+pub(super) fn shown_worksheets<'a>(
+    workbook: &'a XmlElement,
+    relationships: &'a Relationships,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    worksheets(workbook, relationships)
+        .filter(|(_, _, visible)| *visible)
+        .map(|(name, path, _)| (name, path))
+}
+
 /// Reads the visible sheets of a workbook held in memory: an OpenDocument spreadsheet when the
 /// zip is one (`opendocument::is_spreadsheet`), else an Excel workbook.
 pub fn parse(bytes: &[u8]) -> Result<Workbook> {
@@ -1358,9 +1406,7 @@ pub fn parse(bytes: &[u8]) -> Result<Workbook> {
         .child("workbookPr")
         .and_then(|properties| properties.attribute("date1904"));
     let context = Context {
-        shared_strings: shared_strings
-            .map(|strings| strings.children_named("si").map(read_string_item).collect())
-            .unwrap_or_default(),
+        shared_strings: read_shared_strings(shared_strings.as_ref()),
         cell_formats: read_cell_formats(styles.as_ref()),
         system: if matches!(date_1904, Some("1" | "true")) {
             DateSystem::From1904
@@ -1369,26 +1415,8 @@ pub fn parse(bytes: &[u8]) -> Result<Workbook> {
         },
     };
     let mut sheets = Vec::new();
-    for sheet in workbook
-        .child("sheets")
-        .into_iter()
-        .flat_map(|list| list.children_named("sheet"))
-    {
-        let relationship = relationships
-            .iter()
-            .find(|(id, _, _)| id == sheet.attribute("r:id").unwrap_or(""));
-        let visible = sheet.attribute("state").unwrap_or("visible") == "visible";
-        // Skip chart and macro sheets, which are not cell grids.
-        let Some((_, _, path)) =
-            relationship.filter(|(_, kind, _)| kind.ends_with("/worksheet") && visible)
-        else {
-            continue;
-        };
-        sheets.push(read_sheet(
-            sheet.attribute("name").unwrap_or(""),
-            &require_part(&archive, path)?,
-            &context,
-        )?);
+    for (name, path) in shown_worksheets(&workbook, &relationships) {
+        sheets.push(read_sheet(name, &require_part(&archive, path)?, &context)?);
     }
     if sheets.is_empty() {
         return fail("The workbook has no visible worksheet.");

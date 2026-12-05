@@ -34,9 +34,11 @@ impl Sending {
 
 /// An open link to a host. Dropping it closes the link.
 pub struct Client {
-    outgoing: Option<UnboundedSender<Vec<u8>>>,
-    incoming: Receiver<Vec<u8>>,
-    thread: Option<std::thread::JoinHandle<()>>,
+    pub(crate) outgoing: Option<UnboundedSender<Vec<u8>>>,
+    pub(crate) incoming: Receiver<Vec<u8>>,
+    pub(crate) thread: Option<std::thread::JoinHandle<()>>,
+    /// What the program a link runs through wrote to its error output (`Client::through`).
+    pub(crate) said: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl Client {
@@ -54,7 +56,16 @@ impl Client {
             outgoing: Some(outgoing),
             incoming,
             thread: Some(thread),
+            said: Default::default(),
         })
+    }
+
+    /// What the program this link runs through has written to its error output, the last of
+    /// it when it wrote much: why a link through `ssh` closed, in ssh's own words. Empty for a
+    /// link dialled by key.
+    pub fn said(&self) -> String {
+        let said = self.said.lock().unwrap_or_else(|held| held.into_inner());
+        String::from_utf8_lossy(&said).trim().to_owned()
     }
 
     /// Sends `bytes` as one message.

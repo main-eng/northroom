@@ -90,6 +90,7 @@ impl Look {
 
     pub fn run(&self, text: &str) -> Run {
         Run {
+            origin: None,
             text: text.to_owned(),
             size: self.size.unwrap_or(DEFAULT_SIZE_POINTS),
             bold: self.bold.unwrap_or(false),
@@ -296,7 +297,9 @@ impl<'a> Gathering<'a, '_> {
         self.runs.iter().any(|run| !run.text.is_empty())
     }
 
-    fn add_text(&mut self, text: &str, look: &Look) {
+    /// Adds a stretch of character data that stands at bytes `at` of its part. It can be
+    /// changed there when it reads as it is written: no white space in it was dropped.
+    fn add_text(&mut self, text: &str, look: &Look, at: Option<std::ops::Range<usize>>) {
         let mut kept = String::new();
         for character in text.chars() {
             if matches!(character, ' ' | '\t' | '\r' | '\n') {
@@ -310,7 +313,11 @@ impl<'a> Gathering<'a, '_> {
             }
         }
         if !kept.is_empty() {
-            self.runs.push(look.run(&kept));
+            let origin = at.filter(|_| kept == text).map(super::Origin::unnamed);
+            self.runs.push(Run {
+                origin,
+                ..look.run(&kept)
+            });
         }
     }
 
@@ -344,9 +351,9 @@ impl<'a> Gathering<'a, '_> {
     }
 
     fn add(&mut self, element: &'a XmlElement, look: &Look) {
-        for piece in element.pieces() {
+        for (piece, at) in element.placed_pieces() {
             match piece {
-                Piece::Text(text) => self.add_text(text, look),
+                Piece::Text(text) => self.add_text(text, look, at),
                 Piece::Child(child) => self.add_child(child, look),
             }
         }

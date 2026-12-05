@@ -1,7 +1,8 @@
 use super::*;
 use crate::remote::devices::FILE;
 use crate::remote::pages::{Drawn, Pages};
-use crate::remote::protocol::{Item, Piece};
+use crate::remote::protocol::{Item, Piece, Stamp, Wrote};
+use crate::remote::service::Ends;
 use crate::remote::tables::Shown;
 use crate::terminal::activity::Activity;
 use crate::terminal::input::Key as Pressable;
@@ -77,12 +78,12 @@ impl Desk for FakeDesk {
         self.running.borrow().clone()
     }
 
-    fn start(&self) -> Option<String> {
+    fn start(&self, folder: Option<&str>) -> Option<String> {
         let id = format!("s{}", self.running.borrow().len() + 1);
         self.running.borrow_mut().push(Running {
             id: id.clone(),
             name: "Terminal".to_owned(),
-            folder: "Work".to_owned(),
+            folder: folder.unwrap_or("Work").to_owned(),
             doing: String::new(),
             agent: String::new(),
             question: String::new(),
@@ -187,6 +188,7 @@ impl Desk for FakeDesk {
             kind,
             size,
             extension: None,
+            changed: None,
         };
         match folder {
             None => Some(Listing {
@@ -239,6 +241,42 @@ impl Desk for FakeDesk {
             .borrow_mut()
             .push(format!("input {session} {bytes:?}"));
     }
+
+    fn end(&self, session: &str) {
+        self.running.borrow_mut().retain(|one| one.id != session);
+        self.shows.borrow_mut().remove(session);
+        self.done.borrow_mut().push(format!("end {session}"));
+    }
+
+    /// "locked" takes nothing; any other file's stamp says how much the last piece ended at.
+    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
+        if file == "locked" {
+            return None;
+        }
+        let Some(ends) = ends else {
+            let text = String::from_utf8_lossy(bytes);
+            self.done
+                .borrow_mut()
+                .push(format!("write {file} at {from}: {text}"));
+            return Some(Wrote::More);
+        };
+        // It is 3 bytes written at 5, to a device that says what it was.
+        let now = Stamp {
+            size: 3,
+            changed: 5,
+        };
+        if ends.was.is_some_and(|was| was != now) {
+            return Some(Wrote::Kept(now));
+        }
+        let text = String::from_utf8_lossy(bytes);
+        self.done
+            .borrow_mut()
+            .push(format!("write {file} at {from}: {text}"));
+        Some(Wrote::Done(Stamp {
+            size: from + bytes.len() as u64,
+            changed: 7,
+        }))
+    }
 }
 
 struct Fixture {
@@ -283,6 +321,8 @@ impl Fixture {
 fn welcome() -> Tell {
     Tell::Welcome {
         host: "Mac".to_owned(),
+        version: env!("CARGO_PKG_VERSION"),
+        can: crate::remote::protocol::CAN,
     }
 }
 
@@ -751,4 +791,107 @@ fn a_message_that_can_t_be_read_ends_the_link() {
         fixture.ask(1, "not json"),
         refused(1, Refusal::NotUnderstood)
     );
+}
+
+#[test]
+fn a_link_through_this_computer_s_own_socket_needs_no_pairing() {
+    let mut fixture = fixture(&[("s1", Activity::Working)]);
+    fixture.service.opened_here(9);
+    let out = fixture.ask(9, r#"{"type":"hello"}"#);
+    assert_eq!(out[0], Out::Tell(9, welcome()));
+    assert!(matches!(&out[1], Out::Tell(9, Tell::Sessions { sessions }) if sessions.len() == 1));
+    // Nothing was paired by it: no device is kept, and a stranger is still turned away.
+    assert!(fixture.service.devices().list().is_empty());
+    fixture.service.opened(2, STRANGER);
+    assert_eq!(
+        fixture.ask(2, r#"{"type":"hello"}"#),
+        refused(2, Refusal::NotPaired)
+    );
+}
+
+#[test]
+fn ending_a_session_ends_it_and_sends_the_list_without_it() {
+    let mut fixture = fixture(&[("s1", Activity::Working), ("s2", Activity::Idle)]);
+    fixture.paired(1);
+    let out = fixture.ask(1, r#"{"type":"end","session":"s1"}"#);
+    assert_eq!(fixture.desk.done(), ["end s1"]);
+    let [Out::Tell(1, Tell::Sessions { sessions })] = out.as_slice() else {
+        panic!("the sessions are sent again: {out:?}");
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].id, "s2");
+}
+
+#[test]
+fn a_session_starts_in_the_folder_a_device_names_or_at_the_top_of_the_drive() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    fixture.ask(1, r#"{"type":"start","folder":"Site"}"#);
+    fixture.ask(1, r#"{"type":"start"}"#);
+    let folders: Vec<String> = fixture
+        .desk
+        .sessions()
+        .into_iter()
+        .map(|running| running.folder)
+        .collect();
+    assert_eq!(folders, ["Site", "Work"]);
+}
+
+#[test]
+fn a_file_is_written_piece_by_piece_and_answered_after_the_last() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    // "Hello " and "there", as base64.
+    let first = fixture.ask(1, r#"{"type":"write","file":"f1","data":"SGVsbG8g"}"#);
+    assert!(first.is_empty(), "nothing is said before the last piece");
+    let last = fixture.ask(
+        1,
+        r#"{"type":"write","file":"f1","from":6,"data":"dGhlcmU=","last":true}"#,
+    );
+    assert_eq!(
+        fixture.desk.done(),
+        ["write f1 at 0: Hello ", "write f1 at 6: there"]
+    );
+    let [Out::Tell(1, told)] = last.as_slice() else {
+        panic!("the file's stamp is sent: {last:?}");
+    };
+    assert_eq!(
+        String::from_utf8(told.encoded()).unwrap(),
+        r#"{"type":"written","file":"f1","size":11,"changed":7}"#
+    );
+    // Written by someone else since the device last saw it, the file is kept as it is.
+    let kept = fixture.ask(
+        1,
+        r#"{"type":"write","file":"f1","data":"SGVsbG8g","last":true,"was":{"size":3,"changed":4}}"#,
+    );
+    let [Out::Tell(1, told)] = kept.as_slice() else {
+        panic!("the file's stamp is sent: {kept:?}");
+    };
+    assert_eq!(
+        String::from_utf8(told.encoded()).unwrap(),
+        r#"{"type":"kept","file":"f1","size":3,"changed":5}"#
+    );
+    let same = r#"{"type":"write","file":"f1","data":"SGVsbG8g","last":true,"was":{"size":3,"changed":5}}"#;
+    assert!(matches!(
+        fixture.ask(1, same).as_slice(),
+        [Out::Tell(1, Tell::Written { .. })]
+    ));
+    // A file that takes nothing, and a piece that is not base64, are refused by name.
+    for ask in [
+        r#"{"type":"write","file":"locked","data":"SGVsbG8g","last":true}"#,
+        r#"{"type":"write","file":"f1","data":"!","last":true}"#,
+    ] {
+        let out = fixture.ask(1, ask);
+        assert!(matches!(
+            out.as_slice(),
+            [Out::Tell(1, Tell::NoFile { picture: None, .. })]
+        ));
+    }
+}
+
+#[test]
+fn a_welcome_says_which_newer_messages_this_computer_takes() {
+    let told = String::from_utf8(welcome().encoded()).unwrap();
+    assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
+    assert!(told.ends_with(r#""can":["end","start-in","write"]}"#));
 }

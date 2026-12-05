@@ -146,6 +146,7 @@ fn label(text: &str, size: f64, bold: bool, colour: Colour, top: f64) -> Item {
         bullet: None,
         size,
         runs: vec![Run {
+            origin: None,
             text: text.to_owned(),
             size,
             bold,

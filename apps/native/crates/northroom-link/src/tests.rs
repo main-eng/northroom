@@ -99,3 +99,67 @@ fn a_relay_address_must_be_a_url() {
     );
     assert!(failed.is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_through_a_program_reaches_this_computer_s_own_socket() {
+    let folder = std::env::temp_dir().join(format!("nr-link-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let socket = folder.join("host.sock");
+    let (events, happened) = channel();
+    let local = local::Local::start(&socket, events).expect("the socket listens");
+    // `nc -U` joins its input and output to the socket, as the host's own program does for a
+    // connection the person made.
+    let mut joined = std::process::Command::new("nc");
+    joined.arg("-U").arg(&socket);
+    let client = Client::through(joined).expect("the program starts");
+
+    client.send(b"hello".to_vec());
+    let Event::OpenedHere { link } = happened.recv_timeout(WAIT).expect("opened") else {
+        panic!("the first event is the link opening");
+    };
+    assert!(local::is_local(link));
+    assert_eq!(
+        happened.recv_timeout(WAIT),
+        Ok(Event::Message {
+            link,
+            bytes: b"hello".to_vec()
+        })
+    );
+    local.send(link, b"welcome".to_vec());
+    assert_eq!(client.receive(WAIT), Some(b"welcome".to_vec()));
+
+    // The host ends the link: the client hears it closed.
+    local.close(link);
+    assert_eq!(happened.recv_timeout(WAIT), Ok(Event::Closed { link }));
+    let mut heard = client.hear(WAIT);
+    while matches!(heard, Heard::Message(_)) {
+        heard = client.hear(WAIT);
+    }
+    assert_eq!(heard, Heard::Closed);
+    drop(local);
+    assert!(!socket.exists());
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_program_that_cannot_reach_the_other_end_says_why() {
+    let mut failing = std::process::Command::new("sh");
+    failing.args(["-c", "echo 'no route to the host' >&2; exit 255"]);
+    let client = Client::through(failing).expect("the program starts");
+    assert_eq!(client.hear(WAIT), Heard::Closed);
+    assert_eq!(client.said(), "no route to the host");
+}
+
+#[test]
+fn dropping_a_link_through_a_program_ends_the_program() {
+    let mut waiting = std::process::Command::new("cat");
+    waiting.stdin(std::process::Stdio::piped());
+    let client = Client::through(waiting).expect("the program starts");
+    let sending = client.sending().expect("the link is open");
+    sending.send(b"echoed".to_vec());
+    assert_eq!(client.receive(WAIT), Some(b"echoed".to_vec()));
+    drop(sending);
+    // Returns only once the program has ended.
+    drop(client);
+}

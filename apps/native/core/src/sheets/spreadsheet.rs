@@ -3,6 +3,8 @@
 //! from the first line, fields split per RFC 4180, numbers align to the end of their cells, and
 //! each column fits its longest text. Excel workbooks are read in `workbook.rs`.
 
+use super::delimited::{delimiter_of, parse_delimited};
+
 /// How a cell's text sits in its column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alignment {
@@ -41,123 +43,11 @@ pub struct Sheet {
     pub row_count: usize,
 }
 
-const BYTE_ORDER_MARK: char = '\u{feff}';
 const CHARACTER_WIDTH: f64 = 8.5;
 const CELL_PADDING: f64 = 20.0;
 /// The narrowest and widest a column can be.
 pub const COLUMN_MIN_WIDTH: f64 = 56.0;
 pub const COLUMN_MAX_WIDTH: f64 = 360.0;
-
-/// The delimiter a `.csv` uses: whichever of comma, semicolon and tab appears most often
-/// outside quotes on its first line, or a comma on a tie.
-pub fn detect_csv_delimiter(text: &str) -> char {
-    let mut counts = std::collections::HashMap::new();
-    let mut quoted = false;
-    for character in text.chars() {
-        if character == '"' {
-            quoted = !quoted;
-        } else if !quoted && (character == '\n' || character == '\r') {
-            break;
-        } else if !quoted {
-            *counts.entry(character).or_insert(0usize) += 1;
-        }
-    }
-    let mut best = ',';
-    for candidate in [',', ';', '\t'] {
-        if counts.get(&candidate).copied().unwrap_or(0) > counts.get(&best).copied().unwrap_or(0) {
-            best = candidate;
-        }
-    }
-    best
-}
-
-/// Parser state for delimited text: the rows so far, the current row and field, whether it is
-/// inside quotes, and whether the current row has begun.
-#[derive(Default)]
-struct DelimitedRows {
-    rows: Vec<Vec<String>>,
-    row: Vec<String>,
-    field: String,
-    quoted: bool,
-    started: bool,
-}
-
-impl DelimitedRows {
-    /// Reads a character inside quotes, given the `next` one. Returns how many characters it
-    /// consumed (a doubled quote is one quote and consumes two).
-    fn read_quoted(&mut self, character: char, next: Option<char>) -> usize {
-        match (character, next) {
-            ('"', Some('"')) => {
-                self.field.push('"');
-                2
-            }
-            ('"', _) => {
-                self.quoted = false;
-                1
-            }
-            _ => {
-                self.field.push(character);
-                1
-            }
-        }
-    }
-
-    /// Reads a character outside quotes, given the `next` one. Returns how many characters it
-    /// consumed (a CRLF consumes two).
-    fn read_unquoted(&mut self, character: char, next: Option<char>, delimiter: char) -> usize {
-        if character == '"' && self.field.is_empty() {
-            self.quoted = true;
-            self.started = true;
-            return 1;
-        }
-        if character == delimiter {
-            self.row.push(std::mem::take(&mut self.field));
-            self.started = true;
-            return 1;
-        }
-        if character == '\n' || character == '\r' {
-            self.end_row();
-            self.started = false;
-            return if character == '\r' && next == Some('\n') {
-                2
-            } else {
-                1
-            };
-        }
-        self.field.push(character);
-        self.started = true;
-        1
-    }
-
-    fn end_row(&mut self) {
-        self.row.push(std::mem::take(&mut self.field));
-        self.rows.push(std::mem::take(&mut self.row));
-    }
-}
-
-/// The rows of delimited text: a quoted field may hold the delimiter, line breaks and doubled
-/// quotes; lines end in LF, CRLF or CR; a final line break adds no empty row.
-pub fn parse_delimited(text: &str, delimiter: char) -> Vec<Vec<String>> {
-    let source: Vec<char> = text
-        .strip_prefix(BYTE_ORDER_MARK)
-        .unwrap_or(text)
-        .chars()
-        .collect();
-    let mut reader = DelimitedRows::default();
-    let mut index = 0;
-    while index < source.len() {
-        let (character, next) = (source[index], source.get(index + 1).copied());
-        index += if reader.quoted {
-            reader.read_quoted(character, next)
-        } else {
-            reader.read_unquoted(character, next, delimiter)
-        };
-    }
-    if reader.started {
-        reader.end_row();
-    }
-    reader.rows
-}
 
 /// Whether `text` is a hexadecimal, binary or octal literal as JavaScript's `Number` reads it.
 fn is_radix_literal(text: &str) -> bool {
@@ -174,7 +64,7 @@ fn is_radix_literal(text: &str) -> bool {
 }
 
 /// Whether `text` is a decimal with an optional sign, point and exponent.
-fn is_decimal(text: &str) -> bool {
+pub(super) fn is_decimal(text: &str) -> bool {
     let body = text.strip_prefix(['+', '-']).unwrap_or(text);
     let (mantissa, exponent) = match body.find(['e', 'E']) {
         Some(at) => (&body[..at], Some(&body[at + 1..])),
@@ -279,14 +169,8 @@ pub fn is_delimited(extension: &str) -> bool {
 /// The workbook for a delimited file named `name`: tab-separated for `.tsv` and `.tab`, and for
 /// `.csv` whatever its first line uses. Its one sheet is named after the file.
 pub fn read(name: &str, text: &str) -> Workbook {
-    let extension = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-    let delimiter = if is_tab_separated(&extension) {
-        '\t'
-    } else {
-        detect_csv_delimiter(text)
-    };
     Workbook {
-        sheets: vec![build(name, text, delimiter)],
+        sheets: vec![build(name, text, delimiter_of(name, text))],
     }
 }
 
@@ -353,6 +237,7 @@ pub fn column_name(index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sheets::delimited::detect_csv_delimiter;
 
     fn text(text: &str, alignment: Alignment) -> Option<Cell> {
         Some(Cell {

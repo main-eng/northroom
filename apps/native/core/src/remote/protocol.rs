@@ -61,8 +61,13 @@ pub enum Ask {
         page: usize,
         width: f64,
     },
-    /// Make a terminal at the top of the drive and start its session. Answered with `started`.
-    Start,
+    /// Make a terminal and start its session, in `folder` or at the top of the drive when it
+    /// names none. Answered with `started`. A folder is named only to a computer that says it
+    /// takes one (`welcome`'s `can` lists `start-in`).
+    Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
     /// Type `text` into `session`, as a paste.
     Type { session: String, text: String },
     /// Type `text` into `session` as keys pressed one after another, not as a paste.
@@ -98,7 +103,30 @@ pub enum Ask {
     Unfollow { session: String },
     /// Send `session` the bytes `data` carries as base64, as if typed at its terminal.
     Input { session: String, data: String },
+    /// Write `data` (base64) into `file`, a file a `list` gave, from byte `from`; the pieces
+    /// come in order from byte 0, and the file takes them all at once after the piece marked
+    /// `last`, which is answered with `written`. With `was` on that piece, the file takes them
+    /// only while its size and time are still those: written by someone else since, it is
+    /// left as it is and the answer is `kept`. A piece that can't be taken is answered with
+    /// `no-file`, and the file is left as it was. Only for a computer whose `can` lists
+    /// `write`.
+    Write {
+        file: String,
+        #[serde(default)]
+        from: u64,
+        data: String,
+        #[serde(default)]
+        last: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<Stamp>,
+    },
+    /// End `session`: its shell ends, as when the person ends it at this computer. Only for a
+    /// computer that says it can (`welcome`'s `can` lists `end`).
+    End { session: String },
 }
+
+/// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
+pub const CAN: &[&str] = &["end", "start-in", "write"];
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -162,6 +190,44 @@ pub struct Item {
     /// A file's extension without the dot, as written; absent for a folder or a bare name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extension: Option<String>,
+    /// When a file was last written, in milliseconds since 1970; absent for a folder, and
+    /// from a computer that does not say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<u64>,
+}
+
+/// A file's size and when it was last written, in milliseconds since 1970: what tells one
+/// state of a file from the next.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Stamp {
+    pub size: u64,
+    pub changed: u64,
+}
+
+/// What became of a piece a device wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    /// It waits for the pieces after it.
+    More,
+    /// It was the last, and the file is all of them, with this stamp.
+    Done(Stamp),
+    /// The file was not as the device said it was: it is left as it is, with this stamp.
+    Kept(Stamp),
+}
+
+impl Stamp {
+    /// The stamp of the file at `path`; `None` when it is no file.
+    pub fn of(path: &std::path::Path) -> Option<Self> {
+        let details = std::fs::metadata(path)
+            .ok()
+            .filter(|details| details.is_file())?;
+        let written = details.modified().ok()?;
+        let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(Self {
+            size: details.len(),
+            changed: since.as_millis() as u64,
+        })
+    }
 }
 
 impl Item {
@@ -172,6 +238,7 @@ impl Item {
             kind: kind_word(entry.kind),
             size: entry.size_bytes,
             extension: entry.extension.clone(),
+            changed: None,
         }
     }
 }
@@ -207,8 +274,14 @@ pub struct Listing {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Tell {
-    /// The device may stay. `host` is this computer's name.
-    Welcome { host: String },
+    /// The device may stay. `host` is this computer's name, `version` its Northroom's, and
+    /// `can` the messages it takes beyond the first set (`CAN`), which a device asks only of a
+    /// computer that lists them: an older one would not understand, and close the link.
+    Welcome {
+        host: String,
+        version: &'static str,
+        can: &'static [&'static str],
+    },
     /// The device may not; the link closes after this.
     Refused { why: Refusal },
     /// Every running session, in the order the sessions list shows them. Sent after `hello` and
@@ -240,7 +313,20 @@ pub enum Tell {
         size: u64,
         data: String,
     },
-    /// The file a `read` named is not in the drive or can't be read.
+    /// `file` took every piece a `write` sent: it is `size` bytes now, written at `changed`.
+    Written {
+        file: String,
+        size: u64,
+        changed: u64,
+    },
+    /// `file` was not as a `write` said it `was`, and is kept as it is: `size` bytes, written
+    /// at `changed`.
+    Kept {
+        file: String,
+        size: u64,
+        changed: u64,
+    },
+    /// The file a `read` or `write` named is not in the drive, or can't be read or written.
     NoFile {
         file: String,
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -9,6 +9,8 @@
 //! the database: a folder lists them only when showing hidden files, and they move with it
 //! (`workspace`).
 
+pub mod edit;
+
 use crate::sheets::layout::{Held, Table};
 use crate::sheets::spreadsheet::{Alignment, Cell, Sheet, Workbook};
 pub use crate::sheets::sqlite::Access;

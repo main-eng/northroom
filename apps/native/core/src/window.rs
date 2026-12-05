@@ -13,8 +13,13 @@ use crate::workspace::EntryKind;
 
 /// The title bar's height.
 pub const TITLE_BAR_HEIGHT: f64 = 42.0;
-/// The sidebar's width, its hairline edge included.
+/// The sidebar's width until the person drags its edge, its hairline edge included, and the
+/// narrowest and widest a drag makes it. The open file beside it always keeps
+/// `OPENED_FEWEST`.
 pub const SIDEBAR_WIDTH: f64 = 240.0;
+pub const SIDEBAR_WIDTH_FEWEST: f64 = 180.0;
+pub const SIDEBAR_WIDTH_MOST: f64 = 520.0;
+const OPENED_FEWEST: f64 = 480.0;
 /// The window's initial and minimum size.
 pub const WINDOW_SIZE: (f64, f64) = (1280.0, 800.0);
 pub const WINDOW_MIN_SIZE: (f64, f64) = (1024.0, 700.0);
@@ -30,39 +35,59 @@ pub const SESSIONS_SHARE: f64 = 0.4;
 /// The height a dragged line always leaves the tree above the list.
 const FILES_FEWEST: f64 = 120.0;
 
-/// How tall the sessions list at the bottom of a sidebar `sidebar_height` tall is for
-/// `sessions` sessions when it may take `share` of the sidebar: its rows up to that share,
-/// never less than one row, and nothing with no sessions.
-pub fn sessions_list_height(sessions: usize, sidebar_height: f64, share: f64) -> f64 {
-    if sessions == 0 {
-        return 0.0;
-    }
-    let rows = sessions_rows_height(sessions);
-    let most = (sidebar_height * share)
+/// How wide the sidebar is in a window `window_width` wide when the person asked for `asked`:
+/// between `SIDEBAR_WIDTH_FEWEST` and `SIDEBAR_WIDTH_MOST`, leaving the open file
+/// `OPENED_FEWEST`, and never past the window. A whole point, so a drag stays where it is let
+/// go.
+pub fn sidebar_width(asked: f64, window_width: f64) -> f64 {
+    let asked = if asked.is_finite() {
+        asked
+    } else {
+        SIDEBAR_WIDTH
+    };
+    asked
         .round()
-        .min(sidebar_height - FILES_FEWEST)
-        .max(sessions_rows_height(1));
-    rows.min(most)
+        .min(SIDEBAR_WIDTH_MOST)
+        .min(window_width - OPENED_FEWEST)
+        .max(SIDEBAR_WIDTH_FEWEST)
+        .min(window_width.max(0.0))
 }
 
-/// The share a drag sets when it puts the line above a list of `sessions` rows `height` above
-/// the sidebar's foot. The line stops at the list's last row, at one row, and where the tree
-/// above would have less than `FILES_FEWEST`, so where it is let go is where it stays.
-pub fn sessions_share_dragged(sessions: usize, height: f64, sidebar_height: f64) -> f64 {
+/// How tall the sessions list at the bottom of a sidebar `sidebar_height` tall is when its
+/// rows with the insets around them are `rows` tall (`sessions::list::height`; the list always
+/// has the row that starts a session). Until the person drags the line above it (`dragged` is
+/// `None`) it is as tall as its rows up to `SESSIONS_SHARE` of the sidebar. Once dragged it
+/// takes that share of the sidebar whatever its rows, taller than them or shorter, so the line
+/// stays where it was put. Never less than one row, never leaving the tree less than
+/// `FILES_FEWEST`, and nothing with no rows.
+pub fn sessions_list_height(rows: f64, sidebar_height: f64, dragged: Option<f64>) -> f64 {
+    if rows <= 0.0 {
+        return 0.0;
+    }
+    let within = |height: f64| {
+        height
+            .round()
+            .min(sidebar_height - FILES_FEWEST)
+            .max(SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET)
+    };
+    match dragged {
+        Some(share) => within(sidebar_height * share),
+        None => rows.min(within(sidebar_height * SESSIONS_SHARE)),
+    }
+}
+
+/// The share a drag sets when it puts the line above the list `height` above the sidebar's
+/// foot. The line stops at one row and where the tree above would have less than
+/// `FILES_FEWEST`, so where it is let go is where it stays.
+pub fn sessions_share_dragged(height: f64, sidebar_height: f64) -> f64 {
     if sidebar_height <= 0.0 || !height.is_finite() {
         return SESSIONS_SHARE;
     }
     let height = height
-        .min(sessions_rows_height(sessions))
         .min(sidebar_height - FILES_FEWEST)
-        .max(sessions_rows_height(1));
+        .max(SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET);
     // A whole point, so the height laid out again is the one dragged to.
     (height.round() / sidebar_height).clamp(0.0, 1.0)
-}
-
-/// A sessions list's rows and the inset above and below them.
-fn sessions_rows_height(sessions: usize) -> f64 {
-    sessions as f64 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
 }
 
 /// Tab width in spaces for source files, matching a browser's `pre` (`tab-size: 8`).
@@ -125,10 +150,12 @@ impl OpenedView {
 }
 
 /// The window's current content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Holds {
     /// The sidebar is put away.
     pub sidebar_hidden: bool,
+    /// How wide the person left the sidebar (`sidebar_width` keeps it in the window).
+    pub sidebar_width: f64,
     /// The open file's view, if any.
     pub opened: Option<OpenedView>,
     /// Settings show in the place of the sidebar and the open file.
@@ -153,8 +180,8 @@ pub struct Layout {
     pub opened_hidden: bool,
 }
 
-/// Lays out a `width` × `height` window holding `holds`. The sidebar is `SIDEBAR_WIDTH` wide
-/// and the open file takes the rest. With the sidebar put away the file fills the content, a
+/// Lays out a `width` × `height` window holding `holds`. The sidebar is as wide as the person
+/// left it (`sidebar_width`) and the open file takes the rest. With the sidebar put away the file fills the content, a
 /// terminal a little inside it.
 pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
     let top = TITLE_BAR_HEIGHT;
@@ -166,11 +193,12 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         height: below,
     };
     let beside = !holds.sidebar_hidden && holds.opened.is_some();
+    let sidebar = sidebar_width(holds.sidebar_width, width);
     let opened = match holds.opened {
         _ if !holds.sidebar_hidden => Frame {
-            x: SIDEBAR_WIDTH,
+            x: sidebar,
             y: top,
-            width: (width - SIDEBAR_WIDTH).max(0.0),
+            width: (width - sidebar).max(0.0),
             height: below,
         },
         Some(OpenedView::Terminal) => Frame {
@@ -192,7 +220,7 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         sidebar: Frame {
             x: 0.0,
             y: top,
-            width: SIDEBAR_WIDTH.min(width),
+            width: sidebar,
             height: below,
         },
         opened,
@@ -249,6 +277,7 @@ mod tests {
     fn shown(opened: Option<OpenedView>) -> Holds {
         Holds {
             sidebar_hidden: false,
+            sidebar_width: SIDEBAR_WIDTH,
             opened,
             settings: false,
         }
@@ -262,35 +291,69 @@ mod tests {
         }
     }
 
+    /// `count` one-line rows with the insets around them.
+    fn rows(count: usize) -> f64 {
+        count as f64 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
+    }
+
     #[test]
     fn the_sessions_list_is_as_tall_as_its_rows_up_to_a_limit() {
-        assert_eq!(sessions_list_height(0, 758.0, SESSIONS_SHARE), 0.0);
-        assert_eq!(
-            sessions_list_height(3, 758.0, SESSIONS_SHARE),
-            3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET
-        );
+        assert_eq!(sessions_list_height(0.0, 758.0, None), 0.0);
+        assert_eq!(sessions_list_height(rows(3), 758.0, None), rows(3));
         // Past two fifths of the sidebar it scrolls.
-        assert_eq!(sessions_list_height(40, 758.0, SESSIONS_SHARE), 303.0);
-        // A dragged share holds at least one row and leaves the files room.
-        assert_eq!(sessions_list_height(40, 758.0, 0.0), 40.0);
-        assert_eq!(sessions_list_height(40, 758.0, 1.0), 638.0);
+        assert_eq!(sessions_list_height(rows(40), 758.0, None), 303.0);
+    }
+
+    #[test]
+    fn a_dragged_sessions_list_keeps_its_share_whatever_its_rows() {
+        // Taller than its three rows, and shorter than its forty.
+        assert_eq!(sessions_list_height(rows(3), 758.0, Some(0.5)), 379.0);
+        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.5)), 379.0);
+        // It holds at least one row and leaves the files room.
+        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.0)), 40.0);
+        assert_eq!(sessions_list_height(rows(1), 758.0, Some(1.0)), 638.0);
     }
 
     #[test]
     fn the_line_above_the_sessions_list_stays_where_it_is_let_go() {
         let tall = 758.0;
         for dragged in [40.0, 100.5, 303.0, 500.0] {
-            let share = sessions_share_dragged(40, dragged, tall);
-            assert_eq!(sessions_list_height(40, tall, share), dragged.round());
+            let share = sessions_share_dragged(dragged, tall);
+            for listed in [rows(1), rows(3), rows(40)] {
+                assert_eq!(
+                    sessions_list_height(listed, tall, Some(share)),
+                    dragged.round()
+                );
+            }
         }
-        // It stops at the list's last row, at one row, and short of the sidebar's top.
-        let three = 3.0 * SESSION_ROW_HEIGHT + 2.0 * SESSIONS_INSET;
-        let share = sessions_share_dragged(3, 600.0, tall);
-        assert_eq!(sessions_list_height(3, tall, share), three);
-        let share = sessions_share_dragged(40, 2.0, tall);
-        assert_eq!(sessions_list_height(40, tall, share), 40.0);
-        let share = sessions_share_dragged(40, 900.0, tall);
-        assert_eq!(sessions_list_height(40, tall, share), 638.0);
+        // It stops at one row and short of the sidebar's top.
+        let share = sessions_share_dragged(2.0, tall);
+        assert_eq!(sessions_list_height(rows(40), tall, Some(share)), 40.0);
+        let share = sessions_share_dragged(900.0, tall);
+        assert_eq!(sessions_list_height(rows(3), tall, Some(share)), 638.0);
+    }
+
+    #[test]
+    fn the_sidebar_is_as_wide_as_it_was_dragged_within_its_limits() {
+        assert_eq!(sidebar_width(SIDEBAR_WIDTH, 1280.0), 240.0);
+        assert_eq!(sidebar_width(333.4, 1280.0), 333.0);
+        assert_eq!(sidebar_width(20.0, 1280.0), SIDEBAR_WIDTH_FEWEST);
+        assert_eq!(sidebar_width(900.0, 1280.0), SIDEBAR_WIDTH_MOST);
+        // A narrow window keeps the open file its room, down to the sidebar's narrowest.
+        assert_eq!(sidebar_width(500.0, 900.0), 420.0);
+        assert_eq!(sidebar_width(500.0, 600.0), SIDEBAR_WIDTH_FEWEST);
+        assert_eq!(sidebar_width(f64::NAN, 1280.0), SIDEBAR_WIDTH);
+        // The open file starts where the sidebar ends.
+        let laid = layout(
+            1280.0,
+            800.0,
+            Holds {
+                sidebar_width: 300.0,
+                ..shown(None)
+            },
+        );
+        assert_eq!((laid.sidebar.width, laid.opened.x), (300.0, 300.0));
+        assert_eq!(laid.opened.width, 980.0);
     }
 
     #[test]

@@ -73,6 +73,12 @@ impl Scroller {
         unsafe { nr_scroller_reveal(self.0, f64::from(start), f64::from(end)) };
     }
 
+    /// `reveal` at full precision (see `set_long_extent`).
+    pub fn reveal_long(&mut self, start: f64, end: f64) {
+        // SAFETY: the scroller lives as long as this.
+        unsafe { nr_scroller_reveal(self.0, start, end) };
+    }
+
     /// Applies a wheel or trackpad event at `now`. True when it moved.
     pub fn wheel(&mut self, event: &ScrollEvent, now: f64) -> bool {
         let (travel, up) = match event.delta {

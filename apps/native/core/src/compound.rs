@@ -61,6 +61,86 @@ pub struct Compound<'a> {
     small_store: Vec<u8>,
 }
 
+/// Bytes written over others of a file, where they stand: what they were and what they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Patch {
+    places: Vec<usize>,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+impl Patch {
+    /// `file` with `to` in the places that hold `from`; `None` when they do not hold it.
+    fn written(&self, file: &[u8], from: &[u8], to: &[u8]) -> Option<Vec<u8>> {
+        let holds = self
+            .places
+            .iter()
+            .zip(from)
+            .all(|(place, byte)| file.get(*place) == Some(byte));
+        holds.then(|| {
+            let mut file = file.to_vec();
+            for (place, byte) in self.places.iter().zip(to) {
+                file[*place] = *byte;
+            }
+            file
+        })
+    }
+
+    /// `file` with the change made; `None` when it is not as it was before the change.
+    pub fn applied(&self, file: &[u8]) -> Option<Vec<u8>> {
+        self.written(file, &self.before, &self.after)
+    }
+
+    /// `file` with the change taken back; `None` when it is not as the change left it.
+    pub fn undone(&self, file: &[u8]) -> Option<Vec<u8>> {
+        self.written(file, &self.after, &self.before)
+    }
+
+    /// Whether the change changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.before == self.after
+    }
+}
+
+/// The changes made to a file in place, each with a mark of where, and the ones taken back.
+pub struct Patches<Mark> {
+    done: Vec<(Patch, Mark)>,
+    undone: Vec<(Patch, Mark)>,
+}
+
+impl<Mark> Default for Patches<Mark> {
+    fn default() -> Self {
+        Self {
+            done: Vec::new(),
+            undone: Vec::new(),
+        }
+    }
+}
+
+impl<Mark: Clone> Patches<Mark> {
+    /// Keeps a change just made. What was taken back can no longer be made again.
+    pub fn record(&mut self, patch: Patch, mark: Mark) {
+        self.done.push((patch, mark));
+        self.undone.clear();
+    }
+
+    /// `file` with the last change taken back, and its mark.
+    pub fn undo(&mut self, file: &[u8]) -> Option<(Vec<u8>, Mark)> {
+        let (patch, mark) = self.done.last()?;
+        let (before, mark) = (patch.undone(file)?, mark.clone());
+        self.undone.extend(self.done.pop());
+        Some((before, mark))
+    }
+
+    /// `file` with the change last taken back made again, and its mark.
+    pub fn redo(&mut self, file: &[u8]) -> Option<(Vec<u8>, Mark)> {
+        let (patch, mark) = self.undone.last()?;
+        let (after, mark) = (patch.applied(file)?, mark.clone());
+        self.done.extend(self.undone.pop());
+        Some((after, mark))
+    }
+}
+
 /// Whether `bytes` start as a compound file does.
 pub fn is_compound(bytes: &[u8]) -> bool {
     bytes.starts_with(&SIGNATURE)
@@ -213,6 +293,58 @@ impl<'a> Compound<'a> {
             .collect())
     }
 
+    /// Where each byte of `at` in the stream named `name` stands in the file. `None` when the
+    /// stream does not hold them.
+    fn places(&self, name: &str, at: std::ops::Range<usize>) -> Option<Vec<usize>> {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.kind == STREAM && entry.name == name)?;
+        if at.end > entry.size {
+            return None;
+        }
+        let in_sectors = |chain: &[u32], offset: usize| {
+            let sector = *chain.get(offset / self.sector)? as usize;
+            Some((sector + 1) * self.sector + offset % self.sector)
+        };
+        if entry.size >= self.small_cutoff {
+            let chain = Self::chain(&self.table, entry.start).ok()?;
+            return at.map(|offset| in_sectors(&chain, offset)).collect();
+        }
+        // A small stream stands in the small-stream store, which is the root's own chain.
+        let root = self.entries.iter().find(|entry| entry.kind == ROOT)?;
+        let store = Self::chain(&self.table, root.start).ok()?;
+        let chain = Self::chain(&self.small_table, entry.start).ok()?;
+        at.map(|offset| {
+            let small = *chain.get(offset / self.small_sector)? as usize;
+            in_sectors(
+                &store,
+                small * self.small_sector + offset % self.small_sector,
+            )
+        })
+        .collect()
+    }
+
+    /// Whether the file holds a stream or a storage named `name`.
+    pub fn holds(&self, name: &str) -> bool {
+        self.entries.iter().any(|entry| entry.name == name)
+    }
+
+    /// The change that makes the stream named `name` hold `after` from byte `at`, in place:
+    /// the file keeps its length and every other byte (ADR-0015).
+    pub fn patch(&self, name: &str, at: usize, after: &[u8]) -> Option<Patch> {
+        let places = self.places(name, at..at.checked_add(after.len())?)?;
+        let before = places
+            .iter()
+            .map(|place| self.bytes.get(*place).copied())
+            .collect::<Option<Vec<u8>>>()?;
+        Some(Patch {
+            places,
+            before,
+            after: after.to_vec(),
+        })
+    }
+
     /// The stream named `name`, read whole; `None` when there is none.
     pub fn stream(&self, name: &str) -> Result<Option<Vec<u8>>> {
         let Some(entry) = self
@@ -310,6 +442,39 @@ mod tests {
             Some(b"small data".to_vec())
         );
         assert_eq!(compound.stream("None").expect("read"), None);
+    }
+
+    #[test]
+    fn a_patch_writes_a_streams_bytes_in_place_and_is_taken_back() {
+        let bytes = sample();
+        let compound = Compound::open(&bytes).expect("open");
+        // Across the end of the stream's first sector, and in the small store.
+        for (name, at, after) in [("Big", 510, &b"WXYZ"[..]), ("Small", 6, &b"DATA"[..])] {
+            let patch = compound.patch(name, at, after).expect("a patch");
+            let file = patch.applied(&bytes).expect("made");
+            assert_eq!(file.len(), bytes.len());
+            assert_eq!(
+                file.iter()
+                    .zip(&bytes)
+                    .filter(|(one, other)| one != other)
+                    .count(),
+                4
+            );
+            let read = Compound::open(&file).expect("open");
+            let stream = read.stream(name).expect("read").expect("a stream");
+            assert_eq!(&stream[at..at + 4], after);
+            // Made once: the file no longer holds what the patch replaces.
+            assert_eq!(patch.applied(&file), None);
+            assert_eq!(patch.undone(&file).as_deref(), Some(&bytes[..]));
+        }
+        assert!(compound.patch("Big", 598, b"past").is_none());
+        let mut patches = Patches::default();
+        let patch = compound.patch("Small", 0, b"S").expect("a patch");
+        let file = patch.applied(&bytes).expect("made");
+        patches.record(patch, 7);
+        assert_eq!(patches.redo(&file), None);
+        assert_eq!(patches.undo(&file), Some((bytes.clone(), 7)));
+        assert_eq!(patches.redo(&bytes), Some((file, 7)));
     }
 
     #[test]

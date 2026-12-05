@@ -251,7 +251,7 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.reload_sessions(cx));
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
-        // Refresh open menus, such as the sessions menu as sessions change state.
+        // Refresh open menus, which the core rebuilds as sessions change state.
         self.overlay
             .menus
             .update(cx, |menus, cx| menus.read_again(window, cx));
@@ -312,11 +312,12 @@ impl Workspace {
 
     /// The core's layout for the current window size and content.
     fn layout(&self, window: &Window) -> NrWindowLayout {
-        let view = window.viewport_size();
+        let (view, shown) = (window.viewport_size(), nr_shell_view());
         nr_window_layout(
             f64::from(view.width),
             f64::from(view.height),
-            nr_shell_view().sidebar_hidden,
+            shown.sidebar_hidden,
+            shown.sidebar_width,
             self.opened
                 .as_ref()
                 .map_or(NrOpenedViewKind::None, |opened| opened.kind),

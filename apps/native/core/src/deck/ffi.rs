@@ -178,6 +178,391 @@ pub fn link_at(slide: usize, frame: Rect, (x, y): (f64, f64)) -> Option<crate::p
         .map(|link| link.target.clone())
 }
 
+static FIELDS: Mutex<Option<PageCache<crate::pdf::forms::Field>>> = Mutex::new(None);
+
+fn page_fields(slide: usize) -> Arc<Vec<crate::pdf::forms::Field>> {
+    cached(&FIELDS, slide, crate::pdf::forms::page_fields)
+}
+
+/// A form field of the open PDF under the pointer: which of its page's it is, and what it
+/// holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldAt {
+    pub index: usize,
+    pub value: crate::pdf::forms::Value,
+}
+
+/// Where field `index` of slide `slide` shows in a view of the slide at `frame`.
+pub fn field_frame(slide: usize, index: usize, frame: Rect) -> Option<Rect> {
+    let deck = opened_deck()?;
+    let zoom = frame.width / deck.width;
+    let field = page_fields(slide).get(index)?.frame;
+    Some(Rect::new(
+        frame.x + field.x * zoom,
+        frame.y + field.y * zoom,
+        field.width * zoom,
+        field.height * zoom,
+    ))
+}
+
+/// How text field `index` of slide `slide` sets its text in a view of the slide at `frame`:
+/// the text's size and its distance from the field's left edge, as the file's own drawing of
+/// the field has them (`pdf::forms`). `None` for a check box.
+pub fn field_text(slide: usize, index: usize, frame: Rect) -> Option<(f64, f64)> {
+    let deck = opened_deck()?;
+    let zoom = frame.width / deck.width;
+    let size = page_fields(slide).get(index)?.text_size?;
+    Some((size * zoom, crate::pdf::forms::PADDING * zoom))
+}
+
+/// The form field that can be filled in at view point (`x`, `y`) on slide `slide`, shown at
+/// `frame`.
+pub fn field_at(slide: usize, frame: Rect, (x, y): (f64, f64)) -> Option<FieldAt> {
+    let fields = page_fields(slide);
+    (0..fields.len()).find_map(|index| {
+        let box_ = field_frame(slide, index, frame)?;
+        let inside =
+            x >= box_.x && x <= box_.x + box_.width && y >= box_.y && y <= box_.y + box_.height;
+        inside.then(|| FieldAt {
+            index,
+            value: fields[index].value.clone(),
+        })
+    })
+}
+
+/// The open file as changes were last made to it here: its id, the file's version after the
+/// last change, and what is kept to take the changes back.
+struct Edited<Kept> {
+    id: String,
+    version: Version,
+    kept: Kept,
+}
+
+/// A PDF's fills: the file's length before each, and what each fill taken back had appended.
+#[derive(Default)]
+struct Fills {
+    lengths: Vec<usize>,
+    taken_back: Vec<Vec<u8>>,
+}
+
+/// The changes to a document's runs, each a replacement in the XML of the part it names.
+type Typed = crate::splice::History<Arc<str>>;
+
+static FILLED: Mutex<Option<Edited<Fills>>> = Mutex::new(None);
+static TYPED: Mutex<Option<Edited<Typed>>> = Mutex::new(None);
+
+/// Whether a run of text of a file of `kind` can be changed (`edit`).
+fn holds_runs(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::WordDocument
+            | Kind::Presentation
+            | Kind::OpenDocumentText
+            | Kind::OpenDocumentPresentation
+            | Kind::RichText
+    ) || writes_over(kind)
+}
+
+/// Whether a run of a file of `kind` is changed by writing over its characters in place: an
+/// Office 97–2003 document or presentation, whose text keeps its length.
+fn writes_over(kind: Kind) -> bool {
+    matches!(kind, Kind::LegacyWordDocument | Kind::LegacyPresentation)
+}
+
+/// The changes written over the open Office 97–2003 file.
+type Patched = crate::compound::Patches<()>;
+static PATCHED: Mutex<Option<Edited<Patched>>> = Mutex::new(None);
+
+/// What the run at `origin` of the file `bytes` of `kind` says, as it is typed over.
+fn run_said(kind: Kind, bytes: &[u8], origin: &super::Origin) -> Option<String> {
+    match kind {
+        Kind::LegacyWordDocument => super::doc::run_text(bytes, &origin.at),
+        Kind::LegacyPresentation => super::ppt::run_text(bytes, &origin.at),
+        _ => super::edit::run_text(bytes, origin),
+    }
+}
+
+/// The file that holds the text of the open file at `path`: itself, or for a rich text package,
+/// which is a folder, the text file in it, with that file's name.
+fn text_file(path: PathBuf) -> (Option<&'static str>, PathBuf) {
+    if path.is_dir() {
+        let name = super::rtf::PACKAGE_TEXT;
+        (Some(name), path.join(name))
+    } else {
+        (None, path)
+    }
+}
+
+/// Changes the open file when `takes` its kind: `change` gets its bytes and what is kept of
+/// the changes made so far (`edited`), and gives the new file, which is written. What is kept
+/// is forgotten when another file is open, when the file is not as the last change left it,
+/// and when the write fails.
+fn change_open<Kept: Default>(
+    edited: &Mutex<Option<Edited<Kept>>>,
+    takes: fn(Kind) -> bool,
+    change: impl FnOnce(&[u8], &mut Kept) -> Option<Vec<u8>>,
+) -> bool {
+    let Some((path, _)) = opened_path().filter(|(_, kind)| takes(*kind)) else {
+        return false;
+    };
+    let (within, path) = text_file(path);
+    let (Some(id), Ok(bytes)) = (crate::ffi::opened_file_id(), std::fs::read(&path)) else {
+        return false;
+    };
+    let version = version_of(&path);
+    let mut edited = edited.relock();
+    if !edited
+        .as_ref()
+        .is_some_and(|edited| edited.id == id && edited.version == version)
+    {
+        *edited = Some(Edited {
+            id: id.clone(),
+            version,
+            kept: Kept::default(),
+        });
+    }
+    let Some(state) = edited.as_mut() else {
+        return false;
+    };
+    let written = change(&bytes, &mut state.kept)
+        .is_some_and(|file| crate::ffi::write_file_within(&id, within, &file));
+    if written {
+        state.version = version_of(&path);
+    } else {
+        *edited = None;
+    }
+    written
+}
+
+fn change_pdf(change: impl FnOnce(&[u8], &mut Fills) -> Option<Vec<u8>>) -> bool {
+    change_open(&FILLED, |kind| kind == Kind::Pdf, change)
+}
+
+/// Makes field `index` of slide `slide` of the open PDF hold `value` and writes the file
+/// (`pdf::forms::with_field_set`). False when nothing changed.
+pub fn field_set(slide: usize, index: usize, value: &crate::pdf::forms::Value) -> bool {
+    // A fill that changes nothing leaves the earlier fills as they were.
+    let fills = page_fields(slide)
+        .get(index)
+        .is_some_and(|field| field.value != *value);
+    fills
+        && change_pdf(|bytes, fills| {
+            let file = crate::pdf::forms::with_field_set(bytes, slide, index, value)?;
+            fills.lengths.push(bytes.len());
+            fills.taken_back.clear();
+            Some(file)
+        })
+}
+
+/// A run of text of the open document under the pointer: where it stands in the file, what
+/// it says, and the byte of that text nearest the press, where the caret starts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunAt {
+    pub origin: super::Origin,
+    pub text: String,
+    pub caret: usize,
+}
+
+/// The run of text that can be changed at view point `at` on slide `slide`, shown at `frame`.
+pub fn run_at(slide: usize, frame: Rect, at: (f64, f64)) -> Option<RunAt> {
+    let (path, kind) = opened_path().filter(|(_, kind)| holds_runs(*kind))?;
+    let marks = deck_marks(slide, frame);
+    let measure = &mut crate::text::typeset::width;
+    let origin = marks.iter().find_map(|mark| {
+        let Mark::Words(words) = mark else {
+            return None;
+        };
+        let width = measure(&words.text, words.font);
+        let inside = at.0 >= words.x
+            && at.0 <= words.x + width
+            && at.1 >= words.top
+            && at.1 <= words.top + words.height;
+        words.origin.clone().filter(|_| inside)
+    })?;
+    let text = run_said(kind, &std::fs::read(text_file(path).1).ok()?, &origin)?;
+    let typed = layout::Typed {
+        origin: &origin,
+        text: &text,
+    };
+    // The file's own text can differ from what the page shows of it; the caret then starts
+    // at the nearest place the text has.
+    let mut caret = layout::offset_at(&marks, typed, at, measure)?.min(text.len());
+    while !text.is_char_boundary(caret) {
+        caret -= 1;
+    }
+    Some(RunAt {
+        origin,
+        text,
+        caret,
+    })
+}
+
+/// A run of the open document as it is being typed: where it stands and what it says now.
+#[derive(Clone, Copy, Debug)]
+pub struct Typing<'a> {
+    pub slide: usize,
+    pub origin: &'a super::Origin,
+    pub text: &'a str,
+}
+
+impl Typing<'_> {
+    fn typed(&self) -> layout::Typed<'_> {
+        layout::Typed {
+            origin: self.origin,
+            text: self.text,
+        }
+    }
+
+    /// The slide's marks at `frame` with the run saying what is typed.
+    fn marks(&self, frame: Rect) -> Vec<Mark> {
+        opened_deck().map_or_else(Vec::new, |deck| {
+            let measure = &mut crate::text::typeset::width;
+            layout::marks_typed(&deck, self.slide, frame, self.typed(), measure)
+        })
+    }
+}
+
+/// What the view draws for the slide of `typing` at `frame`, the typed text in the run's
+/// place (`layout::marks_typed`).
+pub fn typing_marks(typing: Typing, frame: Rect) -> Vec<Mark> {
+    typing.marks(frame)
+}
+
+/// Where the caret stands before byte `offset` of the typed text (`layout::caret`).
+pub fn typing_caret(typing: Typing, frame: Rect, offset: usize) -> Option<Rect> {
+    let measure = &mut crate::text::typeset::width;
+    layout::caret(&typing.marks(frame), typing.typed(), offset, measure)
+}
+
+/// The byte of the typed text nearest view point `at` (`layout::offset_at`).
+pub fn typing_offset_at(typing: Typing, frame: Rect, at: (f64, f64)) -> Option<usize> {
+    let measure = &mut crate::text::typeset::width;
+    layout::offset_at(&typing.marks(frame), typing.typed(), at, measure)
+}
+
+/// Where bytes `chosen` of the typed text show, a frame a line (`layout::chosen_frames`).
+pub fn typing_chosen(typing: Typing, frame: Rect, chosen: std::ops::Range<usize>) -> Vec<Rect> {
+    let measure = &mut crate::text::typeset::width;
+    layout::chosen_frames(&typing.marks(frame), typing.typed(), chosen, measure)
+}
+
+/// The byte of the typed text `lines` lines down from the caret at byte `offset` (up when
+/// negative), at the caret's own distance along the line. A caret on the run's first line
+/// goes up to its start, and one on its last line down to its end.
+pub fn typing_line_from(typing: Typing, frame: Rect, offset: usize, lines: i32) -> usize {
+    let measure = &mut crate::text::typeset::width;
+    let (marks, typed) = (typing.marks(frame), typing.typed());
+    let Some(caret) = layout::caret(&marks, typed, offset, measure) else {
+        return offset;
+    };
+    let aim = (caret.x, caret.y + caret.height * (f64::from(lines) + 0.5));
+    let Some(reached) = layout::offset_at(&marks, typed, aim, measure) else {
+        return offset;
+    };
+    let same_line = layout::caret(&marks, typed, reached, measure)
+        .is_none_or(|found| (found.y - caret.y).abs() < caret.height / 2.0);
+    match (same_line, lines < 0) {
+        (false, _) => reached,
+        (true, true) => 0,
+        (true, false) => typing.text.len(),
+    }
+}
+
+/// Makes the run at `origin` of the open Word or PowerPoint file say `text` and writes the
+/// file (`edit::set_run_text`). False when nothing changed.
+pub fn run_set(origin: &super::Origin, text: &str) -> bool {
+    if let Some((_, kind)) = opened_path().filter(|(_, kind)| writes_over(*kind)) {
+        return change_open(&PATCHED, writes_over, |bytes, patched: &mut Patched| {
+            let patch = match kind {
+                Kind::LegacyWordDocument => super::doc::with_run_text(bytes, &origin.at, text),
+                _ => super::ppt::with_run_text(bytes, &origin.at, text),
+            }?;
+            let file = patch.applied(bytes)?;
+            patched.record(patch, ());
+            Some(file)
+        });
+    }
+    change_open(&TYPED, holds_runs, |bytes, typed: &mut Typed| {
+        let change = super::edit::set_run_text(bytes, origin, text)?;
+        typed.record(change.splice, origin.part.clone());
+        Some(change.file)
+    })
+}
+
+/// Takes back the last change to a run (`again` false) or makes the one last taken back again.
+fn step_run(again: bool) -> bool {
+    if opened_path().is_some_and(|(_, kind)| writes_over(kind)) {
+        return change_open(&PATCHED, writes_over, |bytes, patched: &mut Patched| {
+            let stepped = if again {
+                patched.redo(bytes)
+            } else {
+                patched.undo(bytes)
+            };
+            stepped.map(|(file, ())| file)
+        });
+    }
+    change_open(&TYPED, holds_runs, |bytes, typed: &mut Typed| {
+        let part = if again {
+            typed.last_undone()
+        } else {
+            typed.last_done()
+        }?
+        .clone();
+        let xml = super::edit::part_xml(bytes, &part)?;
+        let (stepped, _, _) = if again {
+            typed.redo(&xml)
+        } else {
+            typed.undo(&xml)
+        }?;
+        super::edit::with_part(bytes, &part, &stepped)
+    })
+}
+
+/// Takes back the last change made to the open file here: a PDF's fill is cut off the file's
+/// end, which leaves the file exactly as it was before, and a document's run gets its bytes
+/// back. False when there is none.
+pub fn deck_take_back() -> bool {
+    if !matches!(opened_path(), Some((_, Kind::Pdf))) {
+        return step_run(false);
+    }
+    let known = FILLED
+        .relock()
+        .as_ref()
+        .is_some_and(|filled| !filled.kept.lengths.is_empty());
+    known
+        && change_pdf(|bytes, fills| {
+            let length = fills.lengths.pop().filter(|length| *length < bytes.len())?;
+            fills.taken_back.push(bytes[length..].to_vec());
+            Some(bytes[..length].to_vec())
+        })
+}
+
+/// Makes the change last taken back again. False when there is none.
+pub fn deck_make_again() -> bool {
+    if !matches!(opened_path(), Some((_, Kind::Pdf))) {
+        return step_run(true);
+    }
+    let known = FILLED
+        .relock()
+        .as_ref()
+        .is_some_and(|filled| !filled.kept.taken_back.is_empty());
+    known
+        && change_pdf(|bytes, fills| {
+            let appended = fills.taken_back.pop()?;
+            fills.lengths.push(bytes.len());
+            Some([bytes, appended.as_slice()].concat())
+        })
+}
+
+/// What the page says under typed text the file could not take, in the interface language:
+/// an Office 97–2003 file holds text of the length it had (`writes_over`).
+pub fn refused_note() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::DECK_SAME_LENGTH,
+    )
+}
+
 /// The find field's placeholder, in the interface language.
 pub fn find_placeholder() -> &'static str {
     crate::strings::text(

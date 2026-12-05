@@ -12,6 +12,8 @@ pub mod app;
 pub mod bytes;
 pub mod code;
 pub mod devices;
+pub mod host;
+pub mod install;
 pub mod pages;
 pub mod pairing;
 pub mod protocol;

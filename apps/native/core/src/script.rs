@@ -322,6 +322,8 @@ pub enum Step {
     Dialog,
     /// Connect Device: the pairing dialog with its QR code.
     Phone,
+    /// Opens Connect Over SSH's dialog, as its menu item does.
+    Machine,
     EditFirst,
     BoldWord,
     PasteBlocks,
@@ -425,6 +427,7 @@ impl Step {
             "sidebar" => Self::Sidebar,
             "dialog" => Self::Dialog,
             "phone" => Self::Phone,
+            "machine" => Self::Machine,
             "editfirst" => Self::EditFirst,
             "boldword" => Self::BoldWord,
             "pasteblocks" => Self::PasteBlocks,

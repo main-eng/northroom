@@ -585,6 +585,13 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
             }
         }
         Step::Phone => return pairing_dialog(),
+        Step::Machine => {
+            return if crate::menus::ffi::prompt_machine() {
+                Shell::Dialog
+            } else {
+                Shell::Nothing
+            }
+        }
         Step::EditFirst => return Shell::EditFirst,
         Step::BoldWord => {
             change_page(|page| {

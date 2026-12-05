@@ -276,6 +276,21 @@ pub fn parse(bytes: &[u8]) -> Result<Flow> {
     };
     let mut blocks = Vec::new();
     reader.read_blocks(text, &mut blocks);
+    // The body's text stands in the content part.
+    let paragraphs = blocks.iter_mut().flat_map(|block| match block {
+        Block::Paragraph(paragraph) => vec![paragraph],
+        Block::Table(table) => table
+            .rows
+            .iter_mut()
+            .flatten()
+            .flat_map(|cell| &mut cell.paragraphs)
+            .collect(),
+        Block::Picture { .. } | Block::PageBreak => Vec::new(),
+    });
+    super::place_runs(
+        paragraphs.flat_map(|paragraph| &mut paragraph.runs),
+        Some(&CONTENT.into()),
+    );
     Ok(Flow {
         page,
         blocks,

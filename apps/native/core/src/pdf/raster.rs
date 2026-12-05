@@ -1,10 +1,8 @@
 //! Draws paths, strokes and pictures into an RGBA canvas with anti-aliased edges: a page's
-//! picture. Coverage is accumulated as signed area per pixel and summed along each row, so a
-//! path's overlapping parts fill once, as the nonzero rule fills them. Strokes become one
-//! rectangle per segment and a disc at each joint, filled together.
-//!
-//! Left out: the even-odd rule (filled as nonzero), dashes (drawn solid), and line caps and
-//! joins beyond round joints.
+//! picture. Coverage is accumulated as signed area per pixel and summed along each row, then
+//! read by the path's fill rule: overlapping parts fill once under the nonzero rule, and every
+//! second overlap is a hole under the even-odd rule. Strokes become one rectangle per segment
+//! and a disc at each joint, filled together.
 
 use super::blend::Blend;
 use super::stroke::Pen;
@@ -22,6 +20,29 @@ pub type Rgba = [f32; 4];
 
 /// A coverage mask over the whole canvas, 0 to 255 a pixel, for clipping.
 pub type Mask = Vec<u8>;
+
+/// Which parts of a path that overlaps itself are inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillRule {
+    /// Inside wherever the outlines around a point don't cancel out.
+    Nonzero,
+    /// Inside wherever an odd number of outlines surround a point, so an outline inside
+    /// another cuts a hole whichever way it turns.
+    EvenOdd,
+}
+
+impl FillRule {
+    /// The share of a pixel that is inside, from the signed area `sum` summed up to it.
+    fn covered(self, sum: f32) -> f32 {
+        match self {
+            FillRule::Nonzero => sum.abs().min(1.0),
+            FillRule::EvenOdd => {
+                let within_two = sum.abs() % 2.0;
+                within_two.min(2.0 - within_two)
+            }
+        }
+    }
+}
 
 pub struct Canvas {
     pub width: usize,
@@ -228,14 +249,14 @@ impl Accumulator {
         }
     }
 
-    /// Each pixel's coverage, row by row, from 0 to 1.
-    fn coverage(&self, mut each: impl FnMut(usize, usize, f32)) {
+    /// Each pixel's coverage under `rule`, row by row, from 0 to 1.
+    fn coverage(&self, rule: FillRule, mut each: impl FnMut(usize, usize, f32)) {
         let stride = self.width + 2;
         for row in 0..self.height {
             let mut sum = 0.0f32;
             for column in 0..self.width {
                 sum += self.cells[row * stride + column];
-                let covered = sum.abs().min(1.0);
+                let covered = rule.covered(sum);
                 if covered > 0.002 {
                     each(column, row, covered);
                 }
@@ -380,7 +401,7 @@ impl Canvas {
             .collect()
     }
 
-    fn paint(&mut self, polygons: &Polygons, colour: Rgba, clip: Option<&Mask>) {
+    fn paint(&mut self, polygons: &Polygons, rule: FillRule, colour: Rgba, clip: Option<&Mask>) {
         let Some((left, top, width, height)) = bounds(polygons, self.width, self.height) else {
             return;
         };
@@ -390,7 +411,9 @@ impl Canvas {
         }
         let stride = self.width;
         let mut covered = Vec::new();
-        accumulator.coverage(|column, row, amount| covered.push((column, row, amount)));
+        accumulator.coverage(rule, |column, row, amount| {
+            covered.push((column, row, amount))
+        });
         for (column, row, amount) in covered {
             let index = (top as usize + row) * stride + left as usize + column;
             let clipped = clip.map_or(1.0, |mask| f32::from(mask[index]) / 255.0);
@@ -398,9 +421,9 @@ impl Canvas {
         }
     }
 
-    /// Fills a path given in pixels.
-    pub fn fill(&mut self, path: &[Command], colour: Rgba, clip: Option<&Mask>) {
-        self.paint(&flatten(path), colour, clip);
+    /// Fills a path given in pixels, its inside decided by `rule`.
+    pub fn fill(&mut self, path: &[Command], rule: FillRule, colour: Rgba, clip: Option<&Mask>) {
+        self.paint(&flatten(path), rule, colour, clip);
     }
 
     /// Strokes a path given in pixels with `pen`, its lengths in pixels. A line thinner than a
@@ -418,11 +441,12 @@ impl Canvas {
             ..pen.clone()
         };
         let polygons = super::stroke::outline(&flatten(path), &pen);
-        self.paint(&polygons, colour, clip);
+        self.paint(&polygons, FillRule::Nonzero, colour, clip);
     }
 
-    /// The coverage of a path given in pixels, as a clip mask within `within`, if any.
-    pub fn clip_mask(&self, path: &[Command], within: Option<&Mask>) -> Mask {
+    /// The coverage of a path given in pixels, its inside decided by `rule`, as a clip mask
+    /// within `within`, if any.
+    pub fn clip_mask(&self, path: &[Command], rule: FillRule, within: Option<&Mask>) -> Mask {
         let mut mask = vec![0u8; self.width * self.height];
         let polygons = flatten(path);
         if let Some((left, top, width, height)) = bounds(&polygons, self.width, self.height) {
@@ -431,7 +455,7 @@ impl Canvas {
                 accumulator.polygon(polygon);
             }
             let stride = self.width;
-            accumulator.coverage(|column, row, amount| {
+            accumulator.coverage(rule, |column, row, amount| {
                 mask[(top as usize + row) * stride + left as usize + column] =
                     (amount * 255.0) as u8;
             });
@@ -568,7 +592,12 @@ mod tests {
     #[test]
     fn a_square_fills_its_pixels_and_half_covers_its_edge() {
         let mut canvas = Canvas::new(10, 10);
-        canvas.fill(&square(2.0, 2.0, 4.5), [1.0, 0.0, 0.0, 1.0], None);
+        canvas.fill(
+            &square(2.0, 2.0, 4.5),
+            FillRule::Nonzero,
+            [1.0, 0.0, 0.0, 1.0],
+            None,
+        );
         assert_eq!(canvas.pixel(3, 3), [255, 0, 0, 255]);
         assert_eq!(canvas.pixel(0, 0), [0, 0, 0, 0]);
         let edge = canvas.pixel(6, 3);
@@ -577,8 +606,27 @@ mod tests {
         let mut overlap = Canvas::new(10, 10);
         let mut both = square(1.0, 1.0, 5.0);
         both.extend(square(3.0, 3.0, 5.0));
-        overlap.fill(&both, [0.0, 0.0, 0.0, 0.5], None);
+        overlap.fill(&both, FillRule::Nonzero, [0.0, 0.0, 0.0, 0.5], None);
         assert_eq!(overlap.pixel(4, 4)[3], 128);
+    }
+
+    #[test]
+    fn a_square_inside_another_is_a_hole_under_the_even_odd_rule_alone() {
+        // Both turn the same way, so only the even-odd rule tells the inner one apart.
+        let mut ring = square(1.0, 1.0, 8.0);
+        ring.extend(square(3.0, 3.0, 4.0));
+        let black = [0.0, 0.0, 0.0, 1.0];
+        let mut even_odd = Canvas::new(10, 10);
+        even_odd.fill(&ring, FillRule::EvenOdd, black, None);
+        assert_eq!(even_odd.pixel(2, 2)[3], 255);
+        assert_eq!(even_odd.pixel(5, 5)[3], 0);
+        assert_eq!(even_odd.pixel(8, 8)[3], 255);
+        let mut nonzero = Canvas::new(10, 10);
+        nonzero.fill(&ring, FillRule::Nonzero, black, None);
+        assert_eq!(nonzero.pixel(5, 5)[3], 255);
+        // A clip shaped the same way lets nothing through its hole.
+        let clip = even_odd.clip_mask(&ring, FillRule::EvenOdd, None);
+        assert_eq!((clip[2 * 10 + 2], clip[5 * 10 + 5]), (255, 0));
     }
 
     #[test]
@@ -600,8 +648,13 @@ mod tests {
     #[test]
     fn a_clip_limits_a_fill_and_a_stroke_covers_its_width() {
         let mut canvas = Canvas::new(10, 10);
-        let clip = canvas.clip_mask(&square(0.0, 0.0, 5.0), None);
-        canvas.fill(&square(0.0, 0.0, 10.0), [0.0, 0.0, 1.0, 1.0], Some(&clip));
+        let clip = canvas.clip_mask(&square(0.0, 0.0, 5.0), FillRule::Nonzero, None);
+        canvas.fill(
+            &square(0.0, 0.0, 10.0),
+            FillRule::Nonzero,
+            [0.0, 0.0, 1.0, 1.0],
+            Some(&clip),
+        );
         assert_eq!(canvas.pixel(2, 2)[3], 255);
         assert_eq!(canvas.pixel(7, 7)[3], 0);
         let mut lines = Canvas::new(10, 10);

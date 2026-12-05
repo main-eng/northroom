@@ -1,5 +1,6 @@
-//! The strip across the top of the window: Back and Forward, the open tabs, the new-tab button,
-//! the sessions button and the update button.
+//! The strip across the top of the window: the space switcher, Back and Forward, the open
+//! tabs, the new-tab button and the update button. The switcher names the space shown and
+//! comes first, since a space decides both the tabs beside it and the tree under it.
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
 //! hit testing, tooltips, tab scrolling, tab dragging, and when a tab shows its cross and where
@@ -37,18 +38,22 @@ const CLOSE_CLEAR: f64 = 2.0;
 const TITLE_FADE: f64 = 16.0;
 /// Slack for measuring error: a name this far past its room still counts as fitting.
 const TITLE_SLACK: f64 = 1.0;
-/// The sessions button holds a 14 pt glyph. With text it becomes a pill: 8 pt padding at each
-/// end and the text 6 pt after the glyph. It sits 4 pt left of the next button.
-const SESSIONS_GLYPH: f64 = 14.0;
-const PILL_PADDING: f64 = 8.0;
-const PILL_GLYPH_GAP: f64 = 6.0;
-const CONTROL_GAP: f64 = 4.0;
-/// Inset of the controls from the bar's right end, and of "+" from the controls.
+/// Inset of the update button from the bar's right end, and of "+" from it or from that end.
 const EDGE: f64 = 8.0;
 
+/// The space switcher: 8 pt padding, a 14 pt glyph, 6 pt to the name, which takes at most
+/// `SPACE_NAME_MOST`, 4 pt to a 10 pt caret and 8 pt padding. Back follows it after
+/// `SPACE_GAP`.
+const SPACE_PADDING: f64 = 8.0;
+const SPACE_GLYPH: f64 = 14.0;
+const SPACE_LABEL: f64 = SPACE_PADDING + SPACE_GLYPH + 6.0;
+const SPACE_NAME_MOST: f64 = 120.0;
+const SPACE_CARET: f64 = 10.0;
+const SPACE_GAP: f64 = 6.0;
+
 /// Text the bar shows.
+pub const SPACE: &str = "Space";
 pub const NEW_TAB: &str = "New tab";
-pub const NEW_SESSION: &str = "New session. Right-click to choose what it starts.";
 pub const BACK: &str = "Back";
 pub const FORWARD: &str = "Forward";
 
@@ -66,8 +71,10 @@ pub struct Shown<'a> {
     pub active_id: Option<TabId>,
     /// The update button sits at the bar's right end.
     pub update: bool,
-    pub sessions: SessionsShown,
     pub window_buttons: WindowButtons,
+    /// The width of the shown space's name in the tab font; `None` with no drive open, when
+    /// the bar has no switcher.
+    pub space: Option<f64>,
 }
 
 /// Whether the window buttons (close, minimise, zoom) sit at the bar's left end. Full screen
@@ -89,16 +96,6 @@ impl WindowButtons {
     }
 }
 
-/// The sessions button as a shell measured it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SessionsShown {
-    /// The width of the button's text (`sessions::ffi::SessionsButton`) in the pill font; 0 with
-    /// no text.
-    pub words: f64,
-    /// How far the pill has grown, from 0 (glyph only) to 1 (full pill). The shell animates it.
-    pub grown: f64,
-}
-
 /// What the bar's controls say in their tooltips, and whether Back and Forward can go.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tips<'a> {
@@ -106,8 +103,6 @@ pub struct Tips<'a> {
     pub can_go_forward: bool,
     /// The update button's label; empty while it is hidden.
     pub update: &'a str,
-    /// The running-sessions summary (`sessions::summary`).
-    pub sessions: &'a str,
 }
 
 /// One tab as it is drawn.
@@ -141,9 +136,21 @@ pub struct Close {
     pub shown: bool,
 }
 
+/// The space switcher as it is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Switcher {
+    pub frame: Frame,
+    pub glyph: Frame,
+    /// Where the space's name starts, and the room it has; a longer name is cut.
+    pub label_x: f64,
+    pub label_width: f64,
+    pub caret: Frame,
+}
+
 /// Positions of everything on the bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
+    pub space: Option<Switcher>,
     pub back: Option<Frame>,
     pub forward: Option<Frame>,
     pub tabs: Vec<Tab>,
@@ -153,13 +160,6 @@ pub struct Layout {
     pub clipped: bool,
     pub plus: Option<Frame>,
     pub update: Option<Frame>,
-    /// The sessions button, left of the update button, with its glyph and where its text starts
-    /// as a pill.
-    pub sessions: Option<Frame>,
-    pub sessions_glyph: Option<Frame>,
-    pub sessions_words_x: f64,
-    /// The button that starts a session, left of the sessions button.
-    pub start_session: Option<Frame>,
     /// How far the tabs are scrolled, and the row's length.
     pub offset: f64,
     pub length: f64,
@@ -168,13 +168,11 @@ pub struct Layout {
 /// What a point on the bar is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    /// The space switcher.
+    Space,
     Back,
     Forward,
     Update,
-    /// The sessions button, which opens the list of running sessions.
-    Sessions,
-    /// The button that starts a session in the folder on screen.
-    StartSession,
     /// The cross of the tab at this index.
     Close(usize),
     Plus,
@@ -209,15 +207,13 @@ pub enum Carry {
     Moved(usize, usize),
 }
 
-/// Bar state kept between draws: tab scroll, the tab last scrolled into view, the last layout,
+/// Bar state kept between draws: tab scroll, the tab last scrolled into view, the last layout
 /// and the held tab.
 #[derive(Debug, Default)]
 pub struct TitleBar {
     revealed: Option<TabId>,
     layout: Layout,
     held: Option<Held>,
-    /// The last width of the sessions button's text.
-    pill_words: f64,
 }
 
 fn button(x: f64) -> Frame {
@@ -227,27 +223,6 @@ fn button(x: f64) -> Frame {
         width: BUTTON,
         height: BUTTON,
     }
-}
-
-/// The sessions button ending at `right`, grown `grown` of the way from glyph to a pill holding
-/// text `words` wide. Returns its frame, its glyph, and where its text starts.
-fn sessions_button(words: f64, grown: f64, right: f64) -> (Frame, Frame, f64) {
-    let pill = PILL_PADDING + SESSIONS_GLYPH + PILL_GLYPH_GAP + words + PILL_PADDING;
-    let width = BUTTON + (pill - BUTTON) * grown;
-    let frame = Frame {
-        x: right - width,
-        width,
-        ..button(0.0)
-    };
-    // The glyph is centred alone and sits at the padding in the pill.
-    let alone = (BUTTON - SESSIONS_GLYPH) / 2.0;
-    let glyph = Frame {
-        x: frame.x + alone + (PILL_PADDING - alone) * grown,
-        y: BUTTON_TOP + alone,
-        width: SESSIONS_GLYPH,
-        height: SESSIONS_GLYPH,
-    };
-    (frame, glyph, glyph.x + SESSIONS_GLYPH + PILL_GLYPH_GAP)
 }
 
 fn contains(frame: Option<Frame>, x: f64, y: f64) -> bool {
@@ -263,27 +238,15 @@ impl TitleBar {
     pub fn lay_out(&mut self, shown: &Shown) -> &Layout {
         let right = shown.width - EDGE;
         let update = shown.update.then(|| button(right - BUTTON));
-        let sessions_right = update.map_or(right, |update| update.x - CONTROL_GAP);
-        // A pill that lost its text shrinks at the width of its last text.
-        if shown.sessions.words > 0.0 {
-            self.pill_words = shown.sessions.words;
-        }
-        let (sessions, sessions_glyph, sessions_words_x) = sessions_button(
-            self.pill_words,
-            shown.sessions.grown.clamp(0.0, 1.0),
-            sessions_right,
-        );
-        let start_session = button(sessions.x - CONTROL_GAP - BUTTON);
-        let back = shown.window_buttons.back_x();
+        let start = shown.window_buttons.back_x();
+        let space = shown.space.map(|name| switcher(start, name));
+        let back = space.map_or(start, |space| space.frame.x + space.frame.width + SPACE_GAP);
         let origin = back + TABS_PAST_BACK;
         let mut layout = Layout {
+            space,
             back: Some(button(back)),
             forward: Some(button(back + BUTTON)),
             update,
-            sessions: Some(sessions),
-            sessions_glyph: Some(sessions_glyph),
-            sessions_words_x,
-            start_session: Some(start_session),
             offset: self.layout.offset,
             ..Layout::default()
         };
@@ -292,8 +255,8 @@ impl TitleBar {
             .iter()
             .map(|title| title + TAB_CHROME)
             .collect();
-        // The row ends where "+" and its gap meet the button that starts a session.
-        let end = start_session.x - EDGE;
+        // The row ends where "+" and its gap meet the update button, or the bar's inset.
+        let end = update.map_or(right, |update| update.x - EDGE);
         let available = (end - BUTTON - TAB_GAP - origin).max(TAB_LEAST);
         let strip = strip(&wanted, available, TAB_GAP, TAB_LEAST, TAB_MOST);
         let view = strip.length.min(available);
@@ -455,16 +418,14 @@ impl TitleBar {
                 .position(|tab| contains(Some(tab.frame), x, y))
                 .filter(|_| in_tabs)
         };
-        if contains(layout.back, x, y) {
+        if contains(layout.space.map(|space| space.frame), x, y) {
+            Control::Space
+        } else if contains(layout.back, x, y) {
             Control::Back
         } else if contains(layout.forward, x, y) {
             Control::Forward
         } else if contains(layout.update, x, y) {
             Control::Update
-        } else if contains(layout.sessions, x, y) {
-            Control::Sessions
-        } else if contains(layout.start_session, x, y) {
-            Control::StartSession
         } else if let Some(index) = tab().filter(|&index| layout.tabs[index].closes_at(x, y)) {
             Control::Close(index)
         } else if contains(layout.plus, x, y) {
@@ -491,9 +452,8 @@ impl TitleBar {
         let layout = &self.layout;
         let (frame, words) = match self.hit(x, y) {
             Control::Plus => (layout.plus, NEW_TAB),
+            Control::Space => (layout.space.map(|space| space.frame), SPACE),
             Control::Update => (layout.update, tips.update),
-            Control::Sessions => (layout.sessions, tips.sessions),
-            Control::StartSession => (layout.start_session, NEW_SESSION),
             Control::Back if tips.can_go_back => (layout.back, BACK),
             Control::Forward if tips.can_go_forward => (layout.forward, FORWARD),
             _ => return None,
@@ -504,6 +464,34 @@ impl TitleBar {
                 words.to_owned(),
             )
         })
+    }
+}
+
+/// The space switcher starting at `x` for a name `name` wide.
+fn switcher(x: f64, name: f64) -> Switcher {
+    let label_width = name.clamp(0.0, SPACE_NAME_MOST).ceil();
+    let width = SPACE_LABEL + label_width + 4.0 + SPACE_CARET + SPACE_PADDING;
+    Switcher {
+        frame: Frame {
+            x,
+            y: BUTTON_TOP,
+            width,
+            height: BUTTON,
+        },
+        glyph: Frame {
+            x: x + SPACE_PADDING,
+            y: BUTTON_TOP + (BUTTON - SPACE_GLYPH) / 2.0,
+            width: SPACE_GLYPH,
+            height: SPACE_GLYPH,
+        },
+        label_x: x + SPACE_LABEL,
+        label_width,
+        caret: Frame {
+            x: x + width - SPACE_PADDING - SPACE_CARET,
+            y: BUTTON_TOP + (BUTTON - SPACE_CARET) / 2.0,
+            width: SPACE_CARET,
+            height: SPACE_CARET,
+        },
     }
 }
 
@@ -694,7 +682,9 @@ mod tests {
     use super::*;
     use crate::scroll::route::{WHEEL_CLICKS, WHEEL_POINTS};
 
-    const WIDTH: f64 = 1280.0;
+    /// A bar whose tab row holds 1038 pt: 8 pt in from the right end, less 26 + 2 for "+" and
+    /// its gap and the 142 before the first tab.
+    const WIDTH: f64 = 1216.0;
 
     fn shown<'a>(titles: &'a [f64], closes: &'a [bool], active: usize) -> Shown<'a> {
         Shown {
@@ -706,112 +696,51 @@ mod tests {
             // Tabs keep their places in these rows: a tab's id is its place.
             active_id: Some(TabId(active as u64)),
             update: false,
-            sessions: SessionsShown::default(),
             window_buttons: WindowButtons::Shown,
-        }
-    }
-
-    fn tips<'a>(
-        can_go_back: bool,
-        can_go_forward: bool,
-        update: &'a str,
-        sessions: &'a str,
-    ) -> Tips<'a> {
-        Tips {
-            can_go_back,
-            can_go_forward,
-            update,
-            sessions,
+            space: None,
         }
     }
 
     #[test]
-    fn the_sessions_button_is_always_there_and_grows_into_a_pill_of_its_words() {
-        let titles = [176.0; 12];
-        let closes = [false; 12];
+    fn the_space_switcher_comes_first_and_back_forward_and_the_tabs_follow_it() {
         let mut bar = TitleBar::default();
-        // With no text it is a bar button 8 pt inside the right end, its glyph centred.
-        let quiet = bar.lay_out(&shown(&titles, &closes, 0)).clone();
-        assert_eq!(quiet.sessions, Some(button(WIDTH - 34.0)));
-        assert_eq!(
-            quiet.sessions_glyph,
-            Some(Frame {
-                x: WIDTH - 34.0 + 6.0,
-                y: 14.0,
-                width: 14.0,
-                height: 14.0
-            })
-        );
-        assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Sessions);
-        // The button that starts a session sits left of it, across a 4 pt gap.
-        assert_eq!(quiet.start_session, Some(button(WIDTH - 34.0 - 30.0)));
-        assert_eq!(bar.hit(WIDTH - 50.0, 20.0), Control::StartSession);
-        assert_eq!(
-            bar.tooltip(
-                WIDTH - 20.0,
-                20.0,
-                &tips(false, false, "", "No agents running")
-            ),
-            Some((button(WIDTH - 34.0), "No agents running".to_owned()))
-        );
-        // Fully grown around 60 pt of text: 8 + 14 + 6 + 60 + 8 = 96, still ending 8 inside
-        // the bar. The tabs give up the 70 it grew by.
-        let pill = bar
+        let titles = [60.0];
+        let layout = bar
             .lay_out(&Shown {
-                sessions: SessionsShown {
-                    words: 60.0,
-                    grown: 1.0,
-                },
-                ..shown(&titles, &closes, 0)
+                space: Some(50.0),
+                ..shown(&titles, &[true], 0)
             })
             .clone();
-        assert_eq!(
-            pill.sessions,
-            Some(Frame {
-                x: 1272.0 - 96.0,
-                y: 8.0,
-                width: 96.0,
-                height: 26.0
-            })
-        );
-        assert_eq!(pill.sessions_glyph.expect("glyph").x, 1176.0 + 8.0);
-        assert_eq!(pill.sessions_words_x, 1176.0 + 8.0 + 14.0 + 6.0);
-        let room = |layout: &Layout| layout.tabs_view.expect("tabs").width;
-        assert!((room(&quiet) - room(&pill) - 70.0).abs() < 1e-9);
-        // Half grown, it and its glyph sit half way between.
-        let half = bar
+        // 28 before the name, the name, 4 and a 10 pt caret, 8 after: 100 wide from 86.
+        let space = layout.space.expect("a switcher");
+        assert_eq!((space.frame.x, space.frame.width), (86.0, 100.0));
+        assert_eq!((space.label_x, space.label_width), (114.0, 50.0));
+        assert_eq!(space.caret.x, 168.0);
+        assert_eq!(layout.back.expect("back").x, 192.0);
+        assert_eq!(layout.tabs_view.expect("a row").x, 248.0);
+        assert_eq!(bar.hit(100.0, 20.0), Control::Space);
+        assert_eq!(bar.hit(200.0, 20.0), Control::Back);
+        let tip = bar.tooltip(100.0, 20.0, &tips(false, false, ""));
+        assert_eq!(tip.map(|(_, words)| words).as_deref(), Some("Space"));
+        // A long name is cut to its room, so the tabs keep theirs.
+        let long = bar
             .lay_out(&Shown {
-                sessions: SessionsShown {
-                    words: 60.0,
-                    grown: 0.5,
-                },
-                ..shown(&titles, &closes, 0)
+                space: Some(400.0),
+                ..shown(&titles, &[true], 0)
             })
             .clone();
-        assert_eq!(half.sessions.expect("button").width, 61.0);
-        assert_eq!(half.sessions_glyph.expect("glyph").x, 1272.0 - 61.0 + 7.0);
-        // With its text gone it shrinks at the last text's width.
-        let shrinking = bar
-            .lay_out(&Shown {
-                sessions: SessionsShown {
-                    words: 0.0,
-                    grown: 0.5,
-                },
-                ..shown(&titles, &closes, 0)
-            })
-            .clone();
-        assert_eq!(shrinking.sessions, half.sessions);
-        // With an update waiting it sits left of the update button.
-        let beside = bar
-            .lay_out(&Shown {
-                update: true,
-                ..shown(&titles, &closes, 0)
-            })
-            .clone();
-        let update = beside.update.expect("update");
-        let sessions = beside.sessions.expect("button");
-        assert_eq!(sessions.x + sessions.width, update.x - 4.0);
-        assert_eq!(sessions.width, 26.0);
+        assert_eq!(long.space.expect("a switcher").frame.width, 170.0);
+        // With no drive open there is none, and Back starts where it did.
+        let none = bar.lay_out(&shown(&titles, &[true], 0)).clone();
+        assert_eq!((none.space, none.back.expect("back").x), (None, 86.0));
+    }
+
+    fn tips(can_go_back: bool, can_go_forward: bool, update: &str) -> Tips<'_> {
+        Tips {
+            can_go_back,
+            can_go_forward,
+            update,
+        }
     }
 
     #[test]
@@ -1091,7 +1020,6 @@ mod tests {
         let lefts: Vec<f64> = full.tabs.iter().map(|tab| tab.frame.x).collect();
         assert_eq!(lefts, [64.0, 142.0, 220.0]);
         assert_eq!(full.plus, Some(button(64.0 + 232.0 + 2.0)));
-        assert_eq!(full.sessions, beside.sessions, "the right end stays");
         assert_eq!(bar.hit(10.0, 20.0), Control::Back);
         assert_eq!(bar.hit(70.0, 20.0), Control::Tab(0));
         // A dragged tab takes its places from the row's new start.
@@ -1117,13 +1045,14 @@ mod tests {
                 ..shown(&titles, &closes, 0)
             })
             .clone();
-        // 1280 less 8 + 26 for the sessions button, 4 + 26 for the button that starts a
-        // session and 8 + 26 + 2 + 142, then 30 more for the update button and its 4 pt gap; the
-        // tabs shrink to fit.
+        // The row gives up 34 for the update button and the 8 pt before it; the tabs shrink to
+        // fit.
         assert!((without - 1038.0).abs() < 1e-9, "{without}");
-        assert!((with.tabs_view.expect("tabs").width - 1008.0).abs() < 1e-9);
+        assert!((with.tabs_view.expect("tabs").width - 1004.0).abs() < 1e-9);
         assert_eq!(with.update, Some(button(WIDTH - 34.0)));
-        assert_eq!(with.sessions, Some(button(WIDTH - 34.0 - 30.0)));
+        // "+" ends 8 pt before it.
+        let plus = with.plus.expect("plus");
+        assert_eq!(plus.x + plus.width, WIDTH - 34.0 - 8.0);
     }
 
     #[test]
@@ -1224,7 +1153,6 @@ mod tests {
         assert_eq!(bar.hit(300.0, 20.0), Control::Close(1));
         assert_eq!(bar.hit(325.0, 20.0), Control::Plus);
         assert_eq!(bar.hit(WIDTH - 20.0, 20.0), Control::Update);
-        assert_eq!(bar.hit(WIDTH - 50.0, 20.0), Control::Sessions);
         assert_eq!(bar.hit(600.0, 20.0), Control::Bar);
         assert_eq!(
             bar.hit(150.0, 2.0),
@@ -1260,26 +1188,26 @@ mod tests {
         let mut bar = TitleBar::default();
         bar.lay_out(&shown(&[40.0], &[false], 0));
         assert_eq!(
-            bar.tooltip(345.0 - 120.0, 20.0, &tips(false, false, "", "")),
+            bar.tooltip(345.0 - 120.0, 20.0, &tips(false, false, "")),
             Some((button(142.0 + 76.0 + 2.0), NEW_TAB.to_owned()))
         );
         assert_eq!(
-            bar.tooltip(90.0, 20.0, &tips(false, true, "", "")),
+            bar.tooltip(90.0, 20.0, &tips(false, true, "")),
             None,
             "Back goes nowhere"
         );
         assert_eq!(
-            bar.tooltip(90.0, 20.0, &tips(true, false, "", ""))
+            bar.tooltip(90.0, 20.0, &tips(true, false, ""))
                 .map(|(_, words)| words),
             Some(BACK.to_owned())
         );
         assert_eq!(
-            bar.tooltip(120.0, 20.0, &tips(true, true, "", ""))
+            bar.tooltip(120.0, 20.0, &tips(true, true, ""))
                 .map(|(_, words)| words),
             Some(FORWARD.to_owned())
         );
         assert_eq!(
-            bar.tooltip(150.0, 20.0, &tips(true, true, "", "")),
+            bar.tooltip(150.0, 20.0, &tips(true, true, "")),
             None,
             "a tab says nothing"
         );

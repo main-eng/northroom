@@ -28,6 +28,8 @@ pub struct Details {
     frame: Bounds<Pixels>,
     /// The file shown (`nr_details_load`), its glyph, and what the pane shows of it.
     id: String,
+    /// The file's size and when it was last written, as last loaded.
+    written: Option<(u64, Option<std::time::SystemTime>)>,
     glyph: Option<Glyph>,
     shows: NrDetailsShows,
     /// The file plays in the core's preview, with the player at the media's place.
@@ -45,6 +47,7 @@ impl Details {
             focus: cx.focus_handle(),
             frame: Bounds::default(),
             id: String::new(),
+            written: None,
             glyph: None,
             shows: NrDetailsShows::Glyph,
             plays: false,
@@ -135,8 +138,17 @@ impl Screen for Details {
             return;
         }
         let id = text(&loaded.id);
-        if id != self.id {
-            // A different file: stop the current one before the next opens.
+        // The same file written since it was last read (turned, or changed by an agent) is
+        // read again, as a different file is.
+        let written = std::fs::metadata(text(&loaded.path))
+            .ok()
+            .map(|stat| (stat.len(), stat.modified().ok()));
+        let rewritten = id == self.id && written != self.written;
+        if rewritten {
+            thumbs::forget(&id);
+        }
+        if id != self.id || rewritten {
+            // Stop the current one before the next opens.
             self.player = None;
             if loaded.plays {
                 let (path, video, bytes) = (
@@ -146,11 +158,12 @@ impl Screen for Details {
                 );
                 self.player = Some(cx.new(|cx| Player::open(&path, video, bytes, window, cx)));
                 // Opened from its card's play button, so it plays at once.
-                if nr_opened_takes_play() {
+                if id != self.id && nr_opened_takes_play() {
                     nr_preview_play();
                 }
             }
         }
+        self.written = written;
         self.id = id;
         self.glyph = icons::named(&text(&loaded.glyph));
         self.shows = loaded.shows;

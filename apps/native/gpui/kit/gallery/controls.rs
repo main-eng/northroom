@@ -312,6 +312,7 @@ impl Stage {
             f64::from(WINDOW.0),
             f64::from(WINDOW.1),
             false,
+            northroom_core::window::SIDEBAR_WIDTH,
             NrOpenedViewKind::None,
             true,
         )

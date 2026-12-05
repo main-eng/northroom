@@ -309,6 +309,269 @@ impl<'a> ZipArchive<'a> {
     }
 }
 
+// --- Replacing one entry ---------------------------------------------------------------------
+
+/// Where the end-of-archive record starts.
+fn end_record(bytes: &[u8]) -> Result<usize> {
+    let earliest = bytes
+        .len()
+        .saturating_sub(END_RECORD_BYTES + END_RECORD_MAX_COMMENT_BYTES);
+    (bytes.len() >= END_RECORD_BYTES)
+        .then(|| {
+            (earliest..=bytes.len() - END_RECORD_BYTES)
+                .rev()
+                .find(|&at| u32_at(bytes, at) == END_SIGNATURE as usize)
+        })
+        .flatten()
+        .ok_or_else(|| PackageError("Not a zip archive: it has no end-of-archive record.".into()))
+}
+
+/// The zip `bytes` with the entry `name` holding `data` instead, deflated. Every other entry's
+/// bytes stay as they were, header and data alike; only where they sit is written again (the
+/// index's offsets). Refused when the entry is missing, encrypted or listed twice, and for an
+/// archive whose entries the index does not place.
+pub fn with_entry_replaced(bytes: &[u8], name: &str, data: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let end = end_record(bytes)?;
+    let (count, directory) = ZipArchive::directory(bytes)?;
+    // Each index record: where it starts, how long it is, its name and its entry's offset.
+    let mut records = Vec::with_capacity(count);
+    let mut at = directory;
+    for index in 0..count {
+        if at + CENTRAL_HEADER_BYTES > end || u32_at(bytes, at) != CENTRAL_HEADER_SIGNATURE as usize
+        {
+            return fail(format!("The zip index is damaged at entry {index}."));
+        }
+        let name_length = u16_at(bytes, at + 28);
+        let length =
+            CENTRAL_HEADER_BYTES + name_length + u16_at(bytes, at + 30) + u16_at(bytes, at + 32);
+        if at + length > end {
+            return fail(format!("The zip index is damaged at entry {index}."));
+        }
+        let entry = &bytes[at + CENTRAL_HEADER_BYTES..at + CENTRAL_HEADER_BYTES + name_length];
+        records.push((at, length, entry, u32_at(bytes, at + 42)));
+        at += length;
+    }
+    let mut named = records
+        .iter()
+        .filter(|(_, _, entry, _)| *entry == name.as_bytes());
+    let (Some(&(record, _, entry_name, offset)), None) = (named.next(), named.next()) else {
+        return fail(format!(
+            "The zip does not hold exactly one entry \"{name}\"."
+        ));
+    };
+    if u16_at(bytes, record + 8) & 1 != 0 {
+        return fail(format!("The zip entry \"{name}\" is encrypted."));
+    }
+    // The entry runs to the next entry's header, or to the index: that takes in whatever
+    // follows its data (a data descriptor).
+    let region_end = records
+        .iter()
+        .map(|(_, _, _, other)| *other)
+        .filter(|other| *other > offset)
+        .min()
+        .unwrap_or(directory);
+    if offset + LOCAL_HEADER_BYTES > region_end
+        || region_end > directory
+        || u32_at(bytes, offset) != LOCAL_HEADER_SIGNATURE as usize
+    {
+        return fail(format!(
+            "The zip entry \"{name}\" does not start where the index says."
+        ));
+    }
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    let written =
+        |error: std::io::Error| PackageError(format!("The entry was not packed ({error})."));
+    encoder.write_all(data).map_err(written)?;
+    let packed = encoder.finish().map_err(written)?;
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    let (Ok(packed_size), Ok(size)) = (u32::try_from(packed.len()), u32::try_from(data.len()))
+    else {
+        return too_large();
+    };
+    // Sizes are in the header, so no data descriptor follows (flag bit 3).
+    let flags = (u16_at(bytes, offset + 6) as u16) & !0x0008;
+    let method = 8u16;
+    let mut out = Vec::with_capacity(bytes.len() + packed.len());
+    out.extend_from_slice(&bytes[..offset + 6]);
+    out.extend_from_slice(&flags.to_le_bytes());
+    out.extend_from_slice(&method.to_le_bytes());
+    out.extend_from_slice(&bytes[offset + 10..offset + 14]);
+    out.extend_from_slice(&crc.sum().to_le_bytes());
+    out.extend_from_slice(&packed_size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(entry_name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(entry_name);
+    out.extend_from_slice(&packed);
+    let moved = out.len() as i64 - region_end as i64;
+    out.extend_from_slice(&bytes[region_end..directory]);
+    let shifted = |offset: usize| {
+        u32::try_from(offset as i64 + moved)
+            .map_err(|_| PackageError("The zip is too large.".into()))
+    };
+    for (at, length, _, other) in &records {
+        let start = out.len();
+        out.extend_from_slice(&bytes[*at..at + length]);
+        if *at == record {
+            out[start + 8..start + 10].copy_from_slice(&flags.to_le_bytes());
+            out[start + 10..start + 12].copy_from_slice(&method.to_le_bytes());
+            out[start + 16..start + 20].copy_from_slice(&crc.sum().to_le_bytes());
+            out[start + 20..start + 24].copy_from_slice(&packed_size.to_le_bytes());
+            out[start + 24..start + 28].copy_from_slice(&size.to_le_bytes());
+        }
+        if *other > offset {
+            out[start + 42..start + 46].copy_from_slice(&shifted(*other)?.to_le_bytes());
+        }
+    }
+    // Whatever sits between the index and the end record, then the record pointing at the
+    // index where it now is.
+    let tail = out.len();
+    out.extend_from_slice(&bytes[at..]);
+    let record_at = tail + (end - at);
+    out[record_at + 16..record_at + 20].copy_from_slice(&shifted(directory)?.to_le_bytes());
+    Ok(out)
+}
+
+/// The extra field that holds an entry's name again, in UTF-8, with a check of the name it
+/// stands for.
+const UNICODE_PATH_FIELD: usize = 0x7075;
+/// The flag that says an entry's name is UTF-8.
+const UTF8_NAMES: usize = 0x0800;
+
+/// Whether the extra fields `extra` of an entry hold its name again.
+fn names_again(extra: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 4 <= extra.len() {
+        if u16_at(extra, at) == UNICODE_PATH_FIELD {
+            return true;
+        }
+        at += 4 + u16_at(extra, at + 2);
+    }
+    false
+}
+
+/// Whether `name` can name a file in an archive: a path of plain names, with no folder left
+/// by `..`, that every reader reads the same.
+fn is_entry_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= usize::from(u16::MAX)
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The zip `bytes` with the entry `name` named `renamed` instead. Every entry's data and every
+/// other entry's header stay as they were; only where they sit is written again (the index's
+/// offsets and length). Refused when the entry is missing or listed twice, when `renamed` is
+/// taken or is not a name every reader reads the same (`is_entry_name`; a name past ASCII
+/// only in an archive that says its names are UTF-8), when the entry holds its name a second
+/// time (`UNICODE_PATH_FIELD`), and for a signed archive, whose signatures name its files.
+pub fn with_entry_renamed(bytes: &[u8], name: &str, renamed: &str) -> Result<Vec<u8>> {
+    let end = end_record(bytes)?;
+    let (count, directory) = ZipArchive::directory(bytes)?;
+    let mut records = Vec::with_capacity(count);
+    let mut at = directory;
+    for index in 0..count {
+        if at + CENTRAL_HEADER_BYTES > end || u32_at(bytes, at) != CENTRAL_HEADER_SIGNATURE as usize
+        {
+            return fail(format!("The zip index is damaged at entry {index}."));
+        }
+        let name_length = u16_at(bytes, at + 28);
+        let length =
+            CENTRAL_HEADER_BYTES + name_length + u16_at(bytes, at + 30) + u16_at(bytes, at + 32);
+        if at + length > end {
+            return fail(format!("The zip index is damaged at entry {index}."));
+        }
+        let entry = &bytes[at + CENTRAL_HEADER_BYTES..at + CENTRAL_HEADER_BYTES + name_length];
+        records.push((at, length, entry, u32_at(bytes, at + 42)));
+        at += length;
+    }
+    let mut named = records
+        .iter()
+        .filter(|(_, _, entry, _)| *entry == name.as_bytes());
+    let (Some(&(record, length, _, offset)), None) = (named.next(), named.next()) else {
+        return fail(format!(
+            "The zip does not hold exactly one entry \"{name}\"."
+        ));
+    };
+    let signed = records.iter().any(|(_, _, entry, _)| {
+        let entry = String::from_utf8_lossy(entry).to_ascii_uppercase();
+        entry.starts_with("META-INF/")
+            && [".SF", ".RSA", ".DSA", ".EC"]
+                .iter()
+                .any(|ending| entry.ends_with(ending))
+    });
+    let taken = records
+        .iter()
+        .any(|(_, _, entry, _)| *entry == renamed.as_bytes());
+    let old = name.len();
+    let local_end = offset + LOCAL_HEADER_BYTES + old;
+    if local_end > directory
+        || u32_at(bytes, offset) != LOCAL_HEADER_SIGNATURE as usize
+        || u16_at(bytes, offset + 26) != old
+        || &bytes[offset + LOCAL_HEADER_BYTES..local_end] != name.as_bytes()
+    {
+        return fail(format!(
+            "The zip entry \"{name}\" does not start where the index says."
+        ));
+    }
+    let local_extra = bytes
+        .get(local_end..local_end + u16_at(bytes, offset + 28))
+        .unwrap_or(&[]);
+    let central_extra_at = record + CENTRAL_HEADER_BYTES + old;
+    let central_extra = &bytes[central_extra_at..central_extra_at + u16_at(bytes, record + 30)];
+    let utf8 = u16_at(bytes, record + 8) & u16_at(bytes, offset + 6) & UTF8_NAMES != 0;
+    let readable = is_entry_name(renamed)
+        && !renamed.ends_with('/')
+        && (renamed.is_ascii() || utf8)
+        && !names_again(local_extra)
+        && !names_again(central_extra);
+    if signed || taken || !readable {
+        return fail(format!("The zip entry cannot be named \"{renamed}\"."));
+    }
+    let length_bytes = (renamed.len() as u16).to_le_bytes();
+    let moved = renamed.len() as i64 - old as i64;
+    let shifted = |offset: usize| {
+        u32::try_from(offset as i64 + moved)
+            .map_err(|_| PackageError("The zip is too large.".into()))
+    };
+    let mut out = Vec::with_capacity(bytes.len() + renamed.len() * 2);
+    out.extend_from_slice(&bytes[..offset + 26]);
+    out.extend_from_slice(&length_bytes);
+    out.extend_from_slice(&bytes[offset + 28..offset + LOCAL_HEADER_BYTES]);
+    out.extend_from_slice(renamed.as_bytes());
+    out.extend_from_slice(&bytes[local_end..directory]);
+    for (at, other_length, _, other) in &records {
+        let start = out.len();
+        if *at == record {
+            out.extend_from_slice(&bytes[*at..at + 28]);
+            out.extend_from_slice(&length_bytes);
+            out.extend_from_slice(&bytes[at + 30..at + CENTRAL_HEADER_BYTES]);
+            out.extend_from_slice(renamed.as_bytes());
+            out.extend_from_slice(&bytes[central_extra_at..at + length]);
+        } else {
+            out.extend_from_slice(&bytes[*at..at + other_length]);
+        }
+        if *other > offset {
+            out[start + 42..start + 46].copy_from_slice(&shifted(*other)?.to_le_bytes());
+        }
+    }
+    // Whatever sits between the index and the end record, then the record, which says how
+    // long the index now is and where.
+    let tail = out.len();
+    out.extend_from_slice(&bytes[at..]);
+    let record_at = tail + (end - at);
+    let index_length = shifted(u32_at(bytes, end + 12))?;
+    out[record_at + 12..record_at + 16].copy_from_slice(&index_length.to_le_bytes());
+    out[record_at + 16..record_at + 20].copy_from_slice(&shifted(directory)?.to_le_bytes());
+    Ok(out)
+}
+
 // --- White space -----------------------------------------------------------------------------
 
 /// JavaScript's white space and line terminators, as `trim` and `\s` match them.
@@ -343,6 +606,94 @@ pub struct XmlElement {
     /// For each child, how much of `text` came before it, in bytes: where the child sits among
     /// the text (`pieces`).
     text_before: Vec<usize>,
+    /// The bytes of the source between its tags. Empty for an element closed in its own tag.
+    pub(crate) inside: std::ops::Range<usize>,
+    /// Each stretch of character data the source holds directly in the element, for a change
+    /// to its text to be made in place (`deck::edit`).
+    stretches: Vec<Stretch>,
+}
+
+/// A stretch of character data: where its text starts in its element's `text` and how long
+/// it is there, and its bytes of the source, which may spell some characters as entities.
+#[derive(Clone, Debug, PartialEq)]
+struct Stretch {
+    start: usize,
+    length: usize,
+    source: std::ops::Range<usize>,
+}
+
+impl XmlElement {
+    /// Whether `other` is this tree with one thing changed: the stretch of character data at
+    /// bytes `at` of this tree's source says `text`.
+    pub(crate) fn differs_only_in_text(
+        &self,
+        other: &Self,
+        at: &std::ops::Range<usize>,
+        text: &str,
+    ) -> bool {
+        let same_content = match self.stretches.iter().find(|stretch| stretch.source == *at) {
+            None => other.text == self.text && other.text_before == self.text_before,
+            Some(stretch) => {
+                let end = stretch.start + stretch.length;
+                let said = [&self.text[..stretch.start], text, &self.text[end..]].concat();
+                // Children after the stretch have that much more or less text before them.
+                let moved = self.text_before.iter().map(|before| {
+                    if *before >= end {
+                        before - stretch.length + text.len()
+                    } else {
+                        *before
+                    }
+                });
+                other.text == said && other.text_before.iter().copied().eq(moved)
+            }
+        };
+        same_content
+            && self.name == other.name
+            && self.attributes == other.attributes
+            && self.children.len() == other.children.len()
+            && self
+                .children
+                .iter()
+                .zip(&other.children)
+                .all(|(one, another)| one.differs_only_in_text(another, at, text))
+    }
+
+    /// The bytes of the source that are this element's text, when it holds one stretch of
+    /// character data and nothing else.
+    pub(crate) fn only_text(&self) -> Option<std::ops::Range<usize>> {
+        match (self.children.is_empty(), self.stretches.as_slice()) {
+            (true, [stretch]) => Some(stretch.source.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether a stretch of character data at bytes `at` of the source is in this tree.
+    pub(crate) fn holds_text_at(&self, at: &std::ops::Range<usize>) -> bool {
+        self.stretches.iter().any(|stretch| stretch.source == *at)
+            || self.children.iter().any(|child| child.holds_text_at(at))
+    }
+
+    /// The element's text and children in document order (`pieces`), each stretch of text
+    /// with its bytes of the source when it stands there as one stretch.
+    pub(crate) fn placed_pieces(&self) -> Vec<(Piece<'_>, Option<std::ops::Range<usize>>)> {
+        let base = self.text.as_ptr() as usize;
+        self.pieces()
+            .into_iter()
+            .map(|piece| {
+                let Piece::Text(text) = piece else {
+                    return (piece, None);
+                };
+                // A piece is a slice of this element's text.
+                let start = text.as_ptr() as usize - base;
+                let source = self
+                    .stretches
+                    .iter()
+                    .find(|stretch| stretch.start == start && stretch.length == text.len())
+                    .map(|stretch| stretch.source.clone());
+                (piece, source)
+            })
+            .collect()
+    }
 }
 
 /// One piece of an element's content, in document order.
@@ -451,7 +802,7 @@ fn named_entity(name: &str) -> Option<&'static str> {
 
 /// Decodes the five predefined entities and numeric references; unknown entities stay as
 /// written. A reference past U+10FFFF aborts the read, as `String.fromCodePoint` throws.
-fn decode_entities(text: &str) -> Result<String> {
+pub(crate) fn decode_entities(text: &str) -> Result<String> {
     if !text.contains('&') {
         return Ok(text.to_owned());
     }
@@ -605,9 +956,15 @@ impl XmlParser<'_> {
     }
 
     /// Decodes text between tags into the open element; text outside any element is dropped.
-    fn add_text(&mut self, text: &str) -> Result<()> {
+    fn add_text(&mut self, text: &str, at: usize) -> Result<()> {
         if let Some(parent) = self.open.last_mut() {
-            parent.text.push_str(&decode_entities(text)?);
+            let decoded = decode_entities(text)?;
+            parent.stretches.push(Stretch {
+                start: parent.text.len(),
+                length: decoded.len(),
+                source: at..at + text.len(),
+            });
+            parent.text.push_str(&decoded);
         }
         Ok(())
     }
@@ -647,9 +1004,10 @@ impl XmlParser<'_> {
     fn close_element(&mut self, tag_start: usize, tag_end: usize) -> Result<()> {
         let name = remove_prefix(js_trim(&self.source[(tag_start + 2).min(tag_end)..tag_end]));
         let closed = self.open.pop();
-        let Some(closed) = closed.filter(|closed| closed.name == name) else {
+        let Some(mut closed) = closed.filter(|closed| closed.name == name) else {
             return fail(format!("Unexpected </{name}> at offset {tag_start}."));
         };
+        closed.inside.end = tag_start;
         self.place(closed);
         Ok(())
     }
@@ -670,6 +1028,8 @@ impl XmlParser<'_> {
             children: Vec::new(),
             text: String::new(),
             text_before: Vec::new(),
+            inside: tag_end + 1..tag_end + 1,
+            stretches: Vec::new(),
         };
         if self_closing {
             self.place(element);
@@ -697,7 +1057,7 @@ pub fn parse_xml(source: &str) -> Result<XmlElement> {
             break;
         };
         if tag_start > offset {
-            parser.add_text(&source[offset..tag_start])?;
+            parser.add_text(&source[offset..tag_start], offset)?;
         }
         offset = parser.read_markup(tag_start)?;
     }
@@ -816,7 +1176,7 @@ pub(crate) fn find_relationship<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The decoder rejects a truncated stream, trailing junk, the reserved block type, a stored
@@ -838,6 +1198,151 @@ mod tests {
         // A fixed block opening with a length-3 match at distance 1, before any output.
         assert!(inflate(&[0x03, 0x02, 0x00], 100).is_err());
         assert!(inflate(&[], 100).is_err());
+    }
+
+    /// A zip of stored entries, each with a data descriptor after its data when `described`.
+    pub(crate) fn zip_of(entries: &[(&str, &[u8])], described: bool) -> Vec<u8> {
+        let (mut out, mut index) = (Vec::new(), Vec::new());
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let mut crc = flate2::Crc::new();
+            crc.update(data);
+            let size = data.len() as u32;
+            let flags: u16 = if described { 8 } else { 0 };
+            let sizes = |crc: u32, size: u32| {
+                [crc.to_le_bytes(), size.to_le_bytes(), size.to_le_bytes()].concat()
+            };
+            out.extend(LOCAL_HEADER_SIGNATURE.to_le_bytes());
+            out.extend([20, 0]);
+            out.extend(flags.to_le_bytes());
+            out.extend([0; 6]);
+            out.extend(if described {
+                sizes(0, 0)
+            } else {
+                sizes(crc.sum(), size)
+            });
+            out.extend((name.len() as u16).to_le_bytes());
+            out.extend([0, 0]);
+            out.extend(name.as_bytes());
+            out.extend(*data);
+            if described {
+                out.extend(sizes(crc.sum(), size));
+            }
+            index.extend(CENTRAL_HEADER_SIGNATURE.to_le_bytes());
+            index.extend([20, 0, 20, 0]);
+            index.extend(flags.to_le_bytes());
+            index.extend([0; 6]);
+            index.extend(sizes(crc.sum(), size));
+            index.extend((name.len() as u16).to_le_bytes());
+            index.extend([0; 12]);
+            index.extend(offset.to_le_bytes());
+            index.extend(name.as_bytes());
+        }
+        let directory = out.len() as u32;
+        let count = entries.len() as u16;
+        out.extend(&index);
+        out.extend(END_SIGNATURE.to_le_bytes());
+        out.extend([0; 4]);
+        out.extend(count.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend((index.len() as u32).to_le_bytes());
+        out.extend(directory.to_le_bytes());
+        out.extend([0, 0]);
+        out
+    }
+
+    #[test]
+    fn replacing_an_entry_leaves_every_other_entry_as_it_was() {
+        let entries: [(&str, &[u8]); 3] = [
+            ("a.xml", b"first"),
+            ("b.xml", b"second"),
+            ("c.xml", b"third"),
+        ];
+        for described in [false, true] {
+            let zip = zip_of(&entries, described);
+            for (name, _) in entries {
+                let changed =
+                    with_entry_replaced(&zip, name, b"something much longer than before").unwrap();
+                let (before, after) = (
+                    ZipArchive::open(&zip).unwrap(),
+                    ZipArchive::open(&changed).unwrap(),
+                );
+                assert!(before.entry_names().eq(after.entry_names()));
+                for (other, data) in entries {
+                    let read = after.read_entry(other, 1000).unwrap().unwrap();
+                    if other == name {
+                        assert_eq!(read, b"something much longer than before");
+                    } else {
+                        assert_eq!(read, data);
+                        assert_eq!(
+                            before.raw_entry(other).unwrap(),
+                            after.raw_entry(other).unwrap()
+                        );
+                    }
+                }
+                // Replacing it back gives a zip that reads as the first did.
+                let back = with_entry_replaced(
+                    &changed,
+                    name,
+                    entries.iter().find(|(known, _)| *known == name).unwrap().1,
+                )
+                .unwrap();
+                let back = ZipArchive::open(&back).unwrap();
+                for (other, data) in entries {
+                    assert_eq!(back.read_entry(other, 1000).unwrap().unwrap(), data);
+                }
+            }
+        }
+        let zip = zip_of(&entries, false);
+        assert!(with_entry_replaced(&zip, "missing.xml", b"x").is_err());
+        let twice = zip_of(&[("a.xml", b"one"), ("a.xml", b"two")], false);
+        assert!(with_entry_replaced(&twice, "a.xml", b"x").is_err());
+        assert!(with_entry_renamed(&twice, "a.xml", "b.xml").is_err());
+    }
+
+    #[test]
+    fn renaming_an_entry_keeps_every_entrys_data_and_goes_back_exactly() {
+        let entries: [(&str, &[u8]); 3] = [
+            ("first.txt", b"one"),
+            ("notes/second.txt", b"two two"),
+            ("third.txt", b"three"),
+        ];
+        for described in [false, true] {
+            let zip = zip_of(&entries, described);
+            for (name, renamed) in [
+                ("first.txt", "a-much-longer-name.txt"),
+                ("notes/second.txt", "s.txt"),
+                ("third.txt", "notes/third.txt"),
+            ] {
+                let changed = with_entry_renamed(&zip, name, renamed).expect("renamed");
+                let archive = ZipArchive::open(&changed).expect("a zip");
+                for (other, data) in entries {
+                    let now = if other == name { renamed } else { other };
+                    assert_eq!(archive.read_entry(now, 64).unwrap().as_deref(), Some(data));
+                }
+                assert_eq!(archive.read_entry(name, 64).unwrap(), None);
+                assert_eq!(with_entry_renamed(&changed, renamed, name).unwrap(), zip);
+            }
+            // A name that is taken, leaves the archive, is a folder, or is not ASCII in an
+            // archive that does not say its names are UTF-8.
+            for refused in [
+                "third.txt",
+                "../out.txt",
+                "/root.txt",
+                "folder/",
+                "",
+                "a\\b",
+                "né.txt",
+            ] {
+                assert!(
+                    with_entry_renamed(&zip, "first.txt", refused).is_err(),
+                    "{refused}"
+                );
+            }
+        }
+        let signed = zip_of(&[("a.txt", b"a"), ("META-INF/CERT.SF", b"s")], false);
+        assert!(with_entry_renamed(&signed, "a.txt", "b.txt").is_err());
+        assert!(with_entry_replaced(b"not a zip", "a.xml", b"x").is_err());
     }
 
     #[test]

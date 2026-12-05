@@ -1,8 +1,12 @@
-//! The sidebar: the drive as a tree (`kit::lists::list`) with the sessions list under it
-//! (`kit::lists::sessions`). A folder opens in place under its row, and the file selected shows
-//! beside the sidebar. The tree ends where the sessions list starts. Dragging the line between
-//! them moves it (`window::sessions_share_dragged`), kept for the drive; a double click puts it
-//! back.
+//! The sidebar: the space shown (a folder at the top of the drive, or the whole drive, chosen
+//! in the title bar) as a tree (`kit::lists::list`) with the sessions list under it
+//! (`kit::lists::sessions`), which starts a session and lists the open ones, the recent
+//! conversations and the paired computers. A folder opens in place under its row, and the file
+//! selected shows beside the sidebar. The tree ends where the sessions list starts. Dragging
+//! the line between them moves it (`window::sessions_share_dragged`), so the list takes more of
+//! the sidebar than its rows or less; a double click makes it as tall as its rows again.
+//! Dragging the sidebar's right edge makes it wider or narrower (`window::sidebar_width`); a
+//! double click puts it back. Both are kept for the drive.
 //!
 //! Kit owns the rows, scrollers, rename field and drags; the core decides what presses, keys,
 //! drags and renames do. This screen places the two in the window and turns their requests
@@ -24,14 +28,25 @@ use std::rc::Rc;
 
 /// How far either side of the line above the sessions list a press takes hold of it.
 const LINE_REACH: f32 = 3.0;
+/// How far inside the sidebar's right edge, and past it, a press takes hold of the edge.
+const EDGE_REACH: (f32, f32) = (4.0, 3.0);
+
+/// What a drag in the sidebar moves, with how far from it the pointer pressed.
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    /// The line above the sessions list, pressed this far below it.
+    Line(f32),
+    /// The sidebar's right edge, pressed this far right of it.
+    Edge(f32),
+}
 
 pub struct Sidebar {
     pub tree: Entity<List>,
     sessions: Entity<Sessions>,
     /// The sidebar's window frame.
     frame: Bounds<Pixels>,
-    /// How far below the line above the sessions list it was pressed, while it is dragged.
-    dragging: Option<f32>,
+    /// What is being dragged: the line above the sessions list, or the sidebar's edge.
+    dragging: Option<Drag>,
     _events: [Subscription; 2],
 }
 
@@ -54,10 +69,10 @@ impl Sidebar {
         }
     }
 
-    /// Reads the open sessions again (`listed_sessions`). The tree is placed again, since the
-    /// list's height follows its rows.
+    /// Reads the sessions list's rows again (`listed_rows`). The tree is placed again, since
+    /// the list's height follows its rows.
     pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
-        let listed = listed_sessions();
+        let listed = listed_rows();
         self.sessions.update(cx, |list, cx| list.show(listed, cx));
         self.place_parts(cx);
     }
@@ -76,7 +91,8 @@ impl Sidebar {
         true
     }
 
-    /// The tree's frame, and under it the frame of the sessions list when it has rows.
+    /// The tree's frame, and under it the frame of the sessions list once the sidebar is
+    /// placed.
     fn frames(&self, cx: &App) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
         let (left, top) = (
             f32::from(self.frame.origin.x),
@@ -104,41 +120,77 @@ impl Sidebar {
         Some(frame(
             f32::from(under.origin.x),
             f32::from(under.origin.y) - LINE_REACH,
-            f32::from(under.size.width) - 1.0,
+            f32::from(under.size.width) - EDGE_REACH.0,
             2.0 * LINE_REACH,
         ))
     }
 
-    /// A press on the line: takes hold of it, or with a double click puts it back where it
-    /// starts.
+    /// The sidebar's right edge that a drag moves, down the whole sidebar.
+    fn edge(&self) -> Bounds<Pixels> {
+        let right = f32::from(self.frame.origin.x + self.frame.size.width);
+        frame(
+            right - EDGE_REACH.0,
+            f32::from(self.frame.origin.y),
+            EDGE_REACH.0 + EDGE_REACH.1,
+            f32::from(self.frame.size.height),
+        )
+    }
+
+    /// A press on the edge: takes hold of it, or with a double click puts the sidebar back to
+    /// the width it starts with.
+    fn press_edge(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.click_count == 2 {
+            self.dragging = None;
+            nr_set_sidebar_width(northroom_core::window::SIDEBAR_WIDTH, true);
+        } else {
+            let right = self.frame.origin.x + self.frame.size.width;
+            self.dragging = Some(Drag::Edge(f32::from(event.position.x - right)));
+        }
+        cx.notify();
+    }
+
+    /// A press on the line: takes hold of it, or with a double click makes the list as tall
+    /// as its rows again.
     fn press_line(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if event.click_count == 2 {
             self.dragging = None;
-            set_sessions_share(northroom_core::window::SESSIONS_SHARE, true);
+            set_sessions_share(None, true);
         } else if let Some(under) = self.frames(cx).1 {
-            self.dragging = Some(f32::from(event.position.y - under.origin.y));
+            self.dragging = Some(Drag::Line(f32::from(event.position.y - under.origin.y)));
         }
         self.place_parts(cx);
         cx.notify();
     }
 
-    /// Moves the line being dragged to the pointer at `at`, and keeps where it is when let go
-    /// (`done`).
-    fn drag_line(&mut self, at: Point<Pixels>, done: bool, cx: &mut Context<Self>) {
-        let Some(grab) = self.dragging else {
+    /// Moves what is being dragged to the pointer at `at`, and keeps where it is when let go
+    /// (`done`). The window lays the sidebar out again at its new width.
+    fn drag(&mut self, at: Point<Pixels>, done: bool, window: &Window, cx: &mut Context<Self>) {
+        let Some(dragging) = self.dragging else {
             return;
         };
         if done {
             self.dragging = None;
         }
-        let tall = f32::from(self.frame.size.height);
-        let foot = f32::from(self.frame.origin.y) + tall;
-        let share = self
-            .sessions
-            .read(cx)
-            .dragged_share(foot - (f32::from(at.y) - grab), tall);
-        set_sessions_share(share, done);
-        self.place_parts(cx);
+        match dragging {
+            Drag::Line(grab) => {
+                let tall = f32::from(self.frame.size.height);
+                let foot = f32::from(self.frame.origin.y) + tall;
+                let share = self
+                    .sessions
+                    .read(cx)
+                    .dragged_share(foot - (f32::from(at.y) - grab), tall);
+                set_sessions_share(Some(share), done);
+                self.place_parts(cx);
+            }
+            Drag::Edge(grab) => {
+                let asked = f32::from(at.x - self.frame.origin.x) - grab;
+                let width = northroom_core::window::sidebar_width(
+                    f64::from(asked),
+                    f64::from(window.viewport_size().width),
+                );
+                nr_set_sidebar_width(width, done);
+            }
+        }
         cx.notify();
     }
 
@@ -146,6 +198,7 @@ impl Sidebar {
         match event {
             sessions::Event::Shown => cx.emit(Ask::Changed),
             sessions::Event::Said(said) => cx.emit(Ask::Said(said.clone())),
+            sessions::Event::Start { choose, at } => self.start_session(*choose, *at, cx),
             // A row's menu runs its entries as the sessions menu's.
             sessions::Event::Menu { files, at } => {
                 let files = files.clone();
@@ -158,6 +211,28 @@ impl Sidebar {
                 });
             }
         }
+    }
+
+    /// A press at `at` on the row that starts a session: one starts with what was started
+    /// last. A right click (`choose`) lists what it can start instead, as does a press before
+    /// anything was started, when there is nothing to start again. The core rebuilds the menu
+    /// on every opening, so it follows the settings file.
+    fn start_session(&mut self, choose: bool, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if choose || nr_start_session_asks() {
+            let again: kit::menu::Again = Rc::new(|_| menu_start_session());
+            cx.emit(Ask::Menu {
+                which: NrMenu::StartSession,
+                again,
+                at,
+                below: false,
+            });
+            return;
+        }
+        let entry = c(northroom_core::menus::START_TERMINAL_ENTRY);
+        // SAFETY: a NUL-terminated string.
+        let effect = unsafe { nr_menu_run(NrMenu::Bar, entry.as_ptr()) };
+        cx.emit(Ask::Said(kit::lists::rename::Said::of(&effect)));
+        cx.emit(Ask::Changed);
     }
 
     fn tree_event(
@@ -177,9 +252,15 @@ impl Sidebar {
         }
     }
 
-    /// Shows the up-down cursor over the line above the sessions list, takes hold of it when
-    /// pressed, and follows the pointer anywhere in the window until it is let go.
-    fn listen_line(sidebar: &Entity<Self>, line: Option<Hitbox>, window: &mut Window, cx: &App) {
+    /// Shows the up-down cursor over the line above the sessions list and the left-right one
+    /// over the sidebar's edge, takes hold of either when pressed, and follows the pointer
+    /// anywhere in the window until it is let go.
+    fn listen_drags(
+        sidebar: &Entity<Self>,
+        (line, edge): (Option<Hitbox>, Hitbox),
+        window: &mut Window,
+        cx: &App,
+    ) {
         if let Some(hitbox) = line {
             window.set_cursor_style(CursorStyle::ResizeUpDown, &hitbox);
             let sidebar = sidebar.clone();
@@ -190,14 +271,26 @@ impl Sidebar {
                 }
             });
         }
-        if sidebar.read(cx).dragging.is_none() {
+        window.set_cursor_style(CursorStyle::ResizeLeftRight, &edge);
+        let pressed = sidebar.clone();
+        on_bubble(window, move |event: &MouseDownEvent, window, cx| {
+            if event.button == MouseButton::Left && edge.is_hovered(window) {
+                pressed.update(cx, |sidebar, cx| sidebar.press_edge(event, cx));
+                window.refresh();
+                cx.stop_propagation();
+            }
+        });
+        let Some(dragging) = sidebar.read(cx).dragging else {
             return;
-        }
-        window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+        };
+        window.set_window_cursor_style(match dragging {
+            Drag::Line(_) => CursorStyle::ResizeUpDown,
+            Drag::Edge(_) => CursorStyle::ResizeLeftRight,
+        });
         let moving = sidebar.clone();
         on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
             moving.update(cx, |sidebar, cx| {
-                sidebar.drag_line(event.position, false, cx)
+                sidebar.drag(event.position, false, window, cx)
             });
             window.refresh();
         });
@@ -205,7 +298,7 @@ impl Sidebar {
         on_bubble(window, move |event: &MouseUpEvent, window, cx| {
             if event.button == MouseButton::Left {
                 letting_go.update(cx, |sidebar, cx| {
-                    sidebar.drag_line(event.position, true, cx)
+                    sidebar.drag(event.position, true, window, cx)
                 });
                 window.refresh();
             }
@@ -331,13 +424,18 @@ impl Render for Sidebar {
             .child(self.tree.clone())
             .child(self.sessions.clone())
             .child(
-                // The line above the sessions list, over the tree and the list it divides.
+                // The line above the sessions list and the sidebar's edge, over the tree and
+                // the list.
                 canvas(
                     move |_, window, cx| {
-                        let line = placing.read(cx).line(cx);
-                        line.map(|line| window.insert_hitbox(line, HitboxBehavior::BlockMouse))
+                        let sidebar = placing.read(cx);
+                        let (line, edge) = (sidebar.line(cx), sidebar.edge());
+                        (
+                            line.map(|line| window.insert_hitbox(line, HitboxBehavior::BlockMouse)),
+                            window.insert_hitbox(edge, HitboxBehavior::BlockMouse),
+                        )
                     },
-                    move |_, line, window, cx| Self::listen_line(&listening, line, window, cx),
+                    move |_, held, window, cx| Self::listen_drags(&listening, held, window, cx),
                 )
                 .absolute()
                 .size_full(),

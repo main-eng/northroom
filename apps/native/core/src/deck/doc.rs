@@ -12,8 +12,9 @@
 //! older than Word 97.
 
 use super::flow::{self, Block, Flow};
-use super::{read_bytes, Align, Colour, Paragraph, ReadError, Result, Run, Spacing};
-use crate::compound::Compound;
+use super::{read_bytes, Align, Colour, Origin, Paragraph, ReadError, Result, Run, Spacing};
+use crate::compound::{Compound, Patch};
+use std::ops::Range;
 
 /// The first bytes of a Word 97 and later document's information block.
 const WORD_IDENTIFIER: u16 = 0xa5ec;
@@ -416,10 +417,19 @@ fn run_at(runs: &[Formatted], offset: u32) -> Option<&Formatted> {
 
 // --- Text ----------------------------------------------------------------------------------
 
-/// A character of the text and where it is in the document stream.
+/// A character of the text and where it is in the document stream, in one byte or two.
 struct Placed {
     unit: u16,
     offset: u32,
+    wide: bool,
+}
+
+impl Placed {
+    /// The character's bytes of the document stream.
+    fn at(&self) -> Range<usize> {
+        let start = self.offset as usize;
+        start..start + if self.wide { 2 } else { 1 }
+    }
 }
 
 /// The piece table the CLX holds, after the property lists stored before it.
@@ -445,12 +455,14 @@ fn piece_character(document: &[u8], place: u32, index: u32) -> Placed {
         Placed {
             unit: byte_unit(byte),
             offset: at,
+            wide: false,
         }
     } else {
         let at = offset + index * 2;
         Placed {
             unit: u16_at(document, at as usize),
             offset: at,
+            wide: true,
         }
     }
 }
@@ -506,6 +518,7 @@ impl Reader<'_> {
             .map(|run| look_of(&run.instructions, paragraph).over(paragraph))
             .unwrap_or_else(|| paragraph.clone());
         Run {
+            origin: None,
             text,
             size: f64::from(look.half_points.unwrap_or(DEFAULT_HALF_POINTS)) / 2.0,
             bold: look.bold.unwrap_or(false),
@@ -541,9 +554,33 @@ impl Reader<'_> {
                         0x1e => "-".to_owned(),
                         _ => String::from_utf16_lossy(&[unit]),
                     };
-                    let run = self.run_of(piece, placed.offset, paragraph);
+                    // A character written as itself, outside a field (whose result Word
+                    // works out again), can be written over where it stands.
+                    let at = (is_plain(unit) && field_depth == 0 && unit != LINE_BREAK)
+                        .then(|| placed.at());
+                    let run = Run {
+                        origin: at.clone().map(Origin::unnamed),
+                        ..self.run_of(piece, placed.offset, paragraph)
+                    };
+                    // A line break is a run of its own, which is what starts a line
+                    // (`layout::break_lines`).
+                    let breaks_line = |run: &Run| run.text == "\n";
                     match runs.last_mut() {
-                        Some(last) if same_look(last, &run) => last.text.push_str(&run.text),
+                        Some(last)
+                            if same_look(last, &run)
+                                && !breaks_line(last)
+                                && !breaks_line(&run) =>
+                        {
+                            // The run can be written over while its characters stand end to
+                            // end in the stream.
+                            last.origin = match (last.origin.take(), at) {
+                                (Some(origin), Some(at)) if origin.at.end == at.start => {
+                                    Some(Origin::unnamed(origin.at.start..at.end))
+                                }
+                                _ => None,
+                            };
+                            last.text.push_str(&run.text);
+                        }
                         _ => runs.push(run),
                     }
                 }
@@ -580,6 +617,12 @@ impl Reader<'_> {
         }
         blocks
     }
+}
+
+/// Whether a character of the text is written as itself: not a mark of Word's, a break or
+/// half of a pair.
+fn is_plain(unit: u16) -> bool {
+    unit >= 0x20 && unit != 0xfffc && char::from_u32(u32::from(unit)).is_some()
 }
 
 fn same_look(one: &Run, other: &Run) -> bool {
@@ -677,11 +720,120 @@ pub fn parse(bytes: &[u8]) -> Result<Flow> {
         ),
         text: &text,
     };
+    let mut blocks = reader.read_blocks();
+    let paragraphs = blocks.iter_mut().filter_map(|block| match block {
+        Block::Paragraph(paragraph) => Some(paragraph),
+        Block::Table(_) | Block::Picture { .. } | Block::PageBreak => None,
+    });
+    super::place_runs(
+        paragraphs.flat_map(|paragraph| &mut paragraph.runs),
+        Some(&DOCUMENT.into()),
+    );
     Ok(Flow {
         page: flow::LETTER,
-        blocks: reader.read_blocks(),
+        blocks,
         pictures: Vec::new(),
     })
+}
+
+// --- Writing a run over in place (ADR-0015) ------------------------------------------------
+
+/// The stream that holds the text.
+const DOCUMENT: &str = "WordDocument";
+/// Where the document's properties are in the information block's list of structures.
+const PROPERTIES_PLACE: usize = 31;
+/// The places of these flags are as [MS-DOC] gives them for `FibBase` and `DopBase`.
+///
+/// The information block's flags for an encrypted document, one that asks to be opened
+/// read-only, and one with a password to change it.
+const CLOSED_FLAGS: u16 = 0x0100 | 0x0400 | 0x0800;
+/// The document properties' flag for changes being tracked, in their third pair of bytes.
+const TRACKING: u16 = 0x8000;
+/// Their flags for locked comments, protection and locked tracking, in their fourth.
+const PROTECTED_FLAGS: u16 = 0x0010 | 0x0200 | 0x4000;
+/// The parts of a compound file that hold signatures.
+const SIGNATURES: [&str; 2] = ["_signatures", "_xmlsignatures"];
+
+/// Whether the text of the document `bytes` can be written over: it is not signed, encrypted
+/// or protected, and does not track changes, which a change made here would not be among.
+fn takes_changes(bytes: &[u8]) -> bool {
+    let read = || {
+        let compound = Compound::open(bytes).ok()?;
+        let document = compound.stream(DOCUMENT).ok()??;
+        let information = read_information(&document).ok()?;
+        let table = compound.stream(information.table_stream).ok()??;
+        let (at, _) = located(&document, information.list_at, PROPERTIES_PLACE);
+        let properties = table.get(at..at + 8)?;
+        let open = u16_at(&document, 0x0a) & CLOSED_FLAGS == 0
+            && u16_at(properties, 4) & TRACKING == 0
+            && u16_at(properties, 6) & PROTECTED_FLAGS == 0
+            && !SIGNATURES.iter().any(|name| compound.holds(name));
+        Some(open)
+    };
+    read().unwrap_or(false)
+}
+
+/// Each run of the document `bytes`, with where it stands when it can be written over.
+fn runs_said(bytes: &[u8]) -> Option<Vec<(Option<Range<usize>>, String)>> {
+    let flow = parse(bytes).ok()?;
+    let runs = flow.blocks.into_iter().filter_map(|block| match block {
+        Block::Paragraph(paragraph) => Some(paragraph.runs),
+        Block::Table(_) | Block::Picture { .. } | Block::PageBreak => None,
+    });
+    Some(
+        runs.flatten()
+            .map(|run| (run.origin.map(|origin| origin.at), run.text))
+            .collect(),
+    )
+}
+
+/// What the run at bytes `at` of the document stream of `bytes` says, when it can be written
+/// over.
+pub(super) fn run_text(bytes: &[u8], at: &Range<usize>) -> Option<String> {
+    takes_changes(bytes).then_some(())?;
+    let said = runs_said(bytes)?;
+    said.into_iter()
+        .find(|(place, _)| place.as_ref() == Some(at))
+        .map(|(_, text)| text)
+}
+
+/// The change that makes the run at bytes `at` of the document stream say `text`, written
+/// over the characters that stand there. The document's other structures count every
+/// character after a place, so the text keeps its length. `None` when nothing changes: the
+/// text is as long as it was in no other way, holds a character the run's bytes cannot (one
+/// outside Windows-1252 in a run written a byte a character), or the document would not read
+/// back as the same runs with that one changed.
+pub(super) fn with_run_text(bytes: &[u8], at: &Range<usize>, text: &str) -> Option<Patch> {
+    let before = runs_said(bytes).filter(|_| takes_changes(bytes))?;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() || !units.iter().all(|unit| is_plain(*unit)) {
+        return None;
+    }
+    let written: Vec<u8> = if at.len() == units.len() {
+        units
+            .iter()
+            .map(|unit| (0..=u8::MAX).find(|byte| byte_unit(*byte) == *unit))
+            .collect::<Option<_>>()?
+    } else if at.len() == units.len() * 2 {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    } else {
+        return None;
+    };
+    let compound = Compound::open(bytes).ok()?;
+    let patch = compound
+        .patch(DOCUMENT, at.start, &written)
+        .filter(|patch| !patch.is_empty())?;
+    let after = runs_said(&patch.applied(bytes)?)?;
+    let only_that = before.len() == after.len()
+        && before.iter().zip(&after).all(|(was, is)| {
+            was.0 == is.0
+                && if was.0.as_ref() == Some(at) {
+                    is.1 == text
+                } else {
+                    was.1 == is.1
+                }
+        });
+    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
 }
 
 /// Reads the Word 97–2003 document at `path`.
@@ -692,6 +844,38 @@ pub fn read(path: &std::path::Path) -> Result<Flow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_is_written_over_in_place_with_text_of_its_length() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/flow/Wholesale letter.doc");
+        let file = std::fs::read(path).expect("the fixture");
+        let (at, said) = runs_said(&file)
+            .expect("read")
+            .into_iter()
+            .find_map(|(at, said)| Some((at?, said)).filter(|(_, said)| said.len() >= 4))
+            .expect("a run that stands in the file");
+        assert_eq!(run_text(&file, &at).as_deref(), Some(said.as_str()));
+        let typed: String = said.chars().rev().collect();
+        let patch = with_run_text(&file, &at, &typed).expect("a change");
+        let after = patch.applied(&file).expect("made");
+        assert_eq!(after.len(), file.len());
+        let changed = after
+            .iter()
+            .zip(&file)
+            .filter(|(one, other)| one != other)
+            .count();
+        assert!(
+            changed > 0 && changed <= at.len(),
+            "{changed} bytes changed"
+        );
+        assert_eq!(run_text(&after, &at).as_deref(), Some(typed.as_str()));
+        assert_eq!(patch.undone(&after).as_deref(), Some(&file[..]));
+        // Longer or shorter text has nowhere to go, and the same text changes nothing.
+        assert!(with_run_text(&file, &at, &format!("{typed}!")).is_none());
+        assert!(with_run_text(&file, &at, &typed[1..]).is_none());
+        assert!(with_run_text(&file, &at, &said).is_none());
+    }
 
     #[test]
     fn instructions_read_with_their_operands() {

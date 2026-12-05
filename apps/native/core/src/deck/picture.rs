@@ -7,7 +7,7 @@
 //!   largest JPEG preview it holds. Every camera writes one, full size or close to it, for its
 //!   own screen; developing the raw sensor data is left to photo editors.
 //!
-//! Left out: a raw photo's orientation (its preview is drawn as stored), Photoshop's Lab and
+//! Left out: Photoshop's Lab and
 //! multichannel modes, and 32-bit images.
 
 use super::{read_bytes, Colour, Deck, Fit, Item, Placed, ReadError, Result, Slide, Source};
@@ -295,6 +295,171 @@ pub fn read_photoshop(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     Ok((encode_png(width, height, &rgba), width, height))
 }
 
+/// `row` in PackBits run-length coding: runs of one byte as a count and the byte, the rest
+/// as a count and the bytes.
+fn pack_bits(row: &[u8]) -> Vec<u8> {
+    const RUN_MAX: usize = 128;
+    let mut packed = Vec::new();
+    let mut at = 0;
+    while at < row.len() {
+        let same = row[at..]
+            .iter()
+            .take(RUN_MAX)
+            .take_while(|byte| **byte == row[at])
+            .count();
+        if same >= 3 {
+            packed.extend_from_slice(&[(1 - same as isize) as u8, row[at]]);
+            at += same;
+            continue;
+        }
+        // Bytes as they are, up to the next run of three.
+        let mut end = at + 1;
+        while end < row.len() && end - at < RUN_MAX {
+            if row[end..]
+                .iter()
+                .take(3)
+                .filter(|byte| **byte == row[end])
+                .count()
+                == 3
+            {
+                break;
+            }
+            end += 1;
+        }
+        packed.push((end - at - 1) as u8);
+        packed.extend_from_slice(&row[at..end]);
+        at = end;
+    }
+    packed
+}
+
+/// The most a Photoshop document's part for layers holds when it has none: the lengths of
+/// its layers and of its mask, each nothing.
+const NO_LAYERS_BYTES: usize = 8;
+
+/// The resources of a Photoshop document that a turn leaves wrong and readers make again:
+/// its two small pictures, its guides and its slices.
+const STALE_RESOURCES: [u16; 4] = [1033, 1036, 1032, 1050];
+/// Its resolution across and down, which change places.
+const RESOLUTION_RESOURCE: u16 = 1005;
+/// Paths drawn over the picture, which a turn would leave where they were.
+const PATH_RESOURCES: std::ops::RangeInclusive<u16> = 2000..=2999;
+
+/// A Photoshop document's resources for the document turned a quarter turn. `None` when it
+/// holds paths.
+fn turned_resources(held: &[u8]) -> Option<Vec<u8>> {
+    let mut turned = Vec::new();
+    let mut at = 0;
+    while at < held.len() {
+        let id = u16::from_be_bytes(held.get(at + 4..at + 6)?.try_into().ok()?);
+        // A name led by its length, then the data's length; each padded to an even length.
+        let name = (1 + usize::from(*held.get(at + 6)?)).next_multiple_of(2);
+        let size_at = at + 6 + name;
+        let size = u32::from_be_bytes(held.get(size_at..size_at + 4)?.try_into().ok()?) as usize;
+        let end = size_at + 4 + size.next_multiple_of(2);
+        let block = held.get(at..end.min(held.len()))?;
+        if PATH_RESOURCES.contains(&id) {
+            return None;
+        }
+        if id == RESOLUTION_RESOURCE && size >= 16 {
+            let data = size_at + 4 - at;
+            turned.extend_from_slice(&block[..data]);
+            turned.extend_from_slice(&block[data + 8..data + 16]);
+            turned.extend_from_slice(&block[data..data + 8]);
+            turned.extend_from_slice(&block[data + 16..]);
+        } else if !STALE_RESOURCES.contains(&id) {
+            turned.extend_from_slice(block);
+        }
+        at = end;
+    }
+    Some(turned)
+}
+
+/// The Photoshop document `bytes` turned a quarter turn, when it is one flat picture with no
+/// layers: its samples are stored whole, so they are put in their new places and none is
+/// changed. A document with layers is left alone, since each layer, mask and line of type
+/// would have to turn with it.
+pub fn photoshop_turned(bytes: &[u8], clockwise: bool) -> Option<Vec<u8>> {
+    let mut reader = Reader { bytes, at: 0 };
+    let plain = reader.take(4).ok()? == b"8BPS" && reader.u16().ok()? == 1;
+    reader.take(6).ok()?;
+    let channels = usize::from(reader.u16().ok()?);
+    let (tall, wide) = (reader.u32().ok()? as usize, reader.u32().ok()? as usize);
+    let depth = reader.u16().ok()?;
+    let pixels = (wide as u64).checked_mul(tall as u64)?;
+    if !plain || !matches!(depth, 8 | 16) || pixels == 0 || pixels > PIXELS_MAX {
+        return None;
+    }
+    reader.u16().ok()?;
+    let colours = reader.u32().ok()? as usize;
+    reader.take(colours).ok()?;
+    let colours_end = reader.at;
+    let resources = reader.u32().ok()? as usize;
+    let resources = turned_resources(reader.take(resources).ok()?)?;
+    // Its part for layers holds none: it is empty, or says so in so many nothings.
+    let layers = reader.u32().ok()? as usize;
+    let layers = reader.take(layers).ok()?;
+    if layers.len() > NO_LAYERS_BYTES || layers.iter().any(|byte| *byte != 0) {
+        return None;
+    }
+    let sample = usize::from(depth / 8);
+    let packed = match reader.u16().ok()? {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let lengths: Vec<usize> = if packed {
+        (0..channels * tall)
+            .map(|_| reader.u16().ok().map(usize::from))
+            .collect::<Option<_>>()?
+    } else {
+        vec![wide * sample; channels * tall]
+    };
+    let rows: Vec<Vec<u8>> = lengths
+        .into_iter()
+        .map(|length| {
+            let stored = reader.take(length).ok()?;
+            Some(if packed {
+                unpack_bits(stored, wide * sample)
+            } else {
+                stored.to_vec()
+            })
+        })
+        .collect::<Option<_>>()?;
+    // Each channel's rows once turned: as many as the picture was wide.
+    let mut turned_rows = Vec::with_capacity(channels * wide);
+    for channel in rows.chunks(tall) {
+        for down in 0..wide {
+            let mut row = Vec::with_capacity(tall * sample);
+            for across in 0..tall {
+                let (from_across, from_down) = if clockwise {
+                    (down, tall - 1 - across)
+                } else {
+                    (wide - 1 - down, across)
+                };
+                row.extend_from_slice(&channel[from_down][from_across * sample..][..sample]);
+            }
+            turned_rows.push(if packed { pack_bits(&row) } else { row });
+        }
+    }
+    let mut file = bytes[..14].to_vec();
+    file.extend_from_slice(&(wide as u32).to_be_bytes());
+    file.extend_from_slice(&(tall as u32).to_be_bytes());
+    file.extend_from_slice(&bytes[22..colours_end]);
+    file.extend_from_slice(&(resources.len() as u32).to_be_bytes());
+    file.extend_from_slice(&resources);
+    file.extend_from_slice(&(layers.len() as u32).to_be_bytes());
+    file.extend_from_slice(layers);
+    file.extend_from_slice(&[0, u8::from(packed)]);
+    if packed {
+        for row in &turned_rows {
+            file.extend_from_slice(&u16::try_from(row.len()).ok()?.to_be_bytes());
+        }
+    }
+    file.extend(turned_rows.concat());
+    Some(file)
+}
+
 // --- Raw photos ----------------------------------------------------------------------------
 
 /// A JPEG found in a file: where it is and how many pixels it has.
@@ -409,7 +574,18 @@ pub fn read_photoshop_file(path: &Path) -> Result<Deck> {
 
 /// Reads a raw photo as a deck of its preview.
 pub fn read_raw_file(path: &Path) -> Result<Deck> {
-    let (jpeg, width, height) = read_raw(&read_bytes(path)?)?;
+    let bytes = read_bytes(path)?;
+    let (jpeg, width, height) = read_raw(&bytes)?;
+    // The preview is shown the way up the photo says it is, which a quarter turn changes
+    // (`turn::Turns::Raw`). A photo that does not say is drawn as its preview is stored.
+    let says = crate::turn::raw_says(&bytes);
+    let jpeg = says
+        .and_then(|says| crate::turn::jpeg_oriented(&jpeg, says))
+        .unwrap_or(jpeg);
+    let (width, height) = match says {
+        Some(5..) => (height, width),
+        _ => (width, height),
+    };
     let picture = Source::Bytes {
         bytes: Arc::new(jpeg),
         extension: "jpeg",
@@ -420,6 +596,59 @@ pub fn read_raw_file(path: &Path) -> Result<Deck> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_photoshop_picture_turns_with_every_sample_and_a_layered_one_does_not() {
+        let rows = [vec![1u8, 2, 3, 3, 3, 3], vec![4, 5, 6, 6, 7, 7]];
+        for row in &rows {
+            assert_eq!(unpack_bits(&pack_bits(row), row.len()), *row);
+        }
+        let long: Vec<u8> = (0..400).map(|at| (at / 150) as u8).collect();
+        assert_eq!(unpack_bits(&pack_bits(&long), long.len()), long);
+
+        // Three pixels by two in grey, packed, with a resolution of 72 across and 300 down.
+        let mut file =
+            b"8BPS\0\x01\0\0\0\0\0\0\0\x01\0\0\0\x02\0\0\0\x03\0\x08\0\x01\0\0\0\0".to_vec();
+        let mut resolution = b"8BIM\x03\xed\0\0\0\0\0\x10".to_vec();
+        resolution.extend_from_slice(&[0, 72, 0, 0, 0, 1, 0, 1, 1, 44, 0, 0, 0, 1, 0, 1]);
+        let small = b"8BIM\x04\x0c\0\0\0\0\0\x02\x09\x09";
+        let resources = [&resolution[..], small].concat();
+        file.extend_from_slice(&(resources.len() as u32).to_be_bytes());
+        file.extend_from_slice(&resources);
+        file.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
+        let packed = [pack_bits(&[1, 2, 3]), pack_bits(&[4, 5, 6])];
+        for row in &packed {
+            file.extend_from_slice(&(row.len() as u16).to_be_bytes());
+        }
+        file.extend(packed.concat());
+        let once = photoshop_turned(&file, true).expect("turned");
+        assert_eq!(&once[14..22], [0, 0, 0, 3, 0, 0, 0, 2]);
+        // The small picture is gone and the resolutions have changed places.
+        assert_eq!(&once[26 + 4..26 + 8], [0, 0, 0, 28]);
+        assert_eq!(&once[26 + 8 + 12..26 + 8 + 16], [1, 44, 0, 0]);
+        let (png, wide, tall) = read_photoshop(&once).expect("read");
+        assert_eq!((wide, tall), (2, 3));
+        assert_eq!(
+            png,
+            read_photoshop(
+                &photoshop_turned(&photoshop_turned(&once, true).expect("twice"), false)
+                    .expect("back")
+            )
+            .expect("read")
+            .0
+        );
+        let back = photoshop_turned(&once, false).expect("back");
+        assert_eq!(
+            read_photoshop(&back).expect("read").0,
+            read_photoshop(&file).expect("read").0
+        );
+        // One with layers is left alone.
+        let mut layered = file.clone();
+        let layers_at = 26 + 8 + resources.len();
+        layered[layers_at + 3] = 4;
+        layered.splice(layers_at + 4..layers_at + 4, [0, 0, 0, 1]);
+        assert_eq!(photoshop_turned(&layered, true), None);
+    }
 
     #[test]
     fn packed_runs_unpack() {

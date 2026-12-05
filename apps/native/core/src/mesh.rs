@@ -771,6 +771,138 @@ pub fn read(path: &Path) -> Option<Mesh> {
     (!mesh.triangles.is_empty()).then_some(mesh)
 }
 
+/// A `.glb`'s first bytes, and the kind of the chunk that holds its JSON.
+const GLB_MAGIC: &[u8; 4] = b"glTF";
+const GLB_JSON: &[u8; 4] = b"JSON";
+/// Where a `.glb`'s JSON starts: after the file's header and the chunk's own.
+const GLB_JSON_AT: usize = 20;
+
+/// The bytes of the JSON a binary glTF file holds, padding and all.
+fn glb_json_bytes(bytes: &[u8]) -> Option<&[u8]> {
+    let word =
+        |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize);
+    let well_formed = bytes.get(..4)? == GLB_MAGIC
+        && word(4)? == 2
+        && word(8)? == bytes.len()
+        && bytes.get(16..GLB_JSON_AT)? == GLB_JSON;
+    well_formed.then_some(())?;
+    bytes.get(GLB_JSON_AT..GLB_JSON_AT.checked_add(word(12)?)?)
+}
+
+/// The JSON a binary glTF file (`.glb`) holds: the model's nodes, materials and names, which
+/// is text and can be typed in (ADR-0015). The spaces that pad it are left off.
+pub fn glb_json(bytes: &[u8]) -> Option<String> {
+    let json = std::str::from_utf8(glb_json_bytes(bytes)?).ok()?;
+    Some(json.trim_end_matches(' ').to_owned())
+}
+
+/// The `.glb` `bytes` holding `json` instead, padded as the format asks. Whatever follows the
+/// JSON, the model's binary data, keeps its bytes.
+pub fn glb_with_json(bytes: &[u8], json: &str) -> Option<Vec<u8>> {
+    let after = GLB_JSON_AT + glb_json_bytes(bytes)?.len();
+    let padded = json.len().next_multiple_of(4);
+    let total = u32::try_from(GLB_JSON_AT + padded + (bytes.len() - after)).ok()?;
+    let mut glb = Vec::with_capacity(total as usize);
+    glb.extend_from_slice(&bytes[..8]);
+    glb.extend_from_slice(&total.to_le_bytes());
+    glb.extend_from_slice(&(padded as u32).to_le_bytes());
+    glb.extend_from_slice(GLB_JSON);
+    glb.extend_from_slice(json.as_bytes());
+    glb.resize(GLB_JSON_AT + padded, b' ');
+    glb.extend_from_slice(&bytes[after..]);
+    Some(glb)
+}
+
+/// The line that ends a PLY file's header, after which a binary one holds its numbers.
+const PLY_HEADER_END: &str = "end_header\n";
+/// The lines of a PLY header that say nothing of how its numbers are laid out.
+const PLY_NOTES: [&str; 2] = ["comment", "obj_info"];
+
+/// The header of a binary PLY file: the text that says what its numbers are, with the notes
+/// its maker left, which can be typed in (ADR-0015). A PLY written as text is text already.
+pub fn ply_header(bytes: &[u8]) -> Option<String> {
+    let scanned = &bytes[..bytes.len().min(PLY_HEADER_MAX_BYTES)];
+    let end = scanned
+        .windows(PLY_HEADER_END.len())
+        .position(|line| line == PLY_HEADER_END.as_bytes())?
+        + PLY_HEADER_END.len();
+    let header = std::str::from_utf8(&bytes[..end]).ok()?;
+    let binary = header.starts_with("ply") && header.contains("\nformat binary_");
+    binary.then(|| header.to_owned())
+}
+
+/// The longest header looked for at the start of a PLY file.
+const PLY_HEADER_MAX_BYTES: usize = 64 * 1024;
+
+/// The lines of a PLY header that say how its numbers are laid out.
+fn ply_layout(header: &str) -> Vec<&str> {
+    header
+        .split_inclusive('\n')
+        .filter(|line| !PLY_NOTES.iter().any(|note| line.starts_with(note)))
+        .collect()
+}
+
+/// The binary PLY `bytes` with `header` for its header. Only its notes may differ: the lines
+/// that lay out its numbers must stand as they were, and the numbers keep their bytes.
+pub fn ply_with_header(bytes: &[u8], header: &str) -> Option<Vec<u8>> {
+    let was = ply_header(bytes)?;
+    let same = ply_layout(&was) == ply_layout(header) && header.ends_with(PLY_HEADER_END);
+    same.then(|| [header.as_bytes(), &bytes[was.len()..]].concat())
+}
+
+/// A binary STL file's name is its first eighty bytes; then come its count of triangles and
+/// fifty bytes for each.
+const STL_NAME_BYTES: usize = 80;
+const STL_TRIANGLE_BYTES: usize = 50;
+
+/// What pads the name of the binary STL `bytes`, when it is one: its length is what its
+/// count of triangles says.
+fn stl_padding(bytes: &[u8]) -> Option<u8> {
+    let count = u32::from_le_bytes(
+        bytes
+            .get(STL_NAME_BYTES..STL_NAME_BYTES + 4)?
+            .try_into()
+            .ok()?,
+    );
+    let length = (count as usize).checked_mul(STL_TRIANGLE_BYTES)? + STL_NAME_BYTES + 4;
+    (bytes.len() == length).then(|| {
+        if bytes[STL_NAME_BYTES - 1] == b' ' {
+            b' '
+        } else {
+            0
+        }
+    })
+}
+
+/// The name a binary STL file starts with, the one thing in it that is text and can be
+/// typed in (ADR-0015).
+pub fn stl_name(bytes: &[u8]) -> Option<String> {
+    let padding = stl_padding(bytes)?;
+    let name = &bytes[..STL_NAME_BYTES];
+    let name = &name[..name
+        .iter()
+        .rposition(|byte| *byte != padding)
+        .map_or(0, |last| last + 1)];
+    let name = std::str::from_utf8(name).ok()?;
+    (!name.contains(char::is_control)).then(|| name.to_owned())
+}
+
+/// The binary STL `bytes` named `name`: one line of at most eighty bytes that does not start
+/// as an STL written as text does. Its triangles keep their bytes.
+pub fn stl_with_name(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let padding = stl_padding(bytes)?;
+    let fits = name.len() <= STL_NAME_BYTES
+        && !name.contains(char::is_control)
+        && !name.ends_with(char::from(padding))
+        && !name.starts_with("solid");
+    fits.then(|| {
+        let mut named = name.as_bytes().to_vec();
+        named.resize(STL_NAME_BYTES, padding);
+        named.extend_from_slice(&bytes[STL_NAME_BYTES..]);
+        named
+    })
+}
+
 /// The `.glb` the still renderer draws for the model at `path`: the file itself when it is one,
 /// else the file converted, kept in the app's caches by the file's path and version.
 pub fn glb_for(path: &Path) -> Option<PathBuf> {
@@ -818,6 +950,68 @@ fn convert_into(path: &Path, folder: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_binary_plys_notes_and_a_binary_stls_name_are_typed_over_and_the_numbers_stay() {
+        let header = "ply\nformat binary_little_endian 1.0\ncomment made by hand\nelement vertex 1\nproperty float x\nend_header\n";
+        let ply = [header.as_bytes(), &[0, 0, 128, 63]].concat();
+        assert_eq!(ply_header(&ply).as_deref(), Some(header));
+        let noted = ply_with_header(&ply, &header.replace("made by hand", "scanned in May"))
+            .expect("noted");
+        assert!(
+            noted.ends_with(&[0, 0, 128, 63])
+                && ply_header(&noted)
+                    .expect("header")
+                    .contains("scanned in May")
+        );
+        // A line that lays out the numbers is not to be changed, nor the end left off.
+        assert_eq!(
+            ply_with_header(&ply, &header.replace("vertex 1", "vertex 2")),
+            None
+        );
+        assert_eq!(ply_with_header(&ply, header.trim_end()), None);
+        assert_eq!(ply_header(b"ply\nformat ascii 1.0\nend_header\n"), None);
+
+        let mut stl = b"a bracket".to_vec();
+        stl.resize(STL_NAME_BYTES, 0);
+        stl.extend_from_slice(&1u32.to_le_bytes());
+        stl.extend_from_slice(&[7; STL_TRIANGLE_BYTES]);
+        assert_eq!(stl_name(&stl).as_deref(), Some("a bracket"));
+        let named = stl_with_name(&stl, "a hinge").expect("named");
+        assert_eq!(
+            (named.len(), &named[STL_NAME_BYTES..]),
+            (stl.len(), &stl[STL_NAME_BYTES..])
+        );
+        assert_eq!(stl_with_name(&named, "a bracket"), Some(stl.clone()));
+        assert_eq!(stl_with_name(&stl, "solid thing"), None);
+        assert_eq!(stl_with_name(&stl, &"x".repeat(81)), None);
+        assert_eq!(stl_name(&stl[..90]), None);
+    }
+
+    #[test]
+    fn a_binary_models_json_is_read_and_written_around_its_data() {
+        let mut glb = Vec::new();
+        let (json, data) = (br#"{"asset":{"version":"2.0"}} "#, [7u8; 8]);
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((12 + 8 + json.len() + 8 + data.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&(json.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(json);
+        glb.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        glb.extend_from_slice(b"BIN\0");
+        glb.extend_from_slice(&data);
+        let said = glb_json(&glb).expect("json");
+        assert_eq!(said, r#"{"asset":{"version":"2.0"}}"#);
+        // Written back as it was read, the file is the same.
+        assert_eq!(glb_with_json(&glb, &said).as_deref(), Some(&glb[..]));
+        let named = r#"{"asset":{"version":"2.0","generator":"hand"}}"#;
+        let changed = glb_with_json(&glb, named).expect("written");
+        assert_eq!(changed.len() % 4, 0);
+        assert_eq!(glb_json(&changed).as_deref(), Some(named));
+        assert!(changed.ends_with(&glb[glb.len() - 16..]));
+        assert_eq!(glb_json(b"glTF but not a model"), None);
+    }
 
     #[test]
     fn an_obj_reads_its_faces_as_triangles_counting_from_one_or_from_the_end() {

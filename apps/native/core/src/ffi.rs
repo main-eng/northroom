@@ -634,11 +634,15 @@ const UNSHOWN_VIEW: crate::terminal::ViewSize = crate::terminal::ViewSize {
     },
 };
 
-/// Opens a session at the top of the drive and starts it with no view here showing it, for a
-/// paired phone. Returns its id, or `None` when no drive is open.
-pub(crate) fn start_unshown_session() -> Option<String> {
+/// Opens a session in `folder`, or at the top of the drive, and starts it with no view here
+/// showing it, for a paired device. Returns its id, or `None` when no drive is open or the
+/// folder is not in it.
+pub(crate) fn start_unshown_session(folder: Option<&str>) -> Option<String> {
+    let location = crate::workspace::Location {
+        folder_id: folder.map(str::to_owned),
+    };
     let opened = with_columns(|columns| {
-        let id = columns.start_unshown_terminal(interface_language())?;
+        let id = columns.start_unshown_terminal(&location, interface_language())?;
         Ok::<_, crate::workspace::DriveError>(columns.session(&id).cloned())
     })?;
     let session = match opened {
@@ -1257,10 +1261,21 @@ pub enum NrDriveStart {
 /// trash; the drive has them from its first listing on, and so does a drive chosen later.
 #[no_mangle]
 pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
+    // A host with no window that serves this computer's sessions gives way to the app
+    // (ADR-0019), before the sessions it leaves are joined.
+    crate::remote::host::app_takes_over();
     *app().files.relock() = files;
     let paths = crate::paths::get();
-    let Some(folder) = &paths.fixed_drive else {
+    if paths.fixed_drive.is_none() {
         return open_chosen(&paths.support);
+    }
+    open_fixed(&paths)
+}
+
+/// Opens the drive a check names (`NR_WORKSPACE`).
+fn open_fixed(paths: &crate::paths::Paths) -> NrDriveStart {
+    let Some(folder) = &paths.fixed_drive else {
+        return NrDriveStart::Unchosen;
     };
     match open_drive(folder, &paths.check_metadata) {
         Ok(columns) => {
@@ -1280,6 +1295,38 @@ pub extern "C" fn nr_drive_start(files: NrFileSystem) -> NrDriveStart {
             eprintln!("the drive folder could not be opened");
             NrDriveStart::CheckFailed
         }
+    }
+}
+
+/// Opens the drive for the host with no window (`remote::host`): a check's own, else `named`,
+/// else the folder chosen on this computer, else the person's home folder. A folder named, or
+/// the home folder taken for want of a choice, is the choice kept from then on. Why not, in
+/// words, when none opens.
+pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
+    use crate::drive::selection::Selection;
+    let paths = crate::paths::get();
+    if paths.fixed_drive.is_some() {
+        return match open_fixed(&paths) {
+            NrDriveStart::Open => Ok(()),
+            _ => Err("the check's folder could not be opened".to_owned()),
+        };
+    }
+    let folder = match (named, crate::drive::selection::read(&paths.settings_file)) {
+        (Some(named), _) => named.to_path_buf(),
+        (None, Selection::Ready(chosen)) => chosen,
+        (None, Selection::Unavailable(chosen)) => {
+            return Err(format!("{} is not there", chosen.display()));
+        }
+        (None, Selection::Unconfigured) => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("no folder was named and there is no home folder")?,
+    };
+    let chosen =
+        crate::drive::selection::choose(&paths.settings_file, &folder, interface_language())?;
+    if open_selected(&paths.support, &chosen) {
+        Ok(())
+    } else {
+        Err(format!("{} could not be opened", chosen.display()))
     }
 }
 
@@ -1357,6 +1404,13 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
     let refusal = file_operation(|columns| columns.open_from_outside(&path));
     crate::notify_changed();
     refusal
+}
+
+/// Opens the copy of another computer's file at `path` in the drive, now that it is whole
+/// (`remote::app::fetch_far`), as a path another program asks for opens.
+pub(crate) fn open_fetched(path: &std::path::Path) {
+    let _ = file_operation(|columns| columns.open_from_outside(path));
+    crate::notify_changed();
 }
 
 /// Opens the path that waited for the drive, now that it is open.
@@ -2239,15 +2293,6 @@ pub extern "C" fn nr_page_load() -> i64 {
             });
             show_read_only(&mut page, &mut file, shown);
         }
-        Some(PageRead::PlainText { title, path }) => {
-            let shown = crate::workspace::read_text_file(&path).map(|text| {
-                crate::board::plain_text_page(
-                    crate::workspace::name_without_extension(&title),
-                    &text,
-                )
-            });
-            show_read_only(&mut page, &mut file, shown);
-        }
         None => {
             *page = None;
             *file = None;
@@ -2267,8 +2312,6 @@ enum PageRead {
     /// A page whose file the system protects, or that a link leads to from outside the drive:
     /// it reads as a page that cannot be typed in.
     ProtectedPage { title: String, path: PathBuf },
-    /// A plain-text file, read as a page that cannot be typed in.
-    PlainText { title: String, path: PathBuf },
 }
 
 /// The file filling the window as a page, or none when it is not one.
@@ -2287,15 +2330,6 @@ fn opened_as_page(columns: &mut Columns) -> Option<PageRead> {
             title: opened.title,
             path,
         }),
-        EntryKind::File
-            if crate::workspace::text_form(&opened.title)
-                == crate::workspace::TextForm::PlainPage =>
-        {
-            Some(PageRead::PlainText {
-                title: opened.title,
-                path,
-            })
-        }
         _ => None,
     }
 }
@@ -2373,19 +2407,83 @@ pub fn opened_table() -> Option<crate::sheets::layout::Table> {
     } else if let Some(path) = opened_workbook_path() {
         Some(read_workbook(&path))
     } else {
-        opened_text().and_then(|(form, text)| {
-            if form != crate::workspace::TextForm::Table {
-                return None;
-            }
-            let name = with_columns(|columns| columns.opened().map(|opened| opened.title.clone()))
-                .flatten()?;
-            Some(crate::sheets::layout::Table::Sheets(
-                crate::sheets::spreadsheet::read(&name, &text),
-            ))
+        opened_delimited().map(|(_, name, text)| {
+            crate::sheets::layout::Table::Sheets(crate::sheets::spreadsheet::read(&name, &text))
         })
     };
     OPENED_TABLE.relock().clone_from(&table);
     table
+}
+
+/// The open text file when it is shown as `form`: its id, its name and its text.
+fn opened_text_as(form: crate::workspace::TextForm) -> Option<(String, String, String)> {
+    let (shown, text) = opened_text()?;
+    if shown != form {
+        return None;
+    }
+    let (id, name) = with_columns(|columns| {
+        columns
+            .opened()
+            .map(|opened| (opened.id.clone(), opened.title.clone()))
+    })
+    .flatten()?;
+    Some((id, name, text))
+}
+
+/// The open delimited text file (`TextForm::Table`): its id, its name and its text.
+pub(crate) fn opened_delimited() -> Option<(String, String, String)> {
+    opened_text_as(crate::workspace::TextForm::Table)
+}
+
+/// The open file shown as its text (`TextForm::Source` or `TextForm::Prose`): its id and its
+/// text.
+pub(crate) fn opened_source() -> Option<(String, String)> {
+    use crate::workspace::TextForm;
+    opened_text_as(TextForm::Source)
+        .or_else(|| opened_text_as(TextForm::Prose))
+        .map(|(id, _, text)| (id, text))
+}
+
+/// Replaces the text of the listed file `id` (`write_file`), or of what a file shown as its
+/// source holds as text. False when it was not written.
+pub(crate) fn write_text_file(id: &str, text: &str) -> bool {
+    // The source of a file that is not text is the text inside it: the rest keeps its bytes.
+    let held = with_columns(|columns| columns.workspace().path_of(id).ok())
+        .flatten()
+        .filter(|_| SHOWN_AS_TEXT.relock().contains(id))
+        .and_then(|path| HoldsText::of(&path));
+    match held {
+        Some((holds, bytes)) => holds
+            .with_text(&bytes, text)
+            .is_some_and(|file| write_file(id, &file)),
+        None => write_file(id, text.as_bytes()),
+    }
+}
+
+/// Replaces the contents of the listed file `id` (`Workspace::write_bytes`) and forgets the
+/// open text as last read, so the next read is of what was written. False when it was not
+/// written.
+pub(crate) fn write_file(id: &str, bytes: &[u8]) -> bool {
+    write_file_within(id, None, bytes)
+}
+
+/// `write_file`, for the file named `within` the listed package folder `id` when one is named.
+pub(crate) fn write_file_within(id: &str, within: Option<&str>, bytes: &[u8]) -> bool {
+    let written = with_columns(|columns| columns.workspace().write_bytes_within(id, within, bytes));
+    *OPENED_TEXT.relock() = None;
+    match written {
+        Some(Ok(())) => true,
+        Some(Err(error)) => {
+            eprintln!("the file was not saved: {error}");
+            false
+        }
+        None => false,
+    }
+}
+
+/// The open file's id.
+pub(crate) fn opened_file_id() -> Option<String> {
+    opened_id()
 }
 
 /// The sheet last chosen, by the id of the file it was chosen in.
@@ -2450,15 +2548,10 @@ pub extern "C" fn nr_opened_model_path() -> NrText {
 /// HTML file outside a film's `scenes` folder); empty otherwise. The shell runs it in the
 /// system's web view with its own folder served and the network closed.
 pub(crate) fn opened_html_path() -> String {
-    let path = with_columns(|columns| {
-        let opened = columns.opened()?.clone();
-        if opened.kind != EntryKind::File {
-            return None;
-        }
-        columns.workspace().path_of(&opened.id).ok()
-    })
-    .flatten()
-    .filter(|path| {
+    if opened_as_text() == Some(true) {
+        return String::new();
+    }
+    let path = opened_file().map(|(_, _, path)| path).filter(|path| {
         matches!(
             crate::workspace::read_file(path),
             crate::workspace::FileRead::Html(_)
@@ -2466,6 +2559,233 @@ pub(crate) fn opened_html_path() -> String {
     });
     path.map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The files the person asked to see as their text, by id, until the app quits. Such a file
+/// is typed in like any other text (ADR-0015) in place of its own view.
+static SHOWN_AS_TEXT: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The open file's id, name and path, when a file that is not a page or a session is open.
+fn opened_file() -> Option<(String, String, PathBuf)> {
+    with_columns(|columns| {
+        let opened = columns.opened()?.clone();
+        // A picture can be text (SVG), and a sound or a film can hold text (`HoldsText`).
+        if !matches!(
+            opened.kind,
+            EntryKind::File | EntryKind::Image | EntryKind::Audio | EntryKind::Video
+        ) {
+            return None;
+        }
+        let path = columns.workspace().path_of(&opened.id).ok()?;
+        Some((opened.id, opened.title, path))
+    })
+    .flatten()
+}
+
+/// How the open file is turned a quarter turn (`turn::Turns`), when it is a picture or a film
+/// that says which way up it is.
+pub(crate) fn opened_turns() -> Option<crate::turn::Turns> {
+    use crate::turn::Turns;
+    with_columns(|columns| {
+        let opened = columns.opened()?;
+        let turns = Turns::of_name(&opened.title)?;
+        // A raw photo and a Photoshop document are listed as files and drawn as a page.
+        let listed = match turns {
+            Turns::Raw | Turns::Photoshop => opened.kind == EntryKind::File,
+            _ => matches!(opened.kind, EntryKind::Image | EntryKind::Video),
+        };
+        listed.then_some(turns)
+    })
+    .flatten()
+}
+
+/// Turns the open picture or film a quarter turn (`turn`). False when it was not turned.
+pub(crate) fn turn_opened(clockwise: bool) -> bool {
+    use crate::turn::Turns;
+    let Some(turns) = opened_turns() else {
+        return false;
+    };
+    let Some((id, path)) = with_columns(|columns| {
+        let id = columns.opened()?.id.clone();
+        let path = columns.workspace().path_of(&id).ok()?;
+        Some((id, path))
+    })
+    .flatten() else {
+        return false;
+    };
+    let turned = match turns {
+        Turns::Film => crate::turn::turn_film(&path, clockwise),
+        Turns::Jpeg
+        | Turns::Tiff
+        | Turns::Png
+        | Turns::WebP
+        | Turns::Bmp
+        | Turns::Gif
+        | Turns::Heic
+        | Turns::Raw
+        | Turns::Photoshop => std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| turns.picture_turned(&bytes, clockwise))
+            .is_some_and(|file| write_file(&id, &file)),
+    };
+    if turned {
+        *app().redraws.relock() += 1;
+    }
+    turned
+}
+
+/// The largest file that is not text whose text is read out of it to show as its source.
+const HELD_TEXT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A file that is not text but holds text a person can type in: a binary glTF model its JSON
+/// (`mesh::glb_json`), a binary PLY its header and a binary STL its name, a sound file what it says of itself (`tags::said`).
+#[derive(Clone, Copy)]
+enum HoldsText {
+    Model,
+    Header,
+    Name,
+    Tags,
+    FontNames,
+    FilmTitle,
+    AppleText,
+}
+
+impl HoldsText {
+    /// How the file at `path` holds text, with its bytes, when it is small enough to hold in
+    /// memory.
+    fn of(path: &Path) -> Option<(Self, Vec<u8>)> {
+        let holds = Self::named(path)?;
+        let small = std::fs::metadata(path).ok()?.len() <= HELD_TEXT_MAX_BYTES;
+        Some((holds, small.then(|| std::fs::read(path).ok()).flatten()?))
+    }
+
+    /// Whether the text is labelled lines, one fact of the file a line (`source::fields`).
+    fn labelled(self) -> bool {
+        match self {
+            Self::Tags | Self::FontNames | Self::FilmTitle => true,
+            Self::Model | Self::Header | Self::Name | Self::AppleText => false,
+        }
+    }
+
+    /// How a file named as `path` holds text, by its name alone.
+    fn named(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Some(match extension.as_str() {
+            "glb" => Self::Model,
+            "ply" => Self::Header,
+            "stl" => Self::Name,
+            "ttf" | "otf" => Self::FontNames,
+            "mkv" | "webm" => Self::FilmTitle,
+            "key" | "pages" | "numbers" => Self::AppleText,
+            "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" => Self::Tags,
+            _ => return None,
+        })
+    }
+
+    fn text(self, bytes: &[u8]) -> Option<String> {
+        match self {
+            Self::Model => crate::mesh::glb_json(bytes),
+            Self::Header => crate::mesh::ply_header(bytes),
+            Self::Name => crate::mesh::stl_name(bytes),
+            Self::FontNames => crate::fontname::said(bytes),
+            Self::FilmTitle => crate::filmtitle::said(bytes),
+            Self::AppleText => crate::deck::iwa::said(bytes),
+            Self::Tags => crate::tags::said(bytes),
+        }
+    }
+
+    /// `bytes` holding `text` instead, the rest of the file as it was.
+    fn with_text(self, bytes: &[u8], text: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Model => crate::mesh::glb_with_json(bytes, text),
+            Self::Header => crate::mesh::ply_with_header(bytes, text),
+            Self::Name => crate::mesh::stl_with_name(bytes, text),
+            Self::FontNames => crate::fontname::with_said(bytes, text),
+            Self::FilmTitle => crate::filmtitle::with_said(bytes, text),
+            Self::AppleText => crate::deck::iwa::with_said(bytes, text),
+            Self::Tags => crate::tags::with_said(bytes, text),
+        }
+    }
+}
+
+/// Whether the open file is shown as text it holds about itself in labelled lines
+/// (`HoldsText::labelled`), which its view shows as a form.
+pub(crate) fn opened_holds_fields() -> bool {
+    opened_names_details()
+        && opened_file().is_some_and(|(id, _, _)| SHOWN_AS_TEXT.relock().contains(&id))
+}
+
+/// Whether the text the open file holds is what it says about itself in labelled lines: a
+/// sound's tags, a font's names, a film's title.
+pub(crate) fn opened_names_details() -> bool {
+    opened_file()
+        .and_then(|(_, _, path)| HoldsText::named(&path))
+        .is_some_and(HoldsText::labelled)
+}
+
+/// What the open file's form says under a value the file could not take, in the interface
+/// language: a film's title has only the room it was given, and any other value was one the
+/// file's format cannot hold.
+pub(crate) fn opened_field_refusal() -> &'static str {
+    let film = opened_file()
+        .and_then(|(_, _, path)| HoldsText::named(&path))
+        .is_some_and(|holds| matches!(holds, HoldsText::FilmTitle));
+    let key = if film {
+        crate::strings::key::FIELDS_NO_ROOM
+    } else {
+        crate::strings::key::FIELDS_REFUSED
+    };
+    crate::strings::text(interface_language(), key)
+}
+
+/// What the file at `path` says as its source: its text, or the text it holds (`HoldsText`).
+fn source_text(path: &Path) -> Option<String> {
+    crate::workspace::read_raw_text(path).or_else(|| {
+        let (holds, bytes) = HoldsText::of(path)?;
+        holds
+            .text(&bytes)
+            .filter(|text| text.len() as u64 <= crate::workspace::TEXT_PREVIEW_MAX_BYTES)
+    })
+}
+
+/// Whether the open file is shown as its text in place of its own view. `None` when it has
+/// no other view to leave (it is shown as its text anyway) or is not text: an HTML page, a
+/// picture drawn from text (SVG), a 3D model written as text, a table of delimited text,
+/// contacts and events are text; a photograph or a workbook is not.
+pub(crate) fn opened_as_text() -> Option<bool> {
+    use crate::workspace::{read_file, text_form, FileRead, TextForm};
+    let (id, title, path) = opened_file()?;
+    if SHOWN_AS_TEXT.relock().contains(&id) {
+        return Some(true);
+    }
+    let plain = matches!(read_file(&path), FileRead::Text(_))
+        && text_form(&title) != TextForm::Table
+        && crate::deck::Kind::of_name(&title).is_none();
+    (!plain && source_text(&path).is_some()).then_some(false)
+}
+
+/// Shows the open file as its text, or in its own view again. False when it has only one of
+/// the two (`opened_as_text`).
+pub(crate) fn toggle_as_text() -> bool {
+    let Some(shown) = opened_as_text() else {
+        return false;
+    };
+    let Some((id, _, _)) = opened_file() else {
+        return false;
+    };
+    {
+        let mut as_text = SHOWN_AS_TEXT.relock();
+        if shown {
+            as_text.remove(&id);
+        } else {
+            as_text.insert(id);
+        }
+    }
+    // The open file is shown another way: it is read again and its view is made again.
+    *OPENED_TEXT.relock() = None;
+    *app().redraws.relock() += 1;
+    true
 }
 
 /// The open file's path when it is a workbook shown as a table: an `.xlsx`, `.xlsm` or `.ods`
@@ -2673,17 +2993,24 @@ static OPENED_TEXT: std::sync::Mutex<Option<ReadText>> = std::sync::Mutex::new(N
 /// `action` with how the open text file is shown and its text, when a text file that is not
 /// a page file is open (`opened_text_form`).
 fn with_opened_text<T>(action: impl FnOnce(crate::workspace::TextForm, &str) -> T) -> Option<T> {
-    let (id, title, path) = with_columns(|columns| {
-        let opened = columns.opened()?.clone();
-        if opened.kind != EntryKind::File {
-            return None;
-        }
-        let path = columns.workspace().path_of(&opened.id).ok()?;
-        Some((opened.id, opened.title, path))
-    })
-    .flatten()?;
-    // A file drawn as pages (a PDF, a document) is never read as text, however plain its bytes.
-    if crate::deck::Kind::of_name(&title).is_some() {
+    let (id, title, path) = opened_file()?;
+    // A file the person asked to see as its text is read as source, whatever its name.
+    let as_text = SHOWN_AS_TEXT.relock().contains(&id);
+    // A picture, a sound or a film is otherwise never read as text.
+    let pictured = with_columns(|columns| {
+        columns.opened().is_some_and(|opened| {
+            matches!(
+                opened.kind,
+                EntryKind::Image | EntryKind::Audio | EntryKind::Video
+            )
+        })
+    });
+    if !as_text && pictured == Some(true) {
+        return None;
+    }
+    // A file drawn as pages (a PDF, a document) is otherwise never read as text, however plain
+    // its bytes.
+    if !as_text && crate::deck::Kind::of_name(&title).is_some() {
         return None;
     }
     // A file that cannot be looked at cannot be read either (`workspace::read_file`).
@@ -2698,8 +3025,12 @@ fn with_opened_text<T>(action: impl FnOnce(crate::workspace::TextForm, &str) -> 
     let mut kept = OPENED_TEXT.relock();
     let unchanged = stamp.modified.is_some() && kept.as_ref().is_some_and(|(was, _)| *was == stamp);
     if !unchanged {
-        let read = crate::workspace::read_text_file(&stamp.path)
-            .map(|text| (crate::workspace::text_form(&stamp.title), text));
+        let read = if as_text {
+            source_text(&stamp.path).map(|text| (crate::workspace::TextForm::Source, text))
+        } else {
+            crate::workspace::read_text_file(&stamp.path)
+                .map(|text| (crate::workspace::text_form(&stamp.title), text))
+        };
         *kept = Some((stamp, read));
     }
     let (_, read) = kept.as_ref()?;
@@ -4309,9 +4640,15 @@ pub(crate) fn session_activity(id: &str) -> Option<crate::terminal::activity::Ac
 /// Ends the session `id`, as its X or End Session does: its program stops, it leaves the open
 /// sessions and the tabs showing it close or go back to their folder (`Columns::end_session`).
 pub(crate) fn end_session(id: &str) {
+    // A session of another computer ends there too, where that computer takes the message:
+    // the row here is the session, not a view of it.
+    let far = with_columns(|columns| columns.session(id).and_then(|session| session.far.clone()));
+    if let Some(far) = far.flatten() {
+        crate::remote::app::end_far(&far.computer, &far.session);
+    }
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {
-        // Its agent's conversation stays in the sessions menu's recent ones.
+        // Its agent's conversation stays in the sessions list's recent ones.
         crate::sessions::recent::ffi::keep_ending([(id, &session)]);
         session.stop();
     }
@@ -4347,7 +4684,7 @@ pub extern "C" fn nr_terminals_quit() {
     let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
     app.shown_terminals.relock().clear();
     let sessions: Vec<(String, Terminal)> = app.sessions.relock().drain().collect();
-    // Every agent conversation open now stays in the sessions menu's recent ones.
+    // Every agent conversation open now stays in the sessions list's recent ones.
     crate::sessions::recent::ffi::keep_ending(
         sessions.iter().map(|(id, session)| (id.as_str(), session)),
     );

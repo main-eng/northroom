@@ -7,8 +7,8 @@
 //! narrower or wider than the app's, so a line may end a little short of or past the frame.
 
 use super::{
-    Align, Anchor, Body, Colour, Command, Deck, Fit, Form, Item, Paragraph, Run, Shape, Spacing,
-    Stroke,
+    Align, Anchor, Body, Colour, Command, Deck, Fit, Form, Item, Paragraph, Run, Shape, Slide,
+    Spacing, Stroke,
 };
 use crate::board::card::Font;
 use crate::dialog::layout::Measure;
@@ -64,6 +64,10 @@ pub fn page(deck: &Deck, width: f64, height: f64) -> Page {
 /// largest font on its line, whose baseline every run on the line shares.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Words {
+    /// Where the run these words are of stands in the file, when its text can be changed.
+    pub origin: Option<super::Origin>,
+    /// Where these words start in their run's text, in bytes.
+    pub start: usize,
     pub text: String,
     pub x: f64,
     pub top: f64,
@@ -171,6 +175,8 @@ fn font_of(run: &Run, scale: f64) -> Font {
 /// A stretch of one run on a line.
 struct Segment<'a> {
     run: &'a Run,
+    /// Where the stretch starts in the run's text, in bytes.
+    start: usize,
     text: String,
     width: f64,
 }
@@ -185,7 +191,7 @@ struct Line<'a> {
 
 impl<'a> Line<'a> {
     /// Adds a word of `run`, joining it to the segment before when that is the same run.
-    fn push(&mut self, run: &'a Run, word: &str, width: f64, size: f64) {
+    fn push(&mut self, run: &'a Run, (start, word): (usize, &str), width: f64, size: f64) {
         self.width += width;
         self.size = self.size.max(size);
         match self.segments.last_mut() {
@@ -195,6 +201,7 @@ impl<'a> Line<'a> {
             }
             _ => self.segments.push(Segment {
                 run,
+                start,
                 text: word.to_owned(),
                 width,
             }),
@@ -234,7 +241,10 @@ fn break_lines<'a>(
             lines.push(Line::default());
             continue;
         }
+        let mut start = 0;
         for word in run.text.split_inclusive(' ') {
+            let placed = (start, word);
+            start += word.len();
             let width = measure(word, font);
             let fits = width - measure(" ", font) * f64::from(u8::from(word.ends_with(' ')));
             let line = lines.last().expect("a line");
@@ -244,7 +254,7 @@ fn break_lines<'a>(
             lines
                 .last_mut()
                 .expect("a line")
-                .push(run, word, width, size);
+                .push(run, placed, width, size);
         }
     }
     for line in &mut lines {
@@ -343,12 +353,22 @@ struct Setting<'a> {
 }
 
 impl Setting<'_> {
-    /// Adds one stretch of text at `x`, `top` on the slide, and its underline.
-    fn add_words(&mut self, run: &Run, text: &str, at: (f64, f64), line: (f64, f64), width: f64) {
+    /// Adds one stretch of text at `x`, `top` on the slide, and its underline. `start` is where
+    /// the stretch stands in the run's text; a bullet, which is no part of it, has none.
+    fn add_words(
+        &mut self,
+        run: &Run,
+        (start, text): (Option<usize>, &str),
+        at: (f64, f64),
+        line: (f64, f64),
+        width: f64,
+    ) {
         let (height, line_size) = line;
         let font = font_of(run, self.body.scale);
         let place = self.stage.place(Rect::new(at.0, at.1, width, height));
         self.marks.push(Mark::Words(Words {
+            origin: start.and(run.origin.clone()),
+            start: start.unwrap_or(0),
             text: text.to_owned(),
             x: place.x,
             top: place.y,
@@ -389,13 +409,14 @@ impl Setting<'_> {
             let width = measure(bullet, font_of(first.run, self.body.scale));
             // A hanging bullet sits in the indent; another pushes the text along.
             let hung = x + set.paragraph.indent.min(0.0);
-            self.add_words(first.run, bullet, (hung, top), sizes, width);
+            self.add_words(first.run, (None, bullet), (hung, top), sizes, width);
             if set.paragraph.indent >= 0.0 {
                 x += width + measure(" ", font_of(first.run, self.body.scale));
             }
         }
         for segment in &line.segments {
-            self.add_words(segment.run, &segment.text, (x, top), sizes, segment.width);
+            let stretch = (Some(segment.start), segment.text.as_str());
+            self.add_words(segment.run, stretch, (x, top), sizes, segment.width);
             x += segment.width;
         }
     }
@@ -484,13 +505,143 @@ fn add_shape(shape: &Shape, stage: Stage, measure: &mut Measure, marks: &mut Vec
 /// What the view draws for slide `slide` of `deck` at `frame` (`page`), back to front: its
 /// background, then everything on it. Empty for a slide the deck does not have.
 pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> Vec<Mark> {
+    deck.slides.get(slide).map_or_else(Vec::new, |slide| {
+        slide_marks(slide, deck.width, frame, measure)
+    })
+}
+
+/// A run's text as it is being typed, not yet in the file.
+#[derive(Clone, Copy, Debug)]
+pub struct Typed<'a> {
+    pub origin: &'a super::Origin,
+    pub text: &'a str,
+}
+
+/// `marks` with the run at `typed.origin` saying `typed.text`, so the page shows text as it
+/// is typed, set as the file's own text is.
+pub fn marks_typed(
+    deck: &Deck,
+    slide: usize,
+    frame: Rect,
+    typed: Typed,
+    measure: &mut Measure,
+) -> Vec<Mark> {
     let Some(slide) = deck.slides.get(slide) else {
         return Vec::new();
     };
+    let mut slide = slide.clone();
+    let bodies = slide.items.iter_mut().filter_map(|item| match item {
+        Item::Shape(shape) => shape.text.as_mut(),
+        Item::Picture(_) | Item::Figure(_) => None,
+    });
+    for run in bodies
+        .flat_map(|body| &mut body.paragraphs)
+        .flat_map(|paragraph| &mut paragraph.runs)
+    {
+        if run.origin.as_ref() == Some(typed.origin) {
+            typed.text.clone_into(&mut run.text);
+        }
+    }
+    slide_marks(&slide, deck.width, frame, measure)
+}
+
+/// The stretches of the run at `origin` among `marks`, first to last.
+fn stretches<'a>(marks: &'a [Mark], origin: &'a super::Origin) -> impl Iterator<Item = &'a Words> {
+    marks.iter().filter_map(move |mark| match mark {
+        Mark::Words(words) if words.origin.as_ref() == Some(origin) => Some(words),
+        _ => None,
+    })
+}
+
+/// `text[from..to]`, or nothing when either end is not a place between its characters.
+fn between(text: &str, from: usize, to: usize) -> &str {
+    text.get(from..to).unwrap_or_default()
+}
+
+/// Where the caret stands before byte `offset` of `typed`'s text among `marks`: a line one
+/// point wide, as tall as the text's own line. `None` when the run shows no words, as an
+/// empty one does.
+pub fn caret(marks: &[Mark], typed: Typed, offset: usize, measure: &mut Measure) -> Option<Rect> {
+    let mut found = None;
+    for words in stretches(marks, typed.origin) {
+        if found.is_some() && words.start > offset {
+            break;
+        }
+        found = Some(words);
+    }
+    let words = found?;
+    // Spaces that ended a line are not among its words; the caret still moves past them.
+    let before = between(typed.text, words.start, offset.max(words.start));
+    Some(Rect::new(
+        words.x + measure(before, words.font),
+        words.top,
+        1.0,
+        words.height,
+    ))
+}
+
+/// The byte of `typed`'s text nearest point (`x`, `y`) among `marks`: on the line of the
+/// run nearest `y`, the place between two characters nearest `x`.
+pub fn offset_at(
+    marks: &[Mark],
+    typed: Typed,
+    (x, y): (f64, f64),
+    measure: &mut Measure,
+) -> Option<usize> {
+    let far = |words: &Words| {
+        let down = (y - (words.top + words.height / 2.0)).abs();
+        let along = (words.x - x).max(0.0);
+        (down, along)
+    };
+    let words = stretches(marks, typed.origin).min_by(|left, right| {
+        far(left)
+            .partial_cmp(&far(right))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    })?;
+    let mut nearest = (words.start, (words.x - x).abs());
+    for (index, character) in words.text.char_indices() {
+        let end = index + character.len_utf8();
+        let gap = (words.x + measure(&words.text[..end], words.font) - x).abs();
+        if gap < nearest.1 {
+            nearest = (words.start + end, gap);
+        }
+    }
+    Some(nearest.0)
+}
+
+/// Where bytes `chosen` of `typed`'s text show among `marks`: one frame for each line they
+/// are on.
+pub fn chosen_frames(
+    marks: &[Mark],
+    typed: Typed,
+    chosen: std::ops::Range<usize>,
+    measure: &mut Measure,
+) -> Vec<Rect> {
+    stretches(marks, typed.origin)
+        .filter_map(|words| {
+            let end = words.start + words.text.len();
+            let (from, to) = (chosen.start.max(words.start), chosen.end.min(end));
+            if from >= to {
+                return None;
+            }
+            let left = measure(between(typed.text, words.start, from), words.font);
+            let right = measure(between(typed.text, words.start, to), words.font);
+            Some(Rect::new(
+                words.x + left,
+                words.top,
+                right - left,
+                words.height,
+            ))
+        })
+        .collect()
+}
+
+/// What the view draws for `slide`, of a deck `deck_width` points wide, at `frame`.
+fn slide_marks(slide: &Slide, deck_width: f64, frame: Rect, measure: &mut Measure) -> Vec<Mark> {
     let stage = Stage {
         x: frame.x,
         y: frame.y,
-        zoom: frame.width / deck.width,
+        zoom: frame.width / deck_width,
     };
     let mut marks = vec![Mark::Fill {
         frame,
@@ -521,7 +672,6 @@ pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::deck::Slide;
 
     /// Every character ten points wide at size 20, and in proportion at other sizes.
     fn measure(text: &str, font: Font) -> f64 {
@@ -530,6 +680,7 @@ mod tests {
 
     fn run(text: &str) -> Run {
         Run {
+            origin: None,
             text: text.to_owned(),
             size: 20.0,
             bold: false,
@@ -596,6 +747,87 @@ mod tests {
                 | Mark::Figure { .. } => None,
             })
             .collect()
+    }
+
+    /// A deck whose one shape, 80 points wide, holds "one two three" in a run that can be
+    /// typed over: at ten points a character it sets as "one two" over "three", 24 a line.
+    fn typed_deck() -> (Deck, super::super::Origin) {
+        let origin = super::super::Origin::unnamed(0..13);
+        let words = Run {
+            origin: Some(origin.clone()),
+            ..run("one two three")
+        };
+        let deck = deck_of(
+            body(vec![paragraph(vec![words])]),
+            Rect::new(0.0, 0.0, 80.0, 100.0),
+        );
+        (deck, origin)
+    }
+
+    #[test]
+    fn typed_text_is_set_in_the_runs_place_and_the_caret_follows_it() {
+        let (deck, origin) = typed_deck();
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let typed = Typed {
+            origin: &origin,
+            text: "one two three four",
+        };
+        let marks = marks_typed(&deck, 0, frame, typed, &mut measure);
+        let lines: Vec<(usize, &str, f64)> = stretches(&marks, &origin)
+            .map(|words| (words.start, words.text.as_str(), words.top))
+            .collect();
+        assert_eq!(
+            lines,
+            [(0, "one two", 0.0), (8, "three", 24.0), (14, "four", 48.0)]
+        );
+        // Before "two", after the space that ended the first line, and at the end.
+        let caret = |offset| caret(&marks, typed, offset, &mut measure).map(|at| (at.x, at.y));
+        assert_eq!(caret(4), Some((40.0, 0.0)));
+        assert_eq!(caret(8), Some((0.0, 24.0)));
+        assert_eq!(caret(18), Some((40.0, 48.0)));
+        // A space typed at the end of a line moves the caret, though the line drops it.
+        let spaced = Typed {
+            origin: &origin,
+            text: "one two three four ",
+        };
+        let marks = marks_typed(&deck, 0, frame, spaced, &mut measure);
+        let end = super::caret(&marks, spaced, 19, &mut measure).expect("a caret");
+        assert_eq!((end.x, end.y), (50.0, 48.0));
+        // An untyped page is as it was.
+        assert_eq!(set(&deck).len(), 2);
+    }
+
+    #[test]
+    fn a_press_finds_the_nearest_place_and_a_selection_has_a_frame_a_line() {
+        let (deck, origin) = typed_deck();
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let typed = Typed {
+            origin: &origin,
+            text: "one two three",
+        };
+        let marks = marks(&deck, 0, frame, &mut measure);
+        let at = |x, y| offset_at(&marks, typed, (x, y), &mut measure);
+        // Nearer the end of "o" than its start; past a line's end; left of the second line.
+        assert_eq!(at(8.0, 5.0), Some(1));
+        assert_eq!(at(300.0, 5.0), Some(7));
+        assert_eq!(at(-5.0, 30.0), Some(8));
+        // Below every line is the last line.
+        assert_eq!(at(22.0, 90.0), Some(10));
+        // "two thr": the end of one line and the start of the next.
+        assert_eq!(
+            chosen_frames(&marks, typed, 4..11, &mut measure),
+            [
+                Rect::new(40.0, 0.0, 30.0, 24.0),
+                Rect::new(0.0, 24.0, 30.0, 24.0)
+            ]
+        );
+        let other = super::super::Origin::unnamed(40..50);
+        let elsewhere = Typed {
+            origin: &other,
+            text: "",
+        };
+        assert_eq!(offset_at(&marks, elsewhere, (0.0, 0.0), &mut measure), None);
+        assert_eq!(caret(&marks, elsewhere, 0, &mut measure), None);
     }
 
     #[test]

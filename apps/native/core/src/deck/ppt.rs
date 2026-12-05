@@ -13,13 +13,15 @@
 //! groups' own placement (a shape in a group is placed by its own anchor), and paragraph
 //! formatting (indent levels, spacing, alignment beyond the defaults).
 
+use super::Origin;
 use super::{
     read_bytes, Align, Anchor, Body, Colour, Deck, Fit, Form, Item, Paragraph, ReadError, Result,
     Run, Shape, Slide, Spacing, Stroke,
 };
-use crate::compound::Compound;
+use crate::compound::{Compound, Patch};
 use crate::geometry::Rect;
 use std::collections::HashMap;
+use std::ops::Range;
 
 /// Master units, the file's unit of length, in a point.
 const UNITS_PER_POINT: f64 = 8.0;
@@ -218,12 +220,16 @@ struct Look {
     colour: Option<Colour>,
 }
 
-/// A block of text: what it is, its characters, and its looks over runs of them.
+/// A block of text: what it is, its characters, and its looks over runs of them. `address` is
+/// where its characters' bytes are in memory, two bytes a character when `wide`, so that
+/// `parse` can say where they stand in the stream.
 #[derive(Clone)]
 struct Text {
     role: Role,
     units: Vec<u16>,
     looks: Vec<(usize, Look)>,
+    address: usize,
+    wide: bool,
 }
 
 /// Fields of a paragraph run's exception, by mask bit, and their sizes; read only to skip them.
@@ -339,6 +345,8 @@ fn read_texts(records: &[Record]) -> Vec<Text> {
                 role: Role::of(u32_at(record.data, 0)),
                 units: Vec::new(),
                 looks: Vec::new(),
+                address: 0,
+                wide: false,
             });
             continue;
         }
@@ -346,7 +354,11 @@ fn read_texts(records: &[Record]) -> Vec<Text> {
             continue;
         };
         match record.kind {
-            TEXT_CHARACTERS | TEXT_BYTES => text.units = units_of(record),
+            TEXT_CHARACTERS | TEXT_BYTES => {
+                text.units = units_of(record);
+                text.address = record.data.as_ptr() as usize;
+                text.wide = record.kind == TEXT_CHARACTERS;
+            }
             TEXT_STYLE => text.looks = read_text_style(record.data, text.units.len()),
             _ => {}
         }
@@ -363,6 +375,7 @@ fn look_at(looks: &[(usize, Look)], index: usize) -> Look {
 
 fn run_of(text: String, look: Look, role: Role) -> Run {
     Run {
+        origin: None,
         text,
         size: look.size.unwrap_or(role.size()),
         bold: look.bold,
@@ -372,9 +385,13 @@ fn run_of(text: String, look: Look, role: Role) -> Run {
     }
 }
 
+/// A run of a line being read: its words, its look, and where its bytes stand in the file.
+type ReadRun = (String, Look, Option<Range<usize>>);
+
 /// A text block's paragraphs: one per carriage return, a vertical tab breaking a line.
 fn paragraphs_of(text: &Text) -> Vec<Paragraph> {
-    let mut lines: Vec<Vec<(String, Look)>> = vec![Vec::new()];
+    let width = if text.wide { 2 } else { 1 };
+    let mut lines: Vec<Vec<ReadRun>> = vec![Vec::new()];
     for (index, unit) in text.units.iter().enumerate() {
         if *unit == 0x0d {
             lines.push(Vec::new());
@@ -384,11 +401,22 @@ fn paragraphs_of(text: &Text) -> Vec<Paragraph> {
             0x0b => '\n',
             unit => char::from_u32(u32::from(unit)).unwrap_or('\u{fffd}'),
         };
+        // A character written as itself can be written over where it stands; a run's
+        // characters stand end to end.
+        let start = text.address + index * width;
+        let at = (is_plain(*unit) && character != '\n').then(|| start..start + width);
         let look = look_at(&text.looks, index);
         let line = lines.last_mut().expect("a line");
         match line.last_mut() {
-            Some((words, last)) if same(last, &look) => words.push(character),
-            _ => line.push((character.to_string(), look)),
+            // A line break is a run of its own, which is what starts a line
+            // (`layout::break_lines`).
+            Some((words, last, place))
+                if same(last, &look) && character != '\n' && words != "\n" =>
+            {
+                words.push(character);
+                *place = place.take().zip(at).map(|(place, at)| place.start..at.end);
+            }
+            _ => line.push((character.to_string(), look, at)),
         }
     }
     lines
@@ -396,11 +424,19 @@ fn paragraphs_of(text: &Text) -> Vec<Paragraph> {
         .map(|line| {
             let runs = line
                 .into_iter()
-                .map(|(words, look)| run_of(words, look, text.role))
+                .map(|(words, look, at)| Run {
+                    origin: at.map(Origin::unnamed),
+                    ..run_of(words, look, text.role)
+                })
                 .collect();
             paragraph_of(runs, text.role)
         })
         .collect()
+}
+
+/// Whether a character of a text block is written as itself: not a break or half of a pair.
+fn is_plain(unit: u16) -> bool {
+    unit >= 0x20 && char::from_u32(u32::from(unit)).is_some()
 }
 
 fn same(one: &Look, other: &Look) -> bool {
@@ -622,7 +658,7 @@ pub fn parse(bytes: &[u8]) -> Result<Deck> {
             .map_err(|error| ReadError::Damaged(error.0))?
             .ok_or_else(|| ReadError::Missing(name.to_owned()))
     };
-    let document_stream = stream("PowerPoint Document")?;
+    let document_stream = stream(DOCUMENT_STREAM)?;
     let current_user = stream("Current User")?;
     let (places, document_id) = read_persist_directory(&document_stream, &current_user);
     let document = places
@@ -638,13 +674,29 @@ pub fn parse(bytes: &[u8]) -> Result<Deck> {
         })
         .filter(|(width, height)| *width > 0.0 && *height > 0.0)
         .unwrap_or(DEFAULT_SLIDE_POINTS);
-    let slides = slide_list(document.data)
+    let mut slides: Vec<Slide> = slide_list(document.data)
         .into_iter()
         .filter_map(|(persist, texts)| {
             let place = places.get(&persist)?;
             Some(read_slide(&document_stream, *place, &texts))
         })
         .collect();
+    // A run's characters were found in memory (`Text::address`); they stand that far into
+    // the stream.
+    let stream_at = document_stream.as_ptr() as usize;
+    let part: std::sync::Arc<str> = DOCUMENT_STREAM.into();
+    for slide in &mut slides {
+        for run in super::runs_of(&mut slide.items) {
+            run.origin = run.origin.take().and_then(|origin| {
+                let start = origin.at.start.checked_sub(stream_at)?;
+                let end = origin.at.end.checked_sub(stream_at)?;
+                (end <= document_stream.len()).then(|| Origin {
+                    part: part.clone(),
+                    at: start..end,
+                })
+            });
+        }
+    }
     Ok(Deck {
         width,
         height,
@@ -654,7 +706,134 @@ pub fn parse(bytes: &[u8]) -> Result<Deck> {
     })
 }
 
+// --- Writing a run over in place (ADR-0015) ------------------------------------------------
+
+/// The stream that holds the slides and their text.
+const DOCUMENT_STREAM: &str = "PowerPoint Document";
+/// What the current-user stream says after its record header and size when the presentation
+/// is not encrypted.
+const OPEN_TOKEN: u32 = 0xe391_c05f;
+/// The parts of a compound file that hold signatures, and an encrypted file's summary.
+const CLOSED_PARTS: [&str; 3] = ["_signatures", "_xmlsignatures", "EncryptedSummary"];
+
+/// Whether the text of the presentation `bytes` can be written over: it is not signed or
+/// encrypted. One with a password to change it is encrypted too, as [MS-PPT] asks of a file
+/// that holds a `ModifyPasswordAtom`, so it is refused with the rest.
+fn takes_changes(bytes: &[u8]) -> bool {
+    let read = || {
+        let compound = Compound::open(bytes).ok()?;
+        let current_user = compound.stream("Current User").ok()??;
+        let open = u32_at(&current_user, RECORD_HEADER_BYTES + 4) == OPEN_TOKEN
+            && !CLOSED_PARTS.iter().any(|name| compound.holds(name));
+        Some(open)
+    };
+    read().unwrap_or(false)
+}
+
+/// Each run of the presentation `bytes`, with where it stands when it can be written over.
+/// A slide's text is held once and may show in a shape that points to it, so a place can
+/// come more than once.
+fn runs_said(bytes: &[u8]) -> Option<Vec<(Option<Range<usize>>, String)>> {
+    let mut deck = parse(bytes).ok()?;
+    Some(
+        deck.slides
+            .iter_mut()
+            .flat_map(|slide| super::runs_of(&mut slide.items))
+            .map(|run| {
+                let at = run.origin.as_ref().map(|origin| origin.at.clone());
+                (at, run.text.clone())
+            })
+            .collect(),
+    )
+}
+
+/// What the run at bytes `at` of the document stream of `bytes` says, when it can be written
+/// over.
+pub(super) fn run_text(bytes: &[u8], at: &Range<usize>) -> Option<String> {
+    takes_changes(bytes).then_some(())?;
+    let said = runs_said(bytes)?;
+    said.into_iter()
+        .find(|(place, _)| place.as_ref() == Some(at))
+        .map(|(_, text)| text)
+}
+
+/// The change that makes the run at bytes `at` of the document stream say `text`, written
+/// over the characters that stand there. The records around a text hold its length and the
+/// places of everything after it, so the text keeps its length. `None` when nothing changes:
+/// the text is as long as it was in no other way, holds a character the run's bytes cannot
+/// (one past U+00FF in text written a byte a character), or the presentation would not read
+/// back as the same runs with that one changed.
+pub(super) fn with_run_text(bytes: &[u8], at: &Range<usize>, text: &str) -> Option<Patch> {
+    let before = runs_said(bytes).filter(|_| takes_changes(bytes))?;
+    let units: Vec<u16> = text.encode_utf16().collect();
+    if units.is_empty() || !units.iter().all(|unit| is_plain(*unit)) {
+        return None;
+    }
+    let written: Vec<u8> = if at.len() == units.len() {
+        units
+            .iter()
+            .map(|unit| u8::try_from(*unit).ok())
+            .collect::<Option<_>>()?
+    } else if at.len() == units.len() * 2 {
+        units.iter().flat_map(|unit| unit.to_le_bytes()).collect()
+    } else {
+        return None;
+    };
+    let compound = Compound::open(bytes).ok()?;
+    let patch = compound
+        .patch(DOCUMENT_STREAM, at.start, &written)
+        .filter(|patch| !patch.is_empty())?;
+    let after = runs_said(&patch.applied(bytes)?)?;
+    let only_that = before.len() == after.len()
+        && before.iter().zip(&after).all(|(was, is)| {
+            was.0 == is.0
+                && if was.0.as_ref() == Some(at) {
+                    is.1 == text
+                } else {
+                    was.1 == is.1
+                }
+        });
+    (only_that && before.iter().any(|(place, _)| place.as_ref() == Some(at))).then_some(patch)
+}
+
 /// Reads the PowerPoint 97–2003 presentation at `path`.
 pub fn read(path: &std::path::Path) -> Result<Deck> {
     parse(&read_bytes(path)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_written_over_in_place_with_text_of_its_length() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deck/made.ppt");
+        let file = std::fs::read(path).expect("the fixture");
+        let (at, said) = runs_said(&file)
+            .expect("read")
+            .into_iter()
+            .find_map(|(at, said)| Some((at?, said)).filter(|(_, said)| said.len() >= 4))
+            .expect("a run that stands in the file");
+        assert_eq!(run_text(&file, &at).as_deref(), Some(said.as_str()));
+        let typed: String = said.chars().rev().collect();
+        let patch = with_run_text(&file, &at, &typed).expect("a change");
+        let after = patch.applied(&file).expect("made");
+        assert_eq!(after.len(), file.len());
+        let changed = after
+            .iter()
+            .zip(&file)
+            .filter(|(one, other)| one != other)
+            .count();
+        assert!(
+            changed > 0 && changed <= at.len(),
+            "{changed} bytes changed"
+        );
+        assert_eq!(run_text(&after, &at).as_deref(), Some(typed.as_str()));
+        assert_eq!(patch.undone(&after).as_deref(), Some(&file[..]));
+        // Longer or shorter text has nowhere to go, and the same text changes nothing.
+        assert!(with_run_text(&file, &at, &format!("{typed}!")).is_none());
+        assert!(with_run_text(&file, &at, &typed[1..]).is_none());
+        assert!(with_run_text(&file, &at, &said).is_none());
+    }
 }

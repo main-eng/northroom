@@ -629,6 +629,10 @@ impl VideoSource for VideoReader {
         &self.info
     }
 
+    fn quarter_turns(&self) -> u8 {
+        self.transform().quarter_turns()
+    }
+
     fn next_frame(&mut self) -> MediaResult<Option<DecodedFrame>> {
         loop {
             if let DecodeTurn::Done(frame) = self.decode_turn()? {

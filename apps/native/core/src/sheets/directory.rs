@@ -7,25 +7,39 @@
 //! shown as written, with `UTC` when it is in UTC).
 
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
+use crate::splice::Splice;
+use std::ops::Range;
 
 /// Whether a file name is a contacts or calendar file.
 pub fn is_directory_name(extension: &str) -> bool {
     matches!(extension, "vcf" | "vcard" | "ics" | "ical")
 }
 
-/// One content line: its name in capitals and its value as written.
+/// One content line: its name in capitals, what stands before its colon and its value, both
+/// as written, and its bytes of the text, through every line that continues it.
 struct Line {
     name: String,
+    head: String,
     value: String,
+    at: Range<usize>,
 }
 
-/// The lines of `text`, with continued lines joined.
-fn unfold(text: &str) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for raw in text.lines() {
+/// The lines of `text`, with continued lines joined, each with its bytes of the text.
+fn unfold(text: &str) -> Vec<(String, Range<usize>)> {
+    let mut lines: Vec<(String, Range<usize>)> = Vec::new();
+    let mut offset = 0;
+    for piece in text.split_inclusive('\n') {
+        let start = offset;
+        offset += piece.len();
+        let raw = piece.strip_suffix('\n').unwrap_or(piece);
+        let raw = raw.strip_suffix('\r').unwrap_or(raw);
+        let end = start + raw.len();
         match (raw.strip_prefix([' ', '\t']), lines.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ => lines.push(raw.to_owned()),
+            (Some(rest), Some((last, at))) => {
+                last.push_str(rest);
+                at.end = end;
+            }
+            _ => lines.push((raw.to_owned(), start..end)),
         }
     }
     lines
@@ -49,7 +63,7 @@ fn unescape(value: &str) -> String {
     plain
 }
 
-fn parse_line(line: &str) -> Option<Line> {
+fn parse_line((line, at): &(String, Range<usize>)) -> Option<Line> {
     let colon = line.find(':')?;
     let (head, value) = (&line[..colon], &line[colon + 1..]);
     let name = head.split(';').next().unwrap_or(head);
@@ -57,7 +71,9 @@ fn parse_line(line: &str) -> Option<Line> {
     let name = name.rsplit('.').next().unwrap_or(name);
     Some(Line {
         name: name.to_ascii_uppercase(),
+        head: head.to_owned(),
         value: value.to_owned(),
+        at: at.clone(),
     })
 }
 
@@ -67,7 +83,7 @@ fn components(text: &str, kind: &str) -> Vec<Vec<Line>> {
     let mut found = Vec::new();
     let mut current: Option<Vec<Line>> = None;
     let mut depth = 0usize;
-    for line in unfold(text).iter().filter_map(|line| parse_line(line)) {
+    for line in unfold(text).iter().filter_map(parse_line) {
         let value = line.value.trim().to_ascii_uppercase();
         match (line.name.as_str(), current.as_mut()) {
             ("BEGIN", None) if value == kind => current = Some(Vec::new()),
@@ -81,9 +97,22 @@ fn components(text: &str, kind: &str) -> Vec<Vec<Line>> {
     found
 }
 
+/// How a line's value is written.
+#[derive(Clone, Copy, PartialEq)]
+enum Written {
+    /// Text, with `\`, `,`, `;` and a line break escaped.
+    Text(&'static str),
+    /// An address, a number or a link, written as it is.
+    Plain(&'static str),
+}
+
 /// A field shown as a column: its heading and how its text is made from a component's lines.
 struct Field {
     heading: &'static str,
+    /// The line whose value is the field's text and nothing else, so that typing over the
+    /// field is a change to that line alone (`set_cell`). `None` for a field made from several
+    /// lines or parts, a time, and a contact's name, which a card also holds in parts.
+    line: Option<Written>,
     read: fn(&[Line]) -> Option<String>,
     alignment: Alignment,
 }
@@ -198,46 +227,55 @@ fn time_of(lines: &[Line], name: &str) -> Option<String> {
 const CONTACT_FIELDS: [Field; 9] = [
     Field {
         heading: "Name",
+        line: None,
         read: contact_name,
         alignment: Alignment::Start,
     },
     Field {
         heading: "Organisation",
+        line: None,
         read: organisation,
         alignment: Alignment::Start,
     },
     Field {
         heading: "Title",
+        line: Some(Written::Text("TITLE")),
         read: |lines| first(lines, "TITLE"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Email",
+        line: Some(Written::Plain("EMAIL")),
         read: |lines| every(lines, "EMAIL"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Phone",
+        line: Some(Written::Plain("TEL")),
         read: |lines| every(lines, "TEL"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Address",
+        line: None,
         read: address,
         alignment: Alignment::Start,
     },
     Field {
         heading: "Website",
+        line: Some(Written::Plain("URL")),
         read: |lines| every(lines, "URL"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Birthday",
+        line: None,
         read: |lines| time_of(lines, "BDAY"),
         alignment: Alignment::End,
     },
     Field {
         heading: "Note",
+        line: Some(Written::Text("NOTE")),
         read: |lines| first(lines, "NOTE"),
         alignment: Alignment::Start,
     },
@@ -246,26 +284,31 @@ const CONTACT_FIELDS: [Field; 9] = [
 const EVENT_FIELDS: [Field; 6] = [
     Field {
         heading: "Event",
+        line: Some(Written::Text("SUMMARY")),
         read: |lines| first(lines, "SUMMARY"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Starts",
+        line: None,
         read: |lines| time_of(lines, "DTSTART"),
         alignment: Alignment::End,
     },
     Field {
         heading: "Ends",
+        line: None,
         read: |lines| time_of(lines, "DTEND"),
         alignment: Alignment::End,
     },
     Field {
         heading: "Location",
+        line: Some(Written::Text("LOCATION")),
         read: |lines| first(lines, "LOCATION"),
         alignment: Alignment::Start,
     },
     Field {
         heading: "Organizer",
+        line: None,
         read: |lines| {
             first(lines, "ORGANIZER").map(|who| who.trim_start_matches("mailto:").to_owned())
         },
@@ -273,10 +316,22 @@ const EVENT_FIELDS: [Field; 6] = [
     },
     Field {
         heading: "Description",
+        line: Some(Written::Text("DESCRIPTION")),
         read: |lines| first(lines, "DESCRIPTION"),
         alignment: Alignment::Start,
     },
 ];
+
+/// The fields any of the components has, which are the columns shown.
+fn shown_fields(found: &[Vec<Line>], fields: &[Field]) -> Vec<usize> {
+    (0..fields.len())
+        .filter(|&field| {
+            found
+                .iter()
+                .any(|lines| (fields[field].read)(lines).is_some())
+        })
+        .collect()
+}
 
 /// The components as a sheet named `name`, with a column for each field any of them has.
 fn sheet_of(name: &str, found: &[Vec<Line>], fields: &[Field]) -> Sheet {
@@ -284,9 +339,7 @@ fn sheet_of(name: &str, found: &[Vec<Line>], fields: &[Field]) -> Sheet {
         .iter()
         .map(|lines| fields.iter().map(|field| (field.read)(lines)).collect())
         .collect();
-    let shown: Vec<usize> = (0..fields.len())
-        .filter(|&column| table.iter().any(|row| row[column].is_some()))
-        .collect();
+    let shown = shown_fields(found, fields);
     let rows: Vec<Vec<Option<Cell>>> = table
         .into_iter()
         .map(|row| {
@@ -311,21 +364,197 @@ fn sheet_of(name: &str, found: &[Vec<Line>], fields: &[Field]) -> Sheet {
     sheet
 }
 
+/// What a file of `extension` holds: its sheet's name, its components' kind and their fields.
+fn held(extension: &str) -> (&'static str, &'static str, &'static [Field]) {
+    if matches!(extension, "ics" | "ical") {
+        ("Events", "VEVENT", &EVENT_FIELDS)
+    } else {
+        ("Contacts", "VCARD", &CONTACT_FIELDS)
+    }
+}
+
 /// Reads contacts or events by the file's extension (`vcf`, `ics`) from its text.
 pub fn read(extension: &str, text: &str) -> Workbook {
-    let sheet = if matches!(extension, "ics" | "ical") {
-        sheet_of("Events", &components(text, "VEVENT"), &EVENT_FIELDS)
-    } else {
-        sheet_of("Contacts", &components(text, "VCARD"), &CONTACT_FIELDS)
-    };
+    let (name, kind, fields) = held(extension);
     Workbook {
-        sheets: vec![sheet],
+        sheets: vec![sheet_of(name, &components(text, kind), fields)],
     }
+}
+
+/// The longest a line is written, in bytes; a longer one goes on in lines that start with a
+/// space.
+const LINE_MAX_BYTES: usize = 75;
+/// Words before a line's colon that say its value is not written as plain text.
+const ENCODINGS: [&str; 4] = ["ENCODING=", "CHARSET=", "QUOTED-PRINTABLE", "BASE64"];
+
+/// The line that holds the cell at `row`, `column` and how it is written, when typing over the
+/// cell is a change to that line alone (ADR-0015): the field is one line's value
+/// (`Field::line`), the contact or event has one such line, and the line is plain text.
+fn cell_line(extension: &str, text: &str, row: usize, column: usize) -> Option<(Line, Written)> {
+    let (_, kind, fields) = held(extension);
+    let mut found = components(text, kind);
+    let field = &fields[*shown_fields(&found, fields).get(column)?];
+    let written = field.line?;
+    let (Written::Text(name) | Written::Plain(name)) = written;
+    if row >= found.len() {
+        return None;
+    }
+    let lines = found.swap_remove(row);
+    let shown = (field.read)(&lines)?;
+    let mut named = lines.into_iter().filter(|line| line.name == name);
+    let (line, None) = (named.next()?, named.next()) else {
+        return None;
+    };
+    let head = line.head.to_ascii_uppercase();
+    let plain = !ENCODINGS.iter().any(|word| head.contains(word));
+    (plain && unescape(&line.value) == shown).then_some((line, written))
+}
+
+/// Whether the cell at `row`, `column` can be typed over (`cell_line`).
+pub fn takes_change(extension: &str, text: &str, row: usize, column: usize) -> bool {
+    cell_line(extension, text, row, column).is_some()
+}
+
+/// `line` in lines of at most `LINE_MAX_BYTES`, each after the first starting with a space,
+/// ended as the file ends its lines (`end`).
+fn folded(line: &str, end: &str) -> String {
+    let mut written = String::new();
+    let mut length = 0;
+    for character in line.chars() {
+        if length + character.len_utf8() > LINE_MAX_BYTES {
+            written.push_str(end);
+            written.push(' ');
+            length = 1;
+        }
+        written.push(character);
+        length += character.len_utf8();
+    }
+    written
+}
+
+/// The replacement that makes the cell at `row`, `column` say `value`. `None` when nothing
+/// changes: the cell cannot be typed over (`cell_line`), it already says it, the value cannot
+/// be written there (a line break in an address, number or link, a control character, or in a
+/// vCard 2.1 file a character that format has no escape for), or the file would not read back
+/// as the same table with that one cell changed.
+pub fn set_cell(
+    extension: &str,
+    text: &str,
+    row: usize,
+    column: usize,
+    value: &str,
+) -> Option<Splice> {
+    const ESCAPED: [char; 4] = ['\\', ',', ';', '\n'];
+    let (line, written) = cell_line(extension, text, row, column)?;
+    let control = |character: char| character.is_control() && character != '\n';
+    if unescape(&line.value) == value || value.chars().any(control) {
+        return None;
+    }
+    let old = text.contains("VERSION:2.1");
+    let value_written = match written {
+        Written::Text(_) if !old => {
+            let mut escaped = String::new();
+            for character in value.chars() {
+                match character {
+                    '\n' => escaped.push_str("\\n"),
+                    '\\' | ',' | ';' => escaped.extend(['\\', character]),
+                    _ => escaped.push(character),
+                }
+            }
+            escaped
+        }
+        Written::Text(_) if value.contains(ESCAPED) => return None,
+        Written::Plain(_) if value.contains(['\\', '\n']) => return None,
+        Written::Text(_) | Written::Plain(_) => value.to_owned(),
+    };
+    let after_line = &text[line.at.end..];
+    let end = if after_line.starts_with("\r\n") || (after_line.is_empty() && text.contains("\r\n"))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let splice = Splice {
+        at: line.at.start,
+        removed: text[line.at.clone()].to_owned(),
+        inserted: folded(&format!("{}:{value_written}", line.head), end),
+    };
+    let after = splice.applied(text)?;
+    let (before, after) = (read(extension, text), read(extension, &after));
+    let (before, after) = (before.sheets.first()?, after.sheets.first()?);
+    let same_shape =
+        before.column_names == after.column_names && before.rows.len() == after.rows.len();
+    let said = |sheet: &Sheet, at_row: usize, at_column: usize| {
+        sheet.rows[at_row]
+            .get(at_column)
+            .and_then(Option::as_ref)
+            .map(|cell| cell.text.clone())
+    };
+    let only_that = same_shape
+        && (0..before.rows.len()).all(|at_row| {
+            (0..before.column_names.len()).all(|at_column| {
+                let now = said(after, at_row, at_column);
+                if (at_row, at_column) == (row, column) {
+                    now.as_deref() == Some(value)
+                } else {
+                    now == said(before, at_row, at_column)
+                }
+            })
+        });
+    only_that.then_some(splice)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_that_is_one_lines_value_is_typed_over_and_the_rest_stays() {
+        let cards = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\n\
+            item1.EMAIL;TYPE=work:ada@example.com\r\nTEL:1\r\nTEL:2\r\nNOTE:Likes\\, in\r\n  order\\; engines\r\nEND:VCARD\r\n";
+        let columns = read("vcf", cards).sheets[0].column_names.clone();
+        let column = |name: &str| columns.iter().position(|held| held == name).expect("shown");
+        // A name is also held in parts, and two numbers are two lines.
+        assert!(!takes_change("vcf", cards, 0, column("Name")));
+        assert!(!takes_change("vcf", cards, 0, column("Phone")));
+        let email = set_cell("vcf", cards, 0, column("Email"), "ada@analytical.org").expect("set");
+        assert_eq!(
+            email.applied(cards).expect("made"),
+            cards.replace("ada@example.com", "ada@analytical.org")
+        );
+        assert!(set_cell("vcf", cards, 0, column("Email"), "a\nb").is_none());
+        // A folded line is written whole, escaped, and folded again when it is long.
+        let long = "Engines; and, at length, ".repeat(4);
+        let note = set_cell("vcf", cards, 0, column("Note"), long.trim_end()).expect("set");
+        let after = note.applied(cards).expect("made");
+        assert!(after.lines().all(|line| line.len() <= LINE_MAX_BYTES));
+        assert!(after.contains("NOTE:Engines\\; and\\, at length\\, Engines"));
+        assert!(after.starts_with("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada Lovelace\r\nN:Lovelace;Ada;;;\r\nitem1.EMAIL;TYPE=work:ada@example.com\r\nTEL:1\r\nTEL:2\r\nNOTE:"));
+        assert!(after.ends_with("\r\nEND:VCARD\r\n"));
+        assert_eq!(
+            read("vcf", &after).sheets[0].rows[0][column("Note")]
+                .as_ref()
+                .map(|cell| cell.text.as_str()),
+            Some(long.trim_end())
+        );
+
+        let events = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Stand-up\nDTSTART:20261203T090000Z\nEND:VEVENT\nEND:VCALENDAR\n";
+        let summary = set_cell("ics", events, 0, 0, "Stand-up, daily").expect("set");
+        assert_eq!(
+            summary.applied(events).expect("made"),
+            events.replace("Stand-up", "Stand-up\\, daily")
+        );
+        // A time is shown, not typed over.
+        assert!(!takes_change("ics", events, 0, 1));
+        // A value in another encoding is not plain text.
+        let old =
+            "BEGIN:VCARD\nVERSION:2.1\nNOTE;ENCODING=QUOTED-PRINTABLE:a=20b\nTITLE:Dr\nEND:VCARD\n";
+        let columns = read("vcf", old).sheets[0].column_names.clone();
+        let column = |name: &str| columns.iter().position(|held| held == name).expect("shown");
+        assert!(!takes_change("vcf", old, 0, column("Note")));
+        assert!(set_cell("vcf", old, 0, column("Title"), "Dr, Prof").is_none());
+        assert!(set_cell("vcf", old, 0, column("Title"), "Prof").is_some());
+    }
 
     fn texts(sheet: &Sheet) -> Vec<Vec<&str>> {
         sheet

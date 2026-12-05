@@ -300,6 +300,10 @@ impl VideoSource for VideoReader {
         &self.info
     }
 
+    fn quarter_turns(&self) -> u8 {
+        self.turn.shown_quarter_turns()
+    }
+
     fn next_frame(&mut self) -> MediaResult<Option<DecodedFrame>> {
         super::start()?;
         loop {
