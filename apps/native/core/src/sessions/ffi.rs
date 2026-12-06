@@ -118,7 +118,7 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 }
 
 /// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
-/// every open terminal's session (`sessions::listed`; shells waiting at their prompt too, since
+/// every open terminal's session under a heading for what it is doing (`sessions::grouped`; shells waiting at their prompt too, since
 /// no folder lists a terminal file and its row is the way back to one), the recent
 /// conversations that are not running, and the paired computers.
 pub fn listed_rows() -> Vec<Row> {
@@ -127,22 +127,28 @@ pub fn listed_rows() -> Vec<Row> {
     let running = running_for_devices();
     let shown =
         with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
-    let sessions = sessions::listed(&running)
-        .into_iter()
-        .map(|session| {
-            let state = crate::ffi::running_session(&session.id);
-            Row {
-                logo: state.as_ref().map_or("", |state| state.logo()),
-                activity: state.map_or(0, |state| state.activity),
-                shown: shown.contains(&session.id),
-                ..Row::session(
-                    &session.id,
-                    sessions::heading_of(session),
-                    menus::end_session_entry_of(&session.id),
-                )
-            }
-        })
-        .collect();
+    let row_of = |session: &Running| {
+        let state = crate::ffi::running_session(&session.id);
+        Row {
+            logo: state.as_ref().map_or("", |state| state.logo()),
+            activity: state.map_or(0, |state| state.activity),
+            shown: shown.contains(&session.id),
+            ..Row::session(
+                &session.id,
+                sessions::heading_of(session),
+                menus::end_session_entry_of(&session.id),
+            )
+        }
+    };
+    let sessions = sessions::list::headed(
+        sessions::grouped(&running)
+            .into_iter()
+            .map(|(doing, sessions)| {
+                let rows = sessions.into_iter().map(row_of).collect();
+                (doing.label(language), rows)
+            })
+            .collect(),
+    );
     let recent = sessions::recent::ffi::recent_rows();
     let conversations = menus::recent_entries(&recent, language);
     // Each conversation's row follows the heading, so it is one past its place in `recent`.

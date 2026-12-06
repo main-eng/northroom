@@ -1,6 +1,7 @@
 //! The sidebar's sessions list, under the tree: everything there is to do with sessions, with
-//! nothing to open first. Its first row starts a session. Under it come the open sessions, the
-//! ones that need the person first (`sessions::listed`), then the recent conversations that
+//! nothing to open first. Its first row starts a session. Under it come the open sessions,
+//! under a heading for what they are doing, the ones that need the person first
+//! (`sessions::grouped`), then the recent conversations that
 //! are not running, under their heading, then each paired computer under its name with the
 //! row that starts a terminal there and the sessions running there.
 //!
@@ -88,6 +89,14 @@ impl Row {
         }
     }
 
+    /// Words over the rows after it.
+    pub fn heading(words: &str) -> Self {
+        Self {
+            quiet: true,
+            ..Self::plain(Kind::Heading, words)
+        }
+    }
+
     /// The row of sessions menu entry `entry`: a label is a heading, anything else runs the
     /// entry. `logo` is the mark of the agent it would run, or empty.
     pub fn of(entry: &Entry, logo: &'static str) -> Self {
@@ -104,6 +113,15 @@ impl Row {
             ..Self::plain(kind, &entry.title)
         }
     }
+}
+
+/// The open sessions as rows, each group under a heading that says what its sessions are
+/// doing (`sessions::grouped`, with each session as its row).
+pub fn headed(groups: Vec<(&str, Vec<Row>)>) -> Vec<Row> {
+    groups
+        .into_iter()
+        .flat_map(|(doing, sessions)| std::iter::once(Row::heading(doing)).chain(sessions))
+        .collect()
 }
 
 /// The list's rows: the one that starts a session, the open `sessions`, then the `others`
@@ -134,6 +152,31 @@ pub fn height(rows: &[Row]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_sessions_are_under_a_heading_for_what_they_are_doing() {
+        let session = |id: &str| Row::session(id, id.to_owned(), String::new());
+        let listed = headed(vec![
+            ("Needs you", vec![session("a")]),
+            ("Working", vec![session("b"), session("c")]),
+        ]);
+        let said: Vec<(Kind, &str)> = listed
+            .iter()
+            .map(|row| (row.kind, row.words.as_str()))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (Kind::Heading, "Needs you"),
+                (Kind::Session, "a"),
+                (Kind::Heading, "Working"),
+                (Kind::Session, "b"),
+                (Kind::Session, "c"),
+            ]
+        );
+        // A heading takes no press and ends nothing.
+        assert!(listed[0].entry.is_empty() && listed[0].ends.is_empty() && listed[0].quiet);
+    }
 
     #[test]
     fn the_list_starts_a_session_then_lists_the_open_ones_and_what_can_be_opened() {
@@ -176,6 +219,7 @@ mod tests {
         assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 62.0));
         assert_eq!((height(&listed), height(&[])), (124.0, 0.0));
         // With nothing open the row that starts a session is still there.
+        assert!(headed(vec![]).is_empty());
         assert_eq!(rows(Row::start("New session"), vec![], vec![]).len(), 1);
     }
 }

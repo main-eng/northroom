@@ -97,21 +97,14 @@ fn listed_in(running: &[Running], group: Activity) -> Vec<&Running> {
     listed
 }
 
-/// `running` in its groups, the empty ones left out.
+/// `running` in its groups as the sidebar's sessions list shows them, the empty ones left out:
+/// by what they need of the person (`GROUPS`), so one that waits is never below one that does
+/// not.
 pub fn grouped(running: &[Running]) -> Vec<(Activity, Vec<&Running>)> {
     GROUPS
         .into_iter()
         .map(|group| (group, listed_in(running, group)))
         .filter(|(_, listed)| !listed.is_empty())
-        .collect()
-}
-
-/// The sessions in the order the sidebar's sessions list shows them: by what they need of the
-/// person (`GROUPS`), so one that waits is never below one that does not.
-pub fn listed(running: &[Running]) -> Vec<&Running> {
-    grouped(running)
-        .into_iter()
-        .flat_map(|(_, sessions)| sessions)
         .collect()
 }
 
