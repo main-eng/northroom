@@ -186,11 +186,12 @@ pub fn look(activity: Option<Activity>) -> Look {
 const RESTING_MARK: char = '✳';
 
 /// What a title says the program is doing, or `None` if nothing. A leading braille spinner frame
-/// is the default in Codex and many other programs; the other marks are Gemini CLI's.
+/// is the default in Codex and many other programs, a turning half circle is Claude Code's, and
+/// the other marks are Gemini CLI's.
 pub fn read_title_activity(title: &str) -> Option<Activity> {
     let first = title.trim_start().chars().next()?;
     match first {
-        '\u{2800}'..='\u{28ff}' => Some(Activity::Working),
+        '\u{2800}'..='\u{28ff}' | '◐'..='◓' => Some(Activity::Working),
         '✦' => Some(Activity::Working),
         '✋' => Some(Activity::NeedsYou),
         '◇' => Some(Activity::Idle),
@@ -584,6 +585,9 @@ pub struct Session {
     hooked: bool,
     /// The title last showed a working spinner, so a title without one means the turn ended.
     title_working: bool,
+    /// Its hooks said the turn ended while the title still turned, so it is finished once the
+    /// title rests (`read_reported`).
+    ending: bool,
     /// The program has ended. The session keeps waiting for the person until they have seen it.
     ended: bool,
     /// The agent's conversation and the folder it runs in, as its hook reported them, and how
@@ -608,6 +612,7 @@ impl Default for Session {
             busy: false,
             hooked: false,
             title_working: false,
+            ending: false,
             ended: false,
             conversation: None,
             conversation_folder: None,
@@ -709,38 +714,74 @@ impl Session {
     }
 
     fn read(&mut self, changes: &Changes) -> Option<Activity> {
-        if let Some(reported) = changes.activity {
-            self.hooked = true;
-            return Some(reported);
+        let was_working = self.title_working;
+        let titled = changes.title.as_deref().map(read_title_activity);
+        if let Some(titled) = titled {
+            self.title_working = titled == Some(Activity::Working);
         }
-        let read = if self.hooked {
-            self.read_interrupted(changes)
+        let read = if let Some(reported) = changes.activity {
+            Some(self.read_reported(reported))
+        } else if self.hooked {
+            titled.and_then(|_| self.read_hooked_title(changes))
         } else {
-            self.read_unhooked(changes)
+            self.read_unhooked(changes, titled.flatten(), was_working)
         };
         read.or_else(|| (self.activity == Activity::Starting).then_some(Activity::Idle))
     }
 
-    /// The end of a turn the person interrupted. Claude Code runs no hook for it, so a session
-    /// its hooks left working is idle once its title goes back to the mark it rests under.
-    fn read_interrupted(&self, changes: &Changes) -> Option<Activity> {
+    /// What a hook reported. Claude Code ends its turn while agents it started in the background
+    /// still work, and each of their tools reports working again; its title turns until the last
+    /// of them is done. So a turn that ends under a turning title is still working, and is
+    /// finished when the title rests.
+    fn read_reported(&mut self, reported: Activity) -> Activity {
+        self.hooked = true;
+        if reported == Activity::Finished && self.title_working {
+            self.ending = true;
+            return Activity::Working;
+        }
+        if reported != Activity::Working {
+            self.ending = false;
+        }
+        reported
+    }
+
+    /// What the title of a program with hooks says that its hooks do not. A turn woken by its
+    /// own background work runs no hook until its first tool, so a turning title is working. A
+    /// title back at the mark it rests under ends a turn: finished if a hook said so while it
+    /// still turned, idle if no hook did, since Claude Code runs none for a turn the person
+    /// interrupts. A session that asks keeps asking.
+    fn read_hooked_title(&mut self, changes: &Changes) -> Option<Activity> {
+        if self.title_working {
+            let rested = matches!(self.activity, Activity::Idle | Activity::Finished);
+            return rested.then_some(Activity::Working);
+        }
         let rests = changes
             .title
             .as_ref()?
             .trim_start()
             .starts_with(RESTING_MARK);
-        (rests && self.activity == Activity::Working).then_some(Activity::Idle)
+        if !rests || self.activity != Activity::Working {
+            return None;
+        }
+        Some(if std::mem::take(&mut self.ending) {
+            Activity::Finished
+        } else {
+            Activity::Idle
+        })
     }
 
     /// The activity of a program without hooks, read from its notifications and title. A title that
     /// drops its working spinner ends the turn.
-    fn read_unhooked(&mut self, changes: &Changes) -> Option<Activity> {
+    fn read_unhooked(
+        &self,
+        changes: &Changes,
+        titled: Option<Activity>,
+        was_working: bool,
+    ) -> Option<Activity> {
         if let Some(notification) = &changes.notification {
             return Some(read_notification_activity(notification));
         }
-        let titled = read_title_activity(changes.title.as_ref()?);
-        let was_working = self.title_working;
-        self.title_working = titled == Some(Activity::Working);
+        changes.title.as_ref()?;
         if titled == Some(Activity::Idle) || (titled.is_none() && was_working) {
             return Some(if was_working {
                 Activity::Finished
@@ -772,6 +813,7 @@ impl Session {
         self.said = None;
         self.hooked = false;
         self.title_working = false;
+        self.ending = false;
         if agent.is_none() && !self.ended {
             self.activity = match self.activity {
                 Activity::Working if !watched => Activity::Finished,
@@ -1385,6 +1427,50 @@ mod tests {
         hear(&mut unhooked, "9;Claude needs your permission");
         hear(&mut unhooked, "0;✳ Claude Code");
         assert_eq!(unhooked.activity, Activity::NeedsYou);
+    }
+
+    #[test]
+    fn a_turn_that_ends_with_its_own_agents_still_at_work_is_working_until_the_title_rests() {
+        use crate::terminal::agent::Agent;
+        let mut signals = Signals::default();
+        let mut hear = |session: &mut Session, heard: &str| {
+            let changes = signals.observe(&format!("\u{1b}]{heard}\u{7}"));
+            session.observe(&changes, false);
+            session.activity
+        };
+        let mut session = Session::default();
+        session.runs(Some(Agent::Claude), false);
+        // Claude Code's own order with an agent in the background (2.1.337).
+        hear(&mut session, "0;◐ Claude Code");
+        hear(&mut session, "6973;northroom;activity=working");
+        hear(&mut session, "0;◑ Rivers");
+        // The turn ends, the title turns on, and the agent's tools report.
+        assert_eq!(
+            hear(&mut session, "6973;northroom;activity=finished"),
+            Activity::Working
+        );
+        hear(&mut session, "6973;northroom;said=Still running.");
+        assert_eq!(
+            hear(&mut session, "6973;northroom;activity=working"),
+            Activity::Working
+        );
+        assert_eq!(hear(&mut session, "0;◐ Rivers"), Activity::Working);
+        // The agent is done: the turn that follows ends, and the title rests.
+        hear(&mut session, "6973;northroom;activity=finished");
+        assert_eq!(hear(&mut session, "0;✳ Rivers"), Activity::Finished);
+        assert_eq!(session.said(), Some("Still running."));
+        // A background command wakes it: the title turns before any hook says so.
+        assert_eq!(hear(&mut session, "0;◑ Rivers"), Activity::Working);
+        hear(&mut session, "6973;northroom;activity=finished");
+        assert_eq!(hear(&mut session, "0;✳ Rivers"), Activity::Finished);
+        // A program whose title never turns ends its turn when its hook says so.
+        let mut untitled = Session::default();
+        untitled.runs(Some(Agent::Claude), false);
+        hear(&mut untitled, "6973;northroom;activity=working");
+        assert_eq!(
+            hear(&mut untitled, "6973;northroom;activity=finished"),
+            Activity::Finished
+        );
     }
 
     #[test]
