@@ -11,6 +11,7 @@ final class PairAndAnswerTests: XCTestCase {
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
         let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
         app.launch()
         keep("1 scan")
 
@@ -94,7 +95,7 @@ final class InboxTests: XCTestCase {
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
         let app = XCUIApplication()
-        app.launchArguments = ["-agent", "echo asked:"]
+        app.launchArguments = ["-agent", "echo asked:", "-unlocked", "YES"]
         app.launch()
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
@@ -160,6 +161,15 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
         sleep(1)
         keep("7 all sessions")
+
+        // Opened as the owner opens it, with nothing passed: locked until the system has
+        // seen who holds the phone.
+        app.terminate()
+        app.launchArguments = []
+        app.launch()
+        XCTAssertFalse(app.buttons["New Chat"].waitForExistence(timeout: 6), "it opens locked")
+        sleep(1)
+        keep("8 locked")
     }
 
     @MainActor
@@ -192,6 +202,7 @@ final class ChangeTests: XCTestCase {
             let url = URL(string: link)
         else { throw XCTSkip("no pairing link given") }
         let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
         app.launch()
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]

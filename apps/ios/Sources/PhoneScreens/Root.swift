@@ -4,6 +4,7 @@ import SwiftUI
 /// The whole app: the scan screen until a computer is paired, then the inbox and its files.
 public struct Root: View {
     @State private var phone = Phone()
+    @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
 
     public init() {}
@@ -12,6 +13,8 @@ public struct Root: View {
         Group {
             if phone.computer == nil {
                 ScanScreen()
+            } else if !lock.open {
+                LockedScreen(lock: lock)
             } else {
                 TabView {
                     InboxScreen().tabItem { Label("Inbox", systemImage: "tray") }
@@ -25,10 +28,19 @@ public struct Root: View {
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
         .task(id: phase) {
             switch phase {
-            case .active: await phone.wake()
-            case .background: await phone.rest()
+            case .active:
+                // The system's own prompt makes the app inactive and active again, so the
+                // connection waits on the lock opening, below, not on this running to its end.
+                if phone.computer == nil { lock.pass() }
+                if lock.open { await phone.wake() } else { await lock.ask() }
+            case .background:
+                lock.close()
+                await phone.rest()
             default: break
             }
+        }
+        .onChange(of: lock.open) { _, open in
+            if open { Task { await phone.wake() } }
         }
     }
 }
