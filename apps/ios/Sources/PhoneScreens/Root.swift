@@ -1,8 +1,7 @@
 import PhoneLink
 import SwiftUI
 
-/// The whole app: the scan screen until a computer is paired, then the inbox, its sessions and its
-/// files.
+/// The whole app: the scan screen until a computer is paired, then the inbox and its files.
 public struct Root: View {
     @State private var phone = Phone()
     @Environment(\.scenePhase) private var phase
@@ -16,7 +15,7 @@ public struct Root: View {
             } else {
                 TabView {
                     InboxScreen().tabItem { Label("Inbox", systemImage: "tray") }
-                    SessionsScreen().tabItem { Label("Sessions", systemImage: "terminal") }
+                        .badge(phone.waiting)
                     FilesScreen().tabItem { Label("Files", systemImage: "folder") }
                 }
             }

@@ -86,6 +86,8 @@ public final class Phone {
     public private(set) var started: String?
     /// The inbox, in the order its rows came: a row a session, a row a new file.
     public private(set) var notes: [Note] = []
+    /// The chats with the agent, in the order they were started.
+    public private(set) var chats: [Chat] = []
     /// The folders whose new files the inbox tells of.
     public private(set) var followed: [Followed] = []
     /// The command that starts the person's agent in a terminal.
@@ -113,6 +115,9 @@ public final class Phone {
 
     private let keep = Keep()
     private var link: Link?
+    /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
+    /// old one failing must not say the computer can't be reached while the new one holds.
+    private var attempt = 0
     private var listening: Task<Void, Never>?
     private var watching: (session: String, columns: Int, lines: Int)?
     /// Where each file on its way is being written.
@@ -124,7 +129,15 @@ public final class Phone {
     /// The last key sent, which the next one waits for.
     private var sending: Task<Void, Never>?
     /// What an ask is waiting to type into the terminal it asked for, and what was asked.
-    private var asking: (command: String, prompt: String)?
+    /// `chat` is set when the terminal is only there to carry one turn of a chat.
+    private var asking: (command: String, prompt: String, chat: UUID?)?
+    /// The terminals that carry a chat's turn: no row tells of them.
+    private var carrying: Set<String> = []
+    /// The files being read whole for their text, and the text of those that came.
+    private var reading: Set<String> = []
+    private var texts: [String: Data] = [:]
+    /// The folder at the top of the drive that chats are kept in, as pages.
+    public static let chatsFolder = "Chats"
     /// The files whose first words are on their way, to the note they are for.
     private var peeking: [String: UUID] = [:]
     /// The bytes of a file read for its first words.
@@ -143,6 +156,12 @@ public final class Phone {
         followed = keep.followed
         notes = keep.notes
         agent = keep.agent
+        // A turn that was waiting when the app last closed has no one waiting for it now.
+        chats = keep.chats.map { chat in
+            var chat = chat
+            if chat.waiting { chat.turns[chat.turns.count - 1].answer = Phone.noAnswer }
+            return chat
+        }
     }
 
     // MARK: Pairing and connecting
@@ -177,6 +196,8 @@ public final class Phone {
         computer = nil
         followed = []
         notes = []
+        chats = []
+        carrying = []
         parents = [:]
         lastActivity = [:]
         sessions = []
@@ -202,6 +223,8 @@ public final class Phone {
     }
 
     private func connect(to computer: Computer, code: String?) async {
+        attempt += 1
+        let mine = attempt
         await drop()
         state = .connecting
         let secret = keep.secret()
@@ -210,6 +233,11 @@ public final class Phone {
             let (link, host) = try await within(seconds: 15) {
                 let link = try await Link(secret: secret, computer: computer)
                 return (link, try await link.greet(code: code, deviceName: name))
+            }
+            // A newer connection was begun while this one was made: it is let go.
+            guard mine == attempt else {
+                await link.close()
+                return
             }
             var known = computer
             if !host.isEmpty { known.name = host }
@@ -225,8 +253,9 @@ public final class Phone {
             resumeFetches()
             Task { await self.checkFollowed() }
         } catch LinkError.refused {
-            await turnedAway(pairing: code != nil)
+            if mine == attempt { await turnedAway(pairing: code != nil) }
         } catch {
+            guard mine == attempt else { return }
             if code != nil { notice = "Couldn't reach the computer. Try the code again." }
             state = .unreachable
         }
@@ -261,6 +290,11 @@ public final class Phone {
         case .started(let session):
             if let ask = asking {
                 asking = nil
+                if ask.chat != nil {
+                    carrying.insert(session)
+                    say(ask.command, to: session)
+                    return
+                }
                 let running = sessions.first { $0.id == session }
                 lastActivity[session] = .working
                 note(
@@ -280,6 +314,10 @@ public final class Phone {
             listings[folder ?? Phone.top, default: 0] += 1
         case .bytes(let file, let picture?, let from, let size, let data):
             arrived(picture: PictureKey(file: file, picture: picture), from: from, size: size, data)
+        case .bytes(let file, nil, _, _, let data) where reading.remove(file) != nil:
+            texts[file] = data
+        case .noFile(let file, nil) where reading.remove(file) != nil:
+            texts[file] = Data()
         case .bytes(let file, nil, _, _, let data) where peeking[file] != nil && arriving[file] == nil:
             peeked(file, data)
         case .bytes(let file, nil, let from, let size, let data):
@@ -316,7 +354,7 @@ public final class Phone {
     /// Starts the agent on `prompt` in a new terminal in `folder`, or at the top of the drive
     /// for `nil`. The inbox gains the session when it runs.
     public func ask(_ prompt: String, in folder: Item?) async {
-        asking = (agent + " " + Phone.quoted(prompt), prompt)
+        asking = (agent + " " + Phone.quoted(prompt), prompt, nil)
         try? await link?.ask(.start(folder: folder?.id))
     }
 
@@ -346,6 +384,12 @@ public final class Phone {
             try? await Task.sleep(for: .milliseconds(150))
             try? await link?.ask(.press(session: session, key: .enter))
         }
+    }
+
+    /// Answers what `session` asks without opening it: Enter takes the choice it offers,
+    /// Escape turns it down.
+    public func answer(_ session: String, yes: Bool) async {
+        try? await link?.ask(.press(session: session, key: yes ? .enter : .escape))
     }
 
     public func watch(session: String, columns: Int, lines: Int) async {
@@ -463,12 +507,15 @@ public final class Phone {
 
     public func clearNotes() {
         notes = []
+        chats.removeAll { !$0.waiting }
+        keepChats()
         keep.notes = notes
     }
 
     /// Tells of each session that has come to need the person or finished since it was last seen.
     private func noteChanges(in running: [Session]) {
-        for session in running {
+        carrying = carrying.filter { carried in running.contains { $0.id == carried } }
+        for session in running where !carrying.contains(session.id) {
             let before = lastActivity[session.id] ?? lastNoted(session.id)
             lastActivity[session.id] = session.activity
             guard session.activity != before,
@@ -488,6 +535,149 @@ public final class Phone {
             if case .session(let id, _, let activity, _) = note.what, id == session { return activity }
         }
         return nil
+    }
+
+    // MARK: Chats
+
+    /// What a turn is answered with when no answer could be had.
+    static let noAnswer = "No answer came. Northroom has to be open on the computer."
+
+    /// What a turn is answered with when the agent wrote nothing: most often it is not there to
+    /// run.
+    static func nothingSaid(by agent: String) -> String {
+        "It answered nothing. Check that `\(agent)` runs in a terminal on the computer."
+    }
+
+    /// The sessions the person runs: every one but the terminals that carry a chat's turn.
+    public var running: [Session] { sessions.filter { !carrying.contains($0.id) } }
+
+    /// A chat with nothing asked yet, about the file at `about` when it is about one. It is
+    /// kept once it has a turn.
+    public func newChat(about: String? = nil) -> UUID {
+        chats.removeAll { $0.turns.isEmpty }
+        let chat = Chat(about: about)
+        chats.append(chat)
+        return chat.id
+    }
+
+    /// Asks the agent `text` as the next turn of a chat. A terminal at the top of the drive
+    /// runs the agent once, with its answer written to the chat's page, and ends.
+    public func chat(_ text: String, in id: UUID) async {
+        guard let index = chats.firstIndex(where: { $0.id == id }), !chats[index].waiting else { return }
+        let turn = chats[index].turns.count + 1
+        if turn == 1 { chats[index].name = Phone.chatName(for: text, at: Date()) }
+        chats[index].turns.append(Chat.Turn(asked: text))
+        chats[index].read = true
+        keepChats()
+        guard state == .connected else {
+            answered(id, turn, with: Phone.noAnswer)
+            return
+        }
+        let chat = chats[index]
+        let tag = "\(id.uuidString.prefix(8))-\(turn)"
+        asking = (Phone.chatCommand(agent: agent, chat: chat, turn: turn, tag: tag), text, id)
+        try? await link?.ask(.start())
+        Task { await self.awaitAnswer(to: id, turn: turn, tag: tag, page: chat.name) }
+    }
+
+    /// The line a shell runs for one turn: the question and the agent's answer go on the end of
+    /// the chat's page, between marks this device finds the answer by, and the shell ends.
+    static func chatCommand(agent: String, chat: Chat, turn: Int, tag: String) -> String {
+        let asked = chat.turns[turn - 1].asked
+        let page = quoted("\(chatsFolder)/\(chat.name).md")
+        let session = chat.id.uuidString.lowercased()
+        let which = turn == 1 ? "--session-id \(session)" : "--resume \(session)"
+        let told = turn == 1 ? (chat.about.map { "About the file \"\($0)\": " } ?? "") + asked : asked
+        return [
+            "mkdir -p \(chatsFolder)",
+            "printf '%s\\n\\n<!-- reply \(tag) -->\\n' \(quoted("**You:** " + asked)) >> \(page)",
+            "\(agent) -p \(which) \(quoted(told)) >> \(page) 2>/dev/null",
+            "printf '\\n<!-- end \(tag) -->\\n\\n' >> \(page)",
+            "exit",
+        ].joined(separator: "; ")
+    }
+
+    /// A chat's page name: the day and time, then the first words asked, as a file may be named.
+    static func chatName(for asked: String, at date: Date) -> String {
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HHmm"
+        let plain = asked.unicodeScalars.map { scalar in
+            CharacterSet.alphanumerics.contains(scalar) && scalar.isASCII ? Character(scalar) : " "
+        }
+        let words = String(plain).split(separator: " ").prefix(6).joined(separator: " ")
+        return (stamp.string(from: date) + " " + words.prefix(40)).trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The answer in a chat page's text: what lies between the turn's two marks, once both are
+    /// there.
+    static func answer(in page: String, tag: String) -> String? {
+        guard let start = page.range(of: "<!-- reply \(tag) -->"),
+            let end = page.range(of: "<!-- end \(tag) -->", range: start.upperBound..<page.endIndex)
+        else { return nil }
+        return page[start.upperBound..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Reads the chat's page every two seconds until the turn's answer is in it.
+    private func awaitAnswer(to id: UUID, turn: Int, tag: String, page: String) async {
+        for _ in 0..<300 {
+            try? await Task.sleep(for: .seconds(2))
+            guard chats.contains(where: { $0.id == id }) else { return }
+            guard let item = await file(named: page, in: [Phone.chatsFolder]),
+                let text = await text(of: item),
+                let answer = Phone.answer(in: text, tag: tag)
+            else { continue }
+            answered(id, turn, with: answer.isEmpty ? Phone.nothingSaid(by: agent) : answer, read: false)
+            return
+        }
+        answered(id, turn, with: Phone.noAnswer, read: false)
+    }
+
+    private func answered(_ id: UUID, _ turn: Int, with answer: String, read: Bool = true) {
+        guard let index = chats.firstIndex(where: { $0.id == id }), chats[index].turns.count >= turn
+        else { return }
+        chats[index].turns[turn - 1].answer = answer
+        chats[index].turns[turn - 1].at = Date()
+        chats[index].read = read
+        keepChats()
+    }
+
+    /// The person is looking at a chat.
+    public func readChat(_ id: UUID) {
+        guard let index = chats.firstIndex(where: { $0.id == id }), !chats[index].read else { return }
+        chats[index].read = true
+        keepChats()
+    }
+
+    public func clearChat(_ id: UUID) {
+        chats.removeAll { $0.id == id }
+        keepChats()
+    }
+
+    private func keepChats() {
+        keep.chats = chats.filter { !$0.turns.isEmpty }
+    }
+
+    /// The end of a file's text, read now: its last quarter of a megabyte.
+    private func text(of item: Item) async -> String? {
+        reading.insert(item.id)
+        texts[item.id] = nil
+        let from = max(0, (item.size ?? 0) - 256 * 1024)
+        try? await link?.ask(.read(file: item.id, from: from, length: Phone.pieceBytes))
+        for _ in 0..<50 where texts[item.id] == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        reading.remove(item.id)
+        return texts.removeValue(forKey: item.id).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// How many rows wait on the person: unopened ones, and sessions that need an answer.
+    public var waiting: Int {
+let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
+        let unread = notes.filter { note in
+            !note.read && !(note.session.map(needing.contains) ?? false)
+        }
+        return unread.count + chats.filter { !$0.read }.count + needing.count
     }
 
     // MARK: Followed folders

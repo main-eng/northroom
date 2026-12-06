@@ -1,48 +1,28 @@
 import PhoneLink
 import SwiftUI
 
-/// The computer's running sessions, the ones that need the person first (the computer's order).
+/// Every session running on the computer, the ones that need the person first (the computer's
+/// order), and a way to start a plain terminal.
 struct SessionsScreen: View {
     @Environment(Phone.self) private var phone
-    /// The session on screen, when one is.
-    @State private var opened: [String] = []
 
     var body: some View {
-        NavigationStack(path: $opened) {
-            List(phone.sessions) { session in
-                NavigationLink(value: session.id) { SessionRow(session: session) }
+        List(phone.running) { session in
+            NavigationLink(value: session.id) { SessionRow(session: session) }
+        }
+        .overlay {
+            if phone.state != .connected {
+                Reaching()
+            } else if phone.running.isEmpty {
+                ContentUnavailableView(
+                    "No sessions running", systemImage: "terminal",
+                    description: Text("Start one with the plus."))
             }
-            .overlay {
-                if phone.state != .connected {
-                    Reaching()
-                } else if phone.sessions.isEmpty {
-                    ContentUnavailableView(
-                        "No sessions running", systemImage: "terminal",
-                        description: Text("Start one with the plus."))
-                }
-            }
-            .navigationTitle(phone.computer?.name ?? "")
-            .navigationDestination(for: String.self) { SessionScreen(session: $0) }
-            .onChange(of: phone.started) { _, started in
-                guard let started else { return }
-                opened = [started]
-                phone.openedStarted()
-            }
-            .toolbar {
-                Button {
-                    Task { await phone.start() }
-                } label: {
-                    Label("New Terminal", systemImage: "plus")
-                }
+        }
+        .navigationTitle("Sessions")
+        .toolbar {
+            Button("New Terminal", systemImage: "plus") { Task { await phone.start() } }
                 .disabled(phone.state != .connected)
-                Menu {
-                    Button("Forget This Computer", role: .destructive) {
-                        Task { await phone.forget() }
-                    }
-                } label: {
-                    Label("More", systemImage: "ellipsis.circle")
-                }
-            }
         }
     }
 }

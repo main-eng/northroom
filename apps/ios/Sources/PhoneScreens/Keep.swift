@@ -34,6 +34,31 @@ public struct Note: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// A chat with the person's agent: what was asked and what it answered, a turn at a time. The
+/// computer keeps it too, as a page in its Chats folder.
+public struct Chat: Codable, Hashable, Identifiable, Sendable {
+    public struct Turn: Codable, Hashable, Sendable {
+        public var asked: String
+        /// What the agent answered, once it has.
+        public var answer: String?
+        public var at = Date()
+    }
+
+    public var id = UUID()
+    /// The page's name in the computer's Chats folder, once the first turn is asked.
+    public var name = ""
+    /// The file the chat is about, as its path from the top of the drive, when it is about one.
+    public var about: String?
+    public var turns: [Turn] = []
+    /// The person has seen its last answer.
+    public var read = true
+
+    /// When it was last written to.
+    public var at: Date { turns.last?.at ?? .distantPast }
+    /// Whether the agent has yet to answer.
+    public var waiting: Bool { turns.last.map { $0.answer == nil } ?? false }
+}
+
 /// What this device keeps between runs: its private key, in the keychain, and the computer it
 /// paired with.
 struct Keep {
@@ -66,6 +91,12 @@ struct Keep {
     var notes: [Note] {
         get { kept("notes") ?? [] }
         nonmutating set { keep(newValue, as: "notes") }
+    }
+
+    /// The chats that have a turn, in the order they were started.
+    var chats: [Chat] {
+        get { kept("chats") ?? [] }
+        nonmutating set { keep(newValue, as: "chats") }
     }
 
     /// The names of the files already told of, by followed folder.
@@ -113,6 +144,7 @@ struct Keep {
         computer = nil
         followed = []
         notes = []
+        chats = []
         told = [:]
         SecItemDelete(Keep.secretQuery as CFDictionary)
     }

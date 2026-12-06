@@ -1,46 +1,64 @@
 import PhoneLink
 import SwiftUI
 
-/// The inbox, as a mailbox: a row for each session that started for an ask, came to need the
-/// person or finished, and a row for each new file of the folders they follow, the newest
-/// first. A row not yet opened has a dot. The pencil asks the agent for something.
+/// The inbox, as a mailbox. First the sessions that need an answer, which can be given on the
+/// row; then the ones at work; then, newest first, a row for each chat, each session that came to
+/// something and each new file of the folders the person follows. A row not yet opened has a
+/// dot. The pencil starts a chat with the agent.
 struct InboxScreen: View {
     @Environment(Phone.self) private var phone
-    /// The session or file on screen, when one is.
+    /// The session, chat or file on screen, when one is.
     @State private var path = NavigationPath()
     @State private var asking = false
     @State private var choosingAgent = false
     @State private var agentTyped = ""
 
+    /// A place the inbox leads to that is not a session, a chat or a file.
+    private enum Place: Hashable { case sessions }
+
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                ForEach(phone.notes.reversed()) { note in
-                    Button {
-                        open(note)
-                    } label: {
-                        InboxRow(note: note, running: running(note))
-                    }
-                    .buttonStyle(.plain)
-                    .swipeActions {
-                        Button("Clear", systemImage: "trash", role: .destructive) {
-                            phone.clear(note.id)
+                ForEach(needing) { session in
+                    NeedsRow(session: session) { path.append(session.id) }
+                }
+                ForEach(working) { session in
+                    Button { path.append(session.id) } label: { WorkingRow(session: session) }
+                        .buttonStyle(.plain)
+                }
+                ForEach(rows) { row in
+                    Button { open(row) } label: { label(row) }
+                        .buttonStyle(.plain)
+                        .swipeActions {
+                            Button("Clear", systemImage: "trash", role: .destructive) { clear(row) }
                         }
-                    }
                 }
             }
             .listStyle(.plain)
-            .overlay { if phone.notes.isEmpty { empty } }
+            .overlay { if needing.isEmpty && working.isEmpty && rows.isEmpty { empty } }
             .navigationTitle("Inbox")
             .navigationDestination(for: String.self) { SessionScreen(session: $0) }
             .navigationDestination(for: Item.self) { FileScreen(item: $0) }
+            .navigationDestination(for: UUID.self) { ChatScreen(chat: $0) }
+            .navigationDestination(for: Report.self) { report in
+                ReportScreen(report: report) { path.append($0) }
+            }
+            .navigationDestination(for: Place.self) { _ in SessionsScreen() }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Ask", systemImage: "square.and.pencil") { asking = true }
+                    Button("New Chat", systemImage: "square.and.pencil") {
+                        path.append(phone.newChat())
+                    }
+                }
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("New Session", systemImage: "plus.rectangle") { asking = true }
                         .disabled(phone.state != .connected)
                 }
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("Agent: \(phone.agent)", systemImage: "terminal") {
+                    Button("All Sessions", systemImage: "terminal") { path.append(Place.sessions) }
+                }
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Agent: \(phone.agent)", systemImage: "gearshape") {
                         agentTyped = phone.agent
                         choosingAgent = true
                     }
@@ -48,6 +66,11 @@ struct InboxScreen: View {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Clear Inbox", systemImage: "trash", role: .destructive) {
                         phone.clearNotes()
+                    }
+                }
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Forget This Computer", systemImage: "xmark.circle", role: .destructive) {
+                        Task { await phone.forget() }
                     }
                 }
             }
@@ -64,6 +87,12 @@ struct InboxScreen: View {
                     if !typed.isEmpty { phone.agent = typed }
                 }
             }
+            // A terminal started from the sessions list opens.
+            .onChange(of: phone.started) { _, started in
+                guard let started else { return }
+                path.append(started)
+                phone.openedStarted()
+            }
             .task(id: phone.state) { await phone.checkFollowed() }
             .refreshable { await phone.checkFollowed() }
         }
@@ -74,14 +103,67 @@ struct InboxScreen: View {
             Label("Nothing yet", systemImage: "tray")
         } description: {
             Text(
-                "Ask your agent for something with the pencil. Sessions that need you, and new files in the folders you star in Files, show here."
+                "Ask your agent anything with the pencil. Sessions that need you, and new files in the folders you star in Files, show here."
             )
+        }
+    }
+
+    private var needing: [Session] { phone.running.filter { $0.activity == .needsYou } }
+    private var working: [Session] { phone.running.filter { $0.activity == .working } }
+
+    /// A row below the sessions: a chat, or a note of a session or a file.
+    private enum Row: Identifiable {
+        case chat(Chat)
+        case note(Note)
+
+        var id: UUID {
+            switch self {
+            case .chat(let chat): chat.id
+            case .note(let note): note.id
+            }
+        }
+
+        var at: Date {
+            switch self {
+            case .chat(let chat): chat.at
+            case .note(let note): note.at
+            }
+        }
+    }
+
+    /// The chats that have a turn and the notes, newest first. A session listed above has no
+    /// second row here.
+    private var rows: [Row] {
+        let above = Set((needing + working).map(\.id))
+        let notes = phone.notes.filter { note in note.session.map { !above.contains($0) } ?? true }
+        let chats = phone.chats.filter { !$0.turns.isEmpty }
+        return (notes.map(Row.note) + chats.map(Row.chat)).sorted { $0.at > $1.at }
+    }
+
+    @ViewBuilder private func label(_ row: Row) -> some View {
+        switch row {
+        case .chat(let chat): ChatRow(chat: chat)
+        case .note(let note): InboxRow(note: note, running: running(note))
         }
     }
 
     /// The session a row is for, while it runs.
     private func running(_ note: Note) -> Session? {
-        phone.sessions.first { $0.id == note.session }
+        phone.running.first { $0.id == note.session }
+    }
+
+    private func clear(_ row: Row) {
+        switch row {
+        case .chat(let chat): phone.clearChat(chat.id)
+        case .note(let note): phone.clear(note.id)
+        }
+    }
+
+    private func open(_ row: Row) {
+        switch row {
+        case .chat(let chat): path.append(chat.id)
+        case .note(let note): open(note)
+        }
     }
 
     private func open(_ note: Note) {
@@ -91,8 +173,105 @@ struct InboxScreen: View {
             if running(note) != nil { path.append(id) }
         case .file(let name, _, let folder):
             Task {
-                if let item = await phone.file(named: name, in: folder) { path.append(item) }
+                guard let item = await phone.file(named: name, in: folder) else { return }
+                let from = (folder + [item.fileName]).joined(separator: "/")
+                path.append(Report(item: item, path: from))
             }
+        }
+    }
+}
+
+/// The frame every row shares: a mark, who it is from and when, what it came to, its first
+/// words, and anything under them.
+private struct RowFrame<Mark: View, Under: View>: View {
+    let title: String
+    let when: String
+    let subject: String
+    let words: String
+    @ViewBuilder let mark: Mark
+    @ViewBuilder let under: Under
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            mark.frame(width: 12, height: 12).padding(.top, 5)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(title).font(.headline).lineLimit(1)
+                    Spacer()
+                    Text(when).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if !subject.isEmpty { Text(subject).font(.subheadline).lineLimit(1) }
+                if !words.isEmpty {
+                    Text(words).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+                under
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+    }
+}
+
+/// A session that waits on the person: what it asks, and the answers, given without opening it.
+private struct NeedsRow: View {
+    let session: Session
+    let open: () -> Void
+    @Environment(Phone.self) private var phone
+
+    var body: some View {
+        RowFrame(
+            title: Phone.title(of: session), when: "Now", subject: "Needs you", words: session.doing
+        ) {
+            Circle().fill(.orange).frame(width: 10, height: 10)
+        } under: {
+            HStack(spacing: 8) {
+                Button { Task { await phone.answer(session.id, yes: true) } } label: {
+                    Text("Yes").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button { Task { await phone.answer(session.id, yes: false) } } label: {
+                    Text("No").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button(action: open) { Text("Open").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
+            }
+            .padding(.top, 6)
+        }
+    }
+}
+
+/// A session at work.
+private struct WorkingRow: View {
+    let session: Session
+
+    var body: some View {
+        RowFrame(
+            title: Phone.title(of: session), when: "Working", subject: "", words: session.doing
+        ) {
+            ProgressView().controlSize(.mini)
+        } under: {
+            EmptyView()
+        }
+    }
+}
+
+/// A chat: what was first asked, and the last answer.
+private struct ChatRow: View {
+    let chat: Chat
+
+    var body: some View {
+        RowFrame(
+            title: chat.turns.first?.asked ?? "", when: chat.at.formatted(.dateTime.hour().minute()),
+            subject: "", words: chat.turns.last?.answer ?? "Thinking…"
+        ) {
+            if chat.waiting {
+                ProgressView().controlSize(.mini)
+            } else {
+                Circle().fill(chat.read ? Color.clear : Color.accentColor).frame(width: 10, height: 10)
+            }
+        } under: {
+            EmptyView()
         }
     }
 }
@@ -105,23 +284,14 @@ private struct InboxRow: View {
     let running: Session?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Circle().fill(dot).frame(width: 10, height: 10).padding(.top, 6)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(title).font(.headline).lineLimit(1)
-                    Spacer()
-                    Text(note.at, format: .dateTime.hour().minute())
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                Text(subject).font(.subheadline).lineLimit(1)
-                if !words.isEmpty {
-                    Text(words).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-                }
-            }
+        RowFrame(
+            title: title, when: note.at.formatted(.dateTime.hour().minute()), subject: subject,
+            words: words
+        ) {
+            Circle().fill(dot).frame(width: 10, height: 10)
+        } under: {
+            EmptyView()
         }
-        .padding(.vertical, 4)
-        .contentShape(Rectangle())
     }
 
     /// What the session is at now while it runs, or what the row last heard of it.
@@ -164,7 +334,8 @@ private struct InboxRow: View {
     }
 }
 
-/// A new ask, written as a message is: what to ask and where it runs.
+/// A new session: what to ask the agent to do and the folder it works in. It runs in a terminal,
+/// asks before it changes anything, and has its own row.
 private struct AskSheet: View {
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
@@ -185,14 +356,14 @@ private struct AskSheet: View {
                     .focused($writing)
                     .accessibilityIdentifier("Ask")
             }
-            .navigationTitle("New Ask")
+            .navigationTitle("New Session")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") {
+                    Button("Start") {
                         let asked = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task { await phone.ask(asked, in: folder) }
                         dismiss()
