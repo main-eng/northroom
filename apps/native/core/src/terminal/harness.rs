@@ -29,8 +29,9 @@ pub fn quote_shell_word(word: &str) -> String {
 /// and what the agent said as its turn ended, to the agent's terminal as escape sequences the core reads and the screen ignores, so
 /// no socket or port is needed, and does nothing outside a Northroom terminal. What it asks is
 /// sent as the pieces Claude Code gave, which the core puts into words (`activity::Asked`). Claude Code runs hooks without a terminal, so
-/// the hook uses the terminal of its nearest ancestor that has one. It prints nothing for
-/// Claude to read.
+/// the hook uses the terminal of the agent that ran it (`CLAUDE_PID`, else its parent). An agent
+/// with none was started by another agent, not by the person, and reports nothing: its
+/// conversation and its turns are not the terminal's. It prints nothing for Claude to read.
 pub fn activity_hook_script() -> String {
     [
         "#!/bin/sh",
@@ -72,16 +73,11 @@ pub fn activity_hook_script() -> String {
         "  Stop) activity=finished ;;",
         "  *) exit 0 ;;",
         "esac",
-        "pid=$PPID",
-        "terminal=",
-        "while [ -z \"$terminal\" ] && [ \"${pid:-1}\" -gt 1 ]; do",
-        "  name=$(ps -o tty= -p \"$pid\" 2>/dev/null | tr -d ' ')",
-        "  case \"$name\" in",
-        "    ''|'?'|'??'|-) pid=$(ps -o ppid= -p \"$pid\" 2>/dev/null | tr -d ' ') ;;",
-        "    *) terminal=/dev/$name ;;",
-        "  esac",
-        "done",
-        "[ -n \"$terminal\" ] || exit 0",
+        "# Only the agent that sits in the terminal reports. One started by another agent has no",
+        "# terminal of its own, and would report as the agent that started it.",
+        "name=$(ps -o tty= -p \"${CLAUDE_PID:-$PPID}\" 2>/dev/null | tr -d ' ')",
+        "case \"$name\" in ''|'?'|'??'|-) exit 0 ;; esac",
+        "terminal=/dev/$name",
         "printf '\\033]6973;northroom;activity=%s\\007' \"$activity\" > \"$terminal\" 2>/dev/null",
         "# What the agent asks: a tool and what it would run or touch, its question, or its notice.",
         "asked=",
@@ -254,6 +250,10 @@ mod tests {
     enum TerminalContext {
         Northroom,
         OutsideNorthroom,
+        /// The agent names itself (`CLAUDE_PID`) and runs the hook through a shell.
+        ThroughShell,
+        /// The hook's agent was started by the terminal's agent, and has no terminal.
+        StartedByAgent,
     }
 
     /// What `sh` runs as the agent: `perl` leaves the terminal's session, as Claude Code's
@@ -261,6 +261,15 @@ mod tests {
     #[cfg(unix)]
     const HOOK_WITH_NO_TERMINAL: &str =
         r#"perl -MPOSIX -e 'setsid() or die; exec @ARGV or die' "$0" "$1"; exit $?"#;
+
+    /// The agent says which process it is, and a shell with no terminal runs the hook for it.
+    #[cfg(unix)]
+    const HOOK_THROUGH_A_SHELL: &str = r#"CLAUDE_PID=$$ perl -MPOSIX -e 'setsid() or die; exec @ARGV or die' /bin/sh -c '"$0" "$1"; exit $?' "$0" "$1"; exit $?"#;
+
+    /// The terminal's agent starts another with no terminal, as Claude Code starts what its
+    /// tools run, and that one runs the hook.
+    #[cfg(unix)]
+    const HOOK_OF_A_STARTED_AGENT: &str = r#"perl -MPOSIX -e 'setsid() or die; exec @ARGV or die' /bin/sh -c 'perl -MPOSIX -e "setsid() or die; exec @ARGV or die" "$0" "$1"; exit $?' "$0" "$1"; exit $?"#;
 
     /// A new pseudo-terminal: the non-blocking side the app reads, and the side a program uses as
     /// its terminal.
@@ -336,14 +345,23 @@ mod tests {
         let (mut terminal, agent_terminal) = open_terminal();
         let agent_terminal_fd = agent_terminal.as_raw_fd();
         let mut command = Command::new("/bin/sh");
+        let run = match context {
+            TerminalContext::Northroom | TerminalContext::OutsideNorthroom => HOOK_WITH_NO_TERMINAL,
+            TerminalContext::ThroughShell => HOOK_THROUGH_A_SHELL,
+            TerminalContext::StartedByAgent => HOOK_OF_A_STARTED_AGENT,
+        };
         command
-            .args(["-c", HOOK_WITH_NO_TERMINAL])
+            .args(["-c", run])
             .arg(&hook)
             .arg(event)
+            // The tests may themselves be run by an agent, which is not this one.
+            .env_remove("CLAUDE_PID")
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         match context {
-            TerminalContext::Northroom => {
+            TerminalContext::Northroom
+            | TerminalContext::ThroughShell
+            | TerminalContext::StartedByAgent => {
                 command.env("NORTHROOM_TERMINAL", "1").stdin(Stdio::piped());
             }
             // The hook ends before it reads: input piped to it here would race its exit.
@@ -393,6 +411,23 @@ mod tests {
             ),
             (Some("s"), Some("/p"))
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_the_terminal_s_own_agent_reports() {
+        let directory = tempfile::tempdir().expect("directory");
+        let input = r#"{"session_id":"s","cwd":"/p"}"#;
+        let said = |context| report_changes(directory.path(), "Stop", input, context);
+        // The agent is the process Claude Code names, whatever runs the hook for it.
+        let own = said(TerminalContext::ThroughShell);
+        assert_eq!(
+            (own.activity, own.conversation.as_deref()),
+            (Some(Activity::Finished), Some("s"))
+        );
+        // An agent the terminal's agent started is not the terminal's: its turn that ends and
+        // its conversation would otherwise be taken for the ones the person sees.
+        assert_eq!(said(TerminalContext::StartedByAgent), Default::default());
     }
 
     #[test]

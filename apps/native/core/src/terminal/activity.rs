@@ -722,7 +722,7 @@ impl Session {
         let read = if let Some(reported) = changes.activity {
             Some(self.read_reported(reported))
         } else if self.hooked {
-            titled.and_then(|_| self.read_hooked_title(changes))
+            titled.and_then(|_| self.read_hooked_title(changes, was_working))
         } else {
             self.read_unhooked(changes, titled.flatten(), was_working)
         };
@@ -749,11 +749,14 @@ impl Session {
     /// own background work runs no hook until its first tool, so a turning title is working. A
     /// title back at the mark it rests under ends a turn: finished if a hook said so while it
     /// still turned, idle if no hook did, since Claude Code runs none for a turn the person
-    /// interrupts. A session that asks keeps asking.
-    fn read_hooked_title(&mut self, changes: &Changes) -> Option<Activity> {
+    /// interrupts. A session that asks keeps asking while its title rests, as it does under
+    /// the question; a title that turns again (`was_working` says it did not before) was
+    /// answered, and no hook runs until the tool the person allowed is done.
+    fn read_hooked_title(&mut self, changes: &Changes, was_working: bool) -> Option<Activity> {
         if self.title_working {
             let rested = matches!(self.activity, Activity::Idle | Activity::Finished);
-            return rested.then_some(Activity::Working);
+            let answered = self.activity == Activity::NeedsYou && !was_working;
+            return (rested || answered).then_some(Activity::Working);
         }
         let rests = changes
             .title
@@ -879,6 +882,22 @@ impl Session {
         let changed = busy != self.busy;
         self.busy = busy;
         changed
+    }
+
+    /// Takes the keys the person typed into the terminal. Escape or Control-C turns down what
+    /// an agent asks, and the agent says nothing of it: no hook runs and its title already
+    /// rests. So either one ends the asking, and the agent waits for a prompt. Returns whether
+    /// that changed the activity.
+    pub fn typed(&mut self, keys: &[u8]) -> bool {
+        let turned_down = matches!(keys, [0x1b] | [0x03])
+            && self.activity == Activity::NeedsYou
+            && self.agent.is_some()
+            && !self.ended;
+        if turned_down {
+            self.activity = Activity::Idle;
+            self.asked = None;
+        }
+        turned_down
     }
 
     /// Marks the session as seen, as when the terminal is opened or typed into: a finished turn
@@ -1427,6 +1446,60 @@ mod tests {
         hear(&mut unhooked, "9;Claude needs your permission");
         hear(&mut unhooked, "0;✳ Claude Code");
         assert_eq!(unhooked.activity, Activity::NeedsYou);
+    }
+
+    #[test]
+    fn a_session_stops_asking_once_the_person_answers() {
+        use crate::terminal::agent::Agent;
+        let signals = std::cell::RefCell::new(Signals::default());
+        let hear = |session: &mut Session, heard: &str| {
+            let changes = signals
+                .borrow_mut()
+                .observe(&format!("\u{1b}]{heard}\u{7}"));
+            session.observe(&changes, false)
+        };
+        let mut session = Session::default();
+        session.runs(Some(Agent::Claude), false);
+        // Claude Code's own order around a tool it asks leave for (2.1.337): the title rests
+        // as the question shows, and turns again when the person allows the tool. No hook
+        // runs until the tool is done, however long it takes.
+        let ask = |session: &mut Session| {
+            hear(session, "0;◐ Build the app");
+            hear(session, "6973;northroom;activity=working");
+            hear(session, "0;✳ Build the app");
+            hear(session, "6973;northroom;activity=needs-you");
+            hear(session, "6973;northroom;allow=Bash;make");
+            assert_eq!(session.activity, Activity::NeedsYou);
+            assert!(session.asked().is_some());
+        };
+        ask(&mut session);
+        // Typing that answers nothing yet leaves it asking.
+        assert!(!session.typed(b"2"));
+        assert!(hear(&mut session, "0;◑ Build the app"));
+        assert_eq!(
+            (session.activity, session.asked()),
+            (Activity::Working, None)
+        );
+        hear(&mut session, "6973;northroom;activity=finished");
+        hear(&mut session, "0;✳ Build the app");
+        assert_eq!(session.activity, Activity::Finished);
+        // Turned down with Escape or Control-C, the agent reports nothing at all.
+        for key in [&[0x1b_u8][..], &[0x03][..]] {
+            ask(&mut session);
+            assert!(session.typed(key));
+            assert_eq!((session.activity, session.asked()), (Activity::Idle, None));
+            assert!(!session.typed(key), "nothing is asked any more");
+        }
+        // A title still turning as the question came says nothing new of it.
+        hear(&mut session, "0;◐ Build the app");
+        hear(&mut session, "6973;northroom;activity=needs-you");
+        hear(&mut session, "0;◑ Build the app");
+        assert_eq!(session.activity, Activity::NeedsYou);
+        // A shell's failed run waits to be seen, which no key turns down.
+        let mut shell = Session::default();
+        shell.ended(crate::terminal::exit::Exit { code: Some(1) }, false);
+        assert!(!shell.typed(&[0x1b]));
+        assert_eq!(shell.activity, Activity::NeedsYou);
     }
 
     #[test]

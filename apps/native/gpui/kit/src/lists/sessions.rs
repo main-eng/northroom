@@ -84,8 +84,6 @@ impl Sessions {
                 .retain(|file| rows.iter().any(|row| &row.id == file));
             self.anchor = None;
             self.rows = rows;
-            self.pointed = None;
-            self.over_end = false;
             cx.notify();
         }
     }
@@ -279,17 +277,26 @@ impl Sessions {
         })
     }
 
-    fn mouse_move(&mut self, at: Point<Pixels>, view: Bounds<Pixels>, cx: &mut Context<Self>) {
-        let pointed = self.row_at(view, at);
+    /// The row under a pointer at `at`, and whether the pointer is on that row's X; none when
+    /// the pointer is not over the list (`over`).
+    fn under(&self, view: Bounds<Pixels>, at: Point<Pixels>, over: bool) -> (Option<usize>, bool) {
+        let pointed = self.row_at(view, at).filter(|_| over);
         let over_end = pointed.is_some_and(|row| {
             !self.rows[row].ends.is_empty() && contains(&self.end_frame(view, row), at)
         });
-        if self.pointed != pointed {
-            self.pointed = pointed;
-            cx.notify();
-        }
-        if self.over_end != over_end {
-            self.over_end = over_end;
+        (pointed, over_end)
+    }
+
+    fn mouse_move(
+        &mut self,
+        at: Point<Pixels>,
+        view: Bounds<Pixels>,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let under = self.under(view, at, over);
+        if (self.pointed, self.over_end) != under {
+            (self.pointed, self.over_end) = under;
             cx.notify();
         }
     }
@@ -311,6 +318,10 @@ impl Sessions {
         let now = now();
         self.scroller
             .set_extent(f32::from(view.size.height), list::height(&self.rows) as f32);
+        // The rows move under a pointer that stays still, when one ends or the list scrolls:
+        // what is under it is found again each time the list is drawn.
+        (self.pointed, self.over_end) =
+            self.under(view, window.mouse_position(), hitbox.is_hovered(window));
         // The sidebar's hairlines: above the list and at its right.
         let (left, top) = (f32::from(view.origin.x), f32::from(view.origin.y));
         let (wide, tall) = (f32::from(view.size.width), f32::from(view.size.height));
@@ -422,10 +433,13 @@ impl Sessions {
                 list.update(cx, |list, cx| list.mouse_down(event, view, cx));
             }
         });
-        let list = cx.entity();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+        let (list, over) = (cx.entity(), hitbox.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                list.update(cx, |list, cx| list.mouse_move(event.position, view, cx));
+                let over = over.is_hovered(window);
+                list.update(cx, |list, cx| {
+                    list.mouse_move(event.position, view, over, cx);
+                });
             }
         });
         let (list, over) = (cx.entity(), hitbox.clone());

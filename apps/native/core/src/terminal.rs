@@ -728,11 +728,12 @@ impl Terminal {
     /// Sends typed bytes to the process. Typing scrolls back to the newest output and clears the
     /// selection. After the shell has exited, Return starts it again and nothing else is sent.
     pub fn input(&self, bytes: &[u8]) {
-        let restart = {
+        let (restart, answered) = {
             let mut state = self.shared.state.relock();
             state.session.seen();
+            let answered = state.session.typed(bytes);
             state.blink_from = Instant::now();
-            if state.awaiting {
+            let restart = if state.awaiting {
                 let restart = bytes.contains(&b'\r');
                 if restart {
                     state.awaiting = false;
@@ -741,8 +742,12 @@ impl Terminal {
                 Some(restart)
             } else {
                 None
-            }
+            };
+            (restart, answered)
         };
+        if answered {
+            crate::notify_changed();
+        }
         match restart {
             Some(true) => self.restart(),
             Some(false) => {}
