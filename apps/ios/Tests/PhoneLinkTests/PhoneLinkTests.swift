@@ -52,7 +52,7 @@ struct PhoneLinkTests {
             Data(
                 ##"{"type":"marks","file":"d1","page":0,"width":390.0,"marks":[{"mark":"words","text":"Hi","x":1.5,"top":2.0,"height":14.0,"size":12.0,"weight":700.0,"line_size":12.0,"colour":"#000000ff"}]}"##
                     .utf8))
-        guard case .marks("d1", 0, 390, let drawn) = marks else {
+        guard case .marks("d1", 0, 390, let drawn, _) = marks else {
             Issue.record("the marks were not read")
             return
         }
@@ -127,5 +127,83 @@ struct PhoneLinkTests {
         #expect(refused == .refused(why: "wrong-code"))
         #expect(Tell(Data(#"{"type":"something-newer"}"#.utf8)) == nil)
         #expect(Tell(Data("not json".utf8)) == nil)
+    }
+
+    @Test func changesAreAskedForAndTheirAnswersRead() {
+        let at = CellAt(sheet: 0, row: 4, column: 1)
+        #expect(
+            text(.setCell(file: "t1", at: at, text: "53"))
+                == #"{"column":1,"file":"t1","row":4,"sheet":0,"text":"53","type":"set-cell"}"#)
+        #expect(
+            text(.cell(file: "t1", at: at))
+                == #"{"column":1,"file":"t1","row":4,"sheet":0,"type":"cell"}"#)
+        #expect(
+            text(.setRun(file: "d1", run: "7-9:word/document.xml", text: "Ada"))
+                == #"{"file":"d1","run":"7-9:word\/document.xml","text":"Ada","type":"set-run"}"#)
+        #expect(
+            text(.setField(file: "d1", page: 0, field: 2, text: nil, checked: true))
+                == #"{"checked":true,"field":2,"file":"d1","page":0,"type":"set-field"}"#)
+        #expect(
+            text(.turn(file: "i1", clockwise: true))
+                == #"{"clockwise":true,"file":"i1","type":"turn"}"#)
+        let stamp = Stamp(size: 5, changed: 1700)
+        #expect(
+            text(.write(file: "p1", from: 0, data: Data("hi".utf8), last: true, was: stamp))
+                == #"{"data":"aGk=","file":"p1","from":0,"last":true,"type":"write","was":{"changed":1700,"size":5}}"#
+        )
+
+        func told(_ message: String) -> Tell? { Tell(Data(message.utf8)) }
+        #expect(
+            told(#"{"type":"welcome","host":"Mac","version":"1.6.0","can":["write","change"]}"#)
+                == .welcome(host: "Mac", can: ["write", "change"]))
+        #expect(told(#"{"type":"welcome","host":"Mac"}"#) == .welcome(host: "Mac", can: []))
+        #expect(
+            told(#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":1,"text":"46"}"#)
+                == .cell(file: "t1", at: at, text: "46", why: nil))
+        #expect(
+            told(#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":1,"why":"formula-cell"}"#)
+                == .cell(file: "t1", at: at, text: nil, why: "formula-cell"))
+        #expect(
+            told(#"{"type":"run","file":"d1","run":"7-9:part","text":"Ada"}"#)
+                == .run(file: "d1", run: "7-9:part", text: "Ada"))
+        #expect(
+            told(#"{"type":"held","file":"s1","text":"Title: Low\n","labelled":true}"#)
+                == .held(file: "s1", text: "Title: Low\n", labelled: true))
+        #expect(told(#"{"type":"changed","file":"t1"}"#) == .changed(file: "t1"))
+        #expect(
+            told(#"{"type":"unchanged","file":"t1","why":"formula"}"#)
+                == .unchanged(file: "t1", why: "formula"))
+        #expect(
+            told(#"{"type":"written","file":"p1","size":2,"changed":1800}"#)
+                == .written(file: "p1", Stamp(size: 2, changed: 1800)))
+        #expect(
+            told(#"{"type":"kept","file":"p1","size":9,"changed":1900}"#)
+                == .kept(file: "p1", Stamp(size: 9, changed: 1900)))
+        let marks = told(
+            ##"{"type":"marks","file":"d1","page":0,"width":390.0,"marks":[{"mark":"words","text":"Hi","x":1,"top":2,"height":14,"size":12,"weight":400,"line_size":12,"colour":"#000000ff","run":"7-9:part"}],"fields":[{"field":0,"frame":[1,2,3,4],"checked":false},{"field":1,"frame":[5,6,7,8],"text":"Ada","size":11}]}"##
+        )
+        guard case .marks("d1", 0, 390, let drawn, let fields) = marks else {
+            Issue.record("the marks were not read")
+            return
+        }
+        #expect(drawn.first?.run == "7-9:part")
+        #expect(fields.map(\.field) == [0, 1])
+        #expect(fields[0].checked == false && fields[1].text == "Ada" && fields[1].size == 11)
+    }
+
+    @Test func whatAFileSaysOfItselfIsReadAsLabelledLinesAndWrittenBackALineAtATime() throws {
+        let text = "Title: Old Title\r\nArtist: Someone\r\nAlbum:\r\nYear: 10:15\r\n"
+        var details = try #require(Detail.details(of: text))
+        #expect(details.map(\.label) == ["Title", "Artist", "Album", "Year"])
+        #expect(details.map(\.value) == ["Old Title", "Someone", "", "10:15"])
+        // Nothing typed is nothing changed, a bare label included.
+        #expect(Detail.text(text, saying: details) == text)
+        details[0].value = "New"
+        details[2].value = "Low"
+        #expect(
+            Detail.text(text, saying: details)
+                == "Title: New\r\nArtist: Someone\r\nAlbum: Low\r\nYear: 10:15\r\n")
+        #expect(Detail.details(of: "just words\n") == nil)
+        #expect(Detail.details(of: "") == nil)
     }
 }

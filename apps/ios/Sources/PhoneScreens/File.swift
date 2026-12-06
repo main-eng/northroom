@@ -29,7 +29,11 @@ struct FileScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
+        .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
+        .toolbar { ChangeButtons(item: item) }
         .task {
+            // A page is text; any other file may hold text about itself.
+            if item.kind != "page" { phone.askHeld(of: item.id) }
             if FileScreen.fetchedKinds.contains(item.kind) {
                 phone.fetch(item)
             } else {
@@ -45,6 +49,7 @@ struct FileScreen: View {
             if tabled == .notTable { phone.fetch(item) }
         }
         .onDisappear {
+            phone.discardChanges(of: item.id)
             phone.discard(item.id)
             phone.discardPages(of: item.id)
             phone.discardTable(of: item.id)
@@ -53,7 +58,8 @@ struct FileScreen: View {
 
     @ViewBuilder private var fetched: some View {
         switch phone.fetches[item.id] {
-        case .ready(let url): FileView(item: item, url: url)
+        // A file brought again after a change is shown anew.
+        case .ready(let url): FileView(item: item, url: url).id(url)
         case .failed:
             ContentUnavailableView("Can't read this file", systemImage: "exclamationmark.triangle")
         case .fetching(let received, let size):
@@ -97,8 +103,8 @@ private struct FileView: View {
         case .picture: Picture(url: url)
         case .film: Film(url: url)
         case .web: WebPage(url: url)
-        case .page: PageText(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "")
-        case .text: PlainText(text: (try? String(contentsOf: url, encoding: .utf8)) ?? "")
+        case .page: TextFile(item: item, url: url, isPage: true).id(url)
+        case .text: TextFile(item: item, url: url, isPage: false).id(url)
         case .unknown:
             ContentUnavailableView(
                 "No view for this kind yet", systemImage: "doc",
@@ -186,7 +192,7 @@ private struct Film: View {
 #endif
 
 /// Text as it is written, in the terminal's type.
-private struct PlainText: View {
+struct PlainText: View {
     let text: String
 
     var body: some View {
@@ -201,7 +207,7 @@ private struct PlainText: View {
 }
 
 /// A page (Markdown) to read: headings, lists, quotes, code and paragraphs, a block a line.
-private struct PageText: View {
+struct PageText: View {
     let text: String
 
     var body: some View {

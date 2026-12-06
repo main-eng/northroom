@@ -61,7 +61,7 @@ pub enum Table {
 }
 
 impl Table {
-    pub(super) fn sheets(&self) -> &[Sheet] {
+    pub(crate) fn sheets(&self) -> &[Sheet] {
         match self {
             Self::Sheets(workbook) | Self::Database(workbook) => &workbook.sheets,
             Self::Unreadable(_) => &[],

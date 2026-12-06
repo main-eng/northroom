@@ -3,6 +3,7 @@
 //! change an older device can't read takes the link's next protocol number
 //! (`northroom_link::PROTOCOL`).
 
+use crate::remote::change::{Field, Why};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
@@ -123,10 +124,59 @@ pub enum Ask {
     /// End `session`: its shell ends, as when the person ends it at this computer. Only for a
     /// computer that says it can (`welcome`'s `can` lists `end`).
     End { session: String },
+    /// What the cell at `row`, `column` of sheet `sheet` of `file` is typed over. Answered
+    /// with `cell`. This and the asks below are only for a computer whose `can` lists
+    /// `change`.
+    Cell {
+        file: String,
+        sheet: usize,
+        row: usize,
+        column: usize,
+    },
+    /// Make that cell say `text`. Answered with `changed` or `unchanged`, as every ask that
+    /// changes a file is.
+    SetCell {
+        file: String,
+        sheet: usize,
+        row: usize,
+        column: usize,
+        text: String,
+    },
+    /// What the run `run` of `file` says, a run a `marks` named on its words. Answered with
+    /// `run`.
+    Run { file: String, run: String },
+    /// Make that run say `text`.
+    SetRun {
+        file: String,
+        run: String,
+        text: String,
+    },
+    /// Make field `field` of page `page` of the PDF `file` hold `text`, or be ticked or not as
+    /// `checked` says: a field a `marks` listed.
+    SetField {
+        file: String,
+        page: usize,
+        field: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checked: Option<bool>,
+    },
+    /// The text `file` holds though it is not text: what a sound, a font or a film says of
+    /// itself, a model's notes, an Apple document's words. Answered with `held`.
+    Held { file: String },
+    /// Make `file` hold `text` in that text's place, the rest of the file as it was.
+    SetHeld { file: String, text: String },
+    /// Turn the picture or film `file` a quarter turn, clockwise or not.
+    Turn {
+        file: String,
+        #[serde(default)]
+        clockwise: bool,
+    },
 }
 
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
-pub const CAN: &[&str] = &["end", "start-in", "write"];
+pub const CAN: &[&str] = &["end", "start-in", "write", "change"];
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -345,6 +395,10 @@ pub enum Tell {
         page: usize,
         width: f64,
         marks: Vec<Drawn>,
+        /// The fields of a PDF's form on the page that can be filled in, placed as the marks
+        /// are; absent when there are none.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<Field>,
     },
     /// `file` is not shown as pages, or could not be read as them.
     NoPages { file: String },
@@ -365,6 +419,39 @@ pub enum Tell {
         #[serde(skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
     },
+    /// What a cell is typed over: `text`, or `why` it takes no change.
+    Cell {
+        file: String,
+        sheet: usize,
+        row: usize,
+        column: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
+    },
+    /// What a run says as it is typed over; `text` is absent when it takes no change.
+    Run {
+        file: String,
+        run: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// The text `file` holds though it is not text, and whether it is `labelled` lines
+    /// (`Title: Blue Monday`), a fact of the file a line. `text` is absent when it holds none.
+    Held {
+        file: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        labelled: bool,
+    },
+    /// `file` took the change a device asked for, and was written.
+    Changed { file: String },
+    /// `file` did not take the change, and is as it was. `why` is `value` (the file cannot
+    /// hold that there, or says it already), `formula` (a formula that reads the cell cannot
+    /// be worked out here), `formula-cell` (a formula works the cell out), `same-length` (the
+    /// file keeps text the length it had) or `no-room` (a title has only the room it had).
+    Unchanged { file: String, why: Why },
 }
 
 impl Tell {

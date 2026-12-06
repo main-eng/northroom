@@ -37,6 +37,19 @@ The first run pairs with the link's code and lists the sessions. A second run wi
 file is let in by its key alone. A run without the key file is turned away, since the code works
 once.
 
+Arguments after the key file change files, each one argument with `|` between its parts, and
+print what the computer answered:
+
+```bash
+.build/debug/phone-link-check '<link>' /tmp/phone.key \
+  'cell|Spreadsheets/Price list.csv|0|1|1|Evening Tide' \
+  'run|Documents/Wholesale letter.docx|0|HARBOR|HARBOR COFFEE CO' \
+  'held|Sound/Harbor theme.mp3|Title|Harbor theme' \
+  'turn|Pictures/Launch announcement.png'
+```
+
+The forms are listed at the top of `Sources/phone-link-check/main.swift`.
+
 ## Tests
 
 ```bash
@@ -45,6 +58,9 @@ swift test
 
 The end-to-end test needs a running Northroom showing Connect Phone…, with one session that is
 working or needs you. Without the link it is skipped.
+`ChangeTests` changes files, so give it a Northroom whose drive is a copy of the sample files
+(`NR_WORKSPACE`), never the drive you work in. `TEST_RUNNER_NR_TOUCH=0.3,0.228` is where it
+touches the document's page, as shares of the screen.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

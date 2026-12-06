@@ -481,7 +481,7 @@ fn shown_tables<'a>(
 /// a run of repeated cells or rows. A number, a date and a formula's result are also written
 /// in the cell's attributes, so they are shown and not changed; a spreadsheet with a formula
 /// anywhere takes no change, since what the formula shows would no longer follow.
-pub(super) fn text_cell_place(
+pub(crate) fn text_cell_place(
     archive: &ZipArchive,
     sheet: usize,
     row: usize,

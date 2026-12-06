@@ -10,6 +10,7 @@
 
 pub mod app;
 pub mod bytes;
+pub mod change;
 pub mod code;
 pub mod devices;
 pub mod host;

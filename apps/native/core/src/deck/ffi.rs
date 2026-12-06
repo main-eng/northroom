@@ -252,7 +252,7 @@ static FILLED: Mutex<Option<Edited<Fills>>> = Mutex::new(None);
 static TYPED: Mutex<Option<Edited<Typed>>> = Mutex::new(None);
 
 /// Whether a run of text of a file of `kind` can be changed (`edit`).
-fn holds_runs(kind: Kind) -> bool {
+pub(crate) fn holds_runs(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::WordDocument
@@ -265,7 +265,7 @@ fn holds_runs(kind: Kind) -> bool {
 
 /// Whether a run of a file of `kind` is changed by writing over its characters in place: an
 /// Office 97–2003 document or presentation, whose text keeps its length.
-fn writes_over(kind: Kind) -> bool {
+pub(crate) fn writes_over(kind: Kind) -> bool {
     matches!(kind, Kind::LegacyWordDocument | Kind::LegacyPresentation)
 }
 
@@ -274,7 +274,7 @@ type Patched = crate::compound::Patches<()>;
 static PATCHED: Mutex<Option<Edited<Patched>>> = Mutex::new(None);
 
 /// What the run at `origin` of the file `bytes` of `kind` says, as it is typed over.
-fn run_said(kind: Kind, bytes: &[u8], origin: &super::Origin) -> Option<String> {
+pub(crate) fn run_said(kind: Kind, bytes: &[u8], origin: &super::Origin) -> Option<String> {
     match kind {
         Kind::LegacyWordDocument => super::doc::run_text(bytes, &origin.at),
         Kind::LegacyPresentation => super::ppt::run_text(bytes, &origin.at),
@@ -282,9 +282,29 @@ fn run_said(kind: Kind, bytes: &[u8], origin: &super::Origin) -> Option<String> 
     }
 }
 
+/// The file `bytes` of `kind` with the run at `origin` saying `text`, every other byte as it
+/// was; `None` when the file cannot hold that there (`edit::set_run_text`, and for an Office
+/// 97–2003 file text of another length).
+pub(crate) fn with_run_said(
+    kind: Kind,
+    bytes: &[u8],
+    origin: &super::Origin,
+    text: &str,
+) -> Option<Vec<u8>> {
+    match kind {
+        Kind::LegacyWordDocument => {
+            super::doc::with_run_text(bytes, &origin.at, text)?.applied(bytes)
+        }
+        Kind::LegacyPresentation => {
+            super::ppt::with_run_text(bytes, &origin.at, text)?.applied(bytes)
+        }
+        _ => super::edit::set_run_text(bytes, origin, text).map(|change| change.file),
+    }
+}
+
 /// The file that holds the text of the open file at `path`: itself, or for a rich text package,
 /// which is a folder, the text file in it, with that file's name.
-fn text_file(path: PathBuf) -> (Option<&'static str>, PathBuf) {
+pub(crate) fn text_file(path: PathBuf) -> (Option<&'static str>, PathBuf) {
     if path.is_dir() {
         let name = super::rtf::PACKAGE_TEXT;
         (Some(name), path.join(name))

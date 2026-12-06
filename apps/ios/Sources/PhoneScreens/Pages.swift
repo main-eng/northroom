@@ -61,20 +61,58 @@ private struct PageView: View {
     @Environment(Phone.self) private var phone
 
     var body: some View {
-        let marks = phone.marks[Phone.PageKey(file: file, page: page)]
+        let key = Phone.PageKey(file: file, page: page)
+        let marks = phone.marks[key]
+        let fields = phone.fields[key] ?? []
         Canvas { context, _ in
             context.scaleBy(x: scale, y: scale)
             for mark in marks ?? [] { draw(mark, in: &context) }
+            // Where the page can be filled in.
+            for field in fields {
+                guard let frame = CGRect(frame: field.frame) else { continue }
+                context.fill(Path(frame), with: .color(Color.accentColor.opacity(0.12)))
+            }
         }
         .background(.white)
         .overlay { if marks == nil { ProgressView() } }
-        .task(id: width) { phone.askPage(page, of: file, width: width) }
-        .onChange(of: marks) { _, marks in
-            for picture in (marks ?? []).compactMap(\.picture) {
-                phone.askPicture(picture, of: file)
+        .gesture(
+            SpatialTapGesture().onEnded { tap in
+                let at = CGPoint(x: tap.location.x / scale, y: tap.location.y / scale)
+                touched(at, marks: marks ?? [], fields: fields)
             }
-        }
+        )
+        .task(id: width) { phone.askPage(page, of: file, width: width) }
         .onDisappear { phone.discardPage(page, of: file) }
+    }
+
+    /// A touch at `at` on the page: a check box is ticked or cleared, and a text field or a
+    /// run of the document's text that can be typed over is.
+    private func touched(_ at: CGPoint, marks: [Mark], fields: [FormField]) {
+        if let field = fields.first(where: { CGRect(frame: $0.frame)?.contains(at) == true }) {
+            if field.checked != nil {
+                phone.tick(field, on: page, of: file)
+            } else {
+                phone.type(
+                    over: .field(page: page, field: field.field), in: file,
+                    saying: field.text ?? "")
+            }
+            return
+        }
+        if let run = PageView.run(at: at, in: marks) {
+            phone.type(over: .run(run), in: file)
+        }
+    }
+
+    /// The run of the words at `at`: of the words whose line box holds the point, the ones
+    /// that start nearest to its left.
+    static func run(at: CGPoint, in marks: [Mark]) -> String? {
+        let onLine = marks.filter { mark in
+            guard mark.mark == "words", let x = mark.x, let top = mark.top,
+                let height = mark.height
+            else { return false }
+            return x <= at.x && top <= at.y && at.y <= top + height
+        }
+        return onLine.max { ($0.x ?? 0) < ($1.x ?? 0) }?.run
     }
 
     private func draw(_ mark: Mark, in context: inout GraphicsContext) {

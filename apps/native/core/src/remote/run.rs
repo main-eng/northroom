@@ -5,6 +5,7 @@
 //! it over SSH.
 
 use crate::deck::{Deck, Kind};
+use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
@@ -280,8 +281,45 @@ impl Desk for AppDesk {
     }
 
     fn marks(&self, file: &str, page: usize, width: f64) -> Option<Vec<Drawn>> {
-        let (_, _, deck) = self.deck_of(file)?;
-        Some(crate::remote::pages::marks(&deck, page, width))
+        let (path, _, deck) = self.deck_of(file)?;
+        let runs = crate::remote::change::holds_runs(&path);
+        Some(crate::remote::pages::marks(&deck, page, width, runs))
+    }
+
+    fn fields(&self, file: &str, page: usize, width: f64) -> Vec<crate::remote::change::Field> {
+        let Some((path, _, deck)) = self.deck_of(file) else {
+            return Vec::new();
+        };
+        crate::remote::change::fields(&path, page, width / deck.width.max(1.0))
+    }
+
+    fn cell(&self, file: &str, at: CellAt) -> Result<String, Why> {
+        let (path, table) = self.table_of(file).ok_or(Why::Value)?;
+        crate::remote::change::cell_text(&path, &table, at)
+    }
+
+    fn run(&self, file: &str, run: &crate::deck::Origin) -> Option<String> {
+        crate::remote::change::run_text(&path_of(file)?, run)
+    }
+
+    fn held(&self, file: &str) -> Option<(String, bool)> {
+        crate::remote::change::held_text(&path_of(file)?)
+    }
+
+    fn change(&self, file: &str, change: &Change) -> Result<(), Why> {
+        let path = changeable_path(file).ok_or(Why::Value)?;
+        let table = || self.table_of(file).map(|(_, table)| table);
+        let written = match crate::remote::change::made(&path, change, table)? {
+            Made::File(bytes) => crate::ffi::write_file(file, &bytes),
+            Made::Within(name, bytes) => crate::ffi::write_file_within(file, Some(name), &bytes),
+            Made::Written => true,
+        };
+        if !written {
+            return Err(Why::Value);
+        }
+        // A view of the file here shows the change, off the shell's thread.
+        crate::notify_changed();
+        Ok(())
     }
 
     fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece> {
@@ -332,6 +370,19 @@ impl Desk for AppDesk {
             }
         }
     }
+}
+
+/// The path of the drive's file `file` when a change may be made to it: one the system does
+/// not protect. A rich text package is a folder.
+fn changeable_path(file: &str) -> Option<PathBuf> {
+    crate::ffi::with_columns(|columns| {
+        let path = columns.workspace().path_of(file).ok()?;
+        columns
+            .workspace()
+            .protection_of(&path)
+            .is_none()
+            .then_some(path)
+    })?
 }
 
 /// The largest file a device may write.

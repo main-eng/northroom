@@ -47,11 +47,11 @@ private struct SheetGrid: View {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
                         ForEach(0..<head.rows, id: \.self) { row in
-                            line(rows[row] ?? [], bold: false)
+                            line(rows[row] ?? [], row: row)
                                 .task { phone.askRows(around: row, sheet: sheet, of: file) }
                         }
                     } header: {
-                        line(head.columns.map { TableCell(text: $0, bold: true) }, bold: true)
+                        line(head.columns.map { TableCell(text: $0, bold: true) }, row: nil)
                             .background(.bar)
                     }
                 }
@@ -63,22 +63,40 @@ private struct SheetGrid: View {
         .font(.system(size: 13))
     }
 
-    /// One row: a cell a column, each cut to its column's width.
-    private func line(_ cells: [TableCell?], bold: Bool) -> some View {
+    /// One row: a cell a column, each cut to its column's width. A cell of row `row` is typed
+    /// over with a touch; the column names (`nil`) are not.
+    private func line(_ cells: [TableCell?], row: Int?) -> some View {
         HStack(spacing: 0) {
             ForEach(Array(head.columns.indices), id: \.self) { column in
                 let cell = cells.indices.contains(column) ? cells[column] : nil
+                let at = row.map { CellAt(sheet: sheet, row: $0, column: column) }
                 Text(cell?.text ?? "")
-                    .fontWeight(bold || cell?.bold == true ? .semibold : .regular)
+                    .fontWeight(row == nil || cell?.bold == true ? .semibold : .regular)
                     .lineLimit(1)
                     .padding(.horizontal, 8)
                     .frame(
                         width: head.widths.indices.contains(column)
                             ? head.widths[column] : SheetGrid.widthWithoutOne,
-                        height: SheetGrid.rowHeight, alignment: alignment(of: cell))
+                        height: SheetGrid.rowHeight, alignment: alignment(of: cell)
+                    )
+                    .overlay {
+                        if let at, isTyped(at) {
+                            Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let at { phone.type(over: .cell(at), in: file) }
+                    }
+                    .accessibilityIdentifier(at.map { "cell \($0.row) \($0.column)" } ?? "column")
             }
         }
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    /// Whether the cell `at` is the one being typed over.
+    private func isTyped(_ at: CellAt) -> Bool {
+        phone.typing?.file == file && phone.typing?.target == .cell(at)
     }
 
     private func alignment(of cell: TableCell?) -> Alignment {

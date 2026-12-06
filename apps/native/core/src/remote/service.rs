@@ -2,6 +2,8 @@
 //! sessions. It works on a `Desk` (the running terminals) and returns what to send, so the rules
 //! are checked without a network or a terminal.
 
+use crate::deck::Origin;
+use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::devices::{Devices, Key};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
@@ -75,6 +77,27 @@ pub trait Desk {
     /// file is all the pieces, unless it is no longer as `ends` says it was. `None` when the
     /// piece can't be taken, which leaves the file as it was.
     fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote>;
+    /// The fields of a PDF's form on page `page` of `file`, placed for the page laid out
+    /// `width` points wide; empty for a page with none.
+    fn fields(&self, _file: &str, _page: usize, _width: f64) -> Vec<Field> {
+        Vec::new()
+    }
+    /// What the cell `at` of the table `file` is typed over, or why it takes no change.
+    fn cell(&self, _file: &str, _at: CellAt) -> Result<String, Why> {
+        Err(Why::Value)
+    }
+    /// What the run `run` of `file` says as it is typed over; `None` when it takes no change.
+    fn run(&self, _file: &str, _run: &Origin) -> Option<String> {
+        None
+    }
+    /// The text `file` holds though it is not text, and whether it is labelled lines.
+    fn held(&self, _file: &str) -> Option<(String, bool)> {
+        None
+    }
+    /// Makes `change` to `file` and writes it, or says why the file did not take it.
+    fn change(&self, _file: &str, _change: &Change) -> Result<(), Why> {
+        Err(Why::Value)
+    }
 }
 
 /// The last piece of a write: what the file was when the device last saw it, if it says.
@@ -229,6 +252,7 @@ fn page_marks(file: String, page: usize, width: f64, desk: &dyn Desk) -> Tell {
     let width = normalize_width(width);
     match desk.marks(&file, page, width) {
         Some(marks) => Tell::Marks {
+            fields: desk.fields(&file, page, width),
             file,
             page,
             width,
@@ -238,8 +262,103 @@ fn page_marks(file: String, page: usize, width: f64, desk: &dyn Desk) -> Tell {
     }
 }
 
+/// What a cell is typed over, or why it is not.
+fn cell(file: String, at: CellAt, desk: &dyn Desk) -> Tell {
+    let (text, why) = match desk.cell(&file, at) {
+        Ok(text) => (Some(text), None),
+        Err(why) => (None, Some(why)),
+    };
+    Tell::Cell {
+        file,
+        sheet: at.sheet,
+        row: at.row,
+        column: at.column,
+        text,
+        why,
+    }
+}
+
+/// Makes `change` to `file`, or says why the file did not take it. `None` is a change that
+/// could not be read, which no file takes.
+fn changed(file: String, change: Option<Change>, desk: &dyn Desk) -> Tell {
+    let made = change
+        .ok_or(Why::Value)
+        .and_then(|change| desk.change(&file, &change));
+    match made {
+        Ok(()) => Tell::Changed { file },
+        Err(why) => Tell::Unchanged { file, why },
+    }
+}
+
+/// What a `set-field` holds: text, or a tick.
+fn field_value(text: Option<String>, checked: Option<bool>) -> Option<crate::pdf::forms::Value> {
+    use crate::pdf::forms::Value;
+    match (text, checked) {
+        (Some(text), None) => Some(Value::Text(text)),
+        (None, Some(checked)) => Some(Value::Checked(checked)),
+        _ => None,
+    }
+}
+
 fn refused(link: u64, why: Refusal) -> Vec<Out> {
     vec![Out::Tell(link, Tell::Refused { why }), Out::Close(link)]
+}
+
+/// Answers an ask about changing a file: what a cell, a run or a file's held text says, or the
+/// change itself.
+fn answer_change(ask: Ask, desk: &dyn Desk) -> Option<Tell> {
+    Some(match ask {
+        Ask::Cell {
+            file,
+            sheet,
+            row,
+            column,
+        } => cell(file, CellAt { sheet, row, column }, desk),
+        Ask::SetCell {
+            file,
+            sheet,
+            row,
+            column,
+            text,
+        } => {
+            let at = CellAt { sheet, row, column };
+            changed(file, Some(Change::Cell { at, text }), desk)
+        }
+        Ask::Run { file, run } => {
+            let text = run_named(&run).and_then(|run| desk.run(&file, &run));
+            Tell::Run { file, run, text }
+        }
+        Ask::SetRun { file, run, text } => {
+            let change = run_named(&run).map(|run| Change::Run { run, text });
+            changed(file, change, desk)
+        }
+        Ask::SetField {
+            file,
+            page,
+            field,
+            text,
+            checked,
+        } => {
+            let change =
+                field_value(text, checked).map(|value| Change::Field { page, field, value });
+            changed(file, change, desk)
+        }
+        Ask::Held { file } => {
+            let (text, labelled) = match desk.held(&file) {
+                Some((text, labelled)) => (Some(text), labelled),
+                None => (None, false),
+            };
+            Tell::Held {
+                file,
+                text,
+                labelled,
+            }
+        }
+        Ask::SetHeld { file, text } => changed(file, Some(Change::Held { text }), desk),
+        Ask::Turn { file, clockwise } => changed(file, Some(Change::Turn { clockwise }), desk),
+        // Every other ask is answered where it is matched (`Service::answer`).
+        _ => return None,
+    })
 }
 
 impl Service {
@@ -516,6 +635,10 @@ impl Service {
                 // The list without it is sent now, not at the next look for changes.
                 self.tell_sessions(link, desk)
             }
+            other => answer_change(other, desk)
+                .map(|tell| Out::Tell(link, tell))
+                .into_iter()
+                .collect(),
         }
     }
 

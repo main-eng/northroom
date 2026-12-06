@@ -2642,7 +2642,7 @@ const HELD_TEXT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// A file that is not text but holds text a person can type in: a binary glTF model its JSON
 /// (`mesh::glb_json`), a binary PLY its header and a binary STL its name, a sound file what it says of itself (`tags::said`).
 #[derive(Clone, Copy)]
-enum HoldsText {
+pub(crate) enum HoldsText {
     Model,
     Header,
     Name,
@@ -2655,14 +2655,14 @@ enum HoldsText {
 impl HoldsText {
     /// How the file at `path` holds text, with its bytes, when it is small enough to hold in
     /// memory.
-    fn of(path: &Path) -> Option<(Self, Vec<u8>)> {
+    pub(crate) fn of(path: &Path) -> Option<(Self, Vec<u8>)> {
         let holds = Self::named(path)?;
         let small = std::fs::metadata(path).ok()?.len() <= HELD_TEXT_MAX_BYTES;
         Some((holds, small.then(|| std::fs::read(path).ok()).flatten()?))
     }
 
     /// Whether the text is labelled lines, one fact of the file a line (`source::fields`).
-    fn labelled(self) -> bool {
+    pub(crate) fn labelled(self) -> bool {
         match self {
             Self::Tags | Self::FontNames | Self::FilmTitle => true,
             Self::Model | Self::Header | Self::Name | Self::AppleText => false,
@@ -2684,7 +2684,7 @@ impl HoldsText {
         })
     }
 
-    fn text(self, bytes: &[u8]) -> Option<String> {
+    pub(crate) fn text(self, bytes: &[u8]) -> Option<String> {
         match self {
             Self::Model => crate::mesh::glb_json(bytes),
             Self::Header => crate::mesh::ply_header(bytes),
@@ -2697,7 +2697,7 @@ impl HoldsText {
     }
 
     /// `bytes` holding `text` instead, the rest of the file as it was.
-    fn with_text(self, bytes: &[u8], text: &str) -> Option<Vec<u8>> {
+    pub(crate) fn with_text(self, bytes: &[u8], text: &str) -> Option<Vec<u8>> {
         match self {
             Self::Model => crate::mesh::glb_with_json(bytes, text),
             Self::Header => crate::mesh::ply_with_header(bytes, text),

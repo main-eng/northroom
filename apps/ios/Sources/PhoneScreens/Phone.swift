@@ -108,10 +108,34 @@ public final class Phone {
     /// What each page asked for draws.
     public private(set) var marks: [PageKey: [Mark]] = [:]
     /// The pictures on pages that have come whole.
-    public private(set) var pictures: [PictureKey: PlatformPicture] = [:]
+    public internal(set) var pictures: [PictureKey: PlatformPicture] = [:]
     /// Why the last pairing did not work, for the scan screen.
-    public private(set) var notice: String?
+    public internal(set) var notice: String?
     public private(set) var pairing = false
+    /// The messages the computer takes beyond the first set (`welcome`'s `can`).
+    public private(set) var can: Set<String> = []
+    /// What is being typed over now: a cell, a run, a field or what a file holds.
+    public internal(set) var typing: Typing?
+    /// The fields of a PDF's form on each page that is on screen.
+    public internal(set) var fields: [PageKey: [FormField]] = [:]
+    /// The text each open file holds though it is not text, once the computer has said.
+    public internal(set) var held: [String: HeldText] = [:]
+    /// The last change each file took here, to take back.
+    public internal(set) var lastChange: [String: Made] = [:]
+    /// How the last save of each text file typed in here went.
+    public internal(set) var saves: [String: Save] = [:]
+    /// The change each file was asked to take and has not answered.
+    var pending: [String: Made] = [:]
+    /// Each file as the computer last said it is, for the next write.
+    var stamps: [String: Stamp] = [:]
+    /// The text typed in each file while an earlier save of it is on its way.
+    var unsaved: [String: Data] = [:]
+    /// The text of each file that is on its way to the computer.
+    var saving: [String: Data] = [:]
+    /// The width each page on screen was asked for, to ask again after a change.
+    var pageWidths: [PageKey: Double] = [:]
+    /// The item each fetched file is, to fetch it again after a change.
+    var fetched: [String: Item] = [:]
 
     private let keep = Keep()
     private var link: Link?
@@ -123,9 +147,9 @@ public final class Phone {
     /// Where each file on its way is being written.
     private var arriving: [String: (handle: FileHandle, url: URL)] = [:]
     /// The first row of each window of rows asked for, by sheet.
-    private var rowsAsked: [SheetKey: Set<Int>] = [:]
+    var rowsAsked: [SheetKey: Set<Int>] = [:]
     /// The bytes so far of each picture on its way.
-    private var arrivingPictures: [PictureKey: Data] = [:]
+    var arrivingPictures: [PictureKey: Data] = [:]
     /// The last key sent, which the next one waits for.
     private var sending: Task<Void, Never>?
     /// What an ask is waiting to type into the terminal it asked for, and what was asked.
@@ -244,6 +268,7 @@ public final class Phone {
             keep.computer = known
             self.computer = known
             self.link = link
+            can = await link.can
             state = .connected
             listening = Task { await self.listen(to: link) }
             if let watching {
@@ -251,6 +276,7 @@ public final class Phone {
                     .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
             }
             resumeFetches()
+            resumeChanges()
             Task { await self.checkFollowed() }
         } catch LinkError.refused {
             if mine == attempt { await turnedAway(pairing: code != nil) }
@@ -324,18 +350,23 @@ public final class Phone {
             arrived(file: file, from: from, size: size, data)
         case .noFile(let file, let picture?):
             arrivingPictures[PictureKey(file: file, picture: picture)] = nil
+        case .noFile(let file, nil) where saves[file] == .saving: notSaved(file)
         case .noFile(let file, nil): failed(file)
         case .pages(let file, let width, let height, let count):
             paged[file] = .pages(width: width, height: height, count: count)
-        case .marks(let file, let page, _, let drawn):
-            marks[PageKey(file: file, page: page)] = drawn
+        case .marks(let file, let page, _, let drawn, let filled):
+            let key = PageKey(file: file, page: page)
+            guard pageWidths[key] != nil else { return }
+            marks[key] = drawn
+            fields[key] = filled
+            for picture in drawn.compactMap(\.picture) { askPicture(picture, of: file) }
         case .noPages(let file): paged[file] = .notPaged
         case .table(let file, let sheets): tabled[file] = .sheets(sheets)
         case .rows(let file, let sheet, let from, let came):
             let key = SheetKey(file: file, sheet: sheet)
             for (offset, row) in came.enumerated() { rows[key, default: [:]][from + offset] = row }
         case .noTable(let file): tabled[file] = .notTable
-        default: break
+        default: takeChange(tell)
         }
     }
 
@@ -434,7 +465,7 @@ public final class Phone {
     }
 
     /// Sends `ask` after everything sent before it: keys must arrive in the order typed.
-    private func send(_ ask: Ask) {
+    func send(_ ask: Ask) {
         let before = sending
         sending = Task { [link] in
             await before?.value
@@ -792,6 +823,7 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
             return
         }
         arriving[item.id] = (handle, url)
+        fetched[item.id] = item
         fetches[item.id] = .fetching(received: 0, size: item.size ?? 0)
         send(.read(file: item.id, from: 0, length: Phone.pieceBytes))
     }
@@ -857,7 +889,9 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
 
     /// Asks what page `page` of `file` draws `width` points wide, unless it is known.
     public func askPage(_ page: Int, of file: String, width: Double) {
-        guard marks[PageKey(file: file, page: page)] == nil else { return }
+        let key = PageKey(file: file, page: page)
+        guard marks[key] == nil || pageWidths[key] != width else { return }
+        pageWidths[key] = width
         send(.page(file: file, page: page, width: width))
     }
 
@@ -871,7 +905,10 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
 
     /// Lets go of a page that left the screen and the pictures only it shows.
     public func discardPage(_ page: Int, of file: String) {
-        guard let drawn = marks.removeValue(forKey: PageKey(file: file, page: page)) else { return }
+        let key = PageKey(file: file, page: page)
+        pageWidths[key] = nil
+        fields[key] = nil
+        guard let drawn = marks.removeValue(forKey: key) else { return }
         let stillShown = Set(
             marks.filter { $0.key.file == file }.values.joined().compactMap(\.picture))
         for picture in drawn.compactMap(\.picture) where !stillShown.contains(picture) {
@@ -884,6 +921,8 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
     /// Lets go of everything known of `file`'s pages.
     public func discardPages(of file: String) {
         paged[file] = nil
+        pageWidths = pageWidths.filter { $0.key.file != file }
+        fields = fields.filter { $0.key.file != file }
         marks = marks.filter { $0.key.file != file }
         pictures = pictures.filter { $0.key.file != file }
         arrivingPictures = arrivingPictures.filter { $0.key.file != file }

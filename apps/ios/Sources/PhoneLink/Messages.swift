@@ -28,6 +28,22 @@ public enum Ask: Equatable, Sendable {
     case press(session: String, key: PressedKey)
     /// Moves through earlier output by `lines`, towards older output when positive.
     case scroll(session: String, lines: Int)
+    /// Writes `data` into `file` from byte `from`, a piece of at most a megabyte. After the
+    /// piece marked `last` the file is all of them, unless it is no longer as `was` says.
+    case write(file: String, from: Int, data: Data, last: Bool, was: Stamp?)
+    /// Asks what a cell of a table is typed over.
+    case cell(file: String, at: CellAt)
+    case setCell(file: String, at: CellAt, text: String)
+    /// Asks what a run of a document's text says, a run a page's words named.
+    case run(file: String, run: String)
+    case setRun(file: String, run: String, text: String)
+    /// Fills in a field of a PDF's form: text, or a tick.
+    case setField(file: String, page: Int, field: Int, text: String?, checked: Bool?)
+    /// Asks for the text `file` holds though it is not text.
+    case held(file: String)
+    case setHeld(file: String, text: String)
+    /// Turns a picture or a film a quarter turn.
+    case turn(file: String, clockwise: Bool)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -58,10 +74,76 @@ public enum Ask: Equatable, Sendable {
             fields = ["type": "press", "session": session, "key": key.rawValue]
         case .scroll(let session, let lines):
             fields = ["type": "scroll", "session": session, "lines": lines]
+        case .write(let file, let from, let data, let last, let was):
+            var write: [String: Any] = [
+                "type": "write", "file": file, "from": from, "data": data.base64EncodedString(),
+                "last": last,
+            ]
+            if let was { write["was"] = ["size": was.size, "changed": was.changed] }
+            fields = write
+        case .cell(let file, let at):
+            fields = at.fields(["type": "cell", "file": file])
+        case .setCell(let file, let at, let text):
+            fields = at.fields(["type": "set-cell", "file": file, "text": text])
+        case .run(let file, let run): fields = ["type": "run", "file": file, "run": run]
+        case .setRun(let file, let run, let text):
+            fields = ["type": "set-run", "file": file, "run": run, "text": text]
+        case .setField(let file, let page, let field, let text, let checked):
+            var set: [String: Any] = ["type": "set-field", "file": file, "page": page, "field": field]
+            if let text { set["text"] = text }
+            if let checked { set["checked"] = checked }
+            fields = set
+        case .held(let file): fields = ["type": "held", "file": file]
+        case .setHeld(let file, let text): fields = ["type": "set-held", "file": file, "text": text]
+        case .turn(let file, let clockwise):
+            fields = ["type": "turn", "file": file, "clockwise": clockwise]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
     }
+}
+
+/// A cell of a table: its sheet, row and column, each from 0.
+public struct CellAt: Hashable, Sendable {
+    public var sheet: Int
+    public var row: Int
+    public var column: Int
+
+    public init(sheet: Int, row: Int, column: Int) {
+        self.sheet = sheet
+        self.row = row
+        self.column = column
+    }
+
+    func fields(_ others: [String: Any]) -> [String: Any] {
+        others.merging(["sheet": sheet, "row": row, "column": column]) { first, _ in first }
+    }
+}
+
+/// A file's size and when it was last written, in milliseconds since 1970: what tells one
+/// state of a file from the next.
+public struct Stamp: Equatable, Sendable {
+    public var size: Int
+    public var changed: Int
+
+    public init(size: Int, changed: Int) {
+        self.size = size
+        self.changed = changed
+    }
+}
+
+/// A field of a PDF's form that can be filled in, placed as its page's marks are.
+public struct FormField: Decodable, Equatable, Sendable {
+    /// Which of its page's fields it is.
+    public var field: Int
+    /// Left, top, width and height.
+    public var frame: [Double]
+    /// What a text field says.
+    public var text: String?
+    /// Whether a check box is ticked.
+    public var checked: Bool?
+    /// The size a text field sets its text at.
+    public var size: Double?
 }
 
 /// The keys a phone's keyboard lacks.
@@ -94,18 +176,31 @@ public struct Item: Codable, Hashable, Identifiable, Sendable {
     public var size: Int?
     /// A file's extension without the dot; absent for a folder or a bare name.
     public var fileExtension: String?
+    /// When a file was last written, in milliseconds since 1970; absent for a folder, and
+    /// from a computer that does not say.
+    public var changed: Int?
 
-    public init(id: String, name: String, kind: String, size: Int?, fileExtension: String? = nil) {
+    public init(
+        id: String, name: String, kind: String, size: Int?, fileExtension: String? = nil,
+        changed: Int? = nil
+    ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.size = size
         self.fileExtension = fileExtension
+        self.changed = changed
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, kind, size
+        case id, name, kind, size, changed
         case fileExtension = "extension"
+    }
+
+    /// The file as the listing last saw it, for a write that must not write over a newer one.
+    public var stamp: Stamp? {
+        guard let size, let changed else { return nil }
+        return Stamp(size: size, changed: changed)
     }
 
     public var isFolder: Bool { kind == "folder" }
@@ -174,10 +269,12 @@ public struct Mark: Decodable, Equatable, Sendable {
     public var lineSize: Double?
     /// A figure's path, as SVG writes one.
     public var path: String?
+    /// The run of the file's text these words are of, when it can be typed over.
+    public var run: String?
 
     private enum CodingKeys: String, CodingKey {
         case mark, frame, form, radius, colour, width, picture, crop, text, x, top, height, size
-        case weight, mono, slanted, path
+        case weight, mono, slanted, path, run
         case lineSize = "line_size"
     }
 }
@@ -208,7 +305,8 @@ public struct Screen: Codable, Equatable, Sendable {
 
 /// What the computer tells this device.
 public enum Tell: Equatable, Sendable {
-    case welcome(host: String)
+    /// `can` lists the messages the computer takes beyond the first set.
+    case welcome(host: String, can: [String] = [])
     /// `why` is `not-paired`, `wrong-code` or `not-understood`.
     case refused(why: String)
     case sessions([Session])
@@ -228,7 +326,8 @@ public enum Tell: Equatable, Sendable {
     /// `file` is shown as `count` pages, each `width` × `height` points.
     case pages(file: String, width: Double, height: Double, count: Int)
     /// What page `page` of `file` draws, back to front, laid out `width` points wide.
-    case marks(file: String, page: Int, width: Double, [Mark])
+    /// `fields` are the fields of a PDF's form on the page.
+    case marks(file: String, page: Int, width: Double, [Mark], fields: [FormField] = [])
     /// `file` is not shown as pages.
     case noPages(file: String)
     /// `file` is shown as these sheets.
@@ -237,6 +336,21 @@ public enum Tell: Equatable, Sendable {
     case rows(file: String, sheet: Int, from: Int, [[TableCell?]])
     /// `file` is not shown as a table.
     case noTable(file: String)
+    /// What a cell is typed over, or `why` it takes no change.
+    case cell(file: String, at: CellAt, text: String?, why: String?)
+    /// What a run says as it is typed over; `nil` when it takes no change.
+    case run(file: String, run: String, text: String?)
+    /// The text `file` holds though it is not text, and whether it is labelled lines.
+    case held(file: String, text: String?, labelled: Bool)
+    /// `file` took the change asked for.
+    case changed(file: String)
+    /// `file` did not take the change: `why` is `value`, `formula`, `formula-cell`,
+    /// `same-length` or `no-room`.
+    case unchanged(file: String, why: String)
+    /// `file` took every piece of a write, and is this now.
+    case written(file: String, Stamp)
+    /// `file` was not as a write said it was, and is kept as it is, which is this.
+    case kept(file: String, Stamp)
 
     private struct Wire: Decodable {
         var type: String
@@ -261,13 +375,21 @@ public enum Tell: Equatable, Sendable {
         var sessions: [Session]?
         var session: String?
         var screen: Screen?
+        var can: [String]?
+        var fields: [FormField]?
+        var row: Int?
+        var column: Int?
+        var text: String?
+        var run: String?
+        var labelled: Bool?
+        var changed: Int?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
     public init?(_ data: Data) {
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { return nil }
         switch (wire.type, wire.session, wire.screen) {
-        case ("welcome", _, _): self = .welcome(host: wire.host ?? "")
+        case ("welcome", _, _): self = .welcome(host: wire.host ?? "", can: wire.can ?? [])
         case ("refused", _, _): self = .refused(why: wire.why ?? "")
         case ("sessions", _, _): self = .sessions(wire.sessions ?? [])
         case ("screen", let session?, let screen?): self = .screen(session: session, screen)
@@ -292,7 +414,9 @@ public enum Tell: Equatable, Sendable {
             self = .pages(file: file, width: width, height: height, count: wire.count ?? 0)
         case ("marks", _, _):
             guard let file = wire.file, let page = wire.page else { return nil }
-            self = .marks(file: file, page: page, width: wire.width ?? 0, wire.marks ?? [])
+            self = .marks(
+                file: file, page: page, width: wire.width ?? 0, wire.marks ?? [],
+                fields: wire.fields ?? [])
         case ("no-pages", _, _):
             guard let file = wire.file else { return nil }
             self = .noPages(file: file)
@@ -305,6 +429,31 @@ public enum Tell: Equatable, Sendable {
         case ("no-table", _, _):
             guard let file = wire.file else { return nil }
             self = .noTable(file: file)
+        default:
+            guard let change = Tell.change(wire) else { return nil }
+            self = change
+        }
+    }
+
+    /// Reads the messages about changing a file.
+    private static func change(_ wire: Wire) -> Tell? {
+        guard let file = wire.file else { return nil }
+        switch wire.type {
+        case "cell":
+            guard let sheet = wire.sheet, let row = wire.row, let column = wire.column else {
+                return nil
+            }
+            let at = CellAt(sheet: sheet, row: row, column: column)
+            return .cell(file: file, at: at, text: wire.text, why: wire.why)
+        case "run":
+            guard let run = wire.run else { return nil }
+            return .run(file: file, run: run, text: wire.text)
+        case "held": return .held(file: file, text: wire.text, labelled: wire.labelled ?? false)
+        case "changed": return .changed(file: file)
+        case "unchanged": return .unchanged(file: file, why: wire.why ?? "value")
+        case "written", "kept":
+            let stamp = Stamp(size: wire.size ?? 0, changed: wire.changed ?? 0)
+            return wire.type == "written" ? .written(file: file, stamp) : .kept(file: file, stamp)
         default: return nil
         }
     }

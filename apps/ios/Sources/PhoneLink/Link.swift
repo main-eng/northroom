@@ -20,6 +20,8 @@ public actor Link {
     private let connection: Connection
     private let send: SendStream
     private let receive: RecvStream
+    /// The messages the computer said it takes beyond the first set, once greeted.
+    public private(set) var can: Set<String> = []
 
     /// Dials `computer` as the device whose private key is `secret` (32 bytes).
     public init(secret: Data, computer: Computer) async throws {
@@ -86,7 +88,9 @@ public actor Link {
 
     private func welcomed() async throws -> String {
         switch try await next() {
-        case .welcome(let host): return host
+        case .welcome(let host, let can):
+            self.can = Set(can)
+            return host
         case .refused(let why): throw LinkError.refused(why: why)
         default: throw LinkError.closed
         }

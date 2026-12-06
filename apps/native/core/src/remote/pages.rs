@@ -80,6 +80,10 @@ pub enum Drawn {
         slanted: bool,
         line_size: f64,
         colour: String,
+        /// The run of the file's text these words are of, when it can be typed over: what a
+        /// device names in `run` and `set-run`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        run: Option<String>,
     },
     /// A filled path, written as SVG writes one (`M`, `L`, `Q`, `C`, `Z`), filled by the
     /// nonzero rule.
@@ -146,8 +150,13 @@ fn path_of(commands: &[Command]) -> String {
     path
 }
 
-fn words_of(words: Words) -> Drawn {
+fn words_of(words: Words, runs: bool) -> Drawn {
     Drawn::Words {
+        run: words
+            .origin
+            .as_ref()
+            .filter(|_| runs)
+            .map(crate::remote::change::run_name),
         text: words.text,
         x: rounded(words.x),
         top: rounded(words.top),
@@ -172,7 +181,7 @@ fn outline_of(frame: Rect, form: Form, stroke: Stroke) -> Drawn {
     }
 }
 
-fn drawn_of(mark: Mark) -> Drawn {
+fn drawn_of(mark: Mark, runs: bool) -> Drawn {
     match mark {
         Mark::Fill {
             frame,
@@ -201,7 +210,7 @@ fn drawn_of(mark: Mark) -> Drawn {
             picture,
             crop: crop.map(rounded),
         },
-        Mark::Words(words) => words_of(words),
+        Mark::Words(words) => words_of(words, runs),
         Mark::Figure { commands, colour } => Drawn::Figure {
             path: path_of(&commands),
             colour: colour_of(colour),
@@ -219,13 +228,14 @@ pub fn normalize_width(width: f64) -> f64 {
 }
 
 /// What a device draws for page `page` of `deck` laid out `width` points wide, back to front.
-/// Empty for a page the deck does not have.
-pub fn marks(deck: &Deck, page: usize, width: f64) -> Vec<Drawn> {
+/// Empty for a page the deck does not have. With `runs`, words whose text can be typed over
+/// say which run they are of.
+pub fn marks(deck: &Deck, page: usize, width: f64, runs: bool) -> Vec<Drawn> {
     let height = width * deck.height / deck.width.max(1.0);
     let frame = Rect::new(0.0, 0.0, width, height);
     crate::deck::layout::marks(deck, page, frame, &mut crate::text::typeset::width)
         .into_iter()
-        .map(drawn_of)
+        .map(|mark| drawn_of(mark, runs))
         .collect()
 }
 
@@ -274,7 +284,7 @@ mod tests {
                 count: 1
             }
         );
-        let drawn = marks(&deck, 0, 400.0);
+        let drawn = marks(&deck, 0, 400.0, false);
         assert_eq!(
             serde_json::to_string(&drawn).unwrap(),
             concat!(
@@ -282,7 +292,7 @@ mod tests {
                 r##"{"mark":"fill","frame":[20.0,40.0,100.0,60.0],"form":"rounded","radius":8.0,"colour":"#ff0000ff"}]"##
             )
         );
-        assert_eq!(marks(&deck, 1, 400.0), []);
+        assert_eq!(marks(&deck, 1, 400.0, false), []);
     }
 
     #[test]

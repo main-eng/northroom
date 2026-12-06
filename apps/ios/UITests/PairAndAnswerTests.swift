@@ -178,3 +178,140 @@ func more(in app: XCUIApplication) -> XCUIElement {
     print("inbox bar buttons:", buttons.allElementsBoundByIndex.map(\.label))
     return buttons.element(boundBy: buttons.count - 1)
 }
+
+/// Changing files from the phone against a running Northroom whose drive is a copy of the
+/// sample files: a table's cell typed over and taken back, a document's words, a text file,
+/// a picture's turn and what a sound says of itself.
+///
+/// Needs a computer showing Connect Device…. Pass its pairing link as
+/// `TEST_RUNNER_NR_PAIR_LINK`; without it the test is skipped.
+final class ChangeTests: XCTestCase {
+    @MainActor
+    func testFilesAreChangedFromThePhone() throws {
+        guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
+            let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        let app = XCUIApplication()
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+
+        // A cell of delimited text is typed over, and the change taken back.
+        show(["Spreadsheets", "Price list.csv"], in: app)
+        let cell = app.staticTexts["cell 1 1"]
+        XCTAssertTrue(cell.waitForExistence(timeout: 15), "the table's rows are shown")
+        cell.tap()
+        let field = app.textFields["type over"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "the cell is typed over in a field")
+        XCTAssertEqual(field.value as? String, "Morning Tide", "the field holds what the cell says")
+        keep("1 cell open")
+        type("Evening Tide", over: field, in: app)
+        XCTAssertTrue(wait(for: cell, toSay: "Evening Tide"), "the cell says what was typed")
+        keep("2 cell changed")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(wait(for: cell, toSay: "Morning Tide"), "the change is taken back")
+        back(2, in: app)
+
+        // A workbook's cell that a formula works out says why it is not typed over.
+        show(["Spreadsheets", "Subscription model.xlsx"], in: app)
+        XCTAssertTrue(app.staticTexts["cell 1 1"].waitForExistence(timeout: 15))
+        sleep(1)
+        keep("3 workbook")
+        back(2, in: app)
+
+        // A document's words are typed over where the page is touched.
+        show(["Documents", "Wholesale letter.docx"], in: app)
+        sleep(6)
+        keep("4 document")
+        let page = app.windows.firstMatch
+        let touch = ProcessInfo.processInfo.environment["NR_TOUCH"]?.split(separator: ",")
+            .compactMap { Double($0) }
+        if let touch, touch.count == 2 {
+            page.coordinate(withNormalizedOffset: CGVector(dx: touch[0], dy: touch[1])).tap()
+            if field.waitForExistence(timeout: 10) {
+                keep("5 words open")
+                type("HARBOR COFFEE CO", over: field, in: app)
+                sleep(4)
+                keep("6 words changed")
+            } else {
+                keep("5 no words there")
+            }
+        }
+        back(2, in: app)
+
+        // A text file is typed in, and written a moment after.
+        show(["Documents", "Cupping notes.txt"], in: app)
+        let text = app.textViews["text"]
+        XCTAssertTrue(text.waitForExistence(timeout: 15), "text is typed in where it is shown")
+        text.tap()
+        app.typeText("Typed on the phone. ")
+        sleep(3)
+        keep("7 text typed")
+        back(2, in: app)
+
+        // A picture is turned.
+        show(["Pictures", "Launch announcement.png"], in: app)
+        sleep(4)
+        keep("8 picture")
+        app.buttons["Rotate"].tap()
+        sleep(5)
+        keep("9 picture turned")
+        back(2, in: app)
+
+        // What a sound says of itself is a form.
+        show(["Sound", "Harbor theme.mp3"], in: app)
+        let details = app.buttons["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 15), "a sound has details")
+        details.tap()
+        let title = app.textFields.firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        app.typeText("Harbor theme")
+        keep("10 details")
+        app.buttons["Done"].tap()
+        sleep(3)
+        keep("11 details saved")
+    }
+
+    /// Opens the file the names lead to from the folder shown.
+    @MainActor
+    private func show(_ names: [String], in app: XCUIApplication) {
+        for name in names {
+            let row = app.cells.staticTexts[name]
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "\(name) is listed")
+            row.tap()
+        }
+    }
+
+    @MainActor
+    private func back(_ times: Int, in app: XCUIApplication) {
+        for _ in 0..<times { app.navigationBars.buttons.firstMatch.tap() }
+    }
+
+    /// Types `text` in place of what `field` holds, and sends it.
+    @MainActor
+    private func type(_ text: String, over field: XCUIElement, in app: XCUIApplication) {
+        let held = (field.value as? String) ?? ""
+        field.tap()
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count + 2))
+        app.typeText(text + "\n")
+    }
+
+    @MainActor
+    private func wait(for element: XCUIElement, toSay text: String) -> Bool {
+        let says = NSPredicate(format: "label == %@", text)
+        return XCTWaiter().wait(for: [expectation(for: says, evaluatedWith: element)], timeout: 15)
+            == .completed
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}

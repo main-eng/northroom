@@ -1,0 +1,251 @@
+import PhoneLink
+import SwiftUI
+
+/// The field over the keyboard that types over a cell, a run of a document's text or a field
+/// of a form: what it says now, to change and send. The computer makes the change and says
+/// why when the file cannot take it.
+struct TypeOverBar: View {
+    let file: String
+    @Environment(Phone.self) private var phone
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if let typing = phone.typing, typing.file == file, typing.target != .held {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    if typing.before == nil, typing.refused == nil {
+                        ProgressView()
+                        Spacer()
+                    } else if typing.before != nil {
+                        TextField("", text: $text)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($focused)
+                            .submitLabel(.done)
+                            .autocorrectionDisabled()
+                            .onSubmit { phone.commit(text) }
+                            .disabled(typing.sending)
+                            .accessibilityIdentifier("type over")
+                    } else {
+                        Spacer()
+                    }
+                    Button {
+                        phone.stopTyping()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").font(.title3)
+                    }
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Cancel")
+                }
+                if let refused = typing.refused {
+                    Text(refused).font(.footnote).foregroundStyle(.red)
+                }
+            }
+            .padding(10)
+            .background(.bar)
+            .id(typing.target)
+            .onChange(of: typing.before, initial: true) { _, before in
+                guard let before else { return }
+                text = before
+                focused = true
+            }
+        }
+    }
+}
+
+/// What a file's toolbar offers to change it: take the last change back, turn a picture or a
+/// film, and the text the file holds about itself.
+struct ChangeButtons: ToolbarContent {
+    let item: Item
+    @Environment(Phone.self) private var phone
+
+    private var turns: Bool {
+        phone.canChange && (item.kind == "image" || item.kind == "video")
+    }
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .primaryAction) {
+            if phone.canTakeBack(in: item.id) {
+                Button {
+                    phone.takeBack(in: item.id)
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .accessibilityLabel("Undo")
+            }
+            if turns {
+                Button {
+                    phone.turn(item.id)
+                } label: {
+                    Image(systemName: "rotate.right")
+                }
+                .accessibilityLabel("Rotate")
+            }
+            if case .text(let text, let labelled) = phone.held[item.id] {
+                Button {
+                    phone.type(over: .held, in: item.id, saying: text)
+                } label: {
+                    Image(systemName: labelled ? "info.circle" : "text.alignleft")
+                }
+                .accessibilityLabel(labelled ? "Details" : "Text")
+                .sheet(isPresented: heldShown) {
+                    HeldSheet(item: item, labelled: labelled)
+                }
+            }
+        }
+    }
+
+    /// Whether the text the file holds is being typed in.
+    private var heldShown: Binding<Bool> {
+        Binding {
+            phone.typing?.file == item.id && phone.typing?.target == .held
+        } set: { shown in
+            if !shown { phone.stopTyping() }
+        }
+    }
+}
+
+/// The text a file holds though it is not text, to type in: what a sound, a font or a film
+/// says of itself as a form, a field to each line, and any other as its text.
+private struct HeldSheet: View {
+    let item: Item
+    let labelled: Bool
+    @Environment(Phone.self) private var phone
+    @State private var text = ""
+    @State private var details: [Detail] = []
+
+    var body: some View {
+        let typing = phone.typing
+        NavigationStack {
+            Group {
+                if labelled {
+                    Form {
+                        Section {
+                            ForEach($details) { $detail in
+                                LabeledContent(detail.label) {
+                                    TextField("", text: $detail.value)
+                                        .multilineTextAlignment(.trailing)
+                                        .autocorrectionDisabled()
+                                }
+                            }
+                        } footer: {
+                            if let refused = typing?.refused {
+                                Text(refused).foregroundStyle(.red)
+                            }
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) {
+                        TextEditor(text: $text)
+                            .font(.system(.footnote, design: .monospaced))
+                            .autocorrectionDisabled()
+                        if let refused = typing?.refused {
+                            Text(refused).font(.footnote).foregroundStyle(.red).padding(10)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(item.name)
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { phone.stopTyping() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { phone.commit(typed) }.disabled(typing?.sending == true)
+                }
+            }
+        }
+        .onAppear {
+            text = typing?.before ?? ""
+            details = Detail.details(of: text) ?? []
+        }
+    }
+
+    /// The file's text as it is typed now.
+    private var typed: String {
+        labelled ? Detail.text(text, saying: details) : text
+    }
+}
+
+/// A text file: a page (Markdown) is read as it is laid out and typed in as it is written, and
+/// any other text is typed in where it is shown. What is typed is written to the computer a
+/// moment after the typing stops; there is no Save.
+struct TextFile: View {
+    let item: Item
+    let url: URL
+    let isPage: Bool
+    @Environment(Phone.self) private var phone
+    @State private var text = ""
+    /// What the computer was last sent, or the file said when it was read.
+    @State private var kept: String?
+    @State private var typingIn = false
+
+    var body: some View {
+        Group {
+            if !phone.canWrite {
+                if isPage { PageText(text: text) } else { PlainText(text: text) }
+            } else if isPage, !typingIn {
+                PageText(text: text)
+            } else {
+                TextEditor(text: $text)
+                    .font(isPage ? .body : .system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled(!isPage)
+                    #if os(iOS)
+                        .textInputAutocapitalization(isPage ? .sentences : .never)
+                    #endif
+                    .padding(.horizontal, 8)
+                    .accessibilityIdentifier("text")
+            }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) { note }
+        .toolbar {
+            if isPage, phone.canWrite {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(typingIn ? "Done" : "Edit") { typingIn.toggle() }
+                }
+            }
+        }
+        .task {
+            guard kept == nil else { return }
+            text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            kept = text
+        }
+        // Written once the typing has stopped for a moment.
+        .task(id: text) {
+            guard kept != nil, text != kept else { return }
+            try? await Task.sleep(for: .milliseconds(700))
+            if !Task.isCancelled { save() }
+        }
+        .onDisappear { save() }
+    }
+
+    private func save() {
+        guard let kept, text != kept, phone.saves[item.id] != .kept else { return }
+        self.kept = text
+        phone.save(text, of: item)
+    }
+
+    /// What is said over the text when a save did not go through.
+    @ViewBuilder private var note: some View {
+        switch phone.saves[item.id] {
+        case .kept:
+            HStack {
+                Text("This file changed on the computer.").font(.footnote)
+                Spacer()
+                Button("Reload") { phone.reload(item) }.font(.footnote.bold())
+            }
+            .padding(10)
+            .background(.yellow.opacity(0.25))
+        case .failed:
+            Text("The computer could not save this.")
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(.red.opacity(0.2))
+        case .saving, .saved, nil: EmptyView()
+        }
+    }
+}

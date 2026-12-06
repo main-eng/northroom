@@ -249,6 +249,48 @@ impl Desk for FakeDesk {
     }
 
     /// "locked" takes nothing; any other file's stamp says how much the last piece ended at.
+    /// Page 0 of `d1` has one check box.
+    fn fields(&self, file: &str, page: usize, width: f64) -> Vec<Field> {
+        if file != "d1" || page != 0 {
+            return Vec::new();
+        }
+        vec![Field {
+            field: 0,
+            frame: [10.0, 20.0, width / 10.0, 12.0],
+            text: None,
+            checked: Some(false),
+            size: None,
+        }]
+    }
+
+    /// The table `t1` takes typing in its first column; a formula works out its second.
+    fn cell(&self, file: &str, at: CellAt) -> Result<String, Why> {
+        match (file, at.column) {
+            ("t1", 0) => Ok(format!("row {}", at.row)),
+            ("t1", 1) => Err(Why::FormulaCell),
+            _ => Err(Why::Value),
+        }
+    }
+
+    fn run(&self, file: &str, run: &Origin) -> Option<String> {
+        (file == "d1").then(|| format!("{} at {}", run.part, run.at.start))
+    }
+
+    fn held(&self, file: &str) -> Option<(String, bool)> {
+        (file == "s1").then(|| ("Title: Blue Monday\n".to_owned(), true))
+    }
+
+    /// Every file takes a change but one that asks for the text `no`.
+    fn change(&self, file: &str, change: &Change) -> Result<(), Why> {
+        if matches!(change, Change::Held { text } if text == "no") {
+            return Err(Why::NoRoom);
+        }
+        self.done
+            .borrow_mut()
+            .push(format!("change {file} {change:?}"));
+        Ok(())
+    }
+
     fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
         if file == "locked" {
             return None;
@@ -893,5 +935,93 @@ fn a_file_is_written_piece_by_piece_and_answered_after_the_last() {
 fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
-    assert!(told.ends_with(r#""can":["end","start-in","write"]}"#));
+    assert!(told.ends_with(r#""can":["end","start-in","write","change"]}"#));
+}
+
+#[test]
+fn a_cell_a_run_and_held_text_are_read_before_they_are_typed_over() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let mut told = |message: &str| match fixture.ask(1, message).as_slice() {
+        [Out::Tell(1, tell)] => String::from_utf8(tell.encoded()).unwrap(),
+        other => panic!("expected one message: {other:?}"),
+    };
+    assert_eq!(
+        told(r#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":0}"#),
+        r#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":0,"text":"row 4"}"#
+    );
+    assert_eq!(
+        told(r#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":1}"#),
+        r#"{"type":"cell","file":"t1","sheet":0,"row":4,"column":1,"why":"formula-cell"}"#
+    );
+    assert_eq!(
+        told(r#"{"type":"run","file":"d1","run":"7-9:word/document.xml"}"#),
+        r#"{"type":"run","file":"d1","run":"7-9:word/document.xml","text":"word/document.xml at 7"}"#
+    );
+    // A run that is not named as one, and a file with no run there, say nothing.
+    assert_eq!(
+        told(r#"{"type":"run","file":"d1","run":"nowhere"}"#),
+        r#"{"type":"run","file":"d1","run":"nowhere"}"#
+    );
+    assert_eq!(
+        told(r#"{"type":"held","file":"s1"}"#),
+        r#"{"type":"held","file":"s1","text":"Title: Blue Monday\n","labelled":true}"#
+    );
+    assert_eq!(
+        told(r#"{"type":"held","file":"t1"}"#),
+        r#"{"type":"held","file":"t1","labelled":false}"#
+    );
+    // A page's fields come with its marks.
+    assert!(told(r#"{"type":"page","file":"d1","page":0,"width":200}"#)
+        .ends_with(r#","fields":[{"field":0,"frame":[10.0,20.0,20.0,12.0],"checked":false}]}"#));
+}
+
+#[test]
+fn a_change_is_made_or_the_file_says_why_not() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let changes = [
+        r#"{"type":"set-cell","file":"t1","sheet":0,"row":1,"column":0,"text":"53"}"#,
+        r#"{"type":"set-run","file":"d1","run":"7-9:part","text":"Ada"}"#,
+        r#"{"type":"set-field","file":"d1","page":0,"field":0,"checked":true}"#,
+        r#"{"type":"set-field","file":"d1","page":0,"field":1,"text":"Ada"}"#,
+        r#"{"type":"set-held","file":"s1","text":"Title: Low\n"}"#,
+        r#"{"type":"turn","file":"i1","clockwise":true}"#,
+        r#"{"type":"turn","file":"i1"}"#,
+    ];
+    for change in changes {
+        let out = fixture.ask(1, change);
+        let [Out::Tell(1, Tell::Changed { .. })] = out.as_slice() else {
+            panic!("{change} was answered {out:?}");
+        };
+    }
+    assert_eq!(
+        fixture.desk.done(),
+        [
+            r#"change t1 Cell { at: CellAt { sheet: 0, row: 1, column: 0 }, text: "53" }"#,
+            r#"change d1 Run { run: Origin { part: "part", at: 7..9 }, text: "Ada" }"#,
+            "change d1 Field { page: 0, field: 0, value: Checked(true) }",
+            r#"change d1 Field { page: 0, field: 1, value: Text("Ada") }"#,
+            r#"change s1 Held { text: "Title: Low\n" }"#,
+            "change i1 Turn { clockwise: true }",
+            "change i1 Turn { clockwise: false }",
+        ]
+    );
+    let mut told = |message: &str| match fixture.ask(1, message).as_slice() {
+        [Out::Tell(1, tell)] => String::from_utf8(tell.encoded()).unwrap(),
+        other => panic!("expected one message: {other:?}"),
+    };
+    assert_eq!(
+        told(r#"{"type":"set-held","file":"s1","text":"no"}"#),
+        r#"{"type":"unchanged","file":"s1","why":"no-room"}"#
+    );
+    // A run that is not named as one, and a field given both text and a tick, change nothing.
+    assert_eq!(
+        told(r#"{"type":"set-run","file":"d1","run":"nowhere","text":"x"}"#),
+        r#"{"type":"unchanged","file":"d1","why":"value"}"#
+    );
+    assert_eq!(
+        told(r#"{"type":"set-field","file":"d1","page":0,"field":0,"text":"x","checked":true}"#),
+        r#"{"type":"unchanged","file":"d1","why":"value"}"#
+    );
 }
