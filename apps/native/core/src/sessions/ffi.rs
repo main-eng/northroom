@@ -131,7 +131,9 @@ pub fn listed_rows() -> Vec<Row> {
         let state = crate::ffi::running_session(&session.id);
         Row {
             logo: state.as_ref().map_or("", |state| state.logo()),
-            activity: state.map_or(0, |state| state.activity),
+            // What it is listed as doing, so its mark agrees with the heading over it: a shell
+            // running a program is working, though the program says nothing of itself.
+            activity: session.activity.number(),
             shown: shown.contains(&session.id),
             ..Row::session(
                 &session.id,
@@ -145,7 +147,7 @@ pub fn listed_rows() -> Vec<Row> {
             .into_iter()
             .map(|(doing, sessions)| {
                 let rows = sessions.into_iter().map(row_of).collect();
-                (doing.label(language), rows)
+                (Row::heading(doing.label(language), doing.number()), rows)
             })
             .collect(),
     );

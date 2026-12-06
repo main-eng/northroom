@@ -38,6 +38,7 @@ use northroom_core::ffi::{NrFileKind, nr_session_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
+use northroom_core::terminal::activity::Activity;
 use northroom_core::window::{SESSION_ROW_HEIGHT, sessions_list_height, sessions_share_dragged};
 
 /// What a sessions list asks of the window.
@@ -126,7 +127,7 @@ impl Sessions {
 
     fn row_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let top = list::top_of(&self.rows, row) as f32;
-        let tall = SESSION_ROW_HEIGHT as f32;
+        let tall = self.rows.get(row).map_or(SESSION_ROW_HEIGHT, Row::tall) as f32;
         frame(
             f32::from(view.origin.x),
             f32::from(view.origin.y) + top - self.scroller.offset(),
@@ -436,11 +437,17 @@ impl Sessions {
     }
 }
 
-/// Draws a heading row's words, small and muted, from the row's `left` and `top`.
+/// Draws a heading row's words, small and muted, from the row's `left` and `top`. The heading
+/// over the sessions that need the person is in their mark's colour, the one worth seeing first.
 fn paint_heading(window: &mut Window, cx: &mut App, shown: &Row, left: f32, top: f32) {
     let layout = nr_session_row_layout();
     let face = Face::sans(11.0, 500.0);
-    let ink = color(Token::MutedForeground);
+    let calls = Activity::numbered(shown.activity) == Some(Activity::NeedsYou);
+    let ink = color(if calls {
+        Token::StatusWarning
+    } else {
+        Token::MutedForeground
+    });
     let x = left + layout.icon as f32 + 4.0;
     draw_line(
         window,
@@ -449,7 +456,7 @@ fn paint_heading(window: &mut Window, cx: &mut App, shown: &Row, left: f32, top:
         face,
         ink,
         x,
-        top + 8.0,
+        top + 3.0,
         16.0,
         layout.caret as f32 + 12.0 - x + left,
         None,

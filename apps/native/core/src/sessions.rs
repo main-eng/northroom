@@ -73,14 +73,14 @@ pub fn device_activity(activity: Activity, agent_runs: bool, busy: bool) -> Opti
     }
 }
 
-/// The group for a session doing `activity`. A starting session counts as idle, and an ended
-/// one is not listed.
+/// The group for a session doing `activity`. A starting session counts as working: it is on its
+/// way to it. An ended one is not listed.
 pub fn group_of(activity: Activity) -> Option<Activity> {
     match activity {
         Activity::NeedsYou => Some(Activity::NeedsYou),
         Activity::Finished => Some(Activity::Finished),
-        Activity::Working => Some(Activity::Working),
-        Activity::Starting | Activity::Idle => Some(Activity::Idle),
+        Activity::Working | Activity::Starting => Some(Activity::Working),
+        Activity::Idle => Some(Activity::Idle),
         Activity::Ended => None,
     }
 }
@@ -283,10 +283,10 @@ mod tests {
             [
                 (Activity::NeedsYou, vec!["n1".to_owned(), "n2".to_owned()]),
                 (Activity::Finished, vec!["f".to_owned()]),
-                (Activity::Working, vec!["w".to_owned()]),
-                (Activity::Idle, vec!["i".to_owned(), "s".to_owned()]),
+                (Activity::Working, vec!["w".to_owned(), "s".to_owned()]),
+                (Activity::Idle, vec!["i".to_owned()]),
             ],
-            "a starting session is listed with the idle, an ended one not at all"
+            "a starting session is listed with the working, an ended one not at all"
         );
         assert_eq!(grouped(&running[5..6]), [], "only an ended session");
     }

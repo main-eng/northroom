@@ -10,7 +10,7 @@
 
 use crate::glyph::Glyph;
 use crate::menus::{Entry, Kind as EntryKind};
-use crate::window::{SESSIONS_INSET, SESSION_ROW_HEIGHT};
+use crate::window::{SESSIONS_INSET, SESSION_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 
 /// What a row of the list is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,11 +89,21 @@ impl Row {
         }
     }
 
-    /// Words over the rows after it.
-    pub fn heading(words: &str) -> Self {
+    /// The words over the open sessions doing `activity` (a `terminal::activity` number).
+    pub fn heading(words: &str, activity: u32) -> Self {
         Self {
+            activity,
             quiet: true,
             ..Self::plain(Kind::Heading, words)
+        }
+    }
+
+    /// How tall the row is: a heading is shorter than a row that takes a press.
+    pub fn tall(&self) -> f64 {
+        if self.kind == Kind::Heading {
+            SESSION_HEADING_HEIGHT
+        } else {
+            SESSION_ROW_HEIGHT
         }
     }
 
@@ -117,10 +127,10 @@ impl Row {
 
 /// The open sessions as rows, each group under a heading that says what its sessions are
 /// doing (`sessions::grouped`, with each session as its row).
-pub fn headed(groups: Vec<(&str, Vec<Row>)>) -> Vec<Row> {
+pub fn headed(groups: Vec<(Row, Vec<Row>)>) -> Vec<Row> {
     groups
         .into_iter()
-        .flat_map(|(doing, sessions)| std::iter::once(Row::heading(doing)).chain(sessions))
+        .flat_map(|(heading, sessions)| std::iter::once(heading).chain(sessions))
         .collect()
 }
 
@@ -136,7 +146,7 @@ pub fn rows(start: Row, sessions: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
 /// How far under the list's top row `row` of `rows` starts, the inset above the first one
 /// included; with `row` past the last, where the rows end.
 pub fn top_of(rows: &[Row], row: usize) -> f64 {
-    SESSIONS_INSET + row.min(rows.len()) as f64 * SESSION_ROW_HEIGHT
+    SESSIONS_INSET + rows.iter().take(row).map(Row::tall).sum::<f64>()
 }
 
 /// How tall `rows` are with the insets above and below them; nothing with no rows
@@ -157,8 +167,8 @@ mod tests {
     fn open_sessions_are_under_a_heading_for_what_they_are_doing() {
         let session = |id: &str| Row::session(id, id.to_owned(), String::new());
         let listed = headed(vec![
-            ("Needs you", vec![session("a")]),
-            ("Working", vec![session("b"), session("c")]),
+            (Row::heading("Needs you", 4), vec![session("a")]),
+            (Row::heading("Working", 3), vec![session("b"), session("c")]),
         ]);
         let said: Vec<(Kind, &str)> = listed
             .iter()
@@ -176,6 +186,10 @@ mod tests {
         );
         // A heading takes no press and ends nothing.
         assert!(listed[0].entry.is_empty() && listed[0].ends.is_empty() && listed[0].quiet);
+        // It says which sessions it is over, and is shorter than they are.
+        assert_eq!((listed[0].activity, listed[2].activity), (4, 3));
+        assert_eq!((top_of(&listed, 1), top_of(&listed, 2)), (26.0, 54.0));
+        assert_eq!(height(&listed), 6.0 + 2.0 * 20.0 + 3.0 * 28.0 + 6.0);
     }
 
     #[test]
@@ -217,7 +231,7 @@ mod tests {
         assert_eq!(conversation.ends, "forget-recent:c1");
         assert_eq!((conversation.logo, conversation.quiet), ("codex", true));
         assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 62.0));
-        assert_eq!((height(&listed), height(&[])), (124.0, 0.0));
+        assert_eq!((height(&listed), height(&[])), (116.0, 0.0));
         // With nothing open the row that starts a session is still there.
         assert!(headed(vec![]).is_empty());
         assert_eq!(rows(Row::start("New session"), vec![], vec![]).len(), 1);

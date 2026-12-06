@@ -28,6 +28,8 @@ const INSET: f64 = 4.0;
 /// A row of the sessions list, as tall as the tree's rows, and the list's inset above its
 /// first row and below its last.
 pub const SESSION_ROW_HEIGHT: f64 = 28.0;
+/// How tall a heading of the sessions list is: its words alone, close over the rows they name.
+pub const SESSION_HEADING_HEIGHT: f64 = 20.0;
 pub const SESSIONS_INSET: f64 = 6.0;
 /// The share of the sidebar's height its sessions list takes at most until the person drags
 /// the line above it; past it the list scrolls.
