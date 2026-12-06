@@ -163,3 +163,52 @@ fn dropping_a_link_through_a_program_ends_the_program() {
     // Returns only once the program has ended.
     drop(client);
 }
+
+/// The key exchange a device with `groups` agrees on with a host as this crate makes one.
+/// With no `groups` the device is as this crate makes one too.
+fn agreed_with(
+    groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+) -> Option<rustls::NamedGroup> {
+    runtime().expect("a runtime").block_on(async {
+        let host = endpoint(&Secret::generate(), &Relays::None, true)
+            .await
+            .expect("the host binds");
+        let mut address = address_of(&host);
+        address.direct = address
+            .direct
+            .iter()
+            .map(|bound| SocketAddr::from(([127, 0, 0, 1], bound.port())))
+            .collect();
+        let mut builder = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
+        if let Some(kx_groups) = groups {
+            builder =
+                builder.crypto_provider(std::sync::Arc::new(rustls::crypto::CryptoProvider {
+                    kx_groups,
+                    ..rustls::crypto::aws_lc_rs::default_provider()
+                }));
+        }
+        let device = builder.bind().await.expect("the device binds");
+        let accept = async { host.accept().await.expect("a dial").await };
+        let dial = device.connect(dialled(&address).expect("an address"), PROTOCOL);
+        let (accepted, connection) = tokio::join!(accept, dial);
+        let data = connection
+            .expect("the device connects")
+            .handshake_data()
+            .expect("a finished handshake")
+            .downcast::<noq::crypto::rustls::HandshakeData>()
+            .expect("a TLS handshake");
+        drop(accepted);
+        data.negotiated_key_exchange_group
+    })
+}
+
+#[test]
+fn two_of_these_agree_their_keys_the_post_quantum_way() {
+    assert_eq!(agreed_with(None), Some(rustls::NamedGroup::X25519MLKEM768));
+}
+
+#[test]
+fn a_device_from_before_post_quantum_still_connects() {
+    let old = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+    assert_eq!(agreed_with(Some(old)), Some(rustls::NamedGroup::X25519));
+}

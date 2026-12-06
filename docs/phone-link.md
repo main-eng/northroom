@@ -15,6 +15,11 @@ a message type or a field does not.
 - The connection is [iroh](https://iroh.computer) 1.x: QUIC, encrypted end to end between the
   two keys, direct where the networks allow it and through a relay where they don't. A relay
   sees who talks to whom and how much, never what.
+- The keys of a connection are agreed with X25519 and ML-KEM-768 together (TLS 1.3's
+  `X25519MLKEM768`) when both sides have it, so a link recorded today is not read by a quantum
+  computer later; a side without it agrees them with X25519 alone. Northroom on a computer has
+  it. Who each side is, is still proved with its Ed25519 key, which a quantum computer at work
+  during the connection could forge; none can yet.
 - The ALPN is `northroom/1`.
 - The device opens one bidirectional stream. Each message on it, either way, is its length as
   four bytes, big-endian, then that many bytes of UTF-8 JSON. The longest is 4 MiB.
