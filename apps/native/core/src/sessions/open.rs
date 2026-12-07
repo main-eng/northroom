@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 /// The list's file in the drive's app data.
 const FILE: &str = "sessions.json";
+/// The list of ended conversations that versions up to 1.5.6 kept beside it, for a Recent
+/// group the sessions list no longer has.
+const RECENT_FILE: &str = "recent-conversations.json";
 /// What every session's id starts with, before its number.
 const ID_PREFIX: &str = "session-";
 
@@ -47,6 +50,17 @@ impl Open {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default()
+    }
+
+    /// Deletes from `metadata` the file of ended conversations an earlier version kept there
+    /// (`RECENT_FILE`). Nothing reads it now; with none there, nothing happens.
+    pub fn forget_recent_conversations(metadata: &Path) {
+        match std::fs::remove_file(metadata.join(RECENT_FILE)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                eprintln!("the earlier list of recent conversations was not deleted: {error}");
+            }
+            _ => {}
+        }
     }
 
     /// Keeps the list in `metadata`, whole or not at all.
@@ -107,6 +121,21 @@ impl Open {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recent_conversations_an_earlier_version_kept_are_deleted_and_nothing_else_is() {
+        let metadata = tempfile::tempdir().expect("metadata");
+        let mut open = Open::default();
+        open.start(PathBuf::from("/drive"), "Terminal");
+        open.keep(metadata.path()).expect("kept");
+        let earlier = metadata.path().join(RECENT_FILE);
+        std::fs::write(&earlier, "{}").expect("an earlier version's list");
+        Open::forget_recent_conversations(metadata.path());
+        assert!(!earlier.exists());
+        assert_eq!(Open::read(metadata.path()), open);
+        // With none there, nothing happens.
+        Open::forget_recent_conversations(metadata.path());
+    }
 
     #[test]
     fn sessions_keep_their_ids_through_a_relaunch_and_an_ended_ones_id_is_not_reused() {

@@ -815,7 +815,6 @@ mod tests {
             hour: 13,
             minute: 45,
             second: 59,
-            day_number: 0,
         };
         let time = DosTime::from_local(&local);
         assert_eq!(time.date, ((2026 - 1980) << 9) | (11 << 5) | 17);

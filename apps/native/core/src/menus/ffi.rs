@@ -658,38 +658,6 @@ fn run_far(id: &str) -> Option<Effect> {
     Some(Effect::Changed)
 }
 
-/// Runs sessions menu entry `id` when it is a recent conversation's row or its X
-/// (`menus::recent_entry`, `menus::forget_recent_entry`); `None` for any other entry.
-fn run_recent(id: &str) -> Option<Effect> {
-    if let Some(conversation) = menus::recent_entry(id) {
-        return Some(resume_recent(conversation));
-    }
-    let forgotten = menus::forget_recent_entry(id)?;
-    crate::sessions::recent::ffi::forget_recent(forgotten);
-    Some(Effect::Changed)
-}
-
-/// Opens recent conversation `id` again: a new terminal in the conversation's folder, or at the
-/// top of the drive when that folder is outside the drive or gone, with the command that resumes
-/// it typed and run at its prompt. Nothing happens for a conversation the list no longer holds.
-fn resume_recent(id: &str) -> Effect {
-    let Some(conversation) = crate::sessions::recent::ffi::recent_conversation(id) else {
-        return Effect::Nothing;
-    };
-    let started = with_columns(|columns| {
-        let location = columns
-            .workspace()
-            .location_at(std::path::Path::new(&conversation.folder))
-            .unwrap_or(crate::workspace::Location::ROOT);
-        columns.start_terminal_in(&location, language())
-    });
-    // The terminal's session starts when its tab is drawn, after this.
-    if let Some(Ok(terminal)) = &started {
-        crate::ffi::run_at_start(terminal, &conversation.command);
-    }
-    changed(started.map(|made| made.map(|_| ())))
-}
-
 /// Shows terminal file `id`'s session (`Columns::show_session`).
 fn show_session(id: &str) -> Effect {
     with_columns(|columns| columns.show_session(id));
@@ -904,8 +872,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
         NrMenu::Sessions => match (menus::session_entry(&id), menus::end_session_entry(&id)) {
             (Some(file), _) => show_session(file),
             (_, Some(file)) => end_session_or_ask(file),
-            _ => run_recent(&id)
-                .or_else(|| run_listed(&id))
+            _ => run_listed(&id)
                 .or_else(|| run_far(&id))
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },

@@ -119,8 +119,8 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 
 /// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
 /// every open terminal's session under a heading for what it is doing (`sessions::grouped`; shells waiting at their prompt too, since
-/// no folder lists a terminal file and its row is the way back to one), the recent
-/// conversations that are not running, and the paired computers.
+/// no folder lists a terminal file and its row is the way back to one), and the paired
+/// computers.
 pub fn listed_rows() -> Vec<Row> {
     use crate::menus;
     let language = crate::ffi::interface_language();
@@ -151,16 +151,10 @@ pub fn listed_rows() -> Vec<Row> {
             })
             .collect(),
     );
-    let recent = sessions::recent::ffi::recent_rows();
-    let conversations = menus::recent_entries(&recent, language);
-    // Each conversation's row follows the heading, so it is one past its place in `recent`.
-    let marks = std::iter::once("").chain(recent.iter().map(|row| row.logo));
     let computers = menus::far::entries(&crate::remote::app::computers(), language);
-    let others = conversations
+    let others = computers
         .iter()
-        .zip(marks)
-        .map(|(entry, logo)| Row::of(entry, logo))
-        .chain(computers.iter().map(|placed| {
+        .map(|placed| {
             let row = Row::of(&placed.entry, placed.logo);
             Row {
                 depth: placed.depth,
@@ -169,7 +163,7 @@ pub fn listed_rows() -> Vec<Row> {
                 glyph: row.glyph.filter(|_| placed.activity == 0),
                 ..row
             }
-        }))
+        })
         .collect();
     let start = Row::start(crate::strings::text(
         language,
@@ -296,10 +290,8 @@ pub struct SessionNotice {
 
 /// Sessions that started needing the person, or finished, since the last call
 /// (`sessions::Watch`). `at_window` says whether the person is at the app's window, in which
-/// case the session on screen is not news. The shell asks whenever a session changes, so the
-/// conversations that changed are recorded here too (`recent::ffi::keep_changed`).
+/// case the session on screen is not news.
 pub fn session_news(at_window: bool) -> Vec<SessionNotice> {
-    sessions::recent::ffi::keep_changed();
     let app = crate::app();
     let states: Vec<(String, Activity)> = session_states(sessions::listed_activity)
         .into_iter()

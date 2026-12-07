@@ -1369,37 +1369,6 @@ pub fn session_entry(id: &str) -> Option<&str> {
     id.strip_prefix(SESSION_ENTRY)
 }
 
-/// The id prefix of a recent conversation's row, before the conversation's id, and of its X.
-const RECENT_ENTRY: &str = "recent:";
-const FORGET_RECENT_ENTRY: &str = "forget-recent:";
-
-/// The sessions list's rows for the `recent` conversations that are not running: their heading,
-/// then each by its task, with its folder and when it was last seen as its detail. A row opens
-/// its conversation again in a new terminal and its X forgets it. Nothing with none.
-pub fn recent_entries(recent: &[crate::sessions::recent::Row], language: &str) -> Vec<Entry> {
-    if recent.is_empty() {
-        return Vec::new();
-    }
-    let rows = recent.iter().map(|recent| {
-        Entry::item(format!("{RECENT_ENTRY}{}", recent.id), recent.task.as_str())
-            .detail(recent.detail.as_str())
-            .ending(format!("{FORGET_RECENT_ENTRY}{}", recent.id))
-    });
-    std::iter::once(Entry::label(strings::text(language, key::SESSIONS_RECENT)))
-        .chain(rows)
-        .collect()
-}
-
-/// The conversation that recent row `id` opens again.
-pub fn recent_entry(id: &str) -> Option<&str> {
-    id.strip_prefix(RECENT_ENTRY)
-}
-
-/// The conversation that the X entry `id` of a recent row forgets.
-pub fn forget_recent_entry(id: &str) -> Option<&str> {
-    id.strip_prefix(FORGET_RECENT_ENTRY)
-}
-
 // MARK: A sessions list row's menu
 
 /// The id prefix of the Open in New Tab entry of a sessions list row's menu, before the
@@ -1804,7 +1773,7 @@ mod tests {
         );
         assert_eq!(space_entry("space:"), Some(None));
         assert_eq!(space_entry("space:1"), Some(Some(1)));
-        assert_eq!(space_entry("recent:c1"), None);
+        assert_eq!(space_entry("session:t1"), None);
         // ⌘1 to ⌘9 show the folders in their order, and ⌘0 the whole drive.
         assert_eq!(
             bar_command("show-space-0"),
@@ -1816,51 +1785,6 @@ mod tests {
         );
         // A drive with no folders lists itself alone, with no line under it.
         assert_eq!(spaces_menu("Drive", true, &[], "en").entries.len(), 1);
-    }
-
-    #[test]
-    fn the_recent_conversations_are_listed_under_their_heading_each_with_its_x() {
-        use crate::sessions::recent::Row;
-        let recent = [
-            Row {
-                id: "3f2a-c91".to_owned(),
-                task: "Draft the Q4 outreach".to_owned(),
-                detail: "Sales / Q4 leads · 5m".to_owned(),
-                logo: "claude-code",
-            },
-            Row {
-                id: "77b0".to_owned(),
-                task: "Sort the receipts".to_owned(),
-                detail: "Finance · Tue".to_owned(),
-                logo: "",
-            },
-        ];
-        let entries = recent_entries(&recent, "en");
-        let said: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
-        assert_eq!(
-            said,
-            ["Recent", "Draft the Q4 outreach", "Sort the receipts"]
-        );
-        let (heading, row) = (&entries[0], &entries[1]);
-        assert_eq!((heading.kind, heading.id.as_str()), (Kind::Label, ""));
-        assert_eq!(
-            (row.id.as_str(), row.kind, row.detail.as_str()),
-            ("recent:3f2a-c91", Kind::Item, "Sales / Q4 leads · 5m")
-        );
-        // Its X forgets it.
-        assert_eq!(row.ends, "forget-recent:3f2a-c91");
-        assert_eq!(recent_entry(&row.id), Some("3f2a-c91"));
-        assert_eq!(forget_recent_entry(&row.ends), Some("3f2a-c91"));
-        assert_eq!(
-            (recent_entry(&row.ends), forget_recent_entry(&row.id)),
-            (None, None)
-        );
-        assert_eq!(
-            (session_entry(&row.id), end_session_entry(&row.ends)),
-            (None, None)
-        );
-        // With none there is no heading either.
-        assert!(recent_entries(&[], "en").is_empty());
     }
 
     /// Every key of the menu bar.

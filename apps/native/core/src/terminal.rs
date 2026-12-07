@@ -960,25 +960,6 @@ impl Terminal {
         self.shared.state.relock().session.resume_command()
     }
 
-    /// The conversation of the agent in the foreground, when it can be resumed by its id
-    /// (`activity::Session::resumable`).
-    pub fn resumable(&self) -> Option<crate::terminal::activity::Resumable> {
-        self.shared.state.relock().session.resumable()
-    }
-
-    /// The id of the conversation the agent's hook reported last
-    /// (`activity::Session::conversation`).
-    pub fn conversation(&self) -> Option<String> {
-        let state = self.shared.state.relock();
-        state.session.conversation().map(str::to_owned)
-    }
-
-    /// Takes the conversations that left this terminal since the last call
-    /// (`activity::Session::take_left`).
-    pub fn take_left_conversations(&self) -> Vec<crate::terminal::activity::Resumable> {
-        self.shared.state.relock().session.take_left()
-    }
-
     /// The whole session's text, scrollback included, as the app quits (`transcript::keep`).
     pub fn transcript(&self) -> String {
         self.shared

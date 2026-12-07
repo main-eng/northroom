@@ -557,21 +557,6 @@ pub struct Launched {
     pub folder: Option<String>,
 }
 
-/// An agent's conversation that can be opened again by its id: what `sessions::recent` keeps of
-/// it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Resumable {
-    /// The conversation's id, as the agent's hook reported it.
-    pub id: String,
-    pub agent: crate::terminal::agent::Agent,
-    /// The command that resumes it from any folder (`resume::command`).
-    pub command: String,
-    /// The folder it runs in.
-    pub folder: String,
-    /// The title its program set last.
-    pub title: String,
-}
-
 /// One session's changing activity.
 pub struct Session {
     pub activity: Activity,
@@ -595,8 +580,6 @@ pub struct Session {
     conversation: Option<String>,
     conversation_folder: Option<String>,
     launched: Launched,
-    /// The conversations that left this terminal and are still to be recorded (`take_left`).
-    left: Vec<Resumable>,
     /// What the program asks the person. Kept only while the session needs them.
     asked: Option<Asked>,
     /// What the agent said as its last turn ended. Kept until another turn ends or it leaves.
@@ -617,7 +600,6 @@ impl Default for Session {
             conversation: None,
             conversation_folder: None,
             launched: Launched::default(),
-            left: Vec::new(),
             asked: None,
             said: None,
         }
@@ -665,10 +647,6 @@ impl Session {
     /// Applies the conversation, title and activity `changes` reports.
     fn observe_activity(&mut self, changes: &Changes, watched: bool) {
         if let Some(id) = &changes.conversation {
-            // An agent that starts another conversation leaves the one it had.
-            if self.conversation.as_ref() != Some(id) {
-                self.left.extend(self.resumable());
-            }
             self.conversation = Some(id.clone());
         }
         if let Some(folder) = &changes.conversation_folder {
@@ -806,7 +784,6 @@ impl Session {
         // Leaving an agent drops its conversation. One just found keeps what its hook reported
         // first, which can come before the foreground is looked at.
         if self.agent.is_some() {
-            self.left.extend(self.resumable());
             self.conversation = None;
             self.conversation_folder = None;
             self.launched = Launched::default();
@@ -846,34 +823,6 @@ impl Session {
             folder,
             &self.launched.arguments,
         )
-    }
-
-    /// The conversation of the agent in the foreground, when its hook reported the id and the
-    /// folder it runs in is known.
-    pub fn resumable(&self) -> Option<Resumable> {
-        let id = self.conversation.as_ref()?;
-        let folder = self
-            .conversation_folder
-            .as_ref()
-            .or(self.launched.folder.as_ref())?;
-        Some(Resumable {
-            id: id.clone(),
-            agent: self.agent?,
-            command: self.resume_command()?.command,
-            folder: folder.clone(),
-            title: self.title.clone(),
-        })
-    }
-
-    /// The id of the conversation the hook reported last, known before its agent is.
-    pub fn conversation(&self) -> Option<&str> {
-        self.conversation.as_deref()
-    }
-
-    /// Takes the conversations that left this terminal since the last call: each as it stood
-    /// when its agent left the foreground or started another.
-    pub fn take_left(&mut self) -> Vec<Resumable> {
-        std::mem::take(&mut self.left)
     }
 
     /// Records whether something the person started holds the foreground (`busy`). Returns whether
@@ -1000,46 +949,18 @@ mod tests {
             command(&session).as_deref(),
             Some("cd '/p/My Work' && claude --resume 3f2a-c91 --dangerously-skip-permissions")
         );
-        // Its conversation can be opened again by id, and nothing has left the terminal yet.
-        let first = session.resumable().expect("a conversation");
-        assert_eq!(
-            (first.id.as_str(), first.agent, first.folder.as_str()),
-            ("3f2a-c91", Agent::Claude, "/p/My Work")
-        );
-        assert!(session.take_left().is_empty());
-        // The agent starting another conversation (/clear) leaves the first as it stood.
-        session.observe(
-            &Changes {
-                title: Some("Draft the outreach".to_owned()),
-                ..Default::default()
-            },
-            true,
-        );
+        // The agent starting another conversation (/clear) resumes that one.
         session.observe(
             &signals.observe("\u{1b}]6973;northroom;session=77b0\u{7}"),
             true,
         );
-        let left = session.take_left();
         assert_eq!(
-            left.iter()
-                .map(|left| (left.id.as_str(), left.title.as_str()))
-                .collect::<Vec<_>>(),
-            [("3f2a-c91", "Draft the outreach")]
+            command(&session).as_deref(),
+            Some("cd '/p/My Work' && claude --resume 77b0 --dangerously-skip-permissions")
         );
-        assert_eq!(session.conversation(), Some("77b0"));
-        // Back at the shell (/exit), there is nothing to resume, and the conversation that ran
-        // last has left.
+        // Back at the shell (/exit), there is nothing to resume.
         session.runs(None, true);
         assert_eq!(command(&session), None);
-        assert_eq!(session.resumable(), None);
-        let left = session.take_left();
-        assert_eq!(
-            left.iter()
-                .map(|left| left.command.as_str())
-                .collect::<Vec<_>>(),
-            ["cd '/p/My Work' && claude --resume 77b0 --dangerously-skip-permissions"]
-        );
-        assert!(session.take_left().is_empty(), "each leaves once");
         // An agent without a hook resumes its folder's latest, from the folder it started in.
         session.runs(Some(Agent::Codex), true);
         session.launched(Launched {

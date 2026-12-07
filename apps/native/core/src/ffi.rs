@@ -4649,8 +4649,6 @@ pub(crate) fn end_session(id: &str) {
     }
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {
-        // Its agent's conversation stays in the sessions list's recent ones.
-        crate::sessions::recent::ffi::keep_ending([(id, &session)]);
         session.stop();
     }
     // Nothing of it comes back at the next launch.
@@ -4685,10 +4683,6 @@ pub extern "C" fn nr_terminals_quit() {
     let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
     app.shown_terminals.relock().clear();
     let sessions: Vec<(String, Terminal)> = app.sessions.relock().drain().collect();
-    // Every agent conversation open now stays in the sessions list's recent ones.
-    crate::sessions::recent::ffi::keep_ending(
-        sessions.iter().map(|(id, session)| (id.as_str(), session)),
-    );
     // Two of an agent in one folder can't each resume its latest conversation (`unclaimed`).
     let resumes = crate::terminal::resume::unclaimed(
         sessions

@@ -1,7 +1,7 @@
 //! The sidebar: the space shown (a folder at the top of the drive, or the whole drive, chosen
 //! in the title bar) as a tree (`kit::lists::list`) with the sessions list under it
-//! (`kit::lists::sessions`), which starts a session and lists the open ones, the recent
-//! conversations and the paired computers. A folder opens in place under its row, and the file
+//! (`kit::lists::sessions`), which starts a session and lists the open ones and the
+//! paired computers. A folder opens in place under its row, and the file
 //! selected shows beside the sidebar. The tree ends where the sessions list starts. Dragging
 //! the line between them moves it (`window::sessions_share_dragged`), so the list takes more of
 //! the sidebar than its rows or less; a double click makes it as tall as its rows again.

@@ -9,7 +9,6 @@ pub mod ffi;
 pub mod kept;
 pub mod list;
 pub mod open;
-pub mod recent;
 pub mod start;
 
 use crate::terminal::activity::Activity;

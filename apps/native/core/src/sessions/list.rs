@@ -1,9 +1,8 @@
 //! The sidebar's sessions list, under the tree: everything there is to do with sessions, with
 //! nothing to open first. Its first row starts a session. Under it come the open sessions,
 //! under a heading for what they are doing, the ones that need the person first
-//! (`sessions::grouped`), then the recent conversations that
-//! are not running, under their heading, then each paired computer under its name with the
-//! row that starts a terminal there and the sessions running there.
+//! (`sessions::grouped`), then each paired computer under its name with the row that starts a
+//! terminal there and the sessions running there.
 //!
 //! A row that is not an open session is a sessions menu entry (`menus::Entry`): a press runs
 //! its id and its X runs what ends it, as choosing it in a menu does (`menus::ffi`).
@@ -21,7 +20,7 @@ pub enum Kind {
     Session,
     /// Words over the rows after it, which take no press.
     Heading,
-    /// A sessions menu entry: a recent conversation, or a paired computer's row.
+    /// A sessions menu entry: a paired computer's row.
     Entry,
 }
 
@@ -135,7 +134,7 @@ pub fn headed(groups: Vec<(Row, Vec<Row>)>) -> Vec<Row> {
 }
 
 /// The list's rows: the one that starts a session, the open `sessions`, then the `others`
-/// (the recent conversations and the paired computers, each under its heading).
+/// (the paired computers, each under its name).
 pub fn rows(start: Row, sessions: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
     let mut rows = vec![start];
     rows.extend(sessions);
@@ -194,11 +193,9 @@ mod tests {
 
     #[test]
     fn the_list_starts_a_session_then_lists_the_open_ones_and_what_can_be_opened() {
-        let recent = [
-            Entry::label("Recent"),
-            Entry::item("recent:c1", "Fix the build")
-                .detail("Drive · 2h")
-                .ending("forget-recent:c1"),
+        let computer = [
+            Entry::label("Studio"),
+            Entry::item("far-session:k:s1", "Fix the build"),
         ];
         let listed = rows(
             Row::start("New session"),
@@ -207,7 +204,10 @@ mod tests {
                 "Write the tests".to_owned(),
                 "end-session:t1".to_owned(),
             )],
-            recent.iter().map(|entry| Row::of(entry, "codex")).collect(),
+            computer
+                .iter()
+                .map(|entry| Row::of(entry, "codex"))
+                .collect(),
         );
         let said: Vec<(Kind, &str)> = listed
             .iter()
@@ -218,7 +218,7 @@ mod tests {
             [
                 (Kind::Start, "New session"),
                 (Kind::Session, "Write the tests"),
-                (Kind::Heading, "Recent"),
+                (Kind::Heading, "Studio"),
                 (Kind::Entry, "Fix the build"),
             ]
         );
@@ -226,10 +226,12 @@ mod tests {
         assert_eq!(listed[0].glyph, Some(Glyph::Plus));
         assert_eq!((listed[1].id.as_str(), listed[1].quiet), ("t1", false));
         assert_eq!(listed[1].ends, "end-session:t1");
-        let conversation = &listed[3];
-        assert_eq!(conversation.entry, "recent:c1");
-        assert_eq!(conversation.ends, "forget-recent:c1");
-        assert_eq!((conversation.logo, conversation.quiet), ("codex", true));
+        let far = &listed[3];
+        assert_eq!(
+            (far.entry.as_str(), far.ends.as_str()),
+            ("far-session:k:s1", "")
+        );
+        assert_eq!((far.logo, far.quiet), ("codex", true));
         assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 62.0));
         assert_eq!((height(&listed), height(&[])), (116.0, 0.0));
         // With nothing open the row that starts a session is still there.

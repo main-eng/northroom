@@ -398,6 +398,9 @@ impl Columns {
         };
         columns.sessions =
             crate::sessions::open::Open::read(columns.workspace.metadata_directory());
+        crate::sessions::open::Open::forget_recent_conversations(
+            columns.workspace.metadata_directory(),
+        );
         if let Some(kept) = kept {
             columns.choose_as(kept);
         }

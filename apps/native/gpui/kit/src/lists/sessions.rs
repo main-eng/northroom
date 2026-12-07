@@ -1,6 +1,6 @@
 //! The sidebar's sessions list, under the tree (`sessions::list`): the row that starts a
-//! session, the drive's open sessions, the ones that need the person first, then the recent
-//! conversations and the paired computers, each under a heading. Nothing has to be opened to
+//! session, the drive's open sessions, the ones that need the person first, then the paired
+//! computers, each under a heading. Nothing has to be opened to
 //! see them.
 //!
 //! An open session's row shows its mark with its activity, as a terminal's tab does, then the
@@ -10,9 +10,8 @@
 //! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it.
 //!
 //! The first row starts a session with what was started last, and a right click on it lists
-//! what it can start. A recent conversation's row opens it again and its X forgets it; a
-//! computer's rows start a terminal there or show one of its sessions. Such a row runs its
-//! sessions menu entry.
+//! what it can start. A computer's rows start a terminal there or show one of its sessions.
+//! Such a row runs its sessions menu entry.
 //!
 //! The core decides the rows, their order, how tall each is and how tall the list is
 //! (`window::sessions_list_height`): as tall as its rows, until the line above the list is
@@ -180,16 +179,7 @@ impl Sessions {
                 choose: menu,
                 at: event.position,
             }),
-            Kind::Entry if left && !menu => {
-                Self::run(
-                    if on_end {
-                        &pressed.ends
-                    } else {
-                        &pressed.entry
-                    },
-                    cx,
-                );
-            }
+            Kind::Entry if left && !menu => Self::run(&pressed.entry, cx),
             Kind::Start | Kind::Entry | Kind::Heading => {}
         }
     }
