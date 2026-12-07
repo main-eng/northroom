@@ -37,6 +37,34 @@ pub struct Device {
     pub key: String,
     /// What the device called itself when it paired.
     pub name: String,
+    /// Where it takes notices while it is not connected, once it has said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<Notify>,
+}
+
+/// Where a device takes notices while it is not connected (`northroom_link::notice`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notify {
+    /// The address its maker knows it by: for a phone, Apple's device token, as hex.
+    pub token: String,
+    /// Whether the token is one of Apple's test service, as an app run from Xcode has.
+    pub sandbox: bool,
+    /// The key its notices are sealed with, 32 bytes as hex. Only this computer and the device
+    /// have it.
+    pub key: String,
+}
+
+impl Notify {
+    /// What a device said, when it is a token a maker could have given and a whole key.
+    pub fn read(token: &str, sandbox: bool, key: &str) -> Option<Self> {
+        let hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let fits = (64..=200).contains(&token.len()) && hex(token) && parse_key_hex(key).is_some();
+        fits.then(|| Self {
+            token: token.to_ascii_lowercase(),
+            sandbox,
+            key: key.to_owned(),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -112,12 +140,47 @@ impl Devices {
     /// Pairs the device with `key`, or renames it when it is already paired.
     pub fn pair(&mut self, key: &Key, name: &str) -> std::io::Result<()> {
         let key = key_hex(key);
-        self.devices.retain(|device| device.key != key);
+        let notify = self.take(&key).and_then(|device| device.notify);
         self.devices.push(Device {
             key,
             name: normalize_name(name),
+            notify,
         });
         self.save()
+    }
+
+    /// Takes the device with the key written `key` off the list.
+    fn take(&mut self, key: &str) -> Option<Device> {
+        let at = self.devices.iter().position(|device| device.key == key)?;
+        Some(self.devices.remove(at))
+    }
+
+    /// Keeps where the device with `key` takes notices, or that it takes none.
+    pub fn notify(&mut self, key: &Key, notify: Option<Notify>) -> std::io::Result<()> {
+        let key = key_hex(key);
+        let Some(device) = self.devices.iter_mut().find(|device| device.key == key) else {
+            return Ok(());
+        };
+        if device.notify == notify {
+            return Ok(());
+        }
+        device.notify = notify;
+        self.save()
+    }
+
+    /// Forgets `token` wherever it is kept: its maker said nothing is there any more.
+    pub fn forget_token(&mut self, token: &str) -> std::io::Result<()> {
+        let kept = |device: &&mut Device| device.notify.as_ref().is_some_and(|n| n.token == token);
+        let mut found = false;
+        for device in self.devices.iter_mut().filter(kept) {
+            device.notify = None;
+            found = true;
+        }
+        if found {
+            self.save()
+        } else {
+            Ok(())
+        }
     }
 
     /// Forgets the device with `key`. It must pair again to connect.
@@ -174,6 +237,33 @@ mod tests {
         assert_eq!(devices.list()[0].name, "Phone");
         devices.forget(&[1; 32]).unwrap();
         assert!(!devices.is_paired(&[1; 32]));
+    }
+
+    #[test]
+    fn where_a_device_takes_notices_is_kept_until_its_maker_says_it_is_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE);
+        let mut devices = Devices::open(&path, || [7; 32]);
+        devices.pair(&[1; 32], "Phone").unwrap();
+        let token = "AB".repeat(32);
+        let notify = Notify::read(&token, true, &key_hex(&[5; 32])).unwrap();
+        assert_eq!(notify.token, "ab".repeat(32));
+        devices.notify(&[1; 32], Some(notify.clone())).unwrap();
+        // A device nobody paired keeps nothing, and pairing again keeps what was said.
+        devices.notify(&[2; 32], Some(notify.clone())).unwrap();
+        devices.pair(&[1; 32], "Renamed").unwrap();
+        let reopened = Devices::open(&path, || [9; 32]);
+        assert_eq!(reopened.list().len(), 1);
+        assert_eq!(reopened.list()[0].notify, Some(notify));
+        devices.forget_token(&"ab".repeat(32)).unwrap();
+        assert_eq!(Devices::open(&path, || [9; 32]).list()[0].notify, None);
+        // Not a token, and not a key.
+        assert_eq!(Notify::read("abc", true, &key_hex(&[5; 32])), None);
+        assert_eq!(
+            Notify::read(&"zz".repeat(32), true, &key_hex(&[5; 32])),
+            None
+        );
+        assert_eq!(Notify::read(&token, true, "short"), None);
     }
 
     #[cfg(unix)]

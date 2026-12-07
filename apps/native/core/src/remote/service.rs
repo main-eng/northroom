@@ -4,7 +4,8 @@
 
 use crate::deck::Origin;
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
-use crate::remote::devices::{Devices, Key};
+use crate::remote::devices::{key_hex, Devices, Key, Notify};
+use crate::remote::notice::{waits, Notice};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
 use crate::remote::protocol::{
@@ -13,6 +14,7 @@ use crate::remote::protocol::{
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row, ROWS_MOST};
 use crate::sessions::{self, Running};
+use crate::terminal::activity::Activity;
 use crate::terminal::cells::GridSize;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -144,6 +146,9 @@ pub struct Service {
     offer: Option<Offer>,
     links: HashMap<u64, Linked>,
     carry: Carry,
+    /// What each session was doing when notices were last looked for (`notices`); `None`
+    /// until the first look, which tells of nothing.
+    noticed: Option<HashMap<String, Activity>>,
 }
 
 /// `running` as devices are told it, in the order the sessions list shows.
@@ -369,6 +374,7 @@ impl Service {
             offer: None,
             links: HashMap::new(),
             carry: Arc::new(|_, _| {}),
+            noticed: None,
         }
     }
 
@@ -630,6 +636,11 @@ impl Service {
                 };
                 vec![Out::Tell(link, told)]
             }
+            Ask::Notify {
+                token,
+                sandbox,
+                key,
+            } => self.notify(link, token.zip(key), sandbox),
             Ask::End { session } => {
                 desk.end(&session);
                 // The list without it is sent now, not at the next look for changes.
@@ -781,6 +792,79 @@ impl Service {
             out.extend(self.tell_gone(link, desk));
         }
         out
+    }
+
+    /// Keeps where `link`'s device takes notices: at the token and key of `at`, or nowhere.
+    fn notify(&mut self, link: u64, at: Option<(String, String)>, sandbox: bool) -> Vec<Out> {
+        let Some(peer) = self.links.get(&link).map(|linked| linked.peer) else {
+            return Vec::new();
+        };
+        let notify = at.and_then(|(token, key)| Notify::read(&token, sandbox, &key));
+        let on = notify.is_some();
+        let kept = self.devices.notify(&peer, notify).is_ok();
+        vec![Out::Tell(link, Tell::Notifying { on: on && kept })]
+    }
+
+    /// Whether any paired device takes notices, so `notices` is worth calling.
+    pub fn takes_notices(&self) -> bool {
+        self.devices
+            .list()
+            .iter()
+            .any(|device| device.notify.is_some())
+    }
+
+    /// Where the paired devices that are not connected take notices. A connected one shows
+    /// the sessions itself.
+    fn away(&self) -> Vec<Notify> {
+        let here: Vec<String> = self
+            .links
+            .values()
+            .filter(|linked| linked.paired)
+            .map(|linked| key_hex(&linked.peer))
+            .collect();
+        self.devices
+            .list()
+            .iter()
+            .filter(|device| !here.contains(&device.key))
+            .filter_map(|device| device.notify.clone())
+            .collect()
+    }
+
+    /// A notice for each device that is away, of each session that has come to wait for the
+    /// person since the last look: it needs them, or it finished with nobody watching. Call it
+    /// as often as `changes`, connected or not.
+    pub fn notices(&mut self, desk: &dyn Desk) -> Vec<Notice> {
+        let running: Vec<Running> = sessions::grouped(&desk.sessions())
+            .into_iter()
+            .flat_map(|(_, group)| group)
+            .cloned()
+            .collect();
+        let now = running
+            .iter()
+            .map(|session| (session.id.clone(), session.activity))
+            .collect();
+        let Some(before) = self.noticed.replace(now) else {
+            return Vec::new();
+        };
+        let came = |session: &&Running| {
+            waits(session.activity) && before.get(&session.id) != Some(&session.activity)
+        };
+        let away = self.away();
+        running
+            .iter()
+            .filter(came)
+            .flat_map(|about| {
+                away.iter().map(|to| Notice {
+                    to: to.clone(),
+                    about: about.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Forgets the address `token`: nothing takes notices there any more.
+    pub fn forget_token(&mut self, token: &str) {
+        let _ = self.devices.forget_token(token);
     }
 
     /// Whether any device is connected, so `changes` is worth calling.

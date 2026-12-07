@@ -935,7 +935,7 @@ fn a_file_is_written_piece_by_piece_and_answered_after_the_last() {
 fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
-    assert!(told.ends_with(r#""can":["end","start-in","write","change"]}"#));
+    assert!(told.ends_with(r#""can":["end","start-in","write","change","notify"]}"#));
 }
 
 #[test]
@@ -1024,4 +1024,84 @@ fn a_change_is_made_or_the_file_says_why_not() {
         told(r#"{"type":"set-field","file":"d1","page":0,"field":0,"text":"x","checked":true}"#),
         r#"{"type":"unchanged","file":"d1","why":"value"}"#
     );
+}
+
+/// The message a phone says where it takes notices with.
+fn notify_message() -> String {
+    format!(
+        r#"{{"type":"notify","token":"{}","sandbox":true,"key":"{}"}}"#,
+        "ab".repeat(32),
+        "05".repeat(32)
+    )
+}
+
+impl Fixture {
+    /// What `session` is doing now.
+    fn does(&self, session: &str, activity: Activity) {
+        for running in self.desk.running.borrow_mut().iter_mut() {
+            if running.id == session {
+                running.activity = activity;
+            }
+        }
+    }
+
+    /// The sessions notices are sent of now, each with the token it goes to.
+    fn noticed(&mut self) -> Vec<(String, String)> {
+        self.service
+            .notices(&self.desk)
+            .into_iter()
+            .map(|notice| (notice.about.id, notice.to.token))
+            .collect()
+    }
+}
+
+#[test]
+fn a_phone_that_is_away_is_sent_a_notice_when_a_session_comes_to_wait() {
+    let mut fixture = fixture(&[("one", Activity::Working), ("two", Activity::NeedsYou)]);
+    fixture.paired(1);
+    assert!(!fixture.service.takes_notices());
+    assert_eq!(
+        fixture.ask(1, &notify_message()),
+        [Out::Tell(1, Tell::Notifying { on: true })]
+    );
+    assert!(fixture.service.takes_notices());
+    // The first look tells of nothing: what already waits is not news.
+    assert_eq!(fixture.noticed(), []);
+    // While the phone is connected it shows the sessions itself.
+    fixture.does("one", Activity::NeedsYou);
+    assert_eq!(fixture.noticed(), []);
+    fixture.does("one", Activity::Working);
+    fixture.noticed();
+    fixture.service.closed(1, &fixture.desk);
+    // Away, it is told once of each session that comes to need the person or finishes.
+    fixture.does("one", Activity::Finished);
+    let token = "ab".repeat(32);
+    assert_eq!(fixture.noticed(), [("one".to_owned(), token.clone())]);
+    assert_eq!(fixture.noticed(), []);
+    fixture.does("one", Activity::Working);
+    assert_eq!(fixture.noticed(), []);
+    fixture.does("one", Activity::NeedsYou);
+    assert_eq!(fixture.noticed(), [("one".to_owned(), token.clone())]);
+    // An address its maker says is gone is not tried again.
+    fixture.service.forget_token(&token);
+    fixture.does("one", Activity::Finished);
+    assert!(!fixture.service.takes_notices());
+    assert_eq!(fixture.noticed(), []);
+}
+
+#[test]
+fn a_phone_stops_taking_notices_and_a_token_that_is_none_is_not_kept() {
+    let mut fixture = fixture(&[("one", Activity::Working)]);
+    fixture.paired(1);
+    fixture.ask(1, &notify_message());
+    assert_eq!(
+        fixture.ask(1, r#"{"type":"notify"}"#),
+        [Out::Tell(1, Tell::Notifying { on: false })]
+    );
+    assert!(!fixture.service.takes_notices());
+    assert_eq!(
+        fixture.ask(1, r#"{"type":"notify","token":"nope","key":"nope"}"#),
+        [Out::Tell(1, Tell::Notifying { on: false })]
+    );
+    assert!(!fixture.service.takes_notices());
 }

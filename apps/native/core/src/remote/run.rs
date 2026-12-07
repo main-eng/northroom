@@ -7,6 +7,7 @@
 use crate::deck::{Deck, Kind};
 use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
+use crate::remote::notice::Notice;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
 use crate::remote::protocol::{Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
@@ -774,14 +775,60 @@ fn answer_by_rules(service: &mut Service, event: Event, desk: &dyn Desk) -> Vec<
     }
 }
 
+/// The relay notices go to: Northroom's own, or the one a check names.
+fn relay() -> String {
+    std::env::var("NR_PUSH_RELAY").unwrap_or_else(|_| crate::remote::notice::RELAY.to_owned())
+}
+
+/// Sends `notice` through the relay, and forgets an address its maker says is gone.
+fn post(service: &Mutex<Service>, notice: &Notice) {
+    use northroom_link::notice::{post, seal, Posted};
+    let Some(body) = notice.posted(seal) else {
+        return;
+    };
+    match post(&relay(), body) {
+        Posted::Taken => {}
+        Posted::Gone => service.relock().forget_token(&notice.to.token),
+        Posted::Failed(why) => eprintln!("phone link\ta notice was not sent: {why}"),
+    }
+}
+
+/// Starts the thread that sends notices, one at a time, so a slow relay never holds up the
+/// devices that are connected. It ends when the link's thread does.
+fn start_posting(service: &Arc<Mutex<Service>>) -> Option<Sender<Notice>> {
+    let (notices, waiting) = std::sync::mpsc::channel::<Notice>();
+    let service = Arc::clone(service);
+    std::thread::Builder::new()
+        .name("northroom-notices".to_owned())
+        .spawn(move || {
+            for notice in waiting {
+                post(&service, &notice);
+            }
+        })
+        .ok()
+        .map(|_| notices)
+}
+
+/// The notices to send now: none while no device takes any.
+fn notices(service: &Mutex<Service>, desk: &dyn Desk) -> Vec<Notice> {
+    let mut service = service.relock();
+    if service.takes_notices() {
+        service.notices(desk)
+    } else {
+        Vec::new()
+    }
+}
+
 /// Serves devices until the link is dropped: answers each event as it comes, and between them
-/// sends what changed. With no device connected it only waits.
+/// sends what changed and the notices for devices that are away. With no device connected and
+/// none taking notices it only waits.
 fn serve(
     carriers: &Arc<Carriers>,
-    service: &Mutex<Service>,
+    service: &Arc<Mutex<Service>>,
     happened: &Receiver<Event>,
     desk: &dyn Desk,
 ) {
+    let posting = start_posting(service);
     // The loop's own hold on the carriers must not keep them alive: it ends when `Link` drops
     // its one.
     while Arc::strong_count(carriers) > 1 {
@@ -799,6 +846,11 @@ fn serve(
             }
         };
         send(carriers, changed);
+        for notice in notices(service, desk) {
+            if let Some(posting) = &posting {
+                let _ = posting.send(notice);
+            }
+        }
     }
 }
 

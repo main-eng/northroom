@@ -13,6 +13,7 @@ let package = Package(
     products: [
         .library(name: "PhoneLink", targets: ["PhoneLink"]),
         .library(name: "PhoneScreens", targets: ["PhoneScreens"]),
+        .library(name: "PhoneNotice", targets: ["PhoneNotice"]),
     ],
     dependencies: [
         // Connections dialled by key, the same library the computer's side uses
@@ -25,8 +26,12 @@ let package = Package(
             dependencies: [.product(name: "IrohLib", package: "iroh-swift")]
         ),
         // The app's screens.
-        .target(name: "PhoneScreens", dependencies: ["PhoneLink"]),
+        // Reading a notice the computer sealed. Apart from the rest, with no connection in it,
+        // because the notification extension that runs it is given little memory and time.
+        .target(name: "PhoneNotice"),
+        .target(name: "PhoneScreens", dependencies: ["PhoneLink", "PhoneNotice"]),
         .executableTarget(name: "phone-link-check", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneLinkTests", dependencies: ["PhoneLink"]),
+        .testTarget(name: "PhoneNoticeTests", dependencies: ["PhoneNotice"]),
     ]
 )

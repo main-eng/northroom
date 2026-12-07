@@ -15,6 +15,7 @@ pub mod code;
 pub mod devices;
 pub mod host;
 pub mod install;
+pub mod notice;
 pub mod pages;
 pub mod pairing;
 pub mod protocol;

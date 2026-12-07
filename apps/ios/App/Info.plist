@@ -13,5 +13,7 @@
 			</array>
 		</dict>
 	</array>
+	<key>NoticeKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)com.northroom.phone.notices</string>
 </dict>
 </plist>

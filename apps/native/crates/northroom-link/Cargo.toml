@@ -15,6 +15,10 @@ iroh = { version = "1.5", default-features = false, features = ["tls-aws-lc-rs",
 # it agree their keys with X25519 and ML-KEM-768 together, so a link recorded today can't be
 # read by a quantum computer later. A side without it (a ring build) still gets X25519 alone.
 rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
+# A notice for a phone that is not connected (`notice`): sealed with iroh's own cryptography
+# and posted with iroh's own HTTPS client, so both are named here and neither is new to the tree.
+aws-lc-rs = "1.19"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 # iroh's runtime (already in the GPUI shell's tree). One thread of it runs a link; the rest of
 # the app stays on ordinary threads and channels.
 tokio = { version = "1.44", features = ["rt", "sync", "time", "macros"] }

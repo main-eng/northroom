@@ -44,6 +44,9 @@ public enum Ask: Equatable, Sendable {
     case setHeld(file: String, text: String)
     /// Turns a picture or a film a quarter turn.
     case turn(file: String, clockwise: Bool)
+    /// Says where this device takes notices while it is not connected: at `token`, the address
+    /// Apple gave it, sealed with `key` (32 bytes as hex). With no token it takes none.
+    case notify(token: String?, sandbox: Bool, key: String?)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -97,6 +100,11 @@ public enum Ask: Equatable, Sendable {
         case .setHeld(let file, let text): fields = ["type": "set-held", "file": file, "text": text]
         case .turn(let file, let clockwise):
             fields = ["type": "turn", "file": file, "clockwise": clockwise]
+        case .notify(let token, let sandbox, let key):
+            var notify: [String: Any] = ["type": "notify", "sandbox": sandbox]
+            notify["token"] = token
+            notify["key"] = key
+            fields = notify
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()

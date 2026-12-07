@@ -78,6 +78,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"held","file":"<id>"}` | Ask for the text a file holds though it is not text. Answered with `held`. |
 | `{"type":"set-held","file":"<id>","text":"…"}` | Make the file hold `text` in that text's place, the rest of the file as it was. |
 | `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn. |
+| `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -91,6 +92,7 @@ read, is answered with `refused` and the link closes.
 | `{"type":"sessions","sessions":[…]}`                                                                                    | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                                                                                                                                                                                                                   |
 | `{"type":"screen","session":"<id>","screen":{…}}`                                                                       | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                                                                                                                                                                                                             |
 | `{"type":"gone","session":"<id>"}`                                                                                      | The watched session ended.                                                                                                                                                                                                                                                                                                                             |
+| `{"type":"notifying","on":true}` | Whether this device is sent notices from now on, after its `notify`. |
 | `{"type":"started","session":"<id>"}`                                                                                   | The session a `start` made. It is in the `sessions` sent just before.                                                                                                                                                                                                                                                                                  |
 | `{"type":"written","file":"<id>","size":<bytes>,"changed":<ms>}`                                                        | The file took every piece of a `write`, and is this size, written at this time (milliseconds since 1970).                                                                                                                                                                                                                                              |
 | `{"type":"kept","file":"<id>","size":<bytes>,"changed":<ms>}`                                                           | The file was not as a `write` said it `was`: it is left as it is, which is this.                                                                                                                                                                                                                                                                       |
@@ -297,6 +299,31 @@ what carries them differs.
   `user@host`, a Host from the SSH config, `user@host:2222` or `ssh://user@host:2222`. It
   runs `ssh` with `BatchMode=yes`, so a sign-in that needs a password or a code typed fails,
   and what `ssh` said is shown under the machine's name.
+
+## Notices
+
+A phone whose app is not running can't be reached over the link: only its maker can wake it. So
+a device may ask for notices, and the computer sends them through a relay that passes them to
+the maker. Northroom's phone app uses Apple's service and the relay at `push.northroom.com`
+(`apps/push`), which holds the key Apple gave the app.
+
+- The device makes a key of 32 random bytes and sends `notify` with it and the address its
+  maker gave it (for a phone, Apple's device token as hex; `sandbox` says the token is one of
+  Apple's test service). The computer keeps both with the paired device.
+- When a session comes to need the person, or finishes with nobody watching, the computer sends
+  a notice to each paired device that asked and has no link open. A device with a link open
+  shows the sessions itself.
+- What the notice says is JSON, sealed with the device's key (ChaCha20-Poly1305: twelve random
+  bytes, what they seal, the tag), then base64:
+  `{"session":"<id>","name":"…","doing":"…","question":"…","activity":"needs-you"}`, `activity`
+  being `needs-you` or `finished`. The device unseals it and puts it into words itself.
+- The computer posts `{"token":"…","sandbox":false,"sealed":"<base64>","collapse":"<32 hex>"}`
+  to the relay. `collapse` is the same for every notice of one session to one device, so a
+  later one replaces an earlier one where they are shown; it is a hash and says nothing of the
+  session. The relay and the maker learn which device is told and when, never what.
+- A relay answer of 410 means the address is dead, and the computer forgets it.
+- A device that is forgotten, or that sends `notify` with no token, is sent none.
+
 
 ## Limits
 

@@ -326,3 +326,51 @@ final class ChangeTests: XCTestCase {
         add(picture)
     }
 }
+
+/// A notice while the app is away: a session that comes to need the person is told of, and a
+/// tap on the notice opens that session.
+///
+/// Needs what `PairAndAnswerTests` needs, and a session that comes to need the person some time
+/// after the phone has paired. The computer's notices must reach this simulator: a check hands
+/// them to it with `simctl push` in the relay's place. A simulator runs no notification
+/// extension for those, so the notice is shown still sealed, and the tap opens it in the app.
+final class NoticeTests: XCTestCase {
+    @MainActor
+    func testASessionThatNeedsThePersonIsToldOfAndATapOpensIt() throws {
+        guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
+            let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = springboard.buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        // Time for Apple to give the phone its address and the computer to be told it.
+        sleep(6)
+        XCUIDevice.shared.press(.home)
+
+        let words = NSPredicate(
+            format: "label CONTAINS 'Needs you' OR label CONTAINS 'waiting on your computer'")
+        let notice = springboard.descendants(matching: .any).matching(words).firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 90), "the notice came")
+        keep("1 notice")
+        notice.tap()
+        XCTAssertTrue(
+            app.otherElements["Terminal"].waitForExistence(timeout: 20), "its session opened")
+        sleep(3)
+        keep("2 opened")
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

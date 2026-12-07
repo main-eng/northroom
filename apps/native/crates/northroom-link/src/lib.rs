@@ -16,6 +16,7 @@ mod client;
 mod host;
 #[cfg(unix)]
 pub mod local;
+pub mod notice;
 mod pipe;
 mod wire;
 

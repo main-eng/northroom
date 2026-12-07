@@ -38,6 +38,12 @@ struct InboxScreen: View {
             .overlay { if needing.isEmpty && working.isEmpty && rows.isEmpty { empty } }
             .navigationTitle("Inbox")
             .navigationDestination(for: String.self) { SessionScreen(session: $0) }
+            // A tapped notice opens its session.
+            .task(id: Notices.shared.tapped) {
+                guard let session = Notices.shared.tapped else { return }
+                Notices.shared.tapped = nil
+                path = NavigationPath([session])
+            }
             .navigationDestination(for: Item.self) { FileScreen(item: $0) }
             .navigationDestination(for: UUID.self) { ChatScreen(chat: $0) }
             .navigationDestination(for: Report.self) { report in

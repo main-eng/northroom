@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhoneLink
+import PhoneNotice
 
 #if canImport(UIKit)
     import UIKit
@@ -215,6 +216,9 @@ public final class Phone {
     }
 
     public func forget() async {
+        // The computer stops sending notices to a phone that has left it.
+        if can.contains("notify") { try? await link?.ask(.notify(token: nil, sandbox: false, key: nil)) }
+        NoticeKey.forget()
         await drop()
         keep.forget()
         computer = nil
@@ -278,6 +282,9 @@ public final class Phone {
             resumeFetches()
             resumeChanges()
             Task { await self.checkFollowed() }
+            Notices.shared.phone = self
+            await tellNotices()
+            Task { await Notices.shared.ask() }
         } catch LinkError.refused {
             if mine == attempt { await turnedAway(pairing: code != nil) }
         } catch {
@@ -285,6 +292,31 @@ public final class Phone {
             if code != nil { notice = "Couldn't reach the computer. Try the code again." }
             state = .unreachable
         }
+    }
+
+    /// Whether a link is up or being made.
+    var linked: Bool { link != nil }
+
+    /// Tells the computer where this phone takes notices, once Apple gave its address and if
+    /// the computer sends any.
+    func tellNotices() async {
+        guard can.contains("notify"), let token = Notices.shared.token,
+            let key = NoticeKey.made()
+        else { return }
+        let hex = key.map { String(format: "%02x", $0) }.joined()
+        try? await link?.ask(.notify(token: token, sandbox: Notices.sandbox, key: hex))
+    }
+
+    /// Whether `session` still needs the person, by the list the computer sends as a link
+    /// opens. A notice can be older than what it asked about.
+    func stillAsks(_ session: String) async -> Bool {
+        for _ in 0..<30 {
+            if let found = sessions.first(where: { $0.id == session }) {
+                return found.activity == .needsYou
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
     }
 
     /// The computer refused: the code is spent, or it has forgotten this device.

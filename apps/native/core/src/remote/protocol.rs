@@ -173,10 +173,21 @@ pub enum Ask {
         #[serde(default)]
         clockwise: bool,
     },
+    /// Send this device a notice, while it is not connected, when a session comes to need the
+    /// person or finishes: to `token`, the address its maker gave it, sealed with `key`. With
+    /// no `token` it takes none from now on. Answered with `notifying`.
+    Notify {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        #[serde(default)]
+        sandbox: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
 }
 
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
-pub const CAN: &[&str] = &["end", "start-in", "write", "change"];
+pub const CAN: &[&str] = &["end", "start-in", "write", "change", "notify"];
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -341,6 +352,8 @@ pub enum Tell {
     Screen { session: String, screen: Screen },
     /// The watched session has ended or its terminal is gone.
     Gone { session: String },
+    /// Whether this device is sent notices from now on, after its `notify`.
+    Notifying { on: bool },
     /// Output of a followed session, as base64: the bytes its terminal reads, in order.
     Output { session: String, data: String },
     /// The session a `start` made, already in the `sessions` sent just before.
