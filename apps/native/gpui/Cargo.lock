@@ -5127,7 +5127,7 @@ dependencies = [
 
 [[package]]
 name = "northroom-core"
-version = "1.5.4"
+version = "1.5.5"
 dependencies = [
  "aes",
  "alacritty_terminal",

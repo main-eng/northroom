@@ -1,6 +1,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "northroom-push",
+  "account_id": "d7b0e82c2dbc4f294cecf06a4c9c572f",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "routes": [{ "pattern": "push.northroom.com", "custom_domain": true }],
