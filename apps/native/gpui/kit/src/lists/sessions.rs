@@ -30,7 +30,7 @@ use crate::text::draw_line;
 use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, EventEmitter, Hitbox, HitboxBehavior, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled,
+    MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled, Task,
     Window, canvas, div, prelude::*,
 };
 use northroom_core::ffi::{NrFileKind, nr_session_row_layout};
@@ -39,6 +39,7 @@ use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
 use northroom_core::terminal::activity::Activity;
 use northroom_core::window::{SESSION_ROW_HEIGHT, sessions_list_height, sessions_share_dragged};
+use std::time::Duration;
 
 /// What a sessions list asks of the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,7 +76,16 @@ pub struct Sessions {
     over: bool,
     /// The rows as they are listed once the pointer leaves, while they are held otherwise.
     settled: Option<Vec<Row>>,
+    /// When the pointer last moved (`motion::now`), and the wait for it to rest (`rest`).
+    moved_at: f64,
+    resting: Option<Task<()>>,
 }
+
+/// How long the pointer lies still on the list, in seconds, before the rows it holds go to
+/// their headings: the person has stopped pointing, as when they read or type in the session
+/// they pressed, and a list left as it was would say less and less of what the sessions do.
+const REST: f64 = 3.0;
+const REST_CHECK: Duration = Duration::from_millis(500);
 
 impl EventEmitter<Event> for Sessions {}
 
@@ -87,12 +97,36 @@ impl Sessions {
         let rows = if self.over {
             let held = list::held(&self.rows, rows.clone());
             self.settled = (held != rows).then_some(rows);
+            if self.settled.is_some() && self.resting.is_none() {
+                self.resting = Some(cx.spawn(async move |list, cx| {
+                    let mut held = true;
+                    while held {
+                        cx.background_executor().timer(REST_CHECK).await;
+                        held = list.update(cx, |list, cx| list.rest(cx)).unwrap_or(false);
+                    }
+                }));
+            }
             held
         } else {
             self.settled = None;
             rows
         };
         self.put(rows, cx);
+    }
+
+    /// Lets the held rows go to their headings once the pointer has lain still for `REST`.
+    /// Returns whether rows are still held.
+    fn rest(&mut self, cx: &mut Context<Self>) -> bool {
+        if now() - self.moved_at >= REST {
+            self.over = false;
+            if let Some(rows) = self.settled.take() {
+                self.put(rows, cx);
+            }
+        }
+        if self.settled.is_none() {
+            self.resting = None;
+        }
+        self.settled.is_some()
     }
 
     fn put(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
@@ -302,7 +336,7 @@ impl Sessions {
         over: bool,
         cx: &mut Context<Self>,
     ) {
-        self.over = over;
+        (self.over, self.moved_at) = (over, now());
         if let Some(rows) = self.settled.take_if(|_| !over) {
             self.put(rows, cx);
         }
