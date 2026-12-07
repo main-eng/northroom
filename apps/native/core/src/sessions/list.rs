@@ -142,6 +142,35 @@ pub fn rows(start: Row, sessions: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// `after` with its sessions kept where `before` lists them, each under the heading it was
+/// under, so no row moves from under the pointer while it is on the list: a session's mark
+/// says at once what it now does, and its row goes to its new heading when the pointer leaves.
+/// `after` as it is when a session started or ended, or any other row changed.
+pub fn held(before: &[Row], after: Vec<Row>) -> Vec<Row> {
+    let moves = |row: &&Row| matches!(row.kind, Kind::Session | Kind::Heading);
+    let ids = |rows: &[Row]| {
+        let sessions = rows.iter().filter(|row| row.kind == Kind::Session);
+        let mut ids: Vec<String> = sessions.map(|row| row.id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    let rest = |rows: &[Row]| -> Vec<Row> {
+        let stays = rows.iter().filter(|row| !moves(row));
+        stays.cloned().collect()
+    };
+    if ids(before) != ids(&after) || rest(before) != rest(&after) {
+        return after;
+    }
+    let now = |was: &Row| after.iter().find(|row| row.id == was.id).cloned();
+    before
+        .iter()
+        .map(|was| match was.kind {
+            Kind::Session => now(was).unwrap_or_else(|| was.clone()),
+            Kind::Start | Kind::Heading | Kind::Entry => was.clone(),
+        })
+        .collect()
+}
+
 /// How far under the list's top row `row` of `rows` starts, the inset above the first one
 /// included; with `row` past the last, where the rows end.
 pub fn top_of(rows: &[Row], row: usize) -> f64 {
@@ -189,6 +218,47 @@ mod tests {
         assert_eq!((listed[0].activity, listed[2].activity), (4, 3));
         assert_eq!((top_of(&listed, 1), top_of(&listed, 2)), (26.0, 54.0));
         assert_eq!(height(&listed), 6.0 + 2.0 * 20.0 + 3.0 * 28.0 + 6.0);
+    }
+
+    #[test]
+    fn a_session_keeps_its_place_under_the_pointer_until_one_starts_or_ends() {
+        let session = |id: &str, activity: u32| Row {
+            activity,
+            ..Row::session(id, id.to_owned(), String::new())
+        };
+        let (finished, idle) = (Row::heading("Finished", 2), Row::heading("Idle", 1));
+        let list = |sessions: Vec<Row>| rows(Row::start("New session"), sessions, Vec::new());
+        let before = list(headed(vec![(
+            finished.clone(),
+            vec![session("a", 2), session("b", 2)],
+        )]));
+        // The first one is seen: it is idle now, and would go under its own heading.
+        let after = list(headed(vec![
+            (finished.clone(), vec![session("b", 2)]),
+            (idle.clone(), vec![session("a", 1)]),
+        ]));
+        // Held, it stays where it was, and its mark says it is idle.
+        let said = |rows: &[Row]| -> Vec<(String, u32)> {
+            let said = rows.iter().skip(1);
+            said.map(|row| (row.words.clone(), row.activity)).collect()
+        };
+        let own = |said: &[(&str, u32)]| -> Vec<(String, u32)> {
+            said.iter()
+                .map(|(words, mark)| ((*words).to_owned(), *mark))
+                .collect()
+        };
+        assert_eq!(
+            said(&held(&before, after.clone())),
+            own(&[("Finished", 2), ("a", 1), ("b", 2)])
+        );
+        // A session that ended, or a new one, lists them as they are.
+        let ended = list(headed(vec![(idle.clone(), vec![session("a", 1)])]));
+        assert_eq!(held(&before, ended.clone()), ended);
+        let started = list(headed(vec![
+            (finished, vec![session("b", 2), session("c", 2)]),
+            (idle, vec![session("a", 1)]),
+        ]));
+        assert_eq!(held(&before, started.clone()), started);
     }
 
     #[test]

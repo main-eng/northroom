@@ -71,13 +71,31 @@ pub struct Sessions {
     /// The row under the pointer, which shows its X, and whether the pointer is on that X.
     pointed: Option<usize>,
     over_end: bool,
+    /// The pointer is on the list, which then keeps its sessions where they are (`list::held`).
+    over: bool,
+    /// The rows as they are listed once the pointer leaves, while they are held otherwise.
+    settled: Option<Vec<Row>>,
 }
 
 impl EventEmitter<Event> for Sessions {}
 
 impl Sessions {
     /// Shows `rows` (`sessions::ffi::listed_rows`).
+    /// While the pointer is on the list its sessions stay where they are, so a press that makes
+    /// a finished session idle does not move the rows under the pointer.
     pub fn show(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
+        let rows = if self.over {
+            let held = list::held(&self.rows, rows.clone());
+            self.settled = (held != rows).then_some(rows);
+            held
+        } else {
+            self.settled = None;
+            rows
+        };
+        self.put(rows, cx);
+    }
+
+    fn put(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) {
         if self.rows != rows {
             self.selected
                 .retain(|file| rows.iter().any(|row| &row.id == file));
@@ -284,6 +302,10 @@ impl Sessions {
         over: bool,
         cx: &mut Context<Self>,
     ) {
+        self.over = over;
+        if let Some(rows) = self.settled.take_if(|_| !over) {
+            self.put(rows, cx);
+        }
         let under = self.under(view, at, over);
         if (self.pointed, self.over_end) != under {
             (self.pointed, self.over_end) = under;
