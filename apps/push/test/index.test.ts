@@ -19,8 +19,8 @@ async function env(over: Partial<Env> = {}): Promise<Env> {
   return {
     APNS_TOPIC: "com.northroom.phone",
     APNS_TEAM_ID: "QDZK6HKUZZ",
-    APNS_KEY: await testKey(),
-    APNS_KEY_ID: "KEY1234567",
+    APNS_SANDBOX_KEY: await testKey(),
+    APNS_SANDBOX_KEY_ID: "KEY1234567",
     SENDS: { limit: async () => ({ success: true }) },
     ...over,
   };
@@ -57,13 +57,19 @@ describe("the Worker", () => {
   });
 
   it("answers 503 until both secrets are set", async () => {
-    const response = await worker.fetch(post(body), await env({ APNS_KEY: undefined }));
+    const response = await worker.fetch(post(body), await env({ APNS_SANDBOX_KEY: undefined }));
+    expect(await answer(response)).toEqual({ status: 503, body: { error: "not-set-up" } });
+  });
+
+  it("answers 503 for Apple's real service when only the test service has a key", async () => {
+    const real = JSON.stringify({ token, sandbox: false, sealed: "c2VhbGVkIGJ5dGVz" });
+    const response = await worker.fetch(post(real), await env());
     expect(await answer(response)).toEqual({ status: 503, body: { error: "not-set-up" } });
   });
 
   it("answers 503 when the key is not a key", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const response = await worker.fetch(post(body), await env({ APNS_KEY: "nonsense" }));
+    const response = await worker.fetch(post(body), await env({ APNS_SANDBOX_KEY: "nonsense" }));
     expect(await answer(response)).toEqual({ status: 503, body: { error: "not-set-up" } });
   });
 

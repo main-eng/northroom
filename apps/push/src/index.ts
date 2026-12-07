@@ -11,9 +11,12 @@ import {
 export interface Env {
   APNS_TOPIC: string;
   APNS_TEAM_ID: string;
-  // Secrets, absent until someone sets them by hand.
+  // Secrets, absent until someone sets them by hand. Apple gives a key for one app either for
+  // its real service or for its test one, so there is a pair for each.
   APNS_KEY?: string;
   APNS_KEY_ID?: string;
+  APNS_SANDBOX_KEY?: string;
+  APNS_SANDBOX_KEY_ID?: string;
   SENDS: RateLimit;
 }
 
@@ -23,7 +26,8 @@ const BODY_MAX = 8192;
 // Apple refuses a token made less than 20 minutes after the last one, or older than 60.
 const JWT_LIFE = 45 * 60;
 
-let cachedJwt: { jwt: string; madeAt: number } | undefined;
+// One for each key, by its id.
+const cachedJwts = new Map<string, { jwt: string; madeAt: number }>();
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -36,11 +40,11 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 async function send(request: Request, env: Env): Promise<Answer> {
-  const keys = readKeys(env);
-  if (!keys) return { status: 503, body: { error: "not-set-up" } };
   const text = await readBody(request);
   const push = text === null ? null : parsePush(text);
   if (!push) return { status: 400, body: { error: "bad-request" } };
+  const keys = readKeys(env, push.sandbox);
+  if (!keys) return { status: 503, body: { error: "not-set-up" } };
   const { success } = await env.SENDS.limit({ key: push.token });
   if (!success) return { status: 429, body: { error: "slow-down" } };
   const now = Math.floor(Date.now() / 1000);
@@ -49,9 +53,11 @@ async function send(request: Request, env: Env): Promise<Answer> {
   return askApple(push, env.APNS_TOPIC, jwt, now);
 }
 
-function readKeys(env: Env): Keys | null {
-  if (!env.APNS_KEY || !env.APNS_KEY_ID) return null;
-  return { key: env.APNS_KEY, keyId: env.APNS_KEY_ID };
+/** The key for Apple's test service or its real one. */
+function readKeys(env: Env, sandbox: boolean): Keys | null {
+  const key = sandbox ? env.APNS_SANDBOX_KEY : env.APNS_KEY;
+  const keyId = sandbox ? env.APNS_SANDBOX_KEY_ID : env.APNS_KEY_ID;
+  return key && keyId ? { key, keyId } : null;
 }
 
 /** The body as text, or null when it is missing or longer than the API allows. */
@@ -70,13 +76,15 @@ async function readBody(request: Request): Promise<string | null> {
 
 /** The token for Apple, made once and reused. Null when the key in the secret can't be read. */
 async function currentJwt(teamId: string, keys: Keys, now: number): Promise<string | null> {
-  if (cachedJwt && now - cachedJwt.madeAt < JWT_LIFE) return cachedJwt.jwt;
+  const cached = cachedJwts.get(keys.keyId);
+  if (cached && now - cached.madeAt < JWT_LIFE) return cached.jwt;
   try {
     const key = await importApnsKey(keys.key);
-    cachedJwt = { jwt: await makeJwt(key, keys.keyId, teamId, now), madeAt: now };
-    return cachedJwt.jwt;
+    const jwt = await makeJwt(key, keys.keyId, teamId, now);
+    cachedJwts.set(keys.keyId, { jwt, madeAt: now });
+    return jwt;
   } catch {
-    console.error("APNS_KEY is not a key Apple's token can be signed with");
+    console.error("The key in the secret is not one Apple's token can be signed with");
     return null;
   }
 }
