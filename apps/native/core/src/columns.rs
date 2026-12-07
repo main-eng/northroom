@@ -871,7 +871,9 @@ impl Columns {
             self.elsewhere = Some(path);
             return Ok(());
         }
-        self.show_opened(Opened::of(entry));
+        if !self.select_tab_of(id) {
+            self.show_opened(Opened::of(entry));
+        }
         Ok(())
     }
 
@@ -1078,14 +1080,22 @@ impl Columns {
             .filter(|opened| opened.kind == EntryKind::Terminal)
     }
 
+    /// Selects the tab that shows the file or session `id`, so a thing is never open in two
+    /// tabs because it was asked for twice. False when no tab shows it.
+    fn select_tab_of(&mut self, id: &str) -> bool {
+        let shows = |tab: &Tab| tab.opened.as_ref().is_some_and(|opened| opened.id == id);
+        let shown = self.tabs.iter().position(shows);
+        if let Some(tab) = shown {
+            self.select_tab(tab);
+        }
+        shown.is_some()
+    }
+
     /// Brings the file or session `id` to the front from anywhere in the drive. Selects the tab
     /// that shows it, or opens a new tab showing it, leaving the current tab as it was.
     /// A folder, or a file that has gone, opens no tab.
     pub fn show_in_tab(&mut self, id: &str) {
-        let shown = (0..self.tabs.len())
-            .find(|&tab| self.tab_file(tab).is_some_and(|opened| opened.id == id));
-        if let Some(tab) = shown {
-            self.select_tab(tab);
+        if self.select_tab_of(id) {
             return;
         }
         if self.sessions.get(id).is_none() && self.opened_of(id).is_none() {
@@ -1125,8 +1135,9 @@ impl Columns {
         self.close_tabs_of(id);
     }
 
-    /// Shows the session `id`, as its row in the sessions list or a new session does: beside
-    /// the sidebar in the active tab, in place of what that showed. From Settings it takes a
+    /// Shows the session `id`, as its row in the sessions list or a new session does: in the
+    /// tab that already shows it, else beside the sidebar in the active tab, in place of what
+    /// that showed. From Settings it takes a
     /// tab of its own (`show_in_tab`). While a space is shown, a session that runs in another
     /// space shows that space first, among the tabs left there.
     pub fn show_session(&mut self, id: &str) {
@@ -1139,13 +1150,13 @@ impl Columns {
                 eprintln!("the session's space was not shown: {error}");
             }
         }
+        if self.select_tab_of(id) {
+            return;
+        }
         if self.tab().settings {
             return self.show_in_tab(id);
         }
-        let shows = |shown: &String| shown == id;
-        if !self.tab_terminal_ids(self.active).iter().any(shows) {
-            self.open_session(id);
-        }
+        self.open_session(id);
     }
 
     /// Shows the session `id` in the active tab. One that has ended leaves the tab as it is.
@@ -1843,21 +1854,22 @@ impl Columns {
         self.show_chosen()
     }
 
-    /// Shows the one file chosen alone in the tree beside the sidebar. A folder, a group, a
+    /// Shows the one file chosen alone in the tree: in the tab that already shows it, else
+    /// beside the sidebar in the active tab. A folder, a group, a
     /// file whose bytes may not be read, or nothing chosen leaves the tab as it is.
     fn show_chosen(&mut self) -> DriveResult<()> {
         let [id] = &self.chosen.ids[..] else {
             return Ok(());
         };
-        let shows = |opened: &Opened| opened.id == *id;
-        if self.tab().opened.as_ref().is_some_and(shows) {
+        let id = id.clone();
+        if self.select_tab_of(&id) {
             return Ok(());
         }
         let row = self
             .shown
             .iter()
-            .find(|row| row.key == *id && !row.placeholder && !row.holds_files);
-        let Some((parent, id)) = row.map(|row| (row.parent.clone(), id.clone())) else {
+            .find(|row| row.key == id && !row.placeholder && !row.holds_files);
+        let Some(parent) = row.map(|row| row.parent.clone()) else {
             return Ok(());
         };
         let (anchor, focus) = (self.chosen.anchor.clone(), self.chosen.focus.clone());
@@ -2564,6 +2576,44 @@ mod tests {
                 ("Inner".to_owned(), 1, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_file_or_session_a_tab_already_shows_is_shown_there_not_twice() {
+        let (root, _metadata, mut columns) = columns();
+        let session = columns.start_terminal("en").expect("started");
+        // The session's agent opens a file: a new tab beside the session's.
+        columns
+            .open_from_outside(&root.path().join("AGENTS.md"))
+            .expect("a file");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        // The session's row goes back to its tab, and the file keeps the other one.
+        columns.show_session(&session);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.as_str()),
+            Some(&*session)
+        );
+        columns.select_tab(1);
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+        // The file's row in the tree goes to its tab the same way, by a press or by Return.
+        columns.select_tab(0);
+        press(&mut columns, "AGENTS");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        columns.select_tab(0);
+        let page = id_of(&mut columns, "AGENTS");
+        columns.open_in_folder(&page).expect("opened");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        columns.select_tab(0);
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.as_str()),
+            Some(&*session),
+            "the session's tab still shows it"
+        );
+        // A file no tab shows still takes the place of what the tab in use showed.
+        press(&mut columns, "Claude Code");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!(opened_title(&columns), Some("Claude Code"));
     }
 
     #[test]
