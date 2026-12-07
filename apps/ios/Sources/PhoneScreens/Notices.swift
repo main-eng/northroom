@@ -24,13 +24,19 @@ public final class Notices: NSObject, UNUserNotificationCenterDelegate {
     weak var phone: Phone?
 
     /// Whether Apple's test service gave the address, as it does for an app run from Xcode.
-    static var sandbox: Bool {
-        #if DEBUG
-            true
+    /// Read from how the app was signed, not how it was built: a release build put on a phone
+    /// from Xcode still gets a test address.
+    static let sandbox: Bool = {
+        #if targetEnvironment(simulator)
+            return true
         #else
-            false
+            guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+                let profile = try? String(contentsOf: url, encoding: .isoLatin1),
+                let named = profile.range(of: "<key>aps-environment</key>")
+            else { return false }
+            return profile[named.upperBound...].prefix(60).contains("development")
         #endif
-    }
+    }()
 
     /// A check drives the app with nobody to answer the system's question, unless it is a
     /// check of notices, which answers it.
@@ -93,8 +99,14 @@ public final class Notices: NSObject, UNUserNotificationCenterDelegate {
     ) async {
         let info = response.notification.request.content.userInfo
         guard let session = Notices.session(of: info) else { return }
-        let action = response.actionIdentifier
-        await took(action, for: session)
+        let asked = info[Notice.questionKey] as? String
+        await took(response.actionIdentifier, for: session, asked: asked)
+    }
+
+    /// The app came on screen: the inbox shows what waits, and a notice left behind could be
+    /// answered later as if it were a newer question.
+    public func seen() {
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
     }
 
     /// The session a shown notice is about. One the extension could not open in time is shown
@@ -105,26 +117,37 @@ public final class Notices: NSObject, UNUserNotificationCenterDelegate {
         return Notice(sealed: sealed, key: key)?.session
     }
 
-    private func took(_ action: String, for session: String) async {
+    private func took(_ action: String, for session: String, asked: String?) async {
         switch action {
-        case Notice.yes: await answer(session, yes: true)
-        case Notice.no: await answer(session, yes: false)
+        case Notice.yes: await answer(session, asked: asked, yes: true)
+        case Notice.no: await answer(session, asked: asked, yes: false)
         case UNNotificationDefaultActionIdentifier: tapped = session
         default: break
         }
     }
 
     /// Answers `session` from its notice, with the app not on screen: connects, answers only
-    /// if the session still asks, and lets the link go again.
-    private func answer(_ session: String, yes: Bool) async {
+    /// if the session still asks what the notice showed, and lets the link go again. A notice
+    /// shown without its words can't be answered: nobody read the question.
+    private func answer(_ session: String, asked: String?, yes: Bool) async {
+        guard let asked else { return }
         let phone = self.phone ?? Phone()
         let wasResting = !phone.linked
         await phone.wake()
-        if await phone.stillAsks(session) {
+        if await phone.stillAsks(session, asked) {
             await phone.answer(session, yes: yes)
             // Time for the key to leave before the link closes.
             try? await Task.sleep(for: .milliseconds(300))
         }
-        if wasResting { await phone.rest() }
+        // The person may have opened the app meanwhile, and it needs its link.
+        if wasResting, !onScreen { await phone.rest() }
+    }
+
+    private var onScreen: Bool {
+        #if canImport(UIKit)
+            UIApplication.shared.applicationState == .active
+        #else
+            false
+        #endif
     }
 }

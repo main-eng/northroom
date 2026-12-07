@@ -125,7 +125,7 @@ A session:
 }
 ```
 
-`activity` is `needs-you`, `finished`, `working` or `idle`. `agent` and `doing` may be empty.
+`activity` is `needs-you`, `finished`, `working` or `idle`. `agent` and `doing` may be empty. A session that asks the person something has `question`, its first 240 characters, the same words a notice of it carries.
 
 An item in a folder:
 
@@ -310,9 +310,13 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - The device makes a key of 32 random bytes and sends `notify` with it and the address its
   maker gave it (for a phone, Apple's device token as hex; `sandbox` says the token is one of
   Apple's test service). The computer keeps both with the paired device.
-- When a session comes to need the person, or finishes with nobody watching, the computer sends
-  a notice to each paired device that asked and has no link open. A device with a link open
-  shows the sessions itself.
+- When a session comes to need the person, or finishes with nobody watching, and still does
+  four seconds later, the computer sends a notice to each paired device that asked and has no
+  link open. A device with a link open shows the sessions itself; one that closed its link
+  within thirty seconds of the session coming to wait is told all the same. A session back at
+  the same question within a minute of its notice is not told of again.
+- A device that answers a session from a notice answers only when the session's `question` in
+  `sessions` is still the notice's.
 - What the notice says is JSON, sealed with the device's key (ChaCha20-Poly1305: twelve random
   bytes, what they seal, the tag), then base64:
   `{"session":"<id>","name":"…","doing":"…","question":"…","activity":"needs-you"}`, `activity`

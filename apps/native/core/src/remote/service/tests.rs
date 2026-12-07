@@ -1046,9 +1046,11 @@ impl Fixture {
     }
 
     /// The sessions notices are sent of now, each with the token it goes to.
+    /// Each look is five seconds after the last: longer than a notice is held.
     fn noticed(&mut self) -> Vec<(String, String)> {
+        self.now += Duration::from_secs(5);
         self.service
-            .notices(&self.desk)
+            .notices(&self.desk, self.now)
             .into_iter()
             .map(|notice| (notice.about.id, notice.to.token))
             .collect()
@@ -1073,14 +1075,17 @@ fn a_phone_that_is_away_is_sent_a_notice_when_a_session_comes_to_wait() {
     fixture.does("one", Activity::Working);
     fixture.noticed();
     fixture.service.closed(1, &fixture.desk);
-    // Away, it is told once of each session that comes to need the person or finishes.
+    // Away, it is told once of each session that comes to need the person or finishes, when
+    // the session has waited a moment.
     fixture.does("one", Activity::Finished);
     let token = "ab".repeat(32);
+    assert_eq!(fixture.noticed(), []);
     assert_eq!(fixture.noticed(), [("one".to_owned(), token.clone())]);
     assert_eq!(fixture.noticed(), []);
     fixture.does("one", Activity::Working);
     assert_eq!(fixture.noticed(), []);
     fixture.does("one", Activity::NeedsYou);
+    assert_eq!(fixture.noticed(), []);
     assert_eq!(fixture.noticed(), [("one".to_owned(), token.clone())]);
     // An address its maker says is gone is not tried again.
     fixture.service.forget_token(&token);

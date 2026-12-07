@@ -22,6 +22,7 @@ async function env(over: Partial<Env> = {}): Promise<Env> {
     APNS_SANDBOX_KEY: await testKey(),
     APNS_SANDBOX_KEY_ID: "KEY1234567",
     SENDS: { limit: async () => ({ success: true }) },
+    SENDERS: { limit: async () => ({ success: true }) },
     ...over,
   };
 }
@@ -90,6 +91,18 @@ describe("the Worker", () => {
     const response = await worker.fetch(post(body), await env({ SENDS: { limit } }));
     expect(await answer(response)).toEqual({ status: 429, body: { error: "slow-down" } });
     expect(keys).toEqual([token]);
+  });
+
+  it("answers 429 when one address sends too much, whatever tokens it names", async () => {
+    const calls = apple(200);
+    const keys: string[] = [];
+    const limit = async ({ key }: { key: string }) => (keys.push(key), { success: false });
+    const request = post(body);
+    request.headers.set("cf-connecting-ip", "203.0.113.7");
+    const response = await worker.fetch(request, await env({ SENDERS: { limit } }));
+    expect(await answer(response)).toEqual({ status: 429, body: { error: "slow-down" } });
+    expect(keys).toEqual(["203.0.113.7"]);
+    expect(calls).toEqual([]);
   });
 
   it("sends to Apple and passes on its answer, reusing the token it signed", async () => {

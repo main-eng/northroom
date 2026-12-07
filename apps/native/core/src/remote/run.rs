@@ -22,12 +22,17 @@ use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How often connected devices are sent what changed.
 const CHANGES_EVERY: Duration = Duration::from_millis(150);
+/// How often the sessions are looked at for notices: they are held for seconds anyway.
+const NOTICES_EVERY: Duration = Duration::from_secs(1);
+/// The most notices waiting to be sent, and how long one is worth sending.
+const NOTICES_MOST: usize = 32;
+const NOTICE_KEPT: Duration = Duration::from_secs(60);
 /// The longest a pairing link waits for a host that just started to reach its relay, and how
 /// often it looks.
 const RELAY_WAIT: Duration = Duration::from_secs(2);
@@ -795,14 +800,17 @@ fn post(service: &Mutex<Service>, notice: &Notice) {
 
 /// Starts the thread that sends notices, one at a time, so a slow relay never holds up the
 /// devices that are connected. It ends when the link's thread does.
-fn start_posting(service: &Arc<Mutex<Service>>) -> Option<Sender<Notice>> {
-    let (notices, waiting) = std::sync::mpsc::channel::<Notice>();
+fn start_posting(service: &Arc<Mutex<Service>>) -> Option<SyncSender<(Instant, Notice)>> {
+    let (notices, waiting) = std::sync::mpsc::sync_channel::<(Instant, Notice)>(NOTICES_MOST);
     let service = Arc::clone(service);
     std::thread::Builder::new()
         .name("northroom-notices".to_owned())
         .spawn(move || {
-            for notice in waiting {
-                post(&service, &notice);
+            for (made, notice) in waiting {
+                // One that waited behind a slow relay is old news, and is dropped.
+                if made.elapsed() < NOTICE_KEPT {
+                    post(&service, &notice);
+                }
             }
         })
         .ok()
@@ -813,7 +821,7 @@ fn start_posting(service: &Arc<Mutex<Service>>) -> Option<Sender<Notice>> {
 fn notices(service: &Mutex<Service>, desk: &dyn Desk) -> Vec<Notice> {
     let mut service = service.relock();
     if service.takes_notices() {
-        service.notices(desk)
+        service.notices(desk, Instant::now())
     } else {
         Vec::new()
     }
@@ -829,6 +837,7 @@ fn serve(
     desk: &dyn Desk,
 ) {
     let posting = start_posting(service);
+    let mut looked = Instant::now();
     // The loop's own hold on the carriers must not keep them alive: it ends when `Link` drops
     // its one.
     while Arc::strong_count(carriers) > 1 {
@@ -846,9 +855,14 @@ fn serve(
             }
         };
         send(carriers, changed);
+        if looked.elapsed() < NOTICES_EVERY {
+            continue;
+        }
+        looked = Instant::now();
         for notice in notices(service, desk) {
+            // A full line means the relay is not answering: more would only arrive late.
             if let Some(posting) = &posting {
-                let _ = posting.send(notice);
+                let _ = posting.try_send((Instant::now(), notice)).is_ok();
             }
         }
     }

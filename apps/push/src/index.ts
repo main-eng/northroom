@@ -18,6 +18,7 @@ export interface Env {
   APNS_SANDBOX_KEY?: string;
   APNS_SANDBOX_KEY_ID?: string;
   SENDS: RateLimit;
+  SENDERS: RateLimit;
 }
 
 type Keys = { key: string; keyId: string };
@@ -45,8 +46,10 @@ async function send(request: Request, env: Env): Promise<Answer> {
   if (!push) return { status: 400, body: { error: "bad-request" } };
   const keys = readKeys(env, push.sandbox);
   if (!keys) return { status: 503, body: { error: "not-set-up" } };
+  const from = request.headers.get("cf-connecting-ip") ?? "unknown";
+  const sender = await env.SENDERS.limit({ key: from });
   const { success } = await env.SENDS.limit({ key: push.token });
-  if (!success) return { status: 429, body: { error: "slow-down" } };
+  if (!sender.success || !success) return { status: 429, body: { error: "slow-down" } };
   const now = Math.floor(Date.now() / 1000);
   const jwt = await currentJwt(env.APNS_TEAM_ID, keys, now);
   if (jwt === null) return { status: 503, body: { error: "not-set-up" } };

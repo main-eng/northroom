@@ -143,6 +143,8 @@ public final class Phone {
     /// Counts the connections begun. One that ends after a newer was begun changes nothing: an
     /// old one failing must not say the computer can't be reached while the new one holds.
     private var attempt = 0
+    /// Whether this link has sent its sessions yet. Until then the list is the last link's.
+    private var listed = false
     private var listening: Task<Void, Never>?
     private var watching: (session: String, columns: Int, lines: Int)?
     /// Where each file on its way is being written.
@@ -217,7 +219,11 @@ public final class Phone {
 
     public func forget() async {
         // The computer stops sending notices to a phone that has left it.
-        if can.contains("notify") { try? await link?.ask(.notify(token: nil, sandbox: false, key: nil)) }
+        if can.contains("notify"), let link {
+            try? await link.ask(.notify(token: nil, sandbox: false, key: nil))
+            // Time for it to leave before the link closes.
+            try? await Task.sleep(for: .milliseconds(300))
+        }
         NoticeKey.forget()
         await drop()
         keep.forget()
@@ -243,6 +249,7 @@ public final class Phone {
     }
 
     private func drop() async {
+        listed = false
         listening?.cancel()
         listening = nil
         let old = link
@@ -307,16 +314,15 @@ public final class Phone {
         try? await link?.ask(.notify(token: token, sandbox: Notices.sandbox, key: hex))
     }
 
-    /// Whether `session` still needs the person, by the list the computer sends as a link
-    /// opens. A notice can be older than what it asked about.
-    func stillAsks(_ session: String) async -> Bool {
-        for _ in 0..<30 {
-            if let found = sessions.first(where: { $0.id == session }) {
-                return found.activity == .needsYou
-            }
+    /// Whether `session` still asks the person `asked`, by the list the computer sends as a
+    /// link opens. A notice can be older than what it asked about, and an answer to it must not
+    /// go to a later question.
+    func stillAsks(_ session: String, _ asked: String) async -> Bool {
+        for _ in 0..<50 where !listed {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return false
+        guard listed, let found = sessions.first(where: { $0.id == session }) else { return false }
+        return found.activity == .needsYou && (found.question ?? "") == asked
     }
 
     /// The computer refused: the code is spent, or it has forgotten this device.
@@ -342,6 +348,7 @@ public final class Phone {
         switch tell {
         case .sessions(let running):
             sessions = running
+            listed = true
             noteChanges(in: running)
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true

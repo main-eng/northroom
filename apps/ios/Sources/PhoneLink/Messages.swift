@@ -171,6 +171,8 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     public var folder: String
     public var doing: String
     public var agent: String
+    /// What the session asks the person, from a computer that says; absent when it asks nothing.
+    public var question: String?
     public var activity: Activity
 }
 

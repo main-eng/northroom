@@ -209,6 +209,10 @@ pub struct Session {
     pub folder: String,
     pub doing: String,
     pub agent: String,
+    /// What the session asks the person, cut as a notice cuts it, so a device can tell
+    /// whether a notice it shows is still the question.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub question: String,
     /// `needs-you`, `finished`, `working` or `idle`.
     pub activity: &'static str,
 }
@@ -221,6 +225,7 @@ impl Session {
             folder: running.folder.clone(),
             doing: running.doing.clone(),
             agent: running.agent.clone(),
+            question: crate::remote::notice::question(&running.question),
             activity: activity_word(running.activity),
         }
     }

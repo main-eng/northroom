@@ -14,6 +14,9 @@
   // so this is a brake on a runaway sender, not an exact count.
   "ratelimits": [
     { "name": "SENDS", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
+    // And 120 a minute from one address, whatever tokens it names: a made-up token is a new
+    // key to the limit above, and each one would be a signed call to Apple.
+    { "name": "SENDERS", "namespace_id": "1002", "simple": { "limit": 120, "period": 60 } },
   ],
   // The Apple keys are secrets, set by hand. See the README.
 }

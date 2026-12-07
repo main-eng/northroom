@@ -158,14 +158,29 @@ impl Devices {
     /// Keeps where the device with `key` takes notices, or that it takes none.
     pub fn notify(&mut self, key: &Key, notify: Option<Notify>) -> std::io::Result<()> {
         let key = key_hex(key);
-        let Some(device) = self.devices.iter_mut().find(|device| device.key == key) else {
-            return Ok(());
-        };
-        if device.notify == notify {
+        if !self.devices.iter().any(|device| device.key == key) {
             return Ok(());
         }
-        device.notify = notify;
-        self.save()
+        let mut changed = false;
+        for device in &mut self.devices {
+            let wanted = if device.key == key {
+                notify.clone()
+            } else if device.notify.as_ref().map(|n| &n.token) == notify.as_ref().map(|n| &n.token)
+            {
+                // A phone that paired again is a new device with the address it had: the
+                // old one would get every notice twice, sealed with a key the phone threw away.
+                None
+            } else {
+                continue;
+            };
+            changed |= device.notify != wanted;
+            device.notify = wanted;
+        }
+        if changed {
+            self.save()
+        } else {
+            Ok(())
+        }
     }
 
     /// Forgets `token` wherever it is kept: its maker said nothing is there any more.
@@ -237,6 +252,26 @@ mod tests {
         assert_eq!(devices.list()[0].name, "Phone");
         devices.forget(&[1; 32]).unwrap();
         assert!(!devices.is_paired(&[1; 32]));
+    }
+
+    #[test]
+    fn a_phone_that_paired_again_takes_its_address_from_the_device_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut devices = Devices::open(&folder.path().join(FILE), || [7; 32]);
+        devices.pair(&[1; 32], "Was").unwrap();
+        devices.pair(&[2; 32], "Is").unwrap();
+        devices.pair(&[3; 32], "Other").unwrap();
+        let old = Notify::read(&"ab".repeat(32), true, &key_hex(&[5; 32])).unwrap();
+        let new = Notify::read(&"ab".repeat(32), true, &key_hex(&[6; 32])).unwrap();
+        let other = Notify::read(&"cd".repeat(32), true, &key_hex(&[8; 32])).unwrap();
+        devices.notify(&[1; 32], Some(old)).unwrap();
+        devices.notify(&[3; 32], Some(other.clone())).unwrap();
+        devices.notify(&[2; 32], Some(new.clone())).unwrap();
+        let kept: Vec<_> = devices.list().iter().map(|d| d.notify.clone()).collect();
+        assert_eq!(kept, [None, Some(new), Some(other.clone())]);
+        // One that stops taking notices leaves the others as they are.
+        devices.notify(&[2; 32], None).unwrap();
+        assert_eq!(devices.list()[2].notify, Some(other));
     }
 
     #[test]

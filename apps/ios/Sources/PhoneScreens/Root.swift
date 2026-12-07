@@ -32,6 +32,7 @@ public struct Root: View {
                 // The system's own prompt makes the app inactive and active again, so the
                 // connection waits on the lock opening, below, not on this running to its end.
                 if phone.computer == nil { lock.pass() }
+                Notices.shared.seen()
                 if lock.open { await phone.wake() } else { await lock.ask() }
             case .background:
                 lock.close()
