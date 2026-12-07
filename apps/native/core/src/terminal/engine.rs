@@ -723,6 +723,7 @@ impl TappedPty {
         if changes.notification.is_some()
             || changes.activity.is_some()
             || changes.conversation.is_some()
+            || changes.opened.is_some()
             || changes.conversation_folder.is_some()
         {
             self.shared.heard(&changes);

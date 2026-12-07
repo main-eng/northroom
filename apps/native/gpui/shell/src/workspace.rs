@@ -243,6 +243,8 @@ impl Workspace {
     /// Updates everything after the core changes.
     pub fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         news::pump_transport();
+        // A conversation an agent has just opened again shows in the session already in it.
+        northroom_core::sessions::ffi::merge_reopened();
         effects::carry_out_left(self, window, cx);
         self.sync(window, cx);
         self.bar.update(cx, |bar, cx| bar.reload(window, cx));

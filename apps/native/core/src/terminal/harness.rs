@@ -106,6 +106,8 @@ pub fn activity_hook_script() -> String {
         "folder=$(field cwd | tr -d '\\007\\033')",
         "case \"$folder\" in *\\\\*) folder= ;; esac",
         "[ -z \"$session\" ] || printf '\\033]6973;northroom;session=%s\\007' \"$session\" > \"$terminal\" 2>/dev/null",
+        "# The agent has just opened this conversation: one another session already holds is shown there.",
+        "[ \"$1\" != SessionStart ] || [ -z \"$session\" ] || printf '\\033]6973;northroom;opened=%s\\007' \"$session\" > \"$terminal\" 2>/dev/null",
         "[ -z \"$folder\" ] || printf '\\033]6973;northroom;session-dir=%s\\007' \"$folder\" > \"$terminal\" 2>/dev/null",
         "exit 0",
         "",
@@ -411,6 +413,24 @@ mod tests {
             ),
             (Some("s"), Some("/p"))
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_an_agent_that_starts_says_it_has_opened_its_conversation() {
+        let directory = tempfile::tempdir().expect("directory");
+        let input = r#"{"session_id":"s","cwd":"/p","source":"resume"}"#;
+        let said =
+            |event| report_changes(directory.path(), event, input, TerminalContext::Northroom);
+        // As it starts, resumes or clears: what another session may already be in.
+        let started = said("SessionStart");
+        assert_eq!(
+            (started.opened.as_deref(), started.conversation.as_deref()),
+            (Some("s"), Some("s"))
+        );
+        // A turn in it opens nothing, so a session at work is never taken for one just opened.
+        assert_eq!(said("UserPromptSubmit").opened, None);
+        assert_eq!(said("Stop").opened, None);
     }
 
     #[test]

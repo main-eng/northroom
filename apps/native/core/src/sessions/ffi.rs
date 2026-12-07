@@ -191,6 +191,31 @@ pub fn show_listed_session(id: &str) {
     crate::ffi::watch_open_columns();
 }
 
+/// Shows, for each agent that has just opened a conversation another open session is already
+/// in (`/resume` in a new session, or two sessions resuming one at launch), that session, and
+/// ends the one that opened it again: a conversation is open in one session. The one ended has
+/// only just opened it, so nothing said there is lost. Returns whether any was.
+pub fn merge_reopened() -> bool {
+    let sessions = || crate::app().sessions.relock();
+    let opened: Vec<(String, String)> = sessions()
+        .iter()
+        .filter_map(|(id, session)| Some((id.clone(), session.take_opened()?)))
+        .collect();
+    let mut merged = false;
+    for (id, conversation) in opened {
+        let holds = |(other, session): (&String, &crate::terminal::Terminal)| {
+            (*other != id && session.holds_conversation(&conversation)).then(|| other.clone())
+        };
+        let other = sessions().iter().find_map(holds);
+        if let Some(other) = other {
+            show_listed_session(&other);
+            crate::ffi::end_session(&id);
+            merged = true;
+        }
+    }
+    merged
+}
+
 // MARK: Installed agents
 
 /// What the shell's answer starts with on its own line, apart from anything its profile prints.

@@ -730,6 +730,12 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
         if let Some(metadata) = &metadata {
             crate::terminal::transcript::take(metadata, id);
         }
+        // Its agent is still in the conversation it was in at the quit, and says so only at
+        // its next turn: known from now, another session that resumes it is shown this one.
+        let resumed = first.as_deref();
+        if let Some(conversation) = resumed.and_then(crate::terminal::resume::conversation_of) {
+            rejoined.was_in(conversation);
+        }
         return rejoined;
     }
     let launch = match &first {

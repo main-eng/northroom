@@ -176,6 +176,16 @@ pub fn command(
     })
 }
 
+/// The conversation a resume `command` (`command`) names by its id, if it names one.
+pub fn conversation_of(command: &str) -> Option<&str> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let picks = |word: &str| Agent::ALL.iter().any(|&agent| way(agent).by_id == [word]);
+    words
+        .windows(2)
+        .find(|pair| picks(pair[0]) && is_conversation_id(pair[1]))
+        .map(|pair| pair[1])
+}
+
 /// Which of `resumes` may run: all but those resuming the latest conversation of an agent in a
 /// folder another of them shares, since each would take the same one.
 pub fn unclaimed<T>(resumes: Vec<(T, Resume)>) -> Vec<(T, Resume)> {
@@ -342,6 +352,19 @@ mod tests {
         );
         keep_again(support.path(), &"x".repeat(AGAIN_MAX_CHARS + 1)).expect("kept");
         assert_eq!(kept_again(support.path()), None);
+    }
+
+    #[test]
+    fn a_resume_command_names_its_conversation_unless_it_takes_the_latest() {
+        let by_id = command(Agent::Claude, Some("3f2a-c91"), Some("/p/My Work"), &[])
+            .expect("by id")
+            .command;
+        assert_eq!(conversation_of(&by_id), Some("3f2a-c91"));
+        let latest = command(Agent::Claude, None, Some("/p"), &[])
+            .expect("latest")
+            .command;
+        assert_eq!(conversation_of(&latest), None);
+        assert_eq!(conversation_of("claude --resume"), None);
     }
 
     #[test]

@@ -233,6 +233,9 @@ pub struct Changes {
     pub conversation: Option<String>,
     /// The folder the agent runs in, as the hook reported it last: an absolute path.
     pub conversation_folder: Option<String>,
+    /// The conversation the hook said the agent has just opened: as it starts, resumes one
+    /// (`/resume`) or starts another (`/clear`).
+    pub opened: Option<String>,
     /// What the hook said the agent asks the person, last.
     pub asked: Option<Asked>,
     /// What the hook said the agent said as its turn ended, last (`hook_text`).
@@ -353,6 +356,7 @@ const ACTIVITY_OSC: &str = "6973";
 const ACTIVITY_PREFIX: &str = "northroom;activity=";
 const SESSION_PREFIX: &str = "northroom;session=";
 const SESSION_FOLDER_PREFIX: &str = "northroom;session-dir=";
+const OPENED_PREFIX: &str = "northroom;opened=";
 /// A permission the agent asks for: the tool, a semicolon, then what it would run or touch.
 const ALLOW_PREFIX: &str = "northroom;allow=";
 const QUESTION_PREFIX: &str = "northroom;question=";
@@ -412,6 +416,7 @@ fn hook_kind(text: &str) -> &'static str {
         (SAID_PREFIX, "said"),
         (SESSION_PREFIX, "session"),
         (SESSION_FOLDER_PREFIX, "session-dir"),
+        (OPENED_PREFIX, "opened"),
         (ALLOW_PREFIX, "asked"),
         (QUESTION_PREFIX, "asked"),
         (NOTICE_PREFIX, "asked"),
@@ -526,6 +531,11 @@ fn read_hook(text: &str, changes: &mut Changes) {
         .filter(|id| crate::terminal::resume::is_conversation_id(id))
     {
         changes.conversation = Some(id.to_owned());
+    } else if let Some(id) = text
+        .strip_prefix(OPENED_PREFIX)
+        .filter(|id| crate::terminal::resume::is_conversation_id(id))
+    {
+        changes.opened = Some(id.to_owned());
     } else if let Some(folder) = text
         .strip_prefix(SESSION_FOLDER_PREFIX)
         .filter(|folder| folder.starts_with('/') && !folder.chars().any(char::is_control))
@@ -580,6 +590,8 @@ pub struct Session {
     conversation: Option<String>,
     conversation_folder: Option<String>,
     launched: Launched,
+    /// The conversation the agent has just opened, until it is asked for (`take_opened`).
+    opened: Option<String>,
     /// What the program asks the person. Kept only while the session needs them.
     asked: Option<Asked>,
     /// What the agent said as its last turn ended. Kept until another turn ends or it leaves.
@@ -600,6 +612,7 @@ impl Default for Session {
             conversation: None,
             conversation_folder: None,
             launched: Launched::default(),
+            opened: None,
             asked: None,
             said: None,
         }
@@ -651,6 +664,9 @@ impl Session {
         }
         if let Some(folder) = &changes.conversation_folder {
             self.conversation_folder = Some(folder.clone());
+        }
+        if let Some(id) = &changes.opened {
+            self.opened = Some(id.clone());
         }
         let read = self.read(changes);
         if let Some(title) = &changes.title {
@@ -809,6 +825,25 @@ impl Session {
         self.launched = launched;
     }
 
+    /// The conversation the agent opened since this was last asked, once: the moment to see
+    /// whether another session already holds it (`sessions::ffi::merge_reopened`).
+    pub fn take_opened(&mut self) -> Option<String> {
+        self.opened.take()
+    }
+
+    /// Whether the agent running here is in `conversation`.
+    pub fn is_in(&self, conversation: &str) -> bool {
+        !self.ended && self.conversation.as_deref() == Some(conversation)
+    }
+
+    /// Says which conversation the agent is in before its hook next reports: the one it was
+    /// in at the last quit, for a session that ran on while the app was away (ADR-0017).
+    pub fn was_in(&mut self, conversation: &str) {
+        if self.conversation.is_none() {
+            self.conversation = Some(conversation.to_owned());
+        }
+    }
+
     /// What opens the agent's conversation again after a relaunch (`resume::command`): the one
     /// its hook reported, else its folder's latest. The folder the hook reported wins over the
     /// one it was started in. `None` with no agent in the foreground.
@@ -918,6 +953,35 @@ mod tests {
         assert_eq!(changes.title.as_deref(), Some("second title"));
         assert_eq!(changes.asked, Some(Asked::Notice("Look here".to_owned())));
         assert_eq!(fresh.again(), again);
+    }
+
+    #[test]
+    fn a_conversation_just_opened_is_told_once_and_held_until_the_program_ends() {
+        let mut signals = Signals::default();
+        let (mut first, mut second) = (Session::default(), Session::default());
+        // A turn in a conversation reports it, and opens nothing.
+        first.observe(
+            &signals.observe("\u{1b}]6973;northroom;session=3f2a\u{7}"),
+            true,
+        );
+        assert_eq!((first.take_opened(), first.is_in("3f2a")), (None, true));
+        // Another session's agent resumes it: told once, to show the first in its place.
+        let resumed = signals.observe(
+            "\u{1b}]6973;northroom;session=3f2a\u{7}\u{1b}]6973;northroom;opened=3f2a\u{7}",
+        );
+        second.observe(&resumed, true);
+        assert_eq!(second.take_opened().as_deref(), Some("3f2a"));
+        assert_eq!(second.take_opened(), None);
+        // An id that is not one opens nothing.
+        let bad = signals.observe("\u{1b}]6973;northroom;opened=a;rm -rf ~\u{7}");
+        assert_eq!(bad.opened, None);
+        // A session that ran on while the app was away holds what it was in at the quit,
+        // until its hook says otherwise.
+        let mut kept = Session::default();
+        kept.was_in("77b0");
+        assert!(kept.is_in("77b0") && !kept.is_in("3f2a"));
+        first.was_in("77b0");
+        assert!(first.is_in("3f2a"), "what the hook reported stays");
     }
 
     #[test]

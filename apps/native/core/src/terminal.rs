@@ -954,6 +954,21 @@ impl Terminal {
         self.shared.send(bytes);
     }
 
+    /// The conversation the agent opened since this was last asked (`Session::take_opened`).
+    pub fn take_opened(&self) -> Option<String> {
+        self.shared.state.relock().session.take_opened()
+    }
+
+    /// Whether the agent running here is in `conversation` (`Session::is_in`).
+    pub fn holds_conversation(&self, conversation: &str) -> bool {
+        self.shared.state.relock().session.is_in(conversation)
+    }
+
+    /// Says which conversation the agent was in at the last quit (`Session::was_in`).
+    pub fn was_in(&self, conversation: &str) {
+        self.shared.state.relock().session.was_in(conversation);
+    }
+
     /// The command that opens this terminal's agent conversation again after a relaunch
     /// (`activity::Session::resume_command`).
     pub fn resume_command(&self) -> Option<crate::terminal::resume::Resume> {
