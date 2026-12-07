@@ -1,10 +1,10 @@
 import PhoneLink
 import SwiftUI
 
-/// The inbox, as a mailbox. First the sessions that need an answer, which can be given on the
-/// row; then the ones at work; then, newest first, a row for each chat, each session that came to
-/// something and each new file of the folders the person follows. A row not yet opened has a
-/// dot. The pencil starts a chat with the agent.
+/// The inbox. First a card for each session that needs an answer, with what it asks and Yes and
+/// No; then the sessions at work; then, newest first, a row for each chat, each session that came
+/// to something and each new file of the folders the person follows. A row not yet opened has a
+/// dot and a heavier name. The pencil starts a chat with the agent.
 struct InboxScreen: View {
     @Environment(Phone.self) private var phone
     /// The session, chat or file on screen, when one is.
@@ -20,15 +20,19 @@ struct InboxScreen: View {
         NavigationStack(path: $path) {
             List {
                 ForEach(needing) { session in
-                    NeedsRow(session: session) { path.append(session.id) }
+                    NeedsCard(session: session) { path.append(session.id) }
+                        .listRowInsets(EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10))
+                        .listRowSeparator(.hidden)
                 }
                 ForEach(working) { session in
                     Button { path.append(session.id) } label: { WorkingRow(session: session) }
                         .buttonStyle(.plain)
+                        .edgeToEdge()
                 }
                 ForEach(rows) { row in
                     Button { open(row) } label: { label(row) }
                         .buttonStyle(.plain)
+                        .edgeToEdge()
                         .swipeActions {
                             Button("Clear", systemImage: "trash", role: .destructive) { clear(row) }
                         }
@@ -36,7 +40,11 @@ struct InboxScreen: View {
             }
             .listStyle(.plain)
             .overlay { if needing.isEmpty && working.isEmpty && rows.isEmpty { empty } }
+            // The tab says where this is, so the bar has no title; back buttons still read it.
             .navigationTitle("Inbox")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
             .navigationDestination(for: String.self) { SessionScreen(session: $0) }
             // A tapped notice opens its session.
             .task(id: Notices.shared.tapped) {
@@ -51,6 +59,7 @@ struct InboxScreen: View {
             }
             .navigationDestination(for: Place.self) { _ in SessionsScreen() }
             .toolbar {
+                ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) }
                 ToolbarItem(placement: .primaryAction) {
                     Button("New Chat", systemImage: "square.and.pencil") {
                         path.append(phone.newChat())
@@ -187,63 +196,83 @@ struct InboxScreen: View {
     }
 }
 
-/// The frame every row shares: a mark, who it is from and when, what it came to, its first
-/// words, and anything under them.
-private struct RowFrame<Mark: View, Under: View>: View {
+extension View {
+    /// A row whose rule runs the width of the screen; its words keep their own margin.
+    fileprivate func edgeToEdge() -> some View {
+        listRowInsets(EdgeInsets())
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+            .alignmentGuide(.listRowSeparatorTrailing) { $0.width }
+    }
+}
+
+/// The frame every row shares: a mark, what it is called and when, and one line of its words.
+private struct RowFrame<Mark: View>: View {
     let title: String
     let when: String
-    let subject: String
     let words: String
+    /// Whether the name is heavy: a row not yet opened, or a session at work.
+    var heavy = true
     @ViewBuilder let mark: Mark
-    @ViewBuilder let under: Under
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            mark.frame(width: 12, height: 12).padding(.top, 5)
+        HStack(spacing: 10) {
+            mark.frame(width: 10, height: 10)
             VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text(title).font(.headline).lineLimit(1)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title).font(.body.weight(heavy ? .semibold : .regular)).lineLimit(1)
                     Spacer()
-                    Text(when).font(.subheadline).foregroundStyle(.secondary)
+                    Text(when).font(.footnote).foregroundStyle(.secondary)
                 }
-                if !subject.isEmpty { Text(subject).font(.subheadline).lineLimit(1) }
                 if !words.isEmpty {
-                    Text(words).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    Text(words).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
-                under
             }
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
         .contentShape(Rectangle())
     }
 }
 
 /// A session that waits on the person: what it asks, and the answers, given without opening it.
-private struct NeedsRow: View {
+/// A touch anywhere else on the card opens the session.
+private struct NeedsCard: View {
     let session: Session
     let open: () -> Void
     @Environment(Phone.self) private var phone
 
     var body: some View {
-        RowFrame(
-            title: Phone.title(of: session), when: "Now", subject: "Needs you", words: session.doing
-        ) {
-            Circle().fill(.orange).frame(width: 10, height: 10)
-        } under: {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("\(Phone.title(of: session)) needs you")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.orange)
+            if !asks.isEmpty { Text(asks).font(.headline).lineLimit(4) }
             HStack(spacing: 8) {
                 Button { Task { await phone.answer(session.id, yes: true) } } label: {
-                    Text("Yes").frame(maxWidth: .infinity)
+                    Text("Yes").fontWeight(.semibold).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 Button { Task { await phone.answer(session.id, yes: false) } } label: {
-                    Text("No").frame(maxWidth: .infinity)
+                    Text("No").fontWeight(.semibold).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                Button(action: open) { Text("Open").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered)
+                .foregroundStyle(.primary)
             }
-            .padding(.top, 6)
+            .controlSize(.large)
+            .padding(.top, 10)
         }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .accessibilityAction(named: "Open", open)
+    }
+
+    /// What it asks, from a computer that says; otherwise what it says it is doing.
+    private var asks: String {
+        if let question = session.question, !question.isEmpty { return question }
+        return session.doing
     }
 }
 
@@ -252,12 +281,8 @@ private struct WorkingRow: View {
     let session: Session
 
     var body: some View {
-        RowFrame(
-            title: Phone.title(of: session), when: "Working", subject: "", words: session.doing
-        ) {
+        RowFrame(title: Phone.title(of: session), when: "Working", words: session.doing) {
             ProgressView().controlSize(.mini)
-        } under: {
-            EmptyView()
         }
     }
 }
@@ -269,21 +294,19 @@ private struct ChatRow: View {
     var body: some View {
         RowFrame(
             title: chat.turns.first?.asked ?? "", when: chat.at.formatted(.dateTime.hour().minute()),
-            subject: "", words: chat.turns.last?.answer ?? "Thinking…"
+            words: chat.turns.last?.answer ?? "Thinking…", heavy: chat.waiting || !chat.read
         ) {
             if chat.waiting {
                 ProgressView().controlSize(.mini)
             } else {
-                Circle().fill(chat.read ? Color.clear : Color.accentColor).frame(width: 10, height: 10)
+                Circle().fill(chat.read ? Color.clear : Color.accentColor)
             }
-        } under: {
-            EmptyView()
         }
     }
 }
 
-/// One row: a dot while it is unopened or needs the person, who it is from and when, what it
-/// came to, and its first words.
+/// One row: a dot while it is unopened or needs the person, what it is called and when, and
+/// what it came to with its first words.
 private struct InboxRow: View {
     let note: Note
     /// The session the row is for, while it runs.
@@ -291,12 +314,10 @@ private struct InboxRow: View {
 
     var body: some View {
         RowFrame(
-            title: title, when: note.at.formatted(.dateTime.hour().minute()), subject: subject,
-            words: words
+            title: title, when: note.at.formatted(.dateTime.hour().minute()), words: words,
+            heavy: !note.read
         ) {
-            Circle().fill(dot).frame(width: 10, height: 10)
-        } under: {
-            EmptyView()
+            Circle().fill(dot)
         }
     }
 
@@ -315,28 +336,28 @@ private struct InboxRow: View {
     private var title: String {
         switch note.what {
         case .session(_, let name, _, _): name
-        case .file(_, _, let folder): folder.last ?? ""
+        case .file(let name, _, _): name
         }
     }
 
-    private var subject: String {
-        switch note.what {
-        case .file(let name, _, _): return name
-        case .session:
-            guard running != nil else { return "Ended" }
-            switch activity {
-            case .needsYou: return "Needs you"
-            case .finished: return "Finished"
-            case .working: return "Working"
-            default: return "At its prompt"
-            }
-        }
-    }
-
+    /// What a session came to, then what it said; a file's first words, or its folder.
     private var words: String {
-        if let doing = running?.doing, !doing.isEmpty { return doing }
-        if case .session(_, _, _, let doing) = note.what { return doing }
-        return note.preview
+        switch note.what {
+        case .file(_, _, let folder): return note.preview.isEmpty ? folder.last ?? "" : note.preview
+        case .session(_, _, _, let said):
+            let doing = running.map(\.doing).flatMap { $0.isEmpty ? nil : $0 } ?? said
+            return doing.isEmpty ? state : "\(state). \(doing)"
+        }
+    }
+
+    private var state: String {
+        guard running != nil else { return "Ended" }
+        switch activity {
+        case .needsYou: return "Needs you"
+        case .finished: return "Finished"
+        case .working: return "Working"
+        default: return "At its prompt"
+        }
     }
 }
 

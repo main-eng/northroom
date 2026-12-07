@@ -147,7 +147,10 @@ final class InboxTests: XCTestCase {
         ask.tap()
         app.typeText("build the thing")
         app.buttons["Start"].tap()
-        let started = app.staticTexts["build the thing"]
+        // The row's line is what the session came to, then what was asked.
+        let started = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS 'build the thing'")
+        ).firstMatch
         XCTAssertTrue(started.waitForExistence(timeout: 15), "the asked session has a row")
         started.tap()
         let terminal = app.otherElements["Terminal"]
