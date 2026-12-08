@@ -1657,6 +1657,19 @@ impl Workspace {
             if previous.device == device && previous.inode == inode {
                 return Ok(previous.clone());
             }
+            // Another program saved the file by writing a new one over it, as most editors
+            // and agents do: it is the same listed file and keeps its id, so the tab that
+            // shows it stays. A file still in the folder under another name was renamed, and
+            // the id is its own.
+            if !stat.is_dir() && !self.still_beside(previous) {
+                let saved = Record {
+                    device,
+                    inode,
+                    ..previous.clone()
+                };
+                self.records.insert(saved.id.clone(), saved.clone());
+                return Ok(saved);
+            }
             self.records.remove(&previous.id);
         }
         let record = match self.renamed(&device, &inode) {
@@ -1676,6 +1689,27 @@ impl Workspace {
             .insert(path.to_path_buf(), record.id.clone());
         self.records.insert(record.id.clone(), record.clone());
         Ok(record)
+    }
+
+    /// Whether the file `record` was listed as is still in its folder under another name. Read
+    /// only when a path is found holding a different file, which is seldom.
+    fn still_beside(&self, record: &Record) -> bool {
+        if record.device.is_empty() || record.inode.is_empty() {
+            return false;
+        }
+        let Some(folder) = record.path.parent() else {
+            return false;
+        };
+        let Ok(listed) = fs::read_dir(folder) else {
+            return false;
+        };
+        listed.filter_map(Result::ok).any(|entry| {
+            let path = entry.path();
+            fs::symlink_metadata(&path).is_ok_and(|stat| {
+                let (device, inode) = crate::drive::file_stat::identity(&path, &stat);
+                device == record.device && inode == record.inode
+            })
+        })
     }
 
     /// The record for this identity when its known path no longer holds it, meaning the file
@@ -1709,7 +1743,9 @@ impl Workspace {
             .expect("an unused id")
     }
 
-    /// The record for `id`, failing if its file is gone or replaced since listing.
+    /// The record for `id`, failing if its file is gone or replaced since listing. A file
+    /// another program saved over is looked at again first, since it keeps its id (`remember`)
+    /// whether or not its folder has been listed since.
     fn require_record(&mut self, id: &str) -> DriveResult<Record> {
         if id == DRIVE_ROOT_ID {
             let root = self.root.clone();
@@ -1717,7 +1753,15 @@ impl Workspace {
                 .remember(&root)
                 .map_err(|cause| io_error("read", &root, &cause));
         }
-        self.listed_record(id)
+        let found = self.listed_record(id);
+        if found.is_err() {
+            if let Some(path) = self.listed_path(id).map(Path::to_path_buf) {
+                if self.remember(&path).is_ok_and(|record| record.id == id) {
+                    return self.listed_record(id);
+                }
+            }
+        }
+        found
     }
 
     /// The record for listed `id` (not the root), failing if its file is gone or replaced since
@@ -2350,6 +2394,36 @@ mod tests {
                 "shop.sqlite-wal"
             ]
         );
+    }
+
+    #[test]
+    fn a_file_another_program_saved_over_keeps_its_id() {
+        let (root, _metadata, mut workspace) = drive();
+        let first = workspace.all_contents(&Location::ROOT).expect("contents");
+        let id = |entries: &[Entry]| {
+            let notes = entries.iter().find(|entry| entry.title == "notes.txt");
+            notes.expect("notes").id.clone()
+        };
+        let before = id(&first);
+        let path = root.path().join("notes.txt");
+        let identity = |path: &Path| {
+            let stat = fs::symlink_metadata(path).expect("stat");
+            crate::drive::file_stat::identity(path, &stat)
+        };
+        let was = identity(&path);
+
+        // Saved as editors and agents save: a new file written beside it, then put in its place.
+        let staged = root.path().join("notes.txt.tmp");
+        fs::write(&staged, b"saved again").expect("staged");
+        fs::rename(&staged, &path).expect("replace");
+        assert_ne!(identity(&path), was, "the save made a new file");
+
+        // Asked for by its id before its folder is listed again, and after.
+        let found = workspace.path_of(&before).expect("still known");
+        assert_eq!(found.file_name(), path.file_name());
+        let after = workspace.all_contents(&Location::ROOT).expect("contents");
+        assert_eq!(id(&after), before);
+        assert_eq!(after.len(), first.len());
     }
 
     #[test]

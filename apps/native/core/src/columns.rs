@@ -3755,6 +3755,21 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_keeps_a_file_another_program_saved_over() {
+        let (root, _metadata, mut columns) = columns();
+        press(&mut columns, "AGENTS");
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+
+        // Saved as editors and agents save: a new file written beside it, then put in its place.
+        let staged = root.path().join("AGENTS.md.tmp");
+        fs::write(&staged, b"saved again").expect("staged");
+        fs::rename(&staged, root.path().join("AGENTS.md")).expect("replace");
+        columns.refresh().expect("refresh");
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+        assert_eq!(chosen_titles(&columns), ["AGENTS"]);
+    }
+
+    #[test]
     fn refreshing_keeps_the_selection_and_closes_what_has_gone() {
         let (root, _metadata, mut columns) = columns();
         toggle(&mut columns, "Films");
