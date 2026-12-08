@@ -13,6 +13,7 @@ use crate::remote::protocol::{
 };
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row, ROWS_MOST};
+use crate::sessions::history::{Part, Which};
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
 use std::collections::{BTreeSet, HashMap};
@@ -99,6 +100,23 @@ pub trait Desk {
     fn change(&self, _file: &str, _change: &Change) -> Result<(), Why> {
         Err(Why::Value)
     }
+    /// The parts `window` asks for of what was said in `session`; `None` when it has no
+    /// history that can be read.
+    fn history(&self, _session: &str, _window: Which) -> Option<Said> {
+        None
+    }
+}
+
+/// Parts of what was said in a session (`sessions::history`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    /// The conversation they are of, as its agent names it.
+    pub conversation: String,
+    /// The number of the first part.
+    pub from: usize,
+    /// How many parts the history holds now.
+    pub total: usize,
+    pub parts: Vec<Part>,
 }
 
 /// The last piece of a write: what the file was when the device last saw it, if it says.
@@ -301,6 +319,25 @@ fn field_value(text: Option<String>, checked: Option<bool>) -> Option<crate::pdf
         (Some(text), None) => Some(Value::Text(text)),
         (None, Some(checked)) => Some(Value::Checked(checked)),
         _ => None,
+    }
+}
+
+/// What was said in `session`, or that it has no history to read.
+fn history(session: String, window: Which, desk: &dyn Desk) -> Tell {
+    match desk.history(&session, window) {
+        Some(Said {
+            conversation,
+            from,
+            total,
+            parts,
+        }) => Tell::History {
+            session,
+            conversation,
+            from,
+            total,
+            parts,
+        },
+        None => Tell::NoHistory { session },
     }
 }
 
@@ -640,6 +677,19 @@ impl Service {
                 sandbox,
                 key,
             } => self.notify(link, token.zip(key), sandbox),
+            Ask::History {
+                session,
+                before,
+                from,
+                count,
+            } => {
+                let window = Which {
+                    before,
+                    from,
+                    count,
+                };
+                vec![Out::Tell(link, history(session, window, desk))]
+            }
             Ask::End { session } => {
                 desk.end(&session);
                 // The list without it is sent now, not at the next look for changes.

@@ -836,6 +836,16 @@ impl Session {
         !self.ended && self.conversation.as_deref() == Some(conversation)
     }
 
+    /// The agent running here and the conversation its hook says it is in, for reading that
+    /// conversation's history (`sessions::history`). `None` with no agent in the foreground or
+    /// none that reports.
+    pub fn conversation(&self) -> Option<(crate::terminal::agent::Agent, &str)> {
+        if self.ended {
+            return None;
+        }
+        self.agent.zip(self.conversation.as_deref())
+    }
+
     /// Says which conversation the agent is in before its hook next reports: the one it was
     /// in at the last quit, for a session that ran on while the app was away (ADR-0017).
     pub fn was_in(&mut self, conversation: &str) {

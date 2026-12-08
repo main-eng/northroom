@@ -206,7 +206,8 @@ struct PlainText: View {
     }
 }
 
-/// A page (Markdown) to read: headings, lists, quotes, code and paragraphs, a block a line.
+/// A page (Markdown) to read: headings, lists, quotes, code, tables and paragraphs, a block a
+/// line.
 struct PageText: View {
     let text: String
 
@@ -227,13 +228,16 @@ struct PageText: View {
 /// One block of a page.
 enum PageBlock: Equatable {
     case heading(level: Int, String)
-    case bullet(String)
+    /// A list item, and how many lists deep it is (0 for the outermost).
+    case bullet(String, depth: Int)
     /// A numbered item, with its number as written ("2.").
-    case numbered(String, String)
+    case numbered(String, String, depth: Int)
     case quote(String)
     case code(String)
     case rule
     case paragraph(String)
+    /// A table: its rows of cells, the first row its headings.
+    case table([[String]])
 
     /// The page's blocks, top to bottom. Lines of one paragraph join; a fence holds code as
     /// written.
@@ -241,12 +245,21 @@ enum PageBlock: Equatable {
         var blocks: [PageBlock] = []
         var paragraph: [String] = []
         var code: [String]?
+        var table: [[String]] = []
         func endParagraph() {
             if !paragraph.isEmpty { blocks.append(.paragraph(paragraph.joined(separator: " "))) }
             paragraph = []
+            if !table.isEmpty { blocks.append(.table(table)) }
+            table = []
         }
         for line in text.components(separatedBy: "\n") {
-            if line.hasPrefix("```") {
+            if code == nil, let cells = row(line) {
+                if !paragraph.isEmpty { endParagraph() }
+                // The line of dashes under the headings draws nothing.
+                if !cells.allSatisfy({ !$0.isEmpty && $0.allSatisfy { "-: ".contains($0) } }) {
+                    table.append(cells)
+                }
+            } else if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
                 endParagraph()
                 if let fenced = code { blocks.append(.code(fenced.joined(separator: "\n"))) }
                 code = code == nil ? [] : nil
@@ -258,6 +271,7 @@ enum PageBlock: Equatable {
             } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
                 endParagraph()
             } else {
+                if !table.isEmpty { endParagraph() }
                 paragraph.append(line.trimmingCharacters(in: .whitespaces))
             }
         }
@@ -266,19 +280,31 @@ enum PageBlock: Equatable {
         return blocks
     }
 
+    /// The cells of `line` when it is a row of a table: a line between bars.
+    private static func row(_ line: String) -> [String]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("|"), trimmed.hasSuffix("|"), trimmed.count > 1 else { return nil }
+        return trimmed.dropFirst().dropLast().components(separatedBy: "|").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+    }
+
     /// The block `line` is by itself, when it is one.
     private static func single(_ line: String) -> PageBlock? {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
+        // An item two or more spaces in is in the list above it.
+        let depth = min(line.prefix { $0 == " " }.count / 2, 4)
         let marks = trimmed.prefix { $0 == "#" }.count
         if (1...6).contains(marks), trimmed.dropFirst(marks).hasPrefix(" ") {
             return .heading(level: marks, String(trimmed.dropFirst(marks + 1)))
         }
         if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-            return .bullet(String(trimmed.dropFirst(2)))
+            return .bullet(String(trimmed.dropFirst(2)), depth: depth)
         }
         let digits = trimmed.prefix { $0.isNumber }.count
         if digits > 0, trimmed.dropFirst(digits).hasPrefix(". ") {
-            return .numbered(String(trimmed.prefix(digits + 1)), String(trimmed.dropFirst(digits + 2)))
+            return .numbered(
+                String(trimmed.prefix(digits + 1)), String(trimmed.dropFirst(digits + 2)), depth: depth)
         }
         if trimmed.hasPrefix("> ") { return .quote(String(trimmed.dropFirst(2))) }
         if trimmed == "---" || trimmed == "***" { return .rule }
@@ -292,11 +318,33 @@ enum PageBlock: Equatable {
         return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
     }
 
-    /// A list item: its mark, then its text.
-    private static func item(_ mark: String, _ text: String) -> some View {
+    /// A list item: its mark, then its text, set in by how deep its list is.
+    private static func item(_ mark: String, _ text: String, _ depth: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(mark).monospacedDigit()
             Text(inline(text))
+        }
+        .padding(.leading, CGFloat(depth) * 18)
+    }
+
+    /// A table, each column as wide as its widest cell up to a width a phone shows several
+    /// of; one wider than the screen is dragged sideways.
+    private static func grid(_ rows: [[String]]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 6) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { number, cells in
+                    GridRow {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            Text(inline(cell))
+                                .fontWeight(number == 0 ? .semibold : .regular)
+                                .frame(maxWidth: 200, alignment: .leading)
+                        }
+                    }
+                    if number < rows.count - 1 { Divider() }
+                }
+            }
+            .fixedSize()
+            .font(.subheadline)
         }
     }
 
@@ -306,8 +354,8 @@ enum PageBlock: Equatable {
             Text(PageBlock.inline(text))
                 .font(level == 1 ? .title.bold() : level == 2 ? .title2.bold() : .headline)
                 .padding(.top, 6)
-        case .bullet(let text): PageBlock.item("•", text)
-        case .numbered(let number, let text): PageBlock.item(number, text)
+        case .bullet(let text, let depth): PageBlock.item("•", text, depth)
+        case .numbered(let number, let text, let depth): PageBlock.item(number, text, depth)
         case .quote(let text):
             Text(PageBlock.inline(text)).foregroundStyle(.secondary).padding(.leading, 12)
         case .code(let text):
@@ -317,6 +365,7 @@ enum PageBlock: Equatable {
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
         case .rule: Divider()
         case .paragraph(let text): Text(PageBlock.inline(text))
+        case .table(let rows): PageBlock.grid(rows)
         }
     }
 }

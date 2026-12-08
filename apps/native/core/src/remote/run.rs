@@ -12,14 +12,16 @@ use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
 use crate::remote::protocol::{Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
 use crate::remote::screen::Screen;
-use crate::remote::service::{Desk, Ends, Out, Service, Sink};
+use crate::remote::service::{Desk, Ends, Out, Said, Service, Sink};
 use crate::remote::tables::{Head, Row};
+use crate::sessions::history::{Part, Reading, Which};
 use crate::sessions::Running;
 use crate::sheets::layout::Table;
 use crate::terminal::cells::GridSize;
 use crate::terminal::input::Modifiers;
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -78,7 +80,12 @@ struct AppDesk {
     opened: Mutex<Option<Opened>>,
     picture: Mutex<Option<PictureRead>>,
     table: Mutex<Option<TableRead>>,
+    /// The histories devices have asked for, by conversation, each as far as it was read.
+    histories: Mutex<HashMap<String, Reading>>,
 }
+
+/// The most histories kept read. Past it they are all let go, and read again when asked for.
+const HISTORIES_KEPT: usize = 16;
 
 /// The path of the drive's file `file`.
 fn path_of(file: &str) -> Option<PathBuf> {
@@ -341,6 +348,46 @@ impl Desk for AppDesk {
                 None
             }
         }
+    }
+
+    fn history(&self, session: &str, window: Which) -> Option<Said> {
+        // The terminal is asked and let go before any file is read.
+        let (held, said) = {
+            let sessions = crate::app().sessions.relock();
+            let terminal = sessions.get(session)?;
+            (terminal.conversation(), terminal.said())
+        };
+        let read = held.and_then(|(agent, conversation)| {
+            let mut histories = self.histories.relock();
+            if !histories.contains_key(&conversation) {
+                let home = PathBuf::from(std::env::var_os("HOME")?);
+                let reading = Reading::of(agent, &home, &conversation)?;
+                if histories.len() >= HISTORIES_KEPT {
+                    histories.clear();
+                }
+                histories.insert(conversation.clone(), reading);
+            }
+            let reading = histories.get_mut(&conversation)?;
+            reading.catch_up();
+            let (from, parts) = crate::sessions::history::windowed(reading.parts(), window);
+            (!reading.parts().is_empty()).then(|| Said {
+                conversation,
+                from,
+                total: reading.parts().len(),
+                parts: parts.to_vec(),
+            })
+        });
+        // With no history to read, what the agent's own report said last is all of it.
+        read.or_else(|| {
+            let parts = vec![Part::Said { text: said? }];
+            let (from, parts) = crate::sessions::history::windowed(&parts, window);
+            Some(Said {
+                conversation: String::new(),
+                from,
+                total: 1,
+                parts: parts.to_vec(),
+            })
+        })
     }
 
     fn press(&self, session: &str, pressed: Pressed) {

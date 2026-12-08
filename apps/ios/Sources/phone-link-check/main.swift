@@ -14,6 +14,11 @@
 //       held|<path>[|<label>|<value>]                 the text a file holds, or change a line
 //       turn|<path>                                   a quarter turn clockwise
 //       write|<path>|<text>                           the whole of a text file
+//       history|<session>[|<count>[|<before>]]        what was said in the session numbered
+//                                                     <session> in the list printed (from 0)
+//       start                                         a new terminal, listed last
+//       type|<session>|<text>                         type a line into that session
+//       wait|<seconds>
 //     A path is names from the top of the drive with `/` between, as the drive shows them.
 //
 // It prints what the computer says and exits 0 when it was let in.
@@ -43,7 +48,9 @@ do {
     let link = try await Link(secret: key, computer: Computer(invite: invite))
     let host = try await link.greet(code: known ? nil : invite.code, deviceName: "phone-link-check")
     print(known ? "let in by key: \(host)" : "paired with: \(host)")
+    var running: [Session] = []
     if case .sessions(let sessions) = try await link.next() {
+        running = sessions
         print("sessions: \(sessions.count)")
         for session in sessions {
             print("  \(session.activity.rawValue)\t\(session.name)\t\(session.agent)")
@@ -54,7 +61,30 @@ do {
     for change in arguments.dropFirst(3) {
         let parts = change.components(separatedBy: "|")
         print("> \(change)")
-        print("  \(try await made(parts, on: link))")
+        if parts[0] == "history" {
+            print(try await said(parts, in: running, on: link))
+        } else if parts[0] == "start" {
+            try await link.ask(.start())
+            let started: String = try await answer(on: link) { tell in
+                if case .sessions(let sessions) = tell { running = sessions }
+                if case .started(let session) = tell { return session }
+                return nil
+            }
+            // The one started is listed last here, whatever the computer's order.
+            running = running.filter { $0.id != started } + running.filter { $0.id == started }
+            print("  started session \(running.count - 1)")
+        } else if parts[0] == "type", parts.count == 3, let number = Int(parts[1]),
+            running.indices.contains(number)
+        {
+            try await link.ask(.type(session: running[number].id, text: parts[2]))
+            try await Task.sleep(for: .milliseconds(200))
+            try await link.ask(.press(session: running[number].id, key: .enter))
+            print("  typed")
+        } else if parts[0] == "wait", parts.count == 2, let seconds = Double(parts[1]) {
+            try await Task.sleep(for: .seconds(seconds))
+        } else {
+            print("  \(try await made(parts, on: link))")
+        }
     }
     await link.close()
 } catch {
@@ -66,6 +96,31 @@ do {
 func answer<T>(on link: Link, _ wanted: (Tell) -> T?) async throws -> T {
     while true {
         if let found = wanted(try await link.next()) { return found }
+    }
+}
+
+/// What was said in the session a `history` form names, a part a line.
+func said(_ parts: [String], in running: [Session], on link: Link) async throws -> String {
+    let numbers = parts.dropFirst().map { Int($0) }
+    guard let number = numbers.first ?? nil, running.indices.contains(number) else {
+        return "  no such session"
+    }
+    let count = numbers.count > 1 ? numbers[1] ?? 40 : 40
+    let before = numbers.count > 2 ? numbers[2] : nil
+    try await link.ask(.history(session: running[number].id, before: before, count: count))
+    return try await answer(on: link) { tell in
+        switch tell {
+        case .history(_, let conversation, let from, let total, let came):
+            let lines = came.map { part in
+                let words = part.text ?? (part.steps ?? []).joined(separator: "; ")
+                let line = words.split(whereSeparator: \.isNewline).joined(separator: " ")
+                return "  \(part.part)\t\(line.prefix(110))"
+            }
+            let head = "  conversation \(conversation): parts \(from) to \(from + came.count) of \(total)"
+            return ([head] + lines).joined(separator: "\n")
+        case .noHistory: return "  no history"
+        default: return nil
+        }
     }
 }
 

@@ -73,9 +73,36 @@ fn screen_showing(text: &str) -> Screen {
     }
 }
 
+/// What was said in every session a `FakeDesk` runs.
+fn said_parts() -> Vec<Part> {
+    vec![
+        Part::You {
+            text: "Sort them".to_owned(),
+        },
+        Part::Did {
+            steps: vec!["Read money.db".to_owned()],
+        },
+        Part::Said {
+            text: "Sorted 41.".to_owned(),
+        },
+    ]
+}
+
 impl Desk for FakeDesk {
     fn sessions(&self) -> Vec<Running> {
         self.running.borrow().clone()
+    }
+
+    fn history(&self, session: &str, window: Which) -> Option<Said> {
+        self.shows.borrow().get(session)?;
+        let all = said_parts();
+        let (from, parts) = crate::sessions::history::windowed(&all, window);
+        Some(Said {
+            conversation: "c1".to_owned(),
+            from,
+            total: all.len(),
+            parts: parts.to_vec(),
+        })
     }
 
     fn start(&self, folder: Option<&str>) -> Option<String> {
@@ -935,7 +962,7 @@ fn a_file_is_written_piece_by_piece_and_answered_after_the_last() {
 fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
-    assert!(told.ends_with(r#""can":["end","start-in","write","change","notify"]}"#));
+    assert!(told.ends_with(r#""can":["end","start-in","write","change","notify","history"]}"#));
 }
 
 #[test]
@@ -1109,4 +1136,62 @@ fn a_phone_stops_taking_notices_and_a_token_that_is_none_is_not_kept() {
         [Out::Tell(1, Tell::Notifying { on: false })]
     );
     assert!(!fixture.service.takes_notices());
+}
+
+#[test]
+fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_so() {
+    let mut fixture = fixture(&[("one", Activity::Finished)]);
+    fixture.paired(1);
+    let told = |from, parts: &[Part]| {
+        [Out::Tell(
+            1,
+            Tell::History {
+                session: "one".to_owned(),
+                conversation: "c1".to_owned(),
+                from,
+                total: 3,
+                parts: parts.to_vec(),
+            },
+        )]
+    };
+    let all = said_parts();
+    // The newest, the ones before a part, and the ones from a part on.
+    assert_eq!(
+        fixture.ask(1, r#"{"type":"history","session":"one","count":2}"#),
+        told(1, &all[1..])
+    );
+    assert_eq!(
+        fixture.ask(
+            1,
+            r#"{"type":"history","session":"one","before":1,"count":2}"#
+        ),
+        told(0, &all[..1])
+    );
+    assert_eq!(
+        fixture.ask(
+            1,
+            r#"{"type":"history","session":"one","from":2,"count":50}"#
+        ),
+        told(2, &all[2..])
+    );
+    assert_eq!(
+        fixture.ask(1, r#"{"type":"history","session":"gone","count":2}"#),
+        [Out::Tell(
+            1,
+            Tell::NoHistory {
+                session: "gone".to_owned()
+            }
+        )]
+    );
+    // As a device reads it.
+    let Out::Tell(_, tell) = &told(1, &all[1..])[0] else {
+        panic!("a tell");
+    };
+    assert_eq!(
+        String::from_utf8(tell.encoded()).unwrap(),
+        concat!(
+            r#"{"type":"history","session":"one","conversation":"c1","from":1,"total":3,"#,
+            r#""parts":[{"part":"did","steps":["Read money.db"]},{"part":"said","text":"Sorted 41."}]}"#
+        )
+    );
 }

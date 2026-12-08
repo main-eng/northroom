@@ -68,7 +68,7 @@ struct ChatScreen: View {
 }
 
 /// One message. An answer's bold, slanted and code words are shown as such.
-private struct Bubble: View {
+struct Bubble: View {
     let text: String
     let mine: Bool
 

@@ -7,6 +7,7 @@ use crate::remote::change::{Field, Why};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
+use crate::sessions::history::Part;
 use crate::sessions::Running;
 use crate::terminal::activity::Activity;
 use crate::terminal::input::Key;
@@ -173,6 +174,18 @@ pub enum Ask {
         #[serde(default)]
         clockwise: bool,
     },
+    /// What was said in `session`, as its agent's own history tells it: up to `count` parts
+    /// from part `from` on, else the ones just before part `before`, else the newest. Answered
+    /// with `history`, or `no-history` when the session has none that can be read, which leaves
+    /// its terminal to show. Only for a computer whose `can` lists `history`.
+    History {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<usize>,
+        count: usize,
+    },
     /// Send this device a notice, while it is not connected, when a session comes to need the
     /// person or finishes: to `token`, the address its maker gave it, sealed with `key`. With
     /// no `token` it takes none from now on. Answered with `notifying`.
@@ -187,7 +200,7 @@ pub enum Ask {
 }
 
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
-pub const CAN: &[&str] = &["end", "start-in", "write", "change", "notify"];
+pub const CAN: &[&str] = &["end", "start-in", "write", "change", "notify", "history"];
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -465,6 +478,19 @@ pub enum Tell {
     },
     /// `file` took the change a device asked for, and was written.
     Changed { file: String },
+    /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
+    /// history holds now. `conversation` names the conversation they are of: after a session
+    /// starts another, the parts count from 0 again.
+    History {
+        session: String,
+        conversation: String,
+        from: usize,
+        total: usize,
+        parts: Vec<Part>,
+    },
+    /// `session` has no history that can be read: it runs no agent, its agent keeps none
+    /// known here, or nothing has been said yet.
+    NoHistory { session: String },
     /// `file` did not take the change, and is as it was. `why` is `value` (the file cannot
     /// hold that there, or says it already), `formula` (a formula that reads the cell cannot
     /// be worked out here), `formula-cell` (a formula works the cell out), `same-length` (the

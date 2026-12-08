@@ -2,11 +2,13 @@ import CoreText
 import PhoneLink
 import SwiftUI
 
-/// One session: its terminal under the system's navigation bar, over a field to write it a
+/// One session's terminal under the system's navigation bar, over a field to write it a
 /// message. The keys a phone's keyboard lacks are in the bar's menu. A drag moves through
 /// earlier output.
-struct SessionScreen: View {
+struct TerminalScreen: View {
     let session: String
+    /// Shows what was said in the session in the terminal's place, when that can be read.
+    var conversation: (() -> Void)?
     @Environment(Phone.self) private var phone
     @Environment(\.dismiss) private var dismiss
     /// The keyboard types straight into the terminal, a key at a time, in place of the field.
@@ -64,7 +66,12 @@ struct SessionScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
-        .toolbar { Menu { keys } label: { Label("Keys", systemImage: "keyboard") } }
+        .toolbar {
+            if let conversation {
+                Button("Conversation", systemImage: "text.bubble", action: conversation)
+            }
+            Menu { keys } label: { Label("Keys", systemImage: "keyboard") }
+        }
         // The bar, the field and the status bar dress for the terminal's ground, not the phone's.
         #if os(iOS)
             .toolbarColorScheme(dark ? .dark : .light, for: .navigationBar)

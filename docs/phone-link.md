@@ -79,6 +79,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"set-held","file":"<id>","text":"…"}` | Make the file hold `text` in that text's place, the rest of the file as it was. |
 | `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn. |
 | `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
+| `{"type":"history","session":"<id>","count":40}` | Ask what was said in a session (see What was said in a session): its newest `count` parts (at most 100), or with `"before":<part>` the ones just before that part, or with `"from":<part>` the ones from that part on. Answered with `history` or `no-history`. Only for a computer whose `can` lists `history`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -87,12 +88,14 @@ read, is answered with `refused` and the link closes.
 
 | Message                                                                                                                 | Meaning                                                                                                                                                                                                                                                                                                                                                |
 | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write","change"]}` | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them.                                                                                                                                                                           |
+| `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write","change","history"]}` | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them.                                                                                                                                                                           |
 | `{"type":"refused","why":"not-paired"}`                                                                                 | The device may not, and the link closes. `why` is `not-paired`, `wrong-code` or `not-understood`.                                                                                                                                                                                                                                                      |
 | `{"type":"sessions","sessions":[…]}`                                                                                    | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                                                                                                                                                                                                                   |
 | `{"type":"screen","session":"<id>","screen":{…}}`                                                                       | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                                                                                                                                                                                                             |
 | `{"type":"gone","session":"<id>"}`                                                                                      | The watched session ended.                                                                                                                                                                                                                                                                                                                             |
 | `{"type":"notifying","on":true}` | Whether this device is sent notices from now on, after its `notify`. |
+| `{"type":"history","session":"<id>","conversation":"…","from":12,"total":52,"parts":[…]}` | Parts of what was said in a session, oldest first, from part `from` of the `total` its history holds now. |
+| `{"type":"no-history","session":"<id>"}` | The session has no history that can be read. Its terminal is what there is to show. |
 | `{"type":"started","session":"<id>"}`                                                                                   | The session a `start` made. It is in the `sessions` sent just before.                                                                                                                                                                                                                                                                                  |
 | `{"type":"written","file":"<id>","size":<bytes>,"changed":<ms>}`                                                        | The file took every piece of a `write`, and is this size, written at this time (milliseconds since 1970).                                                                                                                                                                                                                                              |
 | `{"type":"kept","file":"<id>","size":<bytes>,"changed":<ms>}`                                                           | The file was not as a `write` said it `was`: it is left as it is, which is this.                                                                                                                                                                                                                                                                       |
@@ -247,6 +250,46 @@ back: a device sets what was there before.
 - Any other text file is read with `read` and written whole with `write`, with `was` so a
   newer version on the computer is not written over.
 
+## What was said in a session
+
+A terminal fitted to a phone is hard to read. Where a session's agent keeps a history of its
+conversation, the computer reads it and a device can show what was said in the terminal's
+place: what the person asked, what the agent answered, and what it did between.
+
+```json
+{ "part": "you", "text": "Sort the new transactions" }
+{ "part": "did", "steps": ["Read money.db", "Sync the bank"] }
+{ "part": "said", "text": "Sorted 41 new transactions.\n\n| Date | Payee |\n|---|---|\n…" }
+```
+
+- `you` is what the person typed. `said` is what the agent answered, as it wrote it: Markdown.
+  `did` is what the agent did between its words, a step a line, each at most 160 characters:
+  what the agent said the step was for when it said, else the tool and the file, command or
+  search it was used on. A device skips a part of a kind it does not know.
+- Parts are numbered from 0 in the order they happened. `from` is the number of the first part
+  sent and `total` how many there are now. An answer holds at most 100 parts and about 1 MiB of
+  them: asked for from a part on, the later ones wait; else the earlier ones do.
+- The newest part may still grow: steps are added to a `did` while the agent works. A device
+  that has parts asks again with `from` set to its last part's number, and takes what comes in
+  place of that part and after it.
+- `conversation` names the conversation the parts are of, as its agent does. When a session
+  starts another conversation the numbers begin again at 0, and a device that sees the name
+  change lets go of the parts it has.
+- The computer does not say when a history grows. A device asks again while the session is
+  `working`, and when its `activity` changes.
+- What a device types still goes into the session's terminal (`type`, `press`), and what the
+  session asks is in its `question`.
+
+`no-history` is the answer for a shell, for an agent whose history the computer has no reader
+for, and for a session in which nothing has been said yet. Northroom reads Claude Code's
+history. When that can't be read but Claude Code reported what it said as its last turn
+ended, the answer is that alone: one `said` part, the first 1,200 characters of it, with an
+empty `conversation`.
+
+A history is the agent's own file, in a form its maker does not document and may change. The
+computer only reads it, passes over what it can't read, and answers `no-history` when it
+reads as nothing, so a device falls back to the terminal.
+
 ## Following a session from another computer
 
 A phone draws the screen it is sent (`watch`). A computer has a terminal of its own, so it
@@ -340,4 +383,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   typing shows the newest output again. A full-screen program gets the scroll as its own wheel
   or arrow keys.
 - A folder is listed when asked; the computer does not say when it changes.
+- A session's history has only words: a picture the person pasted and what a tool answered
+  are left out. An agent started by another agent is not in it.
+- Claude Code's history is looked for under `~/.claude`; one kept elsewhere
+  (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.

@@ -964,6 +964,13 @@ impl Terminal {
         self.shared.state.relock().session.is_in(conversation)
     }
 
+    /// The agent running here and the conversation it is in (`Session::conversation`).
+    pub fn conversation(&self) -> Option<(crate::terminal::agent::Agent, String)> {
+        let state = self.shared.state.relock();
+        let (agent, conversation) = state.session.conversation()?;
+        Some((agent, conversation.to_owned()))
+    }
+
     /// Says which conversation the agent was in at the last quit (`Session::was_in`).
     pub fn was_in(&self, conversation: &str) {
         self.shared.state.relock().session.was_in(conversation);

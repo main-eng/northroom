@@ -47,6 +47,10 @@ public enum Ask: Equatable, Sendable {
     /// Says where this device takes notices while it is not connected: at `token`, the address
     /// Apple gave it, sealed with `key` (32 bytes as hex). With no token it takes none.
     case notify(token: String?, sandbox: Bool, key: String?)
+    /// Asks what was said in `session`: up to `count` parts from part `from` on, else the ones
+    /// just before part `before`, else the newest. Only of a computer whose `can` lists
+    /// `history`.
+    case history(session: String, before: Int? = nil, from: Int? = nil, count: Int)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -105,6 +109,11 @@ public enum Ask: Equatable, Sendable {
             notify["token"] = token
             notify["key"] = key
             fields = notify
+        case .history(let session, let before, let from, let count):
+            var history: [String: Any] = ["type": "history", "session": session, "count": count]
+            history["before"] = before
+            history["from"] = from
+            fields = history
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -313,6 +322,60 @@ public struct Screen: Codable, Equatable, Sendable {
     public var cursor: [Int]?
 }
 
+/// One part of what was said in a session, in the order it happened. `part` is `you` (what
+/// the person asked), `said` (what the agent answered, as Markdown) or `did` (what it did
+/// between, a step a line). A part of a kind this version does not know reads as nothing said.
+public struct Part: Decodable, Equatable, Sendable {
+    public var part: String
+    public var text: String?
+    public var steps: [String]?
+
+    public init(part: String, text: String? = nil, steps: [String]? = nil) {
+        self.part = part
+        self.text = text
+        self.steps = steps
+    }
+}
+
+/// What has come of one session's history: the parts numbered `from` on, of the `total` the
+/// computer holds. The computer sends a window at a time; each is joined to what is here.
+public struct Conversation: Equatable, Sendable {
+    public private(set) var conversation: String
+    public private(set) var from: Int
+    public private(set) var total: Int
+    public private(set) var parts: [Part]
+
+    public init(conversation: String, from: Int, total: Int, parts: [Part]) {
+        self.conversation = conversation
+        self.from = from
+        self.total = total
+        self.parts = parts
+    }
+
+    /// The number after the last part here.
+    public var end: Int { from + parts.count }
+
+    /// Joins a window the computer sent. One that ends where these begin goes before them;
+    /// one that begins among these or at their end takes the place of what it covers, since
+    /// the newest part may have grown; any other takes the place of everything, and so does
+    /// any window of another conversation or of a history shorter than these.
+    public mutating func take(conversation: String, from: Int, total: Int, parts came: [Part]) {
+        defer { self.total = total }
+        guard conversation == self.conversation, total >= end else {
+            self = Conversation(conversation: conversation, from: from, total: total, parts: came)
+            return
+        }
+        if from + came.count == self.from {
+            parts = came + parts
+            self.from = from
+        } else if from >= self.from, from <= end {
+            parts = Array(parts.prefix(from - self.from)) + came
+        } else {
+            self = Conversation(conversation: conversation, from: from, total: total, parts: came)
+        }
+    }
+}
+
 /// What the computer tells this device.
 public enum Tell: Equatable, Sendable {
     /// `can` lists the messages the computer takes beyond the first set.
@@ -361,6 +424,11 @@ public enum Tell: Equatable, Sendable {
     case written(file: String, Stamp)
     /// `file` was not as a write said it was, and is kept as it is, which is this.
     case kept(file: String, Stamp)
+    /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
+    /// history holds now, and the conversation they are of.
+    case history(session: String, conversation: String, from: Int, total: Int, [Part])
+    /// `session` has no history that can be read: its terminal is what there is to show.
+    case noHistory(session: String)
 
     private struct Wire: Decodable {
         var type: String
@@ -393,6 +461,9 @@ public enum Tell: Equatable, Sendable {
         var run: String?
         var labelled: Bool?
         var changed: Int?
+        var conversation: String?
+        var total: Int?
+        var parts: [Part]?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
@@ -439,6 +510,11 @@ public enum Tell: Equatable, Sendable {
         case ("no-table", _, _):
             guard let file = wire.file else { return nil }
             self = .noTable(file: file)
+        case ("history", let session?, _):
+            self = .history(
+                session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,
+                total: wire.total ?? 0, wire.parts ?? [])
+        case ("no-history", let session?, _): self = .noHistory(session: session)
         default:
             guard let change = Tell.change(wire) else { return nil }
             self = change

@@ -8,6 +8,7 @@ Sources/PhoneLink/         reading a pairing link, the messages, the connection 
 Sources/PhoneScreens/      the screens: scan, inbox, chat, sessions, one session, files
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
+Tests/PhoneScreensTests/   a page's Markdown read as blocks
 App/                       the app itself: its entry and the `northroom://` link it opens
 UITests/                   the whole app against a running Northroom
 Northroom.xcodeproj        builds App and UITests; the rest is the Swift package

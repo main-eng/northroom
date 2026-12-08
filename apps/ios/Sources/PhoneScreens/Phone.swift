@@ -115,6 +115,12 @@ public final class Phone {
     public private(set) var pairing = false
     /// The messages the computer takes beyond the first set (`welcome`'s `can`).
     public private(set) var can: Set<String> = []
+    /// What has come of each session's history, by session.
+    public private(set) var conversations: [String: Conversation] = [:]
+    /// The sessions the computer said have no history to read: their terminals show.
+    public private(set) var unread: Set<String> = []
+    /// The parts of a history one ask is for.
+    private static let historyParts = 40
     /// What is being typed over now: a cell, a run, a field or what a file holds.
     public internal(set) var typing: Typing?
     /// The fields of a PDF's form on each page that is on screen.
@@ -246,6 +252,8 @@ public final class Phone {
         arrivingPictures = [:]
         watching = nil
         screen = nil
+        conversations = [:]
+        unread = []
     }
 
     private func drop() async {
@@ -405,7 +413,64 @@ public final class Phone {
             let key = SheetKey(file: file, sheet: sheet)
             for (offset, row) in came.enumerated() { rows[key, default: [:]][from + offset] = row }
         case .noTable(let file): tabled[file] = .notTable
+        case .history(let session, let conversation, let from, let total, let parts):
+            unread.remove(session)
+            if var known = conversations[session], known.conversation == conversation {
+                known.take(conversation: conversation, from: from, total: total, parts: parts)
+                conversations[session] = known
+            } else if conversations[session] != nil {
+                // The session is in another conversation now: its newest parts are asked for.
+                conversations[session] = nil
+                send(.history(session: session, count: Phone.historyParts))
+            } else {
+                conversations[session] = Conversation(
+                    conversation: conversation, from: from, total: total, parts: parts)
+            }
+        case .noHistory(let session):
+            conversations[session] = nil
+            unread.insert(session)
         default: takeChange(tell)
+        }
+    }
+
+    // MARK: What was said in a session
+
+    /// Whether the computer says what was said in a session.
+    public var readsHistory: Bool { can.contains("history") }
+
+    /// Asks what was said in `session`: the newest parts, or with some here already, the last
+    /// of them (it may have grown) and what came since.
+    public func readHistory(of session: String) async {
+        guard readsHistory else { return }
+        if let known = conversations[session], !known.parts.isEmpty {
+            try? await link?.ask(
+                .history(session: session, from: known.end - 1, count: Phone.historyParts))
+        } else {
+            try? await link?.ask(.history(session: session, count: Phone.historyParts))
+        }
+    }
+
+    /// Asks for the parts before the ones here.
+    public func readEarlier(of session: String) async {
+        guard let known = conversations[session], known.from > 0 else { return }
+        try? await link?.ask(
+            .history(session: session, before: known.from, count: Phone.historyParts))
+    }
+
+    /// Asks again whether `session` has a history, as its screen opens: one with none when it
+    /// was last asked may have one now.
+    public func openHistory(of session: String) async {
+        unread.remove(session)
+        await readHistory(of: session)
+    }
+
+    /// Sends `session` a message: the text, then Enter. The history is read again soon after,
+    /// when the message is in it.
+    public func say(_ message: String, in session: String) {
+        say(message, to: session)
+        Task {
+            try? await Task.sleep(for: .milliseconds(800))
+            await readHistory(of: session)
         }
     }
 

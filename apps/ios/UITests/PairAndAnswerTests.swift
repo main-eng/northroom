@@ -377,3 +377,78 @@ final class NoticeTests: XCTestCase {
         add(shot)
     }
 }
+
+/// A session whose agent keeps a history shows as a conversation, with its terminal a button
+/// away.
+///
+/// Needs what `PairAndAnswerTests` needs, and as `TEST_RUNNER_NR_AGENT_COMMAND` a command that
+/// runs in a terminal as an agent whose history the computer can read.
+final class ConversationTests: XCTestCase {
+    @MainActor
+    func testASessionWithAHistoryShowsAsAConversation() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let command = given["NR_AGENT_COMMAND"]
+        else { throw XCTSkip("no pairing link or agent command given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+
+        // A new terminal has nothing said in it yet: it shows as a terminal.
+        app.buttons["Inbox"].tap()
+        more(in: app).tap()
+        app.buttons["All Sessions"].tap()
+        app.buttons["New Terminal"].tap()
+        let terminal = app.otherElements["Terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "a session with no history is a terminal")
+        terminal.tap()
+        app.typeText(command + "\n")
+        sleep(4)
+        keep("1 terminal")
+
+        // Opened again with its agent running, it shows what was said.
+        app.navigationBars.buttons.firstMatch.tap()
+        let session = app.cells.firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        // Each run of steps is one line; the last is the one before the agent's last words.
+        let steps = app.buttons.matching(identifier: "Steps").firstMatch
+        XCTAssertTrue(steps.waitForExistence(timeout: 10), "its history shows as a conversation")
+        sleep(1)
+        keep("2 conversation")
+        let lines = app.buttons.matching(identifier: "Steps")
+        lines.element(boundBy: lines.count - 1).tap()
+        sleep(1)
+        keep("3 steps")
+
+        app.buttons["Terminal"].tap()
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10), "the terminal is a button away")
+        sleep(2)
+        keep("4 terminal")
+        app.buttons["Conversation"].tap()
+        XCTAssertTrue(steps.waitForExistence(timeout: 10), "and the conversation a button back")
+
+        // What is written under the conversation is typed into the session itself.
+        let field = app.textFields["Message"].exists ? app.textFields["Message"] : app.textViews["Message"]
+        field.tap()
+        app.typeText("Groceries for all three")
+        app.buttons["Send"].tap()
+        sleep(2)
+        app.buttons["Terminal"].tap()
+        XCTAssertTrue(terminal.waitForExistence(timeout: 10))
+        sleep(2)
+        keep("5 typed")
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

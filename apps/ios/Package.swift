@@ -33,5 +33,6 @@ let package = Package(
         .executableTarget(name: "phone-link-check", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneLinkTests", dependencies: ["PhoneLink"]),
         .testTarget(name: "PhoneNoticeTests", dependencies: ["PhoneNotice"]),
+        .testTarget(name: "PhoneScreensTests", dependencies: ["PhoneScreens"]),
     ]
 )

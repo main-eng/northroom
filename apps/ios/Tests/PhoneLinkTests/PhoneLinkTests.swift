@@ -206,4 +206,65 @@ struct PhoneLinkTests {
         #expect(Detail.details(of: "just words\n") == nil)
         #expect(Detail.details(of: "") == nil)
     }
+
+    @Test func aSessionsHistoryIsAskedForAWindowAtATime() {
+        #expect(
+            text(.history(session: "s1", count: 40))
+                == #"{"count":40,"session":"s1","type":"history"}"#)
+        #expect(
+            text(.history(session: "s1", before: 12, count: 40))
+                == #"{"before":12,"count":40,"session":"s1","type":"history"}"#)
+        #expect(
+            text(.history(session: "s1", from: 51, count: 40))
+                == #"{"count":40,"from":51,"session":"s1","type":"history"}"#)
+    }
+
+    @Test func aSessionsHistoryIsReadAsItsParts() throws {
+        let told = Data(
+            (#"{"type":"history","session":"s1","conversation":"c1","from":1,"total":3,"parts":["#
+                + #"{"part":"did","steps":["Read money.db"]},{"part":"said","text":"Sorted 41."},"#
+                + #"{"part":"sang","verse":2}]}"#).utf8)
+        #expect(
+            Tell(told)
+                == .history(
+                    session: "s1", conversation: "c1", from: 1, total: 3,
+                    [
+                        Part(part: "did", steps: ["Read money.db"]),
+                        Part(part: "said", text: "Sorted 41."),
+                        Part(part: "sang"),
+                    ]))
+        #expect(
+            Tell(Data(#"{"type":"no-history","session":"s1"}"#.utf8)) == .noHistory(session: "s1"))
+    }
+
+    @Test func windowsOfAHistoryJoinIntoOneConversation() {
+        func parts(_ numbers: ClosedRange<Int>) -> [Part] {
+            numbers.map { Part(part: "said", text: String($0)) }
+        }
+        var said = Conversation(conversation: "c1", from: 6, total: 10, parts: parts(6...9))
+        // The last part again, grown, and what came since.
+        said.take(
+            conversation: "c1", from: 9, total: 12,
+            parts: [Part(part: "said", text: "9 and more")] + parts(10...11))
+        #expect(said.from == 6)
+        #expect(said.total == 12)
+        #expect(said.parts.map(\.text) == ["6", "7", "8", "9 and more", "10", "11"])
+        // The ones before.
+        said.take(conversation: "c1", from: 2, total: 12, parts: parts(2...5))
+        #expect(said.from == 2)
+        #expect(said.parts.count == 10)
+        #expect(said.parts.first?.text == "2")
+        // Nothing new.
+        said.take(conversation: "c1", from: 11, total: 12, parts: parts(11...11))
+        #expect(said.parts.count == 10)
+        // A window that does not meet what is here, another conversation, and a history that
+        // is shorter than what is here each take the place of everything.
+        said.take(conversation: "c1", from: 40, total: 50, parts: parts(40...49))
+        #expect((said.from, said.parts.count) == (40, 10))
+        said.take(conversation: "c2", from: 0, total: 1, parts: parts(0...0))
+        #expect((said.conversation, said.end) == ("c2", 1))
+        said = Conversation(conversation: "c1", from: 6, total: 10, parts: parts(6...9))
+        said.take(conversation: "c1", from: 0, total: 2, parts: parts(0...1))
+        #expect((said.from, said.parts.count, said.total) == (0, 2, 2))
+    }
 }
