@@ -34,8 +34,6 @@ struct ChatScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             MessageField(prompt: "Message", text: $message, focused: $writing, send: send)
                 .disabled(talk?.waiting ?? false)
-                .padding(.horizontal, 12).padding(.vertical, 8)
-                .background(.bar)
         }
         .navigationTitle(talk?.turns.isEmpty ?? true ? "New Chat" : "Chat")
         #if os(iOS)
@@ -75,11 +73,11 @@ struct Bubble: View {
     var body: some View {
         Text(shown)
             .textSelection(.enabled)
-            .padding(.horizontal, 14).padding(.vertical, 9)
+            .padding(.horizontal, 16).padding(.vertical, 11)
             .foregroundStyle(mine ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
             .background(
-                mine ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary),
-                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                mine ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Color.bubble),
+                in: .bubble
             )
             .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
             .padding(mine ? .leading : .trailing, 44)
@@ -103,14 +101,15 @@ private struct Thinking: View {
             Text("Thinking").foregroundStyle(.secondary)
         }
         .font(.subheadline)
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .background(.bubble, in: .bubble)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("Thinking")
     }
 }
 
-/// A line to write and the button that sends it, as Messages has them.
+/// A line to write, in one pill of glass that floats over what is above it. The button that
+/// sends it is inside the pill, and there only once something is written.
 struct MessageField: View {
     let prompt: String
     @Binding var text: String
@@ -118,18 +117,49 @@ struct MessageField: View {
     let send: () -> Void
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 6) {
             TextField(prompt, text: $text, axis: .vertical)
                 .lineLimit(1...5)
                 .focused(focused)
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(.vertical, 14)
                 .accessibilityIdentifier(prompt)
-            Button(action: send) {
-                Image(systemName: "arrow.up.circle.fill").font(.title)
+            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
+                }
+                .padding(.bottom, 7)
+                .accessibilityLabel("Send")
             }
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Send")
+        }
+        .padding(.leading, 20).padding(.trailing, 8)
+        .glass(in: RoundedRectangle(cornerRadius: 25, style: .continuous))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+}
+
+extension Shape where Self == RoundedRectangle {
+    /// The shape of a message.
+    static var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
+}
+
+extension ShapeStyle where Self == Color {
+    /// What a message that is not the person's is filled with: a step off the background.
+    static var bubble: Color {
+        #if os(iOS)
+            Color(uiColor: .secondarySystemBackground)
+        #else
+            Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+}
+
+extension View {
+    /// Glass in a shape where the system has it, and its material where it does not.
+    @ViewBuilder func glass(in shape: some Shape) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape)
         }
     }
 }
@@ -147,8 +177,6 @@ struct ReportScreen: View {
         FileScreen(item: report.item)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MessageField(prompt: "Ask about this", text: $message, focused: $writing, send: send)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(.bar)
             }
     }
 

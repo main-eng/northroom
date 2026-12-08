@@ -436,12 +436,13 @@ final class ConversationTests: XCTestCase {
         let field = app.textFields["Message"].exists ? app.textFields["Message"] : app.textViews["Message"]
         field.tap()
         app.typeText("Groceries for all three")
+        keep("5 writing")
         app.buttons["Send"].tap()
         sleep(2)
         app.buttons["Terminal"].tap()
         XCTAssertTrue(terminal.waitForExistence(timeout: 10))
         sleep(2)
-        keep("5 typed")
+        keep("6 typed")
     }
 
     @MainActor

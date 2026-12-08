@@ -55,9 +55,9 @@ struct SessionScreen: View {
     }
 }
 
-/// What was said in a session: what the person asked on the right, what the agent answered as
-/// a page, and what it did between folded to a line. Under it, a field that types into the
-/// session itself.
+/// What was said in a session, as messages are shown: what the person asked on the right, what
+/// the agent answered on the left as a page in a bubble, and what it did between folded to a
+/// line. Over the bottom of it floats a field that types into the session itself.
 struct ConversationScreen: View {
     let session: String
     /// Shows the session's terminal in this screen's place.
@@ -71,7 +71,7 @@ struct ConversationScreen: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if said.from > 0 {
                         Button("Earlier") {
                             held = said.from
@@ -95,12 +95,10 @@ struct ConversationScreen: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 8) {
+            VStack(spacing: 0) {
                 if activity == .needsYou { asked }
                 MessageField(prompt: "Message", text: $message, focused: $writing, send: send)
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.bar)
         }
         .navigationTitle(running?.name ?? "")
         #if os(iOS)
@@ -144,7 +142,11 @@ struct ConversationScreen: View {
                 .buttonStyle(.bordered)
             }
             .controlSize(.large)
+            .buttonBorderShape(.capsule)
         }
+        .padding(14)
+        .glass(in: .bubble)
+        .padding(.horizontal, 12)
     }
 
     private func send() {
@@ -169,8 +171,11 @@ private struct PartView: View {
                 }
             }
             .textSelection(.enabled)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .background(.bubble, in: .bubble)
             .frame(maxWidth: .infinity, alignment: .leading)
-        case "did": Steps(steps: part.steps ?? [])
+            .padding(.trailing, 24)
+        case "did": Steps(steps: part.steps ?? []).padding(.horizontal, 8)
         default: EmptyView()
         }
     }
@@ -220,6 +225,7 @@ private struct Working: View {
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
         .accessibilityIdentifier("Working")
     }
 }
