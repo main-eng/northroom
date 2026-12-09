@@ -234,50 +234,67 @@ fn claude_line(line: &serde_json::Value, parts: &mut Vec<Part>) {
     let Some(content) = line.pointer("/message/content") else {
         return;
     };
-    let kind_of = |block: &Value| block.get("type").and_then(Value::as_str).map(str::to_owned);
     match line.get("type").and_then(Value::as_str) {
         Some("user") => {
-            let origin = line.pointer("/origin/kind").and_then(Value::as_str);
-            if origin.is_some_and(|origin| origin != "human") {
-                return;
-            }
-            let text = match content {
-                Value::String(text) => text.clone(),
-                Value::Array(blocks) => blocks
-                    .iter()
-                    .filter(|block| kind_of(block).as_deref() == Some("text"))
-                    .filter_map(|block| block.get("text")?.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-                _ => return,
-            };
-            // What Claude Code wrote in the person's place is in tags or brackets of its own.
-            let written = text.trim_start();
-            if written.starts_with('<') || written.starts_with("[Request interrupted") {
-                return;
-            }
-            if let Some(text) = said(&text) {
+            if let Some(text) = typed(line, content) {
                 parts.push(Part::You { text });
             }
         }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
-                match kind_of(block).as_deref() {
-                    Some("text") => {
-                        let text = block.get("text").and_then(Value::as_str);
-                        if let Some(text) = text.and_then(said) {
-                            parts.push(Part::Said { text });
-                        }
-                    }
-                    Some("tool_use") => {
-                        let tool = block.get("name").and_then(Value::as_str).unwrap_or("");
-                        let input = block.get("input").unwrap_or(&Value::Null);
-                        if !tool.is_empty() {
-                            did(parts, step(tool, input));
-                        }
-                    }
-                    _ => {}
-                }
+                agent_block(block, parts);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What kind of block of a line's content `block` is.
+fn kind_of(block: &serde_json::Value) -> Option<&str> {
+    block.get("type").and_then(serde_json::Value::as_str)
+}
+
+/// What the person typed, from a `user` line whose content is `content`: none when the line is
+/// what a tool answered or what Claude Code wrote in the person's place.
+fn typed(line: &serde_json::Value, content: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    let origin = line.pointer("/origin/kind").and_then(Value::as_str);
+    if origin.is_some_and(|origin| origin != "human") {
+        return None;
+    }
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| kind_of(block) == Some("text"))
+            .filter_map(|block| block.get("text")?.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        _ => return None,
+    };
+    // What Claude Code wrote in the person's place is in tags or brackets of its own.
+    let written = text.trim_start();
+    if written.starts_with('<') || written.starts_with("[Request interrupted") {
+        return None;
+    }
+    said(&text)
+}
+
+/// One block of an `assistant` line: `text` is what the agent said and `tool_use` a step.
+fn agent_block(block: &serde_json::Value, parts: &mut Vec<Part>) {
+    use serde_json::Value;
+    match kind_of(block) {
+        Some("text") => {
+            let text = block.get("text").and_then(Value::as_str);
+            if let Some(text) = text.and_then(said) {
+                parts.push(Part::Said { text });
+            }
+        }
+        Some("tool_use") => {
+            let tool = block.get("name").and_then(Value::as_str).unwrap_or("");
+            let input = block.get("input").unwrap_or(&Value::Null);
+            if !tool.is_empty() {
+                did(parts, step(tool, input));
             }
         }
         _ => {}

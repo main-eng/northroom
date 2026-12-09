@@ -893,25 +893,33 @@ fn serve(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        let changed = {
-            let mut service = service.relock();
-            if service.is_linked() {
-                service.changes(desk)
-            } else {
-                Vec::new()
-            }
-        };
-        send(carriers, changed);
+        send(carriers, changes(service, desk));
         if looked.elapsed() < NOTICES_EVERY {
             continue;
         }
         looked = Instant::now();
-        for notice in notices(service, desk) {
-            // A full line means the relay is not answering: more would only arrive late.
-            if let Some(posting) = &posting {
-                let _ = posting.try_send((Instant::now(), notice)).is_ok();
-            }
-        }
+        hand_on(posting.as_ref(), notices(service, desk));
+    }
+}
+
+/// What changed for the devices connected now: nothing while none is.
+fn changes(service: &Mutex<Service>, desk: &dyn Desk) -> Vec<Out> {
+    let mut service = service.relock();
+    if service.is_linked() {
+        service.changes(desk)
+    } else {
+        Vec::new()
+    }
+}
+
+/// Hands `notices` to the thread that posts them, when there is one.
+fn hand_on(posting: Option<&SyncSender<(Instant, Notice)>>, notices: Vec<Notice>) {
+    let Some(posting) = posting else {
+        return;
+    };
+    for notice in notices {
+        // A full line means the relay is not answering: more would only arrive late.
+        let _ = posting.try_send((Instant::now(), notice)).is_ok();
     }
 }
 
