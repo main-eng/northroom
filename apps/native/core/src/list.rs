@@ -153,11 +153,11 @@ pub fn list_row_layout(depth: u32) -> RowLayout {
     }
 }
 
-/// A row of the sessions list: its mark 10 pt in, then the name, with its close button at the
-/// end.
-pub fn session_row_layout() -> RowLayout {
+/// A row of the sessions list in a sidebar `width` wide: its mark 10 pt in, then the name, with
+/// its close button 23 pt before the right edge, however wide the sidebar is dragged.
+pub fn session_row_layout(width: f64) -> RowLayout {
     RowLayout {
-        caret: 217.0,
+        caret: width - 23.0,
         icon: 10.0,
         name: 40.0,
         rename: 36.0,
@@ -237,8 +237,14 @@ mod tests {
 
     #[test]
     fn a_session_row_is_as_tall_as_a_tree_row() {
-        assert_eq!(session_row_layout().height, list_row_layout(0).height);
-        assert_eq!(session_row_layout().rename, 36.0);
+        assert_eq!(session_row_layout(240.0).height, list_row_layout(0).height);
+        assert_eq!(session_row_layout(240.0).rename, 36.0);
+    }
+
+    #[test]
+    fn a_session_rows_close_button_keeps_to_the_right_edge() {
+        assert_eq!(session_row_layout(240.0).caret, 217.0);
+        assert_eq!(session_row_layout(420.0).caret, 397.0);
     }
 
     #[test]

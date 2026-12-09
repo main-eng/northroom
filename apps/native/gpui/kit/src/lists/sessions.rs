@@ -33,7 +33,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled, Task,
     Window, canvas, div, prelude::*,
 };
-use northroom_core::ffi::{NrFileKind, nr_session_row_layout};
+use northroom_core::ffi::{NrFileKind, NrRowLayout, nr_session_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
@@ -188,7 +188,7 @@ impl Sessions {
     /// The square of row `row`'s X, where a folder's row has its caret.
     fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let at = self.row_frame(view, row);
-        let caret = nr_session_row_layout().caret as f32;
+        let caret = layout_of(view).caret as f32;
         frame(
             f32::from(at.origin.x) + caret + 6.0 - close::SIDE / 2.0,
             f32::from(at.origin.y) + (f32::from(at.size.height) - close::SIDE) / 2.0,
@@ -395,10 +395,10 @@ impl Sessions {
         };
         let at = self.row_frame(view, row);
         let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
-        let layout = nr_session_row_layout();
+        let layout = layout_of(view);
         let (name, caret) = (layout.name as f32, layout.caret as f32);
         if shown.kind == Kind::Heading {
-            paint_heading(window, cx, shown, left, top);
+            paint_heading(window, cx, shown, view, left, top);
             return;
         }
         let bar = frame(
@@ -497,10 +497,23 @@ impl Sessions {
     }
 }
 
-/// Draws a heading row's words, small and muted, from the row's `left` and `top`. The heading
-/// over the sessions that need the person is in their mark's colour, the one worth seeing first.
-fn paint_heading(window: &mut Window, cx: &mut App, shown: &Row, left: f32, top: f32) {
-    let layout = nr_session_row_layout();
+/// The layout of a row of the list at `view`, as wide as the sidebar.
+fn layout_of(view: Bounds<Pixels>) -> NrRowLayout {
+    nr_session_row_layout(f64::from(f32::from(view.size.width)))
+}
+
+/// Draws a heading row's words, small and muted, from the row's `left` and `top` in the list at
+/// `view`. The heading over the sessions that need the person is in their mark's colour, the one
+/// worth seeing first.
+fn paint_heading(
+    window: &mut Window,
+    cx: &mut App,
+    shown: &Row,
+    view: Bounds<Pixels>,
+    left: f32,
+    top: f32,
+) {
+    let layout = layout_of(view);
     let face = Face::sans(11.0, 500.0);
     let calls = Activity::numbered(shown.activity) == Some(Activity::NeedsYou);
     let ink = color(if calls {
