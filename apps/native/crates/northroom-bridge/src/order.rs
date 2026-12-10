@@ -31,7 +31,9 @@ pub enum Order {
 }
 
 impl Order {
-    /// The order as the line that says it, its end included.
+    /// The order as the line that says it, its end included. A line end comes first too, so
+    /// that keys which reached the terminal before it (a phone's, which mean nothing to the
+    /// bridge) are a line of their own, passed over, and not the start of this one.
     pub fn line(&self) -> String {
         let said = match self {
             Self::Say { text, files } => json!({ "say": { "text": text, "files": files } }),
@@ -42,7 +44,7 @@ impl Order {
             Self::Mode(mode) => json!({ "mode": mode }),
             Self::Stop => json!({ "stop": true }),
         };
-        format!("{said}\n")
+        format!("\n{said}\n")
     }
 
     /// The order `line` says. `None` for a line that says none: anything else that reaches the
@@ -118,8 +120,9 @@ mod tests {
         ];
         for order in orders {
             let line = order.line();
-            // One line, however many the words said have.
-            assert_eq!(line.matches('\n').count(), 1, "{line}");
+            // One line, however many the words said have, with a line end either side.
+            assert!(line.starts_with('\n') && line.ends_with('\n'), "{line}");
+            assert_eq!(line.trim().matches('\n').count(), 0, "{line}");
             assert_eq!(Order::read(&line), Some(order));
         }
     }

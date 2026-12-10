@@ -280,7 +280,8 @@ impl Passing<'_> {
 }
 
 /// Ends the agent's program when it has not ended itself, notes how it ended, and says on
-/// the terminal what went wrong when the conversation failed. The bridge's status.
+/// the terminal that it ended by itself or what went wrong when the conversation failed. The
+/// bridge's status.
 fn ended(
     mut child: Child,
     by_itself: bool,
@@ -295,12 +296,26 @@ fn ended(
     log.note(&json!({ "ended": status }));
     tty::report("activity=finished");
     match (by_itself, failed) {
-        (true, _) => status.unwrap_or(1),
+        // An agent that goes while the conversation is open leaves a shell's prompt in its
+        // place: the terminal says why.
+        (true, _) => {
+            eprintln!("{name} ended{}.", how(status));
+            status.unwrap_or(1)
+        }
         (false, Some(why)) => {
             eprintln!("{name}: {why}");
             1
         }
         (false, None) => 0,
+    }
+}
+
+/// How a program that ended with `status` did, as the words after "ended".
+fn how(status: Option<i32>) -> String {
+    match status {
+        Some(0) => String::new(),
+        Some(code) => format!(" with status {code}"),
+        None => " before it was done".to_owned(),
     }
 }
 
