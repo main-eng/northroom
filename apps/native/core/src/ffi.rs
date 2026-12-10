@@ -2762,8 +2762,9 @@ fn source_text(path: &Path) -> Option<String> {
 /// contacts and events are text; a photograph or a workbook is not.
 pub(crate) fn opened_as_text() -> Option<bool> {
     use crate::workspace::{read_file, text_form, FileRead, TextForm};
-    if let Some(session) = session_in_front() {
-        return crate::sessions::conversation::shows_terminal(&session);
+    // A session's two faces are one view (`session_as_terminal`).
+    if session_in_front().is_some() {
+        return None;
     }
     let (id, title, path) = opened_file()?;
     if SHOWN_AS_TEXT.relock().contains(&id) {
@@ -2773,6 +2774,14 @@ pub(crate) fn opened_as_text() -> Option<bool> {
         && text_form(&title) != TextForm::Table
         && crate::deck::Kind::of_name(&title).is_none();
     (!plain && source_text(&path).is_some()).then_some(false)
+}
+
+/// Whether the session in front shows its terminal and not its conversation. `None` when no
+/// session is in front or it has only its terminal (`sessions::conversation::shows`). One
+/// screen draws both faces, so which one shows is no part of what the open file is shown as
+/// (`opened_as_text`): the screen is not made again when the session turns over.
+pub(crate) fn session_as_terminal() -> Option<bool> {
+    crate::sessions::conversation::shows_terminal(&session_in_front()?)
 }
 
 /// The session the window shows, when it shows one: of sessions tiled together, the one with

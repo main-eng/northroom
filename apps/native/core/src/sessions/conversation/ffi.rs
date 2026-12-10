@@ -48,18 +48,22 @@ pub struct Conversation {
 
 /// What the terminal on screen as `number` shows in place of its grid, in a view `width` ×
 /// `height` whose scroller says `wanted` (`Conversation::offset` as last told, moved by the
-/// person's scrolling since). `None` when it shows its terminal: the person has not asked for
-/// the conversation (`flip`), or there is none to read, or nothing was said in it yet.
+/// person's scrolling since). `None` when it shows its terminal (`shows`): there is no
+/// conversation to read or nothing was said in it yet, its agent asks the person something,
+/// or the person turned it over (`flip`).
 pub fn conversation_shown(
     number: u64,
     (width, height): (f64, f64),
     wanted: f64,
 ) -> Option<Conversation> {
-    let Some((held, working)) = screen::wanted(number) else {
+    let Some((held, shows, working)) = screen::wanted(number) else {
         screen::forget(number);
         return None;
     };
     screen::stir();
+    if !shows {
+        return None;
+    }
     screen::with(number, held, |shown| {
         let showing = shown.show((width, height), wanted, working)?;
         let none = PartShown {

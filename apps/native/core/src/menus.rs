@@ -323,11 +323,14 @@ pub struct BarState<'a> {
     /// The sidebar is hidden.
     pub sidebar_hidden: bool,
     /// The open file is text with a view of its own, shown as its text (`true`) or in that
-    /// view (`false`); `None` for any other file.
+    /// view (`false`); `None` for any other file. A session with a conversation to show is
+    /// one, its terminal the text.
     pub shown_as_text: Option<bool>,
     /// Whether that text is what the file says about itself (a sound's tags, a font's names),
     /// which its view shows as a form and the menu calls its details.
     pub text_is_details: bool,
+    /// Whether that text is a session's terminal, which the menu calls by its name.
+    pub text_is_terminal: bool,
     /// The open file is a picture or a film that can be turned (`turn::Turns`).
     pub turns: bool,
     /// The paired phones, each its key and the name it gave, for the item that forgets one.
@@ -405,6 +408,20 @@ pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT
 
 /// Finder's shortcut for showing hidden files, also listed in the command palette.
 pub const HIDDEN_FILES_KEYS: Shortcut = Shortcut::with('.', COMMAND | SHIFT);
+
+/// The key of the words for the command that shows the open file another way: what it would
+/// show, or hide when that is what shows now.
+fn other_view_words(state: &BarState) -> Key {
+    let shown = state.shown_as_text == Some(true);
+    match (shown, state.text_is_terminal, state.text_is_details) {
+        (true, true, _) => key::MENU_HIDE_TERMINAL,
+        (false, true, _) => key::MENU_SHOW_TERMINAL,
+        (true, false, true) => key::MENU_HIDE_DETAILS,
+        (false, false, true) => key::MENU_SHOW_DETAILS,
+        (true, false, false) => key::MENU_HIDE_SOURCE,
+        (false, false, false) => key::MENU_SHOW_SOURCE,
+    }
+}
 
 /// The menu bar. The sidebar item says what it does next, and is enabled while a folder shows.
 /// The update item shows the update's status and is disabled while one is in progress.
@@ -509,19 +526,9 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 .chain([
                     Entry::separator(),
                     Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
-                    Entry::item(
-                        "source",
-                        say(
-                            match (state.shown_as_text == Some(true), state.text_is_details) {
-                                (true, true) => key::MENU_HIDE_DETAILS,
-                                (false, true) => key::MENU_SHOW_DETAILS,
-                                (true, false) => key::MENU_HIDE_SOURCE,
-                                (false, false) => key::MENU_SHOW_SOURCE,
-                            },
-                        ),
-                    )
-                    .keys(SOURCE_KEYS)
-                    .enabled(state.shown_as_text.is_some()),
+                    Entry::item("source", say(other_view_words(&state)))
+                        .keys(SOURCE_KEYS)
+                        .enabled(state.shown_as_text.is_some()),
                     Entry::item("turn-left", say(key::MENU_TURN_LEFT))
                         .keys(TURN_LEFT_KEYS)
                         .enabled(state.turns),
@@ -1606,6 +1613,7 @@ mod tests {
         sidebar_hidden: false,
         shown_as_text: None,
         text_is_details: false,
+        text_is_terminal: false,
         turns: false,
         phones: &[],
         language: "en",
@@ -1649,6 +1657,26 @@ mod tests {
         assert_eq!(Shortcut::with('f', COMMAND | CONTROL).text(), "⌘⌃F");
         assert_eq!(Shortcut::with(DELETE_KEY, 0).text(), "Del");
         assert_eq!(Shortcut::command('d').text(), "⌘D");
+    }
+
+    #[test]
+    fn the_command_that_shows_a_file_another_way_names_what_it_shows_or_hides() {
+        let named = |shown_as_text, text_is_details, text_is_terminal| {
+            let bar = menu_bar(BarState {
+                shown_as_text,
+                text_is_details,
+                text_is_terminal,
+                ..STATE
+            });
+            titles(&bar[2])[3].clone()
+        };
+        assert_eq!(named(Some(false), false, false), "Show Source");
+        assert_eq!(named(Some(true), false, false), "Hide Source");
+        assert_eq!(named(Some(false), true, false), "Show Details");
+        assert_eq!(named(Some(true), true, false), "Hide Details");
+        // A session shown as its conversation, and one shown as its terminal.
+        assert_eq!(named(Some(false), false, true), "Show Terminal");
+        assert_eq!(named(Some(true), false, true), "Hide Terminal");
     }
 
     #[test]

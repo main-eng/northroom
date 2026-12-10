@@ -9,6 +9,7 @@
 
 use super::layout::{column, lay_out, working_line};
 use super::readings::Read;
+use super::shows::{Chosen, Face, Known};
 use super::view::View;
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
@@ -18,7 +19,7 @@ use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
 use crate::text::typeset;
 use crate::Relock;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
@@ -76,8 +77,10 @@ pub(super) struct Showing<'a> {
 /// One conversation on screen, in place of the terminal its session runs in.
 pub(super) struct OnScreen {
     held: Held,
-    /// Its history as far as it is read, once the reading thread has found it.
+    /// Its history as far as it is read, once the reading thread has found it, and whether
+    /// something is said in it, as the reading thread last saw.
     reading: Option<Read>,
+    said: bool,
     pub view: View,
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
@@ -100,6 +103,7 @@ impl OnScreen {
         Self {
             held,
             reading: None,
+            said: false,
             view: View::led(LEAD),
             lent: BTreeMap::new(),
             working: None,
@@ -225,52 +229,74 @@ fn unless_read(reading: &Read) -> Option<MutexGuard<'_, Reading>> {
     }
 }
 
-// MARK: Which sessions show as a conversation
+// MARK: Which face a session shows
 
-/// The sessions the person has shown as a conversation, by id, until the app quits.
-static AS_CONVERSATION: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// What the person chose for each session they turned over (`shows::Chosen`), by id, until
+/// the app quits.
+static CHOSEN: Mutex<BTreeMap<String, Chosen>> = Mutex::new(BTreeMap::new());
 
-/// The conversation session `id`'s agent is in, when its history is on this computer.
-fn held_by(id: &str) -> Option<Held> {
+/// The conversation session `id`'s agent is in, when its history is on this computer, and
+/// whether the agent asks the person something.
+fn held_by(id: &str) -> Option<(Held, bool)> {
     let sessions = app().sessions.relock();
     let terminal = sessions.get(id)?;
-    terminal
+    let held = terminal
         .runs_here()
         .then(|| terminal.conversation())
-        .flatten()
+        .flatten()?;
+    Some((held, terminal.activity() == Activity::NeedsYou))
 }
 
-/// Whether session `id` is shown as its terminal and not as a conversation. `None` when it has
-/// no conversation to show: no agent runs in it, or one whose conversation is not known, or
-/// it runs on another computer.
+/// What is known of session `id` for the face it shows. `None` when its agent is in no
+/// conversation that is known.
+fn known(id: &str) -> Option<Known> {
+    let (held, asks) = held_by(id)?;
+    let said = on_screen()
+        .values()
+        .any(|shown| shown.held == held && shown.said);
+    Some(Known { said, asks })
+}
+
+/// What the person chose for session `id`, as it stands while the session asks or not
+/// (`Chosen::settled`).
+fn chosen(id: &str, asks: bool) -> Chosen {
+    let mut all = CHOSEN.relock();
+    let Some(chosen) = all.get_mut(id) else {
+        return Chosen::default();
+    };
+    *chosen = chosen.settled(asks);
+    *chosen
+}
+
+/// Whether session `id` shows its terminal and not its conversation (`shows`). `None` when it
+/// has only its terminal: no agent runs in it, or one whose conversation is not known or not
+/// read here, or nothing was said in it yet.
 pub(crate) fn shows_terminal(id: &str) -> Option<bool> {
-    held_by(id)?;
-    Some(!AS_CONVERSATION.relock().contains(id))
+    let known = known(id).filter(|known| known.said)?;
+    Some(chosen(id, known.asks).shows(known) == Face::Terminal)
 }
 
-/// Shows session `id` as a conversation, or as its terminal again. False when it has only the
+/// Turns session `id` over, to its other face (`Chosen::turned`). False when it has only its
 /// terminal (`shows_terminal`).
 pub(crate) fn flip(id: &str) -> bool {
-    let Some(terminal) = shows_terminal(id) else {
+    let turned = known(id).and_then(|known| chosen(id, known.asks).turned(known));
+    let Some(turned) = turned else {
         return false;
     };
-    let mut shown = AS_CONVERSATION.relock();
-    if terminal {
-        shown.insert(id.to_owned());
-    } else {
-        shown.remove(id);
-    }
+    CHOSEN.relock().insert(id.to_owned(), turned);
     true
 }
 
-/// The conversation the terminal on screen as `number` shows in its place, and whether its
-/// agent is working. `None` when it shows as a terminal.
-pub(super) fn wanted(number: u64) -> Option<(Held, bool)> {
+/// The conversation of the agent in the terminal on screen as `number`, whether it shows in
+/// the terminal's place (`shows`), and whether the agent is working. `None` when its agent is
+/// in no conversation that is known. The conversation is on screen from then on, whichever
+/// face shows: it is kept read, which is how it is known that something was said in it.
+pub(super) fn wanted(number: u64) -> Option<(Held, bool, bool)> {
     let id = app().shown_terminals.relock().file(number)?.to_owned();
-    if !AS_CONVERSATION.relock().contains(&id) {
-        return None;
-    }
-    Some((held_by(&id)?, works(number)))
+    let (held, asks) = held_by(&id)?;
+    let said = with(number, held.clone(), |shown| shown.said);
+    let face = chosen(&id, asks).shows(Known { said, asks });
+    Some((held, face == Face::Conversation, works(number)))
 }
 
 fn works(number: u64) -> bool {
@@ -353,14 +379,17 @@ fn catch_all_up() -> bool {
 /// yet, and reads what was written to it since. True while it is to be caught up again.
 fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
     let reading = reading.or_else(|| begin(held));
-    let grew = reading.as_ref().is_some_and(grows);
+    let mut grew = reading.as_ref().is_some_and(grows);
+    let said = reading.as_ref().is_some_and(says);
     let working = works(number);
     let now = Instant::now();
     let lively = shown(number, |shown| {
         if shown.held != *held {
             return true;
         }
-        shown.reading = reading;
+        // A history another view had already read grows by nothing and still says something.
+        grew |= said != shown.said;
+        (shown.reading, shown.said) = (reading, said);
         if working {
             shown.lively_until = now + LINGER;
         }
@@ -375,6 +404,11 @@ fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
 fn begin((agent, conversation): &Held) -> Option<Read> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     app().conversations.reading(*agent, &home, conversation)
+}
+
+/// Whether something is said in `reading`'s history as far as it is read.
+fn says(reading: &Read) -> bool {
+    !reading.relock().parts().is_empty()
 }
 
 /// Reads what was written to `reading`'s history since it was last read. True when that added
