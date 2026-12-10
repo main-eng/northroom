@@ -4,7 +4,8 @@
 //! while its agent asks the person something, since the agent's own dialog is where that is
 //! answered. The person turns either over with the View menu's command, and what they chose
 //! holds: for the terminal, until they turn it back; for the conversation under a question,
-//! until the question is answered.
+//! until the question is answered. A command of the agent's own, begun with `/`, is typed and
+//! picked from in the terminal, which shows until the person next says something.
 
 /// A session's face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,14 +32,28 @@ pub struct Chosen {
     terminal: bool,
     /// The conversation, under the question the agent asks now.
     reads_on: bool,
+    /// The terminal, for a command of the agent's own the person began: the moment of the
+    /// conversation it was begun at (`settled`).
+    command: Option<u64>,
 }
 
 impl Chosen {
-    /// The choice as it stands for a session that asks or not: one made under a question ends
-    /// with the question.
-    pub fn settled(self, asks: bool) -> Self {
+    /// The choice as it stands for a session that asks or not, at `moment` of its
+    /// conversation, which is another once the person says something more or the agent is in
+    /// another conversation: one made under a question ends with the question, and a command
+    /// with its moment.
+    pub fn settled(self, asks: bool, moment: u64) -> Self {
         Self {
             reads_on: self.reads_on && asks,
+            command: self.command.filter(|begun| *begun == moment),
+            ..self
+        }
+    }
+
+    /// The choice once the person begins a command of the agent's own at `moment`.
+    pub fn commanding(self, moment: u64) -> Self {
+        Self {
+            command: Some(moment),
             ..self
         }
     }
@@ -47,6 +62,7 @@ impl Chosen {
     pub fn shows(self, known: Known) -> Face {
         let conversation = match known {
             Known { said: false, .. } => false,
+            _ if self.command.is_some() => false,
             Known { asks: true, .. } => self.reads_on,
             Known { asks: false, .. } => !self.terminal,
         };
@@ -60,7 +76,12 @@ impl Chosen {
     /// The choice after the person turns the session over. `None` when it has only its
     /// terminal to show.
     pub fn turned(self, known: Known) -> Option<Self> {
-        known.said.then_some(if known.asks {
+        known.said.then_some(if self.command.is_some() {
+            Self {
+                command: None,
+                ..self
+            }
+        } else if known.asks {
             Self {
                 reads_on: !self.reads_on,
                 ..self
@@ -118,8 +139,8 @@ mod tests {
         let turned = Chosen::default().turned(SAID).expect("two faces");
         assert_eq!(turned.shows(SAID), Face::Terminal);
         // It asks and is answered: the terminal still, as the person chose.
-        assert_eq!(turned.settled(true).shows(ASKS), Face::Terminal);
-        assert_eq!(turned.settled(false).shows(SAID), Face::Terminal);
+        assert_eq!(turned.settled(true, 0).shows(ASKS), Face::Terminal);
+        assert_eq!(turned.settled(false, 0).shows(SAID), Face::Terminal);
         let back = turned.turned(SAID).expect("two faces");
         assert_eq!(back, Chosen::default());
         assert_eq!(back.shows(SAID), Face::Conversation);
@@ -132,10 +153,10 @@ mod tests {
         // Turned back, to answer.
         assert_eq!(reads.turned(ASKS), Some(Chosen::default()));
         // Answered: the conversation, by itself; and the next question shows the terminal.
-        let answered = reads.settled(false);
+        let answered = reads.settled(false, 0);
         assert_eq!(answered, Chosen::default());
         assert_eq!(answered.shows(SAID), Face::Conversation);
-        assert_eq!(answered.settled(true).shows(ASKS), Face::Terminal);
+        assert_eq!(answered.settled(true, 0).shows(ASKS), Face::Terminal);
     }
 
     #[test]
@@ -143,7 +164,21 @@ mod tests {
         let terminal = Chosen::default().turned(SAID).expect("two faces");
         let reads = terminal.turned(ASKS).expect("two faces");
         assert_eq!(reads.shows(ASKS), Face::Conversation);
-        assert_eq!(reads.settled(false).shows(SAID), Face::Terminal);
+        assert_eq!(reads.settled(false, 0).shows(SAID), Face::Terminal);
+    }
+
+    #[test]
+    fn a_command_of_the_agent_s_own_shows_the_terminal_until_something_more_is_said() {
+        let commanding = Chosen::default().commanding(7);
+        // While it is typed and picked from, and after it is done.
+        assert_eq!(commanding.settled(false, 7).shows(SAID), Face::Terminal);
+        assert_eq!(commanding.settled(true, 7).shows(ASKS), Face::Terminal);
+        // The person says something more, or the command opened another conversation.
+        let after = commanding.settled(false, 8);
+        assert_eq!(after, Chosen::default());
+        assert_eq!(after.shows(SAID), Face::Conversation);
+        // Turned over, it is the conversation again at once.
+        assert_eq!(commanding.turned(SAID), Some(Chosen::default()));
     }
 
     #[test]

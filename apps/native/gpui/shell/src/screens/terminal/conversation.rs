@@ -22,8 +22,9 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    Message, PartShown, Pressed, conversation_copied, conversation_dragged, conversation_forget,
-    conversation_message, conversation_message_asks, conversation_pressed, conversation_presses,
+    COMMAND, Message, PartShown, Pressed, conversation_command, conversation_copied,
+    conversation_draft, conversation_dragged, conversation_keep_draft, conversation_message,
+    conversation_message_asks, conversation_pressed, conversation_presses, conversation_put_away,
     conversation_released, conversation_say, conversation_select_all, conversation_shown,
     conversation_stop,
 };
@@ -33,6 +34,8 @@ pub struct Shown {
     scroller: Scroller,
     /// Whether the conversation was drawn at the last draw, and not the terminal.
     shows: bool,
+    /// The message box was given what the session's last view left typed in it.
+    drafted: bool,
     /// Whether the pointer is over something a press acts on.
     presses: bool,
     /// The button is held from a press on the conversation: the pointer's moves select.
@@ -110,6 +113,7 @@ impl Shown {
         Self {
             scroller: Scroller::default(),
             shows: false,
+            drafted: false,
             presses: false,
             selecting: false,
             room: Bounds::default(),
@@ -162,6 +166,19 @@ impl Shown {
         });
     }
 
+    /// Puts in the message box what was typed and not said when the session's last view went,
+    /// once, as this view first shows the conversation.
+    fn take_draft(&mut self, number: u64, cx: &mut App) {
+        if std::mem::replace(&mut self.drafted, true) {
+            return;
+        }
+        let draft = conversation_draft(number);
+        if !draft.is_empty() {
+            self.message
+                .update(cx, |field, cx| field.set_content(&draft, cx));
+        }
+    }
+
     /// Says what is typed in the message box to the agent of terminal `number`, and empties
     /// the box. True when something was said.
     pub fn say(&self, number: u64, cx: &mut App) -> bool {
@@ -203,6 +220,7 @@ impl Shown {
         let Some(shown) = shown else {
             return false;
         };
+        self.take_draft(number, cx);
         self.room = bounds;
         kit::draw::fill(window, screen, color(Token::Background));
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
@@ -293,9 +311,26 @@ impl Shown {
         conversation_select_all(number)
     }
 
-    /// Takes the conversation of terminal `number` off screen, as its view goes.
-    pub fn forget(number: u64) {
-        conversation_forget(number);
+    /// Takes the conversation of terminal `number` off screen, as its view goes. The core
+    /// keeps it for the session's next view.
+    pub fn put_away(number: u64) {
+        conversation_put_away(number);
+    }
+
+    /// What is in the message box of terminal `number` changed to `typed`. The mark that
+    /// begins a command of the agent's own, typed first, goes to the terminal, which the core
+    /// shows for it: true then, and the keys are the terminal's. Anything else is kept with
+    /// the conversation, for the view that shows the session next.
+    pub fn typed(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
+        if typed != COMMAND {
+            conversation_keep_draft(number, typed);
+            return false;
+        }
+        self.message
+            .update(cx, |field, cx| field.set_content("", cx));
+        let commands = conversation_command(number);
+        self.shows &= !commands;
+        commands
     }
 }
 

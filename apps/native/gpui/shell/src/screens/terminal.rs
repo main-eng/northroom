@@ -25,7 +25,8 @@ use gpui::{
     UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px, size,
 };
 use kit::controls::input::{
-    Command as FieldKey, Copy as FieldCopy, Field, SelectAll as FieldSelectAll,
+    Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Field,
+    SelectAll as FieldSelectAll,
 };
 use kit::lists::chip;
 use kit::nr::*;
@@ -58,7 +59,7 @@ pub struct Terminal {
     blink: Option<Task<()>>,
     /// The session's conversation, when it shows in place of the grid.
     conversation: conversation::Shown,
-    _message_keys: gpui::Subscription,
+    _message: [gpui::Subscription; 2],
 }
 
 impl Terminal {
@@ -85,7 +86,10 @@ impl Terminal {
         // watcher).
         nr_terminal_watch_frames(frame_changed);
         let conversation = conversation::Shown::new(!nr_script_run().scripted, window, cx);
-        let message_keys = cx.subscribe_in(conversation.message(), window, Self::message_key);
+        let message = [
+            cx.subscribe_in(conversation.message(), window, Self::message_key),
+            cx.subscribe_in(conversation.message(), window, Self::message_typed),
+        ];
         Self {
             focus,
             frame: Bounds::default(),
@@ -99,7 +103,7 @@ impl Terminal {
             held: None,
             blink: None,
             conversation,
-            _message_keys: message_keys,
+            _message: message,
         }
     }
 
@@ -271,6 +275,22 @@ impl Terminal {
             }
             FieldKey::Escape => conversation::Shown::stop(self.shown),
             FieldKey::Tab | FieldKey::BackTab => {}
+        }
+    }
+
+    /// What is typed in the message box changed. A command of the agent's own is typed in its
+    /// terminal, where the agent lists its commands: the keys go there now, so what is typed
+    /// next is the rest of the command.
+    fn message_typed(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        typed: &FieldTyped,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation.typed(self.shown, &typed.0, cx) {
+            window.focus(&self.focus, cx);
+            cx.notify();
         }
     }
 
@@ -622,7 +642,7 @@ impl Drop for Terminal {
     /// The session goes off screen with its view, unless another screen (another tab showing
     /// the same file) has taken it over.
     fn drop(&mut self) {
-        conversation::Shown::forget(self.shown);
+        conversation::Shown::put_away(self.shown);
         nr_terminal_detach(self.shown);
     }
 }

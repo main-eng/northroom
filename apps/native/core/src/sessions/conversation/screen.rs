@@ -81,6 +81,13 @@ pub(super) struct OnScreen {
     /// something is said in it, as the reading thread last saw.
     reading: Option<Read>,
     said: bool,
+    /// How many things the person said in it, as the reading thread last saw.
+    asked: usize,
+    /// What is typed in its message box and not said yet.
+    pub draft: String,
+    /// The view that shows it is another than the one that last did, so where its scrollbar
+    /// says the view is means nothing yet.
+    unplaced: bool,
     pub view: View,
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
@@ -104,6 +111,9 @@ impl OnScreen {
             held,
             reading: None,
             said: false,
+            asked: 0,
+            draft: String::new(),
+            unplaced: false,
             view: View::led(LEAD),
             lent: BTreeMap::new(),
             working: None,
@@ -151,9 +161,25 @@ impl OnScreen {
         (!copied.is_empty()).then_some(copied)
     }
 
+    /// The conversation as it is kept while no view shows it: the marks lent are let go.
+    fn put_away(mut self) -> Self {
+        self.lent.clear();
+        self.working = None;
+        self
+    }
+
+    /// The conversation on screen again in another view: it stays where it was scrolled to
+    /// whatever the new view's scrollbar says, and is caught up with what was written since.
+    fn back(mut self) -> Self {
+        self.unplaced = true;
+        self.lively_until = Instant::now() + LINGER;
+        self
+    }
+
     /// Something was just said to the agent: the view goes to the end, where it will show, and
     /// the history is caught up for a moment even if the agent never reports that it works.
     pub fn said(&mut self) {
+        self.draft.clear();
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;
     }
@@ -169,6 +195,11 @@ impl OnScreen {
     ) -> Option<Showing<'_>> {
         let (left, across) = column(width);
         (self.left, self.across) = (left, across);
+        let wanted = if std::mem::take(&mut self.unplaced) {
+            self.view.shown().offset
+        } else {
+            wanted
+        };
         let line = working.then(|| working_line(across, height, interface_language()));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
@@ -247,24 +278,35 @@ fn held_by(id: &str) -> Option<(Held, bool)> {
     Some((held, terminal.activity() == Activity::NeedsYou))
 }
 
-/// What is known of session `id` for the face it shows. `None` when its agent is in no
-/// conversation that is known.
-fn known(id: &str) -> Option<Known> {
-    let (held, asks) = held_by(id)?;
-    let said = on_screen()
-        .values()
-        .any(|shown| shown.held == held && shown.said);
-    Some(Known { said, asks })
+/// The moment a conversation is at, for a choice that ends with it (`Chosen::settled`):
+/// another once the person has said something more, or the agent is in another conversation.
+fn moment((_, conversation): &Held, asked: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (conversation, asked).hash(&mut hasher);
+    hasher.finish()
 }
 
-/// What the person chose for session `id`, as it stands while the session asks or not
-/// (`Chosen::settled`).
-fn chosen(id: &str, asks: bool) -> Chosen {
+/// What is known of session `id` for the face it shows, and the moment its conversation is
+/// at. `None` when its agent is in no conversation that is known.
+fn known(id: &str) -> Option<(Known, u64)> {
+    let (held, asks) = held_by(id)?;
+    let read = on_screen()
+        .values()
+        .find(|shown| shown.held == held)
+        .map(|shown| (shown.said, shown.asked));
+    let (said, asked) = read.unwrap_or_default();
+    Some((Known { said, asks }, moment(&held, asked)))
+}
+
+/// What the person chose for session `id`, as it stands while the session asks or not at
+/// `moment` of its conversation (`Chosen::settled`).
+fn chosen(id: &str, asks: bool, moment: u64) -> Chosen {
     let mut all = CHOSEN.relock();
     let Some(chosen) = all.get_mut(id) else {
         return Chosen::default();
     };
-    *chosen = chosen.settled(asks);
+    *chosen = chosen.settled(asks, moment);
     *chosen
 }
 
@@ -272,14 +314,14 @@ fn chosen(id: &str, asks: bool) -> Chosen {
 /// has only its terminal: no agent runs in it, or one whose conversation is not known or not
 /// read here, or nothing was said in it yet.
 pub(crate) fn shows_terminal(id: &str) -> Option<bool> {
-    let known = known(id).filter(|known| known.said)?;
-    Some(chosen(id, known.asks).shows(known) == Face::Terminal)
+    let (known, moment) = known(id).filter(|(known, _)| known.said)?;
+    Some(chosen(id, known.asks, moment).shows(known) == Face::Terminal)
 }
 
 /// Turns session `id` over, to its other face (`Chosen::turned`). False when it has only its
 /// terminal (`shows_terminal`).
 pub(crate) fn flip(id: &str) -> bool {
-    let turned = known(id).and_then(|known| chosen(id, known.asks).turned(known));
+    let turned = known(id).and_then(|(known, moment)| chosen(id, known.asks, moment).turned(known));
     let Some(turned) = turned else {
         return false;
     };
@@ -287,15 +329,36 @@ pub(crate) fn flip(id: &str) -> bool {
     true
 }
 
+/// The person began a command of the agent's own in the terminal on screen as `number`: its
+/// session shows its terminal, where the agent lists and takes it, until the person next says
+/// something (`Chosen::commanding`).
+pub(super) fn commands(number: u64) {
+    let id = app()
+        .shown_terminals
+        .relock()
+        .file(number)
+        .map(str::to_owned);
+    let Some(id) = id else {
+        return;
+    };
+    let Some((known, moment)) = known(&id) else {
+        return;
+    };
+    let commanding = chosen(&id, known.asks, moment).commanding(moment);
+    CHOSEN.relock().insert(id, commanding);
+}
+
 /// The conversation of the agent in the terminal on screen as `number`, whether it shows in
 /// the terminal's place (`shows`), and whether the agent is working. `None` when its agent is
 /// in no conversation that is known. The conversation is on screen from then on, whichever
-/// face shows: it is kept read, which is how it is known that something was said in it.
+/// face shows: it is kept read, which is how it is known that something was said in it. One
+/// put away when the session's last view went is on screen again as it was.
 pub(super) fn wanted(number: u64) -> Option<(Held, bool, bool)> {
     let id = app().shown_terminals.relock().file(number)?.to_owned();
     let (held, asks) = held_by(&id)?;
-    let said = with(number, held.clone(), |shown| shown.said);
-    let face = chosen(&id, asks).shows(Known { said, asks });
+    bring_back(number, &id, &held);
+    let (said, asked) = with(number, held.clone(), |shown| (shown.said, shown.asked));
+    let face = chosen(&id, asks, moment(&held, asked)).shows(Known { said, asks });
     Some((held, face == Face::Conversation, works(number)))
 }
 
@@ -330,6 +393,51 @@ pub(super) fn shown<T>(number: u64, action: impl FnOnce(&mut OnScreen) -> T) -> 
 /// Takes terminal `number`'s conversation off screen.
 pub(super) fn forget(number: u64) {
     on_screen().remove(&number);
+}
+
+/// The conversations whose view went, by their session: each kept as it was, read as far as
+/// it was and scrolled where it was, for the view that shows the session next (a tab shown
+/// again makes its view again). None is caught up while it is here.
+static PUT_AWAY: Mutex<BTreeMap<String, OnScreen>> = Mutex::new(BTreeMap::new());
+
+/// Takes terminal `number`'s conversation off screen as its view goes, and keeps it for the
+/// session's next view. Those of sessions that ended are let go.
+pub(super) fn put_away(number: u64) {
+    let Some(shown) = on_screen().remove(&number) else {
+        return;
+    };
+    let id = app()
+        .shown_terminals
+        .relock()
+        .file(number)
+        .map(str::to_owned);
+    let open: Vec<String> = {
+        let kept: Vec<String> = PUT_AWAY.relock().keys().cloned().collect();
+        let sessions = app().sessions.relock();
+        kept.into_iter()
+            .filter(|id| sessions.get(id).is_some())
+            .collect()
+    };
+    let mut kept = PUT_AWAY.relock();
+    kept.retain(|id, _| open.contains(id));
+    if let Some(id) = id {
+        kept.insert(id, shown.put_away());
+    }
+}
+
+/// Puts the conversation `held` kept for session `id` on screen again for terminal `number`,
+/// when that shows none yet.
+fn bring_back(number: u64, id: &str, held: &Held) {
+    let mut all = on_screen();
+    if all.contains_key(&number) {
+        return;
+    }
+    let Some(kept) = PUT_AWAY.relock().remove(id) else {
+        return;
+    };
+    if kept.held == *held {
+        all.insert(number, kept.back());
+    }
 }
 
 // MARK: Keeping them read
@@ -380,7 +488,7 @@ fn catch_all_up() -> bool {
 fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
     let reading = reading.or_else(|| begin(held));
     let mut grew = reading.as_ref().is_some_and(grows);
-    let said = reading.as_ref().is_some_and(says);
+    let (said, asked) = reading.as_ref().map(says).unwrap_or_default();
     let working = works(number);
     let now = Instant::now();
     let lively = shown(number, |shown| {
@@ -389,7 +497,7 @@ fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
         }
         // A history another view had already read grows by nothing and still says something.
         grew |= said != shown.said;
-        (shown.reading, shown.said) = (reading, said);
+        (shown.reading, shown.said, shown.asked) = (reading, said, asked);
         if working {
             shown.lively_until = now + LINGER;
         }
@@ -406,9 +514,16 @@ fn begin((agent, conversation): &Held) -> Option<Read> {
     app().conversations.reading(*agent, &home, conversation)
 }
 
-/// Whether something is said in `reading`'s history as far as it is read.
-fn says(reading: &Read) -> bool {
-    !reading.relock().parts().is_empty()
+/// Whether something is said in `reading`'s history as far as it is read, and how many things
+/// the person said in it.
+fn says(reading: &Read) -> (bool, usize) {
+    let reading = reading.relock();
+    let parts = reading.parts();
+    let asked = parts
+        .iter()
+        .filter(|part| matches!(part, Part::You { .. }))
+        .count();
+    (!parts.is_empty(), asked)
 }
 
 /// Reads what was written to `reading`'s history since it was last read. True when that added

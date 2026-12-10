@@ -126,14 +126,47 @@ pub fn conversation_message_asks() -> &'static str {
 /// Says `text` to the agent of terminal `number`, as typing it there and pressing Return does.
 /// The conversation goes to its end, where what was said shows once the agent has written it
 /// down. Nothing is said of only spaces. True when it was said.
+///
+/// A command of the agent's own (`COMMAND`) is one it may answer with a list to pick from, so
+/// the session shows its terminal for it (`conversation_command`).
 pub fn conversation_say(number: u64, text: &str) -> bool {
     let text = text.trim();
     if text.is_empty() || with_shown(number, |terminal| terminal.say(text)).is_none() {
         return false;
     }
     screen::shown(number, screen::OnScreen::said);
+    if text.starts_with(COMMAND) {
+        screen::commands(number);
+    }
     screen::stir();
     true
+}
+
+/// What begins a command of the agent's own in what the person types to it.
+pub const COMMAND: &str = "/";
+
+/// The person began a command of the agent's own in the message box of terminal `number`: the
+/// mark that begins one is typed into its terminal, which the session shows from now until
+/// the person next says something (`shows`), so the agent lists its commands and takes the
+/// one picked as it does by itself. False when the terminal is gone.
+pub fn conversation_command(number: u64) -> bool {
+    let typed = with_shown(number, |terminal| terminal.input(COMMAND.as_bytes())).is_some();
+    if typed {
+        screen::shown(number, |shown| shown.draft.clear());
+        screen::commands(number);
+    }
+    typed
+}
+
+/// What is typed in the message box of terminal `number` and not said yet, kept with the
+/// conversation while no view shows it. Empty when there is none.
+pub fn conversation_draft(number: u64) -> String {
+    screen::shown(number, |shown| shown.draft.clone()).unwrap_or_default()
+}
+
+/// Keeps `text` as what is typed in the message box of terminal `number`.
+pub fn conversation_keep_draft(number: u64, text: &str) {
+    screen::shown(number, |shown| text.clone_into(&mut shown.draft));
 }
 
 /// Presses Escape in terminal `number`, which is how an agent is told to stop what it does.
@@ -143,9 +176,10 @@ pub fn conversation_stop(number: u64) {
     });
 }
 
-/// Takes the conversation of terminal `number` off screen, as its view goes.
-pub fn conversation_forget(number: u64) {
-    screen::forget(number);
+/// Takes the conversation of terminal `number` off screen as its view goes. It is kept for
+/// the session's next view (`screen::put_away`): a tab shown again shows it as it was.
+pub fn conversation_put_away(number: u64) {
+    screen::put_away(number);
 }
 
 /// What a press on a conversation did.
