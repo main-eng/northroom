@@ -7,10 +7,17 @@
 //! above the view, or the conversation's end. So what the person reads stays where it is while
 //! parts arrive under it and while estimates above it are replaced by heights, and a view at
 //! the end stays at the end.
+//!
+//! It also holds what is selected (`select`), which is in places of the conversation and not
+//! of the view, so it stays as the view moves.
 
 use super::hit::{target, Target};
 use super::layout::Laid;
+use super::select::{around, copied, marked, place_at, At, Selected};
+use crate::board::card::Mark;
+use crate::board::Frame;
 use crate::sessions::history::Part;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A part not yet laid out counts for this much until any is, then for the mean of those that
@@ -69,6 +76,8 @@ pub struct View {
     /// the agent is still adding steps to is laid out again when it has grown.
     seen: (usize, usize),
     shown: Shown,
+    /// What is selected, from where a press began; nothing when its ends are one place.
+    selected: Option<Selected>,
 }
 
 impl Default for View {
@@ -82,6 +91,7 @@ impl Default for View {
             place: Place::End,
             seen: (0, 0),
             shown: Shown::default(),
+            selected: None,
         }
     }
 }
@@ -174,12 +184,104 @@ impl View {
         Some((over.part, found))
     }
 
-    /// Lists the steps of part `part`, or folds them into one line again.
+    /// Lists the steps of part `part`, or folds them into one line again. Nothing stays
+    /// selected: the part is other marks now.
     pub fn toggle_steps(&mut self, part: usize) {
         if !self.open.remove(&part) {
             self.open.insert(part);
         }
+        self.selected = None;
         self.forget(part);
+    }
+
+    // MARK: What is selected
+
+    /// The place nearest (`x`, `y`) of the view last shown, `x` from the column's left edge and
+    /// `y` from the view's top: in the part there, or the first in view above them all.
+    fn place(&self, x: f64, y: f64) -> Option<At> {
+        let parts = &self.shown.parts;
+        let over = parts.iter().rev().find(|in_view| in_view.top <= y);
+        let over = over.or(parts.first())?;
+        place_at(over.part, self.laid.get(&over.part)?, x, y - over.top)
+    }
+
+    /// A press at (`x`, `y`) of the view begins selecting there: nothing yet, the word there
+    /// at a second press, its block at a third. With `extend` (Shift) it selects from where
+    /// the last press began to there instead. True when what is selected changed.
+    pub fn press(&mut self, x: f64, y: f64, presses: usize, extend: bool) -> bool {
+        let (was, shown) = (self.selected, self.selected().copied());
+        let Some(at) = self.place(x, y) else {
+            self.selected = None;
+            return shown.is_some();
+        };
+        let begun = match (extend, was) {
+            (true, Some(selected)) => Selected {
+                from: selected.from,
+                to: at,
+            },
+            _ => Selected { from: at, to: at },
+        };
+        let taken = (presses > 1 && !extend)
+            .then(|| around(at, self.laid.get(&at.part)?, presses > 2))
+            .flatten();
+        self.selected = Some(taken.unwrap_or(begun));
+        self.selected().copied() != shown
+    }
+
+    /// The pointer went to (`x`, `y`) of the view with the button held: what is selected runs
+    /// to there. True when it changed.
+    pub fn drag(&mut self, x: f64, y: f64) -> bool {
+        let (Some(selected), Some(to)) = (self.selected, self.place(x, y)) else {
+            return false;
+        };
+        self.selected = Some(Selected { to, ..selected });
+        selected.to != to
+    }
+
+    /// Selects nothing. True when something was.
+    pub fn deselect(&mut self) -> bool {
+        self.selected
+            .take()
+            .is_some_and(|selected| !selected.is_empty())
+    }
+
+    /// Selects all of a conversation of `parts` parts. True when that changed what is selected.
+    pub fn select_all(&mut self, parts: usize) -> bool {
+        let all = parts.checked_sub(1).map(|last| Selected {
+            from: At::start_of(0),
+            to: At::end_of(last),
+        });
+        let changed = self.selected != all;
+        self.selected = all;
+        changed
+    }
+
+    /// What is selected, when anything is.
+    pub fn selected(&self) -> Option<&Selected> {
+        self.selected
+            .as_ref()
+            .filter(|selected| !selected.is_empty())
+    }
+
+    /// Part `part`'s marks as they are drawn, when it is in view or near it: as laid out, with
+    /// what is selected of it marked under its letters.
+    pub fn drawn(&self, part: usize) -> Option<Cow<'_, [(Mark, Frame)]>> {
+        let laid = self.laid.get(&part)?;
+        Some(match self.selected() {
+            Some(selected) if selected.reaches(part) => Cow::Owned(marked(part, laid, selected)),
+            _ => Cow::Borrowed(&laid.marks),
+        })
+    }
+
+    /// What is selected of `parts`, as words (`select::copied`); empty when nothing is.
+    pub fn copied(&self, parts: &[Part], lay: &mut Lay) -> String {
+        let Some(selected) = self.selected() else {
+            return String::new();
+        };
+        copied(parts, selected, &mut |at| match self.laid.get(&at) {
+            Some(laid) => laid.clone(),
+            None => lay(at, &parts[at], self.open.contains(&at)),
+        })
     }
 
     /// Has part `part` laid out again when it is next in view.
@@ -198,6 +300,7 @@ impl View {
         let anew = parts.len() < self.seen.0;
         if anew {
             self.open.clear();
+            self.selected = None;
             self.place = Place::End;
         }
         if anew || width != self.width {
@@ -397,6 +500,60 @@ mod tests {
             links: Vec::new(),
             height,
         }
+    }
+
+    #[test]
+    fn what_is_selected_stays_with_the_conversation_as_the_view_moves() {
+        use crate::sessions::conversation::layout::lay_out;
+        use crate::text::typeset::measure;
+        let parts: Vec<Part> = (0..6)
+            .map(|at| Part::Said {
+                text: format!("Answer {at} has words"),
+            })
+            .collect();
+        let mut lay =
+            |_: usize, part: &Part, open: bool| lay_out(part, open, 300.0, "en", &mut measure);
+        let mut view = View::default();
+        let last = *view
+            .show(&parts, (300.0, 100.0), 0.0, &mut lay)
+            .parts
+            .last()
+            .expect("a part in view");
+        assert_eq!(last.part, 5);
+        // A press selects nothing yet; the drag from it does.
+        assert!(!view.press(0.0, last.top + 12.0, 1, false));
+        assert_eq!(view.selected(), None);
+        assert!(view.drag(290.0, last.top + 12.0));
+        assert!(!view.drag(290.0, last.top + 12.0), "the same place again");
+        assert_eq!(view.copied(&parts, &mut lay), "Answer 5 has words");
+        let marks = view.drawn(5).expect("laid out");
+        assert!(matches!(marks[0].0, Mark::Fill { .. }), "marked under it");
+        assert!(matches!(view.drawn(4).expect("laid out"), Cow::Borrowed(_)));
+        // Scrolled away, it is still what is selected, and is copied the same.
+        let offset = view.shown().offset;
+        view.show(&parts, (300.0, 100.0), offset - 150.0, &mut lay);
+        assert!(view.shown().parts.iter().all(|in_view| in_view.part != 5));
+        assert_eq!(view.copied(&parts, &mut lay), "Answer 5 has words");
+        // A second press takes the word under it, with Shift from there to the press.
+        let first = view.shown().parts[0];
+        assert!(view.press(2.0, first.top + 12.0, 2, false));
+        assert_eq!(view.copied(&parts, &mut lay), "Answer");
+        assert!(view.press(290.0, first.top + 12.0, 1, true));
+        assert_eq!(
+            view.copied(&parts, &mut lay),
+            format!("Answer {} has words", first.part)
+        );
+        // All of it is every part as written; then nothing.
+        assert!(view.select_all(parts.len()));
+        assert!(!view.select_all(parts.len()));
+        let all: Vec<String> = (0..6).map(|at| format!("Answer {at} has words")).collect();
+        assert_eq!(view.copied(&parts, &mut lay), all.join("\n\n"));
+        assert!(view.deselect());
+        assert_eq!(view.copied(&parts, &mut lay), "");
+        assert!(
+            !view.select_all(0),
+            "an empty conversation has nothing to select"
+        );
     }
 
     /// Shows `parts` in a view 300 wide and 100 tall with the scrollbar moved `by` since last

@@ -3,6 +3,10 @@
 //! and says what a press does; this draws the marks it lends, as a page's are drawn, and
 //! scrolls them with the kit's scroller, whose offset the core answers each draw.
 //!
+//! A press selects: dragged from, pressed twice for a word and three times for a block, and
+//! with Shift to where it is. A press that selected nothing does, when the button comes up,
+//! what the core says a press there does.
+//!
 //! Under it is the message box, the kit's field where the core places it: what is typed there
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
 //! terminal, which is how an agent is stopped.
@@ -10,7 +14,7 @@
 use crate::screens::page::marks;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
-    Pixels, Point, ScrollEvent, Window, point, px, size,
+    MouseDownEvent, Pixels, Point, ScrollEvent, Window, point, px, size,
 };
 use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
@@ -18,9 +22,10 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    Message, PartShown, Pressed, conversation_forget, conversation_message,
-    conversation_message_asks, conversation_pressed, conversation_presses, conversation_say,
-    conversation_shown, conversation_stop,
+    Message, PartShown, Pressed, conversation_copied, conversation_dragged, conversation_forget,
+    conversation_message, conversation_message_asks, conversation_pressed, conversation_presses,
+    conversation_released, conversation_say, conversation_select_all, conversation_shown,
+    conversation_stop,
 };
 
 /// The conversation a terminal's screen shows, when it shows one.
@@ -30,6 +35,8 @@ pub struct Shown {
     shows: bool,
     /// Whether the pointer is over something a press acts on.
     presses: bool,
+    /// The button is held from a press on the conversation: the pointer's moves select.
+    selecting: bool,
     /// Where the conversation was last drawn: the screen, down to the message box.
     room: Bounds<Pixels>,
     /// The message box, and what has the keys when it does.
@@ -104,6 +111,7 @@ impl Shown {
             scroller: Scroller::default(),
             shows: false,
             presses: false,
+            selecting: false,
             room: Bounds::default(),
             message,
             typing,
@@ -231,6 +239,10 @@ impl Shown {
     /// a press there would act.
     pub fn moved(&mut self, number: u64, at: Point<Pixels>) -> bool {
         let bounds = self.room;
+        if self.selecting {
+            let (x, y) = within(at, bounds);
+            return conversation_dragged(number, x, y);
+        }
         if self.scroller.is_held() || self.scroller.pointer(at, bounds, now()) {
             return true;
         }
@@ -241,23 +253,44 @@ impl Shown {
         changed
     }
 
-    /// A press at `at`: on the scrollbar, or on the conversation. One under it, on the
-    /// message box or beside it, is not the conversation's.
-    pub fn pressed(&mut self, number: u64, at: Point<Pixels>) -> Pressed {
-        let bounds = self.room;
+    /// The button went down: on the scrollbar, or on the conversation, where selecting begins
+    /// and the message box's own selection ends. A press under the conversation, on the
+    /// message box or beside it, is not the conversation's. True when what is drawn changed.
+    pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
+        let (at, bounds) = (event.position, self.room);
         if self.scroller.press(at, bounds, now()) {
-            return Pressed::Changed;
+            return true;
         }
         if !kit::core::contains(&bounds, at) {
-            return Pressed::Nothing;
+            return false;
         }
+        self.selecting = true;
+        self.message.update(cx, |field, cx| field.deselect(cx));
         let (x, y) = within(at, bounds);
-        conversation_pressed(number, x, y)
+        conversation_pressed(number, x, y, event.click_count, event.modifiers.shift)
     }
 
-    /// The button was released. True when it let the scrollbar go.
-    pub fn released(&mut self) -> bool {
-        self.scroller.release(now())
+    /// The button came up at `at`: the scrollbar is let go, or a press on the conversation
+    /// that selected nothing does what a press there does.
+    pub fn released(&mut self, number: u64, at: Point<Pixels>) -> Pressed {
+        if self.scroller.release(now()) {
+            return Pressed::Changed;
+        }
+        if !std::mem::take(&mut self.selecting) {
+            return Pressed::Nothing;
+        }
+        let (x, y) = within(at, self.room);
+        conversation_released(number, x, y)
+    }
+
+    /// What is selected in the conversation of terminal `number`, as words to copy.
+    pub fn copied(number: u64) -> Option<String> {
+        conversation_copied(number)
+    }
+
+    /// Selects the whole conversation of terminal `number`. True when that changed anything.
+    pub fn select_all(number: u64) -> bool {
+        conversation_select_all(number)
     }
 
     /// Takes the conversation of terminal `number` off screen, as its view goes.

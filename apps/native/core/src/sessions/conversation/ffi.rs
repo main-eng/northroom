@@ -174,12 +174,51 @@ fn named(number: u64, word: &str) -> Option<std::path::PathBuf> {
     with_shown(number, |terminal| terminal.named(word)).flatten()
 }
 
-/// A press at (`x`, `y`) of the conversation terminal `number` shows: a link opens, as does
-/// the file a word or a link names, and steps are listed or folded.
-pub fn conversation_pressed(number: u64, x: f64, y: f64) -> Pressed {
+/// Changes what is selected in the conversation terminal `number` shows. True when it changed.
+fn select(number: u64, change: impl FnOnce(&mut super::view::View, usize) -> bool) -> bool {
+    screen::shown(number, |shown| shown.select(change)).unwrap_or(false)
+}
+
+/// The button went down at (`x`, `y`) of the conversation terminal `number` shows, for the
+/// `presses`th time in a row there: selecting begins (`View::press`), with `extend` from where
+/// it last began. What a press does otherwise waits for the button to come up
+/// (`conversation_released`). True when what is selected changed.
+pub fn conversation_pressed(number: u64, x: f64, y: f64, presses: usize, extend: bool) -> bool {
+    let left = screen::shown(number, |shown| shown.left()).unwrap_or(0.0);
+    select(number, |view, _| view.press(x - left, y, presses, extend))
+}
+
+/// The pointer went to (`x`, `y`) with the button held: what is selected runs to there. True
+/// when it changed.
+pub fn conversation_dragged(number: u64, x: f64, y: f64) -> bool {
+    let left = screen::shown(number, |shown| shown.left()).unwrap_or(0.0);
+    select(number, |view, _| view.drag(x - left, y))
+}
+
+/// Selects the whole conversation. True when that changed what is selected.
+pub fn conversation_select_all(number: u64) -> bool {
+    select(number, |view, parts| view.select_all(parts))
+}
+
+/// What is selected in the conversation terminal `number` shows, as words to copy.
+pub fn conversation_copied(number: u64) -> Option<String> {
+    screen::shown(number, |shown| shown.copied()).flatten()
+}
+
+/// The button came up at (`x`, `y`) of the conversation terminal `number` shows. A press that
+/// selected nothing did what a press there does: a link opens, as does the file a word or a
+/// link names, and steps are listed or folded.
+pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
+    let selects = screen::shown(number, |shown| shown.view.selected().is_some());
+    if selects != Some(false) {
+        return Pressed::Nothing;
+    }
     let word = match target_at(number, x, y) {
         Some((part, Target::Steps)) => {
-            screen::shown(number, |shown| shown.view.toggle_steps(part));
+            select(number, |view, _| {
+                view.toggle_steps(part);
+                true
+            });
             return Pressed::Changed;
         }
         Some((_, Target::Address(address))) if is_safe_link(&address) => {

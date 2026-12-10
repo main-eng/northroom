@@ -19,7 +19,7 @@
 //! The placeholder shows whenever the field is empty, focused or not, as in AppKit. Selected
 //! text uses the accent. With `Keys::Dialog`, Tab, ⇧Tab, Return and Escape go to the owner as
 //! `Command`s, and it hands back the ones the core passes on (`pass_on`). ⇧Return starts a new
-//! line in a wrapped field whoever has Return.
+//! line in a wrapped field whoever has Return. An empty field leaves Select All to its owner.
 
 use super::Drawn;
 use super::edit::*;
@@ -504,9 +504,23 @@ impl Field {
         self.move_to(self.editing.content.len(), window, cx);
     }
 
+    /// Select All in an empty field is for whoever is behind it, such as the conversation a
+    /// message box is under.
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.content.is_empty() {
+            cx.propagate();
+            return;
+        }
         self.editing.select_all();
         self.changed(false, window, cx);
+    }
+
+    /// Selects nothing, the caret staying where it is: something else has the selection now.
+    pub fn deselect(&mut self, cx: &mut Context<Self>) {
+        if !self.editing.selected.is_empty() {
+            self.editing.move_to(self.editing.caret());
+            cx.notify();
+        }
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {

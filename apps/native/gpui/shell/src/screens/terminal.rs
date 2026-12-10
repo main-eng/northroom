@@ -22,9 +22,11 @@ use gpui::{
     HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Render, ScrollDelta, ScrollEvent, SharedString, Styled, Task, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, point, px, size,
+    UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px, size,
 };
-use kit::controls::input::{Command as FieldKey, Field};
+use kit::controls::input::{
+    Command as FieldKey, Copy as FieldCopy, Field, SelectAll as FieldSelectAll,
+};
 use kit::lists::chip;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
@@ -453,17 +455,40 @@ impl Terminal {
         );
     }
 
-    /// A press on the conversation: the scrollbar, a link, a file's name or an agent's steps.
+    /// The left button went down on the conversation: on its scrollbar, or selecting begins.
     fn press_conversation(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left && self.conversation.pressed(self.shown, event, cx) {
+            cx.notify();
+        }
+    }
+
+    /// The left button came up: a press on the conversation that selected nothing opens the
+    /// link, the file's name or the agent's steps it was on.
+    fn release_conversation(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         use northroom_core::sessions::conversation::ffi::Pressed;
         if event.button != MouseButton::Left {
             return;
         }
-        match self.conversation.pressed(self.shown, event.position) {
+        match self.conversation.released(self.shown, event.position) {
             Pressed::Nothing => {}
             Pressed::Changed => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
             Pressed::Address(address) => cx.open_url(&address),
+        }
+    }
+
+    /// Copy while the conversation shows and the message box has nothing selected: what is
+    /// selected of the conversation.
+    fn copy_said(&mut self, _: &FieldCopy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(copied) = conversation::Shown::copied(self.shown) {
+            write_clipboard(&copied, cx);
+        }
+    }
+
+    /// Select All while the conversation shows and the message box is empty: all of it.
+    fn select_said(&mut self, _: &FieldSelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if conversation::Shown::select_all(self.shown) {
+            cx.notify();
         }
     }
 
@@ -556,9 +581,7 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         let dropped = event.button == MouseButton::Left && over && self.drop_carried(window, cx);
-        if self.conversation.released() {
-            cx.notify();
-        }
+        self.release_conversation(event, cx);
         if !dropped {
             self.mouse_up(event, window);
         }
@@ -972,6 +995,11 @@ impl Render for Terminal {
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_files))
+            .when(message.is_some(), |screen| {
+                screen
+                    .on_action(cx.listener(Self::copy_said))
+                    .on_action(cx.listener(Self::select_said))
+            })
             .child(
                 canvas(
                     move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),

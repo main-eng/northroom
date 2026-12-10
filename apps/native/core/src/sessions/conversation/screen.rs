@@ -82,8 +82,9 @@ pub(super) struct OnScreen {
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
     working: Option<Lent>,
-    /// The column's left edge and the height the parts scroll in, as last shown.
+    /// The column's left edge and width, and the height the parts scroll in, as last shown.
     left: f64,
+    across: f64,
     scrolls_in: f64,
     /// The word a press was last asked about, and whether it names a file.
     pub named: Option<(String, bool)>,
@@ -103,6 +104,7 @@ impl OnScreen {
             lent: BTreeMap::new(),
             working: None,
             left: 0.0,
+            across: 0.0,
             scrolls_in: 0.0,
             named: None,
             lively_until: Instant::now() + LINGER,
@@ -119,6 +121,30 @@ impl OnScreen {
     /// The column's left edge as last shown.
     pub fn left(&self) -> f64 {
         self.left
+    }
+
+    /// Changes what is selected with `change`, given the view and how many parts are read.
+    /// True when it changed, and then the marks lent are lent again with it marked.
+    pub fn select(&mut self, change: impl FnOnce(&mut View, usize) -> bool) -> bool {
+        let parts = self.with_parts(<[Part]>::len).unwrap_or(0);
+        let changed = change(&mut self.view, parts);
+        if changed {
+            self.lent.clear();
+        }
+        changed
+    }
+
+    /// What is selected, as words; `None` when nothing is, or the history is being read this
+    /// moment.
+    pub fn copied(&self) -> Option<String> {
+        let language = interface_language();
+        let across = self.across;
+        let copied = self.with_parts(|parts| {
+            self.view.copied(parts, &mut |_, part, open| {
+                lay_out(part, open, across, language, &mut typeset::measure)
+            })
+        })?;
+        (!copied.is_empty()).then_some(copied)
     }
 
     /// Something was just said to the agent: the view goes to the end, where it will show, and
@@ -138,7 +164,7 @@ impl OnScreen {
         working: bool,
     ) -> Option<Showing<'_>> {
         let (left, across) = column(width);
-        self.left = left;
+        (self.left, self.across) = (left, across);
         let line = working.then(|| working_line(across, height, interface_language()));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
@@ -165,8 +191,8 @@ impl OnScreen {
         self.lent
             .retain(|at, _| in_view.contains(at) && !laid_again.contains(at));
         for at in in_view {
-            if let (false, Some(laid)) = (self.lent.contains_key(&at), self.view.laid(at)) {
-                self.lent.insert(at, Lent::of(&laid.marks));
+            if let (false, Some(marks)) = (self.lent.contains_key(&at), self.view.drawn(at)) {
+                self.lent.insert(at, Lent::of(&marks));
             }
         }
     }

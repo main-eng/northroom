@@ -1,0 +1,602 @@
+//! What is selected in a conversation: from one place between its letters to another, across
+//! parts. A place is found from a point in a laid out part, what is selected is marked under
+//! the letters as they are set, and it is copied as words.
+//!
+//! A part's words are in the order they are read, whatever order they are drawn in: by rows
+//! from the top, each row from the left, so a list's number comes before its item and a
+//! table's cells go across (`rows`).
+//!
+//! A part selected whole is copied as it was written: what was asked as typed, what was said as
+//! its Markdown, and steps a line each. A part selected in part is copied as the letters drawn,
+//! a line for each row of them.
+
+use super::layout::Laid;
+use crate::board::card::{Ink, Mark, Run, Words};
+use crate::board::Frame;
+use crate::sessions::history::Part;
+use crate::text::typeset::{self, Stretch};
+use crate::theme::Token;
+use std::ops::Range;
+
+/// How strong the selection's colour is under the letters.
+const TINT: f64 = 0.3;
+
+/// A place between two letters: the part, which of its marks of words in the order they are
+/// read, and the byte of that mark's words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct At {
+    pub part: usize,
+    pub mark: usize,
+    pub byte: usize,
+}
+
+impl At {
+    /// Before everything in `part`.
+    pub fn start_of(part: usize) -> Self {
+        Self {
+            part,
+            mark: 0,
+            byte: 0,
+        }
+    }
+
+    /// After everything in `part`.
+    pub fn end_of(part: usize) -> Self {
+        Self {
+            part,
+            mark: usize::MAX,
+            byte: usize::MAX,
+        }
+    }
+}
+
+/// What is selected: from where the press began to where the pointer went, either way round.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selected {
+    pub from: At,
+    pub to: At,
+}
+
+impl Selected {
+    /// Its two ends, the earlier first.
+    pub fn ends(&self) -> (At, At) {
+        (self.from.min(self.to), self.from.max(self.to))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.from == self.to
+    }
+
+    /// Whether any of part `part` may be selected.
+    pub fn reaches(&self, part: usize) -> bool {
+        let (first, last) = self.ends();
+        !self.is_empty() && (first.part..=last.part).contains(&part)
+    }
+
+    /// The bytes selected of mark `mark` of part `part`, whose words are `length` long.
+    fn of_mark(&self, part: usize, mark: usize, length: usize) -> Range<usize> {
+        let (first, last) = self.ends();
+        let start = At {
+            part,
+            mark,
+            byte: 0,
+        };
+        let end = At {
+            part,
+            mark,
+            byte: length,
+        };
+        let from = first.clamp(start, end).byte;
+        let to = last.clamp(start, end).byte;
+        from..to
+    }
+}
+
+/// A mark's words as they are set: where they start, and for each line the places between its
+/// letters, each with how far across the line it is.
+struct Set {
+    x: f64,
+    top: f64,
+    line_height: f64,
+    lines: Vec<Vec<(f64, usize)>>,
+    text: String,
+}
+
+fn set_lines(stretches: &[Stretch], width: f64, wraps: bool, tabs: u32) -> Vec<Vec<(f64, usize)>> {
+    let mut before = Vec::with_capacity(stretches.len());
+    let mut sum = 0;
+    for stretch in stretches {
+        before.push(sum);
+        sum += stretch.text.len();
+    }
+    typeset::set(stretches, width, wraps, tabs)
+        .into_iter()
+        .map(|line| {
+            let mut stops: Vec<(f64, usize)> = Vec::new();
+            for piece in &line.pieces {
+                let base = before[piece.stretch];
+                for glyph in &piece.glyphs {
+                    stops.push((piece.x + glyph.x, base + glyph.start));
+                }
+                stops.push((piece.x + piece.width, base + piece.end));
+            }
+            stops.dedup_by_key(|stop| stop.1);
+            stops
+        })
+        .collect()
+}
+
+fn set_words(words: &Words) -> Set {
+    let text = words
+        .runs
+        .iter()
+        .map(|run| match run {
+            Run::Words { text, .. } => text.as_str(),
+            Run::Space { .. } => "",
+        })
+        .collect();
+    Set {
+        x: words.x,
+        top: words.top,
+        line_height: words.line_height,
+        lines: set_lines(
+            &typeset::stretches(&words.runs),
+            words.width,
+            words.wraps,
+            words.tab_spaces,
+        ),
+        text,
+    }
+}
+
+/// Whether `mark` is words.
+fn has_words(mark: &Mark) -> bool {
+    matches!(
+        mark,
+        Mark::Words(_) | Mark::PageWords(_) | Mark::Line { .. }
+    )
+}
+
+/// The words of `mark` as they are set, when it is words.
+fn set_of(mark: &Mark) -> Option<Set> {
+    match mark {
+        Mark::Words(words) | Mark::PageWords(words) => Some(set_words(words)),
+        Mark::Line {
+            text,
+            font,
+            x,
+            top,
+            line_height,
+            ..
+        } => {
+            let stretch = Stretch {
+                text,
+                font: *font,
+                space: 0.0,
+                tracking: 0.0,
+            };
+            Some(Set {
+                x: *x,
+                top: *top,
+                line_height: *line_height,
+                lines: set_lines(&[stretch], f64::INFINITY, false, 0),
+                text: text.clone(),
+            })
+        }
+        _ => None,
+    }
+}
+
+impl Set {
+    /// The place nearest (`x`, `y`): on the line at `y`, or the first or last line past them.
+    fn byte_at(&self, x: f64, y: f64) -> usize {
+        let row = ((y - self.top) / self.line_height).floor();
+        if row < 0.0 {
+            return 0;
+        }
+        let Some(line) = self.lines.get(row as usize) else {
+            return self.text.len();
+        };
+        let across = x - self.x;
+        line.iter()
+            .min_by(|one, other| (one.0 - across).abs().total_cmp(&(other.0 - across).abs()))
+            .map_or(0, |stop| stop.1)
+    }
+
+    /// The room `bytes` take on each line, as frames.
+    fn frames(&self, bytes: &Range<usize>) -> Vec<Frame> {
+        let mut frames = Vec::new();
+        for (row, line) in self.lines.iter().enumerate() {
+            let inside = |stop: &&(f64, usize)| bytes.start <= stop.1 && stop.1 <= bytes.end;
+            let first = line.iter().find(inside);
+            let last = line.iter().rev().find(inside);
+            if let (Some(first), Some(last)) = (first, last) {
+                if last.0 > first.0 {
+                    frames.push(Frame {
+                        x: self.x + first.0,
+                        y: self.top + row as f64 * self.line_height,
+                        width: last.0 - first.0,
+                        height: self.line_height,
+                    });
+                }
+            }
+        }
+        frames
+    }
+
+    /// The word around `byte`: the letters either side that are not spaces.
+    fn word(&self, byte: usize) -> Range<usize> {
+        let byte = byte.min(self.text.len());
+        let start = self.text[..byte]
+            .rfind(char::is_whitespace)
+            .map_or(0, |at| {
+                at + self.text[at..].chars().next().map_or(1, char::len_utf8)
+            });
+        let end = self.text[byte..]
+            .find(char::is_whitespace)
+            .map_or(self.text.len(), |at| byte + at);
+        start..end.max(start)
+    }
+}
+
+/// The marks of `laid` that are words, in the order they are read: in rows from the top, each
+/// from the left. A mark is in a row when it starts level with the top half of the row's first.
+fn rows(laid: &Laid) -> Vec<Vec<usize>> {
+    let mut words: Vec<(usize, &Frame)> = laid
+        .marks
+        .iter()
+        .enumerate()
+        .filter(|(_, (mark, _))| has_words(mark))
+        .map(|(at, (_, frame))| (at, frame))
+        .collect();
+    words.sort_by(|one, other| one.1.y.total_cmp(&other.1.y));
+    let mut rows: Vec<Vec<(usize, &Frame)>> = Vec::new();
+    for word in words {
+        match rows.last_mut() {
+            Some(row) if word.1.y < row[0].1.y + row[0].1.height / 2.0 => row.push(word),
+            _ => rows.push(vec![word]),
+        }
+    }
+    rows.into_iter()
+        .map(|mut row| {
+            row.sort_by(|one, other| one.1.x.total_cmp(&other.1.x));
+            row.into_iter().map(|word| word.0).collect()
+        })
+        .collect()
+}
+
+/// Whether (`x`, `y`) is level with `frame`, and how far to its side it is.
+fn level(frame: &Frame, x: f64, y: f64) -> Option<f64> {
+    let inside = frame.y <= y && y < frame.y + frame.height;
+    inside.then(|| (frame.x - x).max(x - (frame.x + frame.width)).max(0.0))
+}
+
+/// The mark of `laid` whose words a point at (`x`, `y`) of the part is on or nearest to: one
+/// level with it, the nearest sideways, or else the lowest that starts above it, or the
+/// highest of all.
+fn mark_at(laid: &Laid, x: f64, y: f64) -> Option<usize> {
+    let words = || {
+        laid.marks
+            .iter()
+            .enumerate()
+            .filter(|(_, (mark, _))| has_words(mark))
+            .map(|(at, (_, frame))| (at, frame))
+    };
+    let beside = words()
+        .filter_map(|(at, frame)| Some((at, level(frame, x, y)?)))
+        .min_by(|one, other| one.1.total_cmp(&other.1))
+        .map(|found| found.0);
+    let above = || {
+        words()
+            .filter(|(_, frame)| frame.y <= y)
+            .max_by(|one, other| one.1.y.total_cmp(&other.1.y))
+    };
+    let highest = || words().min_by(|one, other| one.1.y.total_cmp(&other.1.y));
+    beside.or_else(|| above().or_else(highest).map(|found| found.0))
+}
+
+/// The place nearest (`x`, `y`) of `laid`, which is part `part`, from the part's own corner.
+/// `None` when it has no words.
+pub fn place_at(part: usize, laid: &Laid, x: f64, y: f64) -> Option<At> {
+    let drawn = mark_at(laid, x, y)?;
+    let set = set_of(&laid.marks[drawn].0)?;
+    let mark = rows(laid).concat().iter().position(|at| *at == drawn)?;
+    Some(At {
+        part,
+        mark,
+        byte: set.byte_at(x, y),
+    })
+}
+
+/// The word at `at` of `laid`, or with `block` all the words of the mark it is in.
+pub fn around(at: At, laid: &Laid, block: bool) -> Option<Selected> {
+    let drawn = *rows(laid).concat().get(at.mark)?;
+    let set = set_of(&laid.marks[drawn].0)?;
+    let bytes = match block {
+        true => 0..set.text.len(),
+        false => set.word(at.byte),
+    };
+    Some(Selected {
+        from: At {
+            byte: bytes.start,
+            ..at
+        },
+        to: At {
+            byte: bytes.end,
+            ..at
+        },
+    })
+}
+
+/// The marks of part `part`, laid out as `laid`, with what is `selected` of it marked under
+/// its letters.
+pub fn marked(part: usize, laid: &Laid, selected: &Selected) -> Vec<(Mark, Frame)> {
+    let read = rows(laid).concat();
+    let mut marks = Vec::with_capacity(laid.marks.len());
+    for (drawn, (mark, frame)) in laid.marks.iter().enumerate() {
+        let words = read.iter().position(|at| *at == drawn);
+        if let (Some(at), Some(set)) = (words, set_of(mark)) {
+            let bytes = selected.of_mark(part, at, set.text.len());
+            for frame in set.frames(&bytes) {
+                let fill = Mark::Fill {
+                    frame,
+                    radius: 0.0,
+                    ink: Ink {
+                        paint: Token::Primary.into(),
+                        opacity: TINT,
+                    },
+                };
+                marks.push((fill, frame));
+            }
+        }
+        marks.push((mark.clone(), *frame));
+    }
+    marks
+}
+
+/// `part` as it was written.
+fn written(part: &Part) -> String {
+    match part {
+        Part::You { text } | Part::Said { text } => text.clone(),
+        Part::Did { steps } => steps.join("\n"),
+    }
+}
+
+/// The letters `selected` of part `at` laid out as `laid`, a line for each row of them with a
+/// space between the row's marks, and whether they are every letter of the part.
+fn taken(at: usize, laid: &Laid, selected: &Selected) -> (Vec<String>, bool) {
+    let (mut mark, mut whole) = (0, true);
+    let mut lines = Vec::new();
+    for row in rows(laid) {
+        let line: Vec<String> = row
+            .iter()
+            .filter_map(|drawn| {
+                let set = set_of(&laid.marks[*drawn].0)?;
+                let words = &set.text[selected.of_mark(at, mark, set.text.len())];
+                whole &= words.len() == set.text.len();
+                mark += 1;
+                (!words.is_empty()).then(|| words.to_owned())
+            })
+            .collect();
+        if !line.is_empty() {
+            lines.push(line.join(" "));
+        }
+    }
+    (lines, whole && mark > 0)
+}
+
+/// What is `selected` of part `at`, which is `part` and is laid out by `lay` if it has to be:
+/// as written when all of it is selected, else the letters selected, a line a row.
+fn copied_of(at: usize, part: &Part, selected: &Selected, lay: &mut dyn FnMut() -> Laid) -> String {
+    let (first, last) = selected.ends();
+    if first <= At::start_of(at) && At::end_of(at) <= last {
+        return written(part);
+    }
+    match taken(at, &lay(), selected) {
+        (_, true) => written(part),
+        (lines, false) => lines.join("\n"),
+    }
+}
+
+/// What is `selected` of `parts`, as words: the parts a blank line apart. `lay` lays out the
+/// part it is asked for, which is one the selection begins or ends in.
+pub fn copied(parts: &[Part], selected: &Selected, lay: &mut dyn FnMut(usize) -> Laid) -> String {
+    let (first, last) = selected.ends();
+    let through = last.part.min(parts.len().saturating_sub(1));
+    let mut copied: Vec<String> = Vec::new();
+    for at in first.part..=through {
+        let Some(part) = parts.get(at) else { break };
+        let words = copied_of(at, part, selected, &mut || lay(at));
+        if !words.is_empty() {
+            copied.push(words);
+        }
+    }
+    copied.join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sessions::conversation::layout::lay_out;
+    use crate::text::typeset::measure;
+
+    fn laid(part: &Part) -> Laid {
+        lay_out(part, true, 600.0, "en", &mut measure)
+    }
+
+    fn said(text: &str) -> Part {
+        Part::Said {
+            text: text.to_owned(),
+        }
+    }
+
+    /// The place at the start of `word` in `part`.
+    fn place_of(at: usize, part: &Part, word: &str) -> At {
+        let laid = laid(part);
+        for (mark, drawn) in rows(&laid).concat().into_iter().enumerate() {
+            let set = set_of(&laid.marks[drawn].0).expect("words");
+            if let Some(byte) = set.text.find(word) {
+                return At {
+                    part: at,
+                    mark,
+                    byte,
+                };
+            }
+        }
+        panic!("no {word} in the part");
+    }
+
+    #[test]
+    fn words_are_in_the_order_they_are_read_not_the_order_they_are_drawn() {
+        let parts = [said(
+            "1. Open the file\n2. Change it\n\n| File | Holds |\n|---|---|\n| main.rs | The loop |",
+        )];
+        let mut lay = |at: usize| laid(&parts[at]);
+        // From inside the first item to the table's last cell: each number before its item,
+        // and a table's row across.
+        let selected = Selected {
+            from: place_of(0, &parts[0], "the file"),
+            to: At::end_of(0),
+        };
+        assert_eq!(
+            copied(&parts, &selected, &mut lay),
+            "the file\n2. Change it\nFile Holds\nmain.rs The loop"
+        );
+        // The first item's number is before where the selection begins, so it is not marked.
+        let laid = laid(&parts[0]);
+        let fills = marked(0, &laid, &selected)
+            .iter()
+            .filter(|(mark, _)| matches!(mark, Mark::Fill { ink, .. } if ink.opacity == TINT))
+            .count();
+        let words = rows(&laid).concat().len();
+        assert_eq!(fills, words - 1);
+    }
+
+    #[test]
+    fn a_point_is_on_the_place_between_the_letters_nearest_it() {
+        let part = said("Sort the receipts\n\nThen file them");
+        let laid = laid(&part);
+        let then = place_of(0, &part, "Then");
+        let (_, frame) = &laid.marks[rows(&laid).concat()[then.mark]];
+        // Left of the second paragraph, level with it: its start. Right of it: its end.
+        let left = place_at(0, &laid, frame.x - 50.0, frame.y + 2.0).expect("a place");
+        assert_eq!(left, then);
+        let right = place_at(0, &laid, frame.x + 5000.0, frame.y + 2.0).expect("a place");
+        assert_eq!(right.mark, then.mark);
+        assert_eq!(right.byte, "Then file them".len());
+        // Above everything is the first place, under everything the last.
+        assert_eq!(place_at(0, &laid, 300.0, -40.0).map(|at| at.byte), Some(0));
+        let under = place_at(0, &laid, 0.0, 4000.0).expect("a place");
+        assert_eq!(under, right);
+        // A part with no words has no place.
+        let none = Laid {
+            marks: Vec::new(),
+            links: Vec::new(),
+            height: 0.0,
+        };
+        assert_eq!(place_at(0, &none, 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn what_is_selected_is_marked_under_its_letters_line_by_line() {
+        let part = said("Sort the receipts\n\nThen file them");
+        let laid = laid(&part);
+        let selected = Selected {
+            from: place_of(0, &part, "the receipts"),
+            to: place_of(0, &part, "file"),
+        };
+        let marks = marked(0, &laid, &selected);
+        let fills: Vec<(usize, &Frame)> = marks
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (mark, frame))| {
+                matches!(mark, Mark::Fill { .. }).then_some((at, frame))
+            })
+            .collect();
+        // A fill for each paragraph, each just before the words it is under.
+        assert_eq!(fills.len(), 2);
+        for (at, frame) in &fills {
+            assert!(matches!(marks[at + 1].0, Mark::PageWords(_)));
+            assert_eq!(frame.height, 24.0);
+            assert!(frame.width > 0.0);
+        }
+        // The first starts inside its line, the second at its line's start.
+        assert!(fills[0].1.x > fills[1].1.x);
+        // Selected the other way round, it is the same; nothing selected marks nothing.
+        let back = Selected {
+            from: selected.to,
+            to: selected.from,
+        };
+        assert_eq!(marked(0, &laid, &back), marks);
+        let nothing = Selected {
+            from: selected.from,
+            to: selected.from,
+        };
+        assert_eq!(marked(0, &laid, &nothing), laid.marks);
+    }
+
+    #[test]
+    fn a_double_press_takes_the_word_and_a_triple_one_its_block() {
+        let part = said("Sort the receipts\n\nThen file them");
+        let laid = laid(&part);
+        let inside = At {
+            byte: 6,
+            ..place_of(0, &part, "Sort")
+        };
+        let word = around(inside, &laid, false).expect("a word");
+        assert_eq!((word.from.byte, word.to.byte), (5, 8));
+        let block = around(inside, &laid, true).expect("a block");
+        assert_eq!(
+            (block.from.byte, block.to.byte),
+            (0, "Sort the receipts".len())
+        );
+    }
+
+    #[test]
+    fn a_part_is_copied_as_written_when_whole_and_as_drawn_in_part() {
+        let parts = [
+            Part::You {
+                text: "Why three times?".to_owned(),
+            },
+            Part::Did {
+                steps: vec!["Read main.rs".to_owned(), "Run the program".to_owned()],
+            },
+            said("It **loops** three times.\n\n- one\n- two"),
+        ];
+        let mut lay = |at: usize| laid(&parts[at]);
+        // From inside what was asked to inside what was said: the ends as drawn, the part
+        // between as written.
+        let selected = Selected {
+            from: place_of(0, &parts[0], "three"),
+            to: place_of(2, &parts[2], "three"),
+        };
+        assert_eq!(
+            copied(&parts, &selected, &mut lay),
+            "three times?\n\nRead main.rs\nRun the program\n\nIt loops "
+        );
+        // All of it: every part as written, Markdown and all.
+        let all = Selected {
+            from: At::start_of(0),
+            to: At::end_of(2),
+        };
+        assert_eq!(
+            copied(&parts, &all, &mut lay),
+            "Why three times?\n\nRead main.rs\nRun the program\n\nIt **loops** three times.\n\n- one\n- two"
+        );
+        // Every letter of a part selected by hand is the part whole.
+        let by_hand = Selected {
+            from: place_of(0, &parts[0], "Why"),
+            to: At {
+                byte: "Why three times?".len(),
+                ..place_of(0, &parts[0], "Why")
+            },
+        };
+        assert_eq!(copied(&parts, &by_hand, &mut lay), "Why three times?");
+        // Nothing selected copies nothing.
+        let nothing = Selected {
+            from: selected.from,
+            to: selected.from,
+        };
+        assert_eq!(copied(&parts, &nothing, &mut lay), "");
+    }
+}

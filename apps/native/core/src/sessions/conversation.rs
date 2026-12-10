@@ -12,6 +12,7 @@ pub mod hit;
 pub mod layout;
 pub mod readings;
 mod screen;
+pub mod select;
 pub mod view;
 
 pub(crate) use screen::{flip, shows_terminal};
