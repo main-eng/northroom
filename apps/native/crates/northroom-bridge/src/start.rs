@@ -29,6 +29,12 @@ const CLAUDE_AGENT: &str = "claude-acp";
 const CLAUDE_VARIABLE: &str = "CLAUDE_CODE_EXECUTABLE";
 const CLAUDE_PROGRAM: &str = "claude";
 
+/// What the app sets in a session so that an agent's own terminal program reports its
+/// activity and its conversation to the terminal (the app's hooks do nothing without it).
+/// An agent the bridge runs must not: the bridge reports for it, and the conversation the app
+/// reads is the bridge's, not the one the agent names.
+const REPORTS_TO_TERMINAL: &str = "NORTHROOM_TERMINAL";
+
 /// The registry: the one kept in `keeps_in` while it is fresh, else fetched and kept, else
 /// the one kept however old.
 pub fn registry(keeps_in: &Path) -> Result<Value, String> {
@@ -105,15 +111,23 @@ pub fn start(
         How::Program { .. } => Command::new(program(listed, keeps_in, fetching)?),
     };
     command.args(&listed.arguments).current_dir(folder);
-    command.envs(listed.environment.iter().cloned());
-    if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
-        command.envs(on_path(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
-    }
+    surround(&mut command, listed);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| format!("{} could not be started: {error}.", listed.name))
+}
+
+/// Gives `command`, which starts the agent `listed`, the environment the agent runs in: the
+/// bridge's own, with what the registry lists for it, without what would have it report to
+/// the terminal itself, and for Claude with the person's own Claude Code named.
+fn surround(command: &mut Command, listed: &Listed) {
+    command.envs(listed.environment.iter().cloned());
+    command.env_remove(REPORTS_TO_TERMINAL);
+    if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
+        command.envs(on_path(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
+    }
 }
 
 /// The command that has `runner` fetch and run `package`.
@@ -237,6 +251,35 @@ fn unpack(packed: &Path, into: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_is_not_told_to_report_to_the_terminal_itself() {
+        // Claude Code inside its adapter loaded the app's hook and named its own conversation
+        // to the terminal, so the app read a log that was not there (2026-12-10).
+        let listed = Listed {
+            id: "an-agent".to_owned(),
+            name: "An Agent".to_owned(),
+            version: "1.0.0".to_owned(),
+            how: How::Package {
+                runner: "npx",
+                package: "an-agent".to_owned(),
+            },
+            arguments: Vec::new(),
+            environment: vec![
+                ("ITS_OWN".to_owned(), "kept".to_owned()),
+                (REPORTS_TO_TERMINAL.to_owned(), "1".to_owned()),
+            ],
+        };
+        let mut command = Command::new("true");
+        surround(&mut command, &listed);
+        let set: Vec<_> = command.get_envs().collect();
+        let name = std::ffi::OsStr::new;
+        assert!(set.contains(&(name(REPORTS_TO_TERMINAL), None)), "{set:?}");
+        assert!(
+            set.contains(&(name("ITS_OWN"), Some(name("kept")))),
+            "{set:?}"
+        );
+    }
 
     #[test]
     fn a_program_s_path_stays_inside_its_folder() {
