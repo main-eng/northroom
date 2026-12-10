@@ -1,0 +1,360 @@
+//! What a conversation's parts draw (ADR-0001): each part as marks from its own top left
+//! corner, in a column as wide as it is given. What the person asked is in a bubble at the
+//! right, what the agent said is its Markdown laid out as a page lays out blocks
+//! (`page::layout::lay_out_shown`), and what it did between is a line, or a line a step once
+//! opened.
+
+use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
+use crate::board::Frame;
+use crate::page::layout::{lay_out_shown, Layout, Linked, PlayerPlaced, Sheet, Shown};
+use crate::page::media::ImageShows;
+use crate::page::Page;
+use crate::sessions::history::Part;
+use crate::strings;
+use crate::theme::Token;
+
+/// The body type, as a page's: its size and its line.
+const BODY: (f64, f64) = (15.0, 24.0);
+/// A step's type: smaller and muted, since it is read less than what was said.
+const STEP: (f64, f64) = (13.0, 20.0);
+/// The most of the column what the person asked spans, the room inside its bubble either side
+/// and above and below, and the bubble's corners.
+const ASKED_SHARE: f64 = 0.8;
+const ASKED_IN: (f64, f64) = (12.0, 8.0);
+const ASKED_RADIUS: f64 = 14.0;
+/// The room under what was asked or said, and under steps.
+const UNDER: f64 = 16.0;
+const UNDER_STEPS: f64 = 10.0;
+
+/// One part laid out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Laid {
+    /// What it draws, in order, each with the frame none of it is outside.
+    pub marks: Vec<(Mark, Frame)>,
+    /// The words in it that are links, by their place in `marks`.
+    pub links: Vec<Linked>,
+    /// Its height, the room under it before the next part included.
+    pub height: f64,
+}
+
+/// Lays `part` out `width` wide. `open` lists every step of what the agent did where one line
+/// stands for them otherwise.
+pub fn lay_out(part: &Part, open: bool, width: f64, language: &str, measure: &mut Measure) -> Laid {
+    match part {
+        Part::You { text } => asked(text, width, measure),
+        Part::Said { text } => said(text, width, language, measure),
+        Part::Did { steps } => did(steps, open, width, language),
+    }
+}
+
+fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
+    Frame {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// What the person asked, as they typed it: in a bubble as wide as its longest line, at the
+/// column's right.
+fn asked(text: &str, width: f64, measure: &mut Measure) -> Laid {
+    let (size, line) = BODY;
+    let (side, above) = ASKED_IN;
+    let font = Font::sans(size, Font::REGULAR);
+    let most = (width * ASKED_SHARE - side * 2.0).max(0.0);
+    let mut words = Words {
+        x: 0.0,
+        top: above,
+        width: most,
+        wraps: true,
+        line_height: line,
+        line_font: font,
+        tab_spaces: 0,
+        clip: None,
+        runs: plain(text, font, Token::Foreground),
+    };
+    let measured = measure(&words);
+    // The words keep the lines they were measured in: the bubble is no narrower than them.
+    words.width = measured.widest.ceil().min(most);
+    words.x = width - side - words.width;
+    let height = measured.lines as f64 * line;
+    let bubble = frame(
+        words.x - side,
+        0.0,
+        words.width + side * 2.0,
+        height + above * 2.0,
+    );
+    let ground = Mark::Fill {
+        frame: bubble,
+        radius: ASKED_RADIUS,
+        ink: Ink::of(Token::Muted),
+    };
+    let bounds = frame(words.x, words.top, words.width, height);
+    Laid {
+        marks: vec![(ground, bubble), (Mark::PageWords(words), bounds)],
+        links: Vec::new(),
+        height: bubble.height + UNDER,
+    }
+}
+
+/// What the agent said: its Markdown as blocks, across the column.
+fn said(text: &str, width: f64, language: &str, measure: &mut Measure) -> Laid {
+    let mut blocks = 0_u32;
+    let page = Page::shown(text, &mut || {
+        blocks += 1;
+        format!("said-{blocks}")
+    });
+    let sheet = Sheet {
+        title: &page.title,
+        blocks: &page.blocks,
+        segments: &page.segments,
+        numbers: &page.numbers,
+        read_only: false,
+        language,
+    };
+    // A picture is not fetched or read for a conversation: its words stand for it. A player has
+    // nothing to play from, so its box is empty and its source shows as text.
+    let layout = lay_out_shown(
+        &sheet,
+        width,
+        measure,
+        &mut |block, segment| ImageShows::Missing(image_words(&page, block, segment)),
+        &mut |_, top, side, _| PlayerPlaced {
+            end: top,
+            frame: frame(side, top, 0.0, 0.0),
+            drawn: false,
+        },
+    );
+    at_rest(layout)
+}
+
+/// What stands for the picture that is segment `segment` of `page`'s block `block`: its alt
+/// text, or its address when it has none.
+fn image_words(page: &Page, block: usize, segment: usize) -> String {
+    let image = page
+        .segments
+        .get(block)
+        .and_then(|segments| segments.get(segment)?.image.as_ref());
+    match image {
+        Some(image) if image.alt.is_empty() => image.src.clone(),
+        Some(image) => image.alt.clone(),
+        None => String::new(),
+    }
+}
+
+/// The marks of `layout` a page draws while nothing in it is typed in, with its links by their
+/// places among those.
+fn at_rest(layout: Layout) -> Laid {
+    let mut marks = Vec::with_capacity(layout.marks.len());
+    let mut places = Vec::with_capacity(layout.marks.len());
+    for (mark, shown, bounds) in layout.marks {
+        let rests = matches!(shown, Shown::Always | Shown::Resting(_));
+        places.push(rests.then_some(marks.len()));
+        if rests {
+            marks.push((mark, bounds));
+        }
+    }
+    let links = layout
+        .links
+        .into_iter()
+        .filter_map(|link| {
+            Some(Linked {
+                mark: places[link.mark]?,
+                ..link
+            })
+        })
+        .collect();
+    Laid {
+        marks,
+        links,
+        height: layout.height + UNDER,
+    }
+}
+
+/// What the agent did: one line that counts the steps and names the last, or a line a step
+/// when `open` or when there is only one. A line too long for the column is cut.
+fn did(steps: &[String], open: bool, width: f64, language: &str) -> Laid {
+    let (size, line) = STEP;
+    let lines = if open || steps.len() < 2 {
+        steps.to_vec()
+    } else {
+        vec![folded(steps, language)]
+    };
+    let marks: Vec<(Mark, Frame)> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let top = row as f64 * line;
+            let mark = Mark::Line {
+                text,
+                font: Font::sans(size, Font::REGULAR),
+                color: Token::MutedForeground.into(),
+                x: 0.0,
+                top,
+                line_height: line,
+                max_width: width,
+            };
+            (mark, frame(0.0, top, width, line))
+        })
+        .collect();
+    let height = marks.len() as f64 * line + UNDER_STEPS;
+    Laid {
+        marks,
+        links: Vec::new(),
+        height,
+    }
+}
+
+/// The one line that stands for `steps`: how many, and the last.
+fn folded(steps: &[String], language: &str) -> String {
+    let count = steps.len().to_string();
+    let last = steps.last().map_or("", String::as_str);
+    strings::format(
+        language,
+        strings::key::SESSIONS_STEPS,
+        &[("count", &count), ("last", last)],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::card::Run;
+    use crate::text::typeset::measure;
+
+    fn laid(part: &Part, open: bool) -> Laid {
+        lay_out(part, open, 600.0, "en", &mut measure)
+    }
+
+    fn words_of(laid: &Laid) -> Vec<&Words> {
+        laid.marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::PageWords(words) => Some(words),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_was_asked_is_in_a_bubble_at_the_right_as_wide_as_its_longest_line() {
+        let short = laid(
+            &Part::You {
+                text: "Sort the receipts".to_owned(),
+            },
+            false,
+        );
+        let (Mark::Fill { frame: bubble, .. }, _) = &short.marks[0] else {
+            panic!("the bubble is drawn first, under its words")
+        };
+        let words = words_of(&short)[0];
+        // One line of words, with the bubble's room around them, ending at the column's right.
+        assert_eq!(bubble.x + bubble.width, 600.0);
+        assert_eq!((words.x, words.top), (bubble.x + 12.0, 8.0));
+        assert_eq!(bubble.height, 24.0 + 16.0);
+        assert!(bubble.width < 200.0, "no wider than its words: {bubble:?}");
+        assert_eq!(short.height, bubble.height + UNDER);
+
+        // Long words wrap inside four fifths of the column, and a line end they hold is kept.
+        let long = laid(
+            &Part::You {
+                text: format!("{}\nand one more line", "Sort every receipt. ".repeat(12)),
+            },
+            false,
+        );
+        let (Mark::Fill { frame: bubble, .. }, _) = &long.marks[0] else {
+            panic!("the bubble")
+        };
+        assert!(bubble.width <= 480.0 && bubble.width > 400.0, "{bubble:?}");
+        assert!(bubble.height >= 3.0 * 24.0 + 16.0, "{bubble:?}");
+    }
+
+    #[test]
+    fn what_was_said_is_its_markdown_laid_out_across_the_column_with_its_links() {
+        let said = laid(
+            &Part::Said {
+                text: "## Done\n\nSee [the docs](https://docs.example).\n\n- one\n- two\n\n\
+                       | File | Lines |\n|---|---|\n| a.rs | 12 |\n"
+                    .to_owned(),
+            },
+            false,
+        );
+        // The heading it opens with is drawn, from the top, and nothing is outside the column.
+        let words = words_of(&said);
+        let Run::Words { text, .. } = &words[0].runs[0] else {
+            panic!("the heading's words")
+        };
+        assert_eq!((text.as_str(), words[0].top), ("Done", 1.0));
+        assert!(said
+            .marks
+            .iter()
+            .all(|(_, bounds)| bounds.x >= 0.0 && bounds.x + bounds.width <= 600.0 + 1.0));
+        // Its link is known by the words that draw it.
+        assert_eq!(said.links.len(), 1);
+        let (Mark::PageWords(linked), _) = &said.marks[said.links[0].mark] else {
+            panic!("a link's mark is words")
+        };
+        let Run::Words { text, .. } = &linked.runs[said.links[0].run] else {
+            panic!("a link's run is words")
+        };
+        assert_eq!(
+            (text.as_str(), said.links[0].href.as_str()),
+            ("the docs", "https://docs.example")
+        );
+        // It is as tall as its blocks, with the room under it.
+        let lowest = said
+            .marks
+            .iter()
+            .map(|(_, bounds)| bounds.y + bounds.height)
+            .fold(0.0, f64::max);
+        assert!(said.height >= lowest + UNDER && said.height < lowest + UNDER + 12.0);
+    }
+
+    #[test]
+    fn a_picture_in_what_was_said_is_its_words_and_no_file_is_looked_for() {
+        let said = laid(
+            &Part::Said {
+                text: "Before ![a chart](chart.png) after ![](https://x.example/y.png)".to_owned(),
+            },
+            false,
+        );
+        let texts: Vec<&str> = words_of(&said)
+            .into_iter()
+            .flat_map(|words| &words.runs)
+            .filter_map(|run| match run {
+                Run::Words { text, .. } => Some(text.as_str()),
+                Run::Space { .. } => None,
+            })
+            .collect();
+        assert!(texts.contains(&"a chart"), "{texts:?}");
+        assert!(texts.contains(&"https://x.example/y.png"), "{texts:?}");
+        assert!(!said
+            .marks
+            .iter()
+            .any(|(mark, _)| matches!(mark, Mark::Image { .. })));
+    }
+
+    #[test]
+    fn steps_are_one_line_that_counts_them_until_they_are_opened() {
+        let steps = |count: usize| Part::Did {
+            steps: (1..=count).map(|step| format!("Step {step}")).collect(),
+        };
+        let line = |laid: &Laid, row: usize| match &laid.marks[row].0 {
+            Mark::Line { text, top, .. } => (text.clone(), *top),
+            other => panic!("a step is a line: {other:?}"),
+        };
+        let folded = laid(&steps(3), false);
+        assert_eq!(folded.marks.len(), 1);
+        assert_eq!(line(&folded, 0), ("3 steps · Step 3".to_owned(), 0.0));
+        assert_eq!(folded.height, 20.0 + UNDER_STEPS);
+        // Opened, each step has its line.
+        let open = laid(&steps(3), true);
+        assert_eq!(open.marks.len(), 3);
+        assert_eq!(line(&open, 2), ("Step 3".to_owned(), 40.0));
+        assert_eq!(open.height, 60.0 + UNDER_STEPS);
+        // One step is itself either way.
+        assert_eq!(laid(&steps(1), false), laid(&steps(1), true));
+        assert_eq!(line(&laid(&steps(1), false), 0).0, "Step 1");
+    }
+}

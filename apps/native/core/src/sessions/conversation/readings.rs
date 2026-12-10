@@ -18,11 +18,11 @@ pub type Read = Arc<Mutex<Reading>>;
 
 /// Every conversation read so far, by its id.
 #[derive(Default)]
-pub struct Conversations {
+pub struct Readings {
     read: Mutex<HashMap<String, Read>>,
 }
 
-impl Conversations {
+impl Readings {
     /// The reading of the history `agent` keeps of `conversation` under the person's `home`:
     /// the one already begun, else a new one with nothing read yet. `None` when the agent keeps
     /// no history that can be read of it (`Reading::of`), which is asked again each time, since
@@ -62,7 +62,7 @@ mod tests {
     fn a_conversation_is_read_once_however_many_ask_for_it() {
         let ids = ["one".to_owned(), "two".to_owned()];
         let home = home(&ids);
-        let read = Conversations::default();
+        let read = Readings::default();
         let reading = |id: &str| read.reading(Agent::Claude, home.path(), id);
 
         let first = reading("one").expect("a history");
@@ -83,7 +83,7 @@ mod tests {
             .map(|number| format!("conversation-{number}"))
             .collect();
         let home = home(&ids);
-        let read = Conversations::default();
+        let read = Readings::default();
         let reading = |id: &str| {
             read.reading(Agent::Claude, home.path(), id)
                 .expect("a history")

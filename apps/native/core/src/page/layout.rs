@@ -9,7 +9,7 @@
 use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
-use crate::page::inline::Segment;
+use crate::page::inline::{Mark as InlineMark, Segment};
 use crate::page::media::{picture_drawn_size, ImageShows};
 use crate::page::{Block, BlockKind};
 use crate::theme::{Paint, Token};
@@ -100,9 +100,20 @@ pub enum Shown {
     TypingEmpty(usize),
 }
 
+/// A link's words: the mark that draws them (its place in `Layout::marks`), which of that
+/// mark's runs they are, and where the link leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Linked {
+    pub mark: usize,
+    pub run: usize,
+    pub href: String,
+}
+
 /// The page laid out.
 pub struct Layout {
     pub marks: Vec<(Mark, Shown, Frame)>,
+    /// The words that are links, in the order they are drawn.
+    pub links: Vec<Linked>,
     pub slots: Vec<Slot>,
     pub blocks: Vec<Placed>,
     /// Each to-do's marker, where a press ticks it.
@@ -198,6 +209,15 @@ struct Setter<'a, 'b, 'c> {
     measure: &'a mut Measure<'b>,
     show_image: &'a mut ShowImage<'c>,
     marks: Vec<(Mark, Shown, Frame)>,
+    links: Vec<Linked>,
+}
+
+/// Where `segment`'s link leads and which run its words will be, when it is one, among runs
+/// that number `runs` so far: inline code's words follow its padding.
+fn link_run(segment: &Segment, runs: usize) -> Option<(usize, String)> {
+    let href = &segment.link.as_ref()?.href;
+    let padded = usize::from(segment.marks.contains(&InlineMark::Code));
+    (!href.is_empty()).then(|| (runs + padded, href.clone()))
 }
 
 impl Setter<'_, '_, '_> {
@@ -233,17 +253,24 @@ impl Setter<'_, '_, '_> {
         kind: Type,
     ) -> f64 {
         let line_font = Font::sans(kind.size, Font::REGULAR);
-        let mut runs: Vec<Run> = Vec::new();
+        // The runs not yet drawn and, with them, the links among them.
+        let mut runs: (Vec<Run>, Vec<(usize, String)>) = (Vec::new(), Vec::new());
         let mut used = 0.0;
-        let flush = |setter: &mut Self, runs: &mut Vec<Run>, used: &mut f64| {
+        let flush = |setter: &mut Self, (runs, links): &mut (Vec<Run>, Vec<_>), used: &mut f64| {
             // Inline code's padding is space after the preceding letter, so there is none at the
             // start of a line.
-            if matches!(runs.first(), Some(Run::Space { .. })) {
-                runs.remove(0);
-            }
+            let led = usize::from(matches!(runs.first(), Some(Run::Space { .. })));
+            runs.drain(..led);
+            let mark = setter.marks.len();
+            let linked = links.drain(..).map(|(run, href)| Linked {
+                mark,
+                run: run - led,
+                href,
+            });
             if runs.is_empty() {
                 return;
             }
+            setter.links.extend(linked);
             *used += setter.words(
                 set(
                     x,
@@ -260,7 +287,9 @@ impl Setter<'_, '_, '_> {
         for (index, segment) in segments.iter().enumerate() {
             if segment.image.is_none() {
                 after_image = false;
-                runs.extend(styled(
+                let link = link_run(segment, runs.0.len());
+                runs.1.extend(link);
+                runs.0.extend(styled(
                     std::slice::from_ref(segment),
                     kind.size,
                     kind.weight,
@@ -351,39 +380,49 @@ pub fn lay_out(
         measure,
         show_image,
         marks: Vec::new(),
+        links: Vec::new(),
     };
     if sheet.read_only {
         return lay_out_document(sheet, room, &mut setter);
     }
     // The page margins: 6% of the width, clamped to 56–96 pt.
     let side = (room.width * 0.06).clamp(56.0, 96.0);
-    let mut writer = PageWriter {
-        setter,
-        place_player,
-        layout: Layout {
-            marks: Vec::new(),
-            slots: Vec::new(),
-            blocks: Vec::new(),
-            todos: Vec::new(),
-            media: Vec::new(),
-            players: Vec::new(),
-            side,
-            height: 0.0,
-        },
-        side,
-        column: room.width - side * 2.0,
-        width: room.width,
-        y: 40.0,
-    };
+    let mut writer = PageWriter::at(setter, place_player, (side, room.width), 40.0);
+    // 24 pt at a table's right for a row's remove mark, and 26 pt under it for the "+ Row" and
+    // "+ Column" strip, shown while the pointer is over the table.
+    writer.table_room = (24.0, 26.0);
     writer.put_title(sheet.title);
-    for (index, block) in sheet.blocks.iter().enumerate() {
-        writer.put_block(sheet, index, block);
-    }
-    let mut layout = writer.layout;
     // Overscroll so the last line can scroll up: 30% of the viewport height.
-    layout.height = room.viewport.max(writer.y + room.viewport * 0.3);
-    layout.marks = writer.setter.marks;
-    layout
+    let (layout, end) = writer.put_blocks(sheet);
+    Layout {
+        height: room.viewport.max(end + room.viewport * 0.3),
+        ..layout
+    }
+}
+
+/// Lays `sheet`'s blocks out as they are read, not edited: down a column `width` wide from its
+/// top left corner, with no title, no margins, and no room kept by a table for changing it. Its
+/// height is the blocks' own. For Markdown that is no page's, such as what an agent said
+/// (`sessions::conversation`); every mark is drawn as a page draws it at rest.
+pub fn lay_out_shown(
+    sheet: &Sheet,
+    width: f64,
+    measure: &mut Measure,
+    show_image: &mut ShowImage,
+    place_player: &mut PlacePlayer,
+) -> Layout {
+    let setter = Setter {
+        measure,
+        show_image,
+        marks: Vec::new(),
+        links: Vec::new(),
+    };
+    let writer = PageWriter::at(setter, place_player, (0.0, width), 0.0);
+    let (layout, end) = writer.put_blocks(sheet);
+    Layout {
+        height: end,
+        ..layout
+    }
 }
 
 impl Type {
@@ -469,6 +508,54 @@ struct PageWriter<'a, 'b, 'c, 'd> {
     column: f64,
     width: f64,
     y: f64,
+    /// The room a table keeps for changing it: at its right, and under it.
+    table_room: (f64, f64),
+}
+
+impl<'a, 'b, 'c, 'd> PageWriter<'a, 'b, 'c, 'd> {
+    /// A writer of blocks down a page `width` wide with `side` at either side, from `top`, whose
+    /// tables keep no room for changing them.
+    fn at(
+        setter: Setter<'a, 'b, 'c>,
+        place_player: &'a mut PlacePlayer<'d>,
+        (side, width): (f64, f64),
+        top: f64,
+    ) -> Self {
+        Self {
+            setter,
+            place_player,
+            layout: Layout {
+                marks: Vec::new(),
+                links: Vec::new(),
+                slots: Vec::new(),
+                blocks: Vec::new(),
+                todos: Vec::new(),
+                media: Vec::new(),
+                players: Vec::new(),
+                side,
+                height: 0.0,
+            },
+            side,
+            column: width - side * 2.0,
+            width,
+            y: top,
+            table_room: (0.0, 0.0),
+        }
+    }
+
+    /// Lays out every block of `sheet`. Returns the layout with its marks, and where the last
+    /// block ends.
+    fn put_blocks(mut self, sheet: &Sheet) -> (Layout, f64) {
+        for (index, block) in sheet.blocks.iter().enumerate() {
+            self.put_block(sheet, index, block);
+        }
+        let layout = Layout {
+            marks: self.setter.marks,
+            links: self.setter.links,
+            ..self.layout
+        };
+        (layout, self.y)
+    }
 }
 
 impl PageWriter<'_, '_, '_, '_> {
@@ -720,11 +807,11 @@ impl PageWriter<'_, '_, '_, '_> {
         if columns == 0 {
             return;
         }
-        // 24 pt left at its right for the row's remove mark; it sits 4 pt down.
+        // Room is left at its right for the row's remove mark; it sits 4 pt down.
         let grid = Grid {
             rows: rows.len(),
             columns,
-            cell_width: ((self.column - 24.0) / columns as f64).floor(),
+            cell_width: ((self.column - self.table_room.0) / columns as f64).floor(),
         };
         self.y += 2.0;
         for (row, cells) in rows.iter().enumerate() {
@@ -749,9 +836,8 @@ impl PageWriter<'_, '_, '_, '_> {
             }
             self.y += height;
         }
-        // The last row's bottom edge, the "+ Row" and "+ Column" strip (26 pt, shown while
-        // the pointer is over the table), then 4 pt.
-        self.y += 1.0 + 26.0 + 4.0 - 2.0;
+        // The last row's bottom edge, the room under it, then 4 pt.
+        self.y += 1.0 + self.table_room.1 + 4.0 - 2.0;
     }
 
     /// Cell (`row`, `place`) of table block `index`, in the `height`-tall row at `y`. The first row
@@ -1031,6 +1117,7 @@ fn lay_out_document(sheet: &Sheet, room: Room, setter: &mut Setter) -> Layout {
     }
     Layout {
         marks: std::mem::take(&mut setter.marks),
+        links: std::mem::take(&mut setter.links),
         slots: Vec::new(),
         blocks: Vec::new(),
         todos: Vec::new(),
@@ -1877,5 +1964,97 @@ mod tests {
                 }
             }]
         );
+    }
+
+    /// The words link `link` of `laid` is drawn as.
+    fn link_words<'a>(laid: &'a Layout, link: &Linked) -> &'a str {
+        let (Mark::PageWords(words), _, _) = &laid.marks[link.mark] else {
+            panic!("a link's mark is words")
+        };
+        let Run::Words { text, .. } = &words.runs[link.run] else {
+            panic!("a link's run is words")
+        };
+        text
+    }
+
+    #[test]
+    fn a_link_is_kept_with_the_run_that_draws_its_words() {
+        let laid = layout(
+            "# Notes\n\nSee [the docs](https://docs.example) first.\n\n\
+             `cargo` then [a guide](https://guide.example), and [nowhere]().\n\n\
+             - An item with [its own](https://item.example)\n",
+        );
+        let found: Vec<(&str, &str)> = laid
+            .links
+            .iter()
+            .map(|link| (link_words(&laid, link), link.href.as_str()))
+            .collect();
+        // Code's padding before a link, and the padding a line never opens with, are counted;
+        // a link that leads nowhere is none.
+        assert_eq!(
+            found,
+            [
+                ("the docs", "https://docs.example"),
+                ("a guide", "https://guide.example"),
+                ("its own", "https://item.example"),
+            ]
+        );
+        // Each is in its own block's words.
+        let marks: Vec<usize> = laid.links.iter().map(|link| link.mark).collect();
+        assert!(marks[0] < marks[1] && marks[1] < marks[2]);
+    }
+
+    #[test]
+    fn blocks_shown_and_not_edited_start_at_the_corner_and_keep_no_room_to_change_a_table() {
+        let mut next = 0;
+        let page = Page::shown(
+            "# Heading\n\nWords with [a link](https://link.example)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+            &mut || {
+                next += 1;
+                format!("b{next}")
+            },
+        );
+        let sheet = Sheet {
+            title: &page.title,
+            blocks: &page.blocks,
+            segments: &page.segments,
+            numbers: &page.numbers,
+            read_only: false,
+            language: "en",
+        };
+        let laid = lay_out_shown(
+            &sheet,
+            600.0,
+            &mut fixed,
+            &mut |_, _| ImageShows::Missing(String::new()),
+            &mut |_, top, side, _| PlayerPlaced {
+                end: top,
+                frame: frame(side, top, 0.0, 0.0),
+                drawn: false,
+            },
+        );
+        // The heading it opens with is a block, not a title, and nothing is kept as a title's
+        // field.
+        assert_eq!(laid.blocks.len(), 3);
+        assert!(laid.slots.iter().all(|slot| slot.block >= 0));
+        // No margins: the first block is at the top and the words span the width but for the 2 pt
+        // a block's text sits in.
+        assert_eq!((laid.side, laid.blocks[0].frame.y), (0.0, 0.0));
+        assert_eq!(laid.slots[1].frame.x, 2.0);
+        assert_eq!(laid.slots[1].frame.width, 596.0);
+        // The table's two columns share the whole width, where a page keeps 24 pt beside them.
+        let second = laid
+            .slots
+            .iter()
+            .find(|slot| slot.cell == Some((0, 1)))
+            .expect("the second column");
+        assert_eq!(second.frame.x, 300.0 + CELL_IN);
+        // It ends where its last block does, with no room under the table or after the end.
+        let last = laid.blocks[2].frame;
+        assert_eq!(laid.height, last.y + last.height);
+        let on_a_page = layout("| a | b |\n|---|---|\n| 1 | 2 |\n");
+        assert_eq!(on_a_page.blocks[0].frame.height, last.height + 26.0);
+        assert_eq!(laid.links.len(), 1);
+        assert_eq!(link_words(&laid, &laid.links[0]), "a link");
     }
 }

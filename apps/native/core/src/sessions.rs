@@ -5,7 +5,7 @@
 //! for an answer, then unseen finished ones, then working, then idle. Within a group they sort
 //! by folder and name, so a row stays put while the sessions around it change.
 
-pub mod conversations;
+pub mod conversation;
 pub mod ffi;
 pub mod history;
 pub mod kept;

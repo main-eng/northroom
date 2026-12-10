@@ -999,6 +999,23 @@ impl Page {
         page
     }
 
+    /// Markdown that is no file's, read as blocks to be shown and not edited: what an agent
+    /// said (`sessions::conversation`). Nothing in it is taken as a title, so a heading it opens
+    /// with stays a block.
+    pub fn shown(markdown: &str, create_id: &mut dyn FnMut() -> String) -> Self {
+        let (blocks, source) = read_markdown(markdown, create_id);
+        let mut page = Self {
+            title: String::new(),
+            blocks,
+            states_title: false,
+            segments: Vec::new(),
+            numbers: Vec::new(),
+            source,
+        };
+        page.derive();
+        page
+    }
+
     /// Recomputes what is derived from the blocks, after they change.
     pub fn derive(&mut self) {
         self.segments = self
