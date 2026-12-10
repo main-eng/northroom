@@ -1,0 +1,250 @@
+//! The real bridge, started as a session starts it, with a stand-in agent in place of a real
+//! one: the registry kept in its folder lists the stand-in as a package, and the runner on its
+//! `PATH` is a script that starts the stand-in.
+#![cfg(unix)]
+
+use northroom_bridge::order::Order;
+use northroom_bridge::{log, KEEPS_IN, RESUMES};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+const BRIDGE: &str = env!("CARGO_BIN_EXE_northroom-bridge");
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The stand-in agent's program, built beside the bridge's as an example.
+fn stand_in() -> PathBuf {
+    let built = Path::new(BRIDGE).parent().expect("the build's folder");
+    built.join("examples").join("stand-in-agent")
+}
+
+/// A folder the bridge keeps its files in, with a registry that lists the stand-in, and a
+/// folder with the runner that starts it.
+fn kept() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().expect("folder");
+    let registry = json!({ "agents": [{ "id": "stand-in", "name": "Stand-in", "version": "1.0.0",
+        "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
+    fs::write(folder.path().join("registry.json"), registry.to_string()).expect("registry");
+    let runners = folder.path().join("bin");
+    fs::create_dir(&runners).expect("bin");
+    let runner = runners.join("npx");
+    let script = format!("#!/bin/sh\nexec '{}'\n", stand_in().display());
+    fs::write(&runner, script).expect("runner");
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("runnable");
+    folder
+}
+
+/// A bridge running, what it is told written to it and what it reports read from it.
+struct Running {
+    child: Child,
+    orders: ChildStdin,
+    reports: Receiver<String>,
+}
+
+impl Running {
+    fn start(kept: &Path, arguments: &[&str]) -> Self {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let mut child = Command::new(BRIDGE)
+            .args(arguments)
+            .args([KEEPS_IN.as_ref(), kept.as_os_str()])
+            .env("PATH", format!("{}:{path}", kept.join("bin").display()))
+            .current_dir(kept)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the bridge starts");
+        let orders = child.stdin.take().expect("its input");
+        let said = child.stdout.take().expect("its output");
+        let (reports, heard) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Each report ends with a bell.
+            for report in BufReader::new(said).split(7) {
+                let report = String::from_utf8_lossy(&report.unwrap_or_default()).into_owned();
+                let words = report.rsplit("northroom;").next().unwrap_or("").to_owned();
+                if reports.send(words).is_err() {
+                    return;
+                }
+            }
+        });
+        Self {
+            child,
+            orders,
+            reports: heard,
+        }
+    }
+
+    fn order(&mut self, order: &Order) {
+        self.orders
+            .write_all(order.line().as_bytes())
+            .expect("ordered");
+        self.orders.flush().expect("ordered");
+    }
+
+    fn say(&mut self, text: &str, files: &[&Path]) {
+        let files = files
+            .iter()
+            .map(|file| file.to_string_lossy().into_owned())
+            .collect();
+        self.order(&Order::Say {
+            text: text.to_owned(),
+            files,
+        });
+    }
+
+    /// The next report that begins with `wanted`, the words after it.
+    fn reported(&self, wanted: &str) -> String {
+        loop {
+            let report = self.reports.recv_timeout(PATIENCE);
+            let report = report.unwrap_or_else(|_| panic!("no report of {wanted}"));
+            if let Some(rest) = report.strip_prefix(wanted) {
+                return rest.to_owned();
+            }
+        }
+    }
+
+    /// Closes what the bridge is told through, as a session ending does, and waits for it.
+    fn end(mut self) -> i32 {
+        drop(self.orders);
+        self.child.wait().expect("ended").code().unwrap_or(-1)
+    }
+}
+
+/// The lines of the log of `conversation`.
+fn logged(kept: &Path, conversation: &str) -> Vec<Value> {
+    let mut text = String::new();
+    fs::File::open(log::file(kept, conversation))
+        .expect("the log")
+        .read_to_string(&mut text)
+        .expect("read");
+    text.lines()
+        .map(|line| serde_json::from_str(line).expect("json"))
+        .collect()
+}
+
+/// What the agent said in `lines`, joined.
+fn said(lines: &[Value]) -> String {
+    lines
+        .iter()
+        .filter_map(|line| line.pointer("/got/params/update/content/text")?.as_str())
+        .collect()
+}
+
+#[test]
+fn a_conversation_goes_through_the_bridge_and_is_kept() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    assert_eq!(conversation.len(), 36);
+    bridge.reported("activity=idle");
+
+    // Something said, with a picture and another file.
+    let picture = kept.path().join("shot.png");
+    fs::write(&picture, b"foo").expect("picture");
+    let notes = kept.path().join("notes.md");
+    fs::write(&notes, b"hello").expect("notes");
+    bridge.say("Sort the receipts", &[&picture, &notes]);
+    bridge.reported("activity=working");
+    let last = bridge.reported("said=");
+    assert_eq!(
+        last,
+        "You said: Sort the receipts (1 pictures, 1 links, smart model, medium effort)"
+    );
+    bridge.reported("activity=finished");
+
+    // An option changed, then leave asked for and given.
+    bridge.order(&Order::Set {
+        option: "model".to_owned(),
+        value: json!("fast"),
+    });
+    bridge.say("ask before you delete", &[]);
+    assert_eq!(bridge.reported("allow="), "Delete old receipts;");
+    bridge.reported("activity=needs-you");
+    bridge.order(&Order::Answer {
+        request: json!(900),
+        option: Some("yes".to_owned()),
+    });
+    bridge.reported("activity=working");
+    assert_eq!(bridge.reported("said="), "Deleted.");
+
+    // Something slow, stopped.
+    bridge.say("slow down", &[]);
+    bridge.reported("activity=working");
+    bridge.order(&Order::Stop);
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    assert_eq!(lines[0]["note"]["opened"]["agent"], "stand-in");
+    let prompts: Vec<&Value> = lines
+        .iter()
+        .filter_map(|line| line.pointer("/sent/params/prompt"))
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    // The picture was given, and is not kept.
+    assert_eq!(prompts[0][1]["type"], "image");
+    assert!(prompts[0][1].get("data").is_none());
+    assert!(lines.iter().any(
+        |line| line.pointer("/got/result/configOptions/0/currentValue") == Some(&json!("fast"))
+    ));
+    assert!(lines
+        .iter()
+        .any(|line| line.pointer("/got/method") == Some(&json!("session/request_permission"))));
+    assert!(lines
+        .iter()
+        .any(|line| line.pointer("/got/result/stopReason") == Some(&json!("cancelled"))));
+    assert!(said(&lines).contains("Deleted."));
+    assert!(lines.last().expect("a last line")["note"]
+        .get("ended")
+        .is_some());
+}
+
+#[test]
+fn a_conversation_is_taken_up_again_from_its_log() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.say("First", &[]);
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+    let before = logged(kept.path(), &conversation).len();
+
+    let mut bridge = Running::start(kept.path(), &[RESUMES, &conversation]);
+    assert_eq!(bridge.reported("session="), conversation);
+    bridge.reported("activity=idle");
+    bridge.say("Second", &[]);
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let after = &lines[before..];
+    let loaded = after.iter().find_map(|line| {
+        (line.pointer("/sent/method")? == "session/load").then(|| &line["sent"]["params"])
+    });
+    assert_eq!(loaded.expect("loaded")["sessionId"], "stand-in-1");
+    // What the agent said again as it loaded is not kept twice.
+    assert!(!said(after).contains("Said before."));
+    assert!(said(after).contains("You said: Second"));
+}
+
+#[test]
+fn an_agent_that_can_t_be_started_ends_the_bridge_with_why() {
+    let kept = kept();
+    let bridge = Command::new(BRIDGE)
+        .args(["nobody", KEEPS_IN])
+        .arg(kept.path())
+        .current_dir(kept.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the bridge ran");
+    assert_eq!(bridge.status.code(), Some(1));
+    let why = String::from_utf8_lossy(&bridge.stderr);
+    assert!(
+        why.contains("nobody is not one that can be started here"),
+        "{why}"
+    );
+}

@@ -1,0 +1,48 @@
+//! The bridge: a small program that runs an agent for one session and speaks the Agent Client
+//! Protocol to it (ADR-0021), so the app shows the session as a conversation it draws itself
+//! and the person answers the agent with the app's own controls.
+//!
+//! The bridge runs where a session's command runs, in the session's terminal, so the session
+//! is listed, kept and ended like any other, and its agent goes on working while the app is
+//! away (ADR-0017). It starts the agent as its own child and talks to it over the child's
+//! standard input and output, a JSON message a line (`wire`, `client`).
+//!
+//! # What the bridge and the app say
+//!
+//! This is an outside contract: a bridge started by an older app goes on under a newer one,
+//! so nothing here changes meaning. A side skips what it does not know.
+//!
+//! - **The bridge keeps a log** (`log`), a file of its own for each conversation, a JSON
+//!   object a line: `{"sent": …}` for each message it sent the agent, `{"got": …}` for each
+//!   the agent sent it, both as they went over the wire, and `{"note": …}` for what the
+//!   bridge has to say itself. The app reads the conversation from that file and nothing else.
+//! - **The bridge reports** the conversation's id and what the session is doing through the
+//!   terminal, in the escape sequence every session's agent reports through (OSC 6973), so the
+//!   app's lists, marks and notifications need nothing new.
+//! - **The app orders** (`order`) by writing a JSON object a line to the terminal: what the
+//!   person said, which of the agent's choices they picked, an option they changed, or to stop.
+//!
+//! Only macOS and Linux have a bridge. On Windows this crate holds only the two sides' words.
+
+pub mod log;
+pub mod order;
+pub mod registry;
+pub mod wire;
+
+#[cfg(unix)]
+pub mod attach;
+#[cfg(unix)]
+pub mod client;
+#[cfg(unix)]
+pub mod run;
+#[cfg(unix)]
+pub mod start;
+#[cfg(unix)]
+mod tty;
+
+/// The name the bridge's program is started under.
+pub const PROGRAM: &str = "northroom-bridge";
+/// The argument before the folder the bridge keeps its files in.
+pub const KEEPS_IN: &str = "--keeps-in";
+/// The argument before the id of a conversation the bridge takes up again.
+pub const RESUMES: &str = "--resumes";

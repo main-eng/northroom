@@ -1,0 +1,307 @@
+use super::*;
+
+/// The message of the only thing to do, which is to send it.
+fn sent(outs: &[Out]) -> &Value {
+    match outs {
+        [Out::Send(message)] => message,
+        other => panic!("not one message sent: {other:?}"),
+    }
+}
+
+fn reports(outs: &[Out]) -> Vec<&str> {
+    outs.iter()
+        .filter_map(|out| match out {
+            Out::Report(report) => Some(report.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn answer(to: &Value, result: Value) -> Value {
+    wire::result(&to["id"], result)
+}
+
+fn refuse(to: &Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": to["id"], "error": { "code": code, "message": message } })
+}
+
+fn update(update: Value) -> Value {
+    wire::notice(
+        "session/update",
+        json!({ "sessionId": "theirs", "update": update }),
+    )
+}
+
+fn words(text: &str) -> Vec<Value> {
+    vec![json!({ "type": "text", "text": text })]
+}
+
+/// A conversation opened anew with an agent that takes pictures.
+fn open() -> Client {
+    let (mut client, first) = Client::begin("/work", None);
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": {
+        "promptCapabilities": { "image": true },
+    } });
+    let new = client.heard(&answer(sent(&first), can));
+    assert_eq!(sent(&new)["method"], "session/new");
+    assert_eq!(sent(&new)["params"]["cwd"], "/work");
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    assert_eq!(reports(&outs), ["activity=idle"]);
+    client
+}
+
+#[test]
+fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
+    let (client, first) = Client::begin("/work", None);
+    let hello = sent(&first);
+    assert_eq!(hello["method"], "initialize");
+    assert_eq!(hello["params"]["protocolVersion"], 1);
+    // None of the protocol's optional services is offered.
+    assert_eq!(hello["params"]["clientCapabilities"], json!({}));
+    assert!(!client.takes_pictures());
+    assert!(open().takes_pictures());
+}
+
+#[test]
+fn what_is_said_is_given_to_the_agent_and_its_turn_reported() {
+    let mut client = open();
+    let outs = client.say(words("Sort the receipts"));
+    let [Out::Keep(kept), Out::Deliver(prompt), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(kept["id"], prompt["id"]);
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["sessionId"], "theirs");
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "Sort the receipts");
+    assert_eq!(working, "activity=working");
+
+    let chunk = |text: &str| {
+        update(json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text } }))
+    };
+    assert!(client.heard(&chunk("Looking")).is_empty());
+    client.heard(&update(
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
+        "title": "Read receipts.csv" }),
+    ));
+    client.heard(&chunk("Sorted by \"month\".\n"));
+    client.heard(&chunk("Done."));
+    let outs = client.heard(&answer(prompt, json!({ "stopReason": "end_turn" })));
+    // Only what it said after its last step, as one report without a line's end in it.
+    assert_eq!(
+        reports(&outs),
+        [r#"said=Sorted by \"month\".\nDone."#, "activity=finished"]
+    );
+}
+
+#[test]
+fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
+    let (mut client, first) = Client::begin("/work", None);
+    // Said while the agent still starts: kept in the log now, given once it is open.
+    let outs = client.say(words("First"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
+    let new = client.heard(&answer(sent(&first), json!({})));
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let [Out::Report(_), Out::Deliver(first_prompt), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(first_prompt["params"]["sessionId"], "theirs");
+
+    // Said while it answers: given when the turn ends.
+    let outs = client.say(words("Second"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
+    let outs = client.heard(&answer(first_prompt, json!({ "stopReason": "end_turn" })));
+    let [Out::Report(finished), Out::Deliver(second), Out::Report(working)] = outs.as_slice()
+    else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(
+        (finished.as_str(), working.as_str()),
+        ("activity=finished", "activity=working")
+    );
+    assert_eq!(second["params"]["prompt"][0]["text"], "Second");
+}
+
+#[test]
+fn the_agent_asks_for_leave_and_is_given_the_choice_picked() {
+    let mut client = open();
+    client.say(words("Delete the old ones"));
+    let asks = wire::request(
+        41,
+        "session/request_permission",
+        json!({
+            "sessionId": "theirs",
+            "toolCall": { "toolCallId": "t1", "title": "rm old/*; echo done" },
+            "options": [{ "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" }],
+        }),
+    );
+    assert!(client.keeps(&asks));
+    let outs = client.heard(&asks);
+    assert_eq!(
+        reports(&outs),
+        ["allow=rm old/*, echo done;", "activity=needs-you"]
+    );
+
+    // An answer to something it did not ask is passed over.
+    let other = Order::Answer {
+        request: json!(40),
+        option: None,
+    };
+    assert!(client.told(&other).is_empty());
+    let picked = Order::Answer {
+        request: json!(41),
+        option: Some("allow-once".to_owned()),
+    };
+    let outs = client.told(&picked);
+    let [Out::Send(given), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(given["id"], 41);
+    assert_eq!(
+        given["result"]["outcome"],
+        json!({ "outcome": "selected", "optionId": "allow-once" })
+    );
+    assert_eq!(working, "activity=working");
+    // Answered once.
+    assert!(client.told(&picked).is_empty());
+}
+
+#[test]
+fn stopping_tells_the_agent_and_answers_what_it_asked_with_no_choice() {
+    let mut client = open();
+    // Nothing to stop.
+    assert!(client.told(&Order::Stop).is_empty());
+    client.say(words("Go"));
+    client.heard(&wire::request(7, "session/request_permission", json!({})));
+    let outs = client.told(&Order::Stop);
+    let [Out::Send(cancel), Out::Send(unanswered)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], "theirs");
+    assert!(cancel.get("id").is_none());
+    assert_eq!(unanswered["id"], 7);
+    assert_eq!(unanswered["result"]["outcome"]["outcome"], "cancelled");
+}
+
+#[test]
+fn an_option_and_a_mode_are_changed_in_the_open_conversation() {
+    let mut client = open();
+    let set = Order::Set {
+        option: "model".to_owned(),
+        value: json!("opus"),
+    };
+    let outs = client.told(&set);
+    let asked = sent(&outs);
+    assert_eq!(asked["method"], "session/set_config_option");
+    assert_eq!(
+        asked["params"],
+        json!({ "sessionId": "theirs", "configId": "model", "value": "opus" })
+    );
+    // The agent refusing it is noted, and nothing else comes of it.
+    let outs = client.heard(&refuse(asked, -32602, "No such model"));
+    assert_eq!(
+        outs,
+        [Out::Note(
+            json!({ "error": { "text": "No such model", "code": -32602 } })
+        )]
+    );
+    let outs = client.told(&Order::Mode("plan".to_owned()));
+    assert_eq!(sent(&outs)["method"], "session/set_mode");
+    assert_eq!(sent(&outs)["params"]["modeId"], "plan");
+}
+
+#[test]
+fn what_the_bridge_does_not_offer_is_refused() {
+    let mut client = open();
+    let asked = wire::request(3, "fs/read_text_file", json!({ "path": "/etc/hosts" }));
+    let outs = client.heard(&asked);
+    assert_eq!(sent(&outs)["error"]["code"], -32601);
+    assert_eq!(sent(&outs)["id"], 3);
+}
+
+#[test]
+fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
+    let taken_up = |can: Value| {
+        let (mut client, first) = Client::begin("/work", Some("theirs".to_owned()));
+        let outs = client.heard(&answer(sent(&first), json!({ "agentCapabilities": can })));
+        (client, outs)
+    };
+    // Resumed, with nothing said again.
+    let (mut client, outs) = taken_up(json!({ "sessionCapabilities": { "resume": {} } }));
+    assert_eq!(sent(&outs)["method"], "session/resume");
+    assert_eq!(sent(&outs)["params"]["sessionId"], "theirs");
+    client.heard(&answer(sent(&outs), json!({})));
+    let outs = client.say(words("Go on"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "theirs");
+
+    // Loaded: what the agent says again is left out of the log, until it has loaded.
+    let (mut client, outs) = taken_up(json!({ "loadSession": true }));
+    assert_eq!(sent(&outs)["method"], "session/load");
+    let again = update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Before." } }));
+    assert!(!client.keeps(&again));
+    client.heard(&again);
+    client.heard(&answer(sent(&outs), json!(null)));
+    assert!(client.keeps(&again));
+
+    // An agent that can do neither begins another, and so does one that fails to.
+    let (_, outs) = taken_up(json!({}));
+    assert_eq!(outs[0], Out::Note(json!({ "anew": true })));
+    let (mut client, outs) = taken_up(json!({ "loadSession": true }));
+    let outs = client.heard(&refuse(sent(&outs), -32002, "No such session"));
+    let [Out::Note(note), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "anew": true }));
+    assert_eq!(new["method"], "session/new");
+    assert!(new["params"].get("sessionId").is_none());
+}
+
+#[test]
+fn a_conversation_that_can_t_be_opened_has_failed() {
+    let (mut client, first) = Client::begin("/work", None);
+    let new = client.heard(&answer(sent(&first), json!({})));
+    let outs = client.heard(&refuse(sent(&new), -32000, "Authentication required"));
+    assert_eq!(
+        outs,
+        [Out::Note(
+            json!({ "error": { "text": "Authentication required", "code": -32000 } })
+        )]
+    );
+    assert!(client.failed());
+    assert!(client.say(words("Hello")).is_empty());
+}
+
+#[test]
+fn a_turn_the_agent_fails_is_noted_and_ended() {
+    let mut client = open();
+    let outs = client.say(words("Go"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&refuse(prompt, -32603, "Overloaded"));
+    assert!(matches!(outs.first(), Some(Out::Note(_))));
+    assert_eq!(reports(&outs), ["activity=finished"]);
+    assert!(!client.failed());
+}
+
+#[test]
+fn a_request_for_leave_the_agent_takes_back_is_no_longer_asked() {
+    let mut client = open();
+    client.say(words("Go"));
+    client.heard(&wire::request(7, "session/request_permission", json!({})));
+    let other = wire::notice(WITHDRAWN, json!({ "requestId": 8 }));
+    assert!(client.heard(&other).is_empty());
+    let outs = client.heard(&wire::notice(WITHDRAWN, json!({ "requestId": 7 })));
+    assert_eq!(reports(&outs), ["activity=working"]);
+    // Nothing is left to answer.
+    let late = Order::Answer {
+        request: json!(7),
+        option: Some("yes".to_owned()),
+    };
+    assert!(client.told(&late).is_empty());
+}

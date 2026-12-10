@@ -1,0 +1,289 @@
+//! Starting an agent the way the registry says: its own program, downloaded once and checked
+//! against the sum the registry gives, or its package, fetched and run by Node's or Python's
+//! runner. The agent is a child of the bridge and speaks the protocol on its standard input
+//! and output; what it logs goes to the session's terminal.
+//!
+//! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
+//! which macOS and Linux have: the bridge links no network library of its own.
+
+use crate::registry::{self, How, Listed};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+/// The registry as last fetched, and how long it is used before it is fetched again.
+const REGISTRY_FILE: &str = "registry.json";
+const REGISTRY_FRESH: Duration = Duration::from_secs(6 * 60 * 60);
+/// The longest the registry's fetch may take, in seconds: an agent starts from the one kept
+/// when the network is slow or away.
+const REGISTRY_PATIENCE: &str = "10";
+/// The folder the agents' own programs are kept in, inside the one the bridge keeps its files
+/// in, each under its agent and version.
+const PROGRAMS: &str = "programs";
+/// Names the installed Claude Code to the Claude agent, which then runs that one, signed in
+/// as the person is, in place of one of its own.
+const CLAUDE_AGENT: &str = "claude-acp";
+const CLAUDE_VARIABLE: &str = "CLAUDE_CODE_EXECUTABLE";
+const CLAUDE_PROGRAM: &str = "claude";
+
+/// The registry: the one kept in `keeps_in` while it is fresh, else fetched and kept, else
+/// the one kept however old.
+pub fn registry(keeps_in: &Path) -> Result<Value, String> {
+    let kept = keeps_in.join(REGISTRY_FILE);
+    if let Some(registry) = read(&kept).filter(|_| is_fresh(&kept)) {
+        return Ok(registry);
+    }
+    let fetched = keeps_in.join(format!("{REGISTRY_FILE}.new"));
+    let got = fetch(registry::ADDRESS, &fetched, Some(REGISTRY_PATIENCE))
+        .and_then(|()| read(&fetched).ok_or_else(|| "it is not JSON".to_owned()));
+    match got {
+        Ok(registry) => {
+            let _ = fs::rename(&fetched, &kept);
+            Ok(registry)
+        }
+        Err(why) => {
+            let _ = fs::remove_file(&fetched);
+            read(&kept).ok_or(format!("The list of agents could not be fetched: {why}."))
+        }
+    }
+}
+
+fn read(file: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(file).ok()?).ok()
+}
+
+fn is_fresh(file: &Path) -> bool {
+    let written = fs::metadata(file).and_then(|details| details.modified());
+    let age = written.map(|written| SystemTime::now().duration_since(written));
+    matches!(age, Ok(Ok(age)) if age < REGISTRY_FRESH)
+}
+
+/// Downloads `address` to `file` with `curl`, giving up after `patience` seconds when given.
+fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), String> {
+    if !address.starts_with("https://") {
+        return Err(format!("{address} is not an https address"));
+    }
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    let mut curl = Command::new("curl");
+    curl.args(["--fail", "--silent", "--show-error", "--location"]);
+    curl.args(["--proto", "=https", "--output"]).arg(file);
+    if let Some(patience) = patience {
+        curl.args(["--max-time", patience]);
+    }
+    ran(curl.arg(address), "curl")
+}
+
+/// Runs `command` to its end, named `name` in what went wrong.
+fn ran(command: &mut Command, name: &str) -> Result<(), String> {
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("{name} could not be run ({error})"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.lines().last().unwrap_or("").trim();
+    Err(format!("{name} failed: {said}"))
+}
+
+/// Starts the agent `listed` in `folder`, its own program fetched into `keeps_in` when it is
+/// not there yet; `fetching` is called before a download, which can take a while.
+pub fn start(
+    listed: &Listed,
+    keeps_in: &Path,
+    folder: &Path,
+    fetching: impl FnOnce(),
+) -> Result<Child, String> {
+    let mut command = match &listed.how {
+        How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
+        How::Program { .. } => Command::new(program(listed, keeps_in, fetching)?),
+    };
+    command.args(&listed.arguments).current_dir(folder);
+    command.envs(listed.environment.iter().cloned());
+    if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
+        command.envs(on_path(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{} could not be started: {error}.", listed.name))
+}
+
+/// The command that has `runner` fetch and run `package`.
+fn runner_of(runner: &str, package: &str, name: &str) -> Result<Command, String> {
+    let Some(program) = on_path(runner) else {
+        let needs = if runner == "npx" { "Node.js" } else { "uv" };
+        return Err(format!(
+            "{name} needs {needs}: `{runner}` was not found. Install {needs}, then start the session again."
+        ));
+    };
+    let mut command = Command::new(program);
+    if runner == "npx" {
+        command.arg("--yes");
+    }
+    command.arg(package);
+    Ok(command)
+}
+
+/// The program named `name` in a folder of the `PATH`.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(name))
+        .find(|program| program.is_file())
+}
+
+/// The agent's own program in `keeps_in`, downloaded, checked and unpacked when it is not
+/// there.
+fn program(listed: &Listed, keeps_in: &Path, fetching: impl FnOnce()) -> Result<PathBuf, String> {
+    let How::Program {
+        archive,
+        sum,
+        command,
+    } = &listed.how
+    else {
+        return Err("The agent has no program of its own.".to_owned());
+    };
+    let wrong = || format!("The registry's entry for {} can't be used.", listed.name);
+    let inside = inside(command).ok_or_else(wrong)?;
+    if !(is_name(&listed.id) && is_name(&listed.version)) {
+        return Err(wrong());
+    }
+    let home = keeps_in
+        .join(PROGRAMS)
+        .join(&listed.id)
+        .join(&listed.version);
+    let program = home.join(inside);
+    if program.is_file() {
+        return Ok(program);
+    }
+    fetching();
+    let ending = if archive.ends_with(".zip") {
+        "zip"
+    } else {
+        "tar.gz"
+    };
+    let packed = home.join(format!("fetched.{ending}"));
+    let unpacked = fetch(archive, &packed, None)
+        .and_then(|()| checked(&packed, sum))
+        .and_then(|()| unpack(&packed, &home));
+    let _ = fs::remove_file(&packed);
+    unpacked.map_err(|why| format!("{} could not be fetched: {why}.", listed.name))?;
+    program.is_file().then_some(program).ok_or_else(wrong)
+}
+
+/// `command` as a path that stays inside the folder its archive is unpacked in.
+fn inside(command: &str) -> Option<&Path> {
+    use std::path::Component;
+    let path = Path::new(command.strip_prefix("./").unwrap_or(command));
+    let stays = path
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)));
+    (stays && !command.is_empty()).then_some(path)
+}
+
+/// Whether `text` is safe as a folder's name: something of letters, digits, `.`, `-` and
+/// `_`, and no step up.
+fn is_name(text: &str) -> bool {
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || "._-".contains(letter);
+    !text.is_empty() && !text.starts_with('.') && text.chars().all(plain)
+}
+
+/// Whether the file at `packed` hashes to `sum`, as the registry says it must.
+fn checked(packed: &Path, sum: &str) -> Result<(), String> {
+    use std::io::Read;
+    let mut file = fs::File::open(packed).map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut piece = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut piece).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&piece[..read]);
+    }
+    let found: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if found.eq_ignore_ascii_case(sum) {
+        Ok(())
+    } else {
+        Err("what was downloaded is not what the registry lists".to_owned())
+    }
+}
+
+fn unpack(packed: &Path, into: &Path) -> Result<(), String> {
+    if packed.extension().is_some_and(|ending| ending == "zip") {
+        let mut unzip = Command::new("unzip");
+        ran(
+            unzip.args(["-q", "-o"]).arg(packed).arg("-d").arg(into),
+            "unzip",
+        )
+    } else {
+        let mut tar = Command::new("tar");
+        ran(tar.arg("-xzf").arg(packed).arg("-C").arg(into), "tar")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_s_path_stays_inside_its_folder() {
+        assert_eq!(
+            inside("./agy_acp_server.par"),
+            Some(Path::new("agy_acp_server.par"))
+        );
+        assert_eq!(inside("bin/agent"), Some(Path::new("bin/agent")));
+        for outside in ["", "../agent", "/usr/bin/env", "bin/../../agent"] {
+            assert_eq!(inside(outside), None, "{outside}");
+        }
+        assert!(is_name("claude-acp") && is_name("0.116.0"));
+        for odd in ["", "..", ".hidden", "a/b", "a b"] {
+            assert!(!is_name(odd), "{odd}");
+        }
+    }
+
+    #[test]
+    fn what_was_downloaded_must_hash_to_the_registry_s_sum() {
+        let folder = tempfile::tempdir().expect("folder");
+        let packed = folder.path().join("fetched.zip");
+        fs::write(&packed, b"abc").expect("written");
+        let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
+        assert_eq!(checked(&packed, sum), Ok(()));
+        assert!(checked(&packed, &sum.replace('B', "C")).is_err());
+    }
+
+    #[test]
+    fn only_an_https_address_is_fetched() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("x");
+        assert!(fetch("http://example.com/x", &file, None).is_err());
+        assert!(fetch("file:///etc/hosts", &file, None).is_err());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn a_registry_kept_fresh_is_used_as_it_is() {
+        let folder = tempfile::tempdir().expect("folder");
+        fs::write(folder.path().join(REGISTRY_FILE), br#"{"agents":[]}"#).expect("kept");
+        let registry = registry(folder.path()).expect("registry");
+        assert_eq!(registry["agents"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_package_needs_its_runner() {
+        let said = runner_of("no-such-runner-here", "pkg@1", "Some Agent").expect_err("no runner");
+        assert!(said.starts_with("Some Agent needs uv"), "{said}");
+    }
+}

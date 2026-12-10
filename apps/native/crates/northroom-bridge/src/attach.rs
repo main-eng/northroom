@@ -1,0 +1,147 @@
+//! What the person said as the blocks the protocol gives an agent: their words, and each file
+//! they attached, a picture as the picture itself when the agent takes pictures, anything
+//! else as a link to the file, which the agent reads with its own tools.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::path::Path;
+
+/// The largest picture given as itself. A larger one is given as a link.
+const PICTURE_MOST_BYTES: u64 = 5 * 1024 * 1024;
+/// The kinds of picture agents take, by a file's ending.
+const PICTURES: [(&str, &str); 5] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+];
+
+/// The blocks for `text` said with `files` attached, for an agent that takes `pictures` or
+/// does not.
+pub fn blocks(text: &str, files: &[String], pictures: bool) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    if !text.trim().is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
+    for file in files {
+        let picture = pictures.then(|| picture(Path::new(file))).flatten();
+        blocks.push(picture.unwrap_or_else(|| link(file)));
+    }
+    blocks
+}
+
+/// The picture at `path` as a block. `None` when it is no picture agents take, is too large,
+/// or can't be read.
+fn picture(path: &Path) -> Option<Value> {
+    let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+    let (_, kind) = PICTURES.iter().find(|(named, _)| *named == ending)?;
+    if fs::metadata(path).ok()?.len() > PICTURE_MOST_BYTES {
+        return None;
+    }
+    let data = base64(&fs::read(path).ok()?);
+    Some(json!({ "type": "image", "mimeType": kind, "data": data, "uri": address(path) }))
+}
+
+fn link(file: &str) -> Value {
+    let path = Path::new(file);
+    let name = path.file_name().and_then(|name| name.to_str());
+    json!({ "type": "resource_link", "uri": address(path), "name": name.unwrap_or(file) })
+}
+
+/// The `file://` address of `path`: each byte that is not plainly part of a path written as
+/// `%` and its two hexadecimal digits.
+fn address(path: &Path) -> String {
+    let mut address = String::from("file://");
+    for byte in path.to_string_lossy().bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            address.push(byte as char);
+        } else {
+            address.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    address
+}
+
+/// `bytes` in base64, padded.
+fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for group in bytes.chunks(3) {
+        let held = [
+            group[0],
+            *group.get(1).unwrap_or(&0),
+            *group.get(2).unwrap_or(&0),
+        ];
+        let bits = u32::from(held[0]) << 16 | u32::from(held[1]) << 8 | u32::from(held[2]);
+        for place in 0..4 {
+            if place <= group.len() {
+                let six = (bits >> (18 - 6 * place)) & 63;
+                text.push(LETTERS[six as usize] as char);
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_is_the_standard_one() {
+        let pairs = [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ];
+        for (plain, coded) in pairs {
+            assert_eq!(base64(plain.as_bytes()), coded);
+        }
+        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    #[test]
+    fn a_picture_goes_as_itself_and_another_file_as_a_link() {
+        let folder = tempfile::tempdir().expect("folder");
+        let picture = folder.path().join("a shot.PNG");
+        fs::write(&picture, b"foo").expect("picture");
+        let notes = folder.path().join("notes.md");
+        fs::write(&notes, b"hello").expect("notes");
+        let files = [
+            picture.to_string_lossy().into_owned(),
+            notes.to_string_lossy().into_owned(),
+        ];
+
+        let given = blocks("Look at these", &files, true);
+        assert_eq!(given[0], json!({ "type": "text", "text": "Look at these" }));
+        assert_eq!(given[1]["type"], "image");
+        assert_eq!(given[1]["mimeType"], "image/png");
+        assert_eq!(given[1]["data"], "Zm9v");
+        assert!(given[1]["uri"]
+            .as_str()
+            .expect("uri")
+            .ends_with("/a%20shot.PNG"));
+        assert_eq!(given[2]["type"], "resource_link");
+        assert_eq!(given[2]["name"], "notes.md");
+
+        // An agent that takes no pictures is given the picture as a link, and so is one given
+        // a picture that is not there to read.
+        let given = blocks("", &files[..1], false);
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0]["type"], "resource_link");
+        assert_eq!(given[0]["name"], "a shot.PNG");
+        let gone = [folder
+            .path()
+            .join("gone.png")
+            .to_string_lossy()
+            .into_owned()];
+        assert_eq!(blocks("", &gone, true)[0]["type"], "resource_link");
+    }
+}

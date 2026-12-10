@@ -1,0 +1,140 @@
+//! What the app orders the bridge to do, a JSON object a line written to the session's
+//! terminal:
+//!
+//! - `{"say":{"text":"…","files":["/a/path"]}}`: the person said this, with these files.
+//! - `{"answer":{"request":7,"option":"allow-once"}}`: the person picked this of the choices
+//!   the agent gave in its request 7; `"option":null` when they picked none.
+//! - `{"set":{"option":"model","value":"opus"}}`: the person changed one of the agent's
+//!   options.
+//! - `{"mode":"plan"}`: the person changed the agent's mode.
+//! - `{"stop":true}`: the agent is to stop what it is doing.
+
+use serde_json::{json, Value};
+
+/// One order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    Say {
+        text: String,
+        files: Vec<String>,
+    },
+    Answer {
+        request: Value,
+        option: Option<String>,
+    },
+    Set {
+        option: String,
+        value: Value,
+    },
+    Mode(String),
+    Stop,
+}
+
+impl Order {
+    /// The order as the line that says it, its end included.
+    pub fn line(&self) -> String {
+        let said = match self {
+            Self::Say { text, files } => json!({ "say": { "text": text, "files": files } }),
+            Self::Answer { request, option } => {
+                json!({ "answer": { "request": request, "option": option } })
+            }
+            Self::Set { option, value } => json!({ "set": { "option": option, "value": value } }),
+            Self::Mode(mode) => json!({ "mode": mode }),
+            Self::Stop => json!({ "stop": true }),
+        };
+        format!("{said}\n")
+    }
+
+    /// The order `line` says. `None` for a line that says none: anything else that reaches the
+    /// terminal is passed over.
+    pub fn read(line: &str) -> Option<Self> {
+        let said: Value = serde_json::from_str(line.trim()).ok()?;
+        let (name, given) = said.as_object()?.iter().next()?;
+        match name.as_str() {
+            "say" => say(given),
+            "answer" => answer(given),
+            "set" => set(given),
+            "mode" => Some(Self::Mode(given.as_str()?.to_owned())),
+            "stop" => Some(Self::Stop),
+            _ => None,
+        }
+    }
+}
+
+fn say(given: &Value) -> Option<Order> {
+    let files = given.get("files").and_then(Value::as_array);
+    Some(Order::Say {
+        text: given.get("text")?.as_str()?.to_owned(),
+        files: files
+            .into_iter()
+            .flatten()
+            .filter_map(|file| file.as_str().map(str::to_owned))
+            .collect(),
+    })
+}
+
+fn answer(given: &Value) -> Option<Order> {
+    Some(Order::Answer {
+        request: given.get("request")?.clone(),
+        option: given
+            .get("option")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+fn set(given: &Value) -> Option<Order> {
+    Some(Order::Set {
+        option: given.get("option")?.as_str()?.to_owned(),
+        value: given.get("value")?.clone(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_order_reads_back_from_the_line_that_says_it() {
+        let orders = [
+            Order::Say {
+                text: "Sort the receipts\nby month".to_owned(),
+                files: vec!["/Users/someone/a b.png".to_owned()],
+            },
+            Order::Answer {
+                request: json!(7),
+                option: Some("allow-once".to_owned()),
+            },
+            Order::Answer {
+                request: json!("r-1"),
+                option: None,
+            },
+            Order::Set {
+                option: "model".to_owned(),
+                value: json!("opus"),
+            },
+            Order::Mode("plan".to_owned()),
+            Order::Stop,
+        ];
+        for order in orders {
+            let line = order.line();
+            // One line, however many the words said have.
+            assert_eq!(line.matches('\n').count(), 1, "{line}");
+            assert_eq!(Order::read(&line), Some(order));
+        }
+    }
+
+    #[test]
+    fn what_is_no_order_is_passed_over() {
+        for line in [
+            "",
+            "ls -la",
+            "{}",
+            "[1]",
+            r#"{"dance":true}"#,
+            r#"{"say":{}}"#,
+        ] {
+            assert_eq!(Order::read(line), None, "{line}");
+        }
+    }
+}

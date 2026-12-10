@@ -1,0 +1,190 @@
+//! A stand-in agent: a program that speaks the Agent Client Protocol as an agent does, with
+//! nothing behind it, for checking the bridge and the app without a real agent. It answers
+//! each thing said with `You said: …`; something said with `ask` in it has it ask for leave
+//! first, and with `slow` in it has it wait until it is stopped.
+
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+
+/// What the stand-in is in the middle of.
+#[derive(Default)]
+struct Agent {
+    model: String,
+    effort: String,
+    /// The prompt it waits to end: its id, and whether leave was asked for it.
+    waits: Option<(Value, bool)>,
+}
+
+fn main() {
+    let mut agent = Agent {
+        model: "smart".to_owned(),
+        effort: "medium".to_owned(),
+        waits: None,
+    };
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        let Ok(message) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        agent.hear(&message);
+    }
+}
+
+fn say(message: &Value) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{message}");
+    let _ = out.flush();
+}
+
+fn answer(id: &Value, result: Value) {
+    say(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+}
+
+fn update(update: Value) {
+    say(&json!({ "jsonrpc": "2.0", "method": "session/update",
+        "params": { "sessionId": "stand-in-1", "update": update } }));
+}
+
+fn words(text: &str) {
+    update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": text } }));
+}
+
+impl Agent {
+    fn hear(&mut self, message: &Value) {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let params = &message["params"];
+        match message.get("method").and_then(Value::as_str) {
+            Some("initialize") => answer(&id, hello()),
+            Some("session/new") => {
+                answer(
+                    &id,
+                    json!({ "sessionId": "stand-in-1", "configOptions": self.options() }),
+                );
+                update(commands());
+            }
+            Some("session/load") => {
+                words("Said before.");
+                answer(&id, json!({ "configOptions": self.options() }));
+                update(commands());
+            }
+            Some("session/prompt") => self.prompted(id, params),
+            Some("session/set_config_option") => self.set(&id, params),
+            Some("session/cancel") => self.end("cancelled"),
+            None => self.answered(message),
+            Some(_) => say(&json!({ "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32601, "message": "Method not found" } })),
+        }
+    }
+
+    fn options(&self) -> Value {
+        json!([
+            { "id": "model", "name": "Model", "category": "model", "type": "select",
+              "currentValue": self.model, "options": [
+                { "value": "fast", "name": "Fast", "description": "Quick answers" },
+                { "value": "smart", "name": "Smart", "description": "Careful answers" },
+              ] },
+            { "id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+              "currentValue": self.effort, "options": [
+                { "value": "low", "name": "Low" },
+                { "value": "medium", "name": "Medium" },
+                { "value": "high", "name": "High" },
+              ] },
+        ])
+    }
+
+    fn set(&mut self, id: &Value, params: &Value) {
+        let value = params["value"].as_str().unwrap_or("").to_owned();
+        match params["configId"].as_str() {
+            Some("model") => self.model = value,
+            Some("effort") => self.effort = value,
+            _ => {}
+        }
+        answer(id, json!({ "configOptions": self.options() }));
+    }
+
+    fn prompted(&mut self, id: Value, params: &Value) {
+        let blocks = params["prompt"].as_array().cloned().unwrap_or_default();
+        let kind = |block: &&Value| block["type"].as_str().map(str::to_owned);
+        let text: String = blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        let pictures = blocks
+            .iter()
+            .filter(|block| kind(block).as_deref() == Some("image"))
+            .count();
+        let links = blocks
+            .iter()
+            .filter(|block| kind(block).as_deref() == Some("resource_link"))
+            .count();
+        if text.contains("ask") {
+            update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
+                "title": "Delete old receipts", "kind": "delete", "status": "pending" }));
+            say(
+                &json!({ "jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
+                "params": { "sessionId": "stand-in-1",
+                    "toolCall": { "toolCallId": "t1", "title": "Delete old receipts" },
+                    "options": [
+                        { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
+                        { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
+                        { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+                    ] } }),
+            );
+            self.waits = Some((id, true));
+        } else if text.contains("slow") {
+            words("Thinking it over");
+            self.waits = Some((id, false));
+        } else {
+            update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t0",
+                "title": "Read notes.md", "kind": "read", "status": "completed" }));
+            words(&format!("You said: {text}"));
+            words(&format!(
+                " ({pictures} pictures, {links} links, {} model, {} effort)",
+                self.model, self.effort
+            ));
+            answer(&id, json!({ "stopReason": "end_turn" }));
+        }
+    }
+
+    /// The bridge answered the request for leave.
+    fn answered(&mut self, message: &Value) {
+        if !matches!(self.waits, Some((_, true))) {
+            return;
+        }
+        let picked = message
+            .pointer("/result/outcome/optionId")
+            .and_then(Value::as_str);
+        let allowed = matches!(picked, Some("yes" | "always"));
+        let status = if allowed { "completed" } else { "failed" };
+        update(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": status }),
+        );
+        words(if allowed { "Deleted." } else { "Left alone." });
+        self.end("end_turn");
+    }
+
+    fn end(&mut self, reason: &str) {
+        if let Some((id, _)) = self.waits.take() {
+            answer(&id, json!({ "stopReason": reason }));
+        }
+    }
+}
+
+fn hello() -> Value {
+    json!({
+        "protocolVersion": 1,
+        "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } },
+        "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
+        "authMethods": [],
+    })
+}
+
+fn commands() -> Value {
+    json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
+        { "name": "review", "description": "Review the changes" },
+        { "name": "plan", "description": "Plan the work", "input": { "hint": "what to plan" } },
+    ] })
+}

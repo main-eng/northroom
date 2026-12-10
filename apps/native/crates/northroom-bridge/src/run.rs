@@ -1,0 +1,344 @@
+//! The bridge as it runs: it starts the agent, then passes on what the agent says and what
+//! the app orders, one thing at a time, until either is gone.
+
+use crate::client::{Client, Out};
+use crate::log::{self, Log};
+use crate::order::Order;
+use crate::registry::Listed;
+use crate::{attach, registry, start, tty};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin};
+use std::sync::mpsc::{self, Sender};
+use std::thread;
+
+/// What the bridge was started to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The folder it keeps its files in.
+    pub keeps_in: PathBuf,
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    /// A new conversation with this agent of the registry's.
+    Begin(String),
+    /// The conversation with this id, taken up again.
+    Resume(String),
+}
+
+/// What `arguments` ask for: `<agent> --keeps-in <folder>` for a new conversation with an
+/// agent, `--resumes <id> --keeps-in <folder>` for one taken up again. `None` when they ask
+/// for neither.
+pub fn asked(arguments: &[String]) -> Option<Asked> {
+    let after = |flag: &str| {
+        let at = arguments.iter().position(|argument| argument == flag)?;
+        arguments.get(at + 1).cloned()
+    };
+    let keeps_in = PathBuf::from(after(crate::KEEPS_IN)?);
+    let what = match after(crate::RESUMES) {
+        Some(id) => What::Resume(id),
+        None => What::Begin(
+            arguments
+                .first()
+                .filter(|agent| !agent.starts_with('-'))?
+                .clone(),
+        ),
+    };
+    Some(Asked { keeps_in, what })
+}
+
+/// One thing that happened.
+enum Event {
+    Heard(Value),
+    Told(Order),
+    AgentGone,
+    AppGone,
+}
+
+/// A conversation the bridge is to run: its id and log, and what it is with.
+struct Conversation {
+    id: String,
+    log: Log,
+    agent: String,
+    folder: PathBuf,
+    /// The agent's id for it, when it is taken up again.
+    theirs: Option<String>,
+}
+
+/// Runs the bridge to its end. The status is the program's: 0 when the agent ended by itself.
+pub fn run(asked: &Asked) -> i32 {
+    let mut conversation = match conversation(asked) {
+        Ok(conversation) => conversation,
+        Err(why) => {
+            eprintln!("{why}");
+            return 2;
+        }
+    };
+    let _quiet = tty::quiet();
+    tty::report(&format!("session={}", conversation.id));
+    let opened = json!({ "agent": conversation.agent, "folder": conversation.folder });
+    conversation.log.note(&json!({ "opened": opened }));
+    match converse(&mut conversation, &asked.keeps_in) {
+        Ok(status) => status,
+        Err(why) => {
+            conversation.log.note(&json!({ "error": { "text": why } }));
+            tty::report("activity=finished");
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+/// The conversation `asked` for: a new one in the folder the bridge was started in, or the
+/// one its log tells of.
+fn conversation(asked: &Asked) -> Result<Conversation, String> {
+    let unreadable = |error: std::io::Error| format!("The conversation can't be kept: {error}.");
+    match &asked.what {
+        What::Begin(agent) => {
+            let id = new_id().map_err(unreadable)?;
+            Ok(Conversation {
+                log: Log::open(&log::file(&asked.keeps_in, &id)).map_err(unreadable)?,
+                id,
+                agent: agent.clone(),
+                folder: std::env::current_dir().map_err(unreadable)?,
+                theirs: None,
+            })
+        }
+        What::Resume(id) => {
+            let file = log::file(&asked.keeps_in, id);
+            let begun = is_id(id).then(|| log::begun(&file)).flatten();
+            let begun = begun.ok_or("There is no such conversation to take up again.")?;
+            Ok(Conversation {
+                log: Log::open(&file).map_err(unreadable)?,
+                id: id.clone(),
+                agent: begun.agent,
+                folder: PathBuf::from(begun.folder),
+                theirs: begun.session,
+            })
+        }
+    }
+}
+
+/// Whether `id` can name a conversation's log: letters, digits and `-`.
+fn is_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|letter| letter.is_ascii_alphanumeric() || letter == '-')
+}
+
+/// A new conversation's id, at random (a version 4 UUID).
+fn new_id() -> std::io::Result<String> {
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
+/// Starts the conversation's agent and passes things on until one side is gone.
+fn converse(conversation: &mut Conversation, keeps_in: &Path) -> Result<i32, String> {
+    let listed = find(&conversation.agent, keeps_in)?;
+    let log = &mut conversation.log;
+    let mut child = start::start(&listed, keeps_in, &conversation.folder, || {
+        log.note(&json!({ "fetching": listed.name }));
+    })?;
+    let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(format!("{} could not be started.", listed.name));
+    };
+    let (events, happened) = mpsc::channel();
+    listen(from_agent, events.clone(), Event::AgentGone, |line| {
+        serde_json::from_str(line).ok().map(Event::Heard)
+    });
+    listen(std::io::stdin(), events, Event::AppGone, |line| {
+        Order::read(line).map(Event::Told)
+    });
+
+    let folder = conversation.folder.to_string_lossy().into_owned();
+    let (client, first) = Client::begin(&folder, conversation.theirs.take());
+    let mut passing = Passing {
+        client,
+        log: &mut conversation.log,
+        to_agent,
+        failed: None,
+    };
+    passing.perform(first);
+    let agent_gone = passing.pass_on(&happened);
+    let failed = passing.failed.take();
+    Ok(ended(
+        child,
+        agent_gone,
+        failed,
+        &listed.name,
+        &mut conversation.log,
+    ))
+}
+
+/// The agent as the registry lists it for this computer.
+fn find(agent: &str, keeps_in: &Path) -> Result<Listed, String> {
+    let registry = start::registry(keeps_in)?;
+    registry::listed(&registry, agent, registry::platform())
+        .ok_or_else(|| format!("The agent {agent} is not one that can be started here."))
+}
+
+/// Reads `from` a line at a time on a thread of its own, sending what `read` makes of each
+/// line, and `gone` when there is no more.
+fn listen<R: Read + Send + 'static>(
+    from: R,
+    events: Sender<Event>,
+    gone: Event,
+    read: fn(&str) -> Option<Event>,
+) {
+    thread::spawn(move || {
+        for line in BufReader::new(from).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if let Some(event) = read(&line) {
+                if events.send(event).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = events.send(gone);
+    });
+}
+
+/// The two sides, and what passes between them.
+struct Passing<'a> {
+    client: Client,
+    log: &'a mut Log,
+    to_agent: ChildStdin,
+    /// What the agent last said went wrong.
+    failed: Option<String>,
+}
+
+impl Passing<'_> {
+    /// Passes things on until a side is gone or the conversation has failed. True when it
+    /// was the agent that went.
+    fn pass_on(&mut self, happened: &mpsc::Receiver<Event>) -> bool {
+        for event in happened {
+            let outs = match event {
+                Event::Heard(message) => {
+                    if self.client.keeps(&message) {
+                        self.log.got(&message);
+                    }
+                    self.client.heard(&message)
+                }
+                Event::Told(Order::Say { text, files }) => {
+                    let pictures = self.client.takes_pictures();
+                    self.client.say(attach::blocks(&text, &files, pictures))
+                }
+                Event::Told(order) => self.client.told(&order),
+                Event::AgentGone => return true,
+                Event::AppGone => return false,
+            };
+            self.perform(outs);
+            if self.client.failed() {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn perform(&mut self, outs: Vec<Out>) {
+        for out in outs {
+            match out {
+                Out::Send(message) => {
+                    self.log.sent(&message);
+                    self.give(&message);
+                }
+                Out::Keep(message) => self.log.sent(&message),
+                Out::Deliver(message) => self.give(&message),
+                Out::Note(note) => {
+                    let text = note.pointer("/error/text").and_then(Value::as_str);
+                    self.failed = text.map(str::to_owned).or(self.failed.take());
+                    self.log.note(&note);
+                }
+                Out::Report(report) => tty::report(&report),
+            }
+        }
+    }
+
+    /// Writes `message` to the agent, on a line of its own. One that can't be written is
+    /// lost: the agent has gone, which the bridge learns as its output ends.
+    fn give(&mut self, message: &Value) {
+        let _ = writeln!(self.to_agent, "{message}");
+        let _ = self.to_agent.flush();
+    }
+}
+
+/// Ends the agent's program when it has not ended itself, notes how it ended, and says on
+/// the terminal what went wrong when the conversation failed. The bridge's status.
+fn ended(
+    mut child: Child,
+    by_itself: bool,
+    failed: Option<String>,
+    name: &str,
+    log: &mut Log,
+) -> i32 {
+    if !by_itself {
+        let _ = child.kill();
+    }
+    let status = child.wait().ok().and_then(|status| status.code());
+    log.note(&json!({ "ended": status }));
+    tty::report("activity=finished");
+    match (by_itself, failed) {
+        (true, _) => status.unwrap_or(1),
+        (false, Some(why)) => {
+            eprintln!("{name}: {why}");
+            1
+        }
+        (false, None) => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_arguments_say_which_conversation_and_where_it_is_kept() {
+        let begin = asked(&arguments(&["claude-acp", "--keeps-in", "/keeps"])).expect("begin");
+        assert_eq!(begin.keeps_in, PathBuf::from("/keeps"));
+        assert_eq!(begin.what, What::Begin("claude-acp".to_owned()));
+        let resume = asked(&arguments(&["--resumes", "3f2a", "--keeps-in", "/keeps"]));
+        assert_eq!(
+            resume.expect("resume").what,
+            What::Resume("3f2a".to_owned())
+        );
+        for wrong in [
+            &[][..],
+            &["claude-acp"],
+            &["--keeps-in", "/keeps"],
+            &["--keeps-in"],
+        ] {
+            assert_eq!(asked(&arguments(wrong)), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_conversation_has_an_id_of_its_own() {
+        let (one, other) = (new_id().expect("id"), new_id().expect("id"));
+        assert_ne!(one, other);
+        assert_eq!(one.len(), 36);
+        assert!(is_id(&one));
+        assert_eq!(one.as_bytes()[14], b'4');
+        assert!(!is_id("../etc") && !is_id(""));
+    }
+}

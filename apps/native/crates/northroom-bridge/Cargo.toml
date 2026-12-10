@@ -1,0 +1,35 @@
+[package]
+name = "northroom-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Northroom's bridge: a small program that runs an agent for one session, speaks the Agent Client Protocol to it and keeps what was said in a file the app reads, and the app's side of talking to it"
+
+[[bin]]
+name = "northroom-bridge"
+path = "src/main.rs"
+
+[dependencies]
+# The protocol is JSON, a message a line.
+serde_json = "1.0.154"
+# An agent's program that is downloaded is checked against the sum its registry gives.
+sha2 = { version = "0.10", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+# The terminal's mode: the system's own calls, which the standard library does not wrap.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+debug = 1
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
