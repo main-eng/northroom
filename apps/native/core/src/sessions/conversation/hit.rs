@@ -2,10 +2,10 @@
 //! the line that stands for the steps an agent took.
 
 use super::layout::Laid;
-use crate::board::card::{Mark, Run, Words};
+use crate::board::card::{Mark, Run};
+use crate::page::layout::letter_at;
 use crate::sessions::history::Part;
 use crate::terminal::paths::word_at;
-use crate::text::typeset;
 
 /// What a press on a part is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,32 +53,6 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
     };
     let letter = text[byte..].chars().next().map_or(0, char::len_utf8);
     word_at(text, byte + letter).map(|word| Target::Word(word.to_owned()))
-}
-
-/// The letter of `words` at (`x`, `y`): which of its runs, and the byte of that run's text the
-/// letter starts at. The words are set again as they were to be drawn, so the letter is the one
-/// drawn there. `None` past a line's end, between lines' ends, and on room that is not a
-/// letter.
-pub fn letter_at(words: &Words, x: f64, y: f64) -> Option<(usize, usize)> {
-    let lines = typeset::set(
-        &typeset::stretches(&words.runs),
-        words.width,
-        words.wraps,
-        words.tab_spaces,
-    );
-    let row = ((y - words.top) / words.line_height).floor();
-    let line = lines.get((row >= 0.0).then_some(row as usize)?)?;
-    let across = x - words.x;
-    let piece = line
-        .pieces
-        .iter()
-        .find(|piece| piece.x <= across && across < piece.x + piece.width)?;
-    let glyph = piece
-        .glyphs
-        .iter()
-        .rev()
-        .find(|glyph| piece.x + glyph.x <= across)?;
-    Some((piece.stretch, glyph.start))
 }
 
 #[cfg(test)]

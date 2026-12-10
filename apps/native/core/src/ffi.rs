@@ -3319,6 +3319,17 @@ pub fn page_press(
     with_page_editor(|editor, pages| editor.press(pages, hit, shift, typing))
 }
 
+/// The address a press at (`x`, `y`) of the open page, as `view` last laid it out, opens: that
+/// of a link there. In the block being typed in a press places the caret, so a link there is
+/// opened only by a press that `always` opens one, which is one with ⌘ held.
+pub fn page_link_pressed(view: usize, x: f64, y: f64, always: bool) -> Option<String> {
+    let (block, address) = crate::board::ffi::page_link_at(view, x, y)?;
+    let typed_in = with_page_editor(|editor, _| {
+        editor.editing.and_then(crate::page::editor::Field::block) == Some(block)
+    });
+    (always || !typed_in).then_some(address)
+}
+
 /// The pointer is over block `row`'s row (-1 none) and gutter `button`. Returns whether what
 /// shows changed.
 #[no_mangle]

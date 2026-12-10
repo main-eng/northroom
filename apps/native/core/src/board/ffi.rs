@@ -997,6 +997,15 @@ pub extern "C" fn nr_page_hit(view: usize, x: f64, y: f64) -> NrPageHit {
     }
 }
 
+/// The link at (`x`, `y`) of the open page as `view` last laid it out, when it leads somewhere
+/// safe to open (`is_safe_link`): the block its words are in, and its address.
+pub(crate) fn page_link_at(view: usize, x: f64, y: f64) -> Option<(usize, String)> {
+    pages(|pages| {
+        let (block, address) = pages.get(&view)?.layout.link_at(x, y)?;
+        crate::page::inline::is_safe_link(address).then(|| (block, address.to_owned()))
+    })
+}
+
 /// Where blocks `first..=last` of `view`'s last layout would land if dropped with the pointer
 /// at `y`: the block under it and whether in its lower half. `None` over no block or over the
 /// dragged blocks.

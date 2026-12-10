@@ -14,6 +14,8 @@ mod mac;
 mod portable;
 #[cfg(target_os = "windows")]
 mod windows;
+// A web address is opened through this; unattended runs open none.
+mod address;
 // Every copy and paste goes through this; unattended runs use a check's own clipboard.
 mod clipboard;
 mod system;
@@ -21,6 +23,7 @@ mod system;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod tray;
 
+pub use address::open_address;
 pub use clipboard::{
     clipboard_holds_files, read_clipboard, read_clipboard_files, write_clipboard,
     write_clipboard_files,

@@ -473,7 +473,7 @@ impl Terminal {
             Pressed::Nothing => {}
             Pressed::Changed => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
-            Pressed::Address(address) => cx.open_url(&address),
+            Pressed::Address(address) => kit::platform::open_address(&address, cx),
         }
     }
 

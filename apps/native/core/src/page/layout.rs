@@ -164,6 +164,32 @@ fn inset(frame: Frame, by: f64) -> Frame {
     }
 }
 
+/// The letter of `words` at (`x`, `y`): which of its runs, and the byte of that run's text the
+/// letter starts at. The words are set again as they were to be drawn, so the letter is the one
+/// drawn there. `None` past a line's end, between lines' ends, and on room that is not a
+/// letter.
+pub fn letter_at(words: &Words, x: f64, y: f64) -> Option<(usize, usize)> {
+    let lines = crate::text::typeset::set(
+        &crate::text::typeset::stretches(&words.runs),
+        words.width,
+        words.wraps,
+        words.tab_spaces,
+    );
+    let row = ((y - words.top) / words.line_height).floor();
+    let line = lines.get((row >= 0.0).then_some(row as usize)?)?;
+    let across = x - words.x;
+    let piece = line
+        .pieces
+        .iter()
+        .find(|piece| piece.x <= across && across < piece.x + piece.width)?;
+    let glyph = piece
+        .glyphs
+        .iter()
+        .rev()
+        .find(|glyph| piece.x + glyph.x <= across)?;
+    Some((piece.stretch, glyph.start))
+}
+
 fn contains(frame: Frame, x: f64, y: f64) -> bool {
     frame.x <= x && x <= frame.x + frame.width && frame.y <= y && y <= frame.y + frame.height
 }
@@ -1199,6 +1225,23 @@ impl Layout {
         ))
     }
 
+    /// The link whose words are at (`x`, `y`) of the page: the block they are in, and where
+    /// the link leads.
+    pub fn link_at(&self, x: f64, y: f64) -> Option<(usize, &str)> {
+        let block = self
+            .blocks
+            .iter()
+            .position(|placed| contains(placed.frame, x, y))?;
+        self.links.iter().find_map(|link| {
+            let (Mark::PageWords(words), _, frame) = self.marks.get(link.mark)? else {
+                return None;
+            };
+            let on = contains(*frame, x, y)
+                && letter_at(words, x, y).is_some_and(|(run, _)| run == link.run);
+            on.then_some((block, link.href.as_str()))
+        })
+    }
+
     /// Hit-tests the point (`x`, `y`) on the page.
     pub fn hit(&self, x: f64, y: f64) -> Hit {
         let slop = |frame: Frame, dx: f64, dy: f64| Frame {
@@ -1975,6 +2018,35 @@ mod tests {
             panic!("a link's run is words")
         };
         text
+    }
+
+    #[test]
+    fn a_press_finds_the_link_whose_words_it_is_on() {
+        let laid = layout("Start.\n\nSee [the docs](https://docs.example) first.\n\nNo link.\n");
+        let link = &laid.links[0];
+        let (Mark::PageWords(words), _, frame) = &laid.marks[link.mark] else {
+            panic!("a link's mark is words")
+        };
+        let level = frame.y + words.line_height / 2.0;
+        let mut found = Vec::new();
+        let mut across = frame.x;
+        while across < frame.x + frame.width {
+            let on = laid
+                .link_at(across, level)
+                .map(|(block, href)| (block, href.to_owned()));
+            if found.last() != Some(&on) {
+                found.push(on);
+            }
+            across += 1.0;
+        }
+        // Going across the line: words, the link in the second block, words again.
+        let link = Some((1, "https://docs.example".to_owned()));
+        assert_eq!(found, [None, link, None]);
+        // Not under the line, where the other block is.
+        assert_eq!(
+            laid.link_at(frame.x + 60.0, frame.y + frame.height + 30.0),
+            None
+        );
     }
 
     #[test]

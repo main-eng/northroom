@@ -21,9 +21,9 @@ use field::{Field, Slot};
 use gpui::{
     App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, Entity,
     EntityInputHandler, EventEmitter, FocusHandle, Hitbox, HitboxBehavior, IntoElement, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, Role, ScrollDelta, ScrollEvent, Styled, UTF16Selection, WeakEntity, Window,
-    actions, canvas, point, prelude::*, px,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, Role, ScrollDelta, ScrollEvent, Styled, UTF16Selection,
+    WeakEntity, Window, actions, canvas, point, prelude::*, px,
 };
 use kit::controls::edit::{
     from_utf16, next_grapheme, next_word, previous_grapheme, previous_word, range_from_utf16,
@@ -208,6 +208,8 @@ pub struct Page {
     caret_shown: bool,
     blink_epoch: usize,
     tracing: bool,
+    /// The pointer is over a link that a press would open.
+    over_link: bool,
 }
 
 impl Page {
@@ -273,6 +275,7 @@ impl Page {
             caret_shown: true,
             blink_epoch: 0,
             tracing: nr_page_tracing(),
+            over_link: false,
         }
     }
 
@@ -1147,8 +1150,47 @@ impl Page {
         press
     }
 
-    /// Handles a press on the page as the core says (`page_press`). A press on text goes to the
-    /// field, which places the caret, selects the word on a double click and tracks drags.
+    /// The address of the link a press at page point `at` would open with the keys `held`, as
+    /// the core says (`page_link_pressed`): a plain press, or one with ⌘ alone.
+    fn link_at(&self, at: Point<Pixels>, held: Modifiers, cx: &Context<Self>) -> Option<String> {
+        let always = held.secondary(cx);
+        if held.shift || held.alt || (held.control || held.platform) != always {
+            return None;
+        }
+        page_link_pressed(self.key(cx), f64::from(at.x), f64::from(at.y), always)
+    }
+
+    /// The address of the link a press at page point `at` opens: a press made once.
+    fn link_pressed(
+        &self,
+        event: &MouseDownEvent,
+        at: Point<Pixels>,
+        cx: &Context<Self>,
+    ) -> Option<String> {
+        (event.click_count == 1)
+            .then(|| self.link_at(at, event.modifiers, cx))
+            .flatten()
+    }
+
+    /// Notes whether the pointer at page point `at` is over a link a press would open with
+    /// the keys `held`, for the pointer's shape.
+    fn point_at_links(
+        &mut self,
+        at: Point<Pixels>,
+        held: Modifiers,
+        over: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let over_link = over && self.link_at(at, held, cx).is_some();
+        if over_link != self.over_link {
+            self.over_link = over_link;
+            cx.notify();
+        }
+    }
+
+    /// Handles a press on the page as the core says (`page_press`). A press on a link opens it.
+    /// A press on text goes to the field, which places the caret, selects the word on a double
+    /// click and tracks drags.
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.lay_out(window, cx);
         if self.scroller.press(event.position, self.frame, now()) {
@@ -1162,6 +1204,10 @@ impl Page {
             return;
         }
         let at = self.in_page(event.position);
+        if let Some(address) = self.link_pressed(event, at, cx) {
+            kit::platform::open_address(&address, cx);
+            return;
+        }
         let press = self.press_at(at, cx);
         let said = page_press(press, event.modifiers.shift, &self.typing());
         let outcome = self.run(said, window, cx);
@@ -1270,6 +1316,7 @@ impl Page {
         if self.light_slash_row(event.position, cx) {
             return;
         }
+        self.point_at_links(at, event.modifiers, over, cx);
         self.hover(event.position, over, cx);
     }
 
@@ -1531,8 +1578,8 @@ impl Page {
         field.into_iter().chain(self.slash_frame()).collect()
     }
 
-    /// Sets the cursor over the page: a closed hand while dragging a block, else an I-beam while
-    /// a field is open with its top-left visible.
+    /// Sets the cursor over the page: a closed hand while dragging a block, a pointing one
+    /// over a link, else an I-beam while a field is open with its top-left visible.
     fn set_cursor(&self, hitbox: &Hitbox, window: &mut Window) {
         if self
             .following
@@ -1540,6 +1587,8 @@ impl Page {
             .is_some_and(|following| following.dragging)
         {
             window.set_cursor_style(CursorStyle::ClosedHand, hitbox);
+        } else if self.over_link {
+            window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         } else if let Some(field) = &self.field {
             let placed = field.slot.frame;
             let over = Bounds {
