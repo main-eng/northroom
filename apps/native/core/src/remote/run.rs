@@ -196,8 +196,19 @@ impl Desk for AppDesk {
         }
     }
 
+    /// What a phone pastes is what its person says: to a session the app's bridge runs it
+    /// is said through the bridge, where the key that sends it after is passed over.
     fn paste(&self, session: &str, text: &str) {
-        if let Some(terminal) = crate::app().sessions.relock().get(session) {
+        let sessions = crate::app().sessions.relock();
+        let Some(terminal) = sessions.get(session) else {
+            return;
+        };
+        if terminal.bridged() {
+            terminal.order(&northroom_bridge::order::Order::Say {
+                text: text.to_owned(),
+                files: Vec::new(),
+            });
+        } else {
             terminal.paste(text);
         }
     }
@@ -346,16 +357,21 @@ impl Desk for AppDesk {
 
     fn history(&self, session: &str, window: Which) -> Option<Said> {
         // The terminal is asked and let go before any file is read.
-        let (held, said) = {
+        let (held, bridged, said) = {
             let sessions = crate::app().sessions.relock();
             let terminal = sessions.get(session)?;
-            (terminal.conversation(), terminal.said())
+            (terminal.conversation(), terminal.bridged(), terminal.said())
         };
         let read = held.and_then(|(agent, conversation)| {
-            let home = PathBuf::from(std::env::var_os("HOME")?);
-            let reading = crate::app()
-                .conversations
-                .reading(agent, &home, &conversation)?;
+            let read = &crate::app().conversations;
+            // A session the app's bridge runs is read from the bridge's log, any other from
+            // its agent's own history.
+            let reading = if bridged {
+                read.bridged(&crate::paths::get().bridge(), &conversation)?
+            } else {
+                let home = PathBuf::from(std::env::var_os("HOME")?);
+                read.reading(agent, &home, &conversation)?
+            };
             let mut reading = reading.relock();
             reading.catch_up();
             let (from, parts) = crate::sessions::history::windowed(reading.parts(), window);
@@ -384,7 +400,16 @@ impl Desk for AppDesk {
         let Some(terminal) = sessions.get(session) else {
             return;
         };
+        let stops = matches!(
+            pressed,
+            Pressed::Interrupt | Pressed::Key(crate::terminal::input::Key::Escape)
+        );
         match pressed {
+            // The bridge that runs a session's agent is told to stop it; no other key of a
+            // phone's means anything to it.
+            _ if terminal.bridged() && stops => {
+                terminal.order(&northroom_bridge::order::Order::Stop);
+            }
             Pressed::Key(key) => terminal.key(key, Modifiers::default()),
             Pressed::Interrupt => terminal.input(INTERRUPT),
         }

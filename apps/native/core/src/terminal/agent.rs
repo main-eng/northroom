@@ -23,16 +23,18 @@ pub enum Agent {
     Antigravity,
     OpenCode,
     Gemini,
+    Grok,
 }
 
 impl Agent {
-    pub const ALL: [Agent; 6] = [
+    pub const ALL: [Agent; 7] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
         Self::Antigravity,
         Self::OpenCode,
         Self::Gemini,
+        Self::Grok,
     ];
 
     /// The names the agent's program is started under.
@@ -44,6 +46,7 @@ impl Agent {
             Self::Antigravity => &["agy", "antigravity"],
             Self::OpenCode => &["opencode"],
             Self::Gemini => &["gemini"],
+            Self::Grok => &["grok"],
         }
     }
 
@@ -56,6 +59,7 @@ impl Agent {
             Self::Antigravity => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Gemini => "Gemini",
+            Self::Grok => "Grok",
         }
     }
 
@@ -67,17 +71,41 @@ impl Agent {
             Self::Codex => Some("codex"),
             Self::Cursor => Some("cursor"),
             Self::Antigravity => Some("antigravity"),
-            Self::OpenCode | Self::Gemini => None,
+            Self::OpenCode | Self::Gemini | Self::Grok => None,
+        }
+    }
+
+    /// The agent's id in the registry of agents that speak the Agent Client Protocol, which
+    /// is what the app's bridge starts it by (ADR-0021).
+    pub fn bridged(self) -> &'static str {
+        match self {
+            Self::Claude => "claude-acp",
+            Self::Codex => "codex-acp",
+            Self::Cursor => "cursor",
+            Self::Antigravity => "antigravity-acp",
+            Self::OpenCode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Grok => "grok-build",
         }
     }
 
     /// The agent a process with `arguments` is, by its program name, or by its script name when the
-    /// program is an interpreter (`node /opt/bin/codex`).
+    /// program is an interpreter (`node /opt/bin/codex`); for the app's bridge, the agent it
+    /// was started to run, which it names first.
     pub fn running(arguments: &[String]) -> Option<Self> {
         let name = started_name(arguments)?;
+        if name == northroom_bridge::PROGRAM {
+            let runs = arguments.get(1)?;
+            return Self::ALL.into_iter().find(|agent| agent.bridged() == runs);
+        }
         Self::ALL
             .into_iter()
             .find(|agent| agent.programs().contains(&name))
+    }
+
+    /// Whether a process with `arguments` is the app's bridge, running an agent.
+    pub fn runs_bridge(arguments: &[String]) -> bool {
+        started_name(arguments) == Some(northroom_bridge::PROGRAM)
     }
 
     /// The program name the agent was started under with `arguments`, of the names it answers
@@ -360,6 +388,7 @@ mod tests {
                 ("Antigravity", Some("antigravity")),
                 ("OpenCode", None),
                 ("Gemini", None),
+                ("Grok", None),
             ]
         );
     }

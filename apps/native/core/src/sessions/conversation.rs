@@ -1,12 +1,14 @@
-//! A session shown as a conversation: what was said in it, read from its agent's own history
-//! (`sessions::history`) and kept read for everything that shows it (`readings`), laid out as
-//! marks a shell draws (`layout`), only the parts in view (`view`), with the places in them a
-//! press acts on (`hit`). `screen` holds the ones on screen and keeps them read, and says
-//! which face each session shows by the one rule for it (`shows`); a shell asks for what to
-//! draw through `ffi`.
+//! A session shown as a conversation (ADR-0021): what was said in it, read from the log the
+//! app's bridge keeps of it (`sessions::history`) and kept read for everything that shows it
+//! (`readings`), laid out as marks a shell draws (`layout`), only the parts in view (`view`),
+//! with the places in them a press acts on (`hit`). `screen` holds the ones on screen and
+//! keeps them read; `commands` is the list over the message box, of what the agent takes by
+//! name and of the choices it gives with what it asks. A shell asks for what to draw through
+//! `ffi`.
 //!
-//! The session is still a terminal (ADR-0005): nothing here starts or drives an agent, and a
-//! session whose agent keeps no history that can be read shows its terminal as before.
+//! A session is a conversation when the bridge runs its agent, and a terminal otherwise
+//! (ADR-0005). What the person says, picks and sets is ordered of the bridge
+//! (`northroom_bridge::order`); nothing is typed into a program made for a terminal.
 
 pub mod commands;
 pub mod ffi;
@@ -15,7 +17,4 @@ pub mod layout;
 pub mod readings;
 mod screen;
 pub mod select;
-pub mod shows;
 pub mod view;
-
-pub(crate) use screen::{flip, shows_terminal};

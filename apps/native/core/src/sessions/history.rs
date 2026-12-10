@@ -6,6 +6,12 @@
 //! a history is only read, never written; a line that does not read as expected is passed
 //! over; and a history that reads as nothing is none, which leaves the device showing the
 //! terminal as before. Nothing read here is kept, and it goes only to the person's own devices.
+//!
+//! A session whose agent the app's bridge runs (ADR-0021) has a history of the app's own: the
+//! log the bridge keeps of everything it and the agent said to each other (`bridged`). It
+//! reads into the same parts, and besides them into what the agent offers and asks (`Live`).
+
+mod bridged;
 
 use crate::terminal::agent::Agent;
 use serde::Serialize;
@@ -86,24 +92,71 @@ fn weight(parts: &[Part]) -> usize {
     parts.iter().map(Part::weight).sum()
 }
 
-/// A command of the agent's own that the person calls by its name, as the agent lists it in
-/// its history: its name without the mark that begins one, and what the agent says it is for.
+/// A command of the agent's own that the person calls by its name, as the agent lists it:
+/// its name without the mark that begins one, and what the agent says it is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub name: String,
     pub about: String,
 }
 
-/// What is read of a history: what was said in it, and the commands the agent listed.
+/// One value an option of the agent's can have.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    /// What the agent calls it, and what the person reads.
+    pub id: String,
+    pub name: String,
+    pub about: String,
+}
+
+/// An option of the agent's that the person sets to one of its values: its model, how hard it
+/// thinks, the mode it works in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setting {
+    pub id: String,
+    pub name: String,
+    /// The value it has now.
+    pub current: String,
+    pub values: Vec<Value>,
+    /// It is the agent's mode as the protocol first had modes, which is set another way.
+    pub mode: bool,
+}
+
+/// One choice the agent gives with something it asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Something the agent asks leave for and the person has not answered: which request of the
+/// agent's it is, what it wants to do, and the choices it gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub request: serde_json::Value,
+    pub title: String,
+    pub choices: Vec<Choice>,
+}
+
+/// What a conversation through the bridge holds besides what was said, as it stands now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Live {
+    pub commands: Vec<Command>,
+    pub settings: Vec<Setting>,
+    pub asks: Vec<Ask>,
+    /// Counts each change to the three, so who keeps a copy knows when it is another.
+    pub revision: u64,
+}
+
+/// What is read of a history: what was said in it, and for a conversation through the bridge
+/// what the agent offers and asks.
 #[derive(Default)]
 struct Held {
     parts: Vec<Part>,
-    commands: Vec<Command>,
-    /// How many times the agent listed commands, so who keeps the list knows it is another.
-    listed: u64,
-    /// How many times the conversation moved on by the person: something they said, or a
-    /// command of theirs the agent answered.
-    turns: usize,
+    live: Live,
+    /// Where the step of each thing the agent does is, by the agent's id for it: the part and
+    /// the step in it. An agent says more of a step after it began it.
+    steps: std::collections::BTreeMap<String, (usize, usize)>,
 }
 
 /// Reads one line of an agent's history into what is read so far.
@@ -127,13 +180,31 @@ impl Reading {
         let (path, reader): (PathBuf, Reader) = match agent {
             Agent::Claude => (claude_file(home, conversation)?, claude_line),
             // Their histories have no reader yet: a device shows their terminals.
-            Agent::Codex | Agent::Cursor | Agent::Antigravity | Agent::OpenCode | Agent::Gemini => {
-                return None
-            }
+            Agent::Codex
+            | Agent::Cursor
+            | Agent::Antigravity
+            | Agent::OpenCode
+            | Agent::Gemini
+            | Agent::Grok => return None,
         };
         Some(Self {
             path,
             reader,
+            read: 0,
+            held: Held::default(),
+        })
+    }
+
+    /// The log the bridge keeps of `conversation` in the folder it `keeps_in`, nothing read
+    /// yet. `None` when it keeps none of this conversation.
+    pub fn bridged(keeps_in: &Path, conversation: &str) -> Option<Self> {
+        if !crate::terminal::resume::is_conversation_id(conversation) {
+            return None;
+        }
+        let path = northroom_bridge::log::file(keeps_in, conversation);
+        path.is_file().then(|| Self {
+            path,
+            reader: bridged::line,
             read: 0,
             held: Held::default(),
         })
@@ -148,10 +219,8 @@ impl Reading {
         let length = file.metadata().map_or(0, |details| details.len());
         if length < self.read {
             self.read = 0;
-            self.held = Held {
-                listed: self.held.listed + 1,
-                ..Held::default()
-            };
+            self.held = Held::default();
+            self.held.live.revision = u64::MAX;
         }
         // A history too long to read is read from where its last part begins, the line cut at
         // that point left out.
@@ -183,16 +252,10 @@ impl Reading {
         &self.held.parts
     }
 
-    /// The commands the agent listed, in its order, and how many times it has listed any: a
-    /// list kept from before is this one while the number is the same.
-    pub fn commands(&self) -> (&[Command], u64) {
-        (&self.held.commands, self.held.listed)
-    }
-
-    /// How many times the conversation moved on by the person: something they said, or a
-    /// command of theirs the agent answered (a list it had them pick from is closed then).
-    pub fn turns(&self) -> usize {
-        self.held.turns
+    /// What the agent offers and asks now, for a conversation through the bridge; nothing
+    /// for another.
+    pub fn live(&self) -> &Live {
+        &self.held.live
     }
 }
 
@@ -290,14 +353,10 @@ fn flagged(line: &serde_json::Value, flag: &str) -> bool {
 /// `text` is what the agent said, `tool_use` a step, and its thinking is left out.
 fn claude_line(line: &serde_json::Value, held: &mut Held) {
     use serde_json::Value;
-    match kind_of(line) {
-        Some("attachment") => return claude_listing(line, held),
-        // A command and what it printed, as some versions write them down.
-        Some("system") => {
-            let written = line.get("content").and_then(Value::as_str);
-            return claude_called(written.unwrap_or(""), held);
-        }
-        _ => {}
+    // A command and what it printed, as some versions write them down.
+    if kind_of(line) == Some("system") {
+        let written = line.get("content").and_then(Value::as_str);
+        return claude_called(written.unwrap_or(""), held);
     }
     // An agent another agent started, a note Claude Code wrote itself, and its summary of
     // earlier turns.
@@ -314,7 +373,6 @@ fn claude_line(line: &serde_json::Value, held: &mut Held) {
         Some("user") => {
             if let Some(text) = typed(line, content) {
                 held.parts.push(Part::You { text });
-                held.turns += 1;
             } else if let Some(written) = content.as_str() {
                 claude_called(written, held);
             }
@@ -351,7 +409,6 @@ fn claude_called(written: &str, held: &mut Held) {
     let Some(printed) = printed else {
         return;
     };
-    held.turns += 1;
     let printed = one_line(printed);
     if !printed.is_empty() {
         let printed = crate::sessions::shortened(&printed, PRINTED_MOST_CHARS);
@@ -385,73 +442,6 @@ fn one_line(printed: &str) -> String {
         }
     }
     plain.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-/// How much of what a command is for is kept.
-const ABOUT_MOST_CHARS: usize = 240;
-
-/// A line in which Claude Code lists the skills the person can call by name
-/// (`attachment.type` is `skill_listing`): `names`, and `content` with a line for each, its
-/// name then what it is for, which may run on over more lines. The first such line of a
-/// conversation lists them all (`isInitial`); a later one lists those added or changed.
-fn claude_listing(line: &serde_json::Value, held: &mut Held) {
-    use serde_json::Value;
-    let Some(listing) = line.get("attachment") else {
-        return;
-    };
-    if kind_of(listing) != Some("skill_listing") {
-        return;
-    }
-    let names: Vec<&str> = listing
-        .get("names")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let content = listing.get("content").and_then(Value::as_str).unwrap_or("");
-    if flagged(listing, "isInitial") {
-        held.commands.clear();
-    }
-    held.listed += 1;
-    for (name, about) in listed(&names, content) {
-        let about = crate::sessions::shortened(about.trim(), ABOUT_MOST_CHARS);
-        match held.commands.iter_mut().find(|known| known.name == name) {
-            Some(known) => known.about = about,
-            None => held.commands.push(Command {
-                name: name.to_owned(),
-                about,
-            }),
-        }
-    }
-}
-
-/// Each of `names` with what `content` says it is for: the line that begins with its name,
-/// and the lines after it up to the next name's. A name `content` has no line for has nothing.
-fn listed<'a>(names: &[&'a str], content: &str) -> Vec<(&'a str, String)> {
-    let mut found: Vec<(&'a str, String)> = Vec::new();
-    for line in content.lines() {
-        let named = line.strip_prefix("- ").and_then(|rest| {
-            names
-                .iter()
-                .filter_map(|name| Some((*name, rest.strip_prefix(name)?.strip_prefix(": ")?)))
-                .max_by_key(|(name, _)| name.len())
-        });
-        match (named, found.last_mut()) {
-            (Some((name, about)), _) => found.push((name, about.to_owned())),
-            (None, Some((_, about))) => {
-                about.push(' ');
-                about.push_str(line.trim());
-            }
-            (None, None) => {}
-        }
-    }
-    for name in names {
-        if !found.iter().any(|(known, _)| known == name) {
-            found.push((name, String::new()));
-        }
-    }
-    found
 }
 
 /// What kind of block of a line's content `block` is.
@@ -585,37 +575,6 @@ mod tests {
     }
 
     #[test]
-    fn the_commands_the_agent_lists_are_kept_by_name_with_what_each_is_for() {
-        let (home, _file) = home(&[
-            r#"{"type":"attachment","attachment":{"type":"skill_listing","isInitial":true,"names":["review","code-review:code-review","plain"],"content":"- review: Review the diff.\n  It reads every file.\n- code-review:code-review: Review a pull request"}}"#,
-            r#"{"type":"user","message":{"content":"Sort the receipts"}}"#,
-            r#"{"type":"attachment","attachment":{"type":"skill_listing","isInitial":false,"names":["review","deploy"],"content":"- review: Review it again\n- deploy: Ship it"}}"#,
-            r#"{"type":"attachment","attachment":{"type":"date","content":"- review: not a listing"}}"#,
-        ]);
-        let mut reading = Reading::of(Agent::Claude, home.path(), ID).expect("a history");
-        reading.catch_up();
-        let (commands, listed) = reading.commands();
-        let shown: Vec<(&str, &str)> = commands
-            .iter()
-            .map(|command| (command.name.as_str(), command.about.as_str()))
-            .collect();
-        // In the agent's order; one listed again says what it is for now; a name with a colon
-        // in it is told from its own words; one with no line has no words.
-        assert_eq!(
-            shown,
-            [
-                ("review", "Review it again"),
-                ("code-review:code-review", "Review a pull request"),
-                ("plain", ""),
-                ("deploy", "Ship it"),
-            ]
-        );
-        assert_eq!(listed, 2);
-        // A listing is nothing said.
-        assert_eq!(reading.parts(), [you("Sort the receipts")]);
-    }
-
-    #[test]
     fn a_command_the_person_called_is_what_they_said_and_what_it_printed_a_step() {
         let (home, _file) = home(&[
             r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}"#,
@@ -644,9 +603,6 @@ mod tests {
                 },
             ]
         );
-        // What the person said, and each command answered: the one that began the
-        // conversation, and the two after.
-        assert_eq!(reading.turns(), 4);
     }
 
     #[test]

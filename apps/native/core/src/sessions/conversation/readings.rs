@@ -39,6 +39,22 @@ impl Readings {
         read.insert(conversation.to_owned(), Arc::clone(&reading));
         Some(reading)
     }
+
+    /// The reading of the log the app's bridge keeps of `conversation` in the folder it
+    /// `keeps_in` (`Reading::bridged`): the one already begun, else a new one. `None` when
+    /// the bridge keeps no log of it yet.
+    pub fn bridged(&self, keeps_in: &Path, conversation: &str) -> Option<Read> {
+        let mut read = self.read.relock();
+        if let Some(reading) = read.get(conversation) {
+            return Some(Arc::clone(reading));
+        }
+        let reading = Arc::new(Mutex::new(Reading::bridged(keeps_in, conversation)?));
+        if read.len() >= KEPT {
+            read.retain(|_, kept| Arc::strong_count(kept) > 1);
+        }
+        read.insert(conversation.to_owned(), Arc::clone(&reading));
+        Some(reading)
+    }
 }
 
 #[cfg(test)]

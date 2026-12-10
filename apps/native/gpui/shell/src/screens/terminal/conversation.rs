@@ -22,12 +22,13 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    Commands, Message, PartShown, Pressed, conversation_attach, conversation_attach_pasted,
-    conversation_attached, conversation_command, conversation_commands, conversation_copied,
-    conversation_detach, conversation_draft, conversation_dragged, conversation_keep_draft,
-    conversation_message, conversation_message_asks, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_refer, conversation_released, conversation_say,
-    conversation_select_all, conversation_shown, conversation_stop,
+    Commands, Message, PartShown, Pressed, conversation_answer, conversation_attach,
+    conversation_attach_picture, conversation_attached, conversation_command,
+    conversation_commands, conversation_copied, conversation_detach, conversation_draft,
+    conversation_dragged, conversation_keep_draft, conversation_message, conversation_message_asks,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_refer,
+    conversation_released, conversation_say, conversation_select_all, conversation_shown,
+    conversation_stop,
 };
 
 /// The conversation a terminal's screen shows, when it shows one.
@@ -43,6 +44,8 @@ pub struct Shown {
     lit: usize,
     first: usize,
     dismissed: bool,
+    /// The list is the choices the agent gives with what it asks, as last drawn.
+    asked: bool,
     listed: Vec<Bounds<Pixels>>,
     /// The row that names what is attached, in the window as last drawn.
     attached: Option<Bounds<Pixels>>,
@@ -127,6 +130,7 @@ impl Shown {
             lit: 0,
             first: 0,
             dismissed: false,
+            asked: false,
             listed: Vec::new(),
             attached: None,
             presses: false,
@@ -198,10 +202,13 @@ impl Shown {
     /// Says what is typed in the message box to the agent of terminal `number`, and empties
     /// the box. True when something was said.
     ///
-    /// While the list of commands shows, the command lit is what is said; one that would
-    /// have the agent ask for what the list can offer is typed out instead, and the list
-    /// offers it.
+    /// While the list shows what the agent asks, the choice lit answers it, and what is
+    /// typed stays in the box. While it shows commands, the one lit is what is said; an
+    /// option with no value yet is typed out instead, and the list offers its values.
     pub fn say(&mut self, number: u64, cx: &mut App) -> bool {
+        if self.asked && self.lists() {
+            return conversation_answer(number, self.lit);
+        }
         let typed = self.message.read(cx).editing.content.clone();
         let lit = self.lit_command(number, &typed);
         if let Some((command, true)) = &lit {
@@ -217,7 +224,7 @@ impl Shown {
         said
     }
 
-    /// Presses Escape in terminal `number`: the agent stops what it does.
+    /// Has the agent of terminal `number` stop what it does.
     pub fn stop(number: u64) {
         conversation_stop(number);
     }
@@ -303,7 +310,7 @@ impl Shown {
     /// and the message box's own selection ends. A press under the conversation, on the
     /// message box or beside it, is not the conversation's. True when what is drawn changed.
     ///
-    /// A press on a row of the list of commands says that command.
+    /// A press on a row of the list picks it: a command is said, a choice answers the agent.
     pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
         let (at, bounds) = (event.position, self.room);
         if let Some(row) = self.listed_at(at) {
@@ -384,6 +391,12 @@ impl Shown {
             return;
         };
         (self.lit, self.first) = (list.lit, list.first);
+        // What the agent asks is listed from its first choice.
+        if list.asked && !self.asked {
+            (self.lit, self.first) = (0, 0);
+            window.request_animation_frame();
+        }
+        self.asked = list.asked;
         let frame = Bounds {
             origin: corner,
             size: screen.size,
@@ -414,33 +427,30 @@ impl Shown {
         });
     }
 
-    /// Hands the files at `paths` to the agent of terminal `number` for the next thing said.
-    /// True when it took them.
+    /// Attaches the files at `paths` to the next thing said to the agent of terminal
+    /// `number`. True when it shows a conversation to attach them in.
     pub fn attach(number: u64, paths: &[std::path::PathBuf]) -> bool {
         conversation_attach(number, paths)
     }
 
-    /// Hands the drive's files `ids` to the agent of terminal `number` the same way.
+    /// Attaches the drive's files `ids` the same way.
     pub fn refer(number: u64, ids: &[String]) -> bool {
         conversation_refer(number, ids)
     }
 
-    /// Has the agent of terminal `number` take the picture on the clipboard for the next
-    /// thing said. True when it was asked to.
-    pub fn attach_pasted(number: u64) -> bool {
-        conversation_attach_pasted(number)
+    /// Attaches a picture the person pasted, made of `bytes`, with the `ending` of its kind.
+    pub fn attach_picture(number: u64, bytes: &[u8], ending: &str) -> bool {
+        conversation_attach_picture(number, bytes, ending)
     }
 
-    /// The list of commands for what is typed in the message box now, unless Escape put it
-    /// away.
+    /// The list for what is typed in the message box now: what the agent asks, or its
+    /// commands unless Escape put those away.
     fn commands(&self, number: u64, screen: Bounds<Pixels>, cx: &App) -> Option<Commands> {
-        if self.dismissed {
-            return None;
-        }
         let field = self.message.read(cx);
         let (typed, lines) = (&field.editing.content, field.line_count());
         let at = (self.lit, self.first);
         conversation_commands(number, typed, at, extent(screen), lines)
+            .filter(|list| list.asked || !self.dismissed)
     }
 
     /// Whether the list of commands shows over the message box.
@@ -463,9 +473,9 @@ impl Shown {
     }
 
     /// Escape while the list of commands shows puts it away until something more is typed.
-    /// False when no list shows.
+    /// False when no list shows, or it is what the agent asks, which is not put away.
     pub fn put_list_away(&mut self) -> bool {
-        let listed = self.lists();
+        let listed = self.lists() && !self.asked;
         self.dismissed |= listed;
         self.listed.clear();
         listed
@@ -485,7 +495,7 @@ impl Shown {
     /// whether picking it types it out for the list to offer what it can be given. None when
     /// no list shows.
     fn lit_command(&self, number: u64, typed: &str) -> Option<(String, bool)> {
-        self.lists()
+        (self.lists() && !self.asked)
             .then(|| conversation_command(number, typed, self.lit))
             .flatten()
     }

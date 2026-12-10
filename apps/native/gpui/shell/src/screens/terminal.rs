@@ -321,8 +321,9 @@ impl Terminal {
         let attached = if !files.is_empty() {
             conversation::Shown::attach(self.shown, &files)
         } else {
-            kit::platform::clipboard_holds_picture(cx)
-                && conversation::Shown::attach_pasted(self.shown)
+            kit::platform::clipboard_picture(cx).is_some_and(|(bytes, ending)| {
+                conversation::Shown::attach_picture(self.shown, &bytes, ending)
+            })
         };
         if attached {
             cx.notify();

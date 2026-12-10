@@ -1,27 +1,30 @@
 //! The conversations on screen: which sessions show as one, each one's view and the marks lent
 //! to the shell, and the thread that keeps them read.
 //!
-//! No history is found or read on the thread that draws. One thread (`stir`) finds each
-//! conversation's history and catches it up, five times a second while its agent works and for
-//! a moment after, and not at all otherwise: an agent writes its history only while it works,
-//! and what it reports about itself (`terminal::activity`) draws the window again, which stirs
-//! the thread. The thread has the window drawn again when a conversation has grown.
+//! A session shows as a conversation when the app's bridge runs its agent (ADR-0021): the
+//! bridge keeps a log of the conversation, which is what is read here. Any other session is
+//! a terminal.
+//!
+//! No log is found or read on the thread that draws. One thread (`stir`) finds each
+//! conversation's log and catches it up, five times a second while its agent works and for a
+//! moment after, and not at all otherwise: the bridge writes only while something happens,
+//! and what it reports of the session (`terminal::activity`) draws the window again, which
+//! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
 use super::commands::{self, Listed};
 use super::layout::{attached_row, column, lay_out, working_line};
 use super::readings::Read;
-use super::shows::{Chosen, Face, Known};
 use super::view::View;
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{Command, Part, Reading};
+use crate::sessions::history::{Ask, Live, Part, Reading};
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
 use crate::text::typeset;
 use crate::Relock;
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use northroom_bridge::order::Order;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -75,32 +78,27 @@ pub(super) struct Showing<'a> {
     pub offset: f64,
 }
 
-/// The list of commands over a conversation's message box, as it shows now: its marks, from
-/// the column's left edge and the view's top, the rows in view, the first of them and the
-/// one lit.
+/// The list over a conversation's message box, as it shows now: its marks, from the column's
+/// left edge and the view's top, the rows in view, the first of them and the one lit, and
+/// whether it is the choices the agent gives with something it asks.
 pub(super) struct Menu<'a> {
     pub lent: &'a Lent,
     pub rows: Vec<crate::board::Frame>,
     pub first: usize,
     pub lit: usize,
+    pub asked: bool,
 }
 
 /// One conversation on screen, in place of the terminal its session runs in.
 pub(super) struct OnScreen {
     held: Held,
-    /// Its history as far as it is read, once the reading thread has found it, and whether
-    /// something is said in it, as the reading thread last saw.
+    /// Its log as far as it is read, once the reading thread has found it.
     reading: Option<Read>,
-    said: bool,
-    /// How many things the person said in it, as the reading thread last saw.
-    asked: usize,
-    /// The commands its agent listed in it, and which listing of the history's they are
-    /// (`Reading::commands`), as the reading thread last saw.
-    commands: Vec<Command>,
-    listed: u64,
-    /// The list of commands over the message box, lent while it shows.
+    /// What its agent offers and asks (`Reading::live`), as the reading thread last saw.
+    live: Live,
+    /// The list over the message box, lent while it shows.
     menu: Option<Lent>,
-    /// The files handed to the agent for the next thing said, by name, and the row that names
+    /// The files that go with the next thing said, by their paths, and the row that names
     /// them, lent while it shows.
     attached: Vec<String>,
     row: Option<Lent>,
@@ -131,10 +129,7 @@ impl OnScreen {
         Self {
             held,
             reading: None,
-            said: false,
-            asked: 0,
-            commands: Vec::new(),
-            listed: 0,
+            live: Live::default(),
             menu: None,
             attached: Vec::new(),
             row: None,
@@ -195,19 +190,19 @@ impl OnScreen {
         self
     }
 
-    /// The agent was handed files by these `names` for the next thing said.
-    pub fn attach(&mut self, names: impl IntoIterator<Item = String>) {
-        self.attached.extend(names);
+    /// The files at these `paths` go with the next thing said.
+    pub fn attach(&mut self, paths: impl IntoIterator<Item = String>) {
+        self.attached.extend(paths);
     }
 
-    /// The agent holds no files for the next thing said any more. True when it held some.
+    /// No file goes with the next thing said any more. True when some did.
     pub fn detach(&mut self) -> bool {
         let held = !self.attached.is_empty();
         self.attached.clear();
         held
     }
 
-    /// Whether the agent holds files for the next thing said.
+    /// Whether files go with the next thing said.
     pub fn attached(&self) -> bool {
         !self.attached.is_empty()
     }
@@ -215,28 +210,51 @@ impl OnScreen {
     /// The row that names what is attached, its top at `top` (`layout::attached_row`). Its
     /// marks are lent until it is next asked for.
     pub fn attached_row(&mut self, top: f64) -> &Lent {
-        let marks = attached_row(&self.attached, self.across, top);
+        let names: Vec<String> = self.attached.iter().map(|path| named(path)).collect();
+        let marks = attached_row(&names, self.across, top);
         self.row.insert(Lent::of(&marks))
     }
 
-    /// The commands its agent takes that what is typed in the message box could be
+    /// What the agent takes by name that what is typed in the message box could be
     /// (`commands::matching`).
     pub fn commands(&self, typed: &str) -> Vec<Listed> {
-        commands::matching(self.held.0, &self.commands, typed, interface_language())
+        commands::matching(&self.live, typed)
     }
 
-    /// Where its agent answers what is `said` to it, when that calls a command
-    /// (`commands::answers`).
-    pub fn answers(&self, said: &str) -> Option<commands::Answers> {
-        commands::answers(self.held.0, &self.commands, said)
+    /// What the agent asks leave for and the person has not answered, the first of them.
+    pub fn asks(&self) -> Option<&Ask> {
+        self.live.asks.first()
     }
 
-    /// The list of the commands that what is typed in the message box could be, over a box
-    /// whose top is `bottom` under the view's, command `lit` lit and the list scrolled from
-    /// `first` (`commands::lay_out`). Its marks are lent until it is next asked for.
+    /// What the app orders the bridge when the person says `text`: an option set, when that
+    /// is what it says (`commands::sets`), else the words said to the agent with what is
+    /// attached.
+    pub fn order(&self, text: &str) -> Order {
+        match commands::sets(&self.live, text) {
+            Some((setting, value)) if setting.mode => Order::Mode(value.to_owned()),
+            Some((setting, value)) => Order::Set {
+                option: setting.id.clone(),
+                value: value.into(),
+            },
+            None => Order::Say {
+                text: text.to_owned(),
+                files: self.attached.clone(),
+            },
+        }
+    }
+
+    /// The list over a message box whose top is `bottom` under the view's, row `lit` lit and
+    /// the list scrolled from `first` (`commands::lay_out`): what `typed` in the box could be
+    /// of what the agent takes by name, else the choices the agent gives with what it asks.
+    /// Its marks are lent until it is next asked for.
     pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu<'_>> {
-        let found = self.commands(typed);
-        let Some(menu) = commands::lay_out(&found, lit, first, self.across, bottom) else {
+        let commanding = commands::being_typed(typed).is_some();
+        let asks = self.live.asks.first().filter(|_| !commanding);
+        let found = asks.map_or_else(|| self.commands(typed), commands::choices);
+        let heading = asks.map(|asks| asks.title.as_str());
+        let asked = asks.is_some();
+        let Some(menu) = commands::lay_out(&found, heading, (lit, first), self.across, bottom)
+        else {
             self.menu = None;
             return None;
         };
@@ -246,6 +264,7 @@ impl OnScreen {
             rows: menu.rows,
             first: menu.first,
             lit: menu.lit,
+            asked,
         })
     }
 
@@ -258,7 +277,7 @@ impl OnScreen {
     }
 
     /// Something was just said to the agent: the view goes to the end, where it will show, and
-    /// the history is caught up for a moment even if the agent never reports that it works.
+    /// the log is caught up for a moment even if the bridge is slow to report that it works.
     pub fn said(&mut self) {
         self.draft.clear();
         self.attached.clear();
@@ -336,123 +355,35 @@ fn unless_read(reading: &Read) -> Option<MutexGuard<'_, Reading>> {
     }
 }
 
-// MARK: Which face a session shows
+/// The name of the file at `path`.
+fn named(path: &str) -> String {
+    let name = std::path::Path::new(path).file_name();
+    name.map_or_else(
+        || path.to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
 
-/// What the person chose for each session they turned over (`shows::Chosen`), by id, until
-/// the app quits.
-static CHOSEN: Mutex<BTreeMap<String, Chosen>> = Mutex::new(BTreeMap::new());
+// MARK: Which sessions show as one
 
-/// The conversation session `id`'s agent is in, when its history is on this computer, and
-/// whether the agent asks the person something.
-fn held_by(id: &str) -> Option<(Held, bool)> {
+/// The conversation session `id` is, when the bridge runs its agent on this computer and has
+/// said which conversation it keeps.
+fn held_by(id: &str) -> Option<Held> {
     let sessions = app().sessions.relock();
     let terminal = sessions.get(id)?;
-    let held = terminal
-        .runs_here()
+    (terminal.runs_here() && terminal.bridged())
         .then(|| terminal.conversation())
-        .flatten()?;
-    Some((held, terminal.activity() == Activity::NeedsYou))
+        .flatten()
 }
 
-/// The moment a conversation is at, for a choice that ends with it (`Chosen::settled`):
-/// another once the person has said something more, or the agent is in another conversation.
-fn moment((_, conversation): &Held, asked: usize) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (conversation, asked).hash(&mut hasher);
-    hasher.finish()
-}
-
-/// The sessions something was said in since the app started, by id. One of them is in a
-/// conversation the person takes part in from its message box, so a conversation its agent
-/// begins anew (`/clear`) shows as one from its first moment, with nothing said in it yet.
-static SPOKEN_IN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-/// Whether something counts as said in session `id`, given whether something is `said` in
-/// the conversation its agent is in now: it does once it has in any (`SPOKEN_IN`).
-fn spoken_in(id: &str, said: bool) -> bool {
-    let mut spoken = SPOKEN_IN.relock();
-    if said && !spoken.contains(id) {
-        spoken.insert(id.to_owned());
-    }
-    said || spoken.contains(id)
-}
-
-/// What is known of session `id` for the face it shows, and the moment its conversation is
-/// at. `None` when its agent is in no conversation that is known.
-fn known(id: &str) -> Option<(Known, u64)> {
-    let (held, asks) = held_by(id)?;
-    let read = on_screen()
-        .values()
-        .find(|shown| shown.held == held)
-        .map(|shown| (shown.said, shown.asked));
-    let (said, asked) = read.unwrap_or_default();
-    let said = spoken_in(id, said);
-    Some((Known { said, asks }, moment(&held, asked)))
-}
-
-/// What the person chose for session `id`, as it stands while the session asks or not at
-/// `moment` of its conversation (`Chosen::settled`).
-fn chosen(id: &str, asks: bool, moment: u64) -> Chosen {
-    let mut all = CHOSEN.relock();
-    let Some(chosen) = all.get_mut(id) else {
-        return Chosen::default();
-    };
-    *chosen = chosen.settled(asks, moment);
-    *chosen
-}
-
-/// Whether session `id` shows its terminal and not its conversation (`shows`). `None` when it
-/// has only its terminal: no agent runs in it, or one whose conversation is not known or not
-/// read here, or nothing was said in it yet.
-pub(crate) fn shows_terminal(id: &str) -> Option<bool> {
-    let (known, moment) = known(id).filter(|(known, _)| known.said)?;
-    Some(chosen(id, known.asks, moment).shows(known) == Face::Terminal)
-}
-
-/// Turns session `id` over, to its other face (`Chosen::turned`). False when it has only its
-/// terminal (`shows_terminal`).
-pub(crate) fn flip(id: &str) -> bool {
-    let turned = known(id).and_then(|(known, moment)| chosen(id, known.asks, moment).turned(known));
-    let Some(turned) = turned else {
-        return false;
-    };
-    CHOSEN.relock().insert(id.to_owned(), turned);
-    true
-}
-
-/// The person called a command of the agent's own that it answers in the terminal on screen
-/// as `number`: its session shows its terminal until the person next says something
-/// (`Chosen::commanding`).
-pub(super) fn commands(number: u64) {
-    let id = app()
-        .shown_terminals
-        .relock()
-        .file(number)
-        .map(str::to_owned);
-    let Some(id) = id else {
-        return;
-    };
-    let Some((known, moment)) = known(&id) else {
-        return;
-    };
-    let commanding = chosen(&id, known.asks, moment).commanding(moment);
-    CHOSEN.relock().insert(id, commanding);
-}
-
-/// The conversation of the agent in the terminal on screen as `number`, whether it shows in
-/// the terminal's place (`shows`), and whether the agent is working. `None` when its agent is
-/// in no conversation that is known. The conversation is on screen from then on, whichever
-/// face shows: it is kept read, which is how it is known that something was said in it. One
-/// put away when the session's last view went is on screen again as it was.
-pub(super) fn wanted(number: u64) -> Option<(Held, bool, bool)> {
+/// The conversation the terminal on screen as `number` shows in its place, and whether its
+/// agent is working. `None` when it is a terminal and nothing else. One put away when the
+/// session's last view went is on screen again as it was.
+pub(super) fn wanted(number: u64) -> Option<(Held, bool)> {
     let id = app().shown_terminals.relock().file(number)?.to_owned();
-    let (held, asks) = held_by(&id)?;
+    let held = held_by(&id)?;
     bring_back(number, &id, &held);
-    let (said, asked) = with(number, held.clone(), |shown| (shown.said, shown.asked));
-    let said = spoken_in(&id, said);
-    let face = chosen(&id, asks, moment(&held, asked)).shows(Known { said, asks });
-    Some((held, face == Face::Conversation, works(number)))
+    Some((held, works(number)))
 }
 
 fn works(number: u64) -> bool {
@@ -469,22 +400,13 @@ fn on_screen() -> MutexGuard<'static, BTreeMap<u64, OnScreen>> {
 }
 
 /// Runs `action` on the conversation `held` that terminal `number` shows, put on screen when
-/// it was not: one begun for another conversation (the agent began a new one) starts over,
-/// with the commands the same agent listed in the one before until it lists them again.
+/// it was not; one begun for another conversation starts over.
 pub(super) fn with<T>(number: u64, held: Held, action: impl FnOnce(&mut OnScreen) -> T) -> T {
     let mut all = on_screen();
-    let before = all
-        .get(&number)
-        .is_some_and(|shown| shown.held != held)
-        .then(|| all.remove(&number))
-        .flatten();
-    action(all.entry(number).or_insert_with(|| {
-        let mut shown = OnScreen::of(held);
-        if let Some(before) = before.filter(|before| before.held.0 == shown.held.0) {
-            shown.commands = before.commands;
-        }
-        shown
-    }))
+    if all.get(&number).is_some_and(|shown| shown.held != held) {
+        all.remove(&number);
+    }
+    action(all.entry(number).or_insert_with(|| OnScreen::of(held)))
 }
 
 /// Runs `action` on the conversation terminal `number` shows, when it shows one.
@@ -578,69 +500,64 @@ fn catch_all_up() -> bool {
         .iter()
         .map(|(number, shown)| {
             let reading = shown.reading.clone();
-            (*number, shown.held.clone(), reading, shown.listed)
+            (*number, shown.held.clone(), reading, shown.live.revision)
         })
         .collect();
     let mut lively = false;
-    for (number, held, reading, listed) in watched {
-        lively |= catch_up(number, &held, reading, listed);
+    for (number, held, reading, revision) in watched {
+        lively |= catch_up(number, &held, reading, revision);
     }
     lively
 }
 
-/// Finds the history of the conversation `held` terminal `number` shows, when it is not found
-/// yet, and reads what was written to it since; `listed` is which of its listings of commands
-/// is kept. True while it is to be caught up again.
-fn catch_up(number: u64, held: &Held, reading: Option<Read>, listed: u64) -> bool {
+/// Finds the log of the conversation `held` terminal `number` shows, when it is not found
+/// yet, and reads what was written to it since; `revision` is which state of what the agent
+/// offers and asks is kept. True while it is to be caught up again.
+fn catch_up(number: u64, held: &Held, reading: Option<Read>, revision: u64) -> bool {
+    let found = reading.is_none();
     let reading = reading.or_else(|| begin(held));
-    let mut grew = reading.as_ref().is_some_and(grows);
-    let (said, asked) = reading.as_ref().map(says).unwrap_or_default();
-    let commands = reading.as_ref().and_then(|reading| lists(reading, listed));
+    // A log another view had already read grows by nothing and still says something.
+    let mut changed = reading.as_ref().is_some_and(grows) || (found && reading.is_some());
+    let live = reading
+        .as_ref()
+        .and_then(|reading| offers(reading, revision));
+    changed |= live.is_some();
     let working = works(number);
     let now = Instant::now();
     let lively = shown(number, |shown| {
         if shown.held != *held {
             return true;
         }
-        // A history another view had already read grows by nothing and still says something.
-        grew |= said != shown.said;
-        (shown.reading, shown.said, shown.asked) = (reading, said, asked);
-        if let Some((commands, listed)) = commands {
-            (shown.commands, shown.listed) = (commands, listed);
+        shown.reading = reading;
+        if let Some(live) = live {
+            shown.live = live;
         }
         if working {
             shown.lively_until = now + LINGER;
         }
         now < shown.lively_until
     });
-    if grew {
+    if changed {
         crate::terminal::draw_again();
     }
     lively.unwrap_or(false)
 }
 
-fn begin((agent, conversation): &Held) -> Option<Read> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    app().conversations.reading(*agent, &home, conversation)
+fn begin((_, conversation): &Held) -> Option<Read> {
+    let keeps_in = crate::paths::get().bridge();
+    app().conversations.bridged(&keeps_in, conversation)
 }
 
-/// The commands the agent listed in `reading`'s history and which of its listings they are,
-/// when that is another than the one `kept`.
-fn lists(reading: &Read, kept: u64) -> Option<(Vec<Command>, u64)> {
+/// What the agent offers and asks in `reading`'s log, when that is another state than the
+/// one `kept`.
+fn offers(reading: &Read, kept: u64) -> Option<Live> {
     let reading = reading.relock();
-    let (commands, listed) = reading.commands();
-    (listed != kept).then(|| (commands.to_vec(), listed))
+    let live = reading.live();
+    (live.revision != kept).then(|| live.clone())
 }
 
-/// Whether something is said in `reading`'s history as far as it is read, and how many times
-/// it moved on by the person (`Reading::turns`).
-fn says(reading: &Read) -> (bool, usize) {
-    let reading = reading.relock();
-    (!reading.parts().is_empty(), reading.turns())
-}
-
-/// Reads what was written to `reading`'s history since it was last read. True when that added
-/// to its parts.
+/// Reads what was written to `reading`'s log since it was last read. True when that added to
+/// its parts.
 fn grows(reading: &Read) -> bool {
     let extent = |parts: &[Part]| (parts.len(), parts.last().map_or(0, Part::weight));
     let mut reading = reading.relock();
@@ -653,6 +570,7 @@ fn grows(reading: &Read) -> bool {
 mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::sync::Arc;
 
     /// A reading of a Claude Code history that holds `lines`, and the file to add to.

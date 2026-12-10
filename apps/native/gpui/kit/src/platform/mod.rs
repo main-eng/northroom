@@ -25,7 +25,7 @@ mod tray;
 
 pub use address::open_address;
 pub use clipboard::{
-    clipboard_holds_files, clipboard_holds_picture, read_clipboard, read_clipboard_files,
+    clipboard_holds_files, clipboard_picture, read_clipboard, read_clipboard_files,
     write_clipboard, write_clipboard_files,
 };
 #[cfg(target_os = "linux")]

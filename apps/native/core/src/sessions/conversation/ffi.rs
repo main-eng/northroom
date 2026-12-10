@@ -1,15 +1,15 @@
 //! The boundary for a session shown as a conversation: what the shell draws in place of the
-//! terminal, what a press on it does, and where the next thing is said. The terminal stays
-//! attached under it (`nr_terminal_*`); what is said in the message box is typed into it.
+//! terminal, what a press on it does, and where the next thing is said. What the person says,
+//! picks and sets is ordered of the bridge that runs the session's agent, through the
+//! session's terminal (`Terminal::order`).
 
-use super::commands::Answers;
 use super::hit::Target;
 use super::layout::message_box;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
-use crate::ffi::{hand_references, paths_of, with_shown, NrRect};
+use crate::ffi::{paths_of, with_shown, NrRect};
 use crate::page::inline::is_safe_link;
-use crate::terminal::input::{Key, Modifiers};
+use northroom_bridge::order::Order;
 
 /// One part of a conversation in view: its marks, drawn in order from the part's top left
 /// corner, which is `top` under the view's top (above it when negative), and for each mark the
@@ -49,22 +49,18 @@ pub struct Conversation {
 
 /// What the terminal on screen as `number` shows in place of its grid, in a view `width` ×
 /// `height` whose scroller says `wanted` (`Conversation::offset` as last told, moved by the
-/// person's scrolling since). `None` when it shows its terminal (`shows`): there is no
-/// conversation to read or nothing was said in it yet, its agent asks the person something,
-/// or the person turned it over (`flip`).
+/// person's scrolling since). `None` when it is a terminal and nothing else: the app's
+/// bridge does not run its agent.
 pub fn conversation_shown(
     number: u64,
     (width, height): (f64, f64),
     wanted: f64,
 ) -> Option<Conversation> {
-    let Some((held, shows, working)) = screen::wanted(number) else {
+    let Some((held, working)) = screen::wanted(number) else {
         screen::forget(number);
         return None;
     };
     screen::stir();
-    if !shows {
-        return None;
-    }
     screen::with(number, held, |shown| {
         let showing = shown.show((width, height), wanted, working);
         let none = PartShown {
@@ -124,45 +120,45 @@ pub fn conversation_message_asks() -> &'static str {
     )
 }
 
-/// Says `text` to the agent of terminal `number`, as typing it there and pressing Return does.
-/// The conversation goes to its end, where what was said shows once the agent has written it
-/// down. Nothing is said of only spaces. True when it was said.
-///
-/// A command of the agent's own that it answers in its terminal, with a list to pick from or
-/// a page of its own (`commands::Answers`), has the session show its terminal from then until
-/// the person next says something (`shows`).
+/// Says `text` to the agent of terminal `number`, with the files attached to it; or sets an
+/// option of the agent's, when that is what `text` says (`commands::sets`). The conversation
+/// goes to its end, where what was said shows once the bridge has kept it. Nothing is said of
+/// only spaces unless files go with it. True when it was said.
 pub fn conversation_say(number: u64, text: &str) -> bool {
     let text = text.trim();
-    if text.is_empty() || with_shown(number, |terminal| terminal.say(text)).is_none() {
+    let order = screen::shown(number, |shown| {
+        (!text.is_empty() || shown.attached()).then(|| shown.order(text))
+    });
+    let Some(order) = order.flatten() else {
+        return false;
+    };
+    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
         return false;
     }
-    let answers = screen::shown(number, |shown| {
-        shown.said();
-        shown.answers(text)
-    });
-    if answers.flatten() == Some(Answers::Terminal) {
-        screen::commands(number);
-    }
+    screen::shown(number, |shown| shown.said());
     screen::stir();
     true
 }
 
-/// The list of the agent's commands that what is typed in a message box could be, over the
-/// box (`commands`).
+/// The list over a message box: what the agent takes by name that what is typed in the box
+/// could be, or the choices it gives with something it asks (`commands`).
 pub struct Commands {
     /// Its marks, drawn as a part's are from the column's left edge and the view's top. Lent
     /// until the list is next asked for.
     pub marks: PartShown,
-    /// The rows in view, from the same corner: a press in one picks its command.
+    /// The rows in view, from the same corner: a press in one picks it.
     pub rows: Vec<NrRect>,
-    /// The first command in view and the one lit, which the shell keeps and says again.
+    /// The first row in view and the one lit, which the shell keeps and says again.
     pub first: usize,
     pub lit: usize,
+    /// The rows are the choices the agent gives with what it asks: picking one answers it
+    /// (`conversation_answer`).
+    pub asked: bool,
 }
 
-/// The list of commands over the message box of terminal `number`, in a view `width` ×
-/// `height` whose box holds `typed` in `lines` lines, with command `lit` lit and the list
-/// scrolled from `first`. `None` while no command is being typed or none is like it.
+/// The list over the message box of terminal `number`, in a view `width` × `height` whose
+/// box holds `typed` in `lines` lines, with row `lit` lit and the list scrolled from `first`.
+/// `None` while no command is being typed or none is like it, and the agent asks nothing.
 pub fn conversation_commands(
     number: u64,
     typed: &str,
@@ -178,14 +174,15 @@ pub fn conversation_commands(
             rows: menu.rows.iter().map(|row| rect(*row)).collect(),
             first: menu.first,
             lit: menu.lit,
+            asked: menu.asked,
         })
     })
     .flatten()
 }
 
-/// What calls command `index` of those listed for `typed` in the message box of terminal
-/// `number`, after the mark that begins a command; and whether it would ask for something
-/// the list can offer instead, so that picking it types it out for the list to follow.
+/// What calls row `index` of those listed for `typed` in the message box of terminal
+/// `number`, after the mark that begins a command; and whether it is an option with no value
+/// yet, so that picking it types it out for the list to offer its values.
 pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<(String, bool)> {
     let found = screen::shown(number, |shown| shown.commands(typed))?;
     let command = found.get(index)?;
@@ -193,69 +190,73 @@ pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<(S
     Some((calls, command.asks))
 }
 
-/// Whether the agent of terminal `number` holds files for the next thing said.
+/// Answers what the agent of terminal `number` asks with choice `index` of those it gave.
+/// False when it asks nothing, or gave no such choice.
+pub fn conversation_answer(number: u64, index: usize) -> bool {
+    let order = screen::shown(number, |shown| {
+        let asks = shown.asks()?;
+        Some(Order::Answer {
+            request: asks.request.clone(),
+            option: Some(asks.choices.get(index)?.id.clone()),
+        })
+    });
+    let Some(order) = order.flatten() else {
+        return false;
+    };
+    let answered = with_shown(number, |terminal| terminal.order(&order)).is_some();
+    screen::stir();
+    answered
+}
+
+/// Whether files go with the next thing said to the agent of terminal `number`.
 fn attached(number: u64) -> bool {
     screen::shown(number, |shown| shown.attached()).unwrap_or(false)
 }
 
-/// Hands the files at `paths` to the agent of terminal `number` for the next thing said, as
-/// dropping them on its terminal does: their paths are pasted into what it is typing, where
-/// an agent attaches a picture, and the conversation names them over its message box. False
-/// when the agent takes no files now.
+/// Attaches the files at `paths` to the next thing said to the agent of terminal `number`:
+/// the conversation names them over its message box, and they go with what is said. False
+/// when the terminal shows no conversation.
 pub fn conversation_attach(number: u64, paths: &[std::path::PathBuf]) -> bool {
-    let handed = with_shown(number, |terminal| hand_references(terminal, paths));
-    if handed != Some(true) {
-        return false;
-    }
-    let names = paths.iter().map(|path| {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        name.to_string_lossy().into_owned()
-    });
-    screen::shown(number, |shown| shown.attach(names));
-    true
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    screen::shown(number, |shown| shown.attach(paths)).is_some()
 }
 
-/// Hands the drive's files `ids` to the agent of terminal `number` (`conversation_attach`).
+/// The folder pasted pictures are kept in, in the app's folder for what it can make again,
+/// and the endings a pasted picture's file may have.
+const PASTED: &str = "pasted";
+const PASTED_ENDINGS: [&str; 8] = ["png", "jpg", "webp", "gif", "svg", "bmp", "tiff", "ico"];
+
+/// Attaches a picture the person pasted, made of `bytes`, to the next thing said to the agent
+/// of terminal `number`: it is kept as a file with the `ending` of its kind, which is what
+/// is attached. False when the terminal shows no conversation or the file can't be kept.
+pub fn conversation_attach_picture(number: u64, bytes: &[u8], ending: &str) -> bool {
+    if screen::shown(number, |_| ()).is_none() || !PASTED_ENDINGS.contains(&ending) {
+        return false;
+    }
+    let folder = crate::paths::get().caches.join(PASTED);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let stamp = since.map_or(0, |since| since.as_millis());
+    let file = folder.join(format!("Pasted {stamp}.{ending}"));
+    let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes));
+    if let Err(error) = kept {
+        eprintln!("a pasted picture was not kept: {error}");
+        return false;
+    }
+    conversation_attach(number, &[file])
+}
+
+/// Attaches the drive's files `ids` (`conversation_attach`).
 pub fn conversation_refer(number: u64, ids: &[String]) -> bool {
     conversation_attach(number, &paths_of(ids))
 }
 
-/// Control and a letter, as a terminal's program is sent it.
-const fn control(letter: u8) -> u8 {
-    letter & 0x1f
-}
-
-/// Has the agent of terminal `number` take the picture on the clipboard for the next thing
-/// said, with the key an agent pastes a picture by (Control-V), and names it over the
-/// message box. The agent reads the clipboard itself, so the picture is not read here.
-pub fn conversation_attach_pasted(number: u64) -> bool {
-    let pasted = with_shown(number, |terminal| {
-        let takes = terminal.activity().takes_references();
-        if takes {
-            terminal.input(&[control(b'v')]);
-        }
-        takes
-    });
-    if pasted != Some(true) {
-        return false;
-    }
-    let name = crate::strings::text(
-        crate::ffi::interface_language(),
-        crate::strings::key::SESSIONS_PASTED_PICTURE,
-    );
-    screen::shown(number, |shown| shown.attach([name.to_owned()]));
-    true
-}
-
-/// Takes what was handed to the agent of terminal `number` for the next thing said off
-/// again: the line it is typing, which holds nothing else until something is said, is
-/// cleared (Control-U). True when it held something.
+/// Takes what was attached to the next thing said to the agent of terminal `number` off
+/// again. True when something was.
 pub fn conversation_detach(number: u64) -> bool {
-    if screen::shown(number, |shown| shown.detach()) != Some(true) {
-        return false;
-    }
-    with_shown(number, |terminal| terminal.input(&[control(b'u')]));
-    true
+    screen::shown(number, |shown| shown.detach()) == Some(true)
 }
 
 /// The row over the message box of terminal `number` that names what is attached to the next
@@ -286,11 +287,9 @@ pub fn conversation_keep_draft(number: u64, text: &str) {
     screen::shown(number, |shown| text.clone_into(&mut shown.draft));
 }
 
-/// Presses Escape in terminal `number`, which is how an agent is told to stop what it does.
+/// Has the agent of terminal `number` stop what it does.
 pub fn conversation_stop(number: u64) {
-    with_shown(number, |terminal| {
-        terminal.key(Key::Escape, Modifiers::default())
-    });
+    with_shown(number, |terminal| terminal.order(&Order::Stop));
 }
 
 /// Takes the conversation of terminal `number` off screen as its view goes. It is kept for

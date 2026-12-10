@@ -847,6 +847,12 @@ impl Session {
         self.launched = launched;
     }
 
+    /// Whether the agent here is run by the app's bridge (ADR-0021), which makes the session
+    /// a conversation the app draws.
+    pub fn bridged(&self) -> bool {
+        !self.ended && crate::terminal::agent::Agent::runs_bridge(&self.launched.arguments)
+    }
+
     /// The conversation the agent opened since this was last asked, once: the moment to see
     /// whether another session already holds it (`sessions::ffi::merge_reopened`).
     pub fn take_opened(&mut self) -> Option<String> {

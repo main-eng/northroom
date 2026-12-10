@@ -713,7 +713,9 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     let resume = metadata
         .as_deref()
         .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id));
+    // A known agent asked for by its plain command is run by the app's bridge (ADR-0021).
     let asked = app().run_at_start.relock().remove(id);
+    let asked = asked.map(|command| crate::sessions::bridge::through(&command));
     let first = resume.or(asked).map(|command| command.trim().to_owned());
     let by_shell = runs_first(HOST_SHELL, &shell);
     let launch = build_launch(&directory, &environment, &shell, &session);
@@ -2762,7 +2764,7 @@ fn source_text(path: &Path) -> Option<String> {
 /// contacts and events are text; a photograph or a workbook is not.
 pub(crate) fn opened_as_text() -> Option<bool> {
     use crate::workspace::{read_file, text_form, FileRead, TextForm};
-    // A session's two faces are one view (`session_as_terminal`).
+    // A session has the one view.
     if session_in_front().is_some() {
         return None;
     }
@@ -2774,14 +2776,6 @@ pub(crate) fn opened_as_text() -> Option<bool> {
         && text_form(&title) != TextForm::Table
         && crate::deck::Kind::of_name(&title).is_none();
     (!plain && source_text(&path).is_some()).then_some(false)
-}
-
-/// Whether the session in front shows its terminal and not its conversation. `None` when no
-/// session is in front or it has only its terminal (`sessions::conversation::shows`). One
-/// screen draws both faces, so which one shows is no part of what the open file is shown as
-/// (`opened_as_text`): the screen is not made again when the session turns over.
-pub(crate) fn session_as_terminal() -> Option<bool> {
-    crate::sessions::conversation::shows_terminal(&session_in_front()?)
 }
 
 /// The session the window shows, when it shows one: of sessions tiled together, the one with
@@ -2797,16 +2791,8 @@ fn session_in_front() -> Option<String> {
 }
 
 /// Shows the open file as its text, or in its own view again. False when it has only one of
-/// the two (`opened_as_text`). A session is shown as its conversation or as its terminal, which
-/// is what the conversation is read from (`sessions::conversation`).
+/// the two (`opened_as_text`), as a session has.
 pub(crate) fn toggle_as_text() -> bool {
-    if let Some(session) = session_in_front() {
-        let flipped = crate::sessions::conversation::flip(&session);
-        if flipped {
-            *app().redraws.relock() += 1;
-        }
-        return flipped;
-    }
     let Some(shown) = opened_as_text() else {
         return false;
     };

@@ -231,9 +231,8 @@ fn bar_state<'a>(
         folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
-        shown_as_text: crate::ffi::session_as_terminal().or_else(crate::ffi::opened_as_text),
+        shown_as_text: crate::ffi::opened_as_text(),
         text_is_details: crate::ffi::opened_names_details(),
-        text_is_terminal: crate::ffi::session_as_terminal().is_some(),
         turns: crate::ffi::opened_turns().is_some(),
         language: language(),
     }

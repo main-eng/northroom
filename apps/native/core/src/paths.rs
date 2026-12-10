@@ -20,6 +20,8 @@ const CHECK_METADATA: &str = "Northroom Native/drive";
 /// The sessions' keepers' sockets, in the app's folder. Short, since a socket's path has little
 /// room.
 const KEEPERS: &str = "keepers";
+/// The bridge's files, in the app's folder.
+const BRIDGE: &str = "agents";
 /// Inside a check's `NR_SUPPORT`.
 const CHECK_LOGS: &str = "Logs";
 const CHECK_CACHES: &str = "Caches";
@@ -106,6 +108,12 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Where the bridge that runs sessions' agents keeps its files (`northroom_bridge`): the
+    /// conversations' logs, the registry of agents, and the agents' programs it fetched.
+    pub fn bridge(&self) -> PathBuf {
+        self.support.join(BRIDGE)
+    }
+
     pub fn resolve(bases: &Bases, variable: impl Fn(&str) -> Option<String>) -> Self {
         let set = |name: &str| {
             variable(name)

@@ -5126,6 +5126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "northroom-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "northroom-core"
 version = "1.5.7"
 dependencies = [
@@ -5147,6 +5156,7 @@ dependencies = [
  "md-5",
  "minisign-verify",
  "miniz_oxide 0.9.1",
+ "northroom-bridge",
  "northroom-keeper",
  "northroom-link",
  "northroom-media",

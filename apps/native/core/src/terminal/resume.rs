@@ -100,6 +100,18 @@ fn way(agent: Agent) -> Way {
             latest: &["--continue"],
             flags: &[Valued("--model"), Valued("-m"), Valued("--agent")],
         },
+        Agent::Grok => Way {
+            by_id: &["--resume"],
+            latest: &["--continue"],
+            flags: &[
+                Valued("--model"),
+                Valued("-m"),
+                Switch("--always-approve"),
+                Valued("--permission-mode"),
+                Valued("--reasoning-effort"),
+                Valued("--sandbox"),
+            ],
+        },
         Agent::Antigravity => Way {
             by_id: &["--conversation"],
             latest: &["--continue"],
@@ -146,6 +158,9 @@ pub fn command(
     folder: Option<&str>,
     launched: &[String],
 ) -> Option<Resume> {
+    if Agent::runs_bridge(launched) {
+        return bridged(conversation?, folder, launched);
+    }
     let way = way(agent);
     let (picked, latest_in): (Vec<String>, _) = match conversation {
         Some(id) if is_conversation_id(id) => (
@@ -176,10 +191,43 @@ pub fn command(
     })
 }
 
+/// How the app's bridge, started as `launched`, takes `conversation` up again: as it was
+/// started, each word quoted, told which conversation. `None` for an id that is not one.
+fn bridged(conversation: &str, folder: Option<&str>, launched: &[String]) -> Option<Resume> {
+    if !is_conversation_id(conversation) {
+        return None;
+    }
+    // One that was itself taken up says which conversation, and is told again here.
+    let resumed = launched
+        .iter()
+        .position(|word| word == northroom_bridge::RESUMES);
+    let mut words: Vec<String> = launched
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| resumed.is_none_or(|resumed| *at != resumed && *at != resumed + 1))
+        .map(|(_, word)| quoted(word))
+        .collect();
+    words.extend([
+        northroom_bridge::RESUMES.to_owned(),
+        conversation.to_owned(),
+    ]);
+    let run = words.join(" ");
+    Some(Resume {
+        command: match folder {
+            Some(folder) => format!("cd {} && {run}", quoted(folder)),
+            None => run,
+        },
+        latest_in: None,
+    })
+}
+
 /// The conversation a resume `command` (`command`) names by its id, if it names one.
 pub fn conversation_of(command: &str) -> Option<&str> {
     let words: Vec<&str> = command.split_whitespace().collect();
-    let picks = |word: &str| Agent::ALL.iter().any(|&agent| way(agent).by_id == [word]);
+    let picks = |word: &str| {
+        word == northroom_bridge::RESUMES
+            || Agent::ALL.iter().any(|&agent| way(agent).by_id == [word])
+    };
     words
         .windows(2)
         .find(|pair| picks(pair[0]) && is_conversation_id(pair[1]))
@@ -368,6 +416,45 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_the_bridge_runs_is_taken_up_again_by_the_bridge() {
+        let launched = words(&[
+            "/Applications/Northroom.app/Contents/MacOS/northroom-bridge",
+            "claude-acp",
+            "--keeps-in",
+            "/Users/some one/agents",
+        ]);
+        let id = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
+        let resume = command(Agent::Claude, Some(id), Some("/p"), &launched).expect("resume");
+        assert_eq!(
+            resume.command,
+            format!(
+                "cd '/p' && '/Applications/Northroom.app/Contents/MacOS/northroom-bridge' \
+                 'claude-acp' '--keeps-in' '/Users/some one/agents' --resumes {id}"
+            )
+        );
+        assert_eq!(resume.latest_in, None);
+        assert_eq!(conversation_of(&resume.command), Some(id));
+        // One that was itself taken up is told its conversation once, the one it is in now.
+        let mut taken_up = launched.clone();
+        taken_up.extend(words(&["--resumes", "an-earlier-one"]));
+        let resumed = command(Agent::Claude, Some(id), None, &taken_up).expect("resume");
+        assert!(
+            !resumed.command.contains("an-earlier-one"),
+            "{}",
+            resumed.command
+        );
+        assert!(resumed.command.ends_with(&format!("--resumes {id}")));
+        // The next session starts the agent by its plain command, which the bridge runs.
+        assert_eq!(again(Agent::Claude, &launched), "claude");
+        // The bridge always says which conversation it keeps: without one, nothing resumes.
+        assert_eq!(command(Agent::Claude, None, Some("/p"), &launched), None);
+        assert_eq!(
+            command(Agent::Claude, Some("a b"), Some("/p"), &launched),
+            None
+        );
+    }
+
+    #[test]
     fn claude_resumes_its_conversation_in_its_folder_with_the_flags_it_started_with() {
         assert_eq!(
             resume_command(
@@ -418,6 +505,13 @@ mod tests {
         assert_eq!(
             latest(Agent::Gemini, &["gemini", "--yolo", "--model", "pro"]),
             "cd '/p' && gemini --resume latest --yolo --model 'pro'"
+        );
+        assert_eq!(
+            latest(
+                Agent::Grok,
+                &["grok", "--always-approve", "-m", "grok-5", "fix it"]
+            ),
+            "cd '/p' && grok --continue --always-approve -m 'grok-5'"
         );
         // Cursor's CLI answers to either name; the one it was started under is kept.
         assert_eq!(
