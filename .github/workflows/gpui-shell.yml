@@ -81,6 +81,7 @@ jobs:
           (cd core && cargo fmt --check)
           (cd gpui && cargo fmt --check)
           (cd crates/northroom-keeper && cargo fmt --check)
+          (cd crates/northroom-bridge && cargo fmt --check)
 
       - name: Clippy, warnings as errors
         if: ${{ !cancelled() }}
@@ -88,6 +89,7 @@ jobs:
           (cd core && cargo clippy --locked -j 4 --all-targets -- -D warnings)
           (cd gpui && cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings)
           (cd crates/northroom-keeper && cargo clippy --locked -j 4 --all-targets -- -D warnings)
+          (cd crates/northroom-bridge && cargo clippy --locked -j 4 --all-targets -- -D warnings)
 
   tests:
     name: Tests (${{ matrix.os }})
@@ -144,6 +146,7 @@ jobs:
             apps/native/crates/northroom-media -> target
             apps/native/crates/northroom-link -> target
             apps/native/crates/northroom-keeper -> target
+            apps/native/crates/northroom-bridge -> target
 
       - name: Test kit and the shell
         working-directory: apps/native/gpui
@@ -160,6 +163,13 @@ jobs:
         # none, so there it only checks that the crate builds empty.
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-keeper
+        run: cargo test --release --locked -j 4
+
+      - name: Test the bridge that runs sessions' agents
+        # Runs the real bridge against a stand-in agent on macOS and Linux (ADR-0021). Windows
+        # has no bridge, so there it only checks that what the two sides say builds.
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/crates/northroom-bridge
         run: cargo test --release --locked -j 4
 
       - name: Test the core's media on this platform

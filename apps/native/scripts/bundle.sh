@@ -6,6 +6,8 @@
 #     Info.plist
 #     MacOS/Northroom               northroom-gpui, with the core linked in
 #     MacOS/northroom-keeper        holds a session's shell while the app is away (ADR-0017)
+#     MacOS/northroom-bridge        runs a session's agent over the Agent Client Protocol
+#                                   (ADR-0021)
 #     MacOS/northroom-host          Northroom with no window, for a machine reached through SSH
 #                                   (ADR-0019)
 #     Resources/Northroom.icns      the app icon
@@ -35,6 +37,7 @@ build="$here/gpui/target/release"
 resources="$here/gpui/webhost/resources"
 [ -f "$build/northroom-gpui" ] || { echo "no $build/northroom-gpui: run scripts/build.sh first" >&2; exit 2; }
 [ -f "$build/northroom-keeper" ] || { echo "no $build/northroom-keeper: run scripts/build.sh first" >&2; exit 2; }
+[ -f "$build/northroom-bridge" ] || { echo "no $build/northroom-bridge: run scripts/build.sh first" >&2; exit 2; }
 [ -f "$build/northroom-host" ] || { echo "no $build/northroom-host: run scripts/build.sh first" >&2; exit 2; }
 app="$out/Northroom.app"
 rm -rf "$app"
@@ -46,8 +49,9 @@ rpaths() { otool -l "$1" | awk '/LC_RPATH/ {getline; getline; print $2}'; }
 
 cp "$build/northroom-gpui" "$app/Contents/MacOS/Northroom"
 cp "$build/northroom-keeper" "$app/Contents/MacOS/northroom-keeper"
+cp "$build/northroom-bridge" "$app/Contents/MacOS/northroom-bridge"
 cp "$build/northroom-host" "$app/Contents/MacOS/northroom-host"
-chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper" "$app/Contents/MacOS/northroom-host"
+chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper" "$app/Contents/MacOS/northroom-bridge" "$app/Contents/MacOS/northroom-host"
 
 # Page host files and the licences for what they include.
 cp -R "$resources" "$app/Contents/Resources/SceneHost"
@@ -113,6 +117,8 @@ if [ "$identity" = - ]; then timestamp=--timestamp=none; else timestamp=--timest
 sign() { said=$(codesign --force --options runtime "$timestamp" --sign "$identity" "$@" 2>&1) || { echo "$said" >&2; return 1; }; }
 # The keeper is signed first, as code inside the app; it needs no entitlement of its own.
 sign --identifier "$identifier.keeper" "$app/Contents/MacOS/northroom-keeper"
+# So is the bridge, which starts a session's agent as its own child.
+sign --identifier "$identifier.bridge" "$app/Contents/MacOS/northroom-bridge"
 # So is the host, which also runs on its own on a machine this app copies it to.
 sign --identifier "$identifier.host" "$app/Contents/MacOS/northroom-host"
 sign --entitlements "$here/gpui/shell/Northroom.entitlements" "$app"

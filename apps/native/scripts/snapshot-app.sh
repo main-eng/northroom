@@ -23,6 +23,8 @@ mkdir -p "$into/app.writing"
   cp "$1/northroom-gpui" "$2/Northroom"
   # The keeper goes with it, for a check that names a folder for keepers (NR_KEEPERS).
   [ ! -f "$1/northroom-keeper" ] || cp "$1/northroom-keeper" "$2/northroom-keeper"
+  # The bridge too, for a check that starts an agent through it.
+  [ ! -f "$1/northroom-bridge" ] || cp "$1/northroom-bridge" "$2/northroom-bridge"
   # And Northroom with no window, for a check that reaches a machine through SSH (NR_SSH).
   [ ! -f "$1/northroom-host" ] || cp "$1/northroom-host" "$2/northroom-host"
 ' snapshot "$built" "$into/app.writing"
