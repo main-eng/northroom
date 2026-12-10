@@ -7,7 +7,7 @@ use super::hit::Target;
 use super::layout::message_box;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
-use crate::ffi::{with_shown, NrRect};
+use crate::ffi::{hand_references, paths_of, with_shown, NrRect};
 use crate::page::inline::is_safe_link;
 use crate::terminal::input::{Key, Modifiers};
 
@@ -103,10 +103,10 @@ pub struct Message {
     pub over: f64,
 }
 
-/// The message box of a view `width` × `height` that shows a conversation, when what is typed
-/// in it is set in `lines` lines at `Message::words`' width.
-pub fn conversation_message((width, height): (f64, f64), lines: usize) -> Message {
-    let message = message_box(width, height, lines);
+/// The message box of terminal `number` in a view `width` × `height` that shows its
+/// conversation, when what is typed in it is set in `lines` lines at `Message::words`' width.
+pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usize) -> Message {
+    let message = message_box(width, height, lines, attached(number));
     Message {
         frame: rect(message.frame),
         words: rect(message.words),
@@ -170,7 +170,7 @@ pub fn conversation_commands(
     (width, height): (f64, f64),
     lines: usize,
 ) -> Option<Commands> {
-    let bottom = message_box(width, height, lines).frame.y;
+    let bottom = message_box(width, height, lines, attached(number)).top();
     screen::shown(number, |shown| {
         let menu = shown.menu(typed, lit, first, bottom)?;
         Some(Commands {
@@ -184,11 +184,95 @@ pub fn conversation_commands(
 }
 
 /// What calls command `index` of those listed for `typed` in the message box of terminal
-/// `number`: its name after the mark that begins a command.
-pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<String> {
+/// `number`, after the mark that begins a command; and whether it would ask for something
+/// the list can offer instead, so that picking it types it out for the list to follow.
+pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<(String, bool)> {
     let found = screen::shown(number, |shown| shown.commands(typed))?;
     let command = found.get(index)?;
-    Some(format!("{}{}", super::commands::BEGINS, command.name))
+    let calls = format!("{}{}", super::commands::BEGINS, command.name);
+    Some((calls, command.asks))
+}
+
+/// Whether the agent of terminal `number` holds files for the next thing said.
+fn attached(number: u64) -> bool {
+    screen::shown(number, |shown| shown.attached()).unwrap_or(false)
+}
+
+/// Hands the files at `paths` to the agent of terminal `number` for the next thing said, as
+/// dropping them on its terminal does: their paths are pasted into what it is typing, where
+/// an agent attaches a picture, and the conversation names them over its message box. False
+/// when the agent takes no files now.
+pub fn conversation_attach(number: u64, paths: &[std::path::PathBuf]) -> bool {
+    let handed = with_shown(number, |terminal| hand_references(terminal, paths));
+    if handed != Some(true) {
+        return false;
+    }
+    let names = paths.iter().map(|path| {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        name.to_string_lossy().into_owned()
+    });
+    screen::shown(number, |shown| shown.attach(names));
+    true
+}
+
+/// Hands the drive's files `ids` to the agent of terminal `number` (`conversation_attach`).
+pub fn conversation_refer(number: u64, ids: &[String]) -> bool {
+    conversation_attach(number, &paths_of(ids))
+}
+
+/// Control and a letter, as a terminal's program is sent it.
+const fn control(letter: u8) -> u8 {
+    letter & 0x1f
+}
+
+/// Has the agent of terminal `number` take the picture on the clipboard for the next thing
+/// said, with the key an agent pastes a picture by (Control-V), and names it over the
+/// message box. The agent reads the clipboard itself, so the picture is not read here.
+pub fn conversation_attach_pasted(number: u64) -> bool {
+    let pasted = with_shown(number, |terminal| {
+        let takes = terminal.activity().takes_references();
+        if takes {
+            terminal.input(&[control(b'v')]);
+        }
+        takes
+    });
+    if pasted != Some(true) {
+        return false;
+    }
+    let name = crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::SESSIONS_PASTED_PICTURE,
+    );
+    screen::shown(number, |shown| shown.attach([name.to_owned()]));
+    true
+}
+
+/// Takes what was handed to the agent of terminal `number` for the next thing said off
+/// again: the line it is typing, which holds nothing else until something is said, is
+/// cleared (Control-U). True when it held something.
+pub fn conversation_detach(number: u64) -> bool {
+    if screen::shown(number, |shown| shown.detach()) != Some(true) {
+        return false;
+    }
+    with_shown(number, |terminal| terminal.input(&[control(b'u')]));
+    true
+}
+
+/// The row over the message box of terminal `number` that names what is attached to the next
+/// thing said, in a view `width` × `height` whose box holds `lines` lines: its marks, drawn
+/// as a part's are from the column's left edge and the view's top, lent until it is next
+/// asked for, and where it is, which a press takes the files off by. `None` with nothing
+/// attached.
+pub fn conversation_attached(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: usize,
+) -> Option<(PartShown, NrRect)> {
+    let row = message_box(width, height, lines, attached(number)).attached?;
+    let marks = screen::shown(number, |shown| {
+        PartShown::of(0.0, shown.attached_row(row.y))
+    })?;
+    Some((marks, rect(row)))
 }
 
 /// What is typed in the message box of terminal `number` and not said yet, kept with the

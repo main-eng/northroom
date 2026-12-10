@@ -8,7 +8,7 @@
 //! the thread. The thread has the window drawn again when a conversation has grown.
 
 use super::commands::{self, Listed};
-use super::layout::{column, lay_out, working_line};
+use super::layout::{attached_row, column, lay_out, working_line};
 use super::readings::Read;
 use super::shows::{Chosen, Face, Known};
 use super::view::View;
@@ -100,6 +100,10 @@ pub(super) struct OnScreen {
     listed: u64,
     /// The list of commands over the message box, lent while it shows.
     menu: Option<Lent>,
+    /// The files handed to the agent for the next thing said, by name, and the row that names
+    /// them, lent while it shows.
+    attached: Vec<String>,
+    row: Option<Lent>,
     /// What is typed in its message box and not said yet.
     pub draft: String,
     /// The view that shows it is another than the one that last did, so where its scrollbar
@@ -132,6 +136,8 @@ impl OnScreen {
             commands: Vec::new(),
             listed: 0,
             menu: None,
+            attached: Vec::new(),
+            row: None,
             draft: String::new(),
             unplaced: false,
             view: View::led(LEAD),
@@ -185,8 +191,32 @@ impl OnScreen {
     fn put_away(mut self) -> Self {
         self.lent.clear();
         self.working = None;
-        self.menu = None;
+        (self.menu, self.row) = (None, None);
         self
+    }
+
+    /// The agent was handed files by these `names` for the next thing said.
+    pub fn attach(&mut self, names: impl IntoIterator<Item = String>) {
+        self.attached.extend(names);
+    }
+
+    /// The agent holds no files for the next thing said any more. True when it held some.
+    pub fn detach(&mut self) -> bool {
+        let held = !self.attached.is_empty();
+        self.attached.clear();
+        held
+    }
+
+    /// Whether the agent holds files for the next thing said.
+    pub fn attached(&self) -> bool {
+        !self.attached.is_empty()
+    }
+
+    /// The row that names what is attached, its top at `top` (`layout::attached_row`). Its
+    /// marks are lent until it is next asked for.
+    pub fn attached_row(&mut self, top: f64) -> &Lent {
+        let marks = attached_row(&self.attached, self.across, top);
+        self.row.insert(Lent::of(&marks))
     }
 
     /// The commands its agent takes that what is typed in the message box could be
@@ -231,6 +261,7 @@ impl OnScreen {
     /// the history is caught up for a moment even if the agent never reports that it works.
     pub fn said(&mut self) {
         self.draft.clear();
+        self.attached.clear();
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;
     }
@@ -601,16 +632,11 @@ fn lists(reading: &Read, kept: u64) -> Option<(Vec<Command>, u64)> {
     (listed != kept).then(|| (commands.to_vec(), listed))
 }
 
-/// Whether something is said in `reading`'s history as far as it is read, and how many things
-/// the person said in it.
+/// Whether something is said in `reading`'s history as far as it is read, and how many times
+/// it moved on by the person (`Reading::turns`).
 fn says(reading: &Read) -> (bool, usize) {
     let reading = reading.relock();
-    let parts = reading.parts();
-    let asked = parts
-        .iter()
-        .filter(|part| matches!(part, Part::You { .. }))
-        .count();
-    (!parts.is_empty(), asked)
+    (!reading.parts().is_empty(), reading.turns())
 }
 
 /// Reads what was written to `reading`'s history since it was last read. True when that added

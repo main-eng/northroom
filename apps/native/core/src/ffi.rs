@@ -4424,7 +4424,7 @@ pub unsafe extern "C" fn nr_terminal_paste(number: u64, bytes: *const u8, length
 /// so its program reads them as references; an agent attaches a picture pasted this way.
 /// Nothing is entered: the person adds their words and presses Return. False when there are
 /// no files, or the terminal has no program running to read them.
-fn hand_references(terminal: &Terminal, paths: &[PathBuf]) -> bool {
+pub(crate) fn hand_references(terminal: &Terminal, paths: &[PathBuf]) -> bool {
     if paths.is_empty() || !terminal.activity().takes_references() {
         return false;
     }
@@ -4433,7 +4433,7 @@ fn hand_references(terminal: &Terminal, paths: &[PathBuf]) -> bool {
 }
 
 /// Where the drive's files `ids` are now; one that has left the drive is left out.
-fn paths_of(ids: &[String]) -> Vec<PathBuf> {
+pub(crate) fn paths_of(ids: &[String]) -> Vec<PathBuf> {
     with_columns(|columns| {
         let workspace = columns.workspace();
         ids.iter()

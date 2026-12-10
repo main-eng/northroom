@@ -26,7 +26,7 @@ use gpui::{
 };
 use kit::controls::input::{
     Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Down as FieldDown, Field,
-    SelectAll as FieldSelectAll, Up as FieldUp,
+    Paste as FieldPaste, SelectAll as FieldSelectAll, Up as FieldUp,
 };
 use kit::lists::chip;
 use kit::nr::*;
@@ -297,10 +297,12 @@ impl Terminal {
         cx.notify();
     }
 
-    /// Up while the list of commands shows over the message box lights the command before.
+    /// Up while the list of commands shows over the message box lights the command before,
+    /// and is not the message box's then.
     fn list_up(&mut self, _: &FieldUp, _: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.step(false) {
             cx.notify();
+            cx.stop_propagation();
         }
     }
 
@@ -308,6 +310,23 @@ impl Terminal {
     fn list_down(&mut self, _: &FieldDown, _: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.step(true) {
             cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
+    /// Paste in the message box with files or a picture on the clipboard: they are attached
+    /// to the next thing said. Words are the message box's to paste.
+    fn paste_said(&mut self, _: &FieldPaste, _: &mut Window, cx: &mut Context<Self>) {
+        let files = kit::platform::read_clipboard_files(cx);
+        let attached = if !files.is_empty() {
+            conversation::Shown::attach(self.shown, &files)
+        } else {
+            kit::platform::clipboard_holds_picture(cx)
+                && conversation::Shown::attach_pasted(self.shown)
+        };
+        if attached {
+            cx.notify();
+            cx.stop_propagation();
         }
     }
 
@@ -414,6 +433,14 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Under a conversation they are attached to the next thing said, and the keys stay
+        // with the message box.
+        if self.conversation.shows() {
+            if conversation::Shown::attach(self.shown, dropped.paths()) {
+                cx.notify();
+            }
+            return;
+        }
         let paths: Vec<String> = dropped
             .paths()
             .iter()
@@ -432,6 +459,11 @@ impl Terminal {
         let Some(drag) = chip::end() else {
             return false;
         };
+        if self.conversation.shows() {
+            conversation::Shown::refer(self.shown, &drag.ids);
+            window.refresh();
+            return true;
+        }
         let ids = kit::core::c(&drag.ids.join("\n"));
         // SAFETY: a NUL-terminated list.
         if unsafe { nr_terminal_refer(self.shown, ids.as_ptr()) } {
@@ -1024,7 +1056,7 @@ impl Render for Terminal {
         let terminal = cx.entity();
         let frame = self.frame;
         let message = self.conversation.shows().then(|| {
-            self.conversation.place_message(frame, cx);
+            self.conversation.place_message(self.shown, frame, cx);
             self.conversation.message().clone()
         });
         kit::controls::placed("terminal", cx.entity_id(), frame)
@@ -1036,8 +1068,10 @@ impl Render for Terminal {
                 screen
                     .on_action(cx.listener(Self::copy_said))
                     .on_action(cx.listener(Self::select_said))
-                    .on_action(cx.listener(Self::list_up))
-                    .on_action(cx.listener(Self::list_down))
+                    // Before the message box takes them as its own.
+                    .capture_action(cx.listener(Self::list_up))
+                    .capture_action(cx.listener(Self::list_down))
+                    .capture_action(cx.listener(Self::paste_said))
             })
             .child(
                 canvas(

@@ -34,6 +34,14 @@ const MESSAGE_LINES_MOST: usize = 8;
 const MESSAGE_IN: (f64, f64) = (14.0, 10.0);
 const MESSAGE_UNDER: f64 = 16.0;
 const MESSAGE_OVER: f64 = 8.0;
+/// The row over the message box that names what is attached to the next thing said: its
+/// height, the room under it, the room inside it either side, its corners, and the room its
+/// mark for taking the files off has at its right.
+const ATTACHED: f64 = 28.0;
+const ATTACHED_UNDER: f64 = 6.0;
+const ATTACHED_IN: f64 = 10.0;
+const ATTACHED_RADIUS: f64 = 8.0;
+const ATTACHED_OFF: f64 = 18.0;
 
 /// One part laid out.
 #[derive(Clone, Debug, PartialEq)]
@@ -230,19 +238,32 @@ pub struct MessageBox {
     pub words: Frame,
     /// Its type's size and its line.
     pub face: (f64, f64),
-    /// The height left over it for the conversation.
+    /// The row over it that names what is attached, when something is.
+    pub attached: Option<Frame>,
+    /// The height left over it and that row for the conversation.
     pub over: f64,
+}
+
+impl MessageBox {
+    /// The top of the box, or of the row over it: what lists something over the box ends
+    /// above this.
+    pub fn top(&self) -> f64 {
+        self.attached.map_or(self.frame.y, |row| row.y)
+    }
 }
 
 /// The message box of a view `width` × `height` when what is typed in it is set in `lines`
 /// lines: as wide as the column, at the bottom, as tall as its lines up to
-/// `MESSAGE_LINES_MOST`.
-pub fn message_box(width: f64, height: f64, lines: usize) -> MessageBox {
+/// `MESSAGE_LINES_MOST`; with a row over it when something is `attached`.
+pub fn message_box(width: f64, height: f64, lines: usize, attached: bool) -> MessageBox {
     let (size, line) = BODY;
     let (side, above) = MESSAGE_IN;
     let (left, across) = column(width);
     let tall = lines.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
     let top = (height - MESSAGE_UNDER - tall - above * 2.0).max(0.0);
+    let row = (top - ATTACHED_UNDER - ATTACHED).max(0.0);
+    let attached = attached.then(|| frame(left, row, across, ATTACHED));
+    let over = attached.map_or(top, |row| row.y);
     MessageBox {
         frame: frame(left, top, across, tall + above * 2.0),
         words: frame(
@@ -252,8 +273,45 @@ pub fn message_box(width: f64, height: f64, lines: usize) -> MessageBox {
             tall,
         ),
         face: (size, line),
-        over: (top - MESSAGE_OVER).max(0.0),
+        attached,
+        over: (over - MESSAGE_OVER).max(0.0),
     }
+}
+
+/// The row that names the files `attached` to the next thing said, `across` wide with its top
+/// at `top`, from the column's left edge: their names on one line, and at its right the mark
+/// that a press on the row takes them off by.
+pub fn attached_row(attached: &[String], across: f64, top: f64) -> Vec<(Mark, Frame)> {
+    let (size, line) = STEP;
+    let row = frame(0.0, top, across, ATTACHED);
+    let words_top = top + (ATTACHED - line) / 2.0;
+    let words = |text: String, x: f64, width: f64| {
+        let mark = Mark::Line {
+            text,
+            font: Font::sans(size, Font::REGULAR),
+            color: Token::MutedForeground.into(),
+            x,
+            top: words_top,
+            line_height: line,
+            max_width: width,
+        };
+        (mark, frame(x, words_top, width, line))
+    };
+    let ground = Mark::Fill {
+        frame: row,
+        radius: ATTACHED_RADIUS,
+        ink: Ink::of(Token::Muted),
+    };
+    let names = (across - ATTACHED_IN * 2.0 - ATTACHED_OFF).max(0.0);
+    vec![
+        (ground, row),
+        words(attached.join(", "), ATTACHED_IN, names),
+        words(
+            "×".to_owned(),
+            across - ATTACHED_IN - ATTACHED_OFF / 2.0,
+            ATTACHED_OFF,
+        ),
+    ]
 }
 
 /// The line that says the agent is working, at the bottom of a column `width` wide in a view
@@ -306,27 +364,43 @@ mod tests {
     }
 
     #[test]
+    fn what_is_attached_is_named_in_a_row_over_the_message_box() {
+        let plain = message_box(1000.0, 600.0, 1, false);
+        let with = message_box(1000.0, 600.0, 1, true);
+        assert_eq!(with.frame, plain.frame);
+        let row = with.attached.expect("a row");
+        assert_eq!(row.y + ATTACHED + ATTACHED_UNDER, with.frame.y);
+        // The conversation, and what lists something over the box, end above the row.
+        assert_eq!((with.top(), plain.top()), (row.y, plain.frame.y));
+        assert_eq!(with.over, plain.over - ATTACHED - ATTACHED_UNDER);
+        let names = ["a.png".to_owned(), "b.md".to_owned()];
+        let marks = attached_row(&names, row.width, row.y);
+        assert!(matches!(&marks[1].0, Mark::Line { text, .. } if text == "a.png, b.md"));
+        assert_eq!(marks[0].1, frame(0.0, row.y, row.width, ATTACHED));
+    }
+
+    #[test]
     fn the_message_box_is_the_column_wide_and_grows_with_its_lines_to_a_most() {
         // A wide view: the column is its most, centred.
         assert_eq!(column(1000.0), (140.0, 720.0));
         // A narrow one: the room either side is kept.
         assert_eq!(column(400.0), (24.0, 352.0));
-        let one = message_box(1000.0, 600.0, 1);
+        let one = message_box(1000.0, 600.0, 1, false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
         assert_eq!(one.words, frame(154.0, 550.0, 692.0, 24.0));
         assert_eq!(one.over, 532.0);
         // Nothing typed is one line, as one line typed is.
-        assert_eq!(message_box(1000.0, 600.0, 0), one);
+        assert_eq!(message_box(1000.0, 600.0, 0, false), one);
         // Each line more makes it a line taller, upwards.
-        let three = message_box(1000.0, 600.0, 3);
+        let three = message_box(1000.0, 600.0, 3, false);
         assert_eq!(three.frame, frame(140.0, 492.0, 720.0, 92.0));
         assert_eq!(three.words.height, 72.0);
         // Past the most, it stays as tall and its lines scroll.
         assert_eq!(
-            message_box(1000.0, 600.0, 40),
-            message_box(1000.0, 600.0, 8)
+            message_box(1000.0, 600.0, 40, false),
+            message_box(1000.0, 600.0, 8, false)
         );
-        assert_eq!(message_box(1000.0, 600.0, 8).words.height, 192.0);
+        assert_eq!(message_box(1000.0, 600.0, 8, false).words.height, 192.0);
     }
 
     #[test]

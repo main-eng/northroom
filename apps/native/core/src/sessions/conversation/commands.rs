@@ -27,41 +27,88 @@ pub enum Answers {
     Terminal,
 }
 
-/// The commands built into Claude Code that are listed, most used first, each with what says
-/// what it is for and where it is answered.
-const BUILT_IN: [(&str, Key, Answers); 20] = [
-    ("clear", key::SESSIONS_COMMAND_CLEAR, Answers::Conversation),
-    ("resume", key::SESSIONS_COMMAND_RESUME, Answers::Terminal),
-    ("model", key::SESSIONS_COMMAND_MODEL, Answers::Terminal),
-    (
-        "compact",
-        key::SESSIONS_COMMAND_COMPACT,
-        Answers::Conversation,
-    ),
-    ("mcp", key::SESSIONS_COMMAND_MCP, Answers::Terminal),
-    ("effort", key::SESSIONS_COMMAND_EFFORT, Answers::Terminal),
-    ("usage", key::SESSIONS_COMMAND_USAGE, Answers::Terminal),
-    ("context", key::SESSIONS_COMMAND_CONTEXT, Answers::Terminal),
-    ("config", key::SESSIONS_COMMAND_CONFIG, Answers::Terminal),
-    (
-        "permissions",
-        key::SESSIONS_COMMAND_PERMISSIONS,
-        Answers::Terminal,
-    ),
-    ("memory", key::SESSIONS_COMMAND_MEMORY, Answers::Terminal),
-    ("agents", key::SESSIONS_COMMAND_AGENTS, Answers::Terminal),
-    ("plugin", key::SESSIONS_COMMAND_PLUGIN, Answers::Terminal),
-    ("skills", key::SESSIONS_COMMAND_SKILLS, Answers::Terminal),
-    ("rewind", key::SESSIONS_COMMAND_REWIND, Answers::Terminal),
-    ("export", key::SESSIONS_COMMAND_EXPORT, Answers::Terminal),
-    ("status", key::SESSIONS_COMMAND_STATUS, Answers::Terminal),
-    ("doctor", key::SESSIONS_COMMAND_DOCTOR, Answers::Terminal),
-    ("login", key::SESSIONS_COMMAND_LOGIN, Answers::Terminal),
-    ("help", key::SESSIONS_COMMAND_HELP, Answers::Terminal),
+/// A command built into an agent: its name, what says what it is for, where it is answered
+/// when it is given nothing, and what it can be given, each with what says what that is. One
+/// that can be given something is answered in the conversation when it is: the agent takes
+/// what it is given without asking.
+struct BuiltIn {
+    name: &'static str,
+    about: Key,
+    answers: Answers,
+    given: &'static [(&'static str, Key)],
+}
+
+const fn in_terminal(name: &'static str, about: Key) -> BuiltIn {
+    BuiltIn {
+        name,
+        about,
+        answers: Answers::Terminal,
+        given: &[],
+    }
+}
+
+const fn in_conversation(name: &'static str, about: Key) -> BuiltIn {
+    BuiltIn {
+        name,
+        about,
+        answers: Answers::Conversation,
+        given: &[],
+    }
+}
+
+const fn given(name: &'static str, about: Key, given: &'static [(&'static str, Key)]) -> BuiltIn {
+    BuiltIn {
+        name,
+        about,
+        answers: Answers::Terminal,
+        given,
+    }
+}
+
+/// The models Claude Code takes by a short name that stays the same as its models change.
+const MODELS: [(&str, Key); 5] = [
+    ("default", key::SESSIONS_MODEL_DEFAULT),
+    ("fable", key::SESSIONS_MODEL_FABLE),
+    ("opus", key::SESSIONS_MODEL_OPUS),
+    ("sonnet", key::SESSIONS_MODEL_SONNET),
+    ("haiku", key::SESSIONS_MODEL_HAIKU),
+];
+
+/// How hard Claude Code's model thinks, from least.
+const EFFORTS: [(&str, Key); 5] = [
+    ("low", key::SESSIONS_EFFORT_LOW),
+    ("medium", key::SESSIONS_EFFORT_MEDIUM),
+    ("high", key::SESSIONS_EFFORT_HIGH),
+    ("xhigh", key::SESSIONS_EFFORT_XHIGH),
+    ("max", key::SESSIONS_EFFORT_MAX),
+];
+
+/// The commands built into Claude Code that are listed, most used first.
+const BUILT_IN: [BuiltIn; 20] = [
+    in_conversation("clear", key::SESSIONS_COMMAND_CLEAR),
+    in_terminal("resume", key::SESSIONS_COMMAND_RESUME),
+    given("model", key::SESSIONS_COMMAND_MODEL, &MODELS),
+    in_conversation("compact", key::SESSIONS_COMMAND_COMPACT),
+    in_terminal("mcp", key::SESSIONS_COMMAND_MCP),
+    given("effort", key::SESSIONS_COMMAND_EFFORT, &EFFORTS),
+    in_terminal("usage", key::SESSIONS_COMMAND_USAGE),
+    in_terminal("context", key::SESSIONS_COMMAND_CONTEXT),
+    in_terminal("config", key::SESSIONS_COMMAND_CONFIG),
+    in_terminal("permissions", key::SESSIONS_COMMAND_PERMISSIONS),
+    in_terminal("memory", key::SESSIONS_COMMAND_MEMORY),
+    in_terminal("agents", key::SESSIONS_COMMAND_AGENTS),
+    in_terminal("plugin", key::SESSIONS_COMMAND_PLUGIN),
+    in_terminal("skills", key::SESSIONS_COMMAND_SKILLS),
+    in_terminal("rewind", key::SESSIONS_COMMAND_REWIND),
+    in_terminal("export", key::SESSIONS_COMMAND_EXPORT),
+    in_terminal("status", key::SESSIONS_COMMAND_STATUS),
+    in_terminal("doctor", key::SESSIONS_COMMAND_DOCTOR),
+    in_terminal("login", key::SESSIONS_COMMAND_LOGIN),
+    in_terminal("help", key::SESSIONS_COMMAND_HELP),
 ];
 
 /// The commands built into `agent` that are listed.
-fn built_in(agent: Agent) -> &'static [(&'static str, Key, Answers)] {
+fn built_in(agent: Agent) -> &'static [BuiltIn] {
     match agent {
         Agent::Claude => &BUILT_IN,
         _ => &[],
@@ -71,63 +118,102 @@ fn built_in(agent: Agent) -> &'static [(&'static str, Key, Answers)] {
 /// A command as the list shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
+    /// What calls it, after the mark that begins a command: its name, and what it is given
+    /// when the list is of that.
     pub name: String,
     pub about: String,
     pub answers: Answers,
+    /// It can be given something the app can list, and is given nothing yet: picking it
+    /// lists that, where calling it would have the agent ask in its terminal.
+    pub asks: bool,
 }
 
-/// The name of the command being typed in `typed`: what follows the mark that begins one,
-/// while nothing follows the name. `None` when no command is being typed.
-pub fn typed_name(typed: &str) -> Option<&str> {
-    let name = typed.strip_prefix(BEGINS)?;
-    (!name.contains(char::is_whitespace)).then_some(name)
+/// What is being typed of a command in `typed`: the start of its name after the mark that
+/// begins one, or its name whole and the start of the one thing it is given. `None` when no
+/// command is being typed, or more follows.
+pub fn being_typed(typed: &str) -> Option<(&str, Option<&str>)> {
+    let typed = typed.strip_prefix(BEGINS)?;
+    let (name, given) = match typed.split_once(' ') {
+        Some((name, given)) => (name, Some(given)),
+        None => (typed, None),
+    };
+    let more = given.unwrap_or(name).contains(char::is_whitespace);
+    let named = given.is_none() || !name.is_empty();
+    (named && !more).then_some((name, given))
 }
 
-/// The name of the command `said` calls, with or without words after it. `None` when what is
-/// said is no command: a path to a file begins as one does, and no command has the mark
-/// again in its name.
-fn said_name(said: &str) -> Option<&str> {
-    let name = said.trim_start().strip_prefix(BEGINS)?;
-    let name = name.split_whitespace().next()?;
-    (!name.contains(BEGINS)).then_some(name)
+/// The name of the command `said` calls and what it is given. `None` when what is said is no
+/// command: a path to a file begins as one does, and no command has the mark again in its
+/// name.
+fn said_command(said: &str) -> Option<(&str, &str)> {
+    let said = said.trim().strip_prefix(BEGINS)?;
+    let (name, given) = said.split_once(char::is_whitespace).unwrap_or((said, ""));
+    (!name.is_empty() && !name.contains(BEGINS)).then_some((name, given.trim()))
 }
 
 /// Every command `agent` takes that is known: those built into it, then those it `listed`
 /// that are no built-in command by another description.
 fn known(agent: Agent, listed: &[Command], language: &str) -> Vec<Listed> {
-    let built = built_in(agent);
     let named = |name: &str| listed.iter().any(|command| command.name == name);
-    let built_in =
-        built
-            .iter()
-            .filter(|(name, _, _)| !named(name))
-            .map(|(name, about, answers)| Listed {
-                name: (*name).to_owned(),
-                about: strings::text(language, *about).to_owned(),
-                answers: *answers,
-            });
+    let built_in = built_in(agent)
+        .iter()
+        .filter(|command| !named(command.name))
+        .map(|command| Listed {
+            name: command.name.to_owned(),
+            about: strings::text(language, command.about).to_owned(),
+            answers: command.answers,
+            asks: !command.given.is_empty(),
+        });
     let listed = listed.iter().map(|command| Listed {
         name: command.name.clone(),
         about: command.about.clone(),
         answers: Answers::Conversation,
+        asks: false,
     });
     built_in.chain(listed).collect()
 }
 
-/// The commands `agent` takes whose name has what is being typed in `typed` in it, those that
-/// begin with it first, each group in the order they are known. None when no command is being
-/// typed.
+/// What the command `name` built into `agent` can be given, each as the command given it.
+/// None when the agent `listed` a command of its own by that name.
+fn givable(agent: Agent, listed: &[Command], name: &str, language: &str) -> Vec<Listed> {
+    let own = listed.iter().any(|command| command.name == name);
+    let built = built_in(agent).iter().find(|command| command.name == name);
+    let given = built.filter(|_| !own).map_or(&[][..], |built| built.given);
+    given
+        .iter()
+        .map(|(word, about)| Listed {
+            name: format!("{name} {word}"),
+            about: strings::text(language, *about).to_owned(),
+            answers: Answers::Conversation,
+            asks: false,
+        })
+        .collect()
+}
+
+/// The commands `agent` takes that what is being typed in `typed` could be: those whose name
+/// has it in it, or once a name is typed whole, what that command can be given. Those that
+/// begin as typed come first, each group in the order they are known. None when no command
+/// is being typed.
 pub fn matching(agent: Agent, listed: &[Command], typed: &str, language: &str) -> Vec<Listed> {
-    let Some(name) = typed_name(typed) else {
+    let Some((name, given)) = being_typed(typed) else {
         return Vec::new();
     };
-    let name = name.to_lowercase();
+    // What is given is looked for after the name and the space that every one begins with.
+    let (among, typed, after) = match given {
+        Some(given) => (
+            givable(agent, listed, name, language),
+            given,
+            name.len() + 1,
+        ),
+        None => (known(agent, listed, language), name, 0),
+    };
+    let typed = typed.to_lowercase();
     let (mut begin, mut hold) = (Vec::new(), Vec::new());
-    for command in known(agent, listed, language) {
-        let lower = command.name.to_lowercase();
-        if lower.starts_with(&name) {
+    for command in among {
+        let lower = command.name[after..].to_lowercase();
+        if lower.starts_with(&typed) {
             begin.push(command);
-        } else if lower.contains(&name) {
+        } else if lower.contains(&typed) {
             hold.push(command);
         }
     }
@@ -136,13 +222,18 @@ pub fn matching(agent: Agent, listed: &[Command], typed: &str, language: &str) -
 }
 
 /// Where `agent` answers what is `said` to it, when that calls a command. A command that is
-/// not known is answered in the terminal, where the agent says what it makes of it.
+/// not known is answered in the terminal, where the agent says what it makes of it; one that
+/// is given what it would otherwise ask for is answered in the conversation.
 pub fn answers(agent: Agent, listed: &[Command], said: &str) -> Option<Answers> {
-    let name = said_name(said)?;
+    let (name, given) = said_command(said)?;
     let found = known(agent, listed, "en")
         .into_iter()
         .find(|command| command.name == name);
-    Some(found.map_or(Answers::Terminal, |command| command.answers))
+    Some(match found {
+        Some(command) if command.asks && !given.is_empty() => Answers::Conversation,
+        Some(command) => command.answers,
+        None => Answers::Terminal,
+    })
 }
 
 // MARK: The list over the message box
@@ -297,12 +388,42 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_being_typed_from_its_mark_until_a_space() {
-        assert_eq!(typed_name("/"), Some(""));
-        assert_eq!(typed_name("/mod"), Some("mod"));
-        assert_eq!(typed_name("/model "), None);
-        assert_eq!(typed_name("see /model"), None);
-        assert_eq!(typed_name(""), None);
+    fn a_command_is_being_typed_from_its_mark_and_then_the_one_thing_it_is_given() {
+        assert_eq!(being_typed("/"), Some(("", None)));
+        assert_eq!(being_typed("/mod"), Some(("mod", None)));
+        assert_eq!(being_typed("/model "), Some(("model", Some(""))));
+        assert_eq!(being_typed("/model son"), Some(("model", Some("son"))));
+        assert_eq!(being_typed("/model sonnet "), None);
+        assert_eq!(being_typed("/ model"), None);
+        assert_eq!(being_typed("see /model"), None);
+        assert_eq!(being_typed(""), None);
+    }
+
+    #[test]
+    fn a_command_that_would_ask_lists_what_it_can_be_given() {
+        let listed = listed();
+        let found = matching(Agent::Claude, &listed, "/effort ", "en");
+        assert_eq!(
+            names(&found),
+            [
+                "effort low",
+                "effort medium",
+                "effort high",
+                "effort xhigh",
+                "effort max"
+            ]
+        );
+        assert!(found.iter().all(|given| !given.asks));
+        let found = matching(Agent::Claude, &listed, "/effort hi", "en");
+        assert_eq!(names(&found), ["effort high", "effort xhigh"]);
+        let found = matching(Agent::Claude, &listed, "/model so", "en");
+        assert_eq!(names(&found), ["model sonnet"]);
+        // The command itself says it would ask, so picking it lists these.
+        let effort = matching(Agent::Claude, &listed, "/effort", "en");
+        assert!(effort[0].asks);
+        // A command that takes nothing the app can list, and a skill, list nothing more.
+        assert!(matching(Agent::Claude, &listed, "/resume ", "en").is_empty());
+        assert!(matching(Agent::Claude, &listed, "/deploy ", "en").is_empty());
     }
 
     #[test]
@@ -320,8 +441,8 @@ mod tests {
         // An agent with no commands known lists what it lists itself.
         let found = matching(Agent::Codex, &listed, "/", "en");
         assert_eq!(names(&found), ["code-review", "deploy", "model-card"]);
-        // Words after the name: no command is being typed any more.
-        assert!(matching(Agent::Claude, &listed, "/model opus", "en").is_empty());
+        // More than a command and the one thing it is given: no command is being typed.
+        assert!(matching(Agent::Claude, &listed, "/model opus now", "en").is_empty());
     }
 
     #[test]
@@ -340,6 +461,9 @@ mod tests {
         let listed = listed();
         let answers = |said: &str| answers(Agent::Claude, &listed, said);
         assert_eq!(answers("/model"), Some(Answers::Terminal));
+        // Given what it would ask for, it asks nothing.
+        assert_eq!(answers("/model sonnet"), Some(Answers::Conversation));
+        assert_eq!(answers("/effort max"), Some(Answers::Conversation));
         assert_eq!(answers("/resume last week"), Some(Answers::Terminal));
         assert_eq!(answers("/clear"), Some(Answers::Conversation));
         assert_eq!(answers("/deploy to staging"), Some(Answers::Conversation));

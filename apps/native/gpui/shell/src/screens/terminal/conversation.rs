@@ -22,11 +22,12 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    Commands, Message, PartShown, Pressed, conversation_command, conversation_commands,
-    conversation_copied, conversation_draft, conversation_dragged, conversation_keep_draft,
+    Commands, Message, PartShown, Pressed, conversation_attach, conversation_attach_pasted,
+    conversation_attached, conversation_command, conversation_commands, conversation_copied,
+    conversation_detach, conversation_draft, conversation_dragged, conversation_keep_draft,
     conversation_message, conversation_message_asks, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_released, conversation_say, conversation_select_all,
-    conversation_shown, conversation_stop,
+    conversation_put_away, conversation_refer, conversation_released, conversation_say,
+    conversation_select_all, conversation_shown, conversation_stop,
 };
 
 /// The conversation a terminal's screen shows, when it shows one.
@@ -43,6 +44,8 @@ pub struct Shown {
     first: usize,
     dismissed: bool,
     listed: Vec<Bounds<Pixels>>,
+    /// The row that names what is attached, in the window as last drawn.
+    attached: Option<Bounds<Pixels>>,
     /// Whether the pointer is over something a press acts on.
     presses: bool,
     /// The button is held from a press on the conversation: the pointer's moves select.
@@ -125,6 +128,7 @@ impl Shown {
             first: 0,
             dismissed: false,
             listed: Vec::new(),
+            attached: None,
             presses: false,
             selecting: false,
             room: Bounds::default(),
@@ -150,18 +154,19 @@ impl Shown {
 
     /// The message box of the screen at `frame`, as the core places it for the lines typed in
     /// it now.
-    fn message_place(&self, frame: Bounds<Pixels>, cx: &App) -> Message {
-        conversation_message(extent(frame), self.message.read(cx).line_count())
+    fn message_place(&self, number: u64, frame: Bounds<Pixels>, cx: &App) -> Message {
+        let lines = self.message.read(cx).line_count();
+        conversation_message(number, extent(frame), lines)
     }
 
     /// Puts the message box where the core places it in the screen at `frame`. Its lines are
     /// counted at the width it is given, so it is as tall as what is typed in the same draw.
-    pub fn place_message(&self, frame: Bounds<Pixels>, cx: &mut App) {
-        let wide = conversation_message(extent(frame), 1).words.width as f32;
+    pub fn place_message(&self, number: u64, frame: Bounds<Pixels>, cx: &mut App) {
+        let wide = conversation_message(number, extent(frame), 1).words.width as f32;
         self.message.update(cx, |field, _| {
             field.words.size.width = px(wide);
         });
-        let placed = self.message_place(frame, cx);
+        let placed = self.message_place(number, frame, cx);
         let (at, words) = (
             in_window(placed.frame, frame),
             in_window(placed.words, frame),
@@ -193,13 +198,16 @@ impl Shown {
     /// Says what is typed in the message box to the agent of terminal `number`, and empties
     /// the box. True when something was said.
     ///
-    /// While the list of commands shows, the command lit is what is said.
+    /// While the list of commands shows, the command lit is what is said; one that would
+    /// have the agent ask for what the list can offer is typed out instead, and the list
+    /// offers it.
     pub fn say(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.message.read(cx).editing.content.clone();
-        let lit = self
-            .lists()
-            .then(|| conversation_command(number, &typed, self.lit))
-            .flatten();
+        let lit = self.lit_command(number, &typed);
+        if let Some((command, true)) = &lit {
+            return self.type_out(number, command, cx);
+        }
+        let lit = lit.map(|(command, _)| command);
         let said = conversation_say(number, lit.as_deref().unwrap_or(&typed));
         if said {
             self.message
@@ -225,7 +233,7 @@ impl Shown {
         cx: &mut App,
     ) -> bool {
         // The conversation has the screen down to the message box.
-        let over = self.message_place(bounds, cx).over as f32;
+        let over = self.message_place(number, bounds, cx).over as f32;
         let screen = bounds;
         let bounds = Bounds {
             origin: screen.origin,
@@ -257,6 +265,7 @@ impl Shown {
             window.request_animation_frame();
         }
         self.scroller.paint_bar(window, bounds, moment);
+        self.paint_attached(number, screen, corner, window, cx);
         self.paint_commands(number, screen, corner, window, cx);
         let pointer = if self.presses {
             CursorStyle::PointingHand
@@ -301,6 +310,13 @@ impl Shown {
             self.lit = row;
             self.say(number, cx);
             return true;
+        }
+        // A press on the row that names what is attached takes it off.
+        if self
+            .attached
+            .is_some_and(|row| kit::core::contains(&row, at))
+        {
+            return conversation_detach(number);
         }
         if self.scroller.press(at, bounds, now()) {
             return true;
@@ -363,9 +379,6 @@ impl Shown {
         cx: &mut App,
     ) {
         let list = self.commands(number, screen, cx);
-        // Up and Down are the list's while it shows, and the message box's own otherwise.
-        let lists = list.is_some();
-        self.message.update(cx, |field, _| field.lists = lists);
         self.listed.clear();
         let Some(list) = list else {
             return;
@@ -381,6 +394,41 @@ impl Shown {
             .map(|row| in_window(row, frame))
             .collect();
         paint_part(&list.marks, corner, extent(screen).1, window, cx);
+    }
+
+    /// Draws the row over the message box that names what is attached to the next thing
+    /// said, its marks from `corner`, and keeps where it is.
+    fn paint_attached(
+        &mut self,
+        number: u64,
+        screen: Bounds<Pixels>,
+        corner: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let lines = self.message.read(cx).line_count();
+        let row = conversation_attached(number, extent(screen), lines);
+        self.attached = row.map(|(marks, row)| {
+            paint_part(&marks, corner, extent(screen).1, window, cx);
+            in_window(row, screen)
+        });
+    }
+
+    /// Hands the files at `paths` to the agent of terminal `number` for the next thing said.
+    /// True when it took them.
+    pub fn attach(number: u64, paths: &[std::path::PathBuf]) -> bool {
+        conversation_attach(number, paths)
+    }
+
+    /// Hands the drive's files `ids` to the agent of terminal `number` the same way.
+    pub fn refer(number: u64, ids: &[String]) -> bool {
+        conversation_refer(number, ids)
+    }
+
+    /// Has the agent of terminal `number` take the picture on the clipboard for the next
+    /// thing said. True when it was asked to.
+    pub fn attach_pasted(number: u64) -> bool {
+        conversation_attach_pasted(number)
     }
 
     /// The list of commands for what is typed in the message box now, unless Escape put it
@@ -427,13 +475,23 @@ impl Shown {
     /// it for what it is given. False when no list shows.
     pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.message.read(cx).editing.content.clone();
-        let command = self
-            .lists()
-            .then(|| conversation_command(number, &typed, self.lit))
-            .flatten();
-        let Some(command) = command else {
-            return false;
-        };
+        match self.lit_command(number, &typed) {
+            Some((command, _)) => self.type_out(number, &command, cx),
+            None => false,
+        }
+    }
+
+    /// The command lit in the list of commands for what is `typed`, as what calls it, and
+    /// whether picking it types it out for the list to offer what it can be given. None when
+    /// no list shows.
+    fn lit_command(&self, number: u64, typed: &str) -> Option<(String, bool)> {
+        self.lists()
+            .then(|| conversation_command(number, typed, self.lit))
+            .flatten()
+    }
+
+    /// Types `command` out in the message box, with room after it for what it is given.
+    fn type_out(&mut self, number: u64, command: &str, cx: &mut App) -> bool {
         let command = format!("{command} ");
         self.message
             .update(cx, |field, cx| field.set_content(&command, cx));

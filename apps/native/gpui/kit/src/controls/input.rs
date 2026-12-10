@@ -222,9 +222,6 @@ pub struct Field {
     /// Given the text, the caret and a count of lines down (up when negative), it answers
     /// where the caret goes.
     pub set_elsewhere: Option<LineFrom>,
-    /// The owner lists something for what is typed, above or under the field: Up and Down
-    /// are the list's, so the field leaves them to the owner.
-    pub lists: bool,
     /// The accessible label; empty means none, as for an untitled AppKit field.
     label: SharedString,
     /// The accessibility identifier (`NSView.identifier`), if not empty. A setting's field
@@ -278,7 +275,6 @@ impl Field {
             blinks: true,
             secret: false,
             set_elsewhere: None,
-            lists: false,
             label: SharedString::from(label.to_owned()),
             identifier: SharedString::default(),
             scroll: 0.0,
@@ -421,19 +417,11 @@ impl Field {
     }
 
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lists {
-            cx.propagate();
-            return;
-        }
         let to = self.vertical(-1);
         self.move_to(to, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        if self.lists {
-            cx.propagate();
-            return;
-        }
         let to = self.vertical(1);
         self.move_to(to, window, cx);
     }

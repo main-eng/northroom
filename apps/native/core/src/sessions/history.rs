@@ -101,6 +101,9 @@ struct Held {
     commands: Vec<Command>,
     /// How many times the agent listed commands, so who keeps the list knows it is another.
     listed: u64,
+    /// How many times the conversation moved on by the person: something they said, or a
+    /// command of theirs the agent answered.
+    turns: usize,
 }
 
 /// Reads one line of an agent's history into what is read so far.
@@ -184,6 +187,12 @@ impl Reading {
     /// list kept from before is this one while the number is the same.
     pub fn commands(&self) -> (&[Command], u64) {
         (&self.held.commands, self.held.listed)
+    }
+
+    /// How many times the conversation moved on by the person: something they said, or a
+    /// command of theirs the agent answered (a list it had them pick from is closed then).
+    pub fn turns(&self) -> usize {
+        self.held.turns
     }
 }
 
@@ -276,15 +285,20 @@ fn flagged(line: &serde_json::Value, flag: &str) -> bool {
 
 /// One line of Claude Code's history. A `user` line is what the person typed when its content
 /// is text; the same kind of line carries what a tool answered and what Claude Code told the
-/// agent itself, which are not the person's words. An `assistant` line holds blocks: `text` is
-/// what the agent said, `tool_use` a step, and its thinking is left out.
+/// agent itself, which are not the person's words, and a command of the agent's own the
+/// person called with what it printed (`claude_called`). An `assistant` line holds blocks:
+/// `text` is what the agent said, `tool_use` a step, and its thinking is left out.
 fn claude_line(line: &serde_json::Value, held: &mut Held) {
     use serde_json::Value;
-    if line.get("type").and_then(Value::as_str) == Some("attachment") {
-        claude_listing(line, held);
-        return;
+    match kind_of(line) {
+        Some("attachment") => return claude_listing(line, held),
+        // A command and what it printed, as some versions write them down.
+        Some("system") => {
+            let written = line.get("content").and_then(Value::as_str);
+            return claude_called(written.unwrap_or(""), held);
+        }
+        _ => {}
     }
-    let parts = &mut held.parts;
     // An agent another agent started, a note Claude Code wrote itself, and its summary of
     // earlier turns.
     if ["isSidechain", "isMeta", "isCompactSummary"]
@@ -296,19 +310,81 @@ fn claude_line(line: &serde_json::Value, held: &mut Held) {
     let Some(content) = line.pointer("/message/content") else {
         return;
     };
-    match line.get("type").and_then(Value::as_str) {
+    match kind_of(line) {
         Some("user") => {
             if let Some(text) = typed(line, content) {
-                parts.push(Part::You { text });
+                held.parts.push(Part::You { text });
+                held.turns += 1;
+            } else if let Some(written) = content.as_str() {
+                claude_called(written, held);
             }
         }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
-                agent_block(block, parts);
+                agent_block(block, &mut held.parts);
             }
         }
         _ => {}
     }
+}
+
+/// How much of what a command printed is kept.
+const PRINTED_MOST_CHARS: usize = 400;
+
+/// What Claude Code `wrote` down of a command of its own the person called. The command, in
+/// `command-name` tags with what it was given in `command-args`, is what the person said;
+/// what it printed, in `local-command-stdout` or `-stderr` tags, is a step, written once the
+/// command is done: a list it had the person pick from is closed by then. The command a
+/// conversation begins with (`/clear`) is how it was begun, and nothing said in it.
+fn claude_called(written: &str, held: &mut Held) {
+    if let Some(name) = tagged(written, "command-name") {
+        let given = tagged(written, "command-args").unwrap_or("");
+        let text = said(&format!("{} {}", name.trim(), given.trim()));
+        if let Some(text) = text.filter(|_| !held.parts.is_empty()) {
+            held.parts.push(Part::You { text });
+        }
+        return;
+    }
+    let printed = ["local-command-stdout", "local-command-stderr"]
+        .iter()
+        .find_map(|tag| tagged(written, tag));
+    let Some(printed) = printed else {
+        return;
+    };
+    held.turns += 1;
+    let printed = one_line(printed);
+    if !printed.is_empty() {
+        let printed = crate::sessions::shortened(&printed, PRINTED_MOST_CHARS);
+        did(&mut held.parts, printed);
+    }
+}
+
+/// What is between the opening and closing `tag` of `written`.
+fn tagged<'a>(written: &'a str, tag: &str) -> Option<&'a str> {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let from = written.find(&open)? + open.len();
+    let until = from + written[from..].find(&close)?;
+    Some(&written[from..until])
+}
+
+/// `printed` for a terminal, as one line of words: without the escapes that colour it, its
+/// line ends and runs of spaces each one space.
+fn one_line(printed: &str) -> String {
+    let mut plain = String::new();
+    let mut letters = printed.chars();
+    while let Some(letter) = letters.next() {
+        if letter != '\u{1b}' {
+            plain.push(letter);
+            continue;
+        }
+        // An escape runs to its first letter (`ESC [ 1 ; 3 2 m`).
+        for escaped in letters.by_ref() {
+            if escaped.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    plain.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// How much of what a command is for is kept.
@@ -537,6 +613,40 @@ mod tests {
         assert_eq!(listed, 2);
         // A listing is nothing said.
         assert_eq!(reading.parts(), [you("Sort the receipts")]);
+    }
+
+    #[test]
+    fn a_command_the_person_called_is_what_they_said_and_what_it_printed_a_step() {
+        let (home, _file) = home(&[
+            r#"{"type":"user","message":{"content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}"#,
+            r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout></local-command-stdout>"}"#,
+            r#"{"type":"user","message":{"content":"Sort the receipts"}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"content":"<local-command-caveat>Not for you.</local-command-caveat>"}}"#,
+            r#"{"type":"user","message":{"content":"<command-name>/effort</command-name>\n<command-message>effort</command-message>\n<command-args>high</command-args>"}}"#,
+            r#"{"type":"user","message":{"content":"<local-command-stdout>\u001b[1mSet effort level to high\u001b[0m:\n  Comprehensive</local-command-stdout>"}}"#,
+            r#"{"type":"system","subtype":"local_command","content":"<command-name>/model</command-name>\n<command-args></command-args>"}"#,
+            r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout>Kept model as `Fable 5.2`</local-command-stdout>"}"#,
+            r#"{"type":"system","subtype":"turn_duration","content":"took a while"}"#,
+        ]);
+        let mut reading = Reading::of(Agent::Claude, home.path(), ID).expect("a history");
+        reading.catch_up();
+        assert_eq!(
+            reading.parts(),
+            [
+                you("Sort the receipts"),
+                you("/effort high"),
+                Part::Did {
+                    steps: vec!["Set effort level to high: Comprehensive".to_owned()]
+                },
+                you("/model"),
+                Part::Did {
+                    steps: vec!["Kept model as `Fable 5.2`".to_owned()]
+                },
+            ]
+        );
+        // What the person said, and each command answered: the one that began the
+        // conversation, and the two after.
+        assert_eq!(reading.turns(), 4);
     }
 
     #[test]

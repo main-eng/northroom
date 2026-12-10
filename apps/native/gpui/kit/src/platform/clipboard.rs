@@ -48,6 +48,23 @@ pub fn write_clipboard_files(paths: &[PathBuf], cx: &mut App) {
     COPIED.with(|kept| *kept.borrow_mut() = Some(copied));
 }
 
+/// Whether the clipboard holds a picture and no words: a screenshot copied, not a page's
+/// words with their pictures. A check's own clipboard holds none.
+pub fn clipboard_holds_picture(cx: &App) -> bool {
+    use gpui::ClipboardEntry;
+    if nr_launch().unattended {
+        return false;
+    }
+    let Some(item) = cx.read_from_clipboard() else {
+        return false;
+    };
+    let words = item.text().is_some_and(|words| !words.is_empty());
+    let picture = item
+        .into_entries()
+        .any(|entry| matches!(entry, ClipboardEntry::Image(_)));
+    picture && !words
+}
+
 /// The files on the clipboard, in order; none when it holds no files.
 #[cfg(not(target_os = "linux"))]
 pub fn read_clipboard_files(cx: &App) -> Vec<PathBuf> {
