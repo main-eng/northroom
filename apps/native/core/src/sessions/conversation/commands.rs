@@ -6,14 +6,22 @@
 //! options (its model, how hard it thinks, its mode) those it says it has with the values
 //! each can be set to, and the choices those it gives with its question. A command is said
 //! to the agent as it is typed; an option is set through the bridge.
+//!
+//! One row has a name the app gives it, `resume`, for something the agent offers with no
+//! name: its earlier conversations in the same folder. Picking it lists them, the newest
+//! first, and picking one has the agent take it up in place of the one open.
 
 use crate::board::card::{Font, Ink, Mark};
 use crate::board::Frame;
-use crate::sessions::history::{Ask, Live, Setting};
+use crate::sessions::history::{Ask, Earlier, Live, Setting};
+use crate::strings;
 use crate::theme::Token;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What a command begins with.
 pub const BEGINS: char = '/';
+/// What calls the list of the agent's earlier conversations.
+const RESUME: &str = "resume";
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +32,9 @@ pub struct Listed {
     pub about: String,
     /// It is an option, given no value yet: picking it lists its values.
     pub asks: bool,
+    /// What picking it says, after the mark that begins a command, when that is not its
+    /// name: an earlier conversation is named by its title and called by the agent's id.
+    pub calls: Option<String>,
 }
 
 /// What is being typed of a command in `typed`: the start of its name after the mark that
@@ -35,7 +46,8 @@ pub fn being_typed(typed: &str) -> Option<(&str, Option<&str>)> {
         Some((name, given)) => (name, Some(given)),
         None => (typed, None),
     };
-    let more = given.unwrap_or(name).contains(char::is_whitespace);
+    // A title, which an earlier conversation is looked for by, has spaces in it.
+    let more = given.unwrap_or(name).contains(char::is_whitespace) && name != RESUME;
     let named = given.is_none() || !name.is_empty();
     (named && !more).then_some((name, given))
 }
@@ -66,9 +78,19 @@ fn known(live: &Live) -> Vec<Listed> {
             name: setting.id.clone(),
             about,
             asks: true,
+            calls: None,
         }
     });
-    let is_option = |name: &str| live.settings.iter().any(|setting| setting.id == name);
+    let resume = (!live.earlier.is_empty()).then(|| Listed {
+        name: RESUME.to_owned(),
+        about: words(strings::key::SESSIONS_AGENT_EARLIER_PICK),
+        asks: true,
+        calls: None,
+    });
+    let is_option = |name: &str| {
+        live.settings.iter().any(|setting| setting.id == name)
+            || (name == RESUME && !live.earlier.is_empty())
+    };
     let commands = live
         .commands
         .iter()
@@ -77,8 +99,82 @@ fn known(live: &Live) -> Vec<Listed> {
         name: command.name.clone(),
         about: command.about.clone(),
         asks: false,
+        calls: None,
     });
-    options.chain(commands).collect()
+    options.chain(resume).chain(commands).collect()
+}
+
+fn words(key: strings::Key) -> String {
+    strings::text(crate::ffi::interface_language(), key).to_owned()
+}
+
+/// The agent's earlier conversations as rows, each by its title with how long ago it was
+/// last added to. Picking one says the list's name and the agent's id for it.
+fn earlier(live: &Live, now: SystemTime) -> Vec<Listed> {
+    let row = |earlier: &Earlier| Listed {
+        name: match earlier.title.as_str() {
+            "" => words(strings::key::SESSIONS_AGENT_EARLIER_UNTITLED),
+            title => title.to_owned(),
+        },
+        about: ago(&earlier.updated, now),
+        asks: false,
+        calls: Some(format!("{RESUME} {}", earlier.id)),
+    };
+    live.earlier.iter().map(row).collect()
+}
+
+/// How long before `now` the time `written` was (a date and time in universal time, as
+/// `2026-12-09T15:00:00Z`), in words. Nothing for a time that can't be read or is to come.
+fn ago(written: &str, now: SystemTime) -> String {
+    let now = now
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let Some(minutes) = seconds(written)
+        .and_then(|then| now.checked_sub(then))
+        .map(|s| s / 60)
+    else {
+        return String::new();
+    };
+    let (key, count) = match minutes {
+        0 => return words(strings::key::SESSIONS_AGENT_EARLIER_NOW),
+        1..=59 => (strings::key::SESSIONS_AGENT_EARLIER_MINUTES, minutes),
+        60..=1439 => (strings::key::SESSIONS_AGENT_EARLIER_HOURS, minutes / 60),
+        _ => (strings::key::SESSIONS_AGENT_EARLIER_DAYS, minutes / 1440),
+    };
+    let language = crate::ffi::interface_language();
+    strings::format(language, key, &[("count", &count.to_string())])
+}
+
+/// The seconds from the start of 1970 to the time `written`, a date and time in universal
+/// time (`2026-12-09T15:00:00Z`, with or without parts of a second). `None` for anything else.
+fn seconds(written: &str) -> Option<u64> {
+    let digits = |range: std::ops::Range<usize>| written.get(range)?.parse::<u64>().ok();
+    let marks = written.as_bytes();
+    let shaped = marks.get(4) == Some(&b'-')
+        && marks.get(7) == Some(&b'-')
+        && marks.get(10) == Some(&b'T')
+        && written.ends_with('Z');
+    if !shaped {
+        return None;
+    }
+    let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
+    let in_range = (1970..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 61;
+    in_range.then(|| (days(year, month, day) * 24 + hour) * 3600 + minute * 60 + second)
+}
+
+/// The days from the start of 1970 to the day `day` of `month` in `year`.
+fn days(year: u64, month: u64, day: u64) -> u64 {
+    // Counted in years that begin in March, so a leap day is the last of its year.
+    let year = if month < 3 { year - 1 } else { year };
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let of_era = (year % 400) * 365 + (year % 400) / 4 - (year % 400) / 100 + of_year;
+    (year / 400) * 146_097 + of_era - 719_468
 }
 
 /// The values the option `name` can be set to, each as the option given it.
@@ -94,6 +190,7 @@ fn givable(live: &Live, name: &str) -> Vec<Listed> {
                 about => format!("{} · {about}", value.name),
             },
             asks: false,
+            calls: None,
         })
         .collect()
 }
@@ -106,8 +203,12 @@ pub fn matching(live: &Live, typed: &str) -> Vec<Listed> {
     let Some((name, given)) = being_typed(typed) else {
         return Vec::new();
     };
-    // What is given is looked for after the name and the space that every one begins with.
+    // What is given is looked for after the name and the space that every one begins with;
+    // an earlier conversation is looked for by its title.
     let (among, typed, after) = match given {
+        Some(given) if name == RESUME && !live.earlier.is_empty() => {
+            (earlier(live, SystemTime::now()), given, 0)
+        }
         Some(given) => (givable(live, name), given, name.len() + 1),
         None => (known(live), name, 0),
     };
@@ -137,12 +238,22 @@ pub fn sets<'a>(live: &'a Live, said: &str) -> Option<(&'a Setting, &'a str)> {
     Some((setting, &value.id))
 }
 
+/// The earlier conversation of the agent's that saying `said` takes up, by the agent's id
+/// for it: the list's name after the mark that begins a command, then the id of one listed.
+/// `None` when what is said takes none up, which is then said to the agent.
+pub fn takes_up<'a>(live: &'a Live, said: &str) -> Option<&'a str> {
+    let (name, given) = said_command(said)?;
+    let earlier = live.earlier.iter().find(|earlier| earlier.id == given)?;
+    (name == RESUME).then_some(earlier.id.as_str())
+}
+
 /// The choices the agent gives with what it `asks`, as rows.
 pub fn choices(asks: &Ask) -> Vec<Listed> {
     let rows = asks.choices.iter().map(|choice| Listed {
         name: choice.name.clone(),
         about: String::new(),
         asks: false,
+        calls: None,
     });
     rows.collect()
 }
@@ -160,6 +271,8 @@ const UNDER: f64 = 6.0;
 const TYPE: (f64, f64) = (13.0, 20.0);
 const NAME_SHARE: f64 = 0.4;
 const NAME_MOST: f64 = 260.0;
+/// The most of the list a title takes: an earlier conversation's row is mostly its title.
+const TITLE_SHARE: f64 = 0.72;
 const NAME_GAP: f64 = 12.0;
 const CORNERS: f64 = 10.0;
 
@@ -283,13 +396,20 @@ pub fn lay_out(
     })
 }
 
-/// A command's row: its name with the mark that begins one, then what it is for.
+/// A command's row: its name with the mark that begins one, then what it is for. A row
+/// called by something other than its name (an earlier conversation) is its name alone, with
+/// more of the row.
 fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] {
-    let name_wide = (across * NAME_SHARE).min(NAME_MOST);
+    let (name, name_wide) = match command.calls {
+        Some(_) => (command.name.clone(), across * TITLE_SHARE),
+        None => (
+            format!("{BEGINS}{}", command.name),
+            (across * NAME_SHARE).min(NAME_MOST),
+        ),
+    };
     let about_x = WORDS_IN + AROUND + name_wide + NAME_GAP;
     let about_wide = (across - about_x - WORDS_IN - AROUND).max(0.0);
     let top = row.y + (ROW - TYPE.1) / 2.0;
-    let name = format!("{BEGINS}{}", command.name);
     [
         line(
             &name,
@@ -356,6 +476,7 @@ mod tests {
                 },
             ],
             asks: Vec::new(),
+            earlier: Vec::new(),
             revision: 1,
         }
     }
@@ -462,6 +583,7 @@ mod tests {
                 name: format!("c{number}"),
                 about: String::new(),
                 asks: false,
+                calls: None,
             })
             .collect();
         let menu = lay_out(&many, None, (9, 0), 600.0, 500.0).expect("a list");
@@ -501,5 +623,74 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["rm -rf old", "Yes", "No, keep them"]);
+    }
+    /// The agent of `live` with two earlier conversations, the newer first.
+    fn with_earlier() -> Live {
+        let earlier = |id: &str, title: &str, updated: &str| Earlier {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            updated: updated.to_owned(),
+        };
+        Live {
+            earlier: vec![
+                earlier("e-2", "Sorting the receipts", "2026-12-09T15:00:00.000Z"),
+                earlier("e-1", "", ""),
+            ],
+            ..live()
+        }
+    }
+
+    #[test]
+    fn earlier_conversations_are_listed_by_title_and_taken_up_by_id() {
+        // An agent that lists none has no such row.
+        assert!(matching(&live(), "/res").is_empty());
+        let live = with_earlier();
+        let found = matching(&live, "/res");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].asks), ("resume", true));
+
+        let rows = matching(&live, "/resume ");
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Sorting the receipts", "Untitled"]);
+        assert_eq!(rows[0].calls.as_deref(), Some("resume e-2"));
+        // Looked for by title, spaces and all.
+        let rows = matching(&live, "/resume the rec");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].calls.as_deref(), Some("resume e-2"));
+
+        assert_eq!(takes_up(&live, "/resume e-2"), Some("e-2"));
+        assert_eq!(takes_up(&live, "/resume nothing"), None);
+        assert_eq!(takes_up(&live, "/model e-2"), None);
+        assert_eq!(takes_up(&Live::default(), "/resume e-2"), None);
+        // Its row is its title alone, not a command's name.
+        let menu = lay_out(&rows, None, (0, 0), 600.0, 500.0).expect("a list");
+        let texts: Vec<&str> = menu
+            .marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::Line { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"Sorting the receipts"), "{texts:?}");
+    }
+
+    #[test]
+    fn how_long_ago_is_counted_from_a_time_as_agents_write_it() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2026-12-09T15:00:00.000Z"), Some(1_796_828_400));
+        assert_eq!(seconds("2024-02-29T12:30:15Z"), Some(1_709_209_815));
+        for unread in ["", "yesterday", "2026-12-09", "2026-12-09T15:00:00+01:00"] {
+            assert_eq!(seconds(unread), None, "{unread}");
+        }
+        let at = |after: u64| UNIX_EPOCH + std::time::Duration::from_secs(1_796_828_400 + after);
+        let written = "2026-12-09T15:00:00.000Z";
+        assert_eq!(ago(written, at(20)), "Just now");
+        assert_eq!(ago(written, at(5 * 60)), "5 min ago");
+        assert_eq!(ago(written, at(3 * 3600 + 59)), "3 h ago");
+        assert_eq!(ago(written, at(2 * 86_400)), "2 d ago");
+        // A time to come, or none, says nothing.
+        assert_eq!(ago(written, UNIX_EPOCH), "");
+        assert_eq!(ago("", at(0)), "");
     }
 }

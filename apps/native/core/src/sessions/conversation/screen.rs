@@ -226,10 +226,13 @@ impl OnScreen {
         self.live.asks.first()
     }
 
-    /// What the app orders the bridge when the person says `text`: an option set, when that
-    /// is what it says (`commands::sets`), else the words said to the agent with what is
-    /// attached.
+    /// What the app orders the bridge when the person says `text`: an earlier conversation
+    /// taken up (`commands::takes_up`) or an option set (`commands::sets`), when that is what
+    /// it says, else the words said to the agent with what is attached.
     pub fn order(&self, text: &str) -> Order {
+        if let Some(earlier) = commands::takes_up(&self.live, text) {
+            return Order::Earlier(earlier.to_owned());
+        }
         match commands::sets(&self.live, text) {
             Some((setting, value)) if setting.mode => Order::Mode(value.to_owned()),
             Some((setting, value)) => Order::Set {

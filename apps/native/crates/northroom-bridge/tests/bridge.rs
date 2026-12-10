@@ -232,6 +232,47 @@ fn a_conversation_is_taken_up_again_from_its_log() {
 }
 
 #[test]
+fn an_earlier_conversation_is_listed_and_taken_up_in_the_open_one() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.order(&Order::Earlier("stand-in-0".to_owned()));
+    // What is said while the earlier one is taken up is answered in it.
+    bridge.say("And then?", &[]);
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let listed = lines
+        .iter()
+        .find_map(|line| line.pointer("/got/result/sessions")?.as_array());
+    assert_eq!(listed.expect("its earlier conversations").len(), 3);
+    let at = |wanted: &dyn Fn(&Value) -> bool| lines.iter().position(wanted).expect("in the log");
+    let noted = at(&|line| line.pointer("/note/earlier/session") == Some(&json!("stand-in-0")));
+    let again =
+        at(&|line| line.pointer("/got/params/update/content/text") == Some(&json!("Said before.")));
+    let prompted = at(&|line| {
+        line.pointer("/sent/method") == Some(&json!("session/prompt"))
+            && line.pointer("/sent/params/prompt/0/text") == Some(&json!("And then?"))
+    });
+    // The note comes first, then what was said before, said again and kept this time.
+    assert!(
+        noted < again && noted < prompted,
+        "{noted} {again} {prompted}"
+    );
+    assert!(said(&lines).contains("You said: And then?"));
+    // Taken up again after this, it is the earlier one the agent is asked for.
+    assert_eq!(
+        log::begun(&log::file(kept.path(), &conversation))
+            .expect("begun")
+            .session
+            .as_deref(),
+        Some("stand-in-0")
+    );
+}
+
+#[test]
 fn an_agent_that_can_t_be_started_ends_the_bridge_with_why() {
     let kept = kept();
     let bridge = Command::new(BRIDGE)

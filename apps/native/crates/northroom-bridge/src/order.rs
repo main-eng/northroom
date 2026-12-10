@@ -8,6 +8,8 @@
 //!   options.
 //! - `{"mode":"plan"}`: the person changed the agent's mode.
 //! - `{"stop":true}`: the agent is to stop what it is doing.
+//! - `{"earlier":"3f2a…"}`: the person picked this earlier conversation of the agent's, by
+//!   the agent's id for it, to go on with in place of the one open.
 
 use serde_json::{json, Value};
 
@@ -28,6 +30,7 @@ pub enum Order {
     },
     Mode(String),
     Stop,
+    Earlier(String),
 }
 
 impl Order {
@@ -43,6 +46,7 @@ impl Order {
             Self::Set { option, value } => json!({ "set": { "option": option, "value": value } }),
             Self::Mode(mode) => json!({ "mode": mode }),
             Self::Stop => json!({ "stop": true }),
+            Self::Earlier(session) => json!({ "earlier": session }),
         };
         format!("\n{said}\n")
     }
@@ -58,6 +62,7 @@ impl Order {
             "set" => set(given),
             "mode" => Some(Self::Mode(given.as_str()?.to_owned())),
             "stop" => Some(Self::Stop),
+            "earlier" => Some(Self::Earlier(given.as_str()?.to_owned())),
             _ => None,
         }
     }
@@ -117,6 +122,7 @@ mod tests {
             },
             Order::Mode("plan".to_owned()),
             Order::Stop,
+            Order::Earlier("3f2a-theirs".to_owned()),
         ];
         for order in orders {
             let line = order.line();

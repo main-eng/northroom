@@ -138,13 +138,29 @@ pub struct Ask {
     pub choices: Vec<Choice>,
 }
 
+/// A conversation the agent had before in the same folder, which it can take up in place of
+/// the one open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Earlier {
+    /// The agent's id for it.
+    pub id: String,
+    /// What the agent calls it; nothing when it calls it nothing.
+    pub title: String,
+    /// When it was last added to, as the agent writes it (a date and time, ISO 8601); nothing
+    /// when the agent does not say.
+    pub updated: String,
+}
+
 /// What a conversation through the bridge holds besides what was said, as it stands now.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Live {
     pub commands: Vec<Command>,
     pub settings: Vec<Setting>,
     pub asks: Vec<Ask>,
-    /// Counts each change to the three, so who keeps a copy knows when it is another.
+    /// The agent's earlier conversations as it listed them when this one opened, the newest
+    /// first.
+    pub earlier: Vec<Earlier>,
+    /// Counts each change to these, so who keeps a copy knows when it is another.
     pub revision: u64,
 }
 
@@ -157,6 +173,9 @@ struct Held {
     /// Where the step of each thing the agent does is, by the agent's id for it: the part and
     /// the step in it. An agent says more of a step after it began it.
     steps: std::collections::BTreeMap<String, (usize, usize)>,
+    /// The agent is saying an earlier conversation again, the person's side of it too: the
+    /// number of the request it does so for, nothing (`Null`) until that request is sent.
+    again: Option<serde_json::Value>,
 }
 
 /// Reads one line of an agent's history into what is read so far.

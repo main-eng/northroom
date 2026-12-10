@@ -305,3 +305,90 @@ fn a_request_for_leave_the_agent_takes_back_is_no_longer_asked() {
     };
     assert!(client.told(&late).is_empty());
 }
+
+/// A conversation opened anew with an agent that lists its earlier conversations and says
+/// one again when it is taken up, and the request for the list.
+fn open_with_earlier() -> (Client, Value) {
+    let (mut client, first) = Client::begin("/work", None);
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": {
+        "loadSession": true,
+        "sessionCapabilities": { "list": {}, "resume": {} },
+    } });
+    let new = client.heard(&answer(sent(&first), can));
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let [Out::Report(_), Out::Send(list)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(list["method"], "session/list");
+    assert_eq!(list["params"], json!({ "cwd": "/work" }));
+    let list = list.clone();
+    (client, list)
+}
+
+#[test]
+fn an_earlier_conversation_is_taken_up_in_place_of_the_one_open() {
+    let (mut client, list) = open_with_earlier();
+    let listed = json!({ "sessions": [{ "sessionId": "earlier", "cwd": "/work" }] });
+    assert_eq!(client.heard(&answer(&list, listed)), []);
+
+    let outs = client.told(&Order::Earlier("earlier".to_owned()));
+    let [Out::Note(note), Out::Send(load)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "earlier": { "session": "earlier" } }));
+    // It is said again, for the person to read, when the agent can do that.
+    assert_eq!(load["method"], "session/load");
+    assert_eq!(
+        load["params"],
+        json!({ "sessionId": "earlier", "cwd": "/work", "mcpServers": [] })
+    );
+    // What the agent says again is kept, and what the person says meanwhile waits.
+    let again = update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Said before." } }));
+    assert!(client.keeps(&again));
+    assert_eq!(client.heard(&again), []);
+    let outs = client.say(words("And then?"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]), "{outs:?}");
+
+    let outs = client.heard(&answer(load, json!({})));
+    let [Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "earlier");
+    // Its turn ends with what it said in it, not with what it said again.
+    let outs = client.heard(&update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Then this." } })));
+    assert_eq!(outs, []);
+    let outs = client.heard(&answer(prompt, json!({ "stopReason": "end_turn" })));
+    assert_eq!(reports(&outs), ["said=Then this.", "activity=finished"]);
+}
+
+#[test]
+fn an_earlier_conversation_that_can_t_be_taken_up_leaves_the_one_open() {
+    let (mut client, _) = open_with_earlier();
+    let outs = client.told(&Order::Earlier("gone".to_owned()));
+    let [Out::Note(_), Out::Send(load)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&refuse(load, -32002, "No such session"));
+    let [Out::Note(note)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note["error"]["text"], "No such session");
+    assert!(!client.failed());
+    let outs = client.say(words("Still here?"));
+    let [Out::Keep(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "theirs");
+}
+
+#[test]
+fn an_earlier_conversation_is_not_taken_up_in_a_turn_or_by_an_agent_that_can_t() {
+    let (mut client, _) = open_with_earlier();
+    client.say(words("Work"));
+    assert_eq!(client.told(&Order::Earlier("earlier".to_owned())), []);
+    // An agent that neither lists nor takes up conversations is asked for no list.
+    let mut plain = open();
+    assert_eq!(plain.told(&Order::Earlier("earlier".to_owned())), []);
+}

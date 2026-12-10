@@ -186,7 +186,8 @@ pub fn conversation_commands(
 pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<(String, bool)> {
     let found = screen::shown(number, |shown| shown.commands(typed))?;
     let command = found.get(index)?;
-    let calls = format!("{}{}", super::commands::BEGINS, command.name);
+    let calls = command.calls.as_ref().unwrap_or(&command.name);
+    let calls = format!("{}{calls}", super::commands::BEGINS);
     Some((calls, command.asks))
 }
 

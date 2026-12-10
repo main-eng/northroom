@@ -65,7 +65,10 @@ impl Agent {
                 );
                 update(commands());
             }
+            Some("session/list") => answer(&id, earlier()),
             Some("session/load") => {
+                update(json!({ "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": "What was said before?" } }));
                 words("Said before.");
                 answer(&id, json!({ "configOptions": self.options() }));
                 update(commands());
@@ -176,10 +179,22 @@ impl Agent {
 fn hello() -> Value {
     json!({
         "protocolVersion": 1,
-        "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true } },
+        "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
+            "sessionCapabilities": { "list": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
         "authMethods": [],
     })
+}
+
+/// The conversations had before, as an agent lists them: not in order, one with no title.
+fn earlier() -> Value {
+    json!({ "sessions": [
+        { "sessionId": "stand-in-old", "cwd": "/work", "title": "Taxes for the year",
+          "updatedAt": "2026-11-02T09:30:00Z" },
+        { "sessionId": "stand-in-0", "cwd": "/work", "title": "Sorting the receipts",
+          "updatedAt": "2026-12-09T15:00:00.000Z" },
+        { "sessionId": "stand-in-untitled", "cwd": "/work" },
+    ] })
 }
 
 fn commands() -> Value {

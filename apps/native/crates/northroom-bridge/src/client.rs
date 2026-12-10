@@ -44,6 +44,10 @@ enum Asked {
     Resume,
     Load,
     Prompt,
+    /// The agent's earlier conversations, to list.
+    List,
+    /// One of them, to go on with.
+    Earlier,
     Other,
 }
 
@@ -58,7 +62,14 @@ pub struct Client {
     waiting: BTreeMap<u64, Asked>,
     /// The agent's id for the conversation, once it is open.
     session: Option<String>,
+    /// The conversation that was open, while an earlier one is being taken up in its place.
+    before: Option<String>,
     pictures: bool,
+    /// The agent lists its earlier conversations.
+    lists: bool,
+    /// How the agent takes up an earlier conversation: saying it again when it can, so the
+    /// person reads it, else going on from where it ended. `None` when it can do neither.
+    takes_up: Option<&'static str>,
     /// The agent is saying again what was said before, which the log holds already.
     replaying: bool,
     /// The number of the prompt the agent is answering.
@@ -82,7 +93,10 @@ impl Client {
             next: 1,
             waiting: BTreeMap::new(),
             session: None,
+            before: None,
             pictures: false,
+            lists: false,
+            takes_up: None,
             replaying: false,
             turn: None,
             queued: VecDeque::new(),
@@ -162,6 +176,7 @@ impl Client {
             ),
             Order::Mode(mode) => self.set("session/set_mode", json!({ "modeId": mode })),
             Order::Stop => self.stop(),
+            Order::Earlier(session) => self.earlier(session),
         }
     }
 
@@ -186,8 +201,10 @@ impl Client {
             Some(Asked::Begin) => self.begun(answer),
             Some(way @ (Asked::New | Asked::Resume | Asked::Load)) => self.opened(way, answer),
             Some(Asked::Prompt) => self.turn_ended(answer),
+            Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
-            None => Vec::new(),
+            // A list that did not come is a list not offered.
+            Some(Asked::List) | None => Vec::new(),
         }
     }
 
@@ -200,6 +217,16 @@ impl Client {
         };
         let has = |at: &str| can.pointer(at).is_some_and(|flag| !is_off(flag));
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
+        self.lists = has("/agentCapabilities/sessionCapabilities/list");
+        self.takes_up = [
+            ("/agentCapabilities/loadSession", "session/load"),
+            (
+                "/agentCapabilities/sessionCapabilities/resume",
+                "session/resume",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(at, method)| has(at).then_some(method));
         let way = match self.resumes {
             None => Asked::New,
             Some(_) if has("/agentCapabilities/sessionCapabilities/resume") => Asked::Resume,
@@ -240,7 +267,17 @@ impl Client {
         self.session = named.map(str::to_owned).or(self.resumes.take());
         let mut outs = vec![Out::Report("activity=idle".to_owned())];
         outs.extend(self.next_turn());
+        outs.extend(self.list());
         outs
+    }
+
+    /// Asks the agent for its earlier conversations in this folder, when it lists them and
+    /// one can be taken up: the log then holds them for the app to offer.
+    fn list(&mut self) -> Option<Out> {
+        (self.lists && self.takes_up.is_some()).then(|| {
+            let params = json!({ "cwd": self.folder });
+            Out::Send(self.request(Asked::List, "session/list", params))
+        })
     }
 
     fn fail(&mut self, error: &Value) -> Vec<Out> {
@@ -345,6 +382,41 @@ impl Client {
         if self.asks.is_empty() && self.turn.is_some() {
             outs.push(Out::Report("activity=working".to_owned()));
         }
+        outs
+    }
+
+    /// Takes up the agent's earlier conversation `session` in place of the one open, between
+    /// turns. The log notes it first, since the agent says the conversation again before it
+    /// answers. What the person says meanwhile waits for it.
+    fn earlier(&mut self, session: &str) -> Vec<Out> {
+        let (Some(method), Some(_), None) = (self.takes_up, &self.session, self.turn) else {
+            return Vec::new();
+        };
+        self.before = self.session.take();
+        self.resumes = Some(session.to_owned());
+        let params = json!({ "sessionId": session, "cwd": self.folder, "mcpServers": [] });
+        vec![
+            Out::Note(json!({ "earlier": { "session": session } })),
+            Out::Send(self.request(Asked::Earlier, method, params)),
+        ]
+    }
+
+    /// The earlier conversation is the one open now; or it could not be taken up, which the
+    /// log notes, and the one that was open still is.
+    fn taken_up(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let earlier = self.resumes.take();
+        let before = self.before.take();
+        let mut outs = Vec::new();
+        match answer {
+            Ok(_) => self.session = earlier,
+            Err(error) => {
+                self.session = before;
+                outs.push(failure(error));
+            }
+        }
+        // What it said again is not what it ends its next turn with.
+        self.said.clear();
+        outs.extend(self.next_turn());
         outs
     }
 

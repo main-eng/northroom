@@ -256,3 +256,73 @@ fn a_conversation_the_bridge_keeps_no_log_of_has_none() {
     assert!(Reading::bridged(folder.path(), "another").is_none());
     assert!(Reading::bridged(folder.path(), "../etc/passwd").is_none());
 }
+
+#[test]
+fn an_earlier_conversation_is_offered_and_read_from_where_it_is_taken_up() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&json!({ "id": 3, "method": "session/list", "params": { "cwd": "/work" } }));
+    log.got(&json!({ "id": 3, "result": { "sessions": [
+        { "sessionId": "old", "cwd": "/work", "title": "Taxes", "updatedAt": "2026-11-02T09:30:00Z" },
+        { "sessionId": "new", "cwd": "/work", "title": "Sorting\nthe receipts",
+          "updatedAt": "2026-12-09T15:00:00Z" },
+        { "sessionId": "bare", "cwd": "/work" },
+        { "title": "No id" },
+    ] } }));
+    let read = reading(&folder);
+    let offered: Vec<(&str, &str)> = read
+        .live()
+        .earlier
+        .iter()
+        .map(|earlier| (earlier.id.as_str(), earlier.title.as_str()))
+        .collect();
+    // The newest first, each title one line; one with no time last.
+    assert_eq!(
+        offered,
+        [
+            ("new", "Sorting the receipts"),
+            ("old", "Taxes"),
+            ("bare", "")
+        ]
+    );
+
+    // What the person says here is the prompt sent; said back by the agent it is not twice.
+    log.sent(&prompt(4, json!([{ "type": "text", "text": "Hello" }])));
+    let echo = |text: &str| {
+        update(json!({ "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": text } }))
+    };
+    log.got(&echo("Hello"));
+    log.got(&chunk("Hi."));
+    log.got(&json!({ "id": 4, "result": { "stopReason": "end_turn" } }));
+
+    // Taken up, the earlier one is said again, the person's side too, and gone on with.
+    log.note(&json!({ "earlier": { "session": "new" } }));
+    log.sent(&json!({ "id": 5, "method": "session/load",
+        "params": { "sessionId": "new", "cwd": "/work", "mcpServers": [] } }));
+    log.got(&echo("Which receipts "));
+    log.got(&echo("are missing?"));
+    log.got(&chunk("March and April."));
+    log.got(&json!({ "id": 5, "result": {} }));
+    log.sent(&prompt(6, json!([{ "type": "text", "text": "Find them" }])));
+    log.got(&echo("Find them"));
+    log.got(&chunk("Found."));
+    assert_eq!(
+        reading(&folder).parts(),
+        [
+            you("Hello"),
+            Part::Said {
+                text: "Hi.".to_owned()
+            },
+            did(&["Earlier conversation"]),
+            you("Which receipts are missing?"),
+            Part::Said {
+                text: "March and April.".to_owned()
+            },
+            you("Find them"),
+            Part::Said {
+                text: "Found.".to_owned()
+            },
+        ]
+    );
+}

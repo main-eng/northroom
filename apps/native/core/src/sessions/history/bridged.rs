@@ -4,7 +4,7 @@
 //! said and did is the updates it sent back; and what it offers and asks now (`Live`) is
 //! what its latest messages say of its commands, its options and its requests for leave.
 
-use super::{did, Ask, Choice, Command, Held, Part, Setting, Value as Offered};
+use super::{did, Ask, Choice, Command, Earlier, Held, Part, Setting, Value as Offered};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
@@ -16,6 +16,10 @@ use serde_json::Value;
 const WITHDRAWN: &str = "$/cancel_request";
 /// The kinds of option the person sets by name, by the protocol's category for each.
 const SET_BY_NAME: [&str; 5] = ["model", "thought_level", "mode", "speed", "model_config"];
+/// The requests an agent takes up an earlier conversation by.
+const TAKES_UP: [&str; 2] = ["session/load", "session/resume"];
+/// The most earlier conversations kept to offer.
+const EARLIER_MOST: usize = 50;
 
 /// One line of the log.
 pub(super) fn line(line: &Value, held: &mut Held) {
@@ -47,11 +51,17 @@ fn step_of(words: &str) -> String {
 
 /// A prompt is what the person said; an answer to a request for leave settles it.
 fn sent_by_bridge(sent: &Value, held: &mut Held) {
-    if text_at(sent, "/method") == Some("session/prompt") {
+    let method = text_at(sent, "/method");
+    if method == Some("session/prompt") {
         if let Some(text) = prompted(sent) {
             held.parts.push(Part::You { text });
         }
-    } else if sent.get("method").is_none() {
+    } else if method.is_some_and(|method| TAKES_UP.contains(&method)) {
+        // The request an earlier conversation is said again for, once it was noted.
+        if held.again == Some(Value::Null) {
+            held.again = sent.get("id").cloned();
+        }
+    } else if method.is_none() {
         settle(held, sent.get("id"));
     }
 }
@@ -111,7 +121,13 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
         Some("session/request_permission") => asked(got, held),
         Some(WITHDRAWN) => settle(held, got.pointer("/params/requestId")),
         Some(_) => {}
-        None => answered(&got["result"], held),
+        None => {
+            // Answered either way, the earlier conversation has been said again.
+            if held.again.is_some() && held.again.as_ref() == got.get("id") {
+                held.again = None;
+            }
+            answered(&got["result"], held);
+        }
     }
 }
 
@@ -122,6 +138,8 @@ fn answered(result: &Value, held: &mut Held) {
         set_options(result, held);
     } else if result.get("modes").is_some_and(Value::is_object) {
         set_modes(&result["modes"], held);
+    } else if result.get("sessions").is_some_and(Value::is_array) {
+        set_earlier(result, held);
     }
     if result.get("stopReason").is_some() && !held.live.asks.is_empty() {
         held.live.asks.clear();
@@ -132,6 +150,9 @@ fn answered(result: &Value, held: &mut Held) {
 fn updated(update: &Value, held: &mut Held) {
     match text_at(update, "/sessionUpdate") {
         Some("agent_message_chunk") => says(text_at(update, "/content/text"), held),
+        Some("user_message_chunk") if held.again.is_some() => {
+            said_before(text_at(update, "/content/text"), held);
+        }
         Some("tool_call") => does(update, held),
         Some("tool_call_update") => does_more(update, held),
         Some("available_commands_update") => lists(update, held),
@@ -157,6 +178,42 @@ fn says(more: Option<&str>, held: &mut Held) {
         let text = begins.to_owned();
         held.parts.push(Part::Said { text });
     }
+}
+
+/// What the person said in an earlier conversation, as the agent says it again: its words
+/// as they come. Only an earlier conversation's: what the person says in this one is the
+/// prompts the bridge sent, which an agent may say back too.
+fn said_before(more: Option<&str>, held: &mut Held) {
+    let Some(more) = more.filter(|more| !more.is_empty()) else {
+        return;
+    };
+    if let Some(Part::You { text }) = held.parts.last_mut() {
+        if text.len() < TEXT_MOST_CHARS {
+            text.push_str(more);
+        }
+        return;
+    }
+    let text = more.trim_start().to_owned();
+    if !text.is_empty() {
+        held.parts.push(Part::You { text });
+    }
+}
+
+/// The agent's earlier conversations as `result` lists them, the newest first.
+fn set_earlier(result: &Value, held: &mut Held) {
+    let mut earlier: Vec<Earlier> = list_at(result, "/sessions")
+        .filter_map(|session| {
+            Some(Earlier {
+                id: text_at(session, "/sessionId")?.to_owned(),
+                title: step_of(text_at(session, "/title").unwrap_or("")),
+                updated: text_at(session, "/updatedAt").unwrap_or("").to_owned(),
+            })
+        })
+        .collect();
+    earlier.sort_by(|one, other| other.updated.cmp(&one.updated));
+    earlier.truncate(EARLIER_MOST);
+    held.live.earlier = earlier;
+    held.live.revision += 1;
 }
 
 /// The agent begins something: a step, by what the agent calls it.
@@ -295,7 +352,8 @@ fn asked(got: &Value, held: &mut Held) {
 // MARK: What the bridge notes
 
 /// A note of the bridge's the person should see is a step: that the agent's program is being
-/// fetched, that the conversation could not be taken up and was begun anew, and what failed.
+/// fetched, that the conversation could not be taken up and was begun anew, that an earlier
+/// one is taken up from here on, and what failed.
 fn noted(note: &Value, held: &mut Held) {
     let language = crate::ffi::interface_language();
     let step = if let Some(name) = text_at(note, "/fetching") {
@@ -306,6 +364,10 @@ fn noted(note: &Value, held: &mut Held) {
         )
     } else if note.get("anew").is_some() {
         strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned()
+    } else if note.get("earlier").is_some() {
+        // What follows is the earlier conversation, said again and then gone on with.
+        held.again = Some(Value::Null);
+        strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned()
     } else if let Some(failed) = text_at(note, "/error/text") {
         failed.to_owned()
     } else {
