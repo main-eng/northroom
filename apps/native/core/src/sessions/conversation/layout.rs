@@ -2,7 +2,7 @@
 //! corner, in a column as wide as it is given. What the person asked is in a bubble at the
 //! right, what the agent said is its Markdown laid out as a page lays out blocks
 //! (`page::layout::lay_out_shown`), and what it did between is a line, or a line a step once
-//! opened.
+//! opened. Under them, where the next thing is said: the message box (`message_box`).
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
@@ -25,6 +25,15 @@ const ASKED_RADIUS: f64 = 14.0;
 /// The room under what was asked or said, and under steps.
 const UNDER: f64 = 16.0;
 const UNDER_STEPS: f64 = 10.0;
+/// The widest the column of a conversation is, and the room kept either side of it.
+const COLUMN_MOST: f64 = 720.0;
+const SIDE: f64 = 24.0;
+/// The message box: the most lines it grows to before they scroll, the room inside it either
+/// side and above and below, and the room under it and over it.
+const MESSAGE_LINES_MOST: usize = 8;
+const MESSAGE_IN: (f64, f64) = (14.0, 10.0);
+const MESSAGE_UNDER: f64 = 16.0;
+const MESSAGE_OVER: f64 = 8.0;
 
 /// One part laid out.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +215,47 @@ fn did(steps: &[String], open: bool, width: f64, language: &str) -> Laid {
     }
 }
 
+/// The column a conversation is in, in a view `width` wide: its left edge and how wide it is.
+pub fn column(width: f64) -> (f64, f64) {
+    let across = (width - SIDE * 2.0).clamp(0.0, COLUMN_MOST);
+    (((width - across) / 2.0).floor(), across)
+}
+
+/// Where the next thing is said, under a conversation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MessageBox {
+    /// The box, from the view's top left corner.
+    pub frame: Frame,
+    /// Where its lines go: the top of the first and the room for those that show.
+    pub words: Frame,
+    /// Its type's size and its line.
+    pub face: (f64, f64),
+    /// The height left over it for the conversation.
+    pub over: f64,
+}
+
+/// The message box of a view `width` × `height` when what is typed in it is set in `lines`
+/// lines: as wide as the column, at the bottom, as tall as its lines up to
+/// `MESSAGE_LINES_MOST`.
+pub fn message_box(width: f64, height: f64, lines: usize) -> MessageBox {
+    let (size, line) = BODY;
+    let (side, above) = MESSAGE_IN;
+    let (left, across) = column(width);
+    let tall = lines.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
+    let top = (height - MESSAGE_UNDER - tall - above * 2.0).max(0.0);
+    MessageBox {
+        frame: frame(left, top, across, tall + above * 2.0),
+        words: frame(
+            left + side,
+            top + above,
+            (across - side * 2.0).max(0.0),
+            tall,
+        ),
+        face: (size, line),
+        over: (top - MESSAGE_OVER).max(0.0),
+    }
+}
+
 /// The line that says the agent is working, at the bottom of a column `width` wide in a view
 /// `height` tall, and the room it takes there.
 pub fn working_line(width: f64, height: f64, language: &str) -> ((Mark, Frame), f64) {
@@ -253,6 +303,30 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn the_message_box_is_the_column_wide_and_grows_with_its_lines_to_a_most() {
+        // A wide view: the column is its most, centred.
+        assert_eq!(column(1000.0), (140.0, 720.0));
+        // A narrow one: the room either side is kept.
+        assert_eq!(column(400.0), (24.0, 352.0));
+        let one = message_box(1000.0, 600.0, 1);
+        assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
+        assert_eq!(one.words, frame(154.0, 550.0, 692.0, 24.0));
+        assert_eq!(one.over, 532.0);
+        // Nothing typed is one line, as one line typed is.
+        assert_eq!(message_box(1000.0, 600.0, 0), one);
+        // Each line more makes it a line taller, upwards.
+        let three = message_box(1000.0, 600.0, 3);
+        assert_eq!(three.frame, frame(140.0, 492.0, 720.0, 92.0));
+        assert_eq!(three.words.height, 72.0);
+        // Past the most, it stays as tall and its lines scroll.
+        assert_eq!(
+            message_box(1000.0, 600.0, 40),
+            message_box(1000.0, 600.0, 8)
+        );
+        assert_eq!(message_box(1000.0, 600.0, 8).words.height, 192.0);
     }
 
     #[test]

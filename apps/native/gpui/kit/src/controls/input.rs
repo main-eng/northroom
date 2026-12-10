@@ -1,7 +1,9 @@
 //! A text field, single-line or wrapped (the message box), built on GPUI's
 //! `EntityInputHandler`. Typing and input methods arrive through `NSTextInputClient` (marked
 //! text underlined, candidate window at the caret), alongside pointer and key selection, the
-//! clipboard, and undo and redo (`edit::Editing`). It draws on one of three backgrounds:
+//! clipboard, and undo and redo (`edit::Editing`). A wrapped field with more lines than its
+//! text area holds scrolls them, by the wheel and to keep the caret in view; its owner makes
+//! it taller as it likes (`line_count`). It draws on one of these backgrounds:
 //!
 //! - `Ground::Settings`: the settings input fill, 6 px corners, 12 px text inset 9 pt, and a
 //!   1 px ring-colour border while focused.
@@ -9,13 +11,15 @@
 //!   border plus a 2 px ring at 30% while focused.
 //! - `Ground::Bare`: text only, on the owner's background (the amount field, the colour
 //!   picker's hex and channels).
+//! - `Ground::Message`: the message box, the muted fill with 14 px corners.
 //!
 //! The core sets the text (`text::set`) and each glyph paints where it was placed. The caret,
 //! selection, hit testing and input method rects all use the same lines (`FieldLine`).
 //!
 //! The placeholder shows whenever the field is empty, focused or not, as in AppKit. Selected
 //! text uses the accent. With `Keys::Dialog`, Tab, ⇧Tab, Return and Escape go to the owner as
-//! `Command`s, and it hands back the ones the core passes on (`pass_on`).
+//! `Command`s, and it hands back the ones the core passes on (`pass_on`). ⇧Return starts a new
+//! line in a wrapped field whoever has Return.
 
 use super::Drawn;
 use super::edit::*;
@@ -29,8 +33,8 @@ use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, UTF16Selection, Window,
-    actions, canvas, point, prelude::FluentBuilder, px, size,
+    Render, Role, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, UTF16Selection,
+    Window, actions, canvas, point, prelude::FluentBuilder, px, size,
 };
 use northroom_core::text::typeface::Placed;
 use std::ops::Range;
@@ -68,6 +72,7 @@ actions!(
         Tab,
         BackTab,
         Return,
+        NewLine,
         Escape,
         // Edit menu commands AppKit text fields answer: Paste and Match Style, Delete (the
         // selection), and Edit ▸ Speech ▸ Start and Stop Speaking.
@@ -115,6 +120,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("tab", Tab, context),
         KeyBinding::new("shift-tab", BackTab, context),
         KeyBinding::new("enter", Return, context),
+        KeyBinding::new("shift-enter", NewLine, context),
         KeyBinding::new("escape", Escape, context),
     ]
 }
@@ -140,6 +146,8 @@ pub enum Ground {
         wrong: bool,
     },
     Bare,
+    /// The message box: the muted fill what was said has, with its corners.
+    Message,
     /// A field of a document's page: the page's paper, square as the page drew it, with the
     /// focus ring or, when what it says can't be kept, the warning border.
     Page {
@@ -220,6 +228,11 @@ pub struct Field {
     /// uses the setting's name.
     pub identifier: SharedString,
     scroll: f32,
+    /// How far down its lines a wrapped field is scrolled.
+    scroll_down: f32,
+    /// The caret moved or the text changed since the last draw, which brings the caret's line
+    /// into view.
+    follows: bool,
     selecting: bool,
     caret_shown: bool,
     blink_epoch: usize,
@@ -265,6 +278,8 @@ impl Field {
             label: SharedString::from(label.to_owned()),
             identifier: SharedString::default(),
             scroll: 0.0,
+            scroll_down: 0.0,
+            follows: false,
             selecting: false,
             caret_shown: true,
             blink_epoch: 0,
@@ -290,6 +305,7 @@ impl Field {
     pub fn set_content(&mut self, content: &str, cx: &mut Context<Self>) {
         if self.editing.content != content {
             self.editing.replace_all(content);
+            self.follows = true;
             cx.notify();
         }
     }
@@ -344,6 +360,7 @@ impl Field {
         if self.focus.is_focused(window) {
             self.start_blinking(cx);
         }
+        self.follows = true;
         cx.notify();
     }
 
@@ -612,6 +629,31 @@ impl Field {
         }
     }
 
+    /// ⇧Return in a wrapped field starts a new line, whoever has Return (`render`).
+    fn new_line(&mut self, _: &NewLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(None, "\n", Group::Typing, window, cx);
+    }
+
+    /// How many lines the text is set in at the text area's width, so the owner can give a
+    /// wrapped field the height it likes.
+    pub fn line_count(&self) -> usize {
+        self.lines().len()
+    }
+
+    /// The wheel scrolls a wrapped field's lines when there are more than its text area
+    /// holds; otherwise whatever is under the field takes it.
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let line_height = self.line_height();
+        let most = self.scroll_most(self.line_count());
+        if most <= 0.0 {
+            return;
+        }
+        let down = -f32::from(event.delta.pixel_delta(px(line_height)).y);
+        self.scroll_down = (self.scroll_down + down).clamp(0.0, most);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     // MARK: Layout
 
     /// The text laid out as the core sets it (`text::set`): one line, or lines wrapped at the
@@ -789,9 +831,37 @@ impl Field {
         }
     }
 
-    /// Scrolls a single-line field to keep the caret visible.
+    /// How far down a wrapped field of `lines` lines scrolls at most: 0 when its text area
+    /// holds them all, or has no height of its own.
+    fn scroll_most(&self, lines: usize) -> f32 {
+        let room = f32::from(self.words.size.height);
+        match self.shape {
+            Shape::Wrapped { line_height } if room > 0.0 => {
+                (lines as f32 * line_height - room).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Scrolls a wrapped field to bring the caret's line into view once the caret moved, and
+    /// never past its ends.
+    fn follow_caret_down(&mut self, lines: &[FieldLine]) {
+        let (line_height, room) = (self.line_height(), f32::from(self.words.size.height));
+        if std::mem::take(&mut self.follows) {
+            let top = Self::line_of(lines, self.editing.caret()) as f32 * line_height;
+            if top < self.scroll_down {
+                self.scroll_down = top;
+            } else if top + line_height > self.scroll_down + room {
+                self.scroll_down = top + line_height - room;
+            }
+        }
+        self.scroll_down = self.scroll_down.clamp(0.0, self.scroll_most(lines.len()));
+    }
+
+    /// Scrolls the field to keep the caret visible: a single line sideways, wrapped lines down.
     fn follow_caret(&mut self, lines: &[FieldLine]) {
         if self.shape != Shape::OneLine {
+            self.follow_caret_down(lines);
             return;
         }
         let caret = f32::from(self.position(lines, self.editing.caret()).x);
@@ -810,14 +880,14 @@ impl Field {
         let at = self.position(lines, index);
         point(
             self.words.origin.x + at.x - px(self.scroll),
-            self.words.origin.y + at.y,
+            self.words.origin.y + at.y - px(self.scroll_down),
         )
     }
 
     fn local(&self, at: Point<Pixels>) -> Point<Pixels> {
         point(
             at.x - self.words.origin.x + px(self.scroll),
-            at.y - self.words.origin.y,
+            at.y - self.words.origin.y + px(self.scroll_down),
         )
     }
 
@@ -888,6 +958,11 @@ impl Field {
         self.follow_caret(&lines);
         let room = match self.shape {
             Shape::OneLine => self.words,
+            // Scrolled lines stay inside the text area; lines that all fit may reach the frame.
+            Shape::Wrapped { .. } if self.scroll_most(lines.len()) > 0.0 => Bounds {
+                origin: point(self.frame.origin.x, self.words.origin.y),
+                size: size(self.frame.size.width, self.words.size.height),
+            },
             Shape::Wrapped { .. } => self.frame,
         };
         let selected = self.editing.selected.clone();
@@ -917,7 +992,7 @@ impl Field {
         let ink = strength(color(self.ink), self.enabled);
         let left = f32::from(self.words.origin.x) - self.scroll + self.indent(lines);
         for (row, line) in lines.iter().enumerate() {
-            let top = f32::from(self.words.origin.y) + row as f32 * line_height;
+            let top = f32::from(self.words.origin.y) + row as f32 * line_height - self.scroll_down;
             let baseline = browser_baseline(top, line_height, ascent, descent, scale);
             self.paint_line(window, cx, line, chosen, ink, left, baseline);
         }
@@ -947,6 +1022,7 @@ impl Field {
             }
             Ground::Dialog { wrong } => self.paint_dialog_ground(window, wrong, focused),
             Ground::Bare => {}
+            Ground::Message => rounded(window, frame, color(Token::Muted), 14.0),
             Ground::Page { wrong } => {
                 window.paint_quad(gpui::fill(frame, color(Token::Paper)));
                 let edge = if wrong {
@@ -1337,6 +1413,11 @@ impl Render for Field {
             .on_action(cx.listener(|field, _: &Escape, window, cx| {
                 field.command(Command::Escape, window, cx)
             }))
+            .when(self.shape != Shape::OneLine, |field| {
+                field
+                    .on_action(cx.listener(Self::new_line))
+                    .on_scroll(cx.listener(Self::wheel))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1386,6 +1467,82 @@ mod tests {
                 assert_eq!(field.editing.content, "one two\nthree");
             })
             .unwrap();
+    }
+
+    /// The message box: Return is its owner's, ⇧Return starts a line, and more lines than it
+    /// holds scroll to keep the caret's line in view.
+    #[gpui::test]
+    fn a_message_box_scrolls_to_its_caret_and_shift_return_starts_a_line(cx: &mut TestAppContext) {
+        start(cx);
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let mut field = Field::new("Message", "", window, cx);
+            field.shape = Shape::Wrapped { line_height: 20.0 };
+            field.keys = Keys::Dialog;
+            field.blinks = false;
+            let words = Bounds {
+                origin: point(px(10.0), px(30.0)),
+                size: size(px(200.0), px(40.0)),
+            };
+            field.place(words, words, cx);
+            field
+        });
+        let returned = std::rc::Rc::new(std::cell::Cell::new(0));
+        let heard = returned.clone();
+        let _commands = cx.update(|_, cx| {
+            cx.bind_keys(bindings());
+            cx.subscribe(&field, move |_, command: &Command, _| {
+                if *command == Command::Return {
+                    heard.set(heard.get() + 1);
+                }
+            })
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            field.update(cx, |field, cx| field.focus(window, cx));
+            window.draw(cx).clear(cx);
+        });
+        let caret_top = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                field.update(cx, |field, _| {
+                    let lines = field.lines();
+                    f32::from(field.window_point(&lines, field.editing.caret()).y)
+                })
+            })
+        };
+        for word in ["one", "two", "three", "four"] {
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, word, window, cx)
+                })
+            });
+            cx.simulate_keystrokes("shift-enter");
+        }
+        cx.simulate_keystrokes("enter");
+        let (content, lines) = cx.update(|_, cx| {
+            field.read_with(cx, |field, _| {
+                (field.editing.content.clone(), field.line_count())
+            })
+        });
+        assert_eq!(content, "one\ntwo\nthree\nfour\n", "Return typed nothing");
+        assert_eq!(returned.get(), 1, "Return went to the owner");
+        assert_eq!(lines, 5);
+        // Two lines show of five: the caret's, the last, is the lower one.
+        assert_eq!(caret_top(cx), 50.0);
+        cx.simulate_keystrokes("cmd-up");
+        assert_eq!(caret_top(cx), 30.0, "back at the first line, at the top");
+        // The wheel scrolls down a line without moving the caret, which is now above the top.
+        cx.simulate_event(ScrollEvent {
+            position: point(px(20.0), px(40.0)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
+            ..Default::default()
+        });
+        assert_eq!(caret_top(cx), 10.0);
+        // Lines that all fit are not scrolled: the caret is at the end, on the second.
+        cx.update(|_, cx| {
+            field.update(cx, |field, cx| field.set_content("one\ntwo", cx));
+        });
+        assert_eq!(caret_top(cx), 50.0);
     }
 
     /// Undo, Redo, Cut, Copy and Delete are available only when the field can perform them, as

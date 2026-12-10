@@ -145,6 +145,11 @@ impl View {
         self.place == Place::End
     }
 
+    /// Goes to the conversation's end, to stay there as it grows.
+    pub fn go_to_end(&mut self) {
+        self.place = Place::End;
+    }
+
     /// What the view last showed.
     pub fn shown(&self) -> &Shown {
         &self.shown

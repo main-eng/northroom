@@ -24,6 +24,7 @@ use gpui::{
     Render, ScrollDelta, ScrollEvent, SharedString, Styled, Task, TextAlign, TextRun,
     UTF16Selection, Window, canvas, point, px, size,
 };
+use kit::controls::input::{Command as FieldKey, Field};
 use kit::lists::chip;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
@@ -55,6 +56,7 @@ pub struct Terminal {
     blink: Option<Task<()>>,
     /// The session's conversation, when it shows in place of the grid.
     conversation: conversation::Shown,
+    _message_keys: gpui::Subscription,
 }
 
 impl Terminal {
@@ -80,6 +82,8 @@ impl Terminal {
         // Redraw when a terminal has something new to show (the core keeps only the first
         // watcher).
         nr_terminal_watch_frames(frame_changed);
+        let conversation = conversation::Shown::new(!nr_script_run().scripted, window, cx);
+        let message_keys = cx.subscribe_in(conversation.message(), window, Self::message_key);
         Self {
             focus,
             frame: Bounds::default(),
@@ -92,7 +96,8 @@ impl Terminal {
             marked: String::new(),
             held: None,
             blink: None,
-            conversation: conversation::Shown::default(),
+            conversation,
+            _message_keys: message_keys,
         }
     }
 
@@ -107,6 +112,18 @@ impl Terminal {
     /// The terminal's focus handle.
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    /// What has the keys here, as a check reads it: the terminal, or the message box of its
+    /// conversation.
+    pub fn has_keys(&self, window: &Window) -> Option<&'static str> {
+        if self.focus.is_focused(window) {
+            Some("TerminalView")
+        } else if self.conversation.typing().is_focused(window) {
+            Some("MessageBox")
+        } else {
+            None
+        }
     }
 
     /// The terminal font's cell at the window's scale, measured once per scale.
@@ -165,10 +182,16 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self
+        let showed = self.conversation.shows();
+        let shows = self
             .conversation
-            .paint(self.shown, bounds, hitbox, window, cx)
-        {
+            .paint(self.shown, bounds, hitbox, window, cx);
+        self.keys_follow(shows, window, cx);
+        if shows != showed {
+            // The message box comes with the conversation, and goes with it.
+            cx.notify();
+        }
+        if shows {
             self.blink = None;
             return;
         }
@@ -216,12 +239,47 @@ impl Terminal {
         }));
     }
 
-    /// The terminal is focused when it has the keys and its window is the key window.
+    /// The keys go where what shows takes them: to the message box while the conversation
+    /// shows, and back to the terminal when it does again.
+    fn keys_follow(&self, shows: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = match shows {
+            true => (&self.focus, self.conversation.typing()),
+            false => (self.conversation.typing(), &self.focus),
+        };
+        if from.is_focused(window) {
+            let to = to.clone();
+            window.defer(cx, move |window, cx| window.focus(&to, cx));
+        }
+    }
+
+    /// Return in the message box says what is typed there to the agent; Escape goes to the
+    /// agent, which stops what it does.
+    fn message_key(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        key: &FieldKey,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            FieldKey::Return => {
+                if self.conversation.say(self.shown, cx) {
+                    cx.notify();
+                }
+            }
+            FieldKey::Escape => conversation::Shown::stop(self.shown),
+            FieldKey::Tab | FieldKey::BackTab => {}
+        }
+    }
+
+    /// The terminal is focused when it or its message box has the keys and its window is the
+    /// key window: a conversation read is a session watched.
     fn sync_focus(&mut self, window: &Window) {
         if self.attached.is_none() {
             return;
         }
-        let focused = self.focus.is_focused(window) && window.is_window_active();
+        let keys = self.focus.is_focused(window) || self.conversation.typing().is_focused(window);
+        let focused = keys && window.is_window_active();
         if self.focused != Some(focused) {
             self.focused = Some(focused);
             nr_terminal_focus(self.shown, focused);
@@ -236,6 +294,10 @@ impl Terminal {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // A key the message box leaves is not the terminal's while the conversation shows.
+        if self.conversation.shows() {
+            return;
+        }
         let keystroke = &event.keystroke;
         let held = keystroke.modifiers;
         // The terminal handles clipboard commands: ⌘C, ⌘V and ⌘A on macOS; Control-Shift-C,
@@ -397,10 +459,7 @@ impl Terminal {
         if event.button != MouseButton::Left {
             return;
         }
-        match self
-            .conversation
-            .pressed(self.shown, event.position, self.frame)
-        {
+        match self.conversation.pressed(self.shown, event.position) {
             Pressed::Nothing => {}
             Pressed::Changed => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
@@ -409,11 +468,13 @@ impl Terminal {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
         if self.conversation.shows() {
+            // The keys stay with the message box, wherever the press is.
+            window.focus(self.conversation.typing(), cx);
             self.press_conversation(event, cx);
             return;
         }
+        window.focus(&self.focus, cx);
         self.held = Some(event.button);
         self.mouse(
             NrMouseAction::Pressed,
@@ -427,10 +488,7 @@ impl Terminal {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if self.conversation.shows() {
-            if self
-                .conversation
-                .moved(self.shown, event.position, self.frame)
-            {
+            if self.conversation.moved(self.shown, event.position) {
                 cx.notify();
             }
             return;
@@ -807,8 +865,8 @@ impl Screen for Terminal {
     }
 
     fn probe(&self, probe: &mut Probe, window: &Window, _: &App) {
-        if self.focus.is_focused(window) {
-            probe.keys = "TerminalView".to_owned();
+        if let Some(keys) = self.has_keys(window) {
+            probe.keys = keys.to_owned();
         }
     }
 }
@@ -905,6 +963,10 @@ impl Render for Terminal {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terminal = cx.entity();
         let frame = self.frame;
+        let message = self.conversation.shows().then(|| {
+            self.conversation.place_message(frame, cx);
+            self.conversation.message().clone()
+        });
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
             .key_context("Terminal")
@@ -930,6 +992,7 @@ impl Render for Terminal {
                 )
                 .size_full(),
             )
+            .child(kit::controls::at_window_frames(frame).children(message))
     }
 }
 

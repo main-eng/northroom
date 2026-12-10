@@ -1,12 +1,14 @@
 //! The boundary for a session shown as a conversation: what the shell draws in place of the
-//! terminal, and what a press on it does. The terminal stays attached under it (`nr_terminal_*`)
-//! and still takes the keys.
+//! terminal, what a press on it does, and where the next thing is said. The terminal stays
+//! attached under it (`nr_terminal_*`); what is said in the message box is typed into it.
 
 use super::hit::Target;
+use super::layout::message_box;
 use super::screen::{self, Lent};
-use crate::board::ffi::NrCardMark;
+use crate::board::ffi::{rect, NrCardMark};
 use crate::ffi::{with_shown, NrRect};
 use crate::page::inline::is_safe_link;
+use crate::terminal::input::{Key, Modifiers};
 
 /// One part of a conversation in view: its marks, drawn in order from the part's top left
 /// corner, which is `top` under the view's top (above it when negative), and for each mark the
@@ -81,6 +83,60 @@ pub fn conversation_shown(
             offset: showing.offset,
         })
     })
+}
+
+/// Where the next thing is said, under a conversation: the message box, from the view's top
+/// left corner.
+pub struct Message {
+    pub frame: NrRect,
+    /// Where its lines go: the top of the first, and the room for those that show.
+    pub words: NrRect,
+    /// Its type's size, and its line.
+    pub size: f64,
+    pub line: f64,
+    /// The height left over it, which the conversation is shown in (`conversation_shown`).
+    pub over: f64,
+}
+
+/// The message box of a view `width` × `height` that shows a conversation, when what is typed
+/// in it is set in `lines` lines at `Message::words`' width.
+pub fn conversation_message((width, height): (f64, f64), lines: usize) -> Message {
+    let message = message_box(width, height, lines);
+    Message {
+        frame: rect(message.frame),
+        words: rect(message.words),
+        size: message.face.0,
+        line: message.face.1,
+        over: message.over,
+    }
+}
+
+/// What an empty message box says it is for, in the interface language.
+pub fn conversation_message_asks() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::SESSIONS_MESSAGE,
+    )
+}
+
+/// Says `text` to the agent of terminal `number`, as typing it there and pressing Return does.
+/// The conversation goes to its end, where what was said shows once the agent has written it
+/// down. Nothing is said of only spaces. True when it was said.
+pub fn conversation_say(number: u64, text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || with_shown(number, |terminal| terminal.say(text)).is_none() {
+        return false;
+    }
+    screen::shown(number, screen::OnScreen::said);
+    screen::stir();
+    true
+}
+
+/// Presses Escape in terminal `number`, which is how an agent is told to stop what it does.
+pub fn conversation_stop(number: u64) {
+    with_shown(number, |terminal| {
+        terminal.key(Key::Escape, Modifiers::default())
+    });
 }
 
 /// Takes the conversation of terminal `number` off screen, as its view goes.

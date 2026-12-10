@@ -217,6 +217,7 @@
   "player_speed_normal": "Normal",
   "sessions_asks_tool": "Allow {tool}?",
   "sessions_asks_tool_what": "Allow {tool}: {what}?",
+  "sessions_message": "Message",
   "sessions_steps": "{count} steps · {last}",
   "settings_title": "Settings",
   "terminal_activity_ended": "Ended",

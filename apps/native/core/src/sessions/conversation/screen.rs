@@ -7,7 +7,7 @@
 //! and what it reports about itself (`terminal::activity`) draws the window again, which stirs
 //! the thread. The thread has the window drawn again when a conversation has grown.
 
-use super::layout::{lay_out, working_line};
+use super::layout::{column, lay_out, working_line};
 use super::readings::Read;
 use super::view::View;
 use crate::app;
@@ -29,9 +29,6 @@ const BEAT: Duration = Duration::from_millis(200);
 /// How long a conversation is still caught up after its agent was last seen working, and after
 /// it came on screen: what the agent says last may be written just after it reports its end.
 const LINGER: Duration = Duration::from_secs(2);
-/// The widest the column of a conversation is, and the room kept either side of it.
-const COLUMN_MOST: f64 = 720.0;
-const SIDE: f64 = 24.0;
 /// The room above a conversation's first part.
 const LEAD: f64 = 16.0;
 
@@ -124,6 +121,13 @@ impl OnScreen {
         self.left
     }
 
+    /// Something was just said to the agent: the view goes to the end, where it will show, and
+    /// the history is caught up for a moment even if the agent never reports that it works.
+    pub fn said(&mut self) {
+        self.view.go_to_end();
+        self.lively_until = Instant::now() + LINGER;
+    }
+
     /// What shows in a view `width` × `height` with the scrollbar at `wanted` (`View::show`),
     /// and the working line while `working`. `None` until something said has been read. While
     /// the history is being read this moment, it is what was last shown.
@@ -133,8 +137,8 @@ impl OnScreen {
         wanted: f64,
         working: bool,
     ) -> Option<Showing<'_>> {
-        let across = (width - SIDE * 2.0).clamp(0.0, COLUMN_MOST);
-        self.left = ((width - across) / 2.0).floor();
+        let (left, across) = column(width);
+        self.left = left;
         let line = working.then(|| working_line(across, height, interface_language()));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));

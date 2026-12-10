@@ -66,6 +66,10 @@ fn grid_size(view: ViewSize) -> GridSize {
     }
 }
 
+/// How long after what is said to a program is pasted its Return follows. An agent takes a
+/// Return that comes with a paste as part of what was pasted, and does not send it.
+const SAID_BEFORE_RETURN: Duration = Duration::from_millis(150);
+
 /// The callback the shell registered for terminals with something new to draw
 /// (`watch_frames`).
 static FRAME_CHANGED: OnceLock<extern "C" fn()> = OnceLock::new();
@@ -1030,6 +1034,22 @@ impl Terminal {
         self.input(&paste_bytes(text, bracketed));
     }
 
+    /// Says `text` to the program as a person does: pasted, then Return a moment later
+    /// (`SAID_BEFORE_RETURN`), which whoever asks does not wait for.
+    pub fn say(&self, text: &str) {
+        self.paste(text);
+        let terminal = self.same();
+        let pressed = std::thread::Builder::new()
+            .name("say".to_owned())
+            .spawn(move || {
+                std::thread::sleep(SAID_BEFORE_RETURN);
+                terminal.key(Key::Return, Modifiers::default());
+            });
+        if let Err(error) = pressed {
+            eprintln!("what was said was pasted, but its Return was not pressed: {error}");
+        }
+    }
+
     /// Sets whether the terminal has keyboard focus, notifying a program that asked. Regaining
     /// focus counts as seeing where the agent stopped.
     pub fn focus(&self, focused: bool) {
@@ -1448,6 +1468,32 @@ mod tests {
             b"echo \"[$env:LC_NORTHROOM_PROBE][$env:NORTHROOM_TERMINAL]\"\r",
             "[kept][1]",
         );
+        terminal.stop();
+    }
+
+    /// What is said to a session is pasted and then sent, as the message box says it: the
+    /// shell runs it, which a paste alone would not have it do.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_said_is_pasted_and_then_sent() {
+        let (terminal, _) = session_answering(b"echo northroom-ready\r", "northroom-ready");
+        terminal.say("echo northroom-said-$((2+3))");
+        let started = Instant::now();
+        loop {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "what was said was never sent"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+            let text = terminal
+                .shared
+                .engine()
+                .map(|engine| engine.everything_shown())
+                .unwrap_or_default();
+            if text.lines().any(|line| line.trim() == "northroom-said-5") {
+                break;
+            }
+        }
         terminal.stop();
     }
 

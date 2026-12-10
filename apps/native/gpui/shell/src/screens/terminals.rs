@@ -87,12 +87,12 @@ impl Screen for Terminals {
     }
 
     fn probe(&self, probe: &mut Probe, window: &Window, cx: &App) {
-        if self
+        let keys = self
             .tiles
             .iter()
-            .any(|(_, tile)| tile.read(cx).focus_handle().is_focused(window))
-        {
-            probe.keys = "TerminalView".to_owned();
+            .find_map(|(_, tile)| tile.read(cx).has_keys(window));
+        if let Some(keys) = keys {
+            probe.keys = keys.to_owned();
         }
     }
 }
