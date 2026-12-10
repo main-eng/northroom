@@ -631,16 +631,18 @@ impl Default for Session {
 
 impl Session {
     /// Applies what a chunk of output reported. `watched` says whether the session is on screen;
-    /// a turn that ends while watched counts as seen. Returns whether anything a row or a tab
-    /// shows changed: the activity, what the session asks, or the words of its title. A spinner
-    /// turning at the title's start changes no words (`sessions::doing_of`), so it redraws
-    /// nothing.
+    /// a turn that ends while watched counts as seen. Returns whether anything a row, a tab or
+    /// the session's screen shows changed: the activity, what the session asks, the words of
+    /// its title, or the conversation its agent is in, which its screen may show
+    /// (`sessions::conversation`). A spinner turning at the title's start changes no words
+    /// (`sessions::doing_of`), so it redraws nothing.
     pub fn observe(&mut self, changes: &Changes, watched: bool) -> bool {
         let shown = |session: &Self| {
             (
                 session.activity,
                 session.asked.clone(),
                 crate::sessions::doing_of(&session.title),
+                session.conversation.clone(),
             )
         };
         let before = shown(self);
@@ -1425,6 +1427,19 @@ mod tests {
         // Another agent starts without it.
         session.runs(None, false);
         assert_eq!(session.said(), None);
+    }
+
+    #[test]
+    fn a_new_conversation_is_a_change_the_session_s_screen_draws_again_for() {
+        let mut session = Session::default();
+        let opened = |id: &str| Changes {
+            conversation: Some(id.to_owned()),
+            ..Changes::default()
+        };
+        assert!(session.observe(&opened("one"), true));
+        assert!(!session.observe(&opened("one"), true));
+        // `/clear` begins another.
+        assert!(session.observe(&opened("two"), true));
     }
 
     #[test]

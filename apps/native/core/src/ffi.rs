@@ -2762,6 +2762,9 @@ fn source_text(path: &Path) -> Option<String> {
 /// contacts and events are text; a photograph or a workbook is not.
 pub(crate) fn opened_as_text() -> Option<bool> {
     use crate::workspace::{read_file, text_form, FileRead, TextForm};
+    if let Some(session) = session_in_front() {
+        return crate::sessions::conversation::shows_terminal(&session);
+    }
     let (id, title, path) = opened_file()?;
     if SHOWN_AS_TEXT.relock().contains(&id) {
         return Some(true);
@@ -2772,9 +2775,29 @@ pub(crate) fn opened_as_text() -> Option<bool> {
     (!plain && source_text(&path).is_some()).then_some(false)
 }
 
+/// The session the window shows, when it shows one: of sessions tiled together, the one with
+/// the keyboard.
+fn session_in_front() -> Option<String> {
+    let opened = opened_session()?.id;
+    let front = app()
+        .shown_terminals
+        .relock()
+        .front_file()
+        .map(str::to_owned);
+    Some(front.unwrap_or(opened))
+}
+
 /// Shows the open file as its text, or in its own view again. False when it has only one of
-/// the two (`opened_as_text`).
+/// the two (`opened_as_text`). A session is shown as its conversation or as its terminal, which
+/// is what the conversation is read from (`sessions::conversation`).
 pub(crate) fn toggle_as_text() -> bool {
+    if let Some(session) = session_in_front() {
+        let flipped = crate::sessions::conversation::flip(&session);
+        if flipped {
+            *app().redraws.relock() += 1;
+        }
+        return flipped;
+    }
     let Some(shown) = opened_as_text() else {
         return false;
     };
@@ -4278,13 +4301,23 @@ fn opens_path(
     let Some(path) = with_shown(number, |terminal| terminal.path_at(at.0, at.1)).flatten() else {
         return false;
     };
-    let opened = with_columns(|columns| columns.open_from_outside(&path));
+    if !open_in_tab(&path) {
+        return false;
+    }
+    OPENED.store(true, Ordering::Release);
+    true
+}
+
+/// Opens `path` in a tab of its own, as a path another program asks for
+/// (`Columns::open_from_outside`): a file a session names, pressed in its terminal or in its
+/// conversation. False when it cannot be opened.
+pub(crate) fn open_in_tab(path: &std::path::Path) -> bool {
+    let opened = with_columns(|columns| columns.open_from_outside(path));
     if !matches!(opened, Some(Ok(()))) {
         return false;
     }
     watch_open_columns();
     crate::notify_changed();
-    OPENED.store(true, Ordering::Release);
     true
 }
 

@@ -7,6 +7,11 @@
 //!
 //! The shell measures the terminal font's cell and sends the core the view's size at most once
 //! a frame, while drawing; the core changes the grid only when a whole cell is gained or lost.
+//!
+//! A session whose agent's conversation the core can read may show as that conversation in
+//! place of the grid (`conversation`). The terminal stays attached under it and takes the keys.
+
+mod conversation;
 
 use super::{Ask, Screen};
 use crate::script::probe::Probe;
@@ -48,6 +53,8 @@ pub struct Terminal {
     held: Option<MouseButton>,
     /// The redraw due when the cursor's blink turns.
     blink: Option<Task<()>>,
+    /// The session's conversation, when it shows in place of the grid.
+    conversation: conversation::Shown,
 }
 
 impl Terminal {
@@ -85,6 +92,7 @@ impl Terminal {
             marked: String::new(),
             held: None,
             blink: None,
+            conversation: conversation::Shown::default(),
         }
     }
 
@@ -147,9 +155,24 @@ impl Terminal {
         self.attached = Some(view);
     }
 
-    /// Draws the core's frame of the grid at `bounds`, and has the window drawn again when the
-    /// cursor's blink turns. The theme background shows until the session has a frame.
-    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Draws the session's conversation at `bounds` when it shows as one, else the core's
+    /// frame of the grid, and has the window drawn again when the cursor's blink turns. The
+    /// theme background shows until the session has a frame.
+    fn paint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        hitbox: &gpui::Hitbox,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .conversation
+            .paint(self.shown, bounds, hitbox, window, cx)
+        {
+            self.blink = None;
+            return;
+        }
+        window.set_cursor_style(CursorStyle::IBeam, hitbox);
         let mut lent: NrTerminalFrame = kit::core::zeroed();
         // SAFETY: storage for one frame.
         let drawn = self.attached.is_some() && unsafe { nr_terminal_frame(self.shown, &mut lent) };
@@ -368,8 +391,29 @@ impl Terminal {
         );
     }
 
+    /// A press on the conversation: the scrollbar, a link, a file's name or an agent's steps.
+    fn press_conversation(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        use northroom_core::sessions::conversation::ffi::Pressed;
+        if event.button != MouseButton::Left {
+            return;
+        }
+        match self
+            .conversation
+            .pressed(self.shown, event.position, self.frame)
+        {
+            Pressed::Nothing => {}
+            Pressed::Changed => cx.notify(),
+            Pressed::Opened => cx.emit(Ask::Changed),
+            Pressed::Address(address) => cx.open_url(&address),
+        }
+    }
+
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        if self.conversation.shows() {
+            self.press_conversation(event, cx);
+            return;
+        }
         self.held = Some(event.button);
         self.mouse(
             NrMouseAction::Pressed,
@@ -381,7 +425,16 @@ impl Terminal {
         );
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window) {
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.conversation.shows() {
+            if self
+                .conversation
+                .moved(self.shown, event.position, self.frame)
+            {
+                cx.notify();
+            }
+            return;
+        }
         if let (Some(button), Some(pressed)) = (self.held, event.pressed_button)
             && button == pressed
         {
@@ -409,7 +462,13 @@ impl Terminal {
         }
     }
 
-    fn wheel(&self, event: &ScrollEvent, window: &Window) {
+    fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.conversation.shows() {
+            if self.conversation.wheel(event) {
+                cx.notify();
+            }
+            return;
+        }
         let (x, y) = self.pixel(event.position, window);
         // A trackpad reports points; a wheel reports notches.
         let (delta, precise) = match event.delta {
@@ -439,6 +498,9 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         let dropped = event.button == MouseButton::Left && over && self.drop_carried(window, cx);
+        if self.conversation.released() {
+            cx.notify();
+        }
         if !dropped {
             self.mouse_up(event, window);
         }
@@ -454,7 +516,7 @@ impl Terminal {
         let terminal = cx.entity();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                terminal.update(cx, |terminal, _| terminal.mouse_move(event, window));
+                terminal.update(cx, |terminal, cx| terminal.mouse_move(event, window, cx));
             }
         });
         let (terminal, over) = (cx.entity(), hitbox.clone());
@@ -469,7 +531,7 @@ impl Terminal {
         let (terminal, over) = (cx.entity(), hitbox.clone());
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && over.is_hovered(window) {
-                terminal.read(cx).wheel(event, window);
+                terminal.update(cx, |terminal, cx| terminal.wheel(event, window, cx));
             }
         });
     }
@@ -479,6 +541,7 @@ impl Drop for Terminal {
     /// The session goes off screen with its view, unless another screen (another tab showing
     /// the same file) has taken it over.
     fn drop(&mut self) {
+        conversation::Shown::forget(self.shown);
         nr_terminal_detach(self.shown);
     }
 }
@@ -847,7 +910,6 @@ impl Render for Terminal {
             .key_context("Terminal")
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_files))
-            .cursor(CursorStyle::IBeam)
             .child(
                 canvas(
                     move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
@@ -856,7 +918,7 @@ impl Render for Terminal {
                             screen.sync(window);
                             screen.sync_focus(window);
                             screen.listen(&hitbox, window, cx);
-                            screen.paint(bounds, window, cx);
+                            screen.paint(bounds, &hitbox, window, cx);
                         });
                         let focus = terminal.read(cx).focus.clone();
                         window.handle_input(

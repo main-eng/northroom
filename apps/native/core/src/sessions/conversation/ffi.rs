@@ -1,0 +1,161 @@
+//! The boundary for a session shown as a conversation: what the shell draws in place of the
+//! terminal, and what a press on it does. The terminal stays attached under it (`nr_terminal_*`)
+//! and still takes the keys.
+
+use super::hit::Target;
+use super::screen::{self, Lent};
+use crate::board::ffi::NrCardMark;
+use crate::ffi::{with_shown, NrRect};
+use crate::page::inline::is_safe_link;
+
+/// One part of a conversation in view: its marks, drawn in order from the part's top left
+/// corner, which is `top` under the view's top (above it when negative), and for each mark the
+/// frame none of it is outside. Lent until the conversation is next asked for.
+pub struct PartShown {
+    pub top: f64,
+    pub marks: *const NrCardMark,
+    pub bounds: *const NrRect,
+    pub count: usize,
+}
+
+impl PartShown {
+    fn of(top: f64, lent: &Lent) -> Self {
+        Self {
+            top,
+            marks: lent.marks().as_ptr(),
+            bounds: lent.bounds().as_ptr(),
+            count: lent.marks().len(),
+        }
+    }
+}
+
+/// A conversation as it shows in a view.
+pub struct Conversation {
+    /// The left edge of the column the parts are in, from the view's.
+    pub left: f64,
+    pub parts: Vec<PartShown>,
+    /// The line that says the agent is working, from the view's top; no marks when it is not.
+    pub working: PartShown,
+    /// What the scrollbar says: how much of the view's height the parts scroll in, how long
+    /// the conversation is, and how far down it the view's top is. The shell's scroller is set
+    /// to these, and what it says next is `wanted`.
+    pub view: f64,
+    pub length: f64,
+    pub offset: f64,
+}
+
+/// What the terminal on screen as `number` shows in place of its grid, in a view `width` ×
+/// `height` whose scroller says `wanted` (`Conversation::offset` as last told, moved by the
+/// person's scrolling since). `None` when it shows its terminal: the person has not asked for
+/// the conversation (`flip`), or there is none to read, or nothing was said in it yet.
+pub fn conversation_shown(
+    number: u64,
+    (width, height): (f64, f64),
+    wanted: f64,
+) -> Option<Conversation> {
+    let Some((held, working)) = screen::wanted(number) else {
+        screen::forget(number);
+        return None;
+    };
+    screen::stir();
+    screen::with(number, held, |shown| {
+        let showing = shown.show((width, height), wanted, working)?;
+        let none = PartShown {
+            top: 0.0,
+            marks: std::ptr::null(),
+            bounds: std::ptr::null(),
+            count: 0,
+        };
+        Some(Conversation {
+            left: showing.left,
+            parts: showing
+                .parts
+                .iter()
+                .map(|(top, lent)| PartShown::of(*top, lent))
+                .collect(),
+            working: showing
+                .working
+                .map_or(none, |lent| PartShown::of(0.0, lent)),
+            view: showing.view,
+            length: showing.length,
+            offset: showing.offset,
+        })
+    })
+}
+
+/// Takes the conversation of terminal `number` off screen, as its view goes.
+pub fn conversation_forget(number: u64) {
+    screen::forget(number);
+}
+
+/// What a press on a conversation did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Pressed {
+    Nothing,
+    /// The conversation shows another way: the shell draws it again.
+    Changed,
+    /// A file it names opened in a tab: the window catches up.
+    Opened,
+    /// A link: the shell opens the address in the browser.
+    Address(String),
+}
+
+/// What is at (`x`, `y`) of the conversation terminal `number` shows, from the view's top
+/// left corner, and the part it is in.
+fn target_at(number: u64, x: f64, y: f64) -> Option<(usize, Target)> {
+    screen::shown(number, |shown| {
+        let across = x - shown.left();
+        shown
+            .with_parts(|parts| shown.view.target(parts, across, y))
+            .flatten()
+    })
+    .flatten()
+}
+
+/// The file or folder `word` names for the session of terminal `number`, as a word clicked in
+/// its terminal names one.
+fn named(number: u64, word: &str) -> Option<std::path::PathBuf> {
+    with_shown(number, |terminal| terminal.named(word)).flatten()
+}
+
+/// A press at (`x`, `y`) of the conversation terminal `number` shows: a link opens, as does
+/// the file a word or a link names, and steps are listed or folded.
+pub fn conversation_pressed(number: u64, x: f64, y: f64) -> Pressed {
+    let word = match target_at(number, x, y) {
+        Some((part, Target::Steps)) => {
+            screen::shown(number, |shown| shown.view.toggle_steps(part));
+            return Pressed::Changed;
+        }
+        Some((_, Target::Address(address))) if is_safe_link(&address) => {
+            return Pressed::Address(address)
+        }
+        // A link an agent writes to a file is the file's name.
+        Some((_, Target::Address(word) | Target::Word(word))) => word,
+        None => return Pressed::Nothing,
+    };
+    let opened = named(number, &word).is_some_and(|path| crate::ffi::open_in_tab(&path));
+    if opened {
+        Pressed::Opened
+    } else {
+        Pressed::Nothing
+    }
+}
+
+/// Whether a press at (`x`, `y`) of the conversation terminal `number` shows would do
+/// something, so the pointer says so. Whether a word names a file is asked once while the
+/// pointer stays on it.
+pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
+    let word = match target_at(number, x, y) {
+        Some((_, Target::Steps)) => return true,
+        Some((_, Target::Address(address))) if is_safe_link(&address) => return true,
+        Some((_, Target::Address(word) | Target::Word(word))) => word,
+        None => return false,
+    };
+    let known = screen::shown(number, |shown| shown.named.clone()).flatten();
+    if let Some((_, names)) = known.filter(|(asked, _)| *asked == word) {
+        return names;
+    }
+    let names = named(number, &word).is_some();
+    screen::shown(number, |shown| shown.named = Some((word, names)));
+    names
+}

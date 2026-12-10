@@ -10,7 +10,7 @@
 //! view above its blocks.
 
 mod field;
-mod marks;
+pub(super) mod marks;
 mod slash;
 
 use super::page_players::{KeyHolder, PagePlayers, PageState, key_holder};

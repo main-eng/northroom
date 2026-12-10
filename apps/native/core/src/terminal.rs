@@ -70,6 +70,15 @@ fn grid_size(view: ViewSize) -> GridSize {
 /// (`watch_frames`).
 static FRAME_CHANGED: OnceLock<extern "C" fn()> = OnceLock::new();
 
+/// Has the shell draw its window again, from any thread, for something a terminal's screen
+/// shows that is not the terminal's own frame: the conversation drawn in its place
+/// (`sessions::conversation`).
+pub(crate) fn draw_again() {
+    if let Some(changed) = FRAME_CHANGED.get() {
+        changed();
+    }
+}
+
 /// Registers `changed` to be called, from any thread, when a terminal on screen has something
 /// new to draw, so the shell draws its window again. It is called once until the shell takes
 /// the terminal's next frame (`Terminal::frame`). Call once at launch.
@@ -685,6 +694,11 @@ impl Terminal {
         Some((frame, turn))
     }
 
+    /// Whether the session's programs run on this computer, where their files are.
+    pub fn runs_here(&self) -> bool {
+        matches!(self.shared.runs, Runs::Here(..))
+    }
+
     /// The session's activity, for its card and row.
     pub fn activity(&self) -> crate::terminal::activity::Activity {
         self.shared.state.relock().session.activity
@@ -810,7 +824,11 @@ impl Terminal {
             .ok()
             .filter(|line| *line < grid.lines)?;
         let (text, upto) = engine.line_around(line, at.column)?;
-        let word = paths::word_at(&text, upto)?;
+        self.named(paths::word_at(&text, upto)?)
+    }
+
+    /// The file or folder `word` names, if it names one that exists (`path_at`).
+    pub fn named(&self, word: &str) -> Option<std::path::PathBuf> {
         let mut folders = self.shared.folders.relock().clone();
         if let Runs::Here(launch, _) = &self.shared.runs {
             folders.push(launch.cwd.clone());

@@ -17,7 +17,7 @@ const NO_TEXT: NrText = NrText {
     length: 0,
 };
 
-fn rect(frame: Frame) -> NrRect {
+pub(crate) fn rect(frame: Frame) -> NrRect {
     NrRect {
         x: frame.x,
         y: frame.y,
@@ -487,10 +487,17 @@ fn nr_mark(mark: &Mark, runs: &[NrCardRun]) -> NrCardMark {
 }
 
 /// A card's marks as last handed out, and what their pointers point into.
-struct LentCard {
+pub(crate) struct LentCard {
     _marks: Vec<Mark>,
     _runs: Vec<Vec<NrCardRun>>,
     lent: Vec<NrCardMark>,
+}
+
+impl LentCard {
+    /// The marks as the boundary hands them out, for as long as this is kept.
+    pub(crate) fn lent(&self) -> &[NrCardMark] {
+        &self.lent
+    }
 }
 
 // SAFETY: the pointers in `lent` and `_runs` point only into the strings and vectors this
@@ -498,7 +505,7 @@ struct LentCard {
 unsafe impl Send for LentCard {}
 
 /// `marks` with the boundary's view of them, which points into them.
-fn lent_card(marks: Vec<Mark>) -> LentCard {
+pub(crate) fn lent_card(marks: Vec<Mark>) -> LentCard {
     let runs: Vec<Vec<NrCardRun>> = marks
         .iter()
         .map(|mark| match mark {

@@ -559,6 +559,9 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         Step::Sidebar => {
             with_columns(crate::columns::Columns::toggle_sidebar);
         }
+        Step::Source => {
+            crate::ffi::toggle_as_text();
+        }
         Step::New(command) => return new_step(&command),
         Step::Dialog => return rename_dialog(),
         Step::Phone => return pairing_dialog(),

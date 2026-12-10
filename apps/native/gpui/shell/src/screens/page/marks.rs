@@ -1,7 +1,8 @@
 //! Draws the open page's marks (`NrCardMark`, from `page::layout` and `nr_page_overlay`) the way
 //! card marks draw, without a card: glyphs, lines, text in the browser setting or the page's own
 //! (`Setting::Page`), fills, to-do boxes, outlines and picture files. Marks are in page points;
-//! `origin` is the page's top-left in the window.
+//! `origin` is the page's top-left in the window. A session's conversation is drawn with the
+//! same marks (`terminal::conversation`).
 
 use gpui::{App, Bounds, Hsla, Pixels, Point, Window, px};
 use kit::core::{inset, offset, rect, text};

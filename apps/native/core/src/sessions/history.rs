@@ -42,8 +42,8 @@ pub enum Part {
 }
 
 impl Part {
-    /// About how many bytes the part is as a message.
-    fn weight(&self) -> usize {
+    /// About how many bytes the part is as a message. A part that has grown weighs more.
+    pub(crate) fn weight(&self) -> usize {
         match self {
             Self::You { text } | Self::Said { text } => text.len(),
             Self::Did { steps } => steps.iter().map(|step| step.len() + 4).sum(),

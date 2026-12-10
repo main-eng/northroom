@@ -318,6 +318,9 @@ pub enum Step {
     Expand,
     /// Puts the sidebar away, or brings it back (`sidebar`).
     Sidebar,
+    /// Shows the open file as its text, or a session as its conversation, and back
+    /// (`source`), as View ▸ Show Source does.
+    Source,
     /// Opens the naming dialog and leaves it open: Rename for the drive's first file.
     Dialog,
     /// Connect Device: the pairing dialog with its QR code.
@@ -425,6 +428,7 @@ impl Step {
             "theme" => Self::Theme,
             "expand" => Self::Expand,
             "sidebar" => Self::Sidebar,
+            "source" => Self::Source,
             "dialog" => Self::Dialog,
             "phone" => Self::Phone,
             "machine" => Self::Machine,
@@ -1472,6 +1476,7 @@ mod tests {
             ("NR_TERM_TYPE", "0:4:\u{3}:c;bad;12:2:œ:q"),
         ]);
         assert_eq!(read.steps, [Step::Sidebar, Step::Event(Event::Wait)]);
+        assert_eq!(Step::parse("source"), Step::Source);
         assert_eq!(
             read.picture_path("window.png").as_deref(),
             Some("/tmp/shots/window.png")

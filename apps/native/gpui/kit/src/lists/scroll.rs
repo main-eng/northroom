@@ -63,8 +63,13 @@ impl Scroller {
 
     /// Jumps to `offset`, clamped to the ends.
     pub fn scroll_to(&mut self, offset: f32) {
+        self.scroll_to_long(f64::from(offset));
+    }
+
+    /// `scroll_to` at full precision (see `set_long_extent`).
+    pub fn scroll_to_long(&mut self, offset: f64) {
         // SAFETY: the scroller lives as long as this.
-        unsafe { nr_scroller_scroll_to(self.0, f64::from(offset)) };
+        unsafe { nr_scroller_scroll_to(self.0, offset) };
     }
 
     /// Scrolls just far enough to show `start..end`.

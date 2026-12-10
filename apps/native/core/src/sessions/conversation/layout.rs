@@ -206,6 +206,24 @@ fn did(steps: &[String], open: bool, width: f64, language: &str) -> Laid {
     }
 }
 
+/// The line that says the agent is working, at the bottom of a column `width` wide in a view
+/// `height` tall, and the room it takes there.
+pub fn working_line(width: f64, height: f64, language: &str) -> ((Mark, Frame), f64) {
+    let (size, line) = STEP;
+    let room = line + UNDER_STEPS;
+    let top = height - room;
+    let mark = Mark::Line {
+        text: strings::text(language, strings::key::TERMINAL_ACTIVITY_WORKING).to_owned(),
+        font: Font::sans(size, Font::REGULAR),
+        color: Token::MutedForeground.into(),
+        x: 0.0,
+        top,
+        line_height: line,
+        max_width: width,
+    };
+    ((mark, frame(0.0, top, width, line)), room)
+}
+
 /// The one line that stands for `steps`: how many, and the last.
 fn folded(steps: &[String], language: &str) -> String {
     let count = steps.len().to_string();
