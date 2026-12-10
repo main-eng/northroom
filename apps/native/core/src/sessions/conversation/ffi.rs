@@ -2,6 +2,7 @@
 //! terminal, what a press on it does, and where the next thing is said. The terminal stays
 //! attached under it (`nr_terminal_*`); what is said in the message box is typed into it.
 
+use super::commands::Answers;
 use super::hit::Target;
 use super::layout::message_box;
 use super::screen::{self, Lent};
@@ -65,7 +66,7 @@ pub fn conversation_shown(
         return None;
     }
     screen::with(number, held, |shown| {
-        let showing = shown.show((width, height), wanted, working)?;
+        let showing = shown.show((width, height), wanted, working);
         let none = PartShown {
             top: 0.0,
             marks: std::ptr::null(),
@@ -127,35 +128,67 @@ pub fn conversation_message_asks() -> &'static str {
 /// The conversation goes to its end, where what was said shows once the agent has written it
 /// down. Nothing is said of only spaces. True when it was said.
 ///
-/// A command of the agent's own (`COMMAND`) is one it may answer with a list to pick from, so
-/// the session shows its terminal for it (`conversation_command`).
+/// A command of the agent's own that it answers in its terminal, with a list to pick from or
+/// a page of its own (`commands::Answers`), has the session show its terminal from then until
+/// the person next says something (`shows`).
 pub fn conversation_say(number: u64, text: &str) -> bool {
     let text = text.trim();
     if text.is_empty() || with_shown(number, |terminal| terminal.say(text)).is_none() {
         return false;
     }
-    screen::shown(number, screen::OnScreen::said);
-    if text.starts_with(COMMAND) {
+    let answers = screen::shown(number, |shown| {
+        shown.said();
+        shown.answers(text)
+    });
+    if answers.flatten() == Some(Answers::Terminal) {
         screen::commands(number);
     }
     screen::stir();
     true
 }
 
-/// What begins a command of the agent's own in what the person types to it.
-pub const COMMAND: &str = "/";
+/// The list of the agent's commands that what is typed in a message box could be, over the
+/// box (`commands`).
+pub struct Commands {
+    /// Its marks, drawn as a part's are from the column's left edge and the view's top. Lent
+    /// until the list is next asked for.
+    pub marks: PartShown,
+    /// The rows in view, from the same corner: a press in one picks its command.
+    pub rows: Vec<NrRect>,
+    /// The first command in view and the one lit, which the shell keeps and says again.
+    pub first: usize,
+    pub lit: usize,
+}
 
-/// The person began a command of the agent's own in the message box of terminal `number`: the
-/// mark that begins one is typed into its terminal, which the session shows from now until
-/// the person next says something (`shows`), so the agent lists its commands and takes the
-/// one picked as it does by itself. False when the terminal is gone.
-pub fn conversation_command(number: u64) -> bool {
-    let typed = with_shown(number, |terminal| terminal.input(COMMAND.as_bytes())).is_some();
-    if typed {
-        screen::shown(number, |shown| shown.draft.clear());
-        screen::commands(number);
-    }
-    typed
+/// The list of commands over the message box of terminal `number`, in a view `width` ×
+/// `height` whose box holds `typed` in `lines` lines, with command `lit` lit and the list
+/// scrolled from `first`. `None` while no command is being typed or none is like it.
+pub fn conversation_commands(
+    number: u64,
+    typed: &str,
+    (lit, first): (usize, usize),
+    (width, height): (f64, f64),
+    lines: usize,
+) -> Option<Commands> {
+    let bottom = message_box(width, height, lines).frame.y;
+    screen::shown(number, |shown| {
+        let menu = shown.menu(typed, lit, first, bottom)?;
+        Some(Commands {
+            marks: PartShown::of(0.0, menu.lent),
+            rows: menu.rows.iter().map(|row| rect(*row)).collect(),
+            first: menu.first,
+            lit: menu.lit,
+        })
+    })
+    .flatten()
+}
+
+/// What calls command `index` of those listed for `typed` in the message box of terminal
+/// `number`: its name after the mark that begins a command.
+pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<String> {
+    let found = screen::shown(number, |shown| shown.commands(typed))?;
+    let command = found.get(index)?;
+    Some(format!("{}{}", super::commands::BEGINS, command.name))
 }
 
 /// What is typed in the message box of terminal `number` and not said yet, kept with the

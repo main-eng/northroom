@@ -22,11 +22,11 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    COMMAND, Message, PartShown, Pressed, conversation_command, conversation_copied,
-    conversation_draft, conversation_dragged, conversation_keep_draft, conversation_message,
-    conversation_message_asks, conversation_pressed, conversation_presses, conversation_put_away,
-    conversation_released, conversation_say, conversation_select_all, conversation_shown,
-    conversation_stop,
+    Commands, Message, PartShown, Pressed, conversation_command, conversation_commands,
+    conversation_copied, conversation_draft, conversation_dragged, conversation_keep_draft,
+    conversation_message, conversation_message_asks, conversation_pressed, conversation_presses,
+    conversation_put_away, conversation_released, conversation_say, conversation_select_all,
+    conversation_shown, conversation_stop,
 };
 
 /// The conversation a terminal's screen shows, when it shows one.
@@ -36,6 +36,13 @@ pub struct Shown {
     shows: bool,
     /// The message box was given what the session's last view left typed in it.
     drafted: bool,
+    /// The list of commands over the message box: the command lit and the first in view, as
+    /// the core last said; whether Escape put the list away for what is typed now; and its
+    /// rows in the window as last drawn, none when it does not show.
+    lit: usize,
+    first: usize,
+    dismissed: bool,
+    listed: Vec<Bounds<Pixels>>,
     /// Whether the pointer is over something a press acts on.
     presses: bool,
     /// The button is held from a press on the conversation: the pointer's moves select.
@@ -114,6 +121,10 @@ impl Shown {
             scroller: Scroller::default(),
             shows: false,
             drafted: false,
+            lit: 0,
+            first: 0,
+            dismissed: false,
+            listed: Vec::new(),
             presses: false,
             selecting: false,
             room: Bounds::default(),
@@ -181,12 +192,19 @@ impl Shown {
 
     /// Says what is typed in the message box to the agent of terminal `number`, and empties
     /// the box. True when something was said.
-    pub fn say(&self, number: u64, cx: &mut App) -> bool {
+    ///
+    /// While the list of commands shows, the command lit is what is said.
+    pub fn say(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.message.read(cx).editing.content.clone();
-        let said = conversation_say(number, &typed);
+        let lit = self
+            .lists()
+            .then(|| conversation_command(number, &typed, self.lit))
+            .flatten();
+        let said = conversation_say(number, lit.as_deref().unwrap_or(&typed));
         if said {
             self.message
                 .update(cx, |field, cx| field.set_content("", cx));
+            self.typed(number, "");
         }
         said
     }
@@ -239,6 +257,7 @@ impl Shown {
             window.request_animation_frame();
         }
         self.scroller.paint_bar(window, bounds, moment);
+        self.paint_commands(number, screen, corner, window, cx);
         let pointer = if self.presses {
             CursorStyle::PointingHand
         } else {
@@ -274,8 +293,15 @@ impl Shown {
     /// The button went down: on the scrollbar, or on the conversation, where selecting begins
     /// and the message box's own selection ends. A press under the conversation, on the
     /// message box or beside it, is not the conversation's. True when what is drawn changed.
+    ///
+    /// A press on a row of the list of commands says that command.
     pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
         let (at, bounds) = (event.position, self.room);
+        if let Some(row) = self.listed_at(at) {
+            self.lit = row;
+            self.say(number, cx);
+            return true;
+        }
         if self.scroller.press(at, bounds, now()) {
             return true;
         }
@@ -317,20 +343,111 @@ impl Shown {
         conversation_put_away(number);
     }
 
-    /// What is in the message box of terminal `number` changed to `typed`. The mark that
-    /// begins a command of the agent's own, typed first, goes to the terminal, which the core
-    /// shows for it: true then, and the keys are the terminal's. Anything else is kept with
-    /// the conversation, for the view that shows the session next.
-    pub fn typed(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
-        if typed != COMMAND {
-            conversation_keep_draft(number, typed);
+    /// What is in the message box of terminal `number` changed to `typed`: it is kept with
+    /// the conversation, for the view that shows the session next, and the list of commands
+    /// starts again from its first.
+    pub fn typed(&mut self, number: u64, typed: &str) {
+        conversation_keep_draft(number, typed);
+        (self.lit, self.first, self.dismissed) = (0, 0, false);
+    }
+
+    /// Draws the list of the agent's commands that what is typed in the message box could
+    /// be, over the box of the screen at `screen`, its marks from `corner`; and keeps where
+    /// its rows are.
+    fn paint_commands(
+        &mut self,
+        number: u64,
+        screen: Bounds<Pixels>,
+        corner: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let list = self.commands(number, screen, cx);
+        // Up and Down are the list's while it shows, and the message box's own otherwise.
+        let lists = list.is_some();
+        self.message.update(cx, |field, _| field.lists = lists);
+        self.listed.clear();
+        let Some(list) = list else {
+            return;
+        };
+        (self.lit, self.first) = (list.lit, list.first);
+        let frame = Bounds {
+            origin: corner,
+            size: screen.size,
+        };
+        self.listed = list
+            .rows
+            .into_iter()
+            .map(|row| in_window(row, frame))
+            .collect();
+        paint_part(&list.marks, corner, extent(screen).1, window, cx);
+    }
+
+    /// The list of commands for what is typed in the message box now, unless Escape put it
+    /// away.
+    fn commands(&self, number: u64, screen: Bounds<Pixels>, cx: &App) -> Option<Commands> {
+        if self.dismissed {
+            return None;
+        }
+        let field = self.message.read(cx);
+        let (typed, lines) = (&field.editing.content, field.line_count());
+        let at = (self.lit, self.first);
+        conversation_commands(number, typed, at, extent(screen), lines)
+    }
+
+    /// Whether the list of commands shows over the message box.
+    pub fn lists(&self) -> bool {
+        !self.listed.is_empty()
+    }
+
+    /// Up or Down while the list of commands shows: the command lit is the one before, or
+    /// after. False when no list shows.
+    pub fn step(&mut self, down: bool) -> bool {
+        if !self.lists() {
             return false;
         }
+        self.lit = if down {
+            self.lit + 1
+        } else {
+            self.lit.saturating_sub(1)
+        };
+        true
+    }
+
+    /// Escape while the list of commands shows puts it away until something more is typed.
+    /// False when no list shows.
+    pub fn put_list_away(&mut self) -> bool {
+        let listed = self.lists();
+        self.dismissed |= listed;
+        self.listed.clear();
+        listed
+    }
+
+    /// Tab while the list of commands shows: the command lit is typed out, with room after
+    /// it for what it is given. False when no list shows.
+    pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
+        let typed = self.message.read(cx).editing.content.clone();
+        let command = self
+            .lists()
+            .then(|| conversation_command(number, &typed, self.lit))
+            .flatten();
+        let Some(command) = command else {
+            return false;
+        };
+        let command = format!("{command} ");
         self.message
-            .update(cx, |field, cx| field.set_content("", cx));
-        let commands = conversation_command(number);
-        self.shows &= !commands;
-        commands
+            .update(cx, |field, cx| field.set_content(&command, cx));
+        self.typed(number, &command);
+        true
+    }
+
+    /// The row of the list of commands at window point `at`.
+    fn listed_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let row = self
+            .listed
+            .iter()
+            .position(|row| kit::core::contains(row, at))?;
+        Some(self.first + row)
     }
 }
 

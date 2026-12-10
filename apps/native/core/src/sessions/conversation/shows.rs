@@ -4,8 +4,9 @@
 //! while its agent asks the person something, since the agent's own dialog is where that is
 //! answered. The person turns either over with the View menu's command, and what they chose
 //! holds: for the terminal, until they turn it back; for the conversation under a question,
-//! until the question is answered. A command of the agent's own, begun with `/`, is typed and
-//! picked from in the terminal, which shows until the person next says something.
+//! until the question is answered. A command of the agent's own that it answers in its
+//! terminal, with a list to pick from or a page of its own (`commands::Answers`), has the
+//! terminal show until the person next says something.
 
 /// A session's face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,9 +18,10 @@ pub enum Face {
 /// What is known of a session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Known {
-    /// Something was said in a conversation of its agent's that is read on this computer. It
-    /// is not while no agent runs in it, or one that keeps no history that can be read, or the
-    /// session runs on another computer.
+    /// Something was said in a conversation of its agent's that is read on this computer, the
+    /// one it is in or one it was in before (the agent began anew). It is not while no agent
+    /// runs in it, or one that keeps no history that can be read, or the session runs on
+    /// another computer.
     pub said: bool,
     /// Its agent asks the person for leave or an answer.
     pub asks: bool,

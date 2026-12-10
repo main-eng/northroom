@@ -7,6 +7,7 @@
 //! and what it reports about itself (`terminal::activity`) draws the window again, which stirs
 //! the thread. The thread has the window drawn again when a conversation has grown.
 
+use super::commands::{self, Listed};
 use super::layout::{column, lay_out, working_line};
 use super::readings::Read;
 use super::shows::{Chosen, Face, Known};
@@ -14,12 +15,12 @@ use super::view::View;
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{Part, Reading};
+use crate::sessions::history::{Command, Part, Reading};
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
 use crate::text::typeset;
 use crate::Relock;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
@@ -74,6 +75,16 @@ pub(super) struct Showing<'a> {
     pub offset: f64,
 }
 
+/// The list of commands over a conversation's message box, as it shows now: its marks, from
+/// the column's left edge and the view's top, the rows in view, the first of them and the
+/// one lit.
+pub(super) struct Menu<'a> {
+    pub lent: &'a Lent,
+    pub rows: Vec<crate::board::Frame>,
+    pub first: usize,
+    pub lit: usize,
+}
+
 /// One conversation on screen, in place of the terminal its session runs in.
 pub(super) struct OnScreen {
     held: Held,
@@ -83,6 +94,12 @@ pub(super) struct OnScreen {
     said: bool,
     /// How many things the person said in it, as the reading thread last saw.
     asked: usize,
+    /// The commands its agent listed in it, and which listing of the history's they are
+    /// (`Reading::commands`), as the reading thread last saw.
+    commands: Vec<Command>,
+    listed: u64,
+    /// The list of commands over the message box, lent while it shows.
+    menu: Option<Lent>,
     /// What is typed in its message box and not said yet.
     pub draft: String,
     /// The view that shows it is another than the one that last did, so where its scrollbar
@@ -112,6 +129,9 @@ impl OnScreen {
             reading: None,
             said: false,
             asked: 0,
+            commands: Vec::new(),
+            listed: 0,
+            menu: None,
             draft: String::new(),
             unplaced: false,
             view: View::led(LEAD),
@@ -165,7 +185,38 @@ impl OnScreen {
     fn put_away(mut self) -> Self {
         self.lent.clear();
         self.working = None;
+        self.menu = None;
         self
+    }
+
+    /// The commands its agent takes that what is typed in the message box could be
+    /// (`commands::matching`).
+    pub fn commands(&self, typed: &str) -> Vec<Listed> {
+        commands::matching(self.held.0, &self.commands, typed, interface_language())
+    }
+
+    /// Where its agent answers what is `said` to it, when that calls a command
+    /// (`commands::answers`).
+    pub fn answers(&self, said: &str) -> Option<commands::Answers> {
+        commands::answers(self.held.0, &self.commands, said)
+    }
+
+    /// The list of the commands that what is typed in the message box could be, over a box
+    /// whose top is `bottom` under the view's, command `lit` lit and the list scrolled from
+    /// `first` (`commands::lay_out`). Its marks are lent until it is next asked for.
+    pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu<'_>> {
+        let found = self.commands(typed);
+        let Some(menu) = commands::lay_out(&found, lit, first, self.across, bottom) else {
+            self.menu = None;
+            return None;
+        };
+        let lent = self.menu.insert(Lent::of(&menu.marks));
+        Some(Menu {
+            lent,
+            rows: menu.rows,
+            first: menu.first,
+            lit: menu.lit,
+        })
     }
 
     /// The conversation on screen again in another view: it stays where it was scrolled to
@@ -185,14 +236,9 @@ impl OnScreen {
     }
 
     /// What shows in a view `width` × `height` with the scrollbar at `wanted` (`View::show`),
-    /// and the working line while `working`. `None` until something said has been read. While
-    /// the history is being read this moment, it is what was last shown.
-    pub fn show(
-        &mut self,
-        (width, height): Room,
-        wanted: f64,
-        working: bool,
-    ) -> Option<Showing<'_>> {
+    /// and the working line while `working`: no parts until something said has been read.
+    /// While the history is being read this moment, it is what was last shown.
+    pub fn show(&mut self, (width, height): Room, wanted: f64, working: bool) -> Showing<'_> {
         let (left, across) = column(width);
         (self.left, self.across) = (left, across);
         let wanted = if std::mem::take(&mut self.unplaced) {
@@ -204,12 +250,11 @@ impl OnScreen {
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
         self.scrolls_in = height - under;
-        let reading = self.reading.clone()?;
-        if let Some(reading) = unless_read(&reading) {
-            if reading.parts().is_empty() {
-                return None;
+        let reading = self.reading.clone();
+        if let Some(reading) = reading.as_ref().and_then(unless_read) {
+            if !reading.parts().is_empty() {
+                self.lay_out(reading.parts(), (across, self.scrolls_in), wanted);
             }
-            self.lay_out(reading.parts(), (across, self.scrolls_in), wanted);
         }
         self.showing()
     }
@@ -232,21 +277,21 @@ impl OnScreen {
         }
     }
 
-    fn showing(&self) -> Option<Showing<'_>> {
+    fn showing(&self) -> Showing<'_> {
         let shown = self.view.shown();
         let parts: Vec<(f64, &Lent)> = shown
             .parts
             .iter()
             .filter_map(|at| Some((at.top, self.lent.get(&at.part)?)))
             .collect();
-        (!parts.is_empty()).then_some(Showing {
+        Showing {
             left: self.left,
             parts,
             working: self.working.as_ref(),
             view: self.scrolls_in,
             length: shown.length,
             offset: shown.offset,
-        })
+        }
     }
 }
 
@@ -287,6 +332,21 @@ fn moment((_, conversation): &Held, asked: usize) -> u64 {
     hasher.finish()
 }
 
+/// The sessions something was said in since the app started, by id. One of them is in a
+/// conversation the person takes part in from its message box, so a conversation its agent
+/// begins anew (`/clear`) shows as one from its first moment, with nothing said in it yet.
+static SPOKEN_IN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Whether something counts as said in session `id`, given whether something is `said` in
+/// the conversation its agent is in now: it does once it has in any (`SPOKEN_IN`).
+fn spoken_in(id: &str, said: bool) -> bool {
+    let mut spoken = SPOKEN_IN.relock();
+    if said && !spoken.contains(id) {
+        spoken.insert(id.to_owned());
+    }
+    said || spoken.contains(id)
+}
+
 /// What is known of session `id` for the face it shows, and the moment its conversation is
 /// at. `None` when its agent is in no conversation that is known.
 fn known(id: &str) -> Option<(Known, u64)> {
@@ -296,6 +356,7 @@ fn known(id: &str) -> Option<(Known, u64)> {
         .find(|shown| shown.held == held)
         .map(|shown| (shown.said, shown.asked));
     let (said, asked) = read.unwrap_or_default();
+    let said = spoken_in(id, said);
     Some((Known { said, asks }, moment(&held, asked)))
 }
 
@@ -329,9 +390,9 @@ pub(crate) fn flip(id: &str) -> bool {
     true
 }
 
-/// The person began a command of the agent's own in the terminal on screen as `number`: its
-/// session shows its terminal, where the agent lists and takes it, until the person next says
-/// something (`Chosen::commanding`).
+/// The person called a command of the agent's own that it answers in the terminal on screen
+/// as `number`: its session shows its terminal until the person next says something
+/// (`Chosen::commanding`).
 pub(super) fn commands(number: u64) {
     let id = app()
         .shown_terminals
@@ -358,6 +419,7 @@ pub(super) fn wanted(number: u64) -> Option<(Held, bool, bool)> {
     let (held, asks) = held_by(&id)?;
     bring_back(number, &id, &held);
     let (said, asked) = with(number, held.clone(), |shown| (shown.said, shown.asked));
+    let said = spoken_in(&id, said);
     let face = chosen(&id, asks, moment(&held, asked)).shows(Known { said, asks });
     Some((held, face == Face::Conversation, works(number)))
 }
@@ -376,13 +438,22 @@ fn on_screen() -> MutexGuard<'static, BTreeMap<u64, OnScreen>> {
 }
 
 /// Runs `action` on the conversation `held` that terminal `number` shows, put on screen when
-/// it was not: one begun for another conversation (the agent began a new one) starts over.
+/// it was not: one begun for another conversation (the agent began a new one) starts over,
+/// with the commands the same agent listed in the one before until it lists them again.
 pub(super) fn with<T>(number: u64, held: Held, action: impl FnOnce(&mut OnScreen) -> T) -> T {
     let mut all = on_screen();
-    if all.get(&number).is_some_and(|shown| shown.held != held) {
-        all.remove(&number);
-    }
-    action(all.entry(number).or_insert_with(|| OnScreen::of(held)))
+    let before = all
+        .get(&number)
+        .is_some_and(|shown| shown.held != held)
+        .then(|| all.remove(&number))
+        .flatten();
+    action(all.entry(number).or_insert_with(|| {
+        let mut shown = OnScreen::of(held);
+        if let Some(before) = before.filter(|before| before.held.0 == shown.held.0) {
+            shown.commands = before.commands;
+        }
+        shown
+    }))
 }
 
 /// Runs `action` on the conversation terminal `number` shows, when it shows one.
@@ -472,23 +543,28 @@ fn read_on() {
 
 /// True while any conversation on screen is still to be caught up again.
 fn catch_all_up() -> bool {
-    let watched: Vec<(u64, Held, Option<Read>)> = on_screen()
+    let watched: Vec<(u64, Held, Option<Read>, u64)> = on_screen()
         .iter()
-        .map(|(number, shown)| (*number, shown.held.clone(), shown.reading.clone()))
+        .map(|(number, shown)| {
+            let reading = shown.reading.clone();
+            (*number, shown.held.clone(), reading, shown.listed)
+        })
         .collect();
     let mut lively = false;
-    for (number, held, reading) in watched {
-        lively |= catch_up(number, &held, reading);
+    for (number, held, reading, listed) in watched {
+        lively |= catch_up(number, &held, reading, listed);
     }
     lively
 }
 
 /// Finds the history of the conversation `held` terminal `number` shows, when it is not found
-/// yet, and reads what was written to it since. True while it is to be caught up again.
-fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
+/// yet, and reads what was written to it since; `listed` is which of its listings of commands
+/// is kept. True while it is to be caught up again.
+fn catch_up(number: u64, held: &Held, reading: Option<Read>, listed: u64) -> bool {
     let reading = reading.or_else(|| begin(held));
     let mut grew = reading.as_ref().is_some_and(grows);
     let (said, asked) = reading.as_ref().map(says).unwrap_or_default();
+    let commands = reading.as_ref().and_then(|reading| lists(reading, listed));
     let working = works(number);
     let now = Instant::now();
     let lively = shown(number, |shown| {
@@ -498,6 +574,9 @@ fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
         // A history another view had already read grows by nothing and still says something.
         grew |= said != shown.said;
         (shown.reading, shown.said, shown.asked) = (reading, said, asked);
+        if let Some((commands, listed)) = commands {
+            (shown.commands, shown.listed) = (commands, listed);
+        }
         if working {
             shown.lively_until = now + LINGER;
         }
@@ -512,6 +591,14 @@ fn catch_up(number: u64, held: &Held, reading: Option<Read>) -> bool {
 fn begin((agent, conversation): &Held) -> Option<Read> {
     let home = PathBuf::from(std::env::var_os("HOME")?);
     app().conversations.reading(*agent, &home, conversation)
+}
+
+/// The commands the agent listed in `reading`'s history and which of its listings they are,
+/// when that is another than the one `kept`.
+fn lists(reading: &Read, kept: u64) -> Option<(Vec<Command>, u64)> {
+    let reading = reading.relock();
+    let (commands, listed) = reading.commands();
+    (listed != kept).then(|| (commands.to_vec(), listed))
 }
 
 /// Whether something is said in `reading`'s history as far as it is read, and how many things
@@ -583,9 +670,9 @@ mod tests {
         let (_home, _file, reading) = reading(&format!("{ASKED}{SAID}"));
         let mut shown = on_screen_with(&reading);
         // Found but not read yet: the terminal goes on showing.
-        assert!(shown.show((1000.0, 600.0), 0.0, false).is_none());
+        assert!(shown.show((1000.0, 600.0), 0.0, false).parts.is_empty());
         assert!(grows(&reading));
-        let showing = shown.show((1000.0, 600.0), 0.0, false).expect("shows");
+        let showing = shown.show((1000.0, 600.0), 0.0, false);
         // 720 wide in the middle of 1000.
         assert_eq!(showing.left, 140.0);
         assert_eq!(showing.parts.len(), 2);
@@ -597,7 +684,7 @@ mod tests {
         assert!(!marks.marks().is_empty());
 
         // A narrow view keeps its room at the sides.
-        let showing = shown.show((300.0, 600.0), 0.0, false).expect("shows");
+        let showing = shown.show((300.0, 600.0), 0.0, false);
         assert_eq!(showing.left, 24.0);
     }
 
@@ -608,11 +695,11 @@ mod tests {
         assert!(grows(&reading));
         let mut shown = on_screen_with(&reading);
         let length = |showing: &Showing| (showing.length, showing.offset);
-        let resting = shown.show((1000.0, 300.0), 0.0, false).expect("shows");
+        let resting = shown.show((1000.0, 300.0), 0.0, false);
         let (whole, offset) = length(&resting);
         assert_eq!(offset, whole - 300.0);
         // Working: the view is that much shorter and still at the end, the line under it.
-        let working = shown.show((1000.0, 300.0), offset, true).expect("shows");
+        let working = shown.show((1000.0, 300.0), offset, true);
         assert!(working.working.is_some());
         let (_, lower) = length(&working);
         assert!(lower > offset && lower < offset + 40.0, "{lower} {offset}");
@@ -623,14 +710,10 @@ mod tests {
         let (_home, _file, reading) = reading(&format!("{ASKED}{SAID}"));
         assert!(grows(&reading));
         let mut shown = on_screen_with(&reading);
-        let before = shown
-            .show((1000.0, 600.0), 0.0, false)
-            .map(|showing| showing.parts.len());
+        let before = shown.show((1000.0, 600.0), 0.0, false).parts.len();
         let held = reading.relock();
-        let during = shown
-            .show((1000.0, 600.0), 0.0, false)
-            .map(|showing| showing.parts.len());
+        let during = shown.show((1000.0, 600.0), 0.0, false).parts.len();
         drop(held);
-        assert_eq!((before, during), (Some(2), Some(2)));
+        assert_eq!((before, during), (2, 2));
     }
 }

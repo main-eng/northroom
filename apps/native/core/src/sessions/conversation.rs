@@ -8,6 +8,7 @@
 //! The session is still a terminal (ADR-0005): nothing here starts or drives an agent, and a
 //! session whose agent keeps no history that can be read shows its terminal as before.
 
+pub mod commands;
 pub mod ffi;
 pub mod hit;
 pub mod layout;

@@ -86,8 +86,25 @@ fn weight(parts: &[Part]) -> usize {
     parts.iter().map(Part::weight).sum()
 }
 
-/// Reads one line of an agent's history into the parts so far.
-type Reader = fn(&serde_json::Value, &mut Vec<Part>);
+/// A command of the agent's own that the person calls by its name, as the agent lists it in
+/// its history: its name without the mark that begins one, and what the agent says it is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub name: String,
+    pub about: String,
+}
+
+/// What is read of a history: what was said in it, and the commands the agent listed.
+#[derive(Default)]
+struct Held {
+    parts: Vec<Part>,
+    commands: Vec<Command>,
+    /// How many times the agent listed commands, so who keeps the list knows it is another.
+    listed: u64,
+}
+
+/// Reads one line of an agent's history into what is read so far.
+type Reader = fn(&serde_json::Value, &mut Held);
 
 /// A session's history as far as it has been read. The file only grows, so reading again
 /// (`catch_up`) takes up where the last reading stopped.
@@ -96,7 +113,7 @@ pub struct Reading {
     reader: Reader,
     /// The bytes read so far, up to the end of the last whole line.
     read: u64,
-    parts: Vec<Part>,
+    held: Held,
 }
 
 impl Reading {
@@ -115,7 +132,7 @@ impl Reading {
             path,
             reader,
             read: 0,
-            parts: Vec::new(),
+            held: Held::default(),
         })
     }
 
@@ -128,7 +145,10 @@ impl Reading {
         let length = file.metadata().map_or(0, |details| details.len());
         if length < self.read {
             self.read = 0;
-            self.parts.clear();
+            self.held = Held {
+                listed: self.held.listed + 1,
+                ..Held::default()
+            };
         }
         // A history too long to read is read from where its last part begins, the line cut at
         // that point left out.
@@ -150,14 +170,20 @@ impl Reading {
     fn read_lines(&mut self, lines: &[u8]) {
         for line in lines.split(|byte| *byte == b'\n') {
             if let Ok(line) = serde_json::from_slice::<serde_json::Value>(line) {
-                (self.reader)(&line, &mut self.parts);
+                (self.reader)(&line, &mut self.held);
             }
         }
         self.read += lines.len() as u64;
     }
 
     pub fn parts(&self) -> &[Part] {
-        &self.parts
+        &self.held.parts
+    }
+
+    /// The commands the agent listed, in its order, and how many times it has listed any: a
+    /// list kept from before is this one while the number is the same.
+    pub fn commands(&self) -> (&[Command], u64) {
+        (&self.held.commands, self.held.listed)
     }
 }
 
@@ -252,8 +278,13 @@ fn flagged(line: &serde_json::Value, flag: &str) -> bool {
 /// is text; the same kind of line carries what a tool answered and what Claude Code told the
 /// agent itself, which are not the person's words. An `assistant` line holds blocks: `text` is
 /// what the agent said, `tool_use` a step, and its thinking is left out.
-fn claude_line(line: &serde_json::Value, parts: &mut Vec<Part>) {
+fn claude_line(line: &serde_json::Value, held: &mut Held) {
     use serde_json::Value;
+    if line.get("type").and_then(Value::as_str) == Some("attachment") {
+        claude_listing(line, held);
+        return;
+    }
+    let parts = &mut held.parts;
     // An agent another agent started, a note Claude Code wrote itself, and its summary of
     // earlier turns.
     if ["isSidechain", "isMeta", "isCompactSummary"]
@@ -278,6 +309,73 @@ fn claude_line(line: &serde_json::Value, parts: &mut Vec<Part>) {
         }
         _ => {}
     }
+}
+
+/// How much of what a command is for is kept.
+const ABOUT_MOST_CHARS: usize = 240;
+
+/// A line in which Claude Code lists the skills the person can call by name
+/// (`attachment.type` is `skill_listing`): `names`, and `content` with a line for each, its
+/// name then what it is for, which may run on over more lines. The first such line of a
+/// conversation lists them all (`isInitial`); a later one lists those added or changed.
+fn claude_listing(line: &serde_json::Value, held: &mut Held) {
+    use serde_json::Value;
+    let Some(listing) = line.get("attachment") else {
+        return;
+    };
+    if kind_of(listing) != Some("skill_listing") {
+        return;
+    }
+    let names: Vec<&str> = listing
+        .get("names")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let content = listing.get("content").and_then(Value::as_str).unwrap_or("");
+    if flagged(listing, "isInitial") {
+        held.commands.clear();
+    }
+    held.listed += 1;
+    for (name, about) in listed(&names, content) {
+        let about = crate::sessions::shortened(about.trim(), ABOUT_MOST_CHARS);
+        match held.commands.iter_mut().find(|known| known.name == name) {
+            Some(known) => known.about = about,
+            None => held.commands.push(Command {
+                name: name.to_owned(),
+                about,
+            }),
+        }
+    }
+}
+
+/// Each of `names` with what `content` says it is for: the line that begins with its name,
+/// and the lines after it up to the next name's. A name `content` has no line for has nothing.
+fn listed<'a>(names: &[&'a str], content: &str) -> Vec<(&'a str, String)> {
+    let mut found: Vec<(&'a str, String)> = Vec::new();
+    for line in content.lines() {
+        let named = line.strip_prefix("- ").and_then(|rest| {
+            names
+                .iter()
+                .filter_map(|name| Some((*name, rest.strip_prefix(name)?.strip_prefix(": ")?)))
+                .max_by_key(|(name, _)| name.len())
+        });
+        match (named, found.last_mut()) {
+            (Some((name, about)), _) => found.push((name, about.to_owned())),
+            (None, Some((_, about))) => {
+                about.push(' ');
+                about.push_str(line.trim());
+            }
+            (None, None) => {}
+        }
+    }
+    for name in names {
+        if !found.iter().any(|(known, _)| known == name) {
+            found.push((name, String::new()));
+        }
+    }
+    found
 }
 
 /// What kind of block of a line's content `block` is.
@@ -408,6 +506,37 @@ mod tests {
                 said_part("Sorted 41.\n\n- 38 matched"),
             ]
         );
+    }
+
+    #[test]
+    fn the_commands_the_agent_lists_are_kept_by_name_with_what_each_is_for() {
+        let (home, _file) = home(&[
+            r#"{"type":"attachment","attachment":{"type":"skill_listing","isInitial":true,"names":["review","code-review:code-review","plain"],"content":"- review: Review the diff.\n  It reads every file.\n- code-review:code-review: Review a pull request"}}"#,
+            r#"{"type":"user","message":{"content":"Sort the receipts"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"skill_listing","isInitial":false,"names":["review","deploy"],"content":"- review: Review it again\n- deploy: Ship it"}}"#,
+            r#"{"type":"attachment","attachment":{"type":"date","content":"- review: not a listing"}}"#,
+        ]);
+        let mut reading = Reading::of(Agent::Claude, home.path(), ID).expect("a history");
+        reading.catch_up();
+        let (commands, listed) = reading.commands();
+        let shown: Vec<(&str, &str)> = commands
+            .iter()
+            .map(|command| (command.name.as_str(), command.about.as_str()))
+            .collect();
+        // In the agent's order; one listed again says what it is for now; a name with a colon
+        // in it is told from its own words; one with no line has no words.
+        assert_eq!(
+            shown,
+            [
+                ("review", "Review it again"),
+                ("code-review:code-review", "Review a pull request"),
+                ("plain", ""),
+                ("deploy", "Ship it"),
+            ]
+        );
+        assert_eq!(listed, 2);
+        // A listing is nothing said.
+        assert_eq!(reading.parts(), [you("Sort the receipts")]);
     }
 
     #[test]

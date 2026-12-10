@@ -25,8 +25,8 @@ use gpui::{
     UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px, size,
 };
 use kit::controls::input::{
-    Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Field,
-    SelectAll as FieldSelectAll,
+    Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Down as FieldDown, Field,
+    SelectAll as FieldSelectAll, Up as FieldUp,
 };
 use kit::lists::chip;
 use kit::nr::*;
@@ -267,29 +267,46 @@ impl Terminal {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match key {
-            FieldKey::Return => {
-                if self.conversation.say(self.shown, cx) {
-                    cx.notify();
+        let changed = match key {
+            FieldKey::Return => self.conversation.say(self.shown, cx),
+            // Escape puts the list of commands away, and with none goes to the agent.
+            FieldKey::Escape => {
+                let listed = self.conversation.put_list_away();
+                if !listed {
+                    conversation::Shown::stop(self.shown);
                 }
+                listed
             }
-            FieldKey::Escape => conversation::Shown::stop(self.shown),
-            FieldKey::Tab | FieldKey::BackTab => {}
+            FieldKey::Tab => self.conversation.complete(self.shown, cx),
+            FieldKey::BackTab => false,
+        };
+        if changed {
+            cx.notify();
         }
     }
 
-    /// What is typed in the message box changed. A command of the agent's own is typed in its
-    /// terminal, where the agent lists its commands: the keys go there now, so what is typed
-    /// next is the rest of the command.
+    /// What is typed in the message box changed: the list of commands over it follows.
     fn message_typed(
         &mut self,
         _: &gpui::Entity<Field>,
         typed: &FieldTyped,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.conversation.typed(self.shown, &typed.0, cx) {
-            window.focus(&self.focus, cx);
+        self.conversation.typed(self.shown, &typed.0);
+        cx.notify();
+    }
+
+    /// Up while the list of commands shows over the message box lights the command before.
+    fn list_up(&mut self, _: &FieldUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.conversation.step(false) {
+            cx.notify();
+        }
+    }
+
+    /// Down while the list of commands shows lights the command after.
+    fn list_down(&mut self, _: &FieldDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.conversation.step(true) {
             cx.notify();
         }
     }
@@ -1019,6 +1036,8 @@ impl Render for Terminal {
                 screen
                     .on_action(cx.listener(Self::copy_said))
                     .on_action(cx.listener(Self::select_said))
+                    .on_action(cx.listener(Self::list_up))
+                    .on_action(cx.listener(Self::list_down))
             })
             .child(
                 canvas(
