@@ -23,8 +23,11 @@ const STEPS_MOST: usize = 200;
 /// longest message.
 pub const PARTS_MOST: usize = 100;
 const ANSWER_MOST_BYTES: usize = 1024 * 1024;
-/// The most of a history's end read at once. One longer than this keeps its newest part.
+/// The most of a history's end read. One longer than this keeps its newest part.
 const READ_MOST_BYTES: u64 = 256 * 1024 * 1024;
+/// The most of a history held in memory at once, but for a line longer than it: a history is
+/// read a piece at a time, each ending with a whole line.
+const PIECE_BYTES: u64 = 4 * 1024 * 1024;
 
 /// One part of a conversation, in the order it happened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -127,29 +130,57 @@ impl Reading {
             self.read = 0;
             self.parts.clear();
         }
-        // A history too long to read at once is read from where its last part begins, the
-        // line cut at that point left out.
+        // A history too long to read is read from where its last part begins, the line cut at
+        // that point left out.
         let skipped = (length - self.read).saturating_sub(READ_MOST_BYTES);
-        let from = self.read + skipped;
-        let mut bytes = Vec::new();
-        if file.seek(SeekFrom::Start(from)).is_err() || file.read_to_end(&mut bytes).is_err() {
-            return;
+        if skipped > 0 {
+            let from = self.read + skipped;
+            let cut = whole_lines(&mut file, from, PIECE_BYTES);
+            let Some(end) = cut.and_then(|cut| cut.iter().position(|byte| *byte == b'\n')) else {
+                return;
+            };
+            self.read = from + end as u64 + 1;
         }
-        // The last line may be half written: it is read once its end is.
-        let Some(whole) = bytes.iter().rposition(|byte| *byte == b'\n') else {
-            return;
-        };
-        let lines = bytes[..whole].split(|byte| *byte == b'\n');
-        for line in lines.skip(usize::from(skipped > 0)) {
+        while let Some(lines) = whole_lines(&mut file, self.read, PIECE_BYTES) {
+            self.read_lines(&lines);
+        }
+    }
+
+    /// Reads `lines`, the whole lines that follow what was read, into the parts.
+    fn read_lines(&mut self, lines: &[u8]) {
+        for line in lines.split(|byte| *byte == b'\n') {
             if let Ok(line) = serde_json::from_slice::<serde_json::Value>(line) {
                 (self.reader)(&line, &mut self.parts);
             }
         }
-        self.read = from + whole as u64 + 1;
+        self.read += lines.len() as u64;
     }
 
     pub fn parts(&self) -> &[Part] {
         &self.parts
+    }
+}
+
+/// The whole lines of `file` from byte `from` on, the last one's end included: about `piece`
+/// bytes of them, or one line however long when it is longer than that. `None` when no whole
+/// line is there: at the file's end, where the last line may be half written and is read once
+/// its end is, or when the file can't be read.
+fn whole_lines(file: &mut fs::File, from: u64, piece: u64) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    let mut more = piece;
+    loop {
+        let had = bytes.len();
+        let got = file.by_ref().take(more).read_to_end(&mut bytes).ok()? as u64;
+        if let Some(end) = bytes[had..].iter().rposition(|byte| *byte == b'\n') {
+            bytes.truncate(had + end + 1);
+            return Some(bytes);
+        }
+        if got < more {
+            return None;
+        }
+        // A line longer than what was read: twice as much is tried.
+        more = bytes.len() as u64;
     }
 }
 
@@ -434,6 +465,36 @@ mod tests {
         fs::write(&file, format!("{ANSWERED}\n")).expect("anew");
         reading.catch_up();
         assert_eq!(reading.parts(), [said_part("Sorted 41.\n\n- 38 matched")]);
+    }
+
+    #[test]
+    fn a_history_is_read_a_piece_at_a_time_each_ending_with_a_whole_line() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("lines");
+        let lines = |text: &str, from, piece| {
+            fs::write(&path, text).expect("lines");
+            let mut file = fs::File::open(&path).expect("open");
+            whole_lines(&mut file, from, piece).map(|bytes| String::from_utf8(bytes).expect("text"))
+        };
+        // A piece ends with the last whole line in it, and the next takes up after it.
+        assert_eq!(lines("ab\ncd\nef", 0, 4).as_deref(), Some("ab\n"));
+        assert_eq!(lines("ab\ncd\nef", 3, 4).as_deref(), Some("cd\n"));
+        // A last line with no end yet is not read, and nothing is past the file's end.
+        assert_eq!(lines("ab\ncd\nef", 6, 4), None);
+        assert_eq!(lines("ab\ncd\nef", 8, 4), None);
+        // A line longer than a piece is read whole, with the whole lines read along with it.
+        assert_eq!(
+            lines("abcdefgh\nij\nk", 0, 2).as_deref(),
+            Some("abcdefgh\nij\n")
+        );
+
+        // So a history with such a line in it reads as it would have in one go.
+        let long = format!(
+            r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","content":"{}"}}]}}}}"#,
+            "x".repeat(PIECE_BYTES as usize + 1)
+        );
+        assert_eq!(read(&[ASKED, &long, ANSWERED]), read(&[ASKED, ANSWERED]));
+        assert_eq!(read(&[ASKED, ANSWERED]).len(), 2);
     }
 
     #[test]

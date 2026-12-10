@@ -14,14 +14,13 @@ use crate::remote::protocol::{Item, Listing, Piece, Pressed, Stamp, Tell, Wrote}
 use crate::remote::screen::Screen;
 use crate::remote::service::{Desk, Ends, Out, Said, Service, Sink};
 use crate::remote::tables::{Head, Row};
-use crate::sessions::history::{Part, Reading, Which};
+use crate::sessions::history::{Part, Which};
 use crate::sessions::Running;
 use crate::sheets::layout::Table;
 use crate::terminal::cells::GridSize;
 use crate::terminal::input::Modifiers;
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -80,12 +79,7 @@ struct AppDesk {
     opened: Mutex<Option<Opened>>,
     picture: Mutex<Option<PictureRead>>,
     table: Mutex<Option<TableRead>>,
-    /// The histories devices have asked for, by conversation, each as far as it was read.
-    histories: Mutex<HashMap<String, Reading>>,
 }
-
-/// The most histories kept read. Past it they are all let go, and read again when asked for.
-const HISTORIES_KEPT: usize = 16;
 
 /// The path of the drive's file `file`.
 fn path_of(file: &str) -> Option<PathBuf> {
@@ -358,16 +352,11 @@ impl Desk for AppDesk {
             (terminal.conversation(), terminal.said())
         };
         let read = held.and_then(|(agent, conversation)| {
-            let mut histories = self.histories.relock();
-            if !histories.contains_key(&conversation) {
-                let home = PathBuf::from(std::env::var_os("HOME")?);
-                let reading = Reading::of(agent, &home, &conversation)?;
-                if histories.len() >= HISTORIES_KEPT {
-                    histories.clear();
-                }
-                histories.insert(conversation.clone(), reading);
-            }
-            let reading = histories.get_mut(&conversation)?;
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            let reading = crate::app()
+                .conversations
+                .reading(agent, &home, &conversation)?;
+            let mut reading = reading.relock();
             reading.catch_up();
             let (from, parts) = crate::sessions::history::windowed(reading.parts(), window);
             (!reading.parts().is_empty()).then(|| Said {

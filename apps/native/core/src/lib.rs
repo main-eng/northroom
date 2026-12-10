@@ -81,6 +81,8 @@ pub(crate) struct App {
     pub shown_terminals: Mutex<crate::terminal::screen::Shown>,
     /// Each session's state as of the last "waiting" notification.
     pub session_watch: Mutex<sessions::Watch>,
+    /// The conversations read from their agents' histories (`sessions::history`).
+    pub conversations: sessions::conversations::Conversations,
     /// The command each session not yet started runs when it starts, by the session's id
     /// (`ffi::run_at_start`).
     pub run_at_start: Mutex<std::collections::HashMap<String, String>>,
@@ -166,6 +168,7 @@ pub(crate) fn start() {
         preview: Mutex::new(None),
         sessions: Mutex::new(std::collections::HashMap::new()),
         session_watch: Mutex::new(sessions::Watch::default()),
+        conversations: sessions::conversations::Conversations::default(),
         run_at_start: Mutex::new(std::collections::HashMap::new()),
         shown_terminals: Mutex::new(crate::terminal::screen::Shown::default()),
         columns: Mutex::new(None),

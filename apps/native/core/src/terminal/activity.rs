@@ -242,6 +242,16 @@ pub struct Changes {
     pub said: Option<String>,
 }
 
+impl Changes {
+    /// What the chunk reported apart from a title, and `None` when that is nothing. The
+    /// emulator supplies titles whole, where a chunk may end in the middle of one. Each other
+    /// report counts by itself: what an agent asks or said can come in a chunk of its own.
+    pub fn but_the_title(mut self) -> Option<Self> {
+        self.title = None;
+        (self != Self::default()).then_some(self)
+    }
+}
+
 /// What a session that needs the person asks them, as its program reported it. Every text is
 /// one line without control characters, at most `ASKED_MAX_CHARS` long, and not empty unless
 /// said otherwise.
@@ -657,11 +667,21 @@ impl Session {
         self.said.as_deref()
     }
 
+    /// Keeps the conversation `changes` says the agent is in. Another one than it was in
+    /// (`/clear`, `/resume`) leaves behind what it said last in the one it left.
+    fn hear_conversation(&mut self, changes: &Changes) {
+        let Some(id) = &changes.conversation else {
+            return;
+        };
+        if self.conversation.as_ref().is_some_and(|held| held != id) {
+            self.said = None;
+        }
+        self.conversation = Some(id.clone());
+    }
+
     /// Applies the conversation, title and activity `changes` reports.
     fn observe_activity(&mut self, changes: &Changes, watched: bool) {
-        if let Some(id) = &changes.conversation {
-            self.conversation = Some(id.clone());
-        }
+        self.hear_conversation(changes);
         if let Some(folder) = &changes.conversation_folder {
             self.conversation_folder = Some(folder.clone());
         }
@@ -1394,9 +1414,49 @@ mod tests {
         assert!(session.said().is_some_and(|said| said.starts_with('x')));
         hear(&mut session, "said=Done");
         assert_eq!(session.said(), Some("Done"));
+        // It is kept while the agent stays in its conversation, and left behind in the one it
+        // leaves for another (/clear).
+        hear(&mut session, "session=3f2a-c91");
+        hear(&mut session, "session=3f2a-c91");
+        assert_eq!(session.said(), Some("Done"));
+        hear(&mut session, "session=77b0");
+        assert_eq!(session.said(), None);
+        hear(&mut session, "said=Done again");
         // Another agent starts without it.
         session.runs(None, false);
         assert_eq!(session.said(), None);
+    }
+
+    #[test]
+    fn every_report_but_a_title_is_heard_by_itself() {
+        let question = Asked::Question("Which one?".to_owned());
+        let asked = Changes {
+            asked: Some(question.clone()),
+            ..Changes::default()
+        };
+        assert_eq!(
+            asked.but_the_title().and_then(|kept| kept.asked),
+            Some(question)
+        );
+        let said = Changes {
+            said: Some("Done".to_owned()),
+            ..Changes::default()
+        };
+        assert!(said.but_the_title().is_some());
+        // A title is the emulator's to supply, so one alone is nothing and one with a report
+        // is the report.
+        assert_eq!(titled("building").but_the_title(), None);
+        let both = Changes {
+            activity: Some(Activity::Working),
+            ..titled("building")
+        };
+        assert_eq!(
+            both.but_the_title(),
+            Some(Changes {
+                activity: Some(Activity::Working),
+                ..Changes::default()
+            })
+        );
     }
 
     #[test]

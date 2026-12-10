@@ -713,19 +713,12 @@ impl TappedPty {
 
     /// Reads what the program reports about itself in `output` and tells the session.
     fn tap(&mut self, output: &[u8]) {
-        let mut changes = self
+        let changes = self
             .shared
             .signals
             .relock()
             .observe(&String::from_utf8_lossy(output));
-        // The emulator supplies complete titles; a chunk here may end mid-title.
-        changes.title = None;
-        if changes.notification.is_some()
-            || changes.activity.is_some()
-            || changes.conversation.is_some()
-            || changes.opened.is_some()
-            || changes.conversation_folder.is_some()
-        {
+        if let Some(changes) = changes.but_the_title() {
             self.shared.heard(&changes);
         }
     }
