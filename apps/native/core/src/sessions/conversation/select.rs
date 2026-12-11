@@ -417,11 +417,11 @@ pub fn copied(parts: &[Part], selected: &Selected, lay: &mut dyn FnMut(usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::conversation::layout::lay_out;
+    use crate::sessions::conversation::layout::{lay_out, Opened};
     use crate::text::typeset::measure;
 
     fn laid(part: &Part) -> Laid {
-        lay_out(part, true, 600.0, "en", &mut measure)
+        lay_out(part, &Opened::plainly(true), 600.0, "en", &mut measure)
     }
 
     fn said(text: &str) -> Part {
@@ -492,6 +492,7 @@ mod tests {
         let none = Laid {
             marks: Vec::new(),
             links: Vec::new(),
+            steps: Vec::new(),
             height: 0.0,
         };
         assert_eq!(place_at(0, &none, 0.0, 0.0), None);

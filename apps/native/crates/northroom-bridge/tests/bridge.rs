@@ -135,6 +135,46 @@ fn said(lines: &[Value]) -> String {
 }
 
 #[test]
+fn questions_are_answered_through_the_bridge_and_the_session_is_named() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+
+    bridge.say("a question, and a title for this", &[]);
+    // What the agent calls the conversation is the terminal's title.
+    assert_eq!(bridge.reported("\u{1b}]2;"), "Painting the wall");
+    assert_eq!(
+        bridge.reported("question="),
+        "Please answer the following questions."
+    );
+    bridge.reported("activity=needs-you");
+    bridge.order(&Order::Reply {
+        request: json!(901),
+        content: Some(json!({ "question_0": "Ochre", "question_1": ["Hall"] })),
+    });
+    bridge.reported("activity=working");
+    assert!(bridge.reported("said=").contains("Ochre"));
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let asked = lines
+        .iter()
+        .find(|line| line.pointer("/got/method") == Some(&json!("elicitation/create")));
+    assert!(asked.is_some(), "the questions are kept");
+    let answered = lines.iter().find_map(|line| {
+        line.pointer("/sent/result")
+            .filter(|result| result.get("action").is_some())
+    });
+    assert_eq!(
+        answered,
+        Some(&json!({ "action": "accept",
+            "content": { "question_0": "Ochre", "question_1": ["Hall"] } }))
+    );
+}
+
+#[test]
 fn a_conversation_goes_through_the_bridge_and_is_kept() {
     let kept = kept();
     let mut bridge = Running::start(kept.path(), &["stand-in"]);

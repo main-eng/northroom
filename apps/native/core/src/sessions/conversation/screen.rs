@@ -11,14 +11,16 @@
 //! and what it reports of the session (`terminal::activity`) draws the window again, which
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
-use super::commands::{self, Listed};
-use super::layout::{attached_row, column, lay_out, working_line};
+use super::commands::{self, Listed, Lists};
+use super::layout::{attached_row, column, lay_out, working_line, Opened};
+use super::mentions;
+use super::questions::{Answering, Picked};
 use super::readings::Read;
-use super::view::View;
+use super::view::{Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{Ask, Live, Part, Reading};
+use crate::sessions::history::{Live, Part, Reading, Wants};
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
 use crate::text::typeset;
@@ -96,6 +98,15 @@ pub(super) struct OnScreen {
     reading: Option<Read>,
     /// What its agent offers and asks (`Reading::live`), as the reading thread last saw.
     live: Live,
+    /// The questions it asks, as far as the person has answered them.
+    answering: Answering,
+    /// How many changes to parts already read (`Reading::changed_since`) the view has taken
+    /// in.
+    changes_seen: usize,
+    /// The folder its session was started in, once a file was named in its message box,
+    /// and the folder last listed for one, with what is in it.
+    folder: Option<std::path::PathBuf>,
+    listed: Option<(std::path::PathBuf, Vec<mentions::Entry>)>,
     /// The list over the message box, lent while it shows.
     menu: Option<Lent>,
     /// The files that go with the next thing said, by their paths, and the row that names
@@ -130,6 +141,10 @@ impl OnScreen {
             held,
             reading: None,
             live: Live::default(),
+            answering: Answering::default(),
+            changes_seen: 0,
+            folder: None,
+            listed: None,
             menu: None,
             attached: Vec::new(),
             row: None,
@@ -153,6 +168,12 @@ impl OnScreen {
         Some(action(reading.parts()))
     }
 
+    /// The step the agent asks leave for now, by its part and its place among the part's
+    /// steps: what it holds shows while it is asked about.
+    fn asked_step(&self) -> Option<(usize, usize)> {
+        self.live.asks.first().and_then(|asks| asks.step)
+    }
+
     /// The column's left edge as last shown.
     pub fn left(&self) -> f64 {
         self.left
@@ -173,12 +194,14 @@ impl OnScreen {
     /// moment.
     pub fn copied(&self) -> Option<String> {
         let language = interface_language();
-        let across = self.across;
-        let copied = self.with_parts(|parts| {
-            self.view.copied(parts, &mut |_, part, open| {
-                lay_out(part, open, across, language, &mut typeset::measure)
-            })
-        })?;
+        let (across, asked) = (self.across, self.asked_step());
+        let reading = unless_read(self.reading.as_ref()?)?;
+        let copied = self
+            .view
+            .copied(reading.parts(), &mut |at, part, unfolded| {
+                let opened = opened(&reading, at, unfolded, asked);
+                lay_out(part, &opened, across, language, &mut typeset::measure)
+            });
         (!copied.is_empty()).then_some(copied)
     }
 
@@ -215,15 +238,102 @@ impl OnScreen {
         self.row.insert(Lent::of(&marks))
     }
 
-    /// What the agent takes by name that what is typed in the message box could be
-    /// (`commands::matching`).
-    pub fn commands(&self, typed: &str) -> Vec<Listed> {
-        commands::matching(&self.live, typed)
+    /// What the list offers for what is typed in the message box: what the agent takes by
+    /// name that it could be (`commands::matching`), else the files it could name
+    /// (`mentions`), with where in `typed` the name begins.
+    pub fn offers(&mut self, typed: &str) -> (Vec<Listed>, Option<usize>) {
+        if commands::being_typed(typed).is_some() {
+            return (commands::matching(&self.live, typed), None);
+        }
+        let Some((at, path)) = mentions::being_typed(typed) else {
+            return (Vec::new(), None);
+        };
+        (self.files(path), Some(at))
     }
 
-    /// What the agent asks leave for and the person has not answered, the first of them.
-    pub fn asks(&self) -> Option<&Ask> {
-        self.live.asks.first()
+    /// Whether the folder files are named from is still to be told (`named_from`).
+    pub fn names_from_nowhere(&self) -> bool {
+        self.folder.is_none()
+    }
+
+    /// Files named in the message box are looked for from `folder`, which the session was
+    /// started in.
+    pub fn named_from(&mut self, folder: std::path::PathBuf) {
+        self.folder = Some(folder);
+    }
+
+    /// The files and folders the `path` being typed could name. The folder it is among is
+    /// listed once, and again when the path is among another.
+    fn files(&mut self, path: &str) -> Vec<Listed> {
+        let Some(folder) = &self.folder else {
+            return Vec::new();
+        };
+        let (among, _) = mentions::among(folder, path);
+        if self
+            .listed
+            .as_ref()
+            .is_none_or(|(listed, _)| *listed != among)
+        {
+            let entries = mentions::entries(&among);
+            self.listed = Some((among, entries));
+        }
+        let entries = self.listed.as_ref().map(|(_, entries)| entries.as_slice());
+        mentions::matching(entries.unwrap_or(&[]), path)
+    }
+
+    /// Answers what the agent asks with row `index` of those the list shows for it while
+    /// `typed` is in the message box: what picking it did, and the order that tells the
+    /// bridge, once there is an answer to tell. Leave is answered by the choice picked; a
+    /// question by the answer picked, and the agent is told once the last one has an answer
+    /// (`questions`).
+    pub fn answer(&mut self, index: usize, typed: &str) -> (Picked, Option<Order>) {
+        let Some(asks) = self.live.asks.first() else {
+            return (Picked::Nothing, None);
+        };
+        let request = asks.request.clone();
+        match &asks.wants {
+            Wants::Leave(choices) => {
+                let Some(choice) = choices.get(index) else {
+                    return (Picked::Nothing, None);
+                };
+                let option = Some(choice.id.clone());
+                let order = Order::Answer { request, option };
+                (Picked::Next { in_words: false }, Some(order))
+            }
+            Wants::Answers(questions) => {
+                match self
+                    .answering
+                    .pick(&request, questions, index, typed.trim())
+                {
+                    Picked::Done { answers, in_words } => {
+                        let content = Some(answers);
+                        let order = Order::Reply { request, content };
+                        (Picked::Next { in_words }, Some(order))
+                    }
+                    picked => (picked, None),
+                }
+            }
+        }
+    }
+
+    /// Takes in what the agent offers and asks now. The step it asked leave for, and the
+    /// one it asks leave for now, are laid out again: what such a step holds shows while it
+    /// is asked about.
+    fn offered(&mut self, live: Live) {
+        let was = self.asked_step();
+        self.live = live;
+        for (part, _) in was.into_iter().chain(self.asked_step()) {
+            self.view.forget(part);
+        }
+    }
+
+    /// Takes in that the parts at `changed` are other than when they were laid out, which
+    /// makes `told` changes in all.
+    fn revised(&mut self, changed: &[usize], told: usize) {
+        for part in changed {
+            self.view.forget(*part);
+        }
+        self.changes_seen = told;
     }
 
     /// What the app orders the bridge when the person says `text`: an earlier conversation
@@ -253,11 +363,40 @@ impl OnScreen {
     pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu<'_>> {
         let commanding = commands::being_typed(typed).is_some();
         let asks = self.live.asks.first().filter(|_| !commanding);
-        let found = asks.map_or_else(|| self.commands(typed), commands::choices);
-        let heading = asks.map(|asks| asks.title.as_str());
-        let asked = asks.is_some();
-        let Some(menu) = commands::lay_out(&found, heading, (lit, first), self.across, bottom)
-        else {
+        // The folder a file's name is among is listed anew each time one begins.
+        if mentions::being_typed(typed).is_none() {
+            self.listed = None;
+        }
+        let (asked, found) = match asks.map(|asks| (asks, &asks.wants)) {
+            None => (None, None),
+            Some((asks, Wants::Leave(choices))) => {
+                let asked = Some(asks.title.clone());
+                (Some(asked), Some(commands::choices(choices)))
+            }
+            Some((asks, Wants::Answers(questions))) => {
+                let listed = self
+                    .answering
+                    .listed(&asks.request, questions, typed.trim());
+                // The questions are under what they are about, each asked in its row there.
+                let (asked, found) = listed.unzip();
+                (
+                    Some(asked.flatten().or_else(|| Some(asks.title.clone()))),
+                    found,
+                )
+            }
+        };
+        let lists = match &asked {
+            Some(asked) => Lists::Answers(asked.as_deref().filter(|asked| !asked.is_empty())),
+            None => Lists::Commands,
+        };
+        let found = match asked {
+            Some(_) => found,
+            None => Some(self.offers(typed).0),
+        };
+        let asked = asked.is_some();
+        let laid = found
+            .and_then(|found| commands::lay_out(&found, lists, (lit, first), self.across, bottom));
+        let Some(menu) = laid else {
             self.menu = None;
             return None;
         };
@@ -306,20 +445,24 @@ impl OnScreen {
         let reading = self.reading.clone();
         if let Some(reading) = reading.as_ref().and_then(unless_read) {
             if !reading.parts().is_empty() {
-                self.lay_out(reading.parts(), (across, self.scrolls_in), wanted);
+                self.lay_out(&reading, (across, self.scrolls_in), wanted);
             }
         }
         self.showing()
     }
 
-    /// Has the view show `parts`, and lends the marks of the parts that are in it.
-    fn lay_out(&mut self, parts: &[Part], room: Room, wanted: f64) {
+    /// Has the view show the parts of `reading`, and lends the marks of the parts that are
+    /// in it.
+    fn lay_out(&mut self, reading: &Reading, room: Room, wanted: f64) {
         let language = interface_language();
+        let asked = self.asked_step();
         let mut laid_again = Vec::new();
-        self.view.show(parts, room, wanted, &mut |at, part, open| {
+        let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
-            lay_out(part, open, room.0, language, &mut typeset::measure)
-        });
+            let opened = opened(reading, at, unfolded, asked);
+            lay_out(part, &opened, room.0, language, &mut typeset::measure)
+        };
+        self.view.show(reading.parts(), room, wanted, lay);
         let in_view: Vec<usize> = self.view.shown().parts.iter().map(|at| at.part).collect();
         self.lent
             .retain(|at, _| in_view.contains(at) && !laid_again.contains(at));
@@ -345,6 +488,26 @@ impl OnScreen {
             length: shown.length,
             offset: shown.offset,
         }
+    }
+}
+
+/// How the steps of part `at` of `reading` show: as the person has them `unfolded`, and with
+/// what the step `asked` leave for holds, while it is one of them.
+fn opened(
+    reading: &Reading,
+    at: usize,
+    unfolded: Unfolded,
+    asked: Option<(usize, usize)>,
+) -> Opened {
+    let asked = asked.filter(|(part, _)| *part == at).map(|(_, step)| step);
+    let shows = |step: usize| asked == Some(step) || unfolded.steps.contains(&step);
+    let holds = reading.holding(at).map(|step| {
+        let held = shows(step).then(|| reading.held_by(at, step));
+        (step, held.flatten())
+    });
+    Opened {
+        listed: unfolded.listed || asked.is_some(),
+        holds: holds.collect(),
     }
 }
 
@@ -499,42 +662,61 @@ fn read_on() {
 
 /// True while any conversation on screen is still to be caught up again.
 fn catch_all_up() -> bool {
-    let watched: Vec<(u64, Held, Option<Read>, u64)> = on_screen()
+    let watched: Vec<(u64, Watched)> = on_screen()
         .iter()
         .map(|(number, shown)| {
-            let reading = shown.reading.clone();
-            (*number, shown.held.clone(), reading, shown.live.revision)
+            let watched = Watched {
+                held: shown.held.clone(),
+                reading: shown.reading.clone(),
+                revision: shown.live.revision,
+                changes_seen: shown.changes_seen,
+            };
+            (*number, watched)
         })
         .collect();
     let mut lively = false;
-    for (number, held, reading, revision) in watched {
-        lively |= catch_up(number, &held, reading, revision);
+    for (number, watched) in watched {
+        lively |= catch_up(number, watched);
     }
     lively
 }
 
-/// Finds the log of the conversation `held` terminal `number` shows, when it is not found
-/// yet, and reads what was written to it since; `revision` is which state of what the agent
-/// offers and asks is kept. True while it is to be caught up again.
-fn catch_up(number: u64, held: &Held, reading: Option<Read>, revision: u64) -> bool {
+/// One conversation on screen, as the reading thread found it: which it is, its log as far
+/// as it is found, which state of what the agent offers and asks it keeps, and how many
+/// changes to parts already read it has taken in.
+struct Watched {
+    held: Held,
+    reading: Option<Read>,
+    revision: u64,
+    changes_seen: usize,
+}
+
+/// Finds the log of the conversation terminal `number` shows, when it is not found yet,
+/// and reads what was written to it since. True while it is to be caught up again.
+fn catch_up(number: u64, watched: Watched) -> bool {
+    let Watched { held, reading, .. } = watched;
     let found = reading.is_none();
-    let reading = reading.or_else(|| begin(held));
+    let reading = reading.or_else(|| begin(&held));
     // A log another view had already read grows by nothing and still says something.
     let mut changed = reading.as_ref().is_some_and(grows) || (found && reading.is_some());
     let live = reading
         .as_ref()
-        .and_then(|reading| offers(reading, revision));
-    changed |= live.is_some();
+        .and_then(|reading| offers(reading, watched.revision));
+    let (revised, told) = reading.as_ref().map_or((Vec::new(), 0), |reading| {
+        revised(reading, watched.changes_seen)
+    });
+    changed |= live.is_some() || !revised.is_empty();
     let working = works(number);
     let now = Instant::now();
     let lively = shown(number, |shown| {
-        if shown.held != *held {
+        if shown.held != held {
             return true;
         }
         shown.reading = reading;
         if let Some(live) = live {
-            shown.live = live;
+            shown.offered(live);
         }
+        shown.revised(&revised, told);
         if working {
             shown.lively_until = now + LINGER;
         }
@@ -557,6 +739,14 @@ fn offers(reading: &Read, kept: u64) -> Option<Live> {
     let reading = reading.relock();
     let live = reading.live();
     (live.revision != kept).then(|| live.clone())
+}
+
+/// The parts of `reading` changed after they were first read, since `seen` such changes
+/// were taken in, and how many changes there have been.
+fn revised(reading: &Read, seen: usize) -> (Vec<usize>, usize) {
+    let reading = reading.relock();
+    let (changed, told) = reading.changed_since(seen);
+    (changed.to_vec(), told)
 }
 
 /// Reads what was written to `reading`'s log since it was last read. True when that added to

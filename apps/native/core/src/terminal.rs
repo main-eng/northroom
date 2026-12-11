@@ -827,6 +827,14 @@ impl Terminal {
         self.named(paths::word_at(&text, upto)?)
     }
 
+    /// The folder the session was started in, when it runs on this computer.
+    pub fn started_in(&self) -> Option<std::path::PathBuf> {
+        match &self.shared.runs {
+            Runs::Here(launch, _) => Some(launch.cwd.clone()),
+            Runs::There(_) => None,
+        }
+    }
+
     /// The file or folder `word` names, if it names one that exists (`path_at`).
     pub fn named(&self, word: &str) -> Option<std::path::PathBuf> {
         let mut folders = self.shared.folders.relock().clone();

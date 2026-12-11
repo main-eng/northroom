@@ -1,7 +1,10 @@
 //! A stand-in agent: a program that speaks the Agent Client Protocol as an agent does, with
 //! nothing behind it, for checking the bridge and the app without a real agent. It answers
 //! each thing said with `You said: …`; something said with `ask` in it has it ask for leave
-//! first, and with `slow` in it has it wait until it is stopped.
+//! first, with `question` in it has it ask two questions, and with `slow` in it has it wait
+//! until it is stopped. `todo` has it keep a list of what it does, `think` has it think
+//! first, `full` has it say its context is nearly full, and `title` has it name the
+//! conversation.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -11,8 +14,19 @@ use std::io::{BufRead, Write};
 struct Agent {
     model: String,
     effort: String,
-    /// The prompt it waits to end: its id, and whether leave was asked for it.
-    waits: Option<(Value, bool)>,
+    /// The prompt it waits to end: its id, and what it waits for.
+    waits: Option<(Value, Waits)>,
+}
+
+/// What ends the prompt the stand-in waits on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// Being stopped.
+    Stop,
+    /// The answer to its request for leave.
+    Leave,
+    /// The answers to its questions.
+    Answers,
 }
 
 fn main() {
@@ -123,26 +137,38 @@ impl Agent {
             .iter()
             .filter(|block| kind(block).as_deref() == Some("resource_link"))
             .count();
-        if text.contains("ask") {
+        said_first(&text);
+        if text.contains("question") {
+            update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t2",
+                "title": "Ask about the wall", "kind": "other", "status": "pending" }));
+            say(&questions());
+            self.waits = Some((id, Waits::Answers));
+        } else if text.contains("ask") {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
                 "title": "Delete old receipts", "kind": "delete", "status": "pending" }));
             say(
                 &json!({ "jsonrpc": "2.0", "id": 900, "method": "session/request_permission",
                 "params": { "sessionId": "stand-in-1",
-                    "toolCall": { "toolCallId": "t1", "title": "Delete old receipts" },
+                    "toolCall": { "toolCallId": "t1", "title": "Delete old receipts",
+                        "rawInput": { "command": "rm receipts/2019/*.pdf" },
+                        "content": [{ "type": "diff", "path": "receipts/index.md",
+                            "oldText": "- 2019\n- 2020\n", "newText": "- 2020\n" }] },
                     "options": [
                         { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
                         { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
                         { "optionId": "no", "name": "Deny", "kind": "reject_once" },
                     ] } }),
             );
-            self.waits = Some((id, true));
+            self.waits = Some((id, Waits::Leave));
         } else if text.contains("slow") {
             words("Thinking it over");
-            self.waits = Some((id, false));
+            self.waits = Some((id, Waits::Stop));
         } else {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t0",
-                "title": "Read notes.md", "kind": "read", "status": "completed" }));
+                "title": "Read notes.md", "kind": "read", "status": "completed",
+                "rawInput": { "file_path": "/work/notes.md" },
+                "content": [{ "type": "content", "content": { "type": "text",
+                    "text": "```\n1\t# Notes\n2\tBuy paint.\n```" } }] }));
             words(&format!("You said: {text}"));
             words(&format!(
                 " ({pictures} pictures, {links} links, {} model, {} effort)",
@@ -152,10 +178,19 @@ impl Agent {
         }
     }
 
-    /// The bridge answered the request for leave.
+    /// The bridge answered the request for leave, or the questions.
     fn answered(&mut self, message: &Value) {
-        if !matches!(self.waits, Some((_, true))) {
-            return;
+        match self.waits {
+            Some((_, Waits::Leave)) => {}
+            Some((_, Waits::Answers)) => {
+                update(
+                    json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2",
+                    "status": "completed" }),
+                );
+                words(&format!("You answered: {}", message["result"]));
+                return self.end("end_turn");
+            }
+            _ => return,
         }
         let picked = message
             .pointer("/result/outcome/optionId")
@@ -174,6 +209,60 @@ impl Agent {
             answer(&id, json!({ "stopReason": reason }));
         }
     }
+}
+
+/// What some words in what was `said` have the stand-in do before it answers.
+fn said_first(said: &str) {
+    if said.contains("title") {
+        update(
+            json!({ "sessionUpdate": "session_info_update", "title": "Painting the wall",
+            "updatedAt": "2026-12-10T23:08:49.121Z" }),
+        );
+    }
+    if said.contains("think") {
+        for thought in ["The wall is north-facing. ", "A warm colour suits it."] {
+            update(json!({ "sessionUpdate": "agent_thought_chunk",
+                "content": { "type": "text", "text": thought } }));
+        }
+    }
+    if said.contains("todo") {
+        let list = |first: &str, second: &str| {
+            json!({ "sessionUpdate": "plan", "entries": [
+                { "content": "Pick the paint", "priority": "high", "status": first },
+                { "content": "Paint the wall", "priority": "medium", "status": second },
+            ] })
+        };
+        update(list("in_progress", "pending"));
+        update(list("completed", "in_progress"));
+    }
+    if said.contains("full") {
+        update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
+    }
+}
+
+/// Two questions as Claude's adapter asks them: one answered with one of its choices, one
+/// with any of them, and beside each a field for the person's own words.
+fn questions() -> Value {
+    let own = |about: &str| json!({ "type": "string", "title": "Other", "description": about });
+    json!({ "jsonrpc": "2.0", "id": 901, "method": "elicitation/create", "params": {
+        "sessionId": "stand-in-1", "toolCallId": "t2", "mode": "form",
+        "message": "Please answer the following questions.",
+        "requestedSchema": { "type": "object", "properties": {
+            "question_0": { "type": "string", "title": "Colour",
+                "description": "Which colour for the wall?", "oneOf": [
+                    { "const": "Blue", "title": "Blue", "description": "Calm, and cold in winter" },
+                    { "const": "Ochre", "title": "Ochre", "description": "Warm in any light" },
+                ] },
+            "question_0_custom": own("Type your own answer, or add a note (optional)."),
+            "question_1": { "type": "array", "title": "Rooms",
+                "description": "Which rooms get it?", "items": { "anyOf": [
+                    { "const": "Hall", "title": "Hall" },
+                    { "const": "Kitchen", "title": "Kitchen" },
+                    { "const": "Study", "title": "Study" },
+                ] } },
+            "question_1_custom": own("Type your own answer to add to your selection."),
+        } },
+    } })
 }
 
 fn hello() -> Value {

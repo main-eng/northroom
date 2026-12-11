@@ -30,6 +30,18 @@ pub fn refusal(id: &Value) -> Value {
     })
 }
 
+/// The code that says a request asks for something in a way this side does not take.
+const NOT_TAKEN: i64 = -32602;
+
+/// The answer to a request this side offers, asked in a way it does not take.
+pub fn not_taken(id: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": NOT_TAKEN, "message": "Invalid params" },
+    })
+}
+
 /// One message as the kind it is.
 #[derive(Debug, PartialEq)]
 pub enum Heard<'a> {

@@ -3,8 +3,9 @@
 //! (`readings`), laid out as marks a shell draws (`layout`), only the parts in view (`view`),
 //! with the places in them a press acts on (`hit`). `screen` holds the ones on screen and
 //! keeps them read; `commands` is the list over the message box, of what the agent takes by
-//! name and of the choices it gives with what it asks. A shell asks for what to draw through
-//! `ffi`.
+//! name and of the choices it gives with what it asks, `questions` is how the questions it
+//! asks are answered there, and `mentions` how a file is named there. A shell asks for what
+//! to draw through `ffi`.
 //!
 //! A session is a conversation when the bridge runs its agent, and a terminal otherwise
 //! (ADR-0005). What the person says, picks and sets is ordered of the bridge
@@ -14,6 +15,8 @@ pub mod commands;
 pub mod ffi;
 pub mod hit;
 pub mod layout;
+mod mentions;
+mod questions;
 pub mod readings;
 mod screen;
 pub mod select;

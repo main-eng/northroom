@@ -6,12 +6,13 @@
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
-use crate::page::layout::{lay_out_shown, Layout, Linked, PlayerPlaced, Sheet, Shown};
+use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
 use crate::page::media::ImageShows;
 use crate::page::Page;
 use crate::sessions::history::Part;
 use crate::strings;
 use crate::theme::Token;
+use std::collections::BTreeMap;
 
 /// The body type, as a page's: its size and its line.
 const BODY: (f64, f64) = (15.0, 24.0);
@@ -25,6 +26,11 @@ const ASKED_RADIUS: f64 = 14.0;
 /// The room under what was asked or said, and under steps.
 const UNDER: f64 = 16.0;
 const UNDER_STEPS: f64 = 10.0;
+/// What a step holds, under its line: the room kept clear at either side of it, over it and
+/// under it.
+const HELD_SIDE: f64 = 12.0;
+const HELD_OVER: f64 = 4.0;
+const HELD_UNDER: f64 = 8.0;
 /// The widest the column of a conversation is, and the room kept either side of it.
 const COLUMN_MOST: f64 = 720.0;
 const SIDE: f64 = 24.0;
@@ -50,17 +56,54 @@ pub struct Laid {
     pub marks: Vec<(Mark, Frame)>,
     /// The words in it that are links, by their place in `marks`.
     pub links: Vec<Linked>,
+    /// The steps that each have a line of their own, in order; none while one line stands
+    /// for them all, or for a part that is not steps.
+    pub steps: Vec<Stepped>,
     /// Its height, the room under it before the next part included.
     pub height: f64,
 }
 
-/// Lays `part` out `width` wide. `open` lists every step of what the agent did where one line
-/// stands for them otherwise.
-pub fn lay_out(part: &Part, open: bool, width: f64, language: &str, measure: &mut Measure) -> Laid {
+/// One step's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stepped {
+    /// Where the line is in `Laid::marks`.
+    pub mark: usize,
+    /// The step holds more than its line: a press on the line shows it, or puts it away.
+    pub holds: bool,
+}
+
+/// How the steps of what an agent did show.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// Each step has its line, where one line stands for them all otherwise.
+    pub listed: bool,
+    /// The steps that hold more than their line, by their place: what one holds (Markdown)
+    /// while that shows under it, nothing while it is put away.
+    pub holds: BTreeMap<usize, Option<String>>,
+}
+
+impl Opened {
+    /// Steps with nothing under their lines, `listed` or as one line.
+    pub fn plainly(listed: bool) -> Self {
+        Self {
+            listed,
+            holds: BTreeMap::new(),
+        }
+    }
+}
+
+/// Lays `part` out `width` wide, the steps of what the agent did as `opened` says.
+pub fn lay_out(
+    part: &Part,
+    opened: &Opened,
+    width: f64,
+    language: &str,
+    measure: &mut Measure,
+) -> Laid {
     match part {
         Part::You { text } => asked(text, width, measure),
         Part::Said { text } => said(text, width, language, measure),
-        Part::Did { steps } => did(steps, open, width, language),
+        Part::Did { steps } => did(steps, opened, width, language, measure),
     }
 }
 
@@ -111,12 +154,33 @@ fn asked(text: &str, width: f64, measure: &mut Measure) -> Laid {
     Laid {
         marks: vec![(ground, bubble), (Mark::PageWords(words), bounds)],
         links: Vec::new(),
+        steps: Vec::new(),
         height: bubble.height + UNDER,
     }
 }
 
 /// What the agent said: its Markdown as blocks, across the column.
 fn said(text: &str, width: f64, language: &str, measure: &mut Measure) -> Laid {
+    let layout = markdown(text, (0.0, 0.0), width, language, measure);
+    let height = layout.height + UNDER;
+    let (marks, links) = at_rest(layout);
+    Laid {
+        marks,
+        links,
+        steps: Vec::new(),
+        height,
+    }
+}
+
+/// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
+/// with `side` kept clear at either side of them.
+fn markdown(
+    text: &str,
+    (side, top): (f64, f64),
+    width: f64,
+    language: &str,
+    measure: &mut Measure,
+) -> Layout {
     let mut blocks = 0_u32;
     let page = Page::shown(text, &mut || {
         blocks += 1;
@@ -132,8 +196,9 @@ fn said(text: &str, width: f64, language: &str, measure: &mut Measure) -> Laid {
     };
     // A picture is not fetched or read for a conversation: its words stand for it. A player has
     // nothing to play from, so its box is empty and its source shows as text.
-    let layout = lay_out_shown(
+    lay_out_shown_under(
         &sheet,
+        (side, top),
         width,
         measure,
         &mut |block, segment| ImageShows::Missing(image_words(&page, block, segment)),
@@ -142,8 +207,7 @@ fn said(text: &str, width: f64, language: &str, measure: &mut Measure) -> Laid {
             frame: frame(side, top, 0.0, 0.0),
             drawn: false,
         },
-    );
-    at_rest(layout)
+    )
 }
 
 /// What stands for the picture that is segment `segment` of `page`'s block `block`: its alt
@@ -162,7 +226,7 @@ fn image_words(page: &Page, block: usize, segment: usize) -> String {
 
 /// The marks of `layout` a page draws while nothing in it is typed in, with its links by their
 /// places among those.
-fn at_rest(layout: Layout) -> Laid {
+fn at_rest(layout: Layout) -> (Vec<(Mark, Frame)>, Vec<Linked>) {
     let mut marks = Vec::with_capacity(layout.marks.len());
     let mut places = Vec::with_capacity(layout.marks.len());
     for (mark, shown, bounds) in layout.marks {
@@ -182,44 +246,66 @@ fn at_rest(layout: Layout) -> Laid {
             })
         })
         .collect();
-    Laid {
-        marks,
-        links,
-        height: layout.height + UNDER,
-    }
+    (marks, links)
 }
 
-/// What the agent did: one line that counts the steps and names the last, or a line a step
-/// when `open` or when there is only one. A line too long for the column is cut.
-fn did(steps: &[String], open: bool, width: f64, language: &str) -> Laid {
+/// A step's line, its top at `top`. One too long for the column is cut.
+fn step_line(text: String, top: f64, width: f64) -> (Mark, Frame) {
     let (size, line) = STEP;
-    let lines = if open || steps.len() < 2 {
-        steps.to_vec()
-    } else {
-        vec![folded(steps, language)]
+    let mark = Mark::Line {
+        text,
+        font: Font::sans(size, Font::REGULAR),
+        color: Token::MutedForeground.into(),
+        x: 0.0,
+        top,
+        line_height: line,
+        max_width: width,
     };
-    let marks: Vec<(Mark, Frame)> = lines
-        .into_iter()
-        .enumerate()
-        .map(|(row, text)| {
-            let top = row as f64 * line;
-            let mark = Mark::Line {
-                text,
-                font: Font::sans(size, Font::REGULAR),
-                color: Token::MutedForeground.into(),
-                x: 0.0,
-                top,
-                line_height: line,
-                max_width: width,
-            };
-            (mark, frame(0.0, top, width, line))
-        })
-        .collect();
-    let height = marks.len() as f64 * line + UNDER_STEPS;
+    (mark, frame(0.0, top, width, line))
+}
+
+/// What the agent did: one line that counts the steps and names the last; or, listed or
+/// when there is only one, a line a step, with what a step holds under its line while that
+/// shows.
+fn did(
+    steps: &[String],
+    opened: &Opened,
+    width: f64,
+    language: &str,
+    measure: &mut Measure,
+) -> Laid {
+    let line = STEP.1;
+    if !opened.listed && steps.len() > 1 {
+        return Laid {
+            marks: vec![step_line(folded(steps, language), 0.0, width)],
+            links: Vec::new(),
+            steps: Vec::new(),
+            height: line + UNDER_STEPS,
+        };
+    }
+    let mut marks = Vec::with_capacity(steps.len());
+    let mut stepped = Vec::with_capacity(steps.len());
+    let mut top = 0.0;
+    for (at, text) in steps.iter().enumerate() {
+        let holds = opened.holds.get(&at);
+        stepped.push(Stepped {
+            mark: marks.len(),
+            holds: holds.is_some(),
+        });
+        marks.push(step_line(text.clone(), top, width));
+        top += line;
+        if let Some(Some(held)) = holds {
+            let under = (HELD_SIDE, top + HELD_OVER);
+            let layout = markdown(held, under, width, language, measure);
+            top = layout.height + HELD_UNDER;
+            marks.extend(at_rest(layout).0);
+        }
+    }
     Laid {
         marks,
         links: Vec::new(),
-        height,
+        steps: stepped,
+        height: top + UNDER_STEPS,
     }
 }
 
@@ -350,7 +436,7 @@ mod tests {
     use crate::text::typeset::measure;
 
     fn laid(part: &Part, open: bool) -> Laid {
-        lay_out(part, open, 600.0, "en", &mut measure)
+        lay_out(part, &Opened::plainly(open), 600.0, "en", &mut measure)
     }
 
     fn words_of(laid: &Laid) -> Vec<&Words> {

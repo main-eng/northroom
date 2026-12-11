@@ -13,7 +13,7 @@
 
 use crate::board::card::{Font, Ink, Mark};
 use crate::board::Frame;
-use crate::sessions::history::{Ask, Earlier, Live, Setting};
+use crate::sessions::history::{Choice, Earlier, Live, Setting};
 use crate::strings;
 use crate::theme::Token;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -247,9 +247,9 @@ pub fn takes_up<'a>(live: &'a Live, said: &str) -> Option<&'a str> {
     (name == RESUME).then_some(earlier.id.as_str())
 }
 
-/// The choices the agent gives with what it `asks`, as rows.
-pub fn choices(asks: &Ask) -> Vec<Listed> {
-    let rows = asks.choices.iter().map(|choice| Listed {
+/// The `choices` the agent gives with what it asks leave for, as rows.
+pub fn choices(choices: &[Choice]) -> Vec<Listed> {
+    let rows = choices.iter().map(|choice| Listed {
         name: choice.name.clone(),
         about: String::new(),
         asks: false,
@@ -275,6 +275,17 @@ const NAME_MOST: f64 = 260.0;
 const TITLE_SHARE: f64 = 0.72;
 const NAME_GAP: f64 = 12.0;
 const CORNERS: f64 = 10.0;
+
+/// What the list's rows are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lists<'a> {
+    /// What the agent takes by name, each with the mark that begins a command and what it
+    /// is for.
+    Commands,
+    /// The answers to something the agent asks, each in its own words with what it says of
+    /// itself, under what is asked when that is said.
+    Answers(Option<&'a str>),
+}
 
 /// The list of commands as it is drawn.
 #[derive(Clone, Debug, PartialEq)]
@@ -319,13 +330,11 @@ fn line(text: &str, weight: f64, color: Token, x: f64, top: f64, width: f64) -> 
 
 /// The list of `found` in a column `across` wide, its bottom edge over a message box whose
 /// top is at `bottom`: at most `ROWS_MOST` rows, the one `lit` among them (the last when past
-/// it), scrolled from `first` only as far as brings it in view. Under a `heading`, which is
-/// what the agent asks, the rows are its choices, each in its own words across the list;
-/// else they are commands, each with the mark that begins one and what it is for. `None` for
-/// nothing to list.
+/// it), scrolled from `first` only as far as brings it in view. Its rows are what it `lists`.
+/// `None` for nothing to list.
 pub fn lay_out(
     found: &[Listed],
-    heading: Option<&str>,
+    lists: Lists,
     (lit, first): (usize, usize),
     across: f64,
     bottom: f64,
@@ -336,6 +345,10 @@ pub fn lay_out(
         .min(lit)
         .max(lit + 1 - shown.min(lit + 1))
         .min(found.len() - shown);
+    let heading = match lists {
+        Lists::Commands => None,
+        Lists::Answers(asked) => asked,
+    };
     let headed = if heading.is_some() { ROW } else { 0.0 };
     let height = shown as f64 * ROW + headed + AROUND * 2.0;
     let frame = Frame {
@@ -371,17 +384,8 @@ pub fn lay_out(
         if at == lit {
             marks.push(fill(row, CORNERS - AROUND, Token::Foreground, 0.08));
         }
-        if heading.is_some() {
-            let top = row.y + (ROW - TYPE.1) / 2.0;
-            let x = row.x + WORDS_IN;
-            marks.push(line(
-                &listed.name,
-                Font::REGULAR,
-                Token::Foreground,
-                x,
-                top,
-                wide,
-            ));
+        if lists != Lists::Commands {
+            marks.extend(answer_row(listed, row, wide));
         } else {
             marks.extend(command_row(listed, row, across));
         }
@@ -394,6 +398,38 @@ pub fn lay_out(
         first,
         lit,
     })
+}
+
+/// An answer's row: its words, then what it says of itself, in the `wide` room a row has
+/// for words.
+fn answer_row(answer: &Listed, row: Frame, wide: f64) -> Vec<(Mark, Frame)> {
+    let top = row.y + (ROW - TYPE.1) / 2.0;
+    let x = row.x + WORDS_IN;
+    if answer.about.is_empty() {
+        let name = line(&answer.name, Font::REGULAR, Token::Foreground, x, top, wide);
+        return vec![name];
+    }
+    let name_wide = (wide * NAME_SHARE).min(NAME_MOST);
+    let about_x = x + name_wide + NAME_GAP;
+    let about_wide = (wide - name_wide - NAME_GAP).max(0.0);
+    vec![
+        line(
+            &answer.name,
+            Font::REGULAR,
+            Token::Foreground,
+            x,
+            top,
+            name_wide,
+        ),
+        line(
+            &answer.about,
+            Font::REGULAR,
+            Token::MutedForeground,
+            about_x,
+            top,
+            about_wide,
+        ),
+    ]
 }
 
 /// A command's row: its name with the mark that begins one, then what it is for. A row
@@ -433,7 +469,7 @@ fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::history::{Choice, Command, Value};
+    use crate::sessions::history::{Command, Value};
 
     fn value(id: &str, name: &str, about: &str) -> Value {
         Value {
@@ -550,7 +586,7 @@ mod tests {
     #[test]
     fn the_list_is_over_the_message_box_with_the_lit_row_in_view() {
         let found = matching(&live(), "/");
-        let menu = lay_out(&found, None, (1, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(&found, Lists::Commands, (1, 0), 600.0, 500.0).expect("a list");
         assert_eq!(menu.rows.len(), 4);
         assert_eq!((menu.first, menu.lit), (0, 1));
         let bottom = menu.frame.y + menu.frame.height;
@@ -570,12 +606,12 @@ mod tests {
         assert_eq!(&texts[..2], ["/model", "Model: Smart"]);
         // Lit past the end is the last; nothing to list is no list.
         assert_eq!(
-            lay_out(&found, None, (9, 0), 600.0, 500.0)
+            lay_out(&found, Lists::Commands, (9, 0), 600.0, 500.0)
                 .expect("a list")
                 .lit,
             3
         );
-        assert_eq!(lay_out(&[], None, (0, 0), 600.0, 500.0), None);
+        assert_eq!(lay_out(&[], Lists::Commands, (0, 0), 600.0, 500.0), None);
 
         // More than fit: scrolled only as far as brings the lit one in view.
         let many: Vec<Listed> = (0..12)
@@ -586,30 +622,27 @@ mod tests {
                 calls: None,
             })
             .collect();
-        let menu = lay_out(&many, None, (9, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(&many, Lists::Commands, (9, 0), 600.0, 500.0).expect("a list");
         assert_eq!((menu.rows.len(), menu.first, menu.lit), (ROWS_MOST, 2, 9));
-        let menu = lay_out(&many, None, (3, 2), 600.0, 500.0).expect("a list");
+        let menu = lay_out(&many, Lists::Commands, (3, 2), 600.0, 500.0).expect("a list");
         assert_eq!(menu.first, 2);
     }
 
     #[test]
     fn what_the_agent_asks_heads_the_choices_it_gives() {
-        let asks = Ask {
-            request: serde_json::json!(7),
-            title: "rm -rf old".to_owned(),
-            choices: vec![
-                Choice {
-                    id: "allow-once".to_owned(),
-                    name: "Yes".to_owned(),
-                },
-                Choice {
-                    id: "reject".to_owned(),
-                    name: "No, keep them".to_owned(),
-                },
-            ],
-        };
-        let found = choices(&asks);
-        let menu = lay_out(&found, Some(&asks.title), (0, 0), 600.0, 500.0).expect("a list");
+        let given = [
+            Choice {
+                id: "allow-once".to_owned(),
+                name: "Yes".to_owned(),
+            },
+            Choice {
+                id: "reject".to_owned(),
+                name: "No, keep them".to_owned(),
+            },
+        ];
+        let found = choices(&given);
+        let asks = Lists::Answers(Some("rm -rf old"));
+        let menu = lay_out(&found, asks, (0, 0), 600.0, 500.0).expect("a list");
         // A row for each choice, under the row that says what is asked.
         assert_eq!(menu.rows.len(), 2);
         assert!((menu.frame.height - (3.0 * ROW + AROUND * 2.0)).abs() < 0.01);
@@ -623,6 +656,26 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["rm -rf old", "Yes", "No, keep them"]);
+
+        // An answer that says something of itself has that beside it; and what is asked
+        // may go unsaid, which leaves the rows alone.
+        let answers = [Listed {
+            name: "Ochre".to_owned(),
+            about: "Warm in any light".to_owned(),
+            asks: false,
+            calls: None,
+        }];
+        let menu = lay_out(&answers, Lists::Answers(None), (0, 0), 600.0, 500.0).expect("a list");
+        assert!((menu.frame.height - (ROW + AROUND * 2.0)).abs() < 0.01);
+        let texts: Vec<&str> = menu
+            .marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::Line { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Ochre", "Warm in any light"]);
     }
     /// The agent of `live` with two earlier conversations, the newer first.
     fn with_earlier() -> Live {
@@ -663,7 +716,7 @@ mod tests {
         assert_eq!(takes_up(&live, "/model e-2"), None);
         assert_eq!(takes_up(&Live::default(), "/resume e-2"), None);
         // Its row is its title alone, not a command's name.
-        let menu = lay_out(&rows, None, (0, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(&rows, Lists::Commands, (0, 0), 600.0, 500.0).expect("a list");
         let texts: Vec<&str> = menu
             .marks
             .iter()

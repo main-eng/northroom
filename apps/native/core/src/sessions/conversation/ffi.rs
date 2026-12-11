@@ -5,6 +5,7 @@
 
 use super::hit::Target;
 use super::layout::message_box;
+use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
 use crate::ffi::{paths_of, with_shown, NrRect};
@@ -167,6 +168,7 @@ pub fn conversation_commands(
     lines: usize,
 ) -> Option<Commands> {
     let bottom = message_box(width, height, lines, attached(number)).top();
+    name_from(number, typed);
     screen::shown(number, |shown| {
         let menu = shown.menu(typed, lit, first, bottom)?;
         Some(Commands {
@@ -180,33 +182,92 @@ pub fn conversation_commands(
     .flatten()
 }
 
-/// What calls row `index` of those listed for `typed` in the message box of terminal
-/// `number`, after the mark that begins a command; and whether it is an option with no value
-/// yet, so that picking it types it out for the list to offer its values.
-pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<(String, bool)> {
-    let found = screen::shown(number, |shown| shown.commands(typed))?;
-    let command = found.get(index)?;
-    let calls = command.calls.as_ref().unwrap_or(&command.name);
-    let calls = format!("{}{calls}", super::commands::BEGINS);
-    Some((calls, command.asks))
+/// What picking a row of the list over a message box does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// What the message box holds once the row is typed out.
+    pub typed: String,
+    /// Picking it leaves that in the box, for the list to offer what follows: an option's
+    /// values, or what is in a folder. Otherwise a command picked is said, and a file's
+    /// name is typed out whole.
+    pub goes_on: bool,
+    /// It is a command or option of the agent's, and not a file's name.
+    pub command: bool,
 }
 
-/// Answers what the agent of terminal `number` asks with choice `index` of those it gave.
-/// False when it asks nothing, or gave no such choice.
-pub fn conversation_answer(number: u64, index: usize) -> bool {
-    let order = screen::shown(number, |shown| {
-        let asks = shown.asks()?;
-        Some(Order::Answer {
-            request: asks.request.clone(),
-            option: Some(asks.choices.get(index)?.id.clone()),
-        })
-    });
-    let Some(order) = order.flatten() else {
-        return false;
+/// What picking row `index` of those listed for `typed` in the message box of terminal
+/// `number` does. `None` when the list has no such row.
+pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Listed> {
+    name_from(number, typed);
+    let (found, named_at) = screen::shown(number, |shown| shown.offers(typed))?;
+    let row = found.get(index)?;
+    let calls = row.calls.as_ref().unwrap_or(&row.name);
+    let typed = match named_at {
+        // A file's name takes the place of what was typed of it; a folder's is left open.
+        Some(at) if row.asks => format!("{}{calls}", &typed[..at]),
+        Some(at) => format!("{}{calls} ", &typed[..at]),
+        None => format!("{}{calls} ", super::commands::BEGINS),
     };
-    let answered = with_shown(number, |terminal| terminal.order(&order)).is_some();
+    Some(Listed {
+        typed,
+        goes_on: row.asks,
+        command: named_at.is_none(),
+    })
+}
+
+/// Tells the conversation of terminal `number` the folder its session was started in, once,
+/// when a file's name is being typed in `typed`: files are named from there.
+fn name_from(number: u64, typed: &str) {
+    if super::mentions::being_typed(typed).is_none() {
+        return;
+    }
+    if screen::shown(number, |shown| shown.names_from_nowhere()) != Some(true) {
+        return;
+    }
+    let folder = with_shown(number, crate::terminal::Terminal::started_in).flatten();
+    if let Some(folder) = folder {
+        screen::shown(number, |shown| shown.named_from(folder));
+    }
+}
+
+/// What answering the agent with a row of the list did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answered {
+    /// Nothing: it asks nothing, or the list has no such row.
+    Nothing,
+    /// An answer was ticked, or its tick taken off: the list stays as it is.
+    Ticked,
+    /// It has its answer, or the next of its questions is asked: the list starts over.
+    Next,
+    /// The same, and what was typed in the message box was the answer: the box is emptied.
+    NextInWords,
+}
+
+/// Answers what the agent of terminal `number` asks with row `index` of those the list
+/// shows for it while `typed` is in the message box: a choice it gave with a request for
+/// leave, or an answer to the question it asks now (`screen::OnScreen::answer`).
+pub fn conversation_answer(number: u64, index: usize, typed: &str) -> Answered {
+    let answer = screen::shown(number, |shown| shown.answer(index, typed));
+    let Some((picked, order)) = answer else {
+        return Answered::Nothing;
+    };
+    if let Some(order) = order {
+        if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+            return Answered::Nothing;
+        }
+    }
     screen::stir();
-    answered
+    match picked {
+        Picked::Nothing => Answered::Nothing,
+        Picked::Ticked => Answered::Ticked,
+        Picked::Next { in_words: true } | Picked::Done { in_words: true, .. } => {
+            Answered::NextInWords
+        }
+        Picked::Next { in_words: false }
+        | Picked::Done {
+            in_words: false, ..
+        } => Answered::Next,
+    }
 }
 
 /// Whether files go with the next thing said to the agent of terminal `number`.
@@ -369,9 +430,12 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
         return Pressed::Nothing;
     }
     let word = match target_at(number, x, y) {
-        Some((part, Target::Steps)) => {
+        Some((part, steps @ (Target::Steps | Target::Step(_)))) => {
             select(number, |view, _| {
-                view.toggle_steps(part);
+                match steps {
+                    Target::Step(step) => view.toggle_step(part, step),
+                    _ => view.toggle_steps(part),
+                }
                 true
             });
             return Pressed::Changed;
@@ -396,7 +460,7 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
 /// pointer stays on it.
 pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
     let word = match target_at(number, x, y) {
-        Some((_, Target::Steps)) => return true,
+        Some((_, Target::Steps | Target::Step(_))) => return true,
         Some((_, Target::Address(address))) if is_safe_link(&address) => return true,
         Some((_, Target::Address(word) | Target::Word(word))) => word,
         None => return false,

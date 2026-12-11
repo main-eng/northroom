@@ -22,8 +22,8 @@ use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
 use northroom_core::sessions::conversation::ffi::{
-    Commands, Message, PartShown, Pressed, conversation_answer, conversation_attach,
-    conversation_attach_picture, conversation_attached, conversation_command,
+    Answered, Commands, Listed, Message, PartShown, Pressed, conversation_answer,
+    conversation_attach, conversation_attach_picture, conversation_attached, conversation_command,
     conversation_commands, conversation_copied, conversation_detach, conversation_draft,
     conversation_dragged, conversation_keep_draft, conversation_message, conversation_message_asks,
     conversation_pressed, conversation_presses, conversation_put_away, conversation_refer,
@@ -202,19 +202,21 @@ impl Shown {
     /// Says what is typed in the message box to the agent of terminal `number`, and empties
     /// the box. True when something was said.
     ///
-    /// While the list shows what the agent asks, the choice lit answers it, and what is
-    /// typed stays in the box. While it shows commands, the one lit is what is said; an
-    /// option with no value yet is typed out instead, and the list offers its values.
+    /// While the list shows what the agent asks, the row lit answers it, and what is typed
+    /// stays in the box unless it was the answer. While it shows commands, the one lit is
+    /// what is said; an option with no value yet is typed out instead, and the list offers
+    /// its values.
     pub fn say(&mut self, number: u64, cx: &mut App) -> bool {
-        if self.asked && self.lists() {
-            return conversation_answer(number, self.lit);
-        }
         let typed = self.message.read(cx).editing.content.clone();
-        let lit = self.lit_command(number, &typed);
-        if let Some((command, true)) = &lit {
-            return self.type_out(number, command, cx);
+        if self.asked && self.lists() {
+            return self.answer(number, &typed, cx);
         }
-        let lit = lit.map(|(command, _)| command);
+        let lit = self.lit_row(number, &typed);
+        // A row that goes on, and a file's name, are typed out; a command is what is said.
+        if let Some(row) = lit.as_ref().filter(|row| row.goes_on || !row.command) {
+            return self.type_out(number, &row.typed, cx);
+        }
+        let lit = lit.map(|row| row.typed);
         let said = conversation_say(number, lit.as_deref().unwrap_or(&typed));
         if said {
             self.message
@@ -222,6 +224,21 @@ impl Shown {
             self.typed(number, "");
         }
         said
+    }
+
+    /// Answers what the agent asks with the row lit, while `typed` is in the message box.
+    /// True when that did something.
+    fn answer(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
+        let answered = conversation_answer(number, self.lit, typed);
+        if answered == Answered::NextInWords {
+            self.message
+                .update(cx, |field, cx| field.set_content("", cx));
+            self.typed(number, "");
+        }
+        if answered == Answered::Next {
+            (self.lit, self.first) = (0, 0);
+        }
+        answered != Answered::Nothing
     }
 
     /// Has the agent of terminal `number` stop what it does.
@@ -459,15 +476,15 @@ impl Shown {
     }
 
     /// Up or Down while the list of commands shows: the command lit is the one before, or
-    /// after. False when no list shows.
+    /// after; Up from the first is the last, which the core finds. False when no list shows.
     pub fn step(&mut self, down: bool) -> bool {
         if !self.lists() {
             return false;
         }
         self.lit = if down {
-            self.lit + 1
+            self.lit.saturating_add(1)
         } else {
-            self.lit.saturating_sub(1)
+            self.lit.checked_sub(1).unwrap_or(usize::MAX)
         };
         true
     }
@@ -481,31 +498,29 @@ impl Shown {
         listed
     }
 
-    /// Tab while the list of commands shows: the command lit is typed out, with room after
-    /// it for what it is given. False when no list shows.
+    /// Tab while the list of commands shows: the row lit is typed out, with room after it
+    /// for what it is given. False when no list shows.
     pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.message.read(cx).editing.content.clone();
-        match self.lit_command(number, &typed) {
-            Some((command, _)) => self.type_out(number, &command, cx),
+        match self.lit_row(number, &typed) {
+            Some(row) => self.type_out(number, &row.typed, cx),
             None => false,
         }
     }
 
-    /// The command lit in the list of commands for what is `typed`, as what calls it, and
-    /// whether picking it types it out for the list to offer what it can be given. None when
-    /// no list shows.
-    fn lit_command(&self, number: u64, typed: &str) -> Option<(String, bool)> {
+    /// What picking the row lit in the list for what is `typed` does. None when no list
+    /// shows, or it is what the agent asks.
+    fn lit_row(&self, number: u64, typed: &str) -> Option<Listed> {
         (self.lists() && !self.asked)
             .then(|| conversation_command(number, typed, self.lit))
             .flatten()
     }
 
-    /// Types `command` out in the message box, with room after it for what it is given.
-    fn type_out(&mut self, number: u64, command: &str, cx: &mut App) -> bool {
-        let command = format!("{command} ");
+    /// Puts `typed` in the message box, as a row of the list typed out.
+    fn type_out(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
         self.message
-            .update(cx, |field, cx| field.set_content(&command, cx));
-        self.typed(number, &command);
+            .update(cx, |field, cx| field.set_content(typed, cx));
+        self.typed(number, typed);
         true
     }
 

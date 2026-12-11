@@ -4,6 +4,9 @@
 //! - `{"say":{"text":"…","files":["/a/path"]}}`: the person said this, with these files.
 //! - `{"answer":{"request":7,"option":"allow-once"}}`: the person picked this of the choices
 //!   the agent gave in its request 7; `"option":null` when they picked none.
+//! - `{"reply":{"request":8,"content":{"question_0":"Blue"}}}`: the person answered the
+//!   questions the agent asked in its request 8, each by the name the agent gave its field;
+//!   `"content":null` when they answered none.
 //! - `{"set":{"option":"model","value":"opus"}}`: the person changed one of the agent's
 //!   options.
 //! - `{"mode":"plan"}`: the person changed the agent's mode.
@@ -24,6 +27,10 @@ pub enum Order {
         request: Value,
         option: Option<String>,
     },
+    Reply {
+        request: Value,
+        content: Option<Value>,
+    },
     Set {
         option: String,
         value: Value,
@@ -43,6 +50,9 @@ impl Order {
             Self::Answer { request, option } => {
                 json!({ "answer": { "request": request, "option": option } })
             }
+            Self::Reply { request, content } => {
+                json!({ "reply": { "request": request, "content": content } })
+            }
             Self::Set { option, value } => json!({ "set": { "option": option, "value": value } }),
             Self::Mode(mode) => json!({ "mode": mode }),
             Self::Stop => json!({ "stop": true }),
@@ -59,6 +69,7 @@ impl Order {
         match name.as_str() {
             "say" => say(given),
             "answer" => answer(given),
+            "reply" => reply(given),
             "set" => set(given),
             "mode" => Some(Self::Mode(given.as_str()?.to_owned())),
             "stop" => Some(Self::Stop),
@@ -90,6 +101,16 @@ fn answer(given: &Value) -> Option<Order> {
     })
 }
 
+fn reply(given: &Value) -> Option<Order> {
+    Some(Order::Reply {
+        request: given.get("request")?.clone(),
+        content: given
+            .get("content")
+            .filter(|content| content.is_object())
+            .cloned(),
+    })
+}
+
 fn set(given: &Value) -> Option<Order> {
     Some(Order::Set {
         option: given.get("option")?.as_str()?.to_owned(),
@@ -115,6 +136,14 @@ mod tests {
             Order::Answer {
                 request: json!("r-1"),
                 option: None,
+            },
+            Order::Reply {
+                request: json!(8),
+                content: Some(json!({ "question_0": "Blue", "question_1": ["a", "b"] })),
+            },
+            Order::Reply {
+                request: json!(9),
+                content: None,
             },
             Order::Set {
                 option: "model".to_owned(),

@@ -1,4 +1,4 @@
-use super::super::{Live, Part, Reading};
+use super::super::{Live, Part, Reading, Wants};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -87,7 +87,8 @@ fn a_log_reads_as_what_was_said_and_done() {
             Part::Said {
                 text: "Let me look.".to_owned()
             },
-            did(&["ls -la /tmp", "Read notes.md"]),
+            // What it thought is a step too.
+            did(&["ls -la /tmp", "Read notes.md", "Thought"]),
             Part::Said {
                 text: "A shot and **notes**.".to_owned()
             },
@@ -209,13 +210,15 @@ fn what_the_agent_asks_is_asked_until_it_is_settled() {
     };
     assert_eq!(ask_now.request, json!(41));
     assert_eq!(ask_now.title, "rm -rf old");
-    let names: Vec<&str> = ask_now
-        .choices
-        .iter()
-        .map(|choice| choice.name.as_str())
-        .collect();
+    let Wants::Leave(choices) = &ask_now.wants else {
+        panic!("{:?}", ask_now.wants);
+    };
+    let names: Vec<&str> = choices.iter().map(|choice| choice.name.as_str()).collect();
     assert_eq!(names, ["Yes", "No"]);
-    assert_eq!(ask_now.choices[0].id, "allow-once");
+    assert_eq!(choices[0].id, "allow-once");
+    // What it asks leave for is a step, which the request is about.
+    assert_eq!(reading_now.parts(), [you("Clean up"), did(&["rm -rf old"])]);
+    assert_eq!(ask_now.step, Some((1, 0)));
 
     // The person answers it.
     log.sent(
@@ -325,4 +328,290 @@ fn an_earlier_conversation_is_offered_and_read_from_where_it_is_taken_up() {
             },
         ]
     );
+}
+
+#[test]
+fn a_step_holds_what_the_tool_was_given_and_what_came_of_it() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Tidy up" }])));
+    // As Claude's adapter says a step: begun with nothing, then named and given, then done.
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
+        "title": "Terminal", "kind": "execute", "rawInput": {}, "content": [] }),
+    ));
+    let mut reading = reading(&folder);
+    assert_eq!(reading.holding(1).count(), 0);
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+        "title": "ls old", "rawInput": { "command": "ls old", "description": "List" } }),
+    ));
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+        "status": "completed", "content": [
+            { "type": "content", "content": { "type": "text", "text": "```\na.txt\n```" } },
+        ] }),
+    ));
+    log.got(&step("t2", "Edit notes.md"));
+    log.got(&update(
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t2",
+        "rawInput": { "file_path": "/work/notes.md" }, "content": [
+            { "type": "diff", "path": "/work/notes.md",
+              "oldText": "Buy paint.\nBlue.\nTwo coats.",
+              "newText": "Buy paint.\nOchre.\nWarm.\nTwo coats." },
+        ] }),
+    ));
+    log.got(&step("t3", "Think it over"));
+    let (_, seen) = reading.changed_since(0);
+    reading.catch_up();
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Tidy up"),
+            did(&["ls old", "Edit notes.md", "Think it over"])
+        ]
+    );
+    // The steps that hold something, and what each holds; one given nothing holds nothing.
+    assert_eq!(reading.holding(1).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(
+        reading.held_by(1, 0).as_deref(),
+        Some("```\nls old\n```\n\n```\na.txt\n```")
+    );
+    let edited = reading.held_by(1, 1).expect("held");
+    assert!(edited.starts_with("```json\n{\n  \"file_path\": \"/work/notes.md\"\n}\n```"));
+    assert!(
+        edited.ends_with(
+            "`/work/notes.md`\n\n```diff\n Buy paint.\n-Blue.\n+Ochre.\n+Warm.\n Two coats.\n```"
+        ),
+        "{edited}"
+    );
+    assert_eq!(reading.held_by(1, 2), None);
+    assert_eq!(reading.holding(0).count(), 0);
+    // The part was changed after it was first read, which who has laid it out is told.
+    let (changed, told) = reading.changed_since(seen);
+    assert!(!changed.is_empty() && changed.iter().all(|part| *part == 1));
+    assert_eq!(reading.changed_since(told).0, [0_usize; 0]);
+}
+
+#[test]
+fn what_a_request_for_leave_would_do_is_held_by_its_step() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Clean up" }])));
+    log.got(&step("t0", "Read notes.md"));
+    log.got(&step("t1", "Delete old receipts"));
+    log.got(
+        &json!({ "id": 41, "method": "session/request_permission", "params": {
+        "sessionId": "theirs",
+        "toolCall": { "toolCallId": "t1", "title": "Delete old receipts",
+            "rawInput": { "command": "rm receipts/2019/*.pdf" } },
+        "options": [{ "optionId": "yes", "name": "Allow", "kind": "allow_once" }] } }),
+    );
+    let reading = reading(&folder);
+    let asks = &reading.live().asks[0];
+    assert_eq!(asks.step, Some((1, 1)));
+    assert_eq!(
+        reading.held_by(1, 1).as_deref(),
+        Some("```\nrm receipts/2019/*.pdf\n```")
+    );
+}
+
+#[test]
+fn questions_are_read_from_the_form_the_agent_sends_and_the_answers_are_what_was_said() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Paint it" }])));
+    let own = json!({ "type": "string", "title": "Other", "description": "Type your own." });
+    // As Claude's adapter asks two questions.
+    log.got(
+        &json!({ "id": 901, "method": "elicitation/create", "params": {
+        "sessionId": "theirs", "toolCallId": "t2", "mode": "form",
+        "message": "Please answer the following questions.",
+        "requestedSchema": { "type": "object", "properties": {
+            "question_0": { "type": "string", "title": "Colour",
+                "description": "Which colour for the wall?", "oneOf": [
+                    { "const": "Blue", "title": "Blue", "description": "Calm" },
+                    { "const": "Ochre", "title": "Ochre" },
+                ] },
+            "question_0_custom": own,
+            "question_1": { "type": "array", "title": "Rooms",
+                "description": "Which rooms get it?",
+                "items": { "anyOf": [{ "const": "Hall", "title": "The hall" }] } },
+            "question_1_custom": own,
+        } } } }),
+    );
+    let mut reading = reading(&folder);
+    let asks = &reading.live().asks[0];
+    assert_eq!(asks.request, json!(901));
+    let Wants::Answers(questions) = &asks.wants else {
+        panic!("{:?}", asks.wants);
+    };
+    let [colour, rooms] = questions.as_slice() else {
+        panic!("{questions:?}");
+    };
+    assert_eq!(colour.text, "Which colour for the wall?");
+    assert_eq!((colour.field.as_str(), colour.many), ("question_0", false));
+    let offered: Vec<(&str, &str)> = colour
+        .picks
+        .iter()
+        .map(|pick| (pick.name.as_str(), pick.about.as_str()))
+        .collect();
+    assert_eq!(offered, [("Blue", "Calm"), ("Ochre", "")]);
+    assert_eq!(colour.picks[1].value, json!("Ochre"));
+    let typed = colour.typed.as_ref().expect("its own words");
+    assert_eq!(
+        (typed.field.as_str(), typed.number),
+        ("question_0_custom", false)
+    );
+    assert!(rooms.many);
+    assert_eq!(rooms.picks[0].name, "The hall");
+    assert_eq!(rooms.picks[0].value, json!("Hall"));
+
+    // Answered, they are asked no longer, and the answers are what the person said.
+    log.sent(
+        &json!({ "id": 901, "result": { "action": "accept", "content": {
+        "question_0": "Ochre", "question_1": ["Hall"], "question_1_custom": "Attic" } } }),
+    );
+    reading.catch_up();
+    assert!(reading.live().asks.is_empty());
+    assert_eq!(
+        reading.parts(),
+        [you("Paint it"), you("Ochre\nHall\nAttic")]
+    );
+}
+
+#[test]
+fn a_form_of_any_fields_is_questions_and_one_alone_is_asked_by_what_the_form_says() {
+    let asked = |fields: Value| {
+        let (folder, mut log) = kept();
+        log.got(
+            &json!({ "id": 7, "method": "elicitation/create", "params": {
+            "mode": "form", "message": "Deploy now?",
+            "requestedSchema": { "type": "object", "properties": fields } } }),
+        );
+        let reading = reading(&folder);
+        let Wants::Answers(questions) = reading.live().asks[0].wants.clone() else {
+            panic!("questions");
+        };
+        questions
+    };
+    // One field with no words of its own is asked as the form is.
+    let alone = asked(json!({ "sure": { "type": "boolean" } }));
+    assert_eq!(alone[0].text, "Deploy now?");
+    let offered: Vec<_> = alone[0]
+        .picks
+        .iter()
+        .map(|pick| (&pick.name, &pick.value))
+        .collect();
+    assert_eq!(
+        offered,
+        [
+            (&"Yes".to_owned(), &json!(true)),
+            (&"No".to_owned(), &json!(false))
+        ]
+    );
+    assert_eq!(alone[0].typed, None);
+    // Words, a number, bare answers; and what can be answered neither way is left out.
+    let several = asked(json!({
+        "name": { "type": "string", "title": "Your name" },
+        "count": { "type": "integer" },
+        "size": { "type": "string", "enum": ["S", "M"] },
+        "shape": { "type": "object" },
+    }));
+    let fields: Vec<&str> = several.iter().map(|asked| asked.field.as_str()).collect();
+    assert_eq!(fields, ["count", "name", "size"]);
+    assert!(several[0].typed.as_ref().is_some_and(|typed| typed.number));
+    assert_eq!(several[1].text, "Your name");
+    assert!(several[1].typed.as_ref().is_some_and(|typed| !typed.number));
+    assert_eq!(several[2].picks[1].name, "M");
+    // A form that sends the person to an address asks nothing here.
+    let (folder, mut log) = kept();
+    log.got(&json!({ "id": 8, "method": "elicitation/create",
+        "params": { "mode": "url", "url": "https://x.example", "message": "Sign in" } }));
+    assert!(reading(&folder).live().asks.is_empty());
+}
+
+#[test]
+fn what_the_agent_lists_as_to_do_is_one_part_ticked_off_as_it_goes() {
+    let (folder, mut log) = kept();
+    let list = |first: &str, second: &str| {
+        update(json!({ "sessionUpdate": "plan", "entries": [
+            { "content": "Pick the\npaint", "priority": "high", "status": first },
+            { "content": "Paint the wall", "priority": "low", "status": second },
+        ] }))
+    };
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Paint it" }])));
+    log.got(&list("in_progress", "pending"));
+    log.got(&chunk("On it."));
+    let mut reading = reading(&folder);
+    let listed = |text: &str| Part::Said {
+        text: text.to_owned(),
+    };
+    // What it says after is not added to the list.
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Paint it"),
+            listed("- [ ] **Pick the paint**\n- [ ] Paint the wall"),
+            listed("On it."),
+        ]
+    );
+    let (_, seen) = reading.changed_since(0);
+    log.got(&list("completed", "in_progress"));
+    reading.catch_up();
+    assert_eq!(
+        reading.parts()[1],
+        listed("- [x] Pick the paint\n- [ ] **Paint the wall**")
+    );
+    assert_eq!(reading.parts().len(), 3);
+    assert_eq!(reading.changed_since(seen).0, [1]);
+    // The next turn's list is its own.
+    log.sent(&prompt(
+        4,
+        json!([{ "type": "text", "text": "And the door" }]),
+    ));
+    log.got(&list("pending", "pending"));
+    reading.catch_up();
+    assert_eq!(reading.parts().len(), 5);
+}
+
+#[test]
+fn thinking_is_a_step_that_holds_the_thoughts_and_a_full_context_is_said_once() {
+    let (folder, mut log) = kept();
+    let thought = |text: &str| {
+        update(json!({ "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": text } }))
+    };
+    let used =
+        |used: u64| update(json!({ "sessionUpdate": "usage_update", "used": used, "size": 1000 }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Paint it" }])));
+    log.got(&thought("North-facing. "));
+    log.got(&thought("Warm suits it."));
+    log.got(&used(400));
+    log.got(&chunk("Ochre."));
+    log.got(&thought("Or not."));
+    log.got(&used(850));
+    log.got(&used(870));
+    log.got(&used(910));
+    log.got(&used(300));
+    log.got(&used(805));
+    let reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Paint it"),
+            did(&["Thought"]),
+            Part::Said {
+                text: "Ochre.".to_owned()
+            },
+            did(&[
+                "Thought",
+                "Context 85% full",
+                "Context 91% full",
+                "Context 80% full"
+            ]),
+        ]
+    );
+    assert_eq!(
+        reading.held_by(1, 0).as_deref(),
+        Some("North-facing. Warm suits it.")
+    );
+    assert_eq!(reading.held_by(3, 0).as_deref(), Some("Or not."));
 }

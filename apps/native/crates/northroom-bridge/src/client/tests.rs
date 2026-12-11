@@ -56,8 +56,12 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     let hello = sent(&first);
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
-    // None of the protocol's optional services is offered.
-    assert_eq!(hello["params"]["clientCapabilities"], json!({}));
+    // None of the protocol's services that act for the agent is offered: only questions,
+    // as a form.
+    assert_eq!(
+        hello["params"]["clientCapabilities"],
+        json!({ "elicitation": { "form": {} } })
+    );
     assert!(!client.takes_pictures());
     assert!(open().takes_pictures());
 }
@@ -164,6 +168,94 @@ fn the_agent_asks_for_leave_and_is_given_the_choice_picked() {
     assert_eq!(working, "activity=working");
     // Answered once.
     assert!(client.told(&picked).is_empty());
+}
+
+/// Questions as an agent asks them: a form, by the name of each answer's field.
+fn questions(id: u64) -> Value {
+    wire::request(
+        id,
+        "elicitation/create",
+        json!({
+            "sessionId": "theirs",
+            "toolCallId": "t2",
+            "mode": "form",
+            "message": "Which colour; and why?",
+            "requestedSchema": { "type": "object", "properties": {
+                "question_0": { "type": "string", "oneOf": [{ "const": "Blue", "title": "Blue" }] },
+            } },
+        }),
+    )
+}
+
+#[test]
+fn the_agent_asks_questions_and_is_given_the_answers() {
+    let mut client = open();
+    client.say(words("Paint it"));
+    let outs = client.heard(&questions(51));
+    assert_eq!(
+        reports(&outs),
+        ["question=Which colour, and why?", "activity=needs-you"]
+    );
+    // A choice is no answer to questions, and answers are none to a request for leave.
+    let choice = Order::Answer {
+        request: json!(51),
+        option: Some("Blue".to_owned()),
+    };
+    assert!(client.told(&choice).is_empty());
+    let answers = Order::Reply {
+        request: json!(51),
+        content: Some(json!({ "question_0": "Blue" })),
+    };
+    let outs = client.told(&answers);
+    let [Out::Send(given), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(given["id"], 51);
+    assert_eq!(
+        given["result"],
+        json!({ "action": "accept", "content": { "question_0": "Blue" } })
+    );
+    assert_eq!(working, "activity=working");
+    assert!(client.told(&answers).is_empty());
+
+    // Answered with nothing, the agent is told the person declined.
+    client.heard(&questions(52));
+    let none = Order::Reply {
+        request: json!(52),
+        content: None,
+    };
+    let outs = client.told(&none);
+    assert_eq!(sent(&outs[..1])["result"], json!({ "action": "decline" }));
+
+    // Stopped, they are answered as not answered; an address to go to is not taken.
+    client.heard(&questions(53));
+    let outs = client.told(&Order::Stop);
+    let [Out::Send(_), Out::Send(unanswered)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(unanswered["result"], json!({ "action": "cancel" }));
+    let address = wire::request(
+        54,
+        "elicitation/create",
+        json!({ "mode": "url", "url": "https://sign-in.example", "message": "Sign in" }),
+    );
+    let outs = client.heard(&address);
+    assert_eq!(sent(&outs)["error"]["code"], -32602);
+}
+
+#[test]
+fn what_the_agent_calls_the_conversation_names_the_session() {
+    let mut client = open();
+    let named = update(json!({ "sessionUpdate": "session_info_update",
+        "title": " Sorting the\u{7} receipts ", "updatedAt": "2026-12-10T23:08:49.121Z" }));
+    assert_eq!(
+        client.heard(&named),
+        [Out::Title("Sorting the\u{7} receipts".to_owned())]
+    );
+    // One that says no title names nothing.
+    let dated = update(json!({ "sessionUpdate": "session_info_update",
+        "updatedAt": "2026-12-10T23:08:49.121Z" }));
+    assert!(client.heard(&dated).is_empty());
 }
 
 #[test]

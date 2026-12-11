@@ -267,6 +267,7 @@ impl Passing<'_> {
                     self.log.note(&note);
                 }
                 Out::Report(report) => tty::report(&report),
+                Out::Title(title) => tty::title(&title),
             }
         }
     }

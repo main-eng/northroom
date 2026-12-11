@@ -437,13 +437,27 @@ pub fn lay_out_shown(
     show_image: &mut ShowImage,
     place_player: &mut PlacePlayer,
 ) -> Layout {
+    lay_out_shown_under(sheet, (0.0, 0.0), width, measure, show_image, place_player)
+}
+
+/// `lay_out_shown` for blocks that begin `top` under the corner, with `side` kept clear at
+/// either side of them: Markdown under something else in the same column. Its height is
+/// where its last block ends, from the corner.
+pub fn lay_out_shown_under(
+    sheet: &Sheet,
+    (side, top): (f64, f64),
+    width: f64,
+    measure: &mut Measure,
+    show_image: &mut ShowImage,
+    place_player: &mut PlacePlayer,
+) -> Layout {
     let setter = Setter {
         measure,
         show_image,
         marks: Vec::new(),
         links: Vec::new(),
     };
-    let writer = PageWriter::at(setter, place_player, (0.0, width), 0.0);
+    let writer = PageWriter::at(setter, place_player, (side, width), top);
     let (layout, end) = writer.put_blocks(sheet);
     Layout {
         height: end,

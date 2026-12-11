@@ -29,9 +29,20 @@ const KEPT_NEAR: usize = 8;
 /// press on its track) and not a scroll through every part on the way.
 const JUMP_VIEWS: f64 = 2.0;
 
-/// Lays out the part with this place in the conversation at the view's width; `true` with its
-/// steps listed.
-pub type Lay<'a> = dyn FnMut(usize, &Part, bool) -> Laid + 'a;
+/// How the person has the steps of one part show: each on its line where one line stands
+/// for them otherwise, and the steps among them whose holdings show under their lines.
+#[derive(Clone, Copy, Debug)]
+pub struct Unfolded<'a> {
+    pub listed: bool,
+    pub steps: &'a BTreeSet<usize>,
+}
+
+/// No step's holdings show.
+static NO_STEPS: BTreeSet<usize> = BTreeSet::new();
+
+/// Lays out the part with this place in the conversation at the view's width, its steps as
+/// the person has them show.
+pub type Lay<'a> = dyn FnMut(usize, &Part, Unfolded) -> Laid + 'a;
 
 /// Where the view is in the conversation.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -71,6 +82,8 @@ pub struct View {
     laid: BTreeMap<usize, Laid>,
     /// The parts whose steps are listed.
     open: BTreeSet<usize>,
+    /// The steps whose holdings show, by their part.
+    shown_steps: BTreeMap<usize, BTreeSet<usize>>,
     place: Place,
     /// How many parts there were when last shown, and how much the last of them held: a part
     /// the agent is still adding steps to is laid out again when it has grown.
@@ -88,6 +101,7 @@ impl Default for View {
             heights: Vec::new(),
             laid: BTreeMap::new(),
             open: BTreeSet::new(),
+            shown_steps: BTreeMap::new(),
             place: Place::End,
             seen: (0, 0),
             shown: Shown::default(),
@@ -194,6 +208,25 @@ impl View {
         self.forget(part);
     }
 
+    /// Shows what step `step` of part `part` holds under its line, or puts it away again.
+    /// Nothing stays selected: the part is other marks now.
+    pub fn toggle_step(&mut self, part: usize, step: usize) {
+        let shown = self.shown_steps.entry(part).or_default();
+        if !shown.remove(&step) {
+            shown.insert(step);
+        }
+        self.selected = None;
+        self.forget(part);
+    }
+
+    /// How the person has part `part`'s steps show.
+    fn unfolded(&self, part: usize) -> Unfolded<'_> {
+        Unfolded {
+            listed: self.open.contains(&part),
+            steps: self.shown_steps.get(&part).unwrap_or(&NO_STEPS),
+        }
+    }
+
     // MARK: What is selected
 
     /// The place nearest (`x`, `y`) of the view last shown, `x` from the column's left edge and
@@ -280,12 +313,12 @@ impl View {
         };
         copied(parts, selected, &mut |at| match self.laid.get(&at) {
             Some(laid) => laid.clone(),
-            None => lay(at, &parts[at], self.open.contains(&at)),
+            None => lay(at, &parts[at], self.unfolded(at)),
         })
     }
 
-    /// Has part `part` laid out again when it is next in view.
-    fn forget(&mut self, part: usize) {
+    /// Has part `part` laid out again when it is next in view: it is another than it was.
+    pub fn forget(&mut self, part: usize) {
         if let Some(height) = self.heights.get_mut(part) {
             *height = None;
         }
@@ -300,6 +333,7 @@ impl View {
         let anew = parts.len() < self.seen.0;
         if anew {
             self.open.clear();
+            self.shown_steps.clear();
             self.selected = None;
             self.place = Place::End;
         }
@@ -321,7 +355,7 @@ impl View {
         if let (Some(height), true) = (self.heights[part], self.laid.contains_key(&part)) {
             return height;
         }
-        let laid = (showing.lay)(part, &showing.parts[part], self.open.contains(&part));
+        let laid = (showing.lay)(part, &showing.parts[part], self.unfolded(part));
         let height = laid.height + self.above(part);
         self.heights[part] = Some(height);
         self.laid.insert(part, laid);
@@ -489,30 +523,40 @@ mod tests {
             .collect()
     }
 
-    fn tall(_: usize, part: &Part, open: bool) -> Laid {
+    fn tall(_: usize, part: &Part, unfolded: Unfolded) -> Laid {
         let height = match part {
             Part::You { text } | Part::Said { text } => text.parse().expect("a height"),
-            Part::Did { steps } if open => steps.len() as f64 * 20.0,
+            Part::Did { steps } if unfolded.listed => {
+                (steps.len() + unfolded.steps.len()) as f64 * 20.0
+            }
             Part::Did { .. } => 20.0,
         };
         Laid {
             marks: Vec::new(),
             links: Vec::new(),
+            steps: Vec::new(),
             height,
+        }
+    }
+
+    /// Lays a part out as it is drawn, 300 or 600 wide, its steps holding nothing.
+    fn drawn(width: f64) -> impl FnMut(usize, &Part, Unfolded) -> Laid {
+        use crate::sessions::conversation::layout::{lay_out, Opened};
+        use crate::text::typeset::measure;
+        move |_, part, unfolded| {
+            let opened = Opened::plainly(unfolded.listed);
+            lay_out(part, &opened, width, "en", &mut measure)
         }
     }
 
     #[test]
     fn what_is_selected_stays_with_the_conversation_as_the_view_moves() {
-        use crate::sessions::conversation::layout::lay_out;
-        use crate::text::typeset::measure;
         let parts: Vec<Part> = (0..6)
             .map(|at| Part::Said {
                 text: format!("Answer {at} has words"),
             })
             .collect();
-        let mut lay =
-            |_: usize, part: &Part, open: bool| lay_out(part, open, 300.0, "en", &mut measure);
+        let mut lay = drawn(300.0);
         let mut view = View::default();
         let last = *view
             .show(&parts, (300.0, 100.0), 0.0, &mut lay)
@@ -562,9 +606,9 @@ mod tests {
         let laid = Cell::new(0);
         let wanted = view.shown.offset + by;
         let shown = view
-            .show(parts, (300.0, 100.0), wanted, &mut |at, part, open| {
+            .show(parts, (300.0, 100.0), wanted, &mut |at, part, unfolded| {
                 laid.set(laid.get() + 1);
-                tall(at, part, open)
+                tall(at, part, unfolded)
             })
             .clone();
         (shown, laid.get())
@@ -689,9 +733,9 @@ mod tests {
         let laid = Cell::new(0);
         let wanted = view.shown.offset;
         let wider = view
-            .show(&said, (500.0, 100.0), wanted, &mut |at, part, open| {
+            .show(&said, (500.0, 100.0), wanted, &mut |at, part, unfolded| {
                 laid.set(laid.get() + 1);
-                tall(at, part, open)
+                tall(at, part, unfolded)
             })
             .clone();
         assert_eq!(tops(&wider), tops(&up));
@@ -717,6 +761,15 @@ mod tests {
         view.toggle_steps(1);
         show(&mut view, &did, 0.0);
         assert_eq!(view.laid(1).map(|laid| laid.height), Some(20.0));
+        // A step's holdings show under it while its part is listed, and are put away again.
+        view.toggle_steps(1);
+        view.toggle_step(1, 2);
+        show(&mut view, &did, 0.0);
+        assert_eq!(view.laid(1).map(|laid| laid.height), Some(80.0));
+        view.toggle_step(1, 2);
+        view.toggle_steps(1);
+        show(&mut view, &did, 0.0);
+        assert_eq!(view.laid(1).map(|laid| laid.height), Some(20.0));
 
         // The agent adds a step to the last part: it is laid out again.
         let mut grown = did.clone();
@@ -734,8 +787,6 @@ mod tests {
 
     #[test]
     fn a_press_is_on_the_part_under_it() {
-        use crate::sessions::conversation::layout::lay_out;
-        use crate::text::typeset::measure;
         let said = vec![
             Part::Said {
                 text: "First words".to_owned(),
@@ -745,9 +796,7 @@ mod tests {
             },
         ];
         let mut view = View::default();
-        view.show(&said, (600.0, 400.0), 0.0, &mut |_, part, open| {
-            lay_out(part, open, 600.0, "en", &mut measure)
-        });
+        view.show(&said, (600.0, 400.0), 0.0, &mut drawn(600.0));
         let second = view.shown.parts[1].top;
         assert_eq!(
             view.target(&said, 10.0, 14.0),

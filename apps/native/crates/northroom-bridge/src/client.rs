@@ -2,9 +2,10 @@
 //! heard: a message from the agent, or an order from the app. Nothing here reads or writes
 //! anything, so the whole exchange is tested without an agent.
 //!
-//! The bridge offers the agent none of the protocol's optional services (reading and writing
-//! files, running terminals): the agent does its work with its own tools, as it does in its
-//! own program, and asks the person for leave through the protocol.
+//! The bridge offers the agent none of the protocol's services that act for it (reading and
+//! writing files, running terminals): the agent does its work with its own tools, as it does
+//! in its own program. What it wants of the person it asks through the protocol: leave for
+//! something, by the choices it gives, and answers to questions, as a form filled in.
 
 use crate::order::Order;
 use crate::wire::{self, Heard};
@@ -19,6 +20,8 @@ const LINE_MOST_CHARS: usize = 200;
 /// The notice by which an agent takes back a request it made, which agents send for a request
 /// for leave that something else settled (JSON-RPC's own, not the protocol's).
 pub const WITHDRAWN: &str = "$/cancel_request";
+/// The request an agent asks the person questions by.
+const QUESTIONS: &str = "elicitation/create";
 
 /// One thing for the bridge to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +37,17 @@ pub enum Out {
     Note(Value),
     /// Report this through the terminal (OSC 6973), the words after `northroom;`.
     Report(String),
+    /// Name the session this, as a program names its terminal.
+    Title(String),
+}
+
+/// What a request of the agent's waits on the person for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wants {
+    /// Leave for something, by one of the choices it gave.
+    Leave,
+    /// Answers to its questions.
+    Answers,
 }
 
 /// What a request of the bridge's asked for.
@@ -76,8 +90,8 @@ pub struct Client {
     turn: Option<u64>,
     /// What the person said that the agent could not take yet, each with its number.
     queued: VecDeque<(u64, Value)>,
-    /// The agent's requests for leave the person has not answered.
-    asks: Vec<Value>,
+    /// The agent's requests the person has not answered, each with what it waits for.
+    asks: Vec<(Value, Wants)>,
     /// What the agent said last in this turn.
     said: String,
     failed: bool,
@@ -106,7 +120,8 @@ impl Client {
         };
         let hello = json!({
             "protocolVersion": VERSION,
-            "clientCapabilities": {},
+            // Questions are taken as a form; an address to go to is not.
+            "clientCapabilities": { "elicitation": { "form": {} } },
             "clientInfo": {
                 "name": "northroom",
                 "title": "Northroom",
@@ -169,7 +184,12 @@ impl Client {
     pub fn told(&mut self, order: &Order) -> Vec<Out> {
         match order {
             Order::Say { .. } => Vec::new(),
-            Order::Answer { request, option } => self.answer(request, option.as_deref()),
+            Order::Answer { request, option } => {
+                self.answer(request, Wants::Leave, outcome(option.as_deref()))
+            }
+            Order::Reply { request, content } => {
+                self.answer(request, Wants::Answers, filled(content.as_ref()))
+            }
             Order::Set { option, value } => self.set(
                 "session/set_config_option",
                 json!({ "configId": option, "value": value }),
@@ -321,64 +341,77 @@ impl Client {
 
     fn noticed(&mut self, method: &str, params: &Value) -> Vec<Out> {
         match method {
-            "session/update" if !self.replaying => self.updated(params),
-            WITHDRAWN => return self.withdrawn(params),
+            "session/update" => self.updated(&params["update"]),
+            WITHDRAWN => self.withdrawn(params),
+            _ => Vec::new(),
+        }
+    }
+
+    fn updated(&mut self, update: &Value) -> Vec<Out> {
+        let text = |at: &str| update.pointer(at).and_then(Value::as_str);
+        match text("/sessionUpdate") {
+            // What the agent calls the conversation names the session, said again or not.
+            Some("session_info_update") => {
+                let title = text("/title").and_then(|title| shortened(title, LINE_MOST_CHARS));
+                return title.map(Out::Title).into_iter().collect();
+            }
+            Some("agent_message_chunk") if !self.replaying => {
+                self.said.push_str(text("/content/text").unwrap_or(""));
+            }
+            // What it said before it went on working is not what it ended its turn with.
+            Some("tool_call") if !self.replaying => self.said.clear(),
             _ => {}
         }
         Vec::new()
-    }
-
-    fn updated(&mut self, params: &Value) {
-        let kind = params
-            .pointer("/update/sessionUpdate")
-            .and_then(Value::as_str);
-        match kind {
-            Some("agent_message_chunk") => {
-                let text = params
-                    .pointer("/update/content/text")
-                    .and_then(Value::as_str);
-                self.said.push_str(text.unwrap_or(""));
-            }
-            // What it said before it went on working is not what it ended its turn with.
-            Some("tool_call") => self.said.clear(),
-            _ => {}
-        }
     }
 
     /// The agent takes back a request for leave it made: the person has nothing to answer.
     fn withdrawn(&mut self, params: &Value) -> Vec<Out> {
         let before = self.asks.len();
         self.asks
-            .retain(|asked| Some(asked) != params.get("requestId"));
+            .retain(|(asked, _)| Some(asked) != params.get("requestId"));
         if self.asks.len() == before || !self.asks.is_empty() || self.turn.is_none() {
             return Vec::new();
         }
         vec![Out::Report("activity=working".to_owned())]
     }
 
-    /// The agent asks for leave: the person is to answer. Anything else it asks of the bridge
-    /// is something the bridge does not offer.
+    /// The agent asks for leave, or asks questions: the person is to answer. Anything else it
+    /// asks of the bridge is something the bridge does not offer.
     fn asked(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Out> {
-        if method != "session/request_permission" {
-            return vec![Out::Send(wire::refusal(id))];
-        }
-        self.asks.push(id.clone());
-        let title = params.pointer("/toolCall/title").and_then(Value::as_str);
-        let what = shortened(&title.unwrap_or("").replace(';', ","), LINE_MOST_CHARS);
+        let (wants, what) = match method {
+            "session/request_permission" => (Wants::Leave, params.pointer("/toolCall/title")),
+            QUESTIONS if params.get("mode").and_then(Value::as_str) == Some("url") => {
+                return vec![Out::Send(wire::not_taken(id))];
+            }
+            QUESTIONS => (Wants::Answers, params.get("message")),
+            _ => return vec![Out::Send(wire::refusal(id))],
+        };
+        self.asks.push((id.clone(), wants));
+        let what = what.and_then(Value::as_str).unwrap_or("");
+        let what = shortened(&what.replace(';', ","), LINE_MOST_CHARS);
+        let what = escaped(&what.unwrap_or_default());
+        let asks = match wants {
+            Wants::Leave => format!("allow={what};"),
+            Wants::Answers => format!("question={what}"),
+        };
         vec![
-            Out::Report(format!("allow={};", escaped(&what.unwrap_or_default()))),
+            Out::Report(asks),
             Out::Report("activity=needs-you".to_owned()),
         ]
     }
 
     // MARK: What the app orders
 
-    fn answer(&mut self, request: &Value, option: Option<&str>) -> Vec<Out> {
-        let Some(at) = self.asks.iter().position(|asked| asked == request) else {
+    /// Answers the agent's `request` with `answer`, when it is one the person has not
+    /// answered and waits for what the answer is.
+    fn answer(&mut self, request: &Value, wants: Wants, answer: Value) -> Vec<Out> {
+        let asked = (request.clone(), wants);
+        let Some(at) = self.asks.iter().position(|ask| *ask == asked) else {
             return Vec::new();
         };
         self.asks.remove(at);
-        let mut outs = vec![Out::Send(wire::result(request, outcome(option)))];
+        let mut outs = vec![Out::Send(wire::result(request, answer))];
         if self.asks.is_empty() && self.turn.is_some() {
             outs.push(Out::Report("activity=working".to_owned()));
         }
@@ -428,16 +461,20 @@ impl Client {
         vec![Out::Send(self.request(Asked::Other, method, params))]
     }
 
-    /// Stops the turn: the agent is told, and each thing it asked leave for is answered with
-    /// no choice made, as the protocol has it. The agent then ends the turn itself.
+    /// Stops the turn: the agent is told, and each thing it asked is answered with no choice
+    /// made, as the protocol has it. The agent then ends the turn itself.
     fn stop(&mut self) -> Vec<Out> {
         let (Some(session), Some(_)) = (&self.session, self.turn) else {
             return Vec::new();
         };
         let cancel = wire::notice("session/cancel", json!({ "sessionId": session }));
         let mut outs = vec![Out::Send(cancel)];
-        for asked in self.asks.drain(..) {
-            outs.push(Out::Send(wire::result(&asked, outcome(None))));
+        for (asked, wants) in self.asks.drain(..) {
+            let unanswered = match wants {
+                Wants::Leave => outcome(None),
+                Wants::Answers => json!({ "action": "cancel" }),
+            };
+            outs.push(Out::Send(wire::result(&asked, unanswered)));
         }
         outs
     }
@@ -453,6 +490,15 @@ fn outcome(option: Option<&str>) -> Value {
     match option {
         Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
+    }
+}
+
+/// The answer to questions: the form as the person filled it in, or declined when they
+/// answered none.
+fn filled(content: Option<&Value>) -> Value {
+    match content {
+        Some(content) => json!({ "action": "accept", "content": content }),
+        None => json!({ "action": "decline" }),
     }
 }
 

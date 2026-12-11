@@ -17,6 +17,9 @@ pub enum Target {
     Word(String),
     /// What the agent did: a press lists its steps, or folds them into one line again.
     Steps,
+    /// The line of a step that holds more than it, by the step's place: a press shows what
+    /// it holds under it, or puts that away.
+    Step(usize),
 }
 
 /// What is at (`x`, `y`) of `part` laid out as `laid`, from the part's own corner. `None` on
@@ -29,7 +32,14 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
             && y < bounds.y + bounds.height
     };
     if let Part::Did { steps } = part {
-        return (steps.len() > 1 && laid.marks.iter().any(on)).then_some(Target::Steps);
+        let mark = laid.marks.iter().position(on)?;
+        let step = laid.steps.iter().position(|step| step.mark == mark);
+        return match step {
+            Some(step) if laid.steps[step].holds => Some(Target::Step(step)),
+            // What a step holds is under its line, and not the line.
+            None if !laid.steps.is_empty() => None,
+            _ => (steps.len() > 1).then_some(Target::Steps),
+        };
     }
     let (mark, words) = laid
         .marks
@@ -58,12 +68,16 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::conversation::layout::lay_out;
+    use crate::sessions::conversation::layout::{lay_out, Opened};
     use crate::text::typeset::measure;
 
     /// What a press finds going across `part` at height `y`, each thing once, in order.
     fn across(part: &Part, open: bool, y: f64) -> Vec<Target> {
-        let laid = lay_out(part, open, 600.0, "en", &mut measure);
+        across_opened(part, &Opened::plainly(open), y)
+    }
+
+    fn across_opened(part: &Part, opened: &Opened, y: f64) -> Vec<Target> {
+        let laid = lay_out(part, opened, 600.0, "en", &mut measure);
         let mut found: Vec<Target> = Vec::new();
         for x in 0..600 {
             if let Some(target) = target(part, &laid, f64::from(x) + 0.5, y) {
@@ -123,5 +137,40 @@ mod tests {
         // One step has nothing to open, and the room under the steps is not them.
         assert_eq!(across(&steps(1), false, 10.0), []);
         assert_eq!(across(&steps(3), false, 25.0), []);
+    }
+
+    #[test]
+    fn a_press_on_a_step_that_holds_more_shows_it_and_what_it_holds_is_not_its_line() {
+        let steps = Part::Did {
+            steps: vec!["Read notes.md".to_owned(), "Run the sums".to_owned()],
+        };
+        let holding = |shown: bool| Opened {
+            listed: true,
+            holds: [(1, shown.then(|| "```\nsum 41\n```".to_owned()))].into(),
+        };
+        // The first step holds nothing: a press on it folds the steps, as before.
+        assert_eq!(
+            across_opened(&steps, &holding(false), 10.0),
+            [Target::Steps]
+        );
+        assert_eq!(
+            across_opened(&steps, &holding(false), 30.0),
+            [Target::Step(1)]
+        );
+        // Shown, what it holds is under its line, and a press there does nothing.
+        assert_eq!(
+            across_opened(&steps, &holding(true), 30.0),
+            [Target::Step(1)]
+        );
+        assert_eq!(across_opened(&steps, &holding(true), 60.0), []);
+        // A step alone that holds something is pressed as any other.
+        let alone = Part::Did {
+            steps: vec!["Run the sums".to_owned()],
+        };
+        let held = Opened {
+            listed: false,
+            holds: [(0, None)].into(),
+        };
+        assert_eq!(across_opened(&alone, &held, 10.0), [Target::Step(0)]);
     }
 }

@@ -15,6 +15,7 @@ mod bridged;
 
 use crate::terminal::agent::Agent;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,9 @@ const TEXT_MOST_CHARS: usize = 64 * 1024;
 const STEP_MOST_CHARS: usize = 160;
 /// The most steps one part holds; the steps after them start another.
 const STEPS_MOST: usize = 200;
+/// The most characters kept of what a step was given, and of what came of it.
+const GIVEN_MOST_CHARS: usize = 2000;
+const CAME_MOST_CHARS: usize = 6000;
 /// The most parts one answer carries, and the most bytes of them: well inside the link's
 /// longest message.
 pub const PARTS_MOST: usize = 100;
@@ -129,13 +133,64 @@ pub struct Choice {
     pub name: String,
 }
 
-/// Something the agent asks leave for and the person has not answered: which request of the
-/// agent's it is, what it wants to do, and the choices it gives.
+/// One answer the agent offers to a question: what it stands for in the answer, and its
+/// words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub value: serde_json::Value,
+    pub name: String,
+    pub about: String,
+}
+
+/// Where the person's own words answer a question: the field they go in, and whether what
+/// it takes is a number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Typed {
+    pub field: String,
+    pub number: bool,
+}
+
+/// One question of those an agent asks together.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    /// The name the agent gave the answer's field.
+    pub field: String,
+    /// What it asks.
+    pub text: String,
+    /// The answers it offers; none when it is answered in words only.
+    pub picks: Vec<Pick>,
+    /// Any number of them may be picked, not one.
+    pub many: bool,
+    /// Where the person's own words answer it, when they may.
+    pub typed: Option<Typed>,
+}
+
+/// What the agent waits on the person for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wants {
+    /// Leave for something, by one of the choices it gives.
+    Leave(Vec<Choice>),
+    /// Answers to its questions.
+    Answers(Vec<Question>),
+}
+
+/// Something the agent asks and the person has not answered: which request of the agent's
+/// it is, what it is about, and what it waits for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
     pub request: serde_json::Value,
     pub title: String,
-    pub choices: Vec<Choice>,
+    pub wants: Wants,
+    /// The step it asks leave for, by its part and its place among the part's steps.
+    pub step: Option<(usize, usize)>,
+}
+
+/// What a step holds besides its line: what the agent gave the tool, and what came of it,
+/// both as Markdown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HeldStep {
+    given: String,
+    came: String,
 }
 
 /// A conversation the agent had before in the same folder, which it can take up in place of
@@ -172,10 +227,21 @@ struct Held {
     live: Live,
     /// Where the step of each thing the agent does is, by the agent's id for it: the part and
     /// the step in it. An agent says more of a step after it began it.
-    steps: std::collections::BTreeMap<String, (usize, usize)>,
+    steps: BTreeMap<String, (usize, usize)>,
     /// The agent is saying an earlier conversation again, the person's side of it too: the
     /// number of the request it does so for, nothing (`Null`) until that request is sent.
     again: Option<serde_json::Value>,
+    /// What the steps that hold more than their line hold, by part and step.
+    holds: BTreeMap<(usize, usize), HeldStep>,
+    /// The parts changed after they were first read, in the order they were: a step named
+    /// anew or given more to hold, a list of what is to do ticked off.
+    changed: Vec<usize>,
+    /// The step that is the agent thinking, while it still is.
+    thinks: Option<(usize, usize)>,
+    /// The part that lists what the agent is to do in this turn.
+    plans: Option<usize>,
+    /// How full the agent's context was last said to be, of `bridged::FULL_TOLD`.
+    full: u64,
 }
 
 /// Reads one line of an agent's history into what is read so far.
@@ -275,6 +341,37 @@ impl Reading {
     /// for another.
     pub fn live(&self) -> &Live {
         &self.held.live
+    }
+
+    /// The steps of part `part` that hold more than their line, by their places among the
+    /// part's steps.
+    pub fn holding(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
+        let steps = self.held.holds.range((part, 0)..(part + 1, 0));
+        steps.map(|((_, step), _)| *step)
+    }
+
+    /// What step `step` of part `part` holds besides its line, as Markdown: what the agent
+    /// gave the tool, then what came of it.
+    pub fn held_by(&self, part: usize, step: usize) -> Option<String> {
+        self.held.holds.get(&(part, step)).map(HeldStep::shown)
+    }
+
+    /// The parts changed after they were first read, since `seen` such changes were told:
+    /// those, and how many changes there have been.
+    pub fn changed_since(&self, seen: usize) -> (&[usize], usize) {
+        let changed = &self.held.changed;
+        (changed.get(seen..).unwrap_or(&[]), changed.len())
+    }
+}
+
+impl HeldStep {
+    fn shown(&self) -> String {
+        let between = if self.given.is_empty() || self.came.is_empty() {
+            ""
+        } else {
+            "\n\n"
+        };
+        format!("{}{between}{}", self.given, self.came)
     }
 }
 
