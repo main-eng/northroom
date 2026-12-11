@@ -387,6 +387,10 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 /// up and was begun anew, that an earlier one is taken up from here on, that the person
 /// cleared it and a new one follows, and what failed.
 fn noted(note: &Value, held: &mut Held) {
+    // Its agent went with a bridge that ended, as one that begins has a new one.
+    if note.get("opened").is_some() || note.get("ended").is_some() {
+        return begun(held);
+    }
     let language = crate::ffi::interface_language();
     let named = [
         ("/fetching", strings::key::SESSIONS_AGENT_FETCHING),
@@ -412,6 +416,18 @@ fn noted(note: &Value, held: &mut Held) {
         return;
     };
     did(&mut held.parts, step_of(&step));
+}
+
+/// A bridge begins, as the session starts and each time it is started again, or ends: its
+/// agent asks nothing. What an earlier bridge's agent asked and was never answered went with
+/// that bridge, as did the turn it was in: asked on, it would be answered to nobody, or to
+/// another request the next agent gave the same number.
+fn begun(held: &mut Held) {
+    if !held.live.asks.is_empty() {
+        held.live.asks.clear();
+        held.live.revision += 1;
+    }
+    (held.again, held.thinks, held.plans) = (None, None, None);
 }
 
 #[cfg(test)]

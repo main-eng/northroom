@@ -372,7 +372,10 @@ fn taken(at: usize, laid: &Laid, selected: &Selected) -> (Vec<String>, bool) {
             .iter()
             .filter_map(|drawn| {
                 let set = set_of(&laid.marks[*drawn].0)?;
-                let words = &set.text[selected.of_mark(at, mark, set.text.len())];
+                // The places are those of the layout the selection was made in: where the
+                // words have changed since and one falls inside a letter, none are taken.
+                let selected = selected.of_mark(at, mark, set.text.len());
+                let words = set.text.get(selected).unwrap_or_default();
                 whole &= words.len() == set.text.len();
                 mark += 1;
                 (!words.is_empty()).then(|| words.to_owned())
@@ -444,6 +447,31 @@ mod tests {
             }
         }
         panic!("no {word} in the part");
+    }
+
+    #[test]
+    fn a_selection_made_before_the_words_changed_is_not_cut_inside_a_letter() {
+        // Made in "abcdef", from its second letter to its fourth; the part now says other
+        // words, where those places fall inside letters of more than one byte.
+        let selected = Selected {
+            from: At {
+                part: 0,
+                mark: 0,
+                byte: 1,
+            },
+            to: At {
+                part: 0,
+                mark: 0,
+                byte: 3,
+            },
+        };
+        let parts = [said("ééé")];
+        let mut lay = |at: usize| laid(&parts[at]);
+        assert_eq!(copied(&parts, &selected, &mut lay), "");
+        // On the places between its letters, they are taken as ever.
+        let parts = [said("abcdef")];
+        let mut lay = |at: usize| laid(&parts[at]);
+        assert_eq!(copied(&parts, &selected, &mut lay), "bc");
     }
 
     #[test]

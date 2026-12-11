@@ -24,7 +24,7 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     let Some(request) = got.get("id") else {
         return;
     };
-    let choices = list_at(got, "/params/options")
+    let mut choices: Vec<Choice> = list_at(got, "/params/options")
         .filter_map(|choice| {
             let id = text_at(choice, "/optionId")?;
             Some(Choice {
@@ -34,6 +34,9 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
             })
         })
         .collect();
+    // Leave for this once is listed first, wherever the agent puts it: the first choice is
+    // the one lit as the list shows, which Return answers with. The rest keep their order.
+    choices.sort_by_key(|choice| !choice.allows_once);
     let tool = &got["params"]["toolCall"];
     steps::does(tool, held);
     let step = text_at(tool, "/toolCallId").and_then(|id| held.steps.get(id).copied());

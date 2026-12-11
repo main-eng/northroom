@@ -196,22 +196,29 @@ fn a_plain_yes_gives_leave_once_and_no_more() {
         );
         let reading = reading(&folder);
         let asks = reading.live().asks.first().expect("it asks");
-        asks.allowing_once().map(|choice| choice.id.clone())
+        let Wants::Leave(choices) = &asks.wants else {
+            panic!("{:?}", asks.wants);
+        };
+        let listed: Vec<String> = choices.iter().map(|choice| choice.id.clone()).collect();
+        (asks.allowing_once().map(|choice| choice.id.clone()), listed)
     };
-    // Wherever the agent puts it among its choices.
-    let once = asks_with(json!([
+    // Wherever the agent puts it among its choices, and it is listed first: the first is
+    // the one lit, which Return answers with.
+    let (once, listed) = asks_with(json!([
         { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
         { "optionId": "once", "name": "Allow", "kind": "allow_once" },
         { "optionId": "no", "name": "Deny", "kind": "reject_once" },
     ]));
     assert_eq!(once.as_deref(), Some("once"));
+    assert_eq!(listed, ["once", "always", "no"]);
     // With no such choice, a yes is leave for nothing: never for always.
-    let none = asks_with(json!([
+    let (none, listed) = asks_with(json!([
         { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
         { "optionId": "no", "name": "Deny", "kind": "reject_once" },
         { "optionId": "odd", "name": "Something else" },
     ]));
     assert_eq!(none, None);
+    assert_eq!(listed, ["always", "no", "odd"]);
 }
 
 #[test]
@@ -284,6 +291,27 @@ fn what_the_bridge_notes_for_the_person_is_a_step() {
     assert!(steps[0].contains("Claude Agent"));
     assert_eq!(steps[1], "Signing in with Grok…");
     assert_eq!(steps[3], "Authentication required");
+}
+
+#[test]
+fn what_was_asked_and_never_answered_is_not_asked_by_the_bridge_started_again() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Clean up" }])));
+    log.got(
+        &json!({ "id": 41, "method": "session/request_permission", "params": {
+        "sessionId": "theirs",
+        "toolCall": { "toolCallId": "t1", "title": "rm -rf old" },
+        "options": [{ "optionId": "once", "name": "Allow", "kind": "allow_once" }] } }),
+    );
+    assert_eq!(reading(&folder).live().asks.len(), 1);
+    // The bridge ended there, its agent with it; the next one writes to the same log.
+    log.note(&json!({ "ended": null }));
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    let reading = reading(&folder);
+    assert!(reading.live().asks.is_empty());
+    // What was said and done before is still read.
+    assert_eq!(reading.parts()[0], you("Clean up"));
 }
 
 #[test]
