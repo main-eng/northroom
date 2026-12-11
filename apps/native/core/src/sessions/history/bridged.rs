@@ -384,7 +384,8 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 
 /// A note of the bridge's the person should see is a step: that the agent's program is being
 /// fetched, that the agent is being signed in to, that the conversation could not be taken
-/// up and was begun anew, that an earlier one is taken up from here on, and what failed.
+/// up and was begun anew, that an earlier one is taken up from here on, that the person
+/// cleared it and a new one follows, and what failed.
 fn noted(note: &Value, held: &mut Held) {
     let language = crate::ffi::interface_language();
     let named = [
@@ -401,6 +402,10 @@ fn noted(note: &Value, held: &mut Held) {
         // What follows is the earlier conversation, said again and then gone on with.
         held.again = Some(Value::Null);
         strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned()
+    } else if note.get("fresh").is_some() {
+        // What follows is a new conversation: the agent's context is empty again.
+        held.full = 0;
+        strings::text(language, strings::key::SESSIONS_AGENT_CLEARED).to_owned()
     } else if let Some(failed) = text_at(note, "/error/text") {
         failed.to_owned()
     } else {

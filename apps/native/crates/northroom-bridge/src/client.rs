@@ -64,6 +64,10 @@ enum Asked {
     List,
     /// One of them, to go on with.
     Earlier,
+    /// A new conversation, in place of the one open.
+    Fresh,
+    /// The conversation a new one took the place of, to be closed.
+    Close,
     Other,
 }
 
@@ -82,7 +86,8 @@ pub struct Client {
     opens_signed_in: Option<Asked>,
     /// The agent's id for the conversation, once it is open.
     session: Option<String>,
-    /// The conversation that was open, while an earlier one is being taken up in its place.
+    /// The conversation that was open, while an earlier one is being taken up in its place,
+    /// or a new one begun.
     before: Option<String>,
     pictures: bool,
     /// The agent lists its earlier conversations.
@@ -90,6 +95,8 @@ pub struct Client {
     /// How the agent takes up an earlier conversation: saying it again when it can, so the
     /// person reads it, else going on from where it ended. `None` when it can do neither.
     takes_up: Option<&'static str>,
+    /// The agent closes a conversation it is asked to.
+    closes: bool,
     /// The agent is saying again what was said before, which the log holds already.
     replaying: bool,
     /// The number of the prompt the agent is answering.
@@ -119,6 +126,7 @@ impl Client {
             pictures: false,
             lists: false,
             takes_up: None,
+            closes: false,
             replaying: false,
             turn: None,
             queued: VecDeque::new(),
@@ -205,6 +213,7 @@ impl Client {
             Order::Mode(mode) => self.set("session/set_mode", json!({ "modeId": mode })),
             Order::Stop => self.stop(),
             Order::Earlier(session) => self.earlier(session),
+            Order::Fresh => self.fresh(),
         }
     }
 
@@ -231,9 +240,11 @@ impl Client {
             Some(Asked::SignIn) => self.signed_in(answer),
             Some(Asked::Prompt) => self.turn_ended(answer),
             Some(Asked::Earlier) => self.taken_up(answer),
+            Some(Asked::Fresh) => self.begun_fresh(answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
-            // A list that did not come is a list not offered.
-            Some(Asked::List) | None => Vec::new(),
+            // A list that did not come is a list not offered, and a conversation that was
+            // not closed is one the agent ends with itself.
+            Some(Asked::List | Asked::Close) | None => Vec::new(),
         }
     }
 
@@ -248,6 +259,7 @@ impl Client {
         self.signs_in = only_sign_in(can);
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
+        self.closes = has("/agentCapabilities/sessionCapabilities/close");
         self.takes_up = [
             ("/agentCapabilities/loadSession", "session/load"),
             (
@@ -489,6 +501,52 @@ impl Client {
         // What it said again is not what it ends its next turn with.
         self.said.clear();
         outs.extend(self.next_turn());
+        outs
+    }
+
+    /// Begins a new conversation in place of the one open, between turns: the agent goes on
+    /// with nothing of what was said. The log notes it first, so what follows reads as the
+    /// new one. What the person says meanwhile waits for it.
+    fn fresh(&mut self) -> Vec<Out> {
+        let (Some(_), None) = (&self.session, self.turn) else {
+            return Vec::new();
+        };
+        self.before = self.session.take();
+        let params = json!({ "cwd": self.folder, "mcpServers": [] });
+        vec![
+            Out::Note(json!({ "fresh": true })),
+            Out::Send(self.request(Asked::Fresh, "session/new", params)),
+        ]
+    }
+
+    /// The new conversation is the one open now; the one left is closed, when the agent
+    /// closes one, and is among the earlier ones it lists. Or none was begun, which the log
+    /// notes, and the one that was open still is.
+    fn begun_fresh(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let before = self.before.take();
+        let named = answer.map(|opened| opened.get("sessionId").and_then(Value::as_str));
+        let mut outs = Vec::new();
+        self.said.clear();
+        match named {
+            Ok(Some(session)) => {
+                self.session = Some(session.to_owned());
+                outs.extend(self.next_turn());
+                if let Some(left) = before.filter(|_| self.closes) {
+                    let params = json!({ "sessionId": left });
+                    outs.push(Out::Send(self.request(
+                        Asked::Close,
+                        "session/close",
+                        params,
+                    )));
+                }
+                outs.extend(self.list());
+            }
+            Ok(None) => self.session = before,
+            Err(error) => {
+                self.session = before;
+                outs.push(failure(error));
+            }
+        }
         outs
     }
 

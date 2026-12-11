@@ -190,8 +190,10 @@ fn read(line: &Value, begun: &mut Begun) {
     if let Some(session) = text("/got/result/sessionId") {
         begun.session = Some(session);
     }
-    // A conversation taken up again is named by the bridge, in what it asked for.
-    if let Some(session) = text("/sent/params/sessionId") {
+    // A conversation taken up again is named by the bridge, in what it asked for; one it
+    // asked to have closed is the one left, not the one open.
+    let closes = line.pointer("/sent/method").and_then(Value::as_str) == Some("session/close");
+    if let Some(session) = text("/sent/params/sessionId").filter(|_| !closes) {
         begun.session = Some(session);
     }
 }

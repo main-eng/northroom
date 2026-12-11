@@ -343,6 +343,46 @@ fn an_earlier_conversation_is_listed_and_taken_up_in_the_open_one() {
 }
 
 #[test]
+fn a_cleared_conversation_goes_on_as_a_new_one_of_the_agent_s() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("First", &[]);
+    bridge.reported("activity=finished");
+    bridge.order(&Order::Fresh);
+    // What is said while the new one is begun is answered in it.
+    bridge.say("Start over", &[]);
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let at = |wanted: &dyn Fn(&Value) -> bool| lines.iter().position(wanted).expect("in the log");
+    let noted = at(&|line| line.pointer("/note/fresh") == Some(&json!(true)));
+    let begun = at(&|line| line.pointer("/got/result/sessionId") == Some(&json!("stand-in-2")));
+    let answered = at(&|line| {
+        line.pointer("/got/params/update/content/text") == Some(&json!("You said: Start over"))
+    });
+    // The note comes first, then the new one is begun, and what was said is answered in it.
+    assert!(
+        noted < begun && begun < answered,
+        "{noted} {begun} {answered}"
+    );
+    // The one left is closed.
+    let closed = at(&|line| line.pointer("/sent/method") == Some(&json!("session/close")));
+    assert_eq!(lines[closed]["sent"]["params"]["sessionId"], "stand-in-1");
+    assert!(closed > begun, "{closed} {begun}");
+    // Taken up again after this, it is the new one the agent is asked for.
+    assert_eq!(
+        log::begun(&log::file(kept.path(), &conversation))
+            .expect("begun")
+            .session
+            .as_deref(),
+        Some("stand-in-2")
+    );
+}
+
+#[test]
 fn an_agent_that_can_t_be_started_ends_the_bridge_with_why() {
     let kept = kept();
     let bridge = Command::new(BRIDGE)

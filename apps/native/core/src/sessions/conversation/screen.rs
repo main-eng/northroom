@@ -345,9 +345,13 @@ impl OnScreen {
     }
 
     /// What the app orders the bridge when the person says `text`: an earlier conversation
-    /// taken up (`commands::takes_up`) or an option set (`commands::sets`), when that is what
-    /// it says, else the words said to the agent with what is attached.
+    /// taken up (`commands::takes_up`), a new one begun (`commands::clears`) or an option set
+    /// (`commands::sets`), when that is what it says, else the words said to the agent with
+    /// what is attached.
     pub fn order(&self, text: &str) -> Order {
+        if commands::clears(&self.live, text) {
+            return Order::Fresh;
+        }
         if let Some(earlier) = commands::takes_up(&self.live, text) {
             return Order::Earlier(earlier.to_owned());
         }
@@ -807,6 +811,17 @@ mod tests {
         let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
         shown.reading = Some(Arc::clone(reading));
         shown
+    }
+
+    #[test]
+    fn clearing_is_ordered_of_the_bridge_and_anything_else_is_said() {
+        let shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        assert_eq!(shown.order("/clear"), Order::Fresh);
+        let said = Order::Say {
+            text: "/clear the table".to_owned(),
+            files: Vec::new(),
+        };
+        assert_eq!(shown.order("/clear the table"), said);
     }
 
     #[test]

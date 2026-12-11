@@ -11,6 +11,10 @@
 //! name: its earlier conversations in the same folder. Picking it lists them, the newest
 //! first, and picking one has the agent take it up in place of the one open.
 //!
+//! And one row is the app's when the agent has no command by its name: `clear`, which every
+//! agent's own terminal has and none offers here. It has the bridge begin a new conversation
+//! of the agent's in place of the one open.
+//!
 //! The first row is the message box's own, `attach`: it has the app ask which files go with
 //! the next thing said. The button at the box's left end lists the same rows, for a person
 //! who would rather not type the mark. An agent with a command by that name keeps its own.
@@ -28,6 +32,8 @@ pub const BEGINS: char = '/';
 const ATTACH: &str = "attach";
 /// What calls the list of the agent's earlier conversations.
 const RESUME: &str = "resume";
+/// What begins a new conversation in place of the one open.
+const CLEAR: &str = "clear";
 
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +99,12 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: true,
         calls: None,
     });
+    let clear = app_clears(live).then(|| Listed {
+        name: CLEAR.to_owned(),
+        about: words(strings::key::SESSIONS_AGENT_CLEAR),
+        asks: false,
+        calls: None,
+    });
     let is_option = |name: &str| {
         live.settings.iter().any(|setting| setting.id == name)
             || (name == RESUME && !live.earlier.is_empty())
@@ -107,7 +119,13 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
-    options.chain(resume).chain(commands).collect()
+    options.chain(resume).chain(clear).chain(commands).collect()
+}
+
+/// Clearing the conversation is the app's to do: the agent has no command of its own by
+/// that name.
+fn app_clears(live: &Live) -> bool {
+    !live.commands.iter().any(|command| command.name == CLEAR)
 }
 
 fn words(key: strings::Key) -> String {
@@ -281,6 +299,12 @@ pub fn takes_up<'a>(live: &'a Live, said: &str) -> Option<&'a str> {
     let (name, given) = said_command(said)?;
     let earlier = live.earlier.iter().find(|earlier| earlier.id == given)?;
     (name == RESUME).then_some(earlier.id.as_str())
+}
+
+/// Whether saying `said` clears the conversation: the app's command for that and nothing
+/// after it, with an agent that has none of its own, to which it is said otherwise.
+pub fn clears(live: &Live, said: &str) -> bool {
+    said_command(said) == Some((CLEAR, "")) && app_clears(live)
 }
 
 /// The `choices` the agent gives with what it asks leave for, as rows.
@@ -601,12 +625,16 @@ mod tests {
     fn the_list_is_the_agent_s_options_then_its_commands() {
         let live = live();
         let all = matching(&live, "/");
-        // The command named as an option is listed once, as the option.
-        assert_eq!(names(&all), ["model", "effort", "review", "remodel"]);
+        // The command named as an option is listed once, as the option; the app's own row
+        // comes between the two.
+        assert_eq!(
+            names(&all),
+            ["model", "effort", "clear", "review", "remodel"]
+        );
         assert_eq!(all[0].about, "Model: Smart");
         assert_eq!(all[1].about, "High");
-        assert!(all[0].asks && !all[2].asks);
-        assert_eq!(all[2].about, "Review the changes");
+        assert!(all[0].asks && !all[3].asks);
+        assert_eq!(all[3].about, "Review the changes");
         // Those that begin as typed come before those that hold it.
         assert_eq!(names(&matching(&live, "/mo")), ["model", "remodel"]);
         assert_eq!(names(&matching(&live, "/RE")), ["review", "remodel"]);
@@ -687,7 +715,7 @@ mod tests {
             &mut measure,
         )
         .expect("a list");
-        assert_eq!(menu.rows.len(), 4);
+        assert_eq!(menu.rows.len(), 5);
         assert_eq!((menu.first, menu.lit), (0, 1));
         let bottom = menu.frame.y + menu.frame.height;
         assert!((bottom - (500.0 - UNDER)).abs() < 0.01);
@@ -715,7 +743,7 @@ mod tests {
             )
             .expect("a list")
             .lit,
-            3
+            4
         );
         assert_eq!(
             lay_out(&[], Lists::Commands, (0, 0), (600.0, 500.0), &mut measure),
@@ -850,6 +878,30 @@ mod tests {
             ],
             ..live()
         }
+    }
+
+    #[test]
+    fn clearing_is_the_app_s_to_offer_unless_the_agent_has_its_own() {
+        let live = live();
+        let found = matching(&live, "/cle");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].asks), ("clear", false));
+        assert_eq!(found[0].about, "Start a new conversation");
+        assert!(clears(&live, "/clear"));
+        assert!(clears(&live, " /clear "));
+        // Anything after it is something said to the agent.
+        assert!(!clears(&live, "/clear the table"));
+        assert!(!clears(&live, "clear"));
+
+        let mut own = live.clone();
+        own.commands.push(Command {
+            name: "clear".to_owned(),
+            about: "Forget it all".to_owned(),
+        });
+        let found = matching(&own, "/cle");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].about, "Forget it all");
+        assert!(!clears(&own, "/clear"));
     }
 
     #[test]

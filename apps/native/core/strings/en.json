@@ -224,6 +224,8 @@
   "sessions_agent_anew": "The earlier conversation could not be continued. This is a new one.",
   "sessions_agent_attach": "Attach files…",
   "sessions_agent_attach_pick": "Attach",
+  "sessions_agent_clear": "Start a new conversation",
+  "sessions_agent_cleared": "New conversation",
   "sessions_agent_earlier": "Earlier conversation",
   "sessions_agent_earlier_days": "{count} d ago",
   "sessions_agent_earlier_hours": "{count} h ago",

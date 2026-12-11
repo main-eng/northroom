@@ -287,6 +287,34 @@ fn what_the_bridge_notes_for_the_person_is_a_step() {
 }
 
 #[test]
+fn a_cleared_conversation_reads_on_under_a_step_that_says_so() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "First" }])));
+    log.got(&chunk("Done."));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    log.note(&json!({ "fresh": true }));
+    log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    log.sent(&prompt(
+        5,
+        json!([{ "type": "text", "text": "Start over" }]),
+    ));
+    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
+    let reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [
+            you("First"),
+            Part::Said {
+                text: "Done.".to_owned()
+            },
+            did(&["New conversation"]),
+            you("Start over"),
+        ]
+    );
+}
+
+#[test]
 fn a_conversation_the_bridge_keeps_no_log_of_has_none() {
     let (folder, _log) = kept();
     assert!(Reading::bridged(folder.path(), "another").is_none());

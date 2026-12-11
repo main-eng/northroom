@@ -19,6 +19,8 @@ struct Agent {
     waits: Option<(Value, Waits)>,
     /// It opens no conversation: the person is to sign in first.
     signed_out: bool,
+    /// How many conversations it has opened anew: each is named by its number.
+    opened: u64,
 }
 
 /// The variable that has the stand-in want a sign-in first.
@@ -43,6 +45,7 @@ fn main() {
         effort: "medium".to_owned(),
         waits: None,
         signed_out: std::env::var_os(SIGNS_IN).is_some(),
+        opened: 0,
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
@@ -88,13 +91,16 @@ impl Agent {
             Some("session/new") if self.signed_out => say(&json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32000, "message": "Authentication required" } })),
             Some("session/new") => {
+                self.opened += 1;
+                let session = format!("stand-in-{}", self.opened);
                 answer(
                     &id,
-                    json!({ "sessionId": "stand-in-1", "configOptions": self.options() }),
+                    json!({ "sessionId": session, "configOptions": self.options() }),
                 );
                 update(commands());
             }
             Some("session/list") => answer(&id, earlier()),
+            Some("session/close") => answer(&id, json!({})),
             Some("session/load") => {
                 update(json!({ "sessionUpdate": "user_message_chunk",
                     "content": { "type": "text", "text": "What was said before?" } }));
@@ -295,7 +301,7 @@ fn hello(signs_in: bool) -> Value {
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
-            "sessionCapabilities": { "list": {} } },
+            "sessionCapabilities": { "list": {}, "close": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
         "authMethods": ways,
     })

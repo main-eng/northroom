@@ -485,6 +485,73 @@ fn an_earlier_conversation_is_not_taken_up_in_a_turn_or_by_an_agent_that_can_t()
     assert_eq!(plain.told(&Order::Earlier("earlier".to_owned())), []);
 }
 
+#[test]
+fn a_cleared_conversation_is_a_new_one_in_place_of_the_one_open() {
+    let (mut client, _) = open_with_earlier();
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(note), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "fresh": true }));
+    assert_eq!(new["method"], "session/new");
+    assert_eq!(new["params"], json!({ "cwd": "/work", "mcpServers": [] }));
+    // What the person says meanwhile waits for the new one, and is said in it.
+    let outs = client.say(words("Start over"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]), "{outs:?}");
+    let outs = client.heard(&answer(new, json!({ "sessionId": "fresh" })));
+    let [Out::Deliver(prompt), Out::Report(_), Out::Send(list)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "fresh");
+    // The one left is among the earlier ones the agent lists now.
+    assert_eq!(list["method"], "session/list");
+}
+
+#[test]
+fn the_conversation_left_is_closed_by_an_agent_that_closes_one() {
+    let (mut client, first) = Client::begin("/work", None);
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": {
+        "sessionCapabilities": { "close": {} },
+    } });
+    let new = client.heard(&answer(sent(&first), can));
+    client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&answer(new, json!({ "sessionId": "fresh" })));
+    let [Out::Send(close)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(close["method"], "session/close");
+    assert_eq!(close["params"], json!({ "sessionId": "theirs" }));
+    // One it could not close is nothing the person is told.
+    assert_eq!(client.heard(&refuse(close, -32603, "Busy")), []);
+    assert!(!client.failed());
+}
+
+#[test]
+fn a_conversation_that_can_t_be_cleared_is_still_the_one_open() {
+    let (mut client, _) = open_with_earlier();
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&refuse(new, -32603, "No room"));
+    let [Out::Note(note)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note["error"]["text"], "No room");
+    assert!(!client.failed());
+    let outs = client.say(words("Still here?"));
+    let [Out::Keep(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["sessionId"], "theirs");
+    // In a turn, nothing is cleared.
+    assert_eq!(client.told(&Order::Fresh), []);
+}
+
 /// A conversation begun with an agent that has these ways of signing in, as far as its
 /// first try to open, which the agent refuses for want of a sign-in.
 fn not_signed_in(ways: Value, resumes: Option<&str>) -> (Client, Vec<Out>) {
