@@ -537,16 +537,15 @@ fn a_conversation_that_can_t_be_cleared_is_still_the_one_open() {
     let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
+    // What was said meanwhile is said in the one still open.
+    let outs = client.say(words("Still here?"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]), "{outs:?}");
     let outs = client.heard(&refuse(new, -32603, "No room"));
-    let [Out::Note(note)] = outs.as_slice() else {
+    let [Out::Deliver(prompt), Out::Report(_), Out::Note(note)] = outs.as_slice() else {
         panic!("{outs:?}");
     };
     assert_eq!(note["error"]["text"], "No room");
     assert!(!client.failed());
-    let outs = client.say(words("Still here?"));
-    let [Out::Keep(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
-        panic!("{outs:?}");
-    };
     assert_eq!(prompt["params"]["sessionId"], "theirs");
     // In a turn, nothing is cleared.
     assert_eq!(client.told(&Order::Fresh), []);

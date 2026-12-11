@@ -67,7 +67,14 @@ fn is_fresh(file: &Path) -> bool {
     matches!(age, Ok(Ok(age)) if age < REGISTRY_FRESH)
 }
 
-/// Downloads `address` to `file` with `curl`, giving up after `patience` seconds when given.
+/// How long a download with no other limit may stand still before it is given up, in
+/// seconds, and what counts as standing still, in bytes a second.
+const STALLED_AFTER: &str = "60";
+const STALLED_UNDER: &str = "1000";
+
+/// Downloads `address` to `file` with `curl`, giving up after `patience` seconds when given,
+/// else once nothing has come for a while: a network that went away is not waited on for
+/// ever.
 fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), String> {
     if !address.starts_with("https://") {
         return Err(format!("{address} is not an https address"));
@@ -78,9 +85,15 @@ fn fetch(address: &str, file: &Path, patience: Option<&str>) -> Result<(), Strin
     let mut curl = Command::new("curl");
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
     curl.args(["--proto", "=https", "--output"]).arg(file);
-    if let Some(patience) = patience {
-        curl.args(["--max-time", patience]);
-    }
+    match patience {
+        Some(patience) => curl.args(["--max-time", patience]),
+        None => curl.args([
+            "--speed-time",
+            STALLED_AFTER,
+            "--speed-limit",
+            STALLED_UNDER,
+        ]),
+    };
     ran(curl.arg(address), "curl")
 }
 
@@ -179,18 +192,43 @@ fn program(listed: &Listed, keeps_in: &Path, fetching: impl FnOnce()) -> Result<
         return Ok(program);
     }
     fetching();
+    // Fetched and unpacked in a folder of this bridge's own, then put in place whole: several
+    // sessions start at once when the app opens, and none of them runs a program another is
+    // still writing, or one a full disk cut short.
+    let own = format!("{}.fetching-{}", listed.version, std::process::id());
+    let apart = home.with_file_name(own);
+    let fetched = fetched(archive, sum, &apart).and_then(|()| placed(&apart, &home, &program));
+    let _ = fs::remove_dir_all(&apart);
+    fetched.map_err(|why| format!("{} could not be fetched: {why}.", listed.name))?;
+    program.is_file().then_some(program).ok_or_else(wrong)
+}
+
+/// Downloads `archive` into the folder `apart`, made anew, checks it against `sum` and
+/// unpacks it there.
+fn fetched(archive: &str, sum: &str, apart: &Path) -> Result<(), String> {
+    let _ = fs::remove_dir_all(apart);
     let ending = if archive.ends_with(".zip") {
         "zip"
     } else {
         "tar.gz"
     };
-    let packed = home.join(format!("fetched.{ending}"));
+    let packed = apart.join(format!("fetched.{ending}"));
     let unpacked = fetch(archive, &packed, None)
         .and_then(|()| checked(&packed, sum))
-        .and_then(|()| unpack(&packed, &home));
+        .and_then(|()| unpack(&packed, apart));
     let _ = fs::remove_file(&packed);
-    unpacked.map_err(|why| format!("{} could not be fetched: {why}.", listed.name))?;
-    program.is_file().then_some(program).ok_or_else(wrong)
+    unpacked
+}
+
+/// Puts what was unpacked in `apart` in place as `home`, at once. Where another bridge put
+/// the same version there meanwhile, that one is used; a folder without the `program`,
+/// which an earlier fetch left cut short, gives way.
+fn placed(apart: &Path, home: &Path, program: &Path) -> Result<(), String> {
+    if fs::rename(apart, home).is_ok() || program.is_file() {
+        return Ok(());
+    }
+    let _ = fs::remove_dir_all(home);
+    fs::rename(apart, home).map_err(|error| error.to_string())
 }
 
 /// `command` as a path that stays inside the folder its archive is unpacked in.
@@ -305,6 +343,34 @@ mod tests {
         let sum = "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD";
         assert_eq!(checked(&packed, sum), Ok(()));
         assert!(checked(&packed, &sum.replace('B', "C")).is_err());
+    }
+
+    #[test]
+    fn a_fetched_program_is_put_in_place_whole() {
+        let folder = tempfile::tempdir().expect("folder");
+        let home = folder.path().join("1.0.0");
+        let program = home.join("agent");
+        let unpacked = |name: &str, holds: &str| {
+            let apart = folder.path().join(name);
+            fs::create_dir_all(&apart).expect("folder");
+            fs::write(apart.join("agent"), holds).expect("program");
+            apart
+        };
+        // Nothing there yet: what was unpacked is the version's folder.
+        let first = unpacked("1.0.0.fetching-1", "first");
+        assert_eq!(placed(&first, &home, &program), Ok(()));
+        assert_eq!(fs::read_to_string(&program).expect("program"), "first");
+        assert!(!first.exists());
+        // Another bridge put it there meanwhile: that one is used, as it is.
+        let second = unpacked("1.0.0.fetching-2", "second");
+        assert_eq!(placed(&second, &home, &program), Ok(()));
+        assert_eq!(fs::read_to_string(&program).expect("program"), "first");
+        // A folder an earlier fetch left without its program gives way.
+        fs::remove_file(&program).expect("removed");
+        fs::write(home.join("half"), "").expect("a leftover");
+        assert_eq!(placed(&second, &home, &program), Ok(()));
+        assert_eq!(fs::read_to_string(&program).expect("program"), "second");
+        assert!(!home.join("half").exists());
     }
 
     #[test]

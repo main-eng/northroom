@@ -50,6 +50,13 @@ impl Log {
             fs::create_dir_all(folder)?;
         }
         let file = OpenOptions::new().create(true).append(true).open(path)?;
+        // It holds what was said and what the agent read: nobody else on the computer is to
+        // read it, one made before this was so either.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         Ok(Self { file })
     }
 

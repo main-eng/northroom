@@ -64,6 +64,10 @@ fn fetch_from(
 fn download(address: &str, part: &Path, mut so_far: impl FnMut(u64)) -> Result<(), String> {
     let mut curl = Command::new("curl");
     curl.args(["--fail", "--silent", "--show-error", "--location"]);
+    // A network that went away is not waited on for ever: the download is given up once
+    // nothing has come for a minute, and the next try goes on from what is there.
+    curl.args(["--connect-timeout", "30"]);
+    curl.args(["--speed-time", "60", "--speed-limit", "1000"]);
     curl.args(["--proto", "=https", "--continue-at", "-", "--output"]);
     let mut running = curl
         .arg(part)

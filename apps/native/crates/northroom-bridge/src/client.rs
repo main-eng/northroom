@@ -530,7 +530,6 @@ impl Client {
         match named {
             Ok(Some(session)) => {
                 self.session = Some(session.to_owned());
-                outs.extend(self.next_turn());
                 if let Some(left) = before.filter(|_| self.closes) {
                     let params = json!({ "sessionId": left });
                     outs.push(Out::Send(self.request(
@@ -547,7 +546,10 @@ impl Client {
                 outs.push(failure(error));
             }
         }
-        outs
+        // What the person said meanwhile is said in the one open now, whichever that is.
+        let mut turn = self.next_turn();
+        turn.extend(outs);
+        turn
     }
 
     fn set(&mut self, method: &str, mut params: Value) -> Vec<Out> {
