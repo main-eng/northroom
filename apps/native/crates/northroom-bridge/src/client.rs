@@ -57,6 +57,8 @@ enum Asked {
     New,
     Resume,
     Load,
+    /// To be signed in to, the way the agent has.
+    SignIn,
     Prompt,
     /// The agent's earlier conversations, to list.
     List,
@@ -74,6 +76,10 @@ pub struct Client {
     next: u64,
     /// The bridge's requests the agent has not answered, by their number.
     waiting: BTreeMap<u64, Asked>,
+    /// The agent's one way of signing in to it, by its id and its name, until it is tried.
+    signs_in: Option<(String, String)>,
+    /// How the conversation is opened once the agent is signed in to.
+    opens_signed_in: Option<Asked>,
     /// The agent's id for the conversation, once it is open.
     session: Option<String>,
     /// The conversation that was open, while an earlier one is being taken up in its place.
@@ -106,6 +112,8 @@ impl Client {
             resumes,
             next: 1,
             waiting: BTreeMap::new(),
+            signs_in: None,
+            opens_signed_in: None,
             session: None,
             before: None,
             pictures: false,
@@ -220,6 +228,7 @@ impl Client {
         match asked {
             Some(Asked::Begin) => self.begun(answer),
             Some(way @ (Asked::New | Asked::Resume | Asked::Load)) => self.opened(way, answer),
+            Some(Asked::SignIn) => self.signed_in(answer),
             Some(Asked::Prompt) => self.turn_ended(answer),
             Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
@@ -236,6 +245,7 @@ impl Client {
             Err(error) => return self.fail(error),
         };
         let has = |at: &str| can.pointer(at).is_some_and(|flag| !is_off(flag));
+        self.signs_in = only_sign_in(can);
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
         self.takes_up = [
@@ -280,8 +290,7 @@ impl Client {
         self.replaying = false;
         let opened = match answer {
             Ok(opened) => opened,
-            Err(_) if way != Asked::New => return self.anew(),
-            Err(error) => return self.fail(error),
+            Err(error) => return self.unopened(way, error),
         };
         let named = opened.get("sessionId").and_then(Value::as_str);
         self.session = named.map(str::to_owned).or(self.resumes.take());
@@ -289,6 +298,36 @@ impl Client {
         outs.extend(self.next_turn());
         outs.extend(self.list());
         outs
+    }
+
+    /// The conversation did not open `way`. An agent that wants the person signed in first
+    /// is signed in to, when it has one way of that, and the conversation is opened again
+    /// after; one that could not be taken up again is begun anew; else it has failed.
+    fn unopened(&mut self, way: Asked, error: &Value) -> Vec<Out> {
+        let code = error.get("code").and_then(Value::as_i64);
+        let signs_in = (code == Some(wire::NOT_SIGNED_IN))
+            .then(|| self.signs_in.take())
+            .flatten();
+        match signs_in {
+            Some((id, name)) => {
+                self.opens_signed_in = Some(way);
+                let params = json!({ "methodId": id });
+                let sign_in = self.request(Asked::SignIn, "authenticate", params);
+                vec![Out::Note(json!({ "signing-in": name })), Out::Send(sign_in)]
+            }
+            None if way != Asked::New => self.anew(),
+            None => self.fail(error),
+        }
+    }
+
+    /// The agent answered the sign-in: signed in to, the conversation is opened as it was
+    /// being opened.
+    fn signed_in(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let way = self.opens_signed_in.take().unwrap_or(Asked::New);
+        match answer {
+            Ok(_) => vec![self.open(way)],
+            Err(error) => self.fail(error),
+        }
     }
 
     /// Asks the agent for its earlier conversations in this folder, when it lists them and
@@ -500,6 +539,18 @@ fn filled(content: Option<&Value>) -> Value {
         Some(content) => json!({ "action": "accept", "content": content }),
         None => json!({ "action": "decline" }),
     }
+}
+
+/// The way of signing in to an agent that says what it `can` do, by its id and its name,
+/// when it has exactly one. Among several the person is the one to pick, which is done in
+/// the agent's own program.
+fn only_sign_in(can: &Value) -> Option<(String, String)> {
+    let [only] = can.get("authMethods")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let id = only.get("id")?.as_str()?;
+    let name = only.get("name").and_then(Value::as_str).unwrap_or(id);
+    Some((id.to_owned(), name.to_owned()))
 }
 
 /// The note that says the agent answered with `error`.

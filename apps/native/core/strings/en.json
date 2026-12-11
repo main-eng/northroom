@@ -229,6 +229,7 @@
   "sessions_agent_own": "Your own answer",
   "sessions_agent_picked": "✓ {name}",
   "sessions_agent_picks_done": "Done",
+  "sessions_agent_signing_in": "Signing in with {name}…",
   "sessions_agent_skip": "Skip",
   "sessions_agent_thought": "Thought",
   "sessions_agent_yes": "Yes",

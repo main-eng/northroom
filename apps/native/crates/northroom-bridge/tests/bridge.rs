@@ -26,6 +26,11 @@ fn stand_in() -> PathBuf {
 /// A folder the bridge keeps its files in, with a registry that lists the stand-in, and a
 /// folder with the runner that starts it.
 fn kept() -> tempfile::TempDir {
+    kept_for("")
+}
+
+/// `kept`, with the stand-in started with `set` before its command: variables it goes by.
+fn kept_for(set: &str) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("folder");
     let registry = json!({ "agents": [{ "id": "stand-in", "name": "Stand-in", "version": "1.0.0",
         "distribution": { "npx": { "package": "stand-in@1.0.0" } } }] });
@@ -33,7 +38,7 @@ fn kept() -> tempfile::TempDir {
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
     let runner = runners.join("npx");
-    let script = format!("#!/bin/sh\nexec '{}'\n", stand_in().display());
+    let script = format!("#!/bin/sh\n{set} exec '{}'\n", stand_in().display());
     fs::write(&runner, script).expect("runner");
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("runnable");
     folder
@@ -132,6 +137,31 @@ fn said(lines: &[Value]) -> String {
         .iter()
         .filter_map(|line| line.pointer("/got/params/update/content/text")?.as_str())
         .collect()
+}
+
+#[test]
+fn an_agent_that_wants_a_sign_in_first_is_signed_in_to() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=1");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("Hello", &[]);
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let at = |wanted: &dyn Fn(&Value) -> bool| lines.iter().position(wanted).expect("logged");
+    let refused = at(&|line| line.pointer("/got/error/code") == Some(&json!(-32000)));
+    let noted = at(&|line| line.pointer("/note/signing-in") == Some(&json!("Stand-in")));
+    let signed_in =
+        at(&|line| line.pointer("/sent/params/methodId") == Some(&json!("stand-in.example")));
+    let opened = at(&|line| line.pointer("/got/result/sessionId").is_some());
+    assert!(refused < noted && noted < signed_in && signed_in < opened);
+    // Nothing failed for the person to read.
+    assert!(lines
+        .iter()
+        .all(|line| line.pointer("/note/error").is_none()));
 }
 
 #[test]

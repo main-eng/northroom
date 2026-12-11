@@ -4,7 +4,8 @@
 //! first, with `question` in it has it ask two questions, and with `slow` in it has it wait
 //! until it is stopped. `todo` has it keep a list of what it does, `think` has it think
 //! first, `full` has it say its context is nearly full, and `title` has it name the
-//! conversation.
+//! conversation. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
+//! signed in to, the one way it has.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -16,7 +17,12 @@ struct Agent {
     effort: String,
     /// The prompt it waits to end: its id, and what it waits for.
     waits: Option<(Value, Waits)>,
+    /// It opens no conversation: the person is to sign in first.
+    signed_out: bool,
 }
+
+/// The variable that has the stand-in want a sign-in first.
+const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
 
 /// What ends the prompt the stand-in waits on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -34,6 +40,7 @@ fn main() {
         model: "smart".to_owned(),
         effort: "medium".to_owned(),
         waits: None,
+        signed_out: std::env::var_os(SIGNS_IN).is_some(),
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
@@ -71,7 +78,13 @@ impl Agent {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = &message["params"];
         match message.get("method").and_then(Value::as_str) {
-            Some("initialize") => answer(&id, hello()),
+            Some("initialize") => answer(&id, hello(self.signed_out)),
+            Some("authenticate") => {
+                self.signed_out = params["methodId"] != "stand-in.example";
+                answer(&id, json!({}));
+            }
+            Some("session/new") if self.signed_out => say(&json!({ "jsonrpc": "2.0", "id": id,
+                "error": { "code": -32000, "message": "Authentication required" } })),
             Some("session/new") => {
                 answer(
                     &id,
@@ -265,13 +278,19 @@ fn questions() -> Value {
     } })
 }
 
-fn hello() -> Value {
+fn hello(signs_in: bool) -> Value {
+    let ways = if signs_in {
+        json!([{ "id": "stand-in.example", "name": "Stand-in",
+            "description": "Sign in with Stand-in" }])
+    } else {
+        json!([])
+    };
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
             "sessionCapabilities": { "list": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
-        "authMethods": [],
+        "authMethods": ways,
     })
 }
 

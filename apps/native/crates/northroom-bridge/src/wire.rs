@@ -30,6 +30,9 @@ pub fn refusal(id: &Value) -> Value {
     })
 }
 
+/// The code an agent answers with when the person is to sign in to it first.
+pub const NOT_SIGNED_IN: i64 = -32000;
+
 /// The code that says a request asks for something in a way this side does not take.
 const NOT_TAKEN: i64 = -32602;
 

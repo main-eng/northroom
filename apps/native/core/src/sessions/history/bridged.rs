@@ -382,16 +382,18 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 // MARK: What the bridge notes
 
 /// A note of the bridge's the person should see is a step: that the agent's program is being
-/// fetched, that the conversation could not be taken up and was begun anew, that an earlier
-/// one is taken up from here on, and what failed.
+/// fetched, that the agent is being signed in to, that the conversation could not be taken
+/// up and was begun anew, that an earlier one is taken up from here on, and what failed.
 fn noted(note: &Value, held: &mut Held) {
     let language = crate::ffi::interface_language();
-    let step = if let Some(name) = text_at(note, "/fetching") {
-        strings::format(
-            language,
-            strings::key::SESSIONS_AGENT_FETCHING,
-            &[("name", name)],
-        )
+    let named = [
+        ("/fetching", strings::key::SESSIONS_AGENT_FETCHING),
+        ("/signing-in", strings::key::SESSIONS_AGENT_SIGNING_IN),
+    ]
+    .into_iter()
+    .find_map(|(at, key)| Some((text_at(note, at)?, key)));
+    let step = if let Some((name, key)) = named {
+        strings::format(language, key, &[("name", name)])
     } else if note.get("anew").is_some() {
         strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned()
     } else if note.get("earlier").is_some() {

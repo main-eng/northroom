@@ -484,3 +484,87 @@ fn an_earlier_conversation_is_not_taken_up_in_a_turn_or_by_an_agent_that_can_t()
     let mut plain = open();
     assert_eq!(plain.told(&Order::Earlier("earlier".to_owned())), []);
 }
+
+/// A conversation begun with an agent that has these ways of signing in, as far as its
+/// first try to open, which the agent refuses for want of a sign-in.
+fn not_signed_in(ways: Value, resumes: Option<&str>) -> (Client, Vec<Out>) {
+    let (mut client, first) = Client::begin("/work", resumes.map(str::to_owned));
+    let can = json!({ "protocolVersion": 1, "authMethods": ways,
+        "agentCapabilities": { "loadSession": true } });
+    let open = client.heard(&answer(sent(&first), can));
+    let outs = client.heard(&refuse(sent(&open), -32000, "Authentication required"));
+    (client, outs)
+}
+
+#[test]
+fn an_agent_with_one_way_of_signing_in_is_signed_in_to_and_the_conversation_opened() {
+    let grok = json!([{ "id": "grok.com", "name": "Grok", "description": "Sign in with Grok" }]);
+    let (mut client, outs) = not_signed_in(grok.clone(), None);
+    let [Out::Note(note), Out::Send(sign_in)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "signing-in": "Grok" }));
+    assert_eq!(sign_in["method"], "authenticate");
+    assert_eq!(sign_in["params"], json!({ "methodId": "grok.com" }));
+    assert!(!client.failed());
+    // Signed in, it opens the conversation again.
+    let again = client.heard(&answer(sign_in, json!({})));
+    assert_eq!(sent(&again)["method"], "session/new");
+    let outs = client.heard(&answer(sent(&again), json!({ "sessionId": "theirs" })));
+    assert_eq!(reports(&outs), ["activity=idle"]);
+
+    // A conversation being taken up again is taken up again once signed in.
+    let (mut client, outs) = not_signed_in(grok.clone(), Some("earlier"));
+    let [_, Out::Send(sign_in)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let again = client.heard(&answer(sign_in, json!({})));
+    assert_eq!(sent(&again)["method"], "session/load");
+    assert_eq!(sent(&again)["params"]["sessionId"], "earlier");
+
+    // It is tried once: still refused, or the sign-in refused, the conversation has failed.
+    let (mut client, outs) = not_signed_in(grok.clone(), None);
+    let [_, Out::Send(sign_in)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let again = client.heard(&answer(sign_in, json!({})));
+    let outs = client.heard(&refuse(sent(&again), -32000, "Authentication required"));
+    assert!(matches!(outs.as_slice(), [Out::Note(note)] if note.get("error").is_some()));
+    assert!(client.failed());
+    let (mut client, outs) = not_signed_in(grok, None);
+    let [_, Out::Send(sign_in)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    client.heard(&refuse(sign_in, -32603, "Sign-in was cancelled"));
+    assert!(client.failed());
+}
+
+#[test]
+fn picking_among_several_ways_of_signing_in_is_left_to_the_person() {
+    let several = json!([{ "id": "chatgpt", "name": "ChatGPT" }, { "id": "key", "name": "Key" }]);
+    for ways in [several, json!([])] {
+        let (client, outs) = not_signed_in(ways, None);
+        let [Out::Note(note)] = outs.as_slice() else {
+            panic!("{outs:?}");
+        };
+        assert_eq!(note["error"]["text"], "Authentication required");
+        assert!(client.failed());
+    }
+}
+
+#[test]
+fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
+    let (mut client, first) = Client::begin("/work", Some("earlier".to_owned()));
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true },
+        "authMethods": [{ "id": "grok.com", "name": "Grok" }] });
+    let load = client.heard(&answer(sent(&first), can));
+    // One that can't be taken up again is begun anew, and the sign-in is still there to try.
+    let outs = client.heard(&refuse(sent(&load), -32002, "No such session"));
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(new["method"], "session/new");
+    let outs = client.heard(&refuse(new, -32000, "Authentication required"));
+    assert!(matches!(outs.as_slice(), [Out::Note(_), Out::Send(sign_in)]
+        if sign_in["method"] == "authenticate"));
+}

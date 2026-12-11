@@ -241,6 +241,7 @@ fn what_the_bridge_notes_for_the_person_is_a_step() {
     let (folder, mut log) = kept();
     log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
     log.note(&json!({ "fetching": "Claude Agent" }));
+    log.note(&json!({ "signing-in": "Grok" }));
     log.note(&json!({ "anew": true }));
     log.note(&json!({ "error": { "text": "Authentication required", "code": -32000 } }));
     log.note(&json!({ "ended": 0 }));
@@ -248,9 +249,10 @@ fn what_the_bridge_notes_for_the_person_is_a_step() {
     let [Part::Did { steps }] = reading.parts() else {
         panic!("{:?}", reading.parts());
     };
-    assert_eq!(steps.len(), 3);
+    assert_eq!(steps.len(), 4);
     assert!(steps[0].contains("Claude Agent"));
-    assert_eq!(steps[2], "Authentication required");
+    assert_eq!(steps[1], "Signing in with Grok…");
+    assert_eq!(steps[3], "Authentication required");
 }
 
 #[test]
