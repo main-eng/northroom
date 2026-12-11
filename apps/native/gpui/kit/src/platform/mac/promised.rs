@@ -418,6 +418,16 @@ pub fn accept_promised_files(window: &gpui::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One test at a time asks AppKit about a pasteboard: asked for the first time by
+    /// several threads at once, it has thrown.
+    static TURN: Mutex<()> = Mutex::new(());
+
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        TURN.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     define_class!(
         // SAFETY: NSObject has no subclassing requirements, and this class does not implement
         // Drop.
@@ -448,6 +458,7 @@ mod tests {
     /// the file is not checked here.
     #[test]
     fn a_promise_on_a_pasteboard_is_found() {
+        let _turn = turn();
         // SAFETY: AppKit's own classes with live arguments, on the test's own pasteboard.
         unsafe {
             let promiser: Retained<Promiser> =
@@ -477,6 +488,7 @@ mod tests {
     /// A drag of real files is left to GPUI, and so is one that carries nothing.
     #[test]
     fn files_and_empty_drags_are_not_promises() {
+        let _turn = turn();
         let files = StandIn::of(&[PathBuf::from("/tmp/a.png")], Point { x: 0.0, y: 0.0 });
         // SAFETY: the test's own pasteboards.
         unsafe {
@@ -492,6 +504,7 @@ mod tests {
     /// A stand-in drag answers with its files as GPUI reads a drag's files, and with its place.
     #[test]
     fn a_stand_in_carries_its_files_as_gpui_reads_them() {
+        let _turn = turn();
         let paths = vec![
             PathBuf::from("/tmp/northroom-drops/1/Screenshot ✓.png"),
             PathBuf::from("/tmp/northroom-drops/1/Notes"),
