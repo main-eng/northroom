@@ -4,11 +4,11 @@
 //! session's terminal (`Terminal::order`).
 
 use super::hit::Target;
-use super::layout::message_box;
+use super::layout::{self, message_box};
 use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
-use crate::dictation::{self, Hears, State, BARS};
+use crate::dictation::{self, Heard, Hears, State, BARS};
 use crate::ffi::{paths_of, with_shown, NrRect};
 use crate::glyph::Glyph;
 use crate::page::inline::is_safe_link;
@@ -137,10 +137,13 @@ pub struct Dictating {
     pub line: Option<NrRect>,
     /// What the box says while it is empty.
     pub asks: String,
+    /// What the pointer resting on the microphone is told: what it is for, and its key.
+    pub hint: String,
     /// What the shell does with the microphone.
     pub hears: Hears,
-    /// Words heard for this box, given once: the shell puts them in at the caret.
-    pub heard: Option<String>,
+    /// What was heard for this box, given once: the shell puts the words in at the caret,
+    /// and says what is in the box then when that is what becomes of them.
+    pub heard: Option<Heard>,
 }
 
 /// The microphone of terminal `number`'s message box in a view `width` × `height` whose box
@@ -205,9 +208,109 @@ pub fn conversation_dictation(
         faint,
         line,
         asks,
+        hint: crate::strings::format(
+            language,
+            crate::strings::key::DICTATION_DICTATE,
+            &[("key", dictation::KEY)],
+        ),
         hears,
         heard,
     })
+}
+
+/// A button of a message box.
+pub struct Button {
+    /// Its square: a press in it is the button's, not the box's.
+    pub square: NrRect,
+    /// Where its mark is drawn.
+    pub mark: NrRect,
+    /// What the pointer resting on it is told it does.
+    pub hint: String,
+}
+
+/// What the button at the right end of a message box does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sends {
+    /// Says what is in the box to the agent, as Return does: something is typed or attached,
+    /// or the person is heard, which a press ends.
+    Says,
+    /// Has the agent stop what it does, as Escape does: it works, and nothing is there to
+    /// say.
+    Stops,
+    /// Nothing: there is nothing to say or to stop, and the button is drawn faint.
+    Rests,
+}
+
+/// The buttons at either end of a message box.
+pub struct Buttons {
+    /// The one at the left that lists what the box takes (`commands`), marked with a plus.
+    pub lists: Button,
+    /// The one at the right: what it does, its disc, and the mark on that, an arrow while it
+    /// says and a square while it stops.
+    pub sends: Button,
+    pub disc: NrRect,
+    pub does: Sends,
+}
+
+/// The buttons of terminal `number`'s message box in a view `width` × `height`, while the
+/// box holds `typed` in `lines` lines.
+pub fn conversation_buttons(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: usize,
+    typed: &str,
+) -> Buttons {
+    let message = placed(number, width, height, lines);
+    let language = crate::ffi::interface_language();
+    let says = |key| crate::strings::text(language, key).to_owned();
+    let does = sends(number, typed);
+    let (mark, hint) = match does {
+        Sends::Says | Sends::Rests => (
+            layout::says_arrow(message.says),
+            crate::strings::key::SESSIONS_MESSAGE_SAYS,
+        ),
+        Sends::Stops => (
+            layout::stops_square(message.says),
+            crate::strings::key::SESSIONS_MESSAGE_STOPS,
+        ),
+    };
+    Buttons {
+        lists: Button {
+            square: rect(message.lists),
+            mark: rect(layout::lists_mark(message.lists)),
+            hint: says(crate::strings::key::SESSIONS_MESSAGE_LISTS),
+        },
+        sends: Button {
+            square: rect(message.says),
+            mark: rect(mark),
+            hint: says(hint),
+        },
+        disc: rect(layout::says_disc(message.says)),
+        does,
+    }
+}
+
+/// What the button at the right end of terminal `number`'s message box does while the box
+/// holds `typed`.
+fn sends(number: u64, typed: &str) -> Sends {
+    let heard = match crate::dictation::ffi::state(number) {
+        State::Listening { .. } | State::Working { .. } => true,
+        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
+            false
+        }
+    };
+    if heard || !typed.trim().is_empty() || attached(number) {
+        Sends::Says
+    } else if screen::works(number) {
+        Sends::Stops
+    } else {
+        Sends::Rests
+    }
+}
+
+/// What is typed in a message box to list what it takes: the mark that begins a command.
+pub fn conversation_begins() -> String {
+    super::commands::BEGINS.to_string()
 }
 
 /// What an empty message box says it is for, in the interface language.
@@ -233,9 +336,23 @@ pub fn conversation_say(number: u64, text: &str) -> bool {
     if with_shown(number, |terminal| terminal.order(&order)).is_none() {
         return false;
     }
-    screen::shown(number, |shown| shown.said());
+    screen::shown(number, |shown| shown.said(&order));
     screen::stir();
     true
+}
+
+/// Whether saying `text` in the message box of terminal `number` asks for files to attach:
+/// the shell has the person pick them (`conversation_attach`), and nothing is said.
+pub fn conversation_picks_files(number: u64, text: &str) -> bool {
+    screen::shown(number, |shown| shown.picks_files(text)) == Some(true)
+}
+
+/// What the button of the system's file picker says while files to attach are picked.
+pub fn conversation_picks_files_with() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::SESSIONS_AGENT_ATTACH_PICK,
+    )
 }
 
 /// The list over a message box: what the agent takes by name that what is typed in the box

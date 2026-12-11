@@ -2,7 +2,7 @@
 //! `motion::place_tooltip`).
 
 use crate::ffi::{text_of, NrRect};
-use crate::motion::Tooltip;
+use crate::motion::{Tooltip, TooltipSide};
 use crate::Relock;
 use std::ffi::c_char;
 use std::sync::Mutex;
@@ -46,22 +46,26 @@ pub extern "C" fn nr_tooltip_leave(now: f64) -> bool {
 }
 
 /// Where a tooltip is drawn (`motion::place_tooltip`), in points from the top-left of its
-/// control's space: the `body`, its text starting at `text` (one 16 pt line from the top, no
-/// wider than the body), and the arrow tip `pointer` from the body's left.
+/// control's space: the `side` of the control it is on, the `body`, its text starting at
+/// `text` (one 16 pt line from the top, no wider than the body), and the arrow tip `pointer`
+/// from the body's left.
 #[repr(C)]
 pub struct NrTooltipPlace {
+    pub side: TooltipSide,
     pub body: NrRect,
     pub text: NrRect,
     pub pointer: f64,
 }
 
-/// Places the tooltip for the control at `anchor`, with text `words` wide, below it in a space
-/// `bounds_width` wide (y down).
+/// Places the tooltip for the control at `anchor`, with text `words` wide, in a space
+/// `bounds_width` by `bounds_height` (y down): below the control, or above it when there is
+/// no room below.
 #[no_mangle]
 pub extern "C" fn nr_tooltip_place(
     anchor: NrRect,
     words: f64,
     bounds_width: f64,
+    bounds_height: f64,
 ) -> NrTooltipPlace {
     let placed = crate::motion::place_tooltip(
         anchor.x,
@@ -69,9 +73,10 @@ pub extern "C" fn nr_tooltip_place(
         anchor.width,
         anchor.height,
         words,
-        bounds_width,
+        (bounds_width, bounds_height),
     );
     NrTooltipPlace {
+        side: placed.side,
         body: NrRect {
             x: placed.x,
             y: placed.y,

@@ -41,18 +41,21 @@ const HELD_UNDER: f64 = 8.0;
 /// The widest the column of a conversation is, and the room kept either side of it.
 const COLUMN_MOST: f64 = 720.0;
 const SIDE: f64 = 24.0;
-/// The message box: the most lines it grows to before they scroll, the room inside it either
-/// side and above and below, and the room under it and over it.
+/// The message box: the most lines it grows to before they scroll, the room inside it above
+/// and below its words, and the room under it and over it.
 const MESSAGE_LINES_MOST: usize = 8;
-const MESSAGE_IN: (f64, f64) = (14.0, 10.0);
+const MESSAGE_IN: f64 = 10.0;
 const MESSAGE_UNDER: f64 = 16.0;
 const MESSAGE_OVER: f64 = 8.0;
-/// The microphone at the box's right end, where what is said is put in the box (ADR-0022):
-/// the square a press on is its own, how far that is from the box's right and bottom edges,
-/// and the room between it and the words.
-const MICROPHONE: f64 = 28.0;
-const MICROPHONE_IN: f64 = 8.0;
-const MICROPHONE_BESIDE: f64 = 6.0;
+/// The buttons in the box, at its last line: the one at its left that lists what the box
+/// takes, the one at its right that says what is in it or stops the agent, and left of that
+/// the microphone, where what is said is put in the box (ADR-0022). The square a press on is
+/// a button's own, how far the outer ones are from the box's edges and its bottom, the room
+/// between two, and the room between a button and the words.
+const BUTTON: f64 = 28.0;
+const BUTTON_IN: f64 = 8.0;
+const BUTTONS_APART: f64 = 4.0;
+const BUTTON_BESIDE: f64 = 6.0;
 /// The row over the message box that names what is attached to the next thing said: its
 /// height, the room under it, the room inside it either side, its corners, and the room its
 /// mark for taking the files off has at its right.
@@ -369,7 +372,11 @@ pub struct MessageBox {
     pub words: Frame,
     /// Its type's size and its line.
     pub face: (f64, f64),
-    /// The microphone's square at its right end, at the last line, when the box has one.
+    /// The square at its left end, at the last line, of the button that lists what the box
+    /// takes; and at its right end, of the one that says what is in it or stops the agent.
+    pub lists: Frame,
+    pub says: Frame,
+    /// The microphone's square left of that one, when the box has one.
     pub microphone: Option<Frame>,
     /// The row over it that names what is attached, when something is.
     pub attached: Option<Frame>,
@@ -388,7 +395,7 @@ impl MessageBox {
 /// The message box of a view `width` × `height` when what is typed in it is set in `lines`
 /// lines: as wide as the column, at the bottom, as tall as its lines up to
 /// `MESSAGE_LINES_MOST`; with a row over it when something is `attached`, and its words
-/// ending short of the microphone when it has one (`dictates`).
+/// between its buttons, the microphone among them when it has one (`dictates`).
 pub fn message_box(
     width: f64,
     height: f64,
@@ -397,7 +404,7 @@ pub fn message_box(
     dictates: bool,
 ) -> MessageBox {
     let (size, line) = BODY;
-    let (side, above) = MESSAGE_IN;
+    let above = MESSAGE_IN;
     let (left, across) = column(width);
     let tall = lines.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
     let top = (height - MESSAGE_UNDER - tall - above * 2.0).max(0.0);
@@ -405,29 +412,60 @@ pub fn message_box(
     let attached = attached.then(|| frame(left, row, across, ATTACHED));
     let over = attached.map_or(top, |row| row.y);
     let bottom = top + tall + above * 2.0;
-    let microphone = dictates.then(|| {
-        frame(
-            left + across - MICROPHONE_IN - MICROPHONE,
-            bottom - MICROPHONE_IN - MICROPHONE,
-            MICROPHONE,
-            MICROPHONE,
-        )
-    });
-    // The words end at the box's own margin, or short of the microphone.
-    let right = microphone.map_or(left + across - side, |square| square.x - MICROPHONE_BESIDE);
+    let button = |x: f64| frame(x, bottom - BUTTON_IN - BUTTON, BUTTON, BUTTON);
+    let lists = button(left + BUTTON_IN);
+    let says = button(left + across - BUTTON_IN - BUTTON);
+    let microphone = dictates.then(|| button(says.x - BUTTONS_APART - BUTTON));
+    // The words are between the buttons either side of them.
+    let from = lists.x + lists.width + BUTTON_BESIDE;
+    let to = microphone.map_or(says.x, |square| square.x) - BUTTON_BESIDE;
     MessageBox {
         frame: frame(left, top, across, tall + above * 2.0),
-        words: frame(
-            left + side,
-            top + above,
-            (right - left - side).max(0.0),
-            tall,
-        ),
+        words: frame(from, top + above, (to - from).max(0.0), tall),
         face: (size, line),
+        lists,
+        says,
         microphone,
         attached,
         over: (over - MESSAGE_OVER).max(0.0),
     }
+}
+
+/// What is drawn in the button that lists what the box takes; and in the one that says or
+/// stops, the disc, the arrow on it, and the square that stands for stopping.
+const LISTS_MARK: f64 = 16.0;
+const SAYS_DISC: f64 = 24.0;
+const SAYS_ARROW: f64 = 14.0;
+const STOPS_SQUARE: f64 = 10.0;
+
+/// A square of `side` in the middle of `square`.
+fn centred(square: Frame, side: f64) -> Frame {
+    frame(
+        square.x + (square.width - side) / 2.0,
+        square.y + (square.height - side) / 2.0,
+        side,
+        side,
+    )
+}
+
+/// Where the plus is drawn in the square of the button that lists what the box takes.
+pub fn lists_mark(square: Frame) -> Frame {
+    centred(square, LISTS_MARK)
+}
+
+/// The disc drawn in the square of the button that says or stops.
+pub fn says_disc(square: Frame) -> Frame {
+    centred(square, SAYS_DISC)
+}
+
+/// Where the arrow is drawn on that disc while the button says what is in the box.
+pub fn says_arrow(square: Frame) -> Frame {
+    centred(square, SAYS_ARROW)
+}
+
+/// The square drawn on it while the button stops the agent.
+pub fn stops_square(square: Frame) -> Frame {
+    centred(square, STOPS_SQUARE)
 }
 
 /// The row that names the files `attached` to the next thing said, `across` wide with its top
@@ -576,29 +614,33 @@ mod tests {
     }
 
     #[test]
-    fn a_box_with_a_microphone_keeps_its_words_short_of_it() {
+    fn the_words_of_a_message_box_are_between_its_buttons() {
         let plain = message_box(1000.0, 600.0, 1, false, false);
-        let with = message_box(1000.0, 600.0, 1, false, true);
-        assert_eq!(plain.microphone, None);
-        let square = with.microphone.expect("a microphone");
-        // The box is where it was; the square is inside it, at its right, as far from its
-        // bottom as from its right, and the words end before it.
-        assert_eq!((with.frame, with.over), (plain.frame, plain.over));
         let (right, bottom) = (
-            with.frame.x + with.frame.width,
-            with.frame.y + with.frame.height,
+            plain.frame.x + plain.frame.width,
+            plain.frame.y + plain.frame.height,
         );
-        assert_eq!(square.x + square.width, right - 8.0);
-        assert_eq!(square.y + square.height, bottom - 8.0);
+        // One button at each end, as far from the box's bottom as from its side.
+        assert_eq!(plain.lists, frame(148.0, bottom - 36.0, 28.0, 28.0));
+        assert_eq!(plain.says, frame(right - 36.0, bottom - 36.0, 28.0, 28.0));
+        assert_eq!(plain.microphone, None);
+        assert_eq!(plain.words.x, plain.lists.x + 28.0 + 6.0);
+        assert_eq!(plain.words.x + plain.words.width, plain.says.x - 6.0);
+        // The microphone is left of the right one, and the words end before it. Nothing
+        // else moves.
+        let with = message_box(1000.0, 600.0, 1, false, true);
+        let square = with.microphone.expect("a microphone");
+        assert_eq!((with.frame, with.over), (plain.frame, plain.over));
+        assert_eq!((with.lists, with.says), (plain.lists, plain.says));
+        assert_eq!(square, frame(with.says.x - 32.0, with.says.y, 28.0, 28.0));
         assert_eq!(with.words.x, plain.words.x);
         assert_eq!(with.words.x + with.words.width, square.x - 6.0);
-        // In a taller box it stays at the last line.
+        // In a taller box they stay at the last line.
         let tall = message_box(1000.0, 600.0, 3, false, true);
-        let square = tall.microphone.expect("a microphone");
-        assert_eq!(
-            square.y + square.height,
-            tall.frame.y + tall.frame.height - 8.0
-        );
+        let under = tall.frame.y + tall.frame.height - 8.0;
+        for square in [tall.lists, tall.says, tall.microphone.expect("one")] {
+            assert_eq!(square.y + square.height, under);
+        }
     }
 
     #[test]
@@ -609,7 +651,7 @@ mod tests {
         assert_eq!(column(400.0), (24.0, 352.0));
         let one = message_box(1000.0, 600.0, 1, false, false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
-        assert_eq!(one.words, frame(154.0, 550.0, 692.0, 24.0));
+        assert_eq!(one.words, frame(182.0, 550.0, 636.0, 24.0));
         assert_eq!(one.over, 532.0);
         // Nothing typed is one line, as one line typed is.
         assert_eq!(message_box(1000.0, 600.0, 0, false, false), one);

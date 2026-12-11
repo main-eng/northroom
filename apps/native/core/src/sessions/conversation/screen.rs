@@ -249,7 +249,7 @@ impl OnScreen {
     /// (`mentions`), with where in `typed` the name begins.
     pub fn offers(&mut self, typed: &str) -> (Vec<Listed>, Option<usize>) {
         if commands::being_typed(typed).is_some() {
-            return (commands::matching(&self.live, typed), None);
+            return (commands::listed(&self.live, typed), None);
         }
         let Some((at, path)) = mentions::being_typed(typed) else {
             return (Vec::new(), None);
@@ -429,11 +429,21 @@ impl OnScreen {
         self
     }
 
-    /// Something was just said to the agent: the view goes to the end, where it will show, and
-    /// the log is caught up for a moment even if the bridge is slow to report that it works.
-    pub fn said(&mut self) {
-        self.draft.clear();
-        self.attached.clear();
+    /// Whether saying `said` asks for files to attach, and is said to nobody
+    /// (`commands::attaches`).
+    pub fn picks_files(&self, said: &str) -> bool {
+        commands::attaches(&self.live, said)
+    }
+
+    /// `order` was just given to the bridge: the view goes to the end, where what was said
+    /// will show, and the log is caught up for a moment even if the bridge is slow to report
+    /// that it works. What was typed and attached went with words said, and stays for the
+    /// next ones when the order was something else, such as an option set from the list.
+    pub fn said(&mut self, order: &Order) {
+        if let Order::Say { .. } = order {
+            self.draft.clear();
+            self.attached.clear();
+        }
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;
     }
@@ -565,7 +575,8 @@ pub(super) fn wanted(number: u64) -> Option<(Held, bool)> {
     Some((held, works(number)))
 }
 
-fn works(number: u64) -> bool {
+/// Whether the agent of the terminal on screen as `number` is working.
+pub(super) fn works(number: u64) -> bool {
     let activity = with_shown(number, crate::terminal::Terminal::activity);
     matches!(activity, Some(Activity::Working | Activity::Starting))
 }

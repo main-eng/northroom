@@ -11,10 +11,16 @@
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
 //! terminal, which is how an agent is stopped.
 //!
-//! At the box's right end is the microphone, where the app dictates (ADR-0022): a press or
-//! its key has the microphone heard, bars in its place show how loud the person is, and what
-//! they said is put in the box when they stop. The core says what each press does and what
-//! shows (`conversation_dictation`); this records, with the kit's microphone, and draws.
+//! The box has a button at each end (`conversation_buttons`). The one at its left lists what
+//! the box takes, as typing the mark that begins a command does, without touching what is
+//! typed. The one at its right says what is in the box, as Return does, or stops the agent
+//! while it works and there is nothing to say.
+//!
+//! Left of that one is the microphone, where the app dictates (ADR-0022): a press or its key
+//! has the microphone heard, bars in its place show how loud the person is, and what they
+//! said is put in the box when they stop, and said at once when Return or the button at the
+//! right stopped them. The core says what each press does and what shows
+//! (`conversation_dictation`); this records, with the kit's microphone, and draws.
 
 use crate::screens::page::marks;
 use gpui::{
@@ -31,17 +37,38 @@ use northroom_core::dictation::ffi::{
     dictation_cancelled, dictation_ended, dictation_given, dictation_placed, dictation_pressed,
     dictation_refused, dictation_released,
 };
-use northroom_core::dictation::{BARS, Hears, Unrecorded};
+use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Commands, Dictating, Listed, Message, PartShown, Pressed, conversation_answer,
-    conversation_attach, conversation_attach_picture, conversation_attached, conversation_command,
-    conversation_commands, conversation_copied, conversation_detach, conversation_dictation,
-    conversation_draft, conversation_dragged, conversation_keep_draft, conversation_message,
-    conversation_message_asks, conversation_pressed, conversation_presses, conversation_put_away,
-    conversation_refer, conversation_released, conversation_say, conversation_select_all,
-    conversation_shown, conversation_stop,
+    Answered, Buttons, Commands, Dictating, Listed, Message, PartShown, Pressed, Sends,
+    conversation_answer, conversation_attach, conversation_attach_picture, conversation_attached,
+    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
+    conversation_copied, conversation_detach, conversation_dictation, conversation_draft,
+    conversation_dragged, conversation_keep_draft, conversation_message, conversation_message_asks,
+    conversation_picks_files, conversation_picks_files_with, conversation_pressed,
+    conversation_presses, conversation_put_away, conversation_refer, conversation_released,
+    conversation_say, conversation_select_all, conversation_shown, conversation_stop,
 };
+
+/// A button in the message box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Lists what the box takes.
+    Lists,
+    Microphone,
+    /// Says what is in the box, or stops the agent.
+    Sends,
+}
+
+/// What saying what is in the message box, or a press, did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Nothing,
+    /// What is drawn changed.
+    Changed,
+    /// The row for attaching files was picked: the person is asked which.
+    PicksFiles,
+}
 
 /// The conversation a terminal's screen shows, when it shows one.
 pub struct Shown {
@@ -74,8 +101,13 @@ pub struct Shown {
     recording: Option<Recording>,
     /// The box's microphone as the core last gave it, none where the app does not dictate.
     dictating: Option<Dictating>,
-    /// The pointer is over the microphone.
-    over_microphone: bool,
+    /// The box's buttons as the core last gave them.
+    buttons: Option<Buttons>,
+    /// The button the pointer is over.
+    over: Option<Control>,
+    /// The list was opened by the button at the box's left: what it lists for, in place of
+    /// what is typed in the box, which stays as it is.
+    menu: Option<String>,
     /// The microphone's key is down, so letting it go is the microphone's too.
     key_down: bool,
     /// The last press found the person has not let the app use the microphone: the next one
@@ -171,7 +203,9 @@ impl Shown {
             typing,
             recording: None,
             dictating: None,
-            over_microphone: false,
+            buttons: None,
+            over: None,
+            menu: None,
             key_down: false,
             refused: false,
         }
@@ -242,24 +276,54 @@ impl Shown {
     /// stays in the box unless it was the answer. While it shows commands, the one lit is
     /// what is said; an option with no value yet is typed out instead, and the list offers
     /// its values.
-    pub fn say(&mut self, number: u64, cx: &mut App) -> bool {
-        let typed = self.message.read(cx).editing.content.clone();
+    ///
+    /// The row for attaching files is said to nobody: the person is asked which files.
+    /// While the list was opened by the button, what is typed in the box stays as it is.
+    pub fn say(&mut self, number: u64, cx: &mut App) -> Said {
+        let typed = self.listed_for(cx);
         if self.asked && self.lists() {
-            return self.answer(number, &typed, cx);
+            return match self.answer(number, &typed, cx) {
+                true => Said::Changed,
+                false => Said::Nothing,
+            };
         }
         let lit = self.lit_row(number, &typed);
         // A row that goes on, and a file's name, are typed out; a command is what is said.
         if let Some(row) = lit.as_ref().filter(|row| row.goes_on || !row.command) {
-            return self.type_out(number, &row.typed, cx);
+            self.type_out(number, &row.typed, cx);
+            return Said::Changed;
         }
-        let lit = lit.map(|row| row.typed);
-        let said = conversation_say(number, lit.as_deref().unwrap_or(&typed));
-        if said {
-            self.message
-                .update(cx, |field, cx| field.set_content("", cx));
-            self.typed(number, "");
+        let text = lit.map_or(typed, |row| row.typed);
+        if conversation_picks_files(number, &text) {
+            self.empty(number, cx);
+            return Said::PicksFiles;
         }
-        said
+        if !conversation_say(number, &text) {
+            return Said::Nothing;
+        }
+        self.empty(number, cx);
+        Said::Changed
+    }
+
+    /// What the list is for: what the button at the box's left opened it with, else what is
+    /// typed in the box.
+    fn listed_for(&self, cx: &App) -> String {
+        match &self.menu {
+            Some(menu) => menu.clone(),
+            None => self.message.read(cx).editing.content.clone(),
+        }
+    }
+
+    /// What was said is said no more: the list the button opened is put away, with the box
+    /// left as it is; else the box is emptied.
+    fn empty(&mut self, number: u64, cx: &mut App) {
+        if self.menu.take().is_some() {
+            (self.lit, self.first) = (0, 0);
+            return;
+        }
+        self.message
+            .update(cx, |field, cx| field.set_content("", cx));
+        self.typed(number, "");
     }
 
     /// Answers what the agent asks with the row lit, while `typed` is in the message box.
@@ -366,14 +430,28 @@ impl Shown {
     /// message box or beside it, is not the conversation's. True when what is drawn changed.
     ///
     /// A press on a row of the list picks it: a command is said, a choice answers the agent.
-    pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
-        let (at, bounds) = (event.position, self.room);
-        if let Some(row) = self.listed_at(at) {
+    /// A press anywhere else puts away a list the button at the box's left opened.
+    pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> Said {
+        if let Some(row) = self.listed_at(event.position) {
             self.lit = row;
-            self.say(number, cx);
-            return true;
+            return match self.say(number, cx) {
+                Said::PicksFiles => Said::PicksFiles,
+                Said::Nothing | Said::Changed => Said::Changed,
+            };
         }
-        // A press on the row that names what is attached takes it off.
+        let put_away = self.menu.take().is_some();
+        if put_away || self.pressed_under(number, event, cx) {
+            Said::Changed
+        } else {
+            Said::Nothing
+        }
+    }
+
+    /// A press that is not on the list: on the row that names what is attached, which takes
+    /// it off; on the scrollbar; or on the conversation, where selecting begins. True when
+    /// what is drawn changed.
+    fn pressed_under(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
+        let (at, bounds) = (event.position, self.room);
         if self
             .attached
             .is_some_and(|row| kit::core::contains(&row, at))
@@ -390,6 +468,132 @@ impl Shown {
         self.message.update(cx, |field, cx| field.deselect(cx));
         let (x, y) = within(at, bounds);
         conversation_pressed(number, x, y, event.click_count, event.modifiers.shift)
+    }
+
+    // MARK: The box's buttons
+
+    /// The buttons of terminal `number`'s message box in the screen at `frame`, in the
+    /// window, as the core says they are now: the one that lists, then the one that says.
+    pub fn buttons(
+        &mut self,
+        number: u64,
+        frame: Bounds<Pixels>,
+        cx: &App,
+    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
+        let field = self.message.read(cx);
+        let (typed, lines) = (&field.editing.content, field.line_count());
+        let buttons = conversation_buttons(number, extent(frame), lines, typed);
+        let squares = (
+            placed(&buttons.lists.square, frame),
+            placed(&buttons.sends.square, frame),
+        );
+        self.buttons = Some(buttons);
+        squares
+    }
+
+    /// What the pointer resting on `control` is told, and where the control is in the screen
+    /// at `frame`. `None` for one that is not there.
+    pub fn hint(
+        &self,
+        control: Control,
+        frame: Bounds<Pixels>,
+    ) -> Option<(Bounds<Pixels>, String)> {
+        let (square, hint) = match control {
+            Control::Lists => {
+                let lists = &self.buttons.as_ref()?.lists;
+                (&lists.square, &lists.hint)
+            }
+            Control::Sends => {
+                let sends = &self.buttons.as_ref()?.sends;
+                (&sends.square, &sends.hint)
+            }
+            Control::Microphone => {
+                let dictating = self.dictating.as_ref()?;
+                (&dictating.square, &dictating.hint)
+            }
+        };
+        Some((placed(square, frame), hint.clone()))
+    }
+
+    /// Draws the button that lists what the box takes, in the screen at `frame`: brighter,
+    /// on a ground, while the pointer is over it or its list is open.
+    pub fn paint_lists(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(buttons) = &self.buttons else {
+            return;
+        };
+        let lit = self.over == Some(Control::Lists) || self.menu.is_some();
+        let square = lit.then(|| placed(&buttons.lists.square, frame));
+        let mark = placed(&buttons.lists.mark, frame);
+        paint_quiet(Glyph::Plus, mark, square, window, cx);
+    }
+
+    /// Draws the button that says what is in the box or stops the agent: a disc, with an
+    /// arrow on it or the square that stands for stopping; faint while it does nothing.
+    pub fn paint_sends(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(buttons) = &self.buttons else {
+            return;
+        };
+        let (disc, mark) = (
+            placed(&buttons.disc, frame),
+            placed(&buttons.sends.mark, frame),
+        );
+        let round = f32::from(disc.size.width) / 2.0;
+        let (ground, ink) = match buttons.does {
+            Sends::Says | Sends::Stops => (color(Token::Foreground), color(Token::Background)),
+            Sends::Rests => (
+                kit::theme::mixed(Token::Foreground, 0.1),
+                color(Token::MutedForeground),
+            ),
+        };
+        kit::draw::rounded(window, disc, ground, round);
+        match buttons.does {
+            Sends::Says | Sends::Rests => kit::icons::draw(window, cx, Glyph::ArrowUp, mark, ink),
+            Sends::Stops => kit::draw::rounded(window, mark, ink, 2.0),
+        }
+    }
+
+    /// The button the pointer is over.
+    pub fn pointed(&self) -> Option<Control> {
+        self.over
+    }
+
+    /// The pointer came over `control`, or left it. True when what is drawn changed.
+    pub fn over(&mut self, control: Control, over: bool) -> bool {
+        let now = match (over, self.over) {
+            (true, _) => Some(control),
+            (false, Some(was)) if was == control => None,
+            (false, other) => other,
+        };
+        std::mem::replace(&mut self.over, now) != now
+    }
+
+    /// The button that lists what the box takes was pressed: its list opens over the box,
+    /// as typing the mark that begins a command lists it, or is put away again.
+    pub fn press_lists(&mut self) {
+        self.menu = match self.menu {
+            Some(_) => None,
+            None => Some(conversation_begins()),
+        };
+        (self.lit, self.first, self.dismissed) = (0, 0, false);
+    }
+
+    /// The button at the box's right was pressed: what is in the box is said, which ends
+    /// listening first while the person is heard; or the agent is stopped.
+    pub fn press_sends(&mut self, number: u64, cx: &mut App) -> Said {
+        match self.buttons.as_ref().map(|buttons| buttons.does) {
+            Some(Sends::Says) if dictation_ended(number) => Said::Changed,
+            Some(Sends::Says) => self.say(number, cx),
+            Some(Sends::Stops) => {
+                conversation_stop(number);
+                Said::Changed
+            }
+            Some(Sends::Rests) | None => Said::Nothing,
+        }
+    }
+
+    /// What the button of the system's file picker says while files to attach are picked.
+    pub fn picks_files_with() -> &'static str {
+        conversation_picks_files_with()
     }
 
     /// The button came up at `at`: the scrollbar is let go, or a press on the conversation
@@ -440,12 +644,8 @@ impl Shown {
         if self.follow(number, shows.hears, cx) {
             shows = self.dictation(number, frame, cx)?;
         }
-        if let Some(words) = shows.heard.take() {
-            self.message.update(cx, |field, cx| {
-                let caret = field.editing.selected.start;
-                let before = field.editing.content[..caret].chars().next_back();
-                field.insert(&dictation_placed(before, &words), window, cx);
-            });
+        if let Some(heard) = shows.heard.take() {
+            self.put_in(number, &heard.words, heard.then, window, cx);
         }
         self.message.update(cx, |field, cx| {
             let asks = Placeholder::Words(shows.asks.clone());
@@ -458,6 +658,26 @@ impl Shown {
         let square = placed(&shows.square, frame);
         self.dictating = Some(shows);
         Some(square)
+    }
+
+    /// Puts the `words` heard in the message box at the caret, and says what is in the box
+    /// then when that is what becomes of them (`then`).
+    fn put_in(&mut self, number: u64, words: &str, then: Then, window: &mut Window, cx: &mut App) {
+        if !words.is_empty() {
+            self.message.update(cx, |field, cx| {
+                let caret = field.editing.selected.start;
+                let before = field.editing.content[..caret].chars().next_back();
+                field.insert(&dictation_placed(before, words), window, cx);
+            });
+        }
+        match then {
+            Then::Wait => {}
+            Then::AreSaid => {
+                // The list a button opened is not what they said.
+                self.menu = None;
+                self.say(number, cx);
+            }
+        }
     }
 
     /// What the core says of the box's microphone, the bars as loud as the person is now.
@@ -491,7 +711,7 @@ impl Shown {
         match microphone::leave() {
             Leave::Given => {
                 self.refused = false;
-                self.recording = Recording::start();
+                self.recording = Recording::start(number);
                 if self.recording.is_none() {
                     dictation_refused(number, Unrecorded::Missing);
                 }
@@ -520,8 +740,9 @@ impl Shown {
             return;
         };
         if let Some((glyph, at)) = &shows.glyph {
-            let square = placed(&shows.square, frame);
-            self.paint_glyph(*glyph, placed(at, frame), square, window, cx);
+            let lit = self.over == Some(Control::Microphone);
+            let square = lit.then(|| placed(&shows.square, frame));
+            paint_quiet(*glyph, placed(at, frame), square, window, cx);
         }
         let ink = if shows.faint {
             Token::MutedForeground
@@ -537,31 +758,6 @@ impl Shown {
         if shows.hears == Hears::Now {
             window.request_animation_frame();
         }
-    }
-
-    /// Draws the microphone `glyph` at `at`: brighter, and on a ground that fills its
-    /// `square`, while the pointer is over it.
-    fn paint_glyph(
-        &self,
-        glyph: Glyph,
-        at: Bounds<Pixels>,
-        square: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let ink = if self.over_microphone {
-            let ground = kit::theme::mixed(Token::Foreground, 0.08);
-            kit::draw::rounded(window, square, ground, 6.0);
-            Token::Foreground
-        } else {
-            Token::MutedForeground
-        };
-        kit::icons::draw(window, cx, glyph, at, color(ink));
-    }
-
-    /// The pointer came over the microphone, or left it. True when what is drawn changed.
-    pub fn over_microphone(&mut self, over: bool) -> bool {
-        std::mem::replace(&mut self.over_microphone, over) != over
     }
 
     /// The microphone of terminal `number`'s box was pressed by the pointer.
@@ -608,6 +804,8 @@ impl Shown {
     pub fn typed(&mut self, number: u64, typed: &str) {
         conversation_keep_draft(number, typed);
         (self.lit, self.first, self.dismissed) = (0, 0, false);
+        // Typing puts away a list the button opened: the list is for what is typed again.
+        self.menu = None;
     }
 
     /// Draws the `list` of the agent's commands that what is typed in the message box could
@@ -623,8 +821,9 @@ impl Shown {
     ) {
         self.listed.clear();
         let Some(list) = list else {
-            // What the agent asks next is listed from its first choice again.
-            self.asked = false;
+            // What the agent asks next is listed from its first choice again, and a list
+            // the button opened that has nothing in it is put away.
+            (self.asked, self.menu) = (false, None);
             return;
         };
         (self.lit, self.first) = (list.lit, list.first);
@@ -684,7 +883,8 @@ impl Shown {
     /// commands unless Escape put those away.
     fn commands(&self, number: u64, screen: Bounds<Pixels>, cx: &App) -> Option<Commands> {
         let field = self.message.read(cx);
-        let (typed, lines) = (&field.editing.content, field.line_count());
+        let lines = field.line_count();
+        let typed = self.menu.as_ref().unwrap_or(&field.editing.content);
         let at = (self.lit, self.first);
         conversation_commands(number, typed, at, extent(screen), lines)
             .filter(|list| list.asked || !self.dismissed)
@@ -714,6 +914,7 @@ impl Shown {
     pub fn put_list_away(&mut self) -> bool {
         let listed = self.lists() && !self.asked;
         self.dismissed |= listed;
+        self.menu = None;
         self.listed.clear();
         listed
     }
@@ -721,7 +922,7 @@ impl Shown {
     /// Tab while the list of commands shows: the row lit is typed out, with room after it
     /// for what it is given. False when no list shows.
     pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
-        let typed = self.message.read(cx).editing.content.clone();
+        let typed = self.listed_for(cx);
         match self.lit_row(number, &typed) {
             Some(row) => self.type_out(number, &row.typed, cx),
             None => false,
@@ -736,8 +937,14 @@ impl Shown {
             .flatten()
     }
 
-    /// Puts `typed` in the message box, as a row of the list typed out.
+    /// Puts `typed` in the message box, as a row of the list typed out; or, while the list
+    /// was opened by the button, lists what follows it and leaves the box as it is.
     fn type_out(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
+        if self.menu.is_some() {
+            self.menu = Some(typed.to_owned());
+            (self.lit, self.first) = (0, 0);
+            return true;
+        }
         self.message
             .update(cx, |field, cx| field.set_content(typed, cx));
         self.typed(number, typed);
@@ -752,6 +959,26 @@ impl Shown {
             .position(|row| kit::core::contains(row, at))?;
         Some(self.first + row)
     }
+}
+
+/// Draws `glyph` at `at` as a button that is quiet until it is lit: brighter then, on a
+/// ground that fills `lit`, its square.
+fn paint_quiet(
+    glyph: Glyph,
+    at: Bounds<Pixels>,
+    lit: Option<Bounds<Pixels>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ink = match lit {
+        Some(square) => {
+            let ground = kit::theme::mixed(Token::Foreground, 0.08);
+            kit::draw::rounded(window, square, ground, 6.0);
+            Token::Foreground
+        }
+        None => Token::MutedForeground,
+    };
+    kit::icons::draw(window, cx, glyph, at, color(ink));
 }
 
 /// Window point `at` from the top left corner of `bounds`.

@@ -16,6 +16,7 @@ mod conversation;
 use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table};
+use conversation::{Control, Said};
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
@@ -265,15 +266,18 @@ impl Terminal {
         &mut self,
         _: &gpui::Entity<Field>,
         key: &FieldKey,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let changed = match key {
-            // While the person is heard, Return ends listening and Escape drops what was
-            // said: neither says anything to the agent or stops it.
+            // While the person is heard, Return ends listening, and what they said is said
+            // once it is written down; Escape drops it. Neither stops the agent.
             FieldKey::Return if conversation::Shown::end_dictation(self.shown) => true,
             FieldKey::Escape if conversation::Shown::cancel_dictation(self.shown) => true,
-            FieldKey::Return => self.conversation.say(self.shown, cx),
+            FieldKey::Return => {
+                let said = self.conversation.say(self.shown, cx);
+                self.follow(said, window, cx)
+            }
             // Escape puts the list of commands away, and with none goes to the agent.
             FieldKey::Escape => {
                 let listed = self.conversation.put_list_away();
@@ -290,8 +294,95 @@ impl Terminal {
         }
     }
 
+    /// Does what saying what is in the message box, or a press, asked for: the person picks
+    /// the files to attach. True when what is drawn changed.
+    fn follow(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match said {
+            Said::Nothing => false,
+            Said::Changed => true,
+            Said::PicksFiles => {
+                self.pick_files(window, cx);
+                true
+            }
+        }
+    }
+
+    /// Asks the person which files go with the next thing said, with the system's file
+    /// picker, and attaches those they pick.
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some(conversation::Shown::picks_files_with().into()),
+        });
+        cx.spawn_in(window, async move |terminal, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let _ = terminal.update(cx, |terminal, cx| {
+                if conversation::Shown::attach(terminal.shown, &paths) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The pointer came over a button of the message box, or left it: it is drawn so, and
+    /// the one the pointer rests on says what it does.
+    fn hover(&mut self, control: Control, over: bool, cx: &mut Context<Self>) {
+        if self.conversation.over(control, over) {
+            cx.notify();
+        }
+        let hint = self.conversation.pointed();
+        let hint = hint.and_then(|control| self.conversation.hint(control, self.frame));
+        cx.emit(Ask::Tooltip(hint));
+    }
+
+    /// The button that lists what the message box takes was pressed, which is not a press
+    /// on the box under it. The keys go to the box, where the list is stepped through.
+    fn press_lists(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.press_lists();
+        self.pressed_control(window, cx);
+    }
+
+    /// The button that says what is in the message box, or stops the agent, was pressed.
+    fn press_sends(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let said = self.conversation.press_sends(self.shown, cx);
+        self.follow(said, window, cx);
+        self.pressed_control(window, cx);
+    }
+
+    /// A button of the message box was pressed: the press is not the box's, the keys stay
+    /// with the box, and what the button said it does is said no more.
+    fn pressed_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(self.conversation.typing(), cx);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.emit(Ask::Tooltip(None));
+        cx.notify();
+    }
+
+    /// A button of the message box at `square`, named `name`: a press on it is not the
+    /// box's, and the pointer over it is told what it does.
+    fn control(
+        name: &'static str,
+        control: Control,
+        square: Bounds<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        kit::controls::placed(name, cx.entity_id(), square)
+            .occlude()
+            .cursor_pointer()
+            .on_hover(cx.listener(move |terminal, over: &bool, _, cx| {
+                terminal.hover(control, *over, cx);
+            }))
+    }
+
     /// The microphone's key in the message box: ⌥Space on a Mac, Control-Shift-Space
-    /// elsewhere. Down, it is a press on the microphone, and it is not the box's to type.
+    /// elsewhere (the core's `dictation::KEY` names it for the person). Down, it is a press
+    /// on the microphone, and it is not the box's to type.
     fn microphone_key(
         &mut self,
         event: &KeyDownEvent,
@@ -323,6 +414,7 @@ impl Terminal {
         conversation::Shown::press_microphone(self.shown);
         window.prevent_default();
         cx.stop_propagation();
+        cx.emit(Ask::Tooltip(None));
         cx.notify();
     }
 
@@ -573,8 +665,17 @@ impl Terminal {
     }
 
     /// The left button went down on the conversation: on its scrollbar, or selecting begins.
-    fn press_conversation(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if event.button == MouseButton::Left && self.conversation.pressed(self.shown, event, cx) {
+    fn press_conversation(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let said = self.conversation.pressed(self.shown, event, cx);
+        if self.follow(said, window, cx) {
             cx.notify();
         }
     }
@@ -613,7 +714,7 @@ impl Terminal {
         if self.conversation.shows() {
             // The keys stay with the message box, wherever the press is.
             window.focus(self.conversation.typing(), cx);
-            self.press_conversation(event, cx);
+            self.press_conversation(event, window, cx);
             return;
         }
         window.focus(&self.focus, cx);
@@ -1124,17 +1225,10 @@ impl Render for Terminal {
             .and_then(|_| self.conversation.dictate(self.shown, frame, window, cx))
             .map(|square| {
                 let screen = terminal.clone();
-                kit::controls::placed("microphone", cx.entity_id(), square)
-                    .occlude()
-                    .cursor_pointer()
+                Self::control("microphone", Control::Microphone, square, cx)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press_microphone))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::release_microphone))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_microphone))
-                    .on_hover(cx.listener(|terminal, over: &bool, _, cx| {
-                        if terminal.conversation.over_microphone(*over) {
-                            cx.notify();
-                        }
-                    }))
                     .child(
                         canvas(
                             |_, _, _| (),
@@ -1148,6 +1242,38 @@ impl Render for Terminal {
                     )
             });
         let dictates = microphone.is_some();
+        // The buttons at the box's ends, found once what was heard is in the box.
+        let buttons = message.as_ref().map(|_| {
+            let (lists, sends) = self.conversation.buttons(self.shown, frame, cx);
+            let (left, right) = (terminal.clone(), terminal.clone());
+            let lists = Self::control("lists", Control::Lists, lists, cx)
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_lists))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            left.update(cx, |screen, cx| {
+                                screen.conversation.paint_lists(frame, window, cx);
+                            });
+                        },
+                    )
+                    .size_full(),
+                );
+            let sends = Self::control("sends", Control::Sends, sends, cx)
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_sends))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |_, (), window, cx| {
+                            right.update(cx, |screen, cx| {
+                                screen.conversation.paint_sends(frame, window, cx);
+                            });
+                        },
+                    )
+                    .size_full(),
+                );
+            [lists, sends]
+        });
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
             .key_context("Terminal")
@@ -1191,7 +1317,8 @@ impl Render for Terminal {
             .child(
                 kit::controls::at_window_frames(frame)
                     .children(message)
-                    .children(microphone),
+                    .children(microphone)
+                    .children(buttons.into_iter().flatten()),
             )
     }
 }

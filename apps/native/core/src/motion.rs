@@ -319,9 +319,19 @@ const TOOLTIP_PADDING_Y: f64 = 6.0;
 /// 5 pt side offset.
 const TOOLTIP_GAP: f64 = 10.0;
 
+/// Which side of its control a tooltip is on.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipSide {
+    Under,
+    /// There is no room under the control: it is at the bottom of its container.
+    Over,
+}
+
 /// A tooltip's layout, in points from the top-left of its control's container.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TooltipPlace {
+    pub side: TooltipSide,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -334,23 +344,30 @@ pub struct TooltipPlace {
     pub pointer: f64,
 }
 
-/// The tooltip below a control at `x`, `y`, `width` by `height`, with text `words` wide: centred
-/// on the control and kept within `bounds_width`.
+/// The tooltip for a control at `x`, `y`, `width` by `height`, with text `words` wide: under
+/// the control, or over it when it would not fit under it in a container `bounds_height`
+/// tall; centred on the control and kept within `bounds_width`.
 pub fn place_tooltip(
     x: f64,
     y: f64,
     width: f64,
     height: f64,
     words: f64,
-    bounds_width: f64,
+    (bounds_width, bounds_height): (f64, f64),
 ) -> TooltipPlace {
     let body_width = (words + 2.0 * TOOLTIP_PADDING_X).ceil();
     let middle = x + width / 2.0;
     let left = (middle - body_width / 2.0)
         .max(0.0)
         .min(bounds_width - body_width);
-    let top = y + height + TOOLTIP_GAP;
+    let under = y + height + TOOLTIP_GAP;
+    let (side, top) = if under + TOOLTIP_HEIGHT > bounds_height {
+        (TooltipSide::Over, y - TOOLTIP_GAP - TOOLTIP_HEIGHT)
+    } else {
+        (TooltipSide::Under, under)
+    };
     TooltipPlace {
+        side,
         x: left,
         y: top,
         width: body_width,
@@ -551,7 +568,8 @@ mod tests {
 
     #[test]
     fn a_tooltip_sits_10_under_its_control_kept_inside() {
-        let under = place_tooltip(100.0, 10.0, 28.0, 28.0, 40.3, 1280.0);
+        let under = place_tooltip(100.0, 10.0, 28.0, 28.0, 40.3, (1280.0, 800.0));
+        assert_eq!(under.side, TooltipSide::Under);
         assert_eq!(
             (under.x, under.y, under.width, under.height),
             (114.0 - 32.5, 48.0, 65.0, 28.0)
@@ -562,10 +580,24 @@ mod tests {
         );
         assert_eq!(under.pointer, 32.5);
         // Kept inside the space: at the left edge, and at the right.
-        let left = place_tooltip(0.0, 0.0, 20.0, 20.0, 76.0, 1280.0);
+        let left = place_tooltip(0.0, 0.0, 20.0, 20.0, 76.0, (1280.0, 800.0));
         assert_eq!((left.x, left.pointer), (0.0, 10.0));
-        let right = place_tooltip(1260.0, 0.0, 20.0, 20.0, 76.0, 1280.0);
+        let right = place_tooltip(1260.0, 0.0, 20.0, 20.0, 76.0, (1280.0, 800.0));
         assert_eq!((right.x, right.pointer), (1180.0, 90.0));
+    }
+
+    #[test]
+    fn a_tooltip_with_no_room_under_its_control_sits_10_over_it() {
+        // A control whose tooltip just fits under it keeps it there.
+        let fits = place_tooltip(100.0, 734.0, 28.0, 28.0, 40.3, (1280.0, 800.0));
+        assert_eq!((fits.side, fits.y), (TooltipSide::Under, 772.0));
+        // One point lower, it is over the control, its text and arrow placed the same way.
+        let over = place_tooltip(100.0, 735.0, 28.0, 28.0, 40.3, (1280.0, 800.0));
+        assert_eq!(
+            (over.side, over.y, over.height),
+            (TooltipSide::Over, 697.0, 28.0)
+        );
+        assert_eq!((over.x, over.text_y, over.pointer), (81.5, 703.0, 32.5));
     }
 
     #[test]

@@ -8,11 +8,16 @@
 //! the system for asking, so a build that is not the bundle (one run from a terminal) has no
 //! microphone at all. Other platforms have none yet.
 //!
+//! Each time more is heard the core is told what is held (`dictation_recorded`), from the
+//! microphone's own thread: it has the scribe write down a piece meanwhile, which is then let
+//! go of here, and says when listening ended by itself, after which no more is taken in. So
+//! a person can talk on for minutes, with the window in view or not.
+//!
 //! A check hears a file in place of the microphone (`NR_MICROPHONE_HEARS`, raw samples as
 //! 32-bit floats at that rate), played at the pace it was said, and asks the system nothing.
 
 use northroom_core::dictation::BARS;
-use northroom_core::dictation::ffi::dictation_loudness;
+use northroom_core::dictation::ffi::{Recorded, dictation_loudness, dictation_recorded};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -40,19 +45,45 @@ pub enum Leave {
     Refused,
 }
 
-/// What has been heard so far, filled from the microphone's own thread.
+/// What becomes of what is held, asked each time more is heard: given all the samples held
+/// and how loud the newest stretch of them is.
+type Judge = Box<dyn FnMut(&[f32], f32) -> Recorded + Send>;
+
+/// What has been heard and not let go of, filled from the microphone's own thread.
 #[derive(Default)]
 struct Heard {
     samples: Vec<f32>,
     /// How loud each of the last stretches was, the newest last.
     loud: Vec<f32>,
+    /// Who says what becomes of what is held; nobody, and all of it is kept.
+    judge: Option<Judge>,
+    /// Listening is over: nothing more is taken in.
+    over: bool,
 }
 
 impl Heard {
-    /// Takes in the next `stretch` of samples.
-    fn take(&mut self, stretch: &[f32]) {
-        if stretch.is_empty() {
+    /// Hears the next `stretch` of samples: takes it in, lets go of what the judge says
+    /// the scribe was given, and takes nothing more once the judge says listening is over.
+    fn hear(&mut self, stretch: &[f32]) {
+        if self.over || stretch.is_empty() {
             return;
+        }
+        let loud = self.take(stretch);
+        let Some(judge) = &mut self.judge else {
+            return;
+        };
+        match judge(&self.samples, loud) {
+            Recorded::Given(count) => {
+                self.samples.drain(..count.min(self.samples.len()));
+            }
+            Recorded::Over => self.over = true,
+        }
+    }
+
+    /// Takes in the next `stretch` of samples, and says how loud it is, from 0 to 1.
+    fn take(&mut self, stretch: &[f32]) -> f32 {
+        if stretch.is_empty() {
+            return 0.0;
         }
         self.samples.extend_from_slice(stretch);
         let squares: f32 = stretch.iter().map(|sample| sample * sample).sum();
@@ -63,6 +94,7 @@ impl Heard {
         if self.loud.len() > kept {
             self.loud.drain(..self.loud.len() - kept);
         }
+        loud
     }
 
     /// How loud the person is for each of the bars: the middle one now, and those either
@@ -99,9 +131,20 @@ enum Source {
 }
 
 impl Recording {
-    /// Starts recording. `None` when there is no microphone to hear.
-    pub fn start() -> Option<Recording> {
-        let heard = Shared::default();
+    /// Starts recording what is said for the message box of terminal `number`: the core is
+    /// told what is held each time more is heard. `None` when there is no microphone to hear.
+    pub fn start(number: u64) -> Option<Recording> {
+        let judge: Judge =
+            Box::new(move |recorded, loud| dictation_recorded(number, recorded, loud));
+        Self::judged_by(Some(judge))
+    }
+
+    /// Starts recording, with `judge` to say what becomes of what is held.
+    fn judged_by(judge: Option<Judge>) -> Option<Recording> {
+        let heard = Shared::new(Mutex::new(Heard {
+            judge,
+            ..Heard::default()
+        }));
         let source = match std::env::var_os(HEARS) {
             Some(file) => Source::File(play(std::fs::read(file).ok()?, heard.clone())),
             #[cfg(target_os = "macos")]
@@ -117,7 +160,7 @@ impl Recording {
         locked(&self.heard).loud()
     }
 
-    /// Stops recording and gives what was heard.
+    /// Stops recording and gives what was heard and not let go of.
     pub fn finish(self) -> Vec<f32> {
         let heard = self.heard.clone();
         drop(self);
@@ -152,7 +195,7 @@ fn play(bytes: Vec<u8>, heard: Shared) -> Arc<AtomicBool> {
             due += every;
             let stretch = stretches.next().unwrap_or(&[0.0; STRETCH]);
             if !seen.load(Ordering::SeqCst) {
-                locked(&heard).take(stretch);
+                locked(&heard).hear(stretch);
             }
         }
     });
@@ -308,7 +351,7 @@ mod mac {
             heard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take(samples);
+                .hear(samples);
             // A queue that is stopping refuses the buffer, which is then its to free.
             AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null());
         }
@@ -474,6 +517,38 @@ mod tests {
     }
 
     #[test]
+    fn what_the_scribe_was_given_is_let_go_and_nothing_is_taken_in_once_it_is_over() {
+        // The judge is given all that is held; it takes a piece at four stretches, and ends
+        // listening at the seventh it is asked about.
+        let mut asked = 0;
+        let judge: Judge = Box::new(move |held, loud| {
+            asked += 1;
+            assert!(loud > 0.9, "{loud}");
+            match (asked, held.len() / STRETCH) {
+                (7, _) => Recorded::Over,
+                (_, 4) => Recorded::Given(STRETCH * 3),
+                _ => Recorded::Given(0),
+            }
+        });
+        let mut heard = Heard {
+            judge: Some(judge),
+            ..Heard::default()
+        };
+        for _ in 0..4 {
+            heard.hear(&stretch(0.5));
+        }
+        assert_eq!(heard.samples.len(), STRETCH);
+        heard.hear(&stretch(0.5));
+        heard.hear(&stretch(0.5));
+        assert_eq!(heard.samples.len(), STRETCH * 3);
+        // The stretch that ended it is kept, and those after it are not heard.
+        heard.hear(&stretch(0.5));
+        heard.hear(&stretch(0.5));
+        assert_eq!(heard.samples.len(), STRETCH * 4);
+        assert!(heard.over);
+    }
+
+    #[test]
     fn a_bar_falls_a_little_at_a_time_in_silence() {
         let mut heard = Heard::default();
         heard.take(&stretch(0.5));
@@ -518,7 +593,7 @@ mod tests {
             );
             return;
         }
-        let recording = Recording::start().expect("a microphone");
+        let recording = Recording::judged_by(None).expect("a microphone");
         std::thread::sleep(Duration::from_secs(1));
         let heard = recording.finish();
         // About a second of sound, at the rate the scribe hears.

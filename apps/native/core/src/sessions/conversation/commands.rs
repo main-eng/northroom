@@ -10,6 +10,10 @@
 //! One row has a name the app gives it, `resume`, for something the agent offers with no
 //! name: its earlier conversations in the same folder. Picking it lists them, the newest
 //! first, and picking one has the agent take it up in place of the one open.
+//!
+//! The first row is the message box's own, `attach`: it has the app ask which files go with
+//! the next thing said. The button at the box's left end lists the same rows, for a person
+//! who would rather not type the mark. An agent with a command by that name keeps its own.
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
@@ -20,6 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What a command begins with.
 pub const BEGINS: char = '/';
+/// What has the app ask which files go with the next thing said.
+const ATTACH: &str = "attach";
 /// What calls the list of the agent's earlier conversations.
 const RESUME: &str = "resume";
 
@@ -224,6 +230,36 @@ pub fn matching(live: &Live, typed: &str) -> Vec<Listed> {
     }
     begin.append(&mut hold);
     begin
+}
+
+/// The rows the list shows while a command is being typed in `typed`: the message box's own
+/// row for attaching files, while its name could be what is typed, then what the agent takes
+/// (`matching`).
+pub fn listed(live: &Live, typed: &str) -> Vec<Listed> {
+    let attach = match being_typed(typed) {
+        Some((name, None)) if app_attaches(live) => {
+            ATTACH.starts_with(&name.to_lowercase()).then(|| Listed {
+                name: ATTACH.to_owned(),
+                about: words(strings::key::SESSIONS_AGENT_ATTACH),
+                asks: false,
+                calls: None,
+            })
+        }
+        _ => None,
+    };
+    attach.into_iter().chain(matching(live, typed)).collect()
+}
+
+/// Attaching files is the message box's to offer: the agent has no command of its own by
+/// that name.
+fn app_attaches(live: &Live) -> bool {
+    !live.commands.iter().any(|command| command.name == ATTACH)
+}
+
+/// Whether saying `said` asks for files to attach: the box's command for that and nothing
+/// after it, with an agent that has none of its own, to which it is said otherwise.
+pub fn attaches(live: &Live, said: &str) -> bool {
+    said_command(said) == Some((ATTACH, "")) && app_attaches(live)
 }
 
 /// The option that saying `said` sets, and the value it sets it to: an option's name after
@@ -576,6 +612,34 @@ mod tests {
         assert_eq!(names(&matching(&live, "/RE")), ["review", "remodel"]);
         assert!(matching(&live, "/zzz").is_empty());
         assert!(matching(&live, "review").is_empty());
+    }
+
+    #[test]
+    fn attaching_files_is_the_box_s_own_first_row_unless_the_agent_has_its_own() {
+        let live = live();
+        let all = listed(&live, "/");
+        assert_eq!(all[0].name, "attach");
+        assert_eq!(all[0].about, "Attach files…");
+        assert!(!all[0].asks);
+        assert_eq!(all[1..], matching(&live, "/")[..]);
+        // While its name could be what is typed, and not once something is given.
+        assert_eq!(names(&listed(&live, "/AT")), ["attach"]);
+        assert_eq!(listed(&live, "/mo"), matching(&live, "/mo"));
+        assert_eq!(listed(&live, "/model "), matching(&live, "/model "));
+        assert!(listed(&live, "attach").is_empty());
+        assert!(attaches(&live, "/attach"));
+        assert!(attaches(&live, " /attach "));
+        assert!(!attaches(&live, "/attach the lamp"));
+        assert!(!attaches(&live, "attach"));
+
+        let mut own = live.clone();
+        own.commands.push(Command {
+            name: "attach".to_owned(),
+            about: "Join the call".to_owned(),
+        });
+        assert_eq!(listed(&own, "/att"), matching(&own, "/att"));
+        assert_eq!(listed(&own, "/att")[0].about, "Join the call");
+        assert!(!attaches(&own, "/attach"));
     }
 
     #[test]

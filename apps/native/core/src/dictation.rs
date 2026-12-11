@@ -2,8 +2,9 @@
 //! a conversation's message box starts it; while they speak it shows how loud they are, and
 //! when they stop their words are put in the box, to read and send themselves.
 //!
-//! This is the rules: what a press, letting go, Return and Escape do, and what the box shows
-//! meanwhile. The shell records (the microphone is the platform's) and draws. The words come
+//! This is the rules: what a press, letting go, Return and Escape do, when listening ends by
+//! itself, and what the box shows meanwhile. What is said at length is written down a piece
+//! at a time while the person goes on (`cut`). The shell records (the microphone is the platform's) and draws. The words come
 //! from the scribe, a program of its own that runs the speech model on this computer
 //! (`scribe`, `northroom_scribe`); nothing said leaves the computer. `ffi` is the one
 //! dictation the app has, which the shell calls.
@@ -12,7 +13,7 @@ pub mod ffi;
 mod scribe;
 
 use crate::board::Frame;
-use northroom_scribe::wire::Report;
+use northroom_scribe::wire::{Report, RATE};
 
 /// A press held this long, in seconds, is held to talk: letting go ends it. A shorter one is
 /// a tap, and listening goes on until the next.
@@ -20,9 +21,36 @@ pub const HOLD: f64 = 0.4;
 /// Listening that ends sooner than this, in seconds, heard nothing worth writing down: a
 /// press by mistake.
 pub const SHORT: f64 = 0.5;
-/// The most that is heard at once, in seconds: the model's memory grows with what it is
-/// given, so listening ends by itself here and what was said is written down.
-pub const MOST: f64 = 120.0;
+/// The most that is heard in one go, in seconds: listening ends by itself here, and what was
+/// said is written down.
+pub const MOST: f64 = 600.0;
+/// Listening ends by itself once the person has said nothing for this long, in seconds, and
+/// what they said before is written down: a microphone left on stops hearing the room.
+pub const QUIET: f64 = 60.0;
+/// How loud (`loudness`) a stretch of sound is when somebody speaks in it. It is set low: a
+/// noisy room that never counts as quiet is heard until `MOST`, which costs less than
+/// cutting off someone who speaks softly.
+pub const VOICED: f32 = 0.1;
+
+/// What is said is written down a piece at a time while the person goes on, since the
+/// model's memory grows with what it is given at once. A piece is cut where they pause once
+/// it is `PIECE` seconds long, and where they were quietest lately once it is `PIECE_MOST`.
+const PIECE: f64 = 20.0;
+const PIECE_MOST: f64 = 60.0;
+/// A pause: a stretch this long, in seconds, at most this share as loud as the piece it ends.
+const PAUSE: f64 = 0.4;
+const PAUSE_SHARE: f64 = 0.25;
+/// How far back from the end of a piece that has to be cut the quietest place is looked
+/// for, in seconds.
+const LATELY: f64 = 10.0;
+
+/// The microphone's key as a person reads it. The shell says which key that is
+/// (`is_microphone_key`).
+pub const KEY: &str = if cfg!(target_os = "macos") {
+    "⌥Space"
+} else {
+    "Ctrl+Shift+Space"
+};
 
 /// What a `failed` report that ends nothing begins with: one thing could not be heard.
 const UNHEARD: &str = "hear ";
@@ -73,6 +101,24 @@ pub enum Hears {
     Done,
 }
 
+/// What becomes of the words heard once they are in their box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    /// They wait there, for the person to read and send.
+    Wait,
+    /// They are said to the agent at once, with what else is in the box: Return ended the
+    /// listening.
+    AreSaid,
+}
+
+/// What was heard for a box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Heard {
+    /// The words, empty when nothing was said.
+    pub words: String,
+    pub then: Then,
+}
+
 /// The one dictation: its state, the message box it is for, and words heard that the box
 /// has not been given yet.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +126,18 @@ pub struct Dictation {
     state: State,
     /// The terminal whose message box it is for.
     number: u64,
-    heard: Option<String>,
+    /// When the person was last heard to speak, while listening.
+    spoke: f64,
+    /// What they said so far, as the scribe wrote each piece of it down, and how many
+    /// pieces it has that it has not written down yet.
+    written: Vec<String>,
+    awaited: usize,
+    /// Pieces the scribe still has of something dropped: what it writes down of them is
+    /// nobody's.
+    dropped: usize,
+    /// What becomes of the words once they are heard.
+    then: Then,
+    heard: Option<Heard>,
 }
 
 impl Default for Dictation {
@@ -88,6 +145,11 @@ impl Default for Dictation {
         Self {
             state: State::Idle,
             number: 0,
+            spoke: 0.0,
+            written: Vec::new(),
+            awaited: 0,
+            dropped: 0,
+            then: Then::Wait,
             heard: None,
         }
     }
@@ -134,8 +196,10 @@ impl Dictation {
             }
             State::Fetching { .. } | State::Working { .. } => false,
             State::Idle | State::Blocked | State::Missing | State::Failed => {
+                self.drop_said();
                 self.number = number;
                 self.heard = None;
+                self.spoke = now;
                 self.state = if whole {
                     State::Listening {
                         since: now,
@@ -164,14 +228,18 @@ impl Dictation {
         }
     }
 
-    /// Return in box `number` at `now`: listening ends and what was said is written down.
-    /// False when it was not listening, and Return is the box's own.
+    /// Return in box `number` at `now`: listening ends, and what was said is said to the
+    /// agent as soon as it is written down, with what else is in the box. The same while it
+    /// is being written down. False when nothing was being said, and Return is the box's own.
     pub fn ended(&mut self, number: u64, now: f64) -> bool {
-        let listening = matches!(self.state(number), State::Listening { .. });
-        if listening {
+        if matches!(self.state(number), State::Listening { .. }) {
             self.finish(now);
         }
-        listening
+        let said = matches!(self.state(number), State::Working { .. });
+        if said {
+            self.then = Then::AreSaid;
+        }
+        said
     }
 
     /// Escape in box `number`, or the box going away: what was said is dropped. False when
@@ -179,18 +247,49 @@ impl Dictation {
     pub fn cancelled(&mut self, number: u64) -> bool {
         let busy = number == self.number && self.is_busy();
         if busy {
+            self.drop_said();
             self.state = State::Idle;
         }
         busy
     }
 
-    /// Time passed to `now`: listening that has gone on for the most there is ends.
+    /// What was said so far is nobody's any more. The scribe still writes down the pieces
+    /// it has, and those words are dropped as they come.
+    fn drop_said(&mut self) {
+        self.dropped += std::mem::take(&mut self.awaited);
+        self.written.clear();
+        self.then = Then::Wait;
+    }
+
+    /// The person is as `loud` as this at `now`, from 0 to 1 (`loudness`): when that is
+    /// speech, they have not gone quiet.
+    pub fn sounded(&mut self, now: f64, loud: f32) {
+        if loud >= VOICED && matches!(self.state, State::Listening { .. }) {
+            self.spoke = now;
+        }
+    }
+
+    /// Time passed to `now`: listening ends once it has gone on for the most there is, or
+    /// the person has been quiet for long. What they said is written down, and waits in the
+    /// box.
     pub fn passed(&mut self, now: f64) {
         if let State::Listening { since, .. } = self.state {
-            if now - since >= MOST {
+            if now - since >= MOST || now - self.spoke >= QUIET {
                 self.state = State::Working { given: false };
             }
         }
+    }
+
+    /// A piece of what is being said was given to the scribe, to write down meanwhile.
+    pub fn pieced(&mut self) {
+        if matches!(self.state, State::Listening { .. }) {
+            self.awaited += 1;
+        }
+    }
+
+    /// A scribe was started: it has no piece of anything dropped before it.
+    pub fn scribe_started(&mut self) {
+        self.dropped = 0;
     }
 
     /// Listening ends at `now`: what was said is written down, unless it was too short to
@@ -214,18 +313,63 @@ impl Dictation {
         }
     }
 
-    /// The shell gave what it recorded, `samples` of it. True when the scribe is to hear it;
-    /// with nothing recorded there is nothing to write down.
+    /// The shell gave the rest of what it recorded, `samples` of it. True when the scribe
+    /// is to hear it; with nothing more recorded there is nothing more to write down.
     pub fn given(&mut self, samples: usize) -> bool {
         if self.state != (State::Working { given: false }) {
             return false;
         }
-        self.state = if samples == 0 {
-            State::Idle
-        } else {
-            State::Working { given: true }
-        };
+        self.state = State::Working { given: true };
+        if samples != 0 {
+            self.awaited += 1;
+        }
+        self.conclude();
         samples != 0
+    }
+
+    /// Once the scribe has written down every piece of what was said, the words are the
+    /// box's. With Return they are, even when there are none: what else is in the box is
+    /// said.
+    fn conclude(&mut self) {
+        if self.state != (State::Working { given: true }) || self.awaited != 0 {
+            return;
+        }
+        self.state = State::Idle;
+        let words = std::mem::take(&mut self.written).join(" ");
+        let then = std::mem::replace(&mut self.then, Then::Wait);
+        self.heard = (!words.is_empty() || then == Then::AreSaid).then_some(Heard { words, then });
+    }
+
+    /// The scribe wrote down a piece, as `words`. Those of something dropped are nobody's.
+    fn wrote(&mut self, words: &str) {
+        if self.dropped > 0 {
+            self.dropped -= 1;
+            return;
+        }
+        if self.awaited == 0 {
+            return;
+        }
+        self.awaited -= 1;
+        let words = words.trim();
+        if !words.is_empty() {
+            self.written.push(words.to_owned());
+        }
+        self.conclude();
+    }
+
+    /// The scribe failed while it was needed. What it had written down already is still
+    /// the box's, to read.
+    fn fail(&mut self) {
+        if self.is_at_rest() {
+            return;
+        }
+        let words = std::mem::take(&mut self.written).join(" ");
+        self.heard = (!words.is_empty()).then_some(Heard {
+            words,
+            then: Then::Wait,
+        });
+        (self.awaited, self.then) = (0, Then::Wait);
+        self.state = State::Failed;
     }
 
     /// The shell could not record for box `number`, and `why`.
@@ -245,23 +389,21 @@ impl Dictation {
                 self.state = State::Fetching { got, of };
             }
             (State::Fetching { .. }, Some(Report::Ready)) => self.state = State::Idle,
-            (State::Working { given: true }, Some(Report::Heard(words))) => {
-                self.state = State::Idle;
-                self.heard = (!words.trim().is_empty()).then(|| words.trim().to_owned());
+            (_, Some(Report::Heard(words))) => self.wrote(words),
+            // One piece could not be heard: the scribe goes on, and the rest is still said.
+            (_, Some(Report::Failed(why))) if why.starts_with(UNHEARD) => self.wrote(""),
+            (_, Some(Report::Failed(_))) => self.fail(),
+            // It ended, and has no piece of anything any more.
+            (_, None) => {
+                self.fail();
+                self.dropped = 0;
             }
-            // One thing could not be heard: the scribe goes on, and nothing is put in the box.
-            (State::Working { .. }, Some(Report::Failed(why))) if why.starts_with(UNHEARD) => {
-                self.state = State::Idle;
-            }
-            (_, Some(Report::Failed(_)) | None) if !self.is_at_rest() => {
-                self.state = State::Failed;
-            }
-            _ => {}
+            (_, Some(Report::Fetching { .. } | Report::Ready)) => {}
         }
     }
 
-    /// The words heard for box `number`, once: the box puts them in.
-    pub fn take_heard(&mut self, number: u64) -> Option<String> {
+    /// What was heard for box `number`, once: the box puts the words in.
+    pub fn take_heard(&mut self, number: u64) -> Option<Heard> {
         if number == self.number {
             self.heard.take()
         } else {
@@ -277,6 +419,47 @@ pub fn placed(before: Option<char>, words: &str) -> String {
         Some(before) if !before.is_whitespace() => format!(" {words}"),
         _ => words.to_owned(),
     }
+}
+
+/// How many samples `seconds` of sound are.
+fn samples_in(seconds: f64) -> usize {
+    (seconds * f64::from(RATE)).round() as usize
+}
+
+/// The mean of the squares of `samples`: how much sound is in them.
+fn power(samples: &[f32]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let squares: f64 = samples
+        .iter()
+        .map(|sample| f64::from(*sample) * f64::from(*sample))
+        .sum();
+    squares / samples.len() as f64
+}
+
+/// Where a piece of what is `recorded`, and not given to the scribe yet, ends when one is
+/// to be cut now: that many of its first samples are the piece. Once it is `PIECE` long it
+/// ends in the middle of the pause the person is in; and once it is `PIECE_MOST` long with
+/// no pause, where they were quietest lately. `None` while it goes on.
+pub fn cut(recorded: &[f32]) -> Option<usize> {
+    let pause = samples_in(PAUSE);
+    if recorded.len() < samples_in(PIECE) {
+        return None;
+    }
+    let last = recorded.len() - pause;
+    if power(&recorded[last..]) <= power(recorded) * PAUSE_SHARE * PAUSE_SHARE {
+        return Some(last + pause / 2);
+    }
+    if recorded.len() < samples_in(PIECE_MOST) {
+        return None;
+    }
+    let from = recorded.len() - samples_in(LATELY);
+    let stretches = (from..=last).step_by(pause / 4);
+    let quietest = stretches
+        .map(|at| (power(&recorded[at..at + pause]), at))
+        .min_by(|one, other| one.0.total_cmp(&other.0))?;
+    Some(quietest.1 + pause / 2)
 }
 
 /// How loud a stretch of sound is, from nothing (0) to as loud as speech gets (1), given the
@@ -366,6 +549,14 @@ mod tests {
         dictation
     }
 
+    /// Words heard that wait in the box.
+    fn waits(words: &str) -> Heard {
+        Heard {
+            words: words.to_owned(),
+            then: Then::Wait,
+        }
+    }
+
     #[test]
     fn a_tap_listens_until_the_next_tap() {
         let mut dictation = listening(3, 10.0);
@@ -414,11 +605,15 @@ mod tests {
         assert!(!dictation.ended(4, 12.0), "another box's Return is its own");
         assert!(dictation.ended(3, 12.0));
         assert_eq!(dictation.state(3), State::Working { given: false });
-        assert!(!dictation.ended(3, 12.5), "Return says what is typed again");
+        assert!(
+            dictation.ended(3, 12.5),
+            "what is written down is still to be said"
+        );
         // Escape drops what is being written down too.
         assert!(dictation.cancelled(3));
         assert_eq!(dictation.state(3), State::Idle);
         assert!(!dictation.cancelled(3), "Escape is the box's own again");
+        assert!(!dictation.ended(3, 13.0), "and so is Return");
         let mut dictation = listening(3, 10.0);
         assert!(!dictation.cancelled(4));
         assert!(dictation.cancelled(3));
@@ -428,28 +623,129 @@ mod tests {
     #[test]
     fn what_was_heard_is_given_to_its_box_once() {
         let mut dictation = listening(3, 10.0);
-        dictation.ended(3, 13.0);
+        dictation.pressed(3, 13.0, true);
         assert!(dictation.given(48_000));
         assert_eq!(dictation.hears(3), Hears::Nothing);
         assert!(!dictation.given(48_000), "it is given once");
         dictation.reported(Some(&Report::Heard(" Open the sidebar. ".to_owned())));
         assert_eq!(dictation.state(3), State::Idle);
         assert_eq!(dictation.take_heard(4), None);
-        assert_eq!(
-            dictation.take_heard(3).as_deref(),
-            Some("Open the sidebar.")
-        );
+        assert_eq!(dictation.take_heard(3), Some(waits("Open the sidebar.")));
         assert_eq!(dictation.take_heard(3), None);
+    }
+
+    #[test]
+    fn return_has_what_was_said_said_as_soon_as_it_is_written_down() {
+        let said = |words: &str| Heard {
+            words: words.to_owned(),
+            then: Then::AreSaid,
+        };
+        let mut dictation = listening(3, 10.0);
+        assert!(dictation.ended(3, 13.0));
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Heard("Open the sidebar.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(said("Open the sidebar.")));
+        // Return while it is being written down does the same.
+        let mut dictation = listening(3, 10.0);
+        dictation.pressed(3, 13.0, true);
+        dictation.given(48_000);
+        assert!(dictation.ended(3, 13.5));
+        dictation.reported(Some(&Report::Heard("Open it.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(said("Open it.")));
+        // With nothing said, what else is in the box is still said.
+        let mut dictation = listening(3, 10.0);
+        dictation.ended(3, 13.0);
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Heard(String::new())));
+        assert_eq!(dictation.take_heard(3), Some(said("")));
+        // Return on a press by mistake is the box's own, and the next thing said waits.
+        let mut dictation = listening(3, 10.0);
+        assert!(!dictation.ended(3, 10.2));
+        assert_eq!(dictation.state(3), State::Idle);
+        dictation.pressed(3, 20.0, true);
+        dictation.pressed(3, 23.0, true);
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Heard("Later.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(waits("Later.")));
+    }
+
+    #[test]
+    fn what_is_said_at_length_is_written_down_a_piece_at_a_time() {
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.pieced();
+        dictation.reported(Some(&Report::Heard(" First this. ".to_owned())));
+        assert_eq!(dictation.hears(3), Hears::Now, "they go on meanwhile");
+        assert_eq!(dictation.take_heard(3), None);
+        dictation.pressed(3, 70.0, true);
+        assert!(dictation.given(48_000));
+        // One piece that could not be heard, or that nothing was said in, loses no other.
+        dictation.reported(Some(&Report::Failed("hear no outputs".to_owned())));
+        assert_eq!(dictation.state(3), State::Working { given: true });
+        dictation.reported(Some(&Report::Heard("Then that.".to_owned())));
+        assert_eq!(dictation.state(3), State::Idle);
+        assert_eq!(
+            dictation.take_heard(3),
+            Some(waits("First this. Then that."))
+        );
+        // Every piece written down before they stop, and nothing more recorded.
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.reported(Some(&Report::Heard("All of it.".to_owned())));
+        dictation.pressed(3, 40.0, true);
+        assert!(!dictation.given(0));
+        assert_eq!(dictation.take_heard(3), Some(waits("All of it.")));
+    }
+
+    #[test]
+    fn pieces_of_something_dropped_are_nobody_s() {
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.pieced();
+        assert!(dictation.cancelled(3));
+        // The next thing said is heard while the scribe still has those two.
+        dictation.pressed(3, 50.0, true);
+        dictation.reported(Some(&Report::Heard("Dropped.".to_owned())));
+        dictation.pressed(3, 53.0, true);
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Failed("hear no outputs".to_owned())));
+        assert_eq!(dictation.state(3), State::Working { given: true });
+        dictation.reported(Some(&Report::Heard("Kept.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(waits("Kept.")));
+        // A scribe started anew has none of them.
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.cancelled(3);
+        dictation.scribe_started();
+        dictation.pressed(3, 50.0, true);
+        dictation.pressed(3, 53.0, true);
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Heard("Kept.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(waits("Kept.")));
+    }
+
+    #[test]
+    fn a_scribe_that_fails_leaves_what_it_had_written_down() {
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.pieced();
+        dictation.reported(Some(&Report::Heard("First this.".to_owned())));
+        dictation.reported(None);
+        assert_eq!(dictation.state(3), State::Failed);
+        assert_eq!(dictation.take_heard(3), Some(waits("First this.")));
     }
 
     #[test]
     fn nothing_recorded_and_nothing_said_put_nothing_in_the_box() {
         let mut dictation = listening(3, 10.0);
-        dictation.ended(3, 13.0);
+        dictation.pressed(3, 13.0, true);
         assert!(!dictation.given(0));
-        assert_eq!(dictation.state(3), State::Idle);
+        assert_eq!(
+            (dictation.state(3), dictation.take_heard(3)),
+            (State::Idle, None)
+        );
         let mut dictation = listening(3, 10.0);
-        dictation.ended(3, 13.0);
+        dictation.pressed(3, 13.0, true);
         dictation.given(48_000);
         dictation.reported(Some(&Report::Heard("  ".to_owned())));
         assert_eq!(
@@ -458,7 +754,7 @@ mod tests {
         );
         // Words that come after Escape are not put in.
         let mut dictation = listening(3, 10.0);
-        dictation.ended(3, 13.0);
+        dictation.pressed(3, 13.0, true);
         dictation.given(48_000);
         dictation.cancelled(3);
         dictation.reported(Some(&Report::Heard("late".to_owned())));
@@ -555,10 +851,77 @@ mod tests {
     #[test]
     fn listening_ends_by_itself_at_the_most_there_is() {
         let mut dictation = listening(3, 10.0);
-        dictation.passed(10.0 + MOST - 0.1);
+        // They speak throughout.
+        let mut at = 10.0;
+        while at < 10.0 + MOST - 1.0 {
+            at += 1.0;
+            dictation.sounded(at, 0.6);
+            dictation.passed(at);
+        }
         assert_eq!(dictation.hears(3), Hears::Now);
         dictation.passed(10.0 + MOST);
         assert_eq!(dictation.hears(3), Hears::Done);
+    }
+
+    #[test]
+    fn listening_ends_by_itself_once_the_person_has_been_quiet_for_long() {
+        let mut dictation = listening(3, 10.0);
+        dictation.sounded(30.0, 0.6);
+        // A room's hum is not speech.
+        dictation.sounded(80.0, 0.05);
+        dictation.passed(30.0 + QUIET - 0.1);
+        assert_eq!(dictation.hears(3), Hears::Now);
+        dictation.passed(30.0 + QUIET);
+        assert_eq!(dictation.hears(3), Hears::Done);
+        // What they said before waits in the box: nothing is said for them.
+        dictation.given(48_000);
+        dictation.reported(Some(&Report::Heard("Before.".to_owned())));
+        assert_eq!(dictation.take_heard(3), Some(waits("Before.")));
+        // A microphone nobody speaks into at all ends the same way.
+        let mut dictation = listening(3, 10.0);
+        dictation.passed(10.0 + QUIET);
+        assert_eq!(dictation.hears(3), Hears::Done);
+    }
+
+    /// `seconds` of sound, each sample `loud` one way or the other.
+    fn sound(seconds: f64, loud: f32) -> Vec<f32> {
+        (0..samples_in(seconds))
+            .map(|at| if at % 2 == 0 { loud } else { -loud })
+            .collect()
+    }
+
+    #[test]
+    fn a_piece_is_cut_in_the_pause_the_person_is_in() {
+        // Not before it is long enough, pause or none.
+        let mut recorded = sound(15.0, 0.1);
+        recorded.extend(sound(1.0, 0.0));
+        assert_eq!(cut(&recorded), None);
+        // Nor while they speak.
+        let mut recorded = sound(25.0, 0.1);
+        assert_eq!(cut(&recorded), None);
+        // A breath is not a pause; 0.4 s of a quiet room is, and the piece ends in its middle.
+        recorded.extend(sound(0.2, 0.001));
+        assert_eq!(cut(&recorded), None);
+        recorded.extend(sound(0.2, 0.001));
+        assert_eq!(cut(&recorded), Some(samples_in(25.2)));
+        // However loud the room: a pause is quiet beside what was said.
+        let mut noisy = sound(25.0, 0.4);
+        noisy.extend(sound(0.4, 0.05));
+        assert_eq!(cut(&noisy), Some(samples_in(25.2)));
+        // Silence throughout is cut as soon as it is a piece.
+        assert_eq!(cut(&sound(20.0, 0.0)), Some(samples_in(19.8)));
+    }
+
+    #[test]
+    fn a_piece_with_no_pause_is_cut_where_they_were_quietest_lately() {
+        let mut recorded = sound(55.0, 0.1);
+        recorded.extend(sound(0.3, 0.05));
+        recorded.extend(sound(4.6, 0.1));
+        assert_eq!(cut(&recorded), None, "it is not the most yet");
+        recorded.extend(sound(0.1, 0.1));
+        let at = cut(&recorded).expect("a cut");
+        // In the softer stretch, 55 s in.
+        assert!((samples_in(55.0)..samples_in(55.3)).contains(&at), "{at}");
     }
 
     #[test]

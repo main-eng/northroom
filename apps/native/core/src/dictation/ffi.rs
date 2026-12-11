@@ -4,9 +4,13 @@
 //! The scribe is started when a microphone is pressed, so its model loads while the person
 //! speaks, and is let go a while after it last had something to do: loaded, it holds about
 //! 1.6 GB of memory.
+//!
+//! While the person speaks, the recorder says what it has each time more comes
+//! (`dictation_recorded`), on its own thread: that is what cuts a piece for the scribe to
+//! write down meanwhile and ends listening by itself, so both go on while no window draws.
 
 use super::scribe::Scribe;
-use super::{Dictation, Hears, State, Unrecorded};
+use super::{Dictation, Heard, Hears, State, Unrecorded};
 use crate::Relock;
 use northroom_scribe::model;
 use northroom_scribe::wire::Report;
@@ -130,6 +134,7 @@ fn start(shared: &Arc<Mutex<Kept>>, kept: &mut Kept) {
     }
     kept.started += 1;
     kept.used = Instant::now();
+    kept.rules.scribe_started();
     let started = kept.started;
     let (reports_to, rests_in) = (shared.clone(), shared.clone());
     let keeps_in = kept.keeps_in();
@@ -176,6 +181,58 @@ pub(super) fn given_in(shared: &Arc<Mutex<Kept>>, number: u64, samples: &[f32]) 
         // It ended while the person spoke.
         None => kept.rules.reported(None),
     }
+}
+
+/// What the recorder does with what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recorded {
+    /// The scribe was given this many of its first samples, to write down meanwhile: the
+    /// recorder lets go of them.
+    Given(usize),
+    /// Nothing more is listened for: the recorder takes no more in, and keeps what it has
+    /// until the shell asks for it.
+    Over,
+}
+
+/// Has the window drawn again, once `kept` is let go of.
+fn wake(kept: std::sync::MutexGuard<'_, Kept>) {
+    let woken = kept.woken;
+    drop(kept);
+    if let Some(woken) = woken {
+        woken();
+    }
+}
+
+pub(super) fn recorded_in(
+    shared: &Arc<Mutex<Kept>>,
+    number: u64,
+    (recorded, loud): (&[f32], f32),
+    now: f64,
+) -> Recorded {
+    let mut kept = shared.relock();
+    if kept.rules.hears(number) != Hears::Now {
+        return Recorded::Over;
+    }
+    kept.rules.sounded(now, loud);
+    kept.rules.passed(now);
+    if kept.rules.hears(number) != Hears::Now {
+        // It ended by itself: the shell gives the rest when it next draws.
+        wake(kept);
+        return Recorded::Over;
+    }
+    let Some(piece) = super::cut(recorded) else {
+        return Recorded::Given(0);
+    };
+    kept.used = Instant::now();
+    match &kept.scribe {
+        Some(scribe) => {
+            scribe.hear(&recorded[..piece]);
+            kept.rules.pieced();
+        }
+        // It ended while the person spoke.
+        None => kept.rules.reported(None),
+    }
+    Recorded::Given(piece)
 }
 
 /// The shell says, once as it starts, whether it can record on this platform, and what to
@@ -226,9 +283,21 @@ pub fn dictation_given(number: u64, samples: &[f32]) {
     given_in(&KEPT, number, samples);
 }
 
-/// What the dictation does for terminal `number`'s box now, and the words heard for it that
+/// The recorder for terminal `number`'s box holds `recorded`, all it has heard that the
+/// scribe was not given yet, and the person is as `loud` now as `dictation_loudness` says
+/// of its newest stretch. Called from the recorder's thread each time more is heard.
+pub fn dictation_recorded(number: u64, recorded: &[f32], loud: f32) -> Recorded {
+    recorded_in(&KEPT, number, (recorded, loud), now())
+}
+
+/// What the dictation does for terminal `number`'s box now.
+pub(crate) fn state(number: u64) -> State {
+    KEPT.relock().rules.state(number)
+}
+
+/// What the dictation does for terminal `number`'s box now, and what was heard for it that
 /// it has not had yet.
-pub(crate) fn shown(number: u64) -> (State, Hears, Option<String>) {
+pub(crate) fn shown(number: u64) -> (State, Hears, Option<Heard>) {
     let mut kept = KEPT.relock();
     kept.rules.passed(now());
     (
@@ -301,11 +370,56 @@ mod tests {
         given_in(&shared, 3, &[0.0; 32_000]);
         until(&shared, "heard", |kept| kept.rules.state(3) == State::Idle);
         let heard = shared.relock().rules.take_heard(3);
-        assert_eq!(heard.as_deref(), Some("32000 samples"));
+        assert_eq!(
+            heard.map(|heard| heard.words).as_deref(),
+            Some("32000 samples")
+        );
         // What another box records, or what is given twice, is not heard.
         given_in(&shared, 4, &[0.0; 8]);
         given_in(&shared, 3, &[0.0; 8]);
         assert_eq!(shared.relock().rules.state(3), State::Idle);
+    }
+
+    #[test]
+    fn what_is_said_at_length_is_given_to_the_scribe_in_pieces_as_it_is_said() {
+        let folder = tempfile::tempdir().expect("a folder");
+        whole(folder.path());
+        let shared = kept(folder.path(), "echo ready", Duration::from_secs(60));
+        pressed_in(&shared, 3, 10.0);
+        let said = |seconds: usize, loud: f32| vec![loud; seconds * 16_000];
+        // Another box's recorder, and one with too little to cut, give nothing.
+        let other = recorded_in(&shared, 4, (&said(30, 0.0), 0.0), 11.0);
+        assert_eq!(other, Recorded::Over);
+        let short = recorded_in(&shared, 3, (&said(5, 0.1), 0.6), 15.0);
+        assert_eq!(short, Recorded::Given(0));
+        // Twenty seconds that end in a pause are a piece, heard while the person goes on.
+        let mut recorded = said(20, 0.1);
+        recorded.extend(vec![0.0; 6_400]);
+        let cut = recorded_in(&shared, 3, (&recorded, 0.0), 30.4);
+        assert_eq!(cut, Recorded::Given(323_200));
+        assert_eq!(shared.relock().rules.hears(3), Hears::Now);
+        shared.relock().rules.pressed(3, 33.0, true);
+        given_in(&shared, 3, &said(2, 0.1));
+        until(&shared, "heard", |kept| kept.rules.state(3) == State::Idle);
+        let heard = shared.relock().rules.take_heard(3);
+        assert_eq!(
+            heard.map(|heard| heard.words).as_deref(),
+            Some("323200 samples 32000 samples")
+        );
+    }
+
+    #[test]
+    fn a_recorder_left_on_is_told_when_listening_ends_by_itself() {
+        let folder = tempfile::tempdir().expect("a folder");
+        whole(folder.path());
+        let shared = kept(folder.path(), "echo ready", Duration::from_secs(60));
+        pressed_in(&shared, 3, 10.0);
+        let quiet = [0.0; 320];
+        let on = recorded_in(&shared, 3, (&quiet, 0.0), 69.0);
+        assert_eq!(on, Recorded::Given(0));
+        let over = recorded_in(&shared, 3, (&quiet, 0.0), 70.0);
+        assert_eq!(over, Recorded::Over);
+        assert_eq!(shared.relock().rules.hears(3), Hears::Done);
     }
 
     #[test]

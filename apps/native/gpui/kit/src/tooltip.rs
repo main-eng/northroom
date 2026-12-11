@@ -1,8 +1,8 @@
 //! Tooltips: popover colour, 12 px type, 6 px corners and a small diamond pointing at the
-//! control. The core places it under the control (`nr_tooltip_place`) and decides when it shows
-//! (`nr_tooltip_rest`, `nr_tooltip_due`, `nr_tooltip_leave`), so the delay and skip window match
-//! everywhere. It grows from the control's bottom edge, slides the last few points into place
-//! and ignores the pointer.
+//! control. The core places it under the control, or over it when the window has no room under
+//! it (`nr_tooltip_place`), and decides when it shows (`nr_tooltip_rest`, `nr_tooltip_due`,
+//! `nr_tooltip_leave`), so the delay and skip window match everywhere. It grows from the
+//! control's edge on its side, slides the last few points into place and ignores the pointer.
 
 use crate::core::{c, nr_rect};
 use crate::motion::{Move, Pose, now, number};
@@ -13,6 +13,7 @@ use gpui::{
     div, point, prelude::*, px,
 };
 use northroom_core::ffi::NrMotion;
+use northroom_core::motion::TooltipSide;
 use northroom_core::window::tooltip::{
     nr_tooltip_due, nr_tooltip_leave, nr_tooltip_place, nr_tooltip_rest,
 };
@@ -35,6 +36,9 @@ struct Tip {
     at: Point<Pixels>,
     width: f32,
     height: f32,
+    /// Which side of its control it is on: the diamond's space is on the control's side
+    /// of the body.
+    side: TooltipSide,
     /// The diamond's point, from the panel's left.
     pointer: f32,
     /// The text's line box, from the body's top-left.
@@ -48,8 +52,12 @@ struct Tip {
 impl Tip {
     fn pose(&self) -> Pose {
         let slide = number(NrMotion::Slide) as f32;
-        // Slides the last few points down from the control.
-        let slide = if self.leaving { 0.0 } else { -slide };
+        // Slides the last few points away from the control.
+        let slide = match (self.leaving, self.side) {
+            (true, _) => 0.0,
+            (false, TooltipSide::Under) => -slide,
+            (false, TooltipSide::Over) => slide,
+        };
         Pose::of(
             &self.motion.frame(),
             self.at,
@@ -126,7 +134,8 @@ impl Tooltips {
         }
     }
 
-    /// Shows the tooltip under the control at `anchor` immediately.
+    /// Shows the tooltip for the control at `anchor` immediately: under it, or over it when
+    /// the window has no room under it.
     fn show(
         &mut self,
         text: &str,
@@ -135,17 +144,26 @@ impl Tooltips {
         cx: &mut Context<Self>,
     ) {
         self.take_away(cx);
-        let view_width = f64::from(window.viewport_size().width);
-        let placed = nr_tooltip_place(nr_rect(anchor), f64::from(width(text, face())), view_width);
+        let view = window.viewport_size();
+        let placed = nr_tooltip_place(
+            nr_rect(anchor),
+            f64::from(width(text, face())),
+            f64::from(view.width),
+            f64::from(view.height),
+        );
         let body = crate::core::rect(&placed.body);
         let (body_x, body_y) = (f32::from(body.origin.x), f32::from(body.origin.y));
-        // The diamond's space sits above the body.
-        let top = body_y - RISE;
-        // It grows about the control's bottom edge.
-        let edge = f32::from(anchor.origin.y + anchor.size.height);
+        // The diamond's space is between the body and the control, and the tooltip grows
+        // about the control's edge on that side.
+        let (top, edge) = match placed.side {
+            TooltipSide::Under => (body_y - RISE, anchor.origin.y + anchor.size.height),
+            TooltipSide::Over => (body_y, anchor.origin.y),
+        };
+        let edge = f32::from(edge);
         let pointer = placed.pointer as f32;
         self.showing = Some(Tip {
             text: text.to_owned(),
+            side: placed.side,
             at: point(px(body_x), px(top)),
             width: f32::from(body.size.width),
             height: f32::from(body.size.height) + RISE,
@@ -204,10 +222,14 @@ fn draw(tip: &Tip, window: &mut Window, cx: &mut App) {
 
 fn draw_at(tip: &Tip, pose: Pose, window: &mut Window, cx: &mut App) {
     let ground = pose.color(color(Token::Popover));
-    let body_top = RISE;
-    let body = crate::core::frame(0.0, body_top, tip.width, tip.height - RISE);
+    let tall = tip.height - RISE;
+    // The diamond's centre is inside the body's edge that faces the control.
+    let (body_top, middle) = match tip.side {
+        TooltipSide::Under => (RISE, RISE + DIAMOND_IN),
+        TooltipSide::Over => (0.0, tall - DIAMOND_IN),
+    };
+    let body = crate::core::frame(0.0, body_top, tip.width, tall);
     let half = DIAMOND_IN * 2.0_f32.sqrt();
-    let middle = body_top + DIAMOND_IN;
     let mut diamond = PathBuilder::fill();
     diamond.move_to(pose.place(tip.pointer, middle - half));
     diamond.line_to(pose.place(tip.pointer + half, middle));
