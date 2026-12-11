@@ -566,16 +566,24 @@ mod tests {
 
     #[test]
     fn a_file_is_heard_at_the_pace_it_was_said() {
-        let said: Vec<u8> = (0..STRETCH * 10)
+        // Ten seconds of it, so a test that is kept waiting never hears its end.
+        let said: Vec<u8> = (0..STRETCH * 500)
             .flat_map(|_| 0.25_f32.to_le_bytes())
             .collect();
         let heard = Shared::default();
+        let began = Instant::now();
         let stopped = play(said, heard.clone());
         std::thread::sleep(Duration::from_millis(120));
-        stopped.store(true, Ordering::SeqCst);
         let taken = locked(&heard).samples.len();
-        // A fiftieth of a second a stretch: about six in this time, and never all at once.
-        assert!((STRETCH * 2..=STRETCH * 9).contains(&taken), "{taken}");
+        let waited = began.elapsed();
+        stopped.store(true, Ordering::SeqCst);
+        // A fiftieth of a second a stretch: about six in this time, and never more than the
+        // time waited holds, however long the test itself was kept waiting.
+        let most = (waited.as_millis() as usize / 20 + 1) * STRETCH;
+        assert!(
+            (STRETCH * 2..=most).contains(&taken),
+            "{taken} in {waited:?}"
+        );
         assert!(locked(&heard).samples.iter().all(|sample| *sample == 0.25));
     }
 

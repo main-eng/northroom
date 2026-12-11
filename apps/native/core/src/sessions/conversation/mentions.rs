@@ -178,9 +178,12 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let inside = folder.path().join("My notes");
         std::fs::create_dir_all(inside.join("old")).expect("folders");
-        for name in ["To do.md", "plan.md", ".hidden", "a \"quoted\".md"] {
+        for name in ["To do.md", "plan.md", ".hidden"] {
             std::fs::write(inside.join(name), "").expect("file");
         }
+        // Windows has no file with a quote in its name.
+        #[cfg(not(windows))]
+        std::fs::write(inside.join("a \"quoted\".md"), "").expect("file");
         std::fs::write(folder.path().join("Notes.txt"), "").expect("file");
 
         let (among_top, name) = among(folder.path(), "no");
