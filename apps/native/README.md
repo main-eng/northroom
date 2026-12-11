@@ -37,6 +37,10 @@ they can't check are in ADR-0010.
   (Connect Over SSH…, or a check's `machine` step).
 - `NR_KEEPERS=<folder>` gives a check's sessions keepers, listening in that folder. Keep its
   path short, and end the sessions when the check is done: they outlive the app.
+- `NR_MICROPHONE_HEARS=<file>` is heard in place of the microphone, at the pace it was said,
+  and the system is asked nothing: raw 32-bit float samples at 16 kHz, one channel (ADR-0022).
+  The scribe gets its speech model (671 MB) on the first press unless it is already in
+  `<NR_SUPPORT>/voice`.
 - `NR_AUTOPLAY=1` starts playback.
 - `gpui/target/release/window-time 6 "$PWD/gpui/target/release/northroom-gpui"` times the first
   window from outside the app. Build it with `cargo build --release -p mac-tools` in `gpui`,

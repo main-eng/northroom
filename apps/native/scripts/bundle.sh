@@ -8,6 +8,7 @@
 #     MacOS/northroom-keeper        holds a session's shell while the app is away (ADR-0017)
 #     MacOS/northroom-bridge        runs a session's agent over the Agent Client Protocol
 #                                   (ADR-0021)
+#     MacOS/northroom-scribe        writes down what is said to a message box (ADR-0022)
 #     MacOS/northroom-host          Northroom with no window, for a machine reached through SSH
 #                                   (ADR-0019)
 #     Resources/Northroom.icns      the app icon
@@ -39,6 +40,7 @@ resources="$here/gpui/webhost/resources"
 [ -f "$build/northroom-keeper" ] || { echo "no $build/northroom-keeper: run scripts/build.sh first" >&2; exit 2; }
 [ -f "$build/northroom-bridge" ] || { echo "no $build/northroom-bridge: run scripts/build.sh first" >&2; exit 2; }
 [ -f "$build/northroom-host" ] || { echo "no $build/northroom-host: run scripts/build.sh first" >&2; exit 2; }
+[ -f "$build/northroom-scribe" ] || { echo "no $build/northroom-scribe: run scripts/build.sh first" >&2; exit 2; }
 app="$out/Northroom.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
@@ -51,7 +53,8 @@ cp "$build/northroom-gpui" "$app/Contents/MacOS/Northroom"
 cp "$build/northroom-keeper" "$app/Contents/MacOS/northroom-keeper"
 cp "$build/northroom-bridge" "$app/Contents/MacOS/northroom-bridge"
 cp "$build/northroom-host" "$app/Contents/MacOS/northroom-host"
-chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper" "$app/Contents/MacOS/northroom-bridge" "$app/Contents/MacOS/northroom-host"
+cp "$build/northroom-scribe" "$app/Contents/MacOS/northroom-scribe"
+chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper" "$app/Contents/MacOS/northroom-bridge" "$app/Contents/MacOS/northroom-host" "$app/Contents/MacOS/northroom-scribe"
 
 # Page host files and the licences for what they include.
 cp -R "$resources" "$app/Contents/Resources/SceneHost"
@@ -60,6 +63,10 @@ cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
 cp "$resources/vendor/three-0.186.0/LICENSE" "$licences/three.js-0.186.0.txt"
 cp "$resources/fonts/"OFL-*.txt "$licences/"
 cp "$here/core/assets/licenses/Lucide.txt" "$licences/Lucide.txt"
+# The scribe's runtime, which is in its program, and its speech model, which it downloads.
+cp "$here/core/assets/licenses/ONNX-Runtime.txt" "$licences/ONNX-Runtime.txt"
+cp "$here/core/assets/licenses/Parakeet.txt" "$licences/Parakeet.txt"
+cp "$here/core/assets/licenses/transcribe-rs.txt" "$licences/transcribe-rs.txt"
 
 # The update check sets NR_VERSION to build two versions.
 version=${NR_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)}
@@ -106,6 +113,10 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>NSDownloadsFolderUsageDescription</key><string>Northroom shows and organises the files in the folder you chose, and runs your terminals there.</string>
   <key>NSRemovableVolumesUsageDescription</key><string>Northroom shows and organises the files in the folder you chose, and runs your terminals there.</string>
   <key>NSNetworkVolumesUsageDescription</key><string>Northroom shows and organises the files in the folder you chose, and runs your terminals there.</string>
+  <!-- Dictation (ADR-0022): what the system says the first time a message box's microphone
+       is pressed. A program in one of the app's terminals that records is asked for in these
+       words too. -->
+  <key>NSMicrophoneUsageDescription</key><string>Northroom writes down what you say when you press the microphone in a message box. What you say stays on this Mac.</string>
 </dict>
 </plist>
 PLIST
@@ -121,6 +132,9 @@ sign --identifier "$identifier.keeper" "$app/Contents/MacOS/northroom-keeper"
 sign --identifier "$identifier.bridge" "$app/Contents/MacOS/northroom-bridge"
 # So is the host, which also runs on its own on a machine this app copies it to.
 sign --identifier "$identifier.host" "$app/Contents/MacOS/northroom-host"
+# So is the scribe. It is given sound by the app and records nothing itself, so it needs no
+# entitlement; it loads only the system's libraries, its runtime being linked into it.
+sign --identifier "$identifier.scribe" "$app/Contents/MacOS/northroom-scribe"
 sign --entitlements "$here/gpui/shell/Northroom.entitlements" "$app"
 codesign --deep --strict --verify "$app"
 

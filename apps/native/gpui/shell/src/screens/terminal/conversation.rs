@@ -10,6 +10,11 @@
 //! Under it is the message box, the kit's field where the core places it: what is typed there
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
 //! terminal, which is how an agent is stopped.
+//!
+//! At the box's right end is the microphone, where the app dictates (ADR-0022): a press or
+//! its key has the microphone heard, bars in its place show how loud the person is, and what
+//! they said is put in the box when they stop. The core says what each press does and what
+//! shows (`conversation_dictation`); this records, with the kit's microphone, and draws.
 
 use crate::screens::page::marks;
 use gpui::{
@@ -18,17 +23,24 @@ use gpui::{
 };
 use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
+use kit::microphone::{self, Leave, Recording};
 use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{Face, Token, color};
+use northroom_core::dictation::ffi::{
+    dictation_cancelled, dictation_ended, dictation_given, dictation_placed, dictation_pressed,
+    dictation_refused, dictation_released,
+};
+use northroom_core::dictation::{BARS, Hears, Unrecorded};
+use northroom_core::glyph::Glyph;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Commands, Listed, Message, PartShown, Pressed, conversation_answer,
+    Answered, Commands, Dictating, Listed, Message, PartShown, Pressed, conversation_answer,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_command,
-    conversation_commands, conversation_copied, conversation_detach, conversation_draft,
-    conversation_dragged, conversation_keep_draft, conversation_message, conversation_message_asks,
-    conversation_pressed, conversation_presses, conversation_put_away, conversation_refer,
-    conversation_released, conversation_say, conversation_select_all, conversation_shown,
-    conversation_stop,
+    conversation_commands, conversation_copied, conversation_detach, conversation_dictation,
+    conversation_draft, conversation_dragged, conversation_keep_draft, conversation_message,
+    conversation_message_asks, conversation_pressed, conversation_presses, conversation_put_away,
+    conversation_refer, conversation_released, conversation_say, conversation_select_all,
+    conversation_shown, conversation_stop,
 };
 
 /// The conversation a terminal's screen shows, when it shows one.
@@ -58,10 +70,29 @@ pub struct Shown {
     /// The message box, and what has the keys when it does.
     message: Entity<Field>,
     typing: FocusHandle,
+    /// The microphone while it records what is said for this box.
+    recording: Option<Recording>,
+    /// The box's microphone as the core last gave it, none where the app does not dictate.
+    dictating: Option<Dictating>,
+    /// The pointer is over the microphone.
+    over_microphone: bool,
+    /// The microphone's key is down, so letting it go is the microphone's too.
+    key_down: bool,
+    /// The last press found the person has not let the app use the microphone: the next one
+    /// that finds the same opens the system's settings for it.
+    refused: bool,
 }
 
 /// `rect`, which the core gives from the top left corner of the view at `frame`, in the window.
 fn in_window(rect: NrRect, frame: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds {
+        origin: frame.origin + point(px(rect.x as f32), px(rect.y as f32)),
+        size: size(px(rect.width as f32), px(rect.height as f32)),
+    }
+}
+
+/// `rect` the same way, where the core's answer is kept.
+fn placed(rect: &NrRect, frame: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: frame.origin + point(px(rect.x as f32), px(rect.y as f32)),
         size: size(px(rect.width as f32), px(rect.height as f32)),
@@ -138,6 +169,11 @@ impl Shown {
             room: Bounds::default(),
             message,
             typing,
+            recording: None,
+            dictating: None,
+            over_microphone: false,
+            key_down: false,
+            refused: false,
         }
     }
 
@@ -378,9 +414,190 @@ impl Shown {
     }
 
     /// Takes the conversation of terminal `number` off screen, as its view goes. The core
-    /// keeps it for the session's next view.
+    /// keeps it for the session's next view. What was being said for its box is dropped.
     pub fn put_away(number: u64) {
+        dictation_cancelled(number);
         conversation_put_away(number);
+    }
+
+    // MARK: Dictation
+
+    /// The microphone of terminal `number`'s message box in the screen at `frame`, in the
+    /// window, as the core says it shows now. On the way the microphone is started or
+    /// stopped as the core says, what was heard is put in the box at the caret, and the
+    /// empty box is given what it says. `None` where the app does not dictate.
+    pub fn dictate(
+        &mut self,
+        number: u64,
+        frame: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        let mut shows = self.dictation(number, frame, cx)?;
+        // What the core says changes with what the microphone answers: it is asked again.
+        if self.follow(number, shows.hears, cx) {
+            shows = self.dictation(number, frame, cx)?;
+        }
+        if let Some(words) = shows.heard.take() {
+            self.message.update(cx, |field, cx| {
+                let caret = field.editing.selected.start;
+                let before = field.editing.content[..caret].chars().next_back();
+                field.insert(&dictation_placed(before, &words), window, cx);
+            });
+        }
+        self.message.update(cx, |field, cx| {
+            let asks = Placeholder::Words(shows.asks.clone());
+            if !matches!((&field.placeholder, &asks), (Placeholder::Words(was), Placeholder::Words(is)) if was == is)
+            {
+                field.placeholder = asks;
+                cx.notify();
+            }
+        });
+        let square = placed(&shows.square, frame);
+        self.dictating = Some(shows);
+        Some(square)
+    }
+
+    /// What the core says of the box's microphone, the bars as loud as the person is now.
+    fn dictation(&self, number: u64, frame: Bounds<Pixels>, cx: &App) -> Option<Dictating> {
+        let lines = self.message.read(cx).line_count();
+        let loud = self.recording.as_ref().map_or([0.0; BARS], Recording::loud);
+        conversation_dictation(number, extent(frame), lines, loud)
+    }
+
+    /// Does with the microphone what the core says for terminal `number`'s box: records,
+    /// gives what it recorded, or drops it. True when the core was told something.
+    fn follow(&mut self, number: u64, hears: Hears, cx: &mut App) -> bool {
+        match (hears, self.recording.is_some()) {
+            (Hears::Now, false) => self.record(number, cx),
+            (Hears::Done, _) => {
+                let said = self.recording.take().map(Recording::finish);
+                dictation_given(number, said.as_deref().unwrap_or(&[]));
+                true
+            }
+            (Hears::Nothing, true) => {
+                self.recording = None;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Starts the microphone for terminal `number`'s box, or tells the core why it can't.
+    /// True when the core was told.
+    fn record(&mut self, number: u64, cx: &mut App) -> bool {
+        match microphone::leave() {
+            Leave::Given => {
+                self.refused = false;
+                self.recording = Recording::start();
+                if self.recording.is_none() {
+                    dictation_refused(number, Unrecorded::Missing);
+                }
+                self.recording.is_none()
+            }
+            // The system asks, over the app; the person presses again once they have said.
+            Leave::Unasked => {
+                microphone::ask(kit::wake::wake);
+                dictation_cancelled(number)
+            }
+            Leave::Refused => {
+                if std::mem::replace(&mut self.refused, true) {
+                    kit::platform::open_address(microphone::SETTINGS, cx);
+                }
+                dictation_refused(number, Unrecorded::Blocked);
+                true
+            }
+        }
+    }
+
+    /// Draws the microphone of the box, or the bars in its place, and the line that says
+    /// how much of the speech model has come, in the screen at `frame`. Draws again each
+    /// frame while the bars move.
+    pub fn paint_microphone(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(shows) = &self.dictating else {
+            return;
+        };
+        if let Some((glyph, at)) = &shows.glyph {
+            let square = placed(&shows.square, frame);
+            self.paint_glyph(*glyph, placed(at, frame), square, window, cx);
+        }
+        let ink = if shows.faint {
+            Token::MutedForeground
+        } else {
+            Token::Foreground
+        };
+        for bar in shows.bars.iter().flatten() {
+            kit::draw::rounded(window, placed(bar, frame), color(ink), 1.0);
+        }
+        if let Some(line) = &shows.line {
+            kit::draw::rounded(window, placed(line, frame), color(Token::Foreground), 1.0);
+        }
+        if shows.hears == Hears::Now {
+            window.request_animation_frame();
+        }
+    }
+
+    /// Draws the microphone `glyph` at `at`: brighter, and on a ground that fills its
+    /// `square`, while the pointer is over it.
+    fn paint_glyph(
+        &self,
+        glyph: Glyph,
+        at: Bounds<Pixels>,
+        square: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let ink = if self.over_microphone {
+            let ground = kit::theme::mixed(Token::Foreground, 0.08);
+            kit::draw::rounded(window, square, ground, 6.0);
+            Token::Foreground
+        } else {
+            Token::MutedForeground
+        };
+        kit::icons::draw(window, cx, glyph, at, color(ink));
+    }
+
+    /// The pointer came over the microphone, or left it. True when what is drawn changed.
+    pub fn over_microphone(&mut self, over: bool) -> bool {
+        std::mem::replace(&mut self.over_microphone, over) != over
+    }
+
+    /// The microphone of terminal `number`'s box was pressed by the pointer.
+    pub fn press_microphone(number: u64) {
+        dictation_pressed(number);
+    }
+
+    /// That press was let go.
+    pub fn release_microphone(number: u64) {
+        dictation_released(number);
+    }
+
+    /// The microphone's key went down in terminal `number`'s box. Held, the system repeats
+    /// it, which is no new press.
+    pub fn key_microphone(&mut self, number: u64) {
+        if !std::mem::replace(&mut self.key_down, true) {
+            dictation_pressed(number);
+        }
+    }
+
+    /// A key came up: when it is the microphone's, its press is let go. True when it was.
+    pub fn key_microphone_up(&mut self, number: u64) -> bool {
+        let was_down = std::mem::take(&mut self.key_down);
+        if was_down {
+            dictation_released(number);
+        }
+        was_down
+    }
+
+    /// Return in terminal `number`'s box while the person is heard ends listening, and is
+    /// not the box's to say what is typed with. False when it is.
+    pub fn end_dictation(number: u64) -> bool {
+        dictation_ended(number)
+    }
+
+    /// Escape there drops what was being said, and is not the agent's to stop at.
+    pub fn cancel_dictation(number: u64) -> bool {
+        dictation_cancelled(number)
     }
 
     /// What is in the message box of terminal `number` changed to `typed`: it is kept with

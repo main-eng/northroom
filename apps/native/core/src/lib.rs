@@ -14,6 +14,7 @@ pub mod compound;
 pub mod deck;
 pub mod diagnostics;
 pub mod dialog;
+pub mod dictation;
 mod digest;
 pub mod drive;
 pub mod ffi;

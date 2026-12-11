@@ -22,6 +22,8 @@ const CHECK_METADATA: &str = "Northroom Native/drive";
 const KEEPERS: &str = "keepers";
 /// The bridge's files, in the app's folder.
 const BRIDGE: &str = "agents";
+/// The scribe's files, in the app's folder.
+const SCRIBE: &str = "voice";
 /// Inside a check's `NR_SUPPORT`.
 const CHECK_LOGS: &str = "Logs";
 const CHECK_CACHES: &str = "Caches";
@@ -112,6 +114,12 @@ impl Paths {
     /// conversations' logs, the registry of agents, and the agents' programs it fetched.
     pub fn bridge(&self) -> PathBuf {
         self.support.join(BRIDGE)
+    }
+
+    /// Where the scribe that writes down what is said keeps the speech model's files
+    /// (`northroom_scribe`), which it downloads the first time a microphone is pressed.
+    pub fn scribe(&self) -> PathBuf {
+        self.support.join(SCRIBE)
     }
 
     pub fn resolve(bases: &Bases, variable: impl Fn(&str) -> Option<String>) -> Self {

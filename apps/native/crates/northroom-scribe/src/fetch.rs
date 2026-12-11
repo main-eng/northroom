@@ -1,0 +1,171 @@
+//! Getting the model's files (`model`) the first time: each is downloaded over HTTPS from one
+//! fixed revision and checked against the sum written beside its name before it is used.
+
+use crate::model::{is_there, File, FILES};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Where the files are downloaded from: one revision of the model's repository, so the sums
+/// below are of what is there.
+const ADDRESS: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/8f23f0c03c8761650bdb5b40aaf3e40d2c15f1ce";
+
+/// Where `file` is downloaded to before it is checked.
+fn partly(folder: &Path, file: &File) -> PathBuf {
+    folder.join(format!("{}.part", file.name))
+}
+
+/// Has every file of the model in `folder`, downloading those that are missing from
+/// `address`. `fetching` is told the bytes got of all there are to have, a few times a
+/// second, only while something is downloaded.
+pub fn fetch(folder: &Path, fetching: impl FnMut(u64, u64)) -> Result<(), String> {
+    fetch_from(ADDRESS, &FILES, folder, fetching)
+}
+
+fn fetch_from(
+    address: &str,
+    files: &[File],
+    folder: &Path,
+    mut fetching: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    if files.iter().all(|file| is_there(folder, file)) {
+        return Ok(());
+    }
+    if !address.starts_with("https://") {
+        return Err(format!("{address} is not an https address"));
+    }
+    fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    let of: u64 = files.iter().map(|file| file.bytes).sum();
+    let mut got = 0;
+    for file in files {
+        if !is_there(folder, file) {
+            let part = partly(folder, file);
+            download(&format!("{address}/{}", file.name), &part, |so_far| {
+                fetching(got + so_far.min(file.bytes), of);
+            })?;
+            if let Err(wrong) = checked(&part, file) {
+                // What came is not the file: it is not kept to be taken up again.
+                let _ = fs::remove_file(&part);
+                return Err(wrong);
+            }
+            fs::rename(&part, folder.join(file.name)).map_err(|error| error.to_string())?;
+        }
+        got += file.bytes;
+        fetching(got, of);
+    }
+    Ok(())
+}
+
+/// Downloads `address` to `part` with `curl`, going on from what an earlier try left there,
+/// and tells `so_far` the file's size as it grows.
+fn download(address: &str, part: &Path, mut so_far: impl FnMut(u64)) -> Result<(), String> {
+    let mut curl = Command::new("curl");
+    curl.args(["--fail", "--silent", "--show-error", "--location"]);
+    curl.args(["--proto", "=https", "--continue-at", "-", "--output"]);
+    let mut running = curl
+        .arg(part)
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("curl could not be run ({error})"))?;
+    let ended = loop {
+        match running.try_wait() {
+            Ok(Some(ended)) => break ended,
+            Ok(None) => {}
+            Err(error) => return Err(format!("curl could not be waited for ({error})")),
+        }
+        so_far(fs::metadata(part).map_or(0, |found| found.len()));
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if ended.success() {
+        return Ok(());
+    }
+    let mut said = String::new();
+    if let Some(mut errors) = running.stderr.take() {
+        let _ = errors.read_to_string(&mut said);
+    }
+    let said = said.lines().last().unwrap_or("").trim();
+    Err(format!("curl failed: {said}"))
+}
+
+/// Whether the file at `part` is `file`: as long, with its sum.
+fn checked(part: &Path, file: &File) -> Result<(), String> {
+    let mut read = fs::File::open(part).map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut piece = vec![0u8; 1024 * 1024];
+    loop {
+        let count = read.read(&mut piece).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        hasher.update(&piece[..count]);
+    }
+    let found: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if found == file.sum {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} is not the file the model was checked with",
+            file.name
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "abc" and its sum, as a file of a model.
+    const ABC: File = File {
+        name: "abc.txt",
+        bytes: 3,
+        sum: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    };
+
+    #[test]
+    fn the_files_come_from_one_revision_over_https() {
+        assert!(ADDRESS.starts_with("https://") && !ADDRESS.ends_with('/'));
+        assert_eq!(ADDRESS.rsplit('/').next().map(str::len), Some(40));
+    }
+
+    #[test]
+    fn files_that_are_there_are_not_fetched() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fs::write(folder.path().join(ABC.name), "abc").expect("written");
+        let mut told = 0;
+        // No address is asked: this one could not be.
+        fetch_from("http://example.com", &[ABC], folder.path(), |_, _| {
+            told += 1
+        })
+        .expect("there");
+        assert_eq!(told, 0);
+    }
+
+    #[test]
+    fn only_an_https_address_is_fetched_and_a_short_file_is_missing() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fs::write(folder.path().join(ABC.name), "ab").expect("written");
+        assert!(!is_there(folder.path(), &ABC));
+        let refused = fetch_from("http://example.com", &[ABC], folder.path(), |_, _| {});
+        assert!(refused.expect_err("refused").contains("not an https"));
+    }
+
+    #[test]
+    fn a_file_is_checked_against_its_sum() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let part = partly(folder.path(), &ABC);
+        fs::write(&part, "abc").expect("written");
+        assert_eq!(checked(&part, &ABC), Ok(()));
+        fs::write(&part, "abd").expect("written");
+        assert!(checked(&part, &ABC).is_err());
+    }
+}

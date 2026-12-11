@@ -75,10 +75,14 @@ pub enum Glyph {
     ArrowUpDown,
     /// Import: files brought in.
     Import,
+    /// Dictation: say it, in place of typing it.
+    Microphone,
+    /// Dictation that cannot hear: no leave to, no microphone, or no scribe.
+    MicrophoneOff,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 57] = [
+    pub const ALL: [Glyph; 59] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -136,6 +140,8 @@ impl Glyph {
         Glyph::ClipboardPaste,
         Glyph::ArrowUpDown,
         Glyph::Import,
+        Glyph::Microphone,
+        Glyph::MicrophoneOff,
     ];
 
     /// The name a shell knows the glyph by.
@@ -162,6 +168,8 @@ impl Glyph {
             Glyph::ClipboardPaste => "clipboardPaste",
             Glyph::ArrowUpDown => "arrowUpDown",
             Glyph::Import => "import",
+            Glyph::Microphone => "microphone",
+            Glyph::MicrophoneOff => "microphoneOff",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -250,6 +258,12 @@ impl Glyph {
             Glyph::ArrowUpDown => r##"<path d="m21 16l-4 4l-4-4m4 4V4M3 8l4-4l4 4M7 4v16"/>"##,
             Glyph::Import => {
                 r##"<path d="M12 3v12m-4-4l4 4l4-4M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/>"##
+            }
+            Glyph::Microphone => {
+                r##"<path d="M12 19v3m7-12v2a7 7 0 0 1-14 0v-2"/><rect width="6" height="13" x="9" y="2" rx="3"/>"##
+            }
+            Glyph::MicrophoneOff => {
+                r##"<path d="M2 2l20 20M18.89 13.23A7.12 7.12 0 0 0 19 12v-2M5 10v2a7 7 0 0 0 12 5M15 9.34V5a3 3 0 0 0-5.68-1.33M9 9v3a3 3 0 0 0 5.12 2.12M12 19v3"/>"##
             }
             Glyph::TerminalPlus => {
                 r##"<path d="M16 5h6m-3-3v6m2 3.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5M7 11l2 2l-2 2m4 0h4"/>"##

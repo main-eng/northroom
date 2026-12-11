@@ -1,0 +1,14 @@
+The speech model the scribe (northroom-scribe) downloads the first time a microphone is pressed
+is Parakeet TDT 0.6B v3 by NVIDIA, licensed under the Creative Commons Attribution 4.0
+International licence (CC-BY-4.0):
+
+  https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+  https://creativecommons.org/licenses/by/4.0/
+
+It is used in the ONNX form published by Ilya Stupakov (istupakov), with 8-bit weights, under
+the same licence:
+
+  https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
+
+Northroom has not changed the model. Its files are not part of the app: they are downloaded
+to this computer from that repository and checked against fixed sums before they are used.

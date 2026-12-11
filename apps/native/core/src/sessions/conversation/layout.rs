@@ -40,6 +40,12 @@ const MESSAGE_LINES_MOST: usize = 8;
 const MESSAGE_IN: (f64, f64) = (14.0, 10.0);
 const MESSAGE_UNDER: f64 = 16.0;
 const MESSAGE_OVER: f64 = 8.0;
+/// The microphone at the box's right end, where what is said is put in the box (ADR-0022):
+/// the square a press on is its own, how far that is from the box's right and bottom edges,
+/// and the room between it and the words.
+const MICROPHONE: f64 = 28.0;
+const MICROPHONE_IN: f64 = 8.0;
+const MICROPHONE_BESIDE: f64 = 6.0;
 /// The row over the message box that names what is attached to the next thing said: its
 /// height, the room under it, the room inside it either side, its corners, and the room its
 /// mark for taking the files off has at its right.
@@ -324,6 +330,8 @@ pub struct MessageBox {
     pub words: Frame,
     /// Its type's size and its line.
     pub face: (f64, f64),
+    /// The microphone's square at its right end, at the last line, when the box has one.
+    pub microphone: Option<Frame>,
     /// The row over it that names what is attached, when something is.
     pub attached: Option<Frame>,
     /// The height left over it and that row for the conversation.
@@ -340,8 +348,15 @@ impl MessageBox {
 
 /// The message box of a view `width` × `height` when what is typed in it is set in `lines`
 /// lines: as wide as the column, at the bottom, as tall as its lines up to
-/// `MESSAGE_LINES_MOST`; with a row over it when something is `attached`.
-pub fn message_box(width: f64, height: f64, lines: usize, attached: bool) -> MessageBox {
+/// `MESSAGE_LINES_MOST`; with a row over it when something is `attached`, and its words
+/// ending short of the microphone when it has one (`dictates`).
+pub fn message_box(
+    width: f64,
+    height: f64,
+    lines: usize,
+    attached: bool,
+    dictates: bool,
+) -> MessageBox {
     let (size, line) = BODY;
     let (side, above) = MESSAGE_IN;
     let (left, across) = column(width);
@@ -350,15 +365,27 @@ pub fn message_box(width: f64, height: f64, lines: usize, attached: bool) -> Mes
     let row = (top - ATTACHED_UNDER - ATTACHED).max(0.0);
     let attached = attached.then(|| frame(left, row, across, ATTACHED));
     let over = attached.map_or(top, |row| row.y);
+    let bottom = top + tall + above * 2.0;
+    let microphone = dictates.then(|| {
+        frame(
+            left + across - MICROPHONE_IN - MICROPHONE,
+            bottom - MICROPHONE_IN - MICROPHONE,
+            MICROPHONE,
+            MICROPHONE,
+        )
+    });
+    // The words end at the box's own margin, or short of the microphone.
+    let right = microphone.map_or(left + across - side, |square| square.x - MICROPHONE_BESIDE);
     MessageBox {
         frame: frame(left, top, across, tall + above * 2.0),
         words: frame(
             left + side,
             top + above,
-            (across - side * 2.0).max(0.0),
+            (right - left - side).max(0.0),
             tall,
         ),
         face: (size, line),
+        microphone,
         attached,
         over: (over - MESSAGE_OVER).max(0.0),
     }
@@ -451,8 +478,8 @@ mod tests {
 
     #[test]
     fn what_is_attached_is_named_in_a_row_over_the_message_box() {
-        let plain = message_box(1000.0, 600.0, 1, false);
-        let with = message_box(1000.0, 600.0, 1, true);
+        let plain = message_box(1000.0, 600.0, 1, false, false);
+        let with = message_box(1000.0, 600.0, 1, true, false);
         assert_eq!(with.frame, plain.frame);
         let row = with.attached.expect("a row");
         assert_eq!(row.y + ATTACHED + ATTACHED_UNDER, with.frame.y);
@@ -466,27 +493,56 @@ mod tests {
     }
 
     #[test]
+    fn a_box_with_a_microphone_keeps_its_words_short_of_it() {
+        let plain = message_box(1000.0, 600.0, 1, false, false);
+        let with = message_box(1000.0, 600.0, 1, false, true);
+        assert_eq!(plain.microphone, None);
+        let square = with.microphone.expect("a microphone");
+        // The box is where it was; the square is inside it, at its right, as far from its
+        // bottom as from its right, and the words end before it.
+        assert_eq!((with.frame, with.over), (plain.frame, plain.over));
+        let (right, bottom) = (
+            with.frame.x + with.frame.width,
+            with.frame.y + with.frame.height,
+        );
+        assert_eq!(square.x + square.width, right - 8.0);
+        assert_eq!(square.y + square.height, bottom - 8.0);
+        assert_eq!(with.words.x, plain.words.x);
+        assert_eq!(with.words.x + with.words.width, square.x - 6.0);
+        // In a taller box it stays at the last line.
+        let tall = message_box(1000.0, 600.0, 3, false, true);
+        let square = tall.microphone.expect("a microphone");
+        assert_eq!(
+            square.y + square.height,
+            tall.frame.y + tall.frame.height - 8.0
+        );
+    }
+
+    #[test]
     fn the_message_box_is_the_column_wide_and_grows_with_its_lines_to_a_most() {
         // A wide view: the column is its most, centred.
         assert_eq!(column(1000.0), (140.0, 720.0));
         // A narrow one: the room either side is kept.
         assert_eq!(column(400.0), (24.0, 352.0));
-        let one = message_box(1000.0, 600.0, 1, false);
+        let one = message_box(1000.0, 600.0, 1, false, false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
         assert_eq!(one.words, frame(154.0, 550.0, 692.0, 24.0));
         assert_eq!(one.over, 532.0);
         // Nothing typed is one line, as one line typed is.
-        assert_eq!(message_box(1000.0, 600.0, 0, false), one);
+        assert_eq!(message_box(1000.0, 600.0, 0, false, false), one);
         // Each line more makes it a line taller, upwards.
-        let three = message_box(1000.0, 600.0, 3, false);
+        let three = message_box(1000.0, 600.0, 3, false, false);
         assert_eq!(three.frame, frame(140.0, 492.0, 720.0, 92.0));
         assert_eq!(three.words.height, 72.0);
         // Past the most, it stays as tall and its lines scroll.
         assert_eq!(
-            message_box(1000.0, 600.0, 40, false),
-            message_box(1000.0, 600.0, 8, false)
+            message_box(1000.0, 600.0, 40, false, false),
+            message_box(1000.0, 600.0, 8, false, false)
         );
-        assert_eq!(message_box(1000.0, 600.0, 8, false).words.height, 192.0);
+        assert_eq!(
+            message_box(1000.0, 600.0, 8, false, false).words.height,
+            192.0
+        );
     }
 
     #[test]

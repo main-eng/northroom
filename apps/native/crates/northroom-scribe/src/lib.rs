@@ -1,0 +1,39 @@
+//! The scribe: a small program that turns what the microphone heard into words (ADR-0022), so
+//! a person says what they would have typed. The speech model runs on this computer, in this
+//! program, and nothing that was said leaves it.
+//!
+//! The app records and the scribe writes down. It is a program of its own because the model
+//! and its runtime take about 1.6 GB of memory while loaded: the app starts the scribe when
+//! the microphone is first pressed and lets it go a little after, and the memory goes with it.
+//!
+//! # What the scribe and the app say
+//!
+//! The app starts `northroom-scribe --keeps-in <folder>` and speaks with it over its standard
+//! input and output (`wire`). The scribe reports a line at a time:
+//!
+//! - `fetching <got> <of>` while it downloads the model's files into the folder, in bytes,
+//!   the first time it is started (`fetch`);
+//! - `ready` once the model is loaded;
+//! - `heard <words>` for each thing it was given to hear, in the order given;
+//! - `failed <why>` when the model could not be fetched or loaded, after which it ends, or
+//!   when something given could not be heard.
+//!
+//! The app orders one thing: `hear <count>` on a line, then that many samples, each four
+//! bytes (a 32-bit float, little-endian), of one channel at 16,000 a second. It may order
+//! before `ready`. The scribe ends when its input closes.
+
+pub mod model;
+pub mod wire;
+pub mod words;
+
+#[cfg(feature = "program")]
+pub mod fetch;
+#[cfg(feature = "program")]
+pub mod parakeet;
+#[cfg(feature = "program")]
+pub mod run;
+
+/// The name the scribe's program is started under.
+pub const PROGRAM: &str = "northroom-scribe";
+/// The argument before the folder the scribe keeps the model's files in.
+pub const KEEPS_IN: &str = "--keeps-in";

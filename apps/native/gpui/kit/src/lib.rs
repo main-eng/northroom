@@ -9,6 +9,7 @@ pub mod fonts;
 pub mod hosted;
 pub mod hosted_input;
 pub mod icons;
+pub mod microphone;
 pub mod nr;
 pub mod platform;
 pub mod signs;

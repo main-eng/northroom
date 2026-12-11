@@ -24,6 +24,10 @@ northroom-keeper = { path = "../crates/northroom-keeper" }
 # keeps, which a conversation is read from, and what the app orders it. Its program is built
 # from the same crate.
 northroom-bridge = { path = "../crates/northroom-bridge" }
+# The scribe that writes down what a person says (ADR-0022): what it and the app say to each
+# other, and which files its speech model is. Its program is built from the same crate with
+# the `program` feature, which this leaves off, so the model's runtime is never in the app.
+northroom-scribe = { path = "../crates/northroom-scribe" }
 wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }
 libc = "0.2"
 alacritty_terminal = "0.26"

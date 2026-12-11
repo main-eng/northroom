@@ -310,6 +310,12 @@ impl Field {
         }
     }
 
+    /// Puts `words` in at the caret, in place of what is selected, as typing them would: one
+    /// step to undo, and the owner is told the text changed. Dictation puts in what was said.
+    pub fn insert(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(None, words, Group::Alone, window, cx);
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus, cx);
     }

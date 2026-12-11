@@ -25,6 +25,8 @@ mkdir -p "$into/app.writing"
   [ ! -f "$1/northroom-keeper" ] || cp "$1/northroom-keeper" "$2/northroom-keeper"
   # The bridge too, for a check that starts an agent through it.
   [ ! -f "$1/northroom-bridge" ] || cp "$1/northroom-bridge" "$2/northroom-bridge"
+  # The scribe, for a check that dictates (NR_MICROPHONE_HEARS).
+  [ ! -f "$1/northroom-scribe" ] || cp "$1/northroom-scribe" "$2/northroom-scribe"
   # And Northroom with no window, for a check that reaches a machine through SSH (NR_SSH).
   [ ! -f "$1/northroom-host" ] || cp "$1/northroom-host" "$2/northroom-host"
 ' snapshot "$built" "$into/app.writing"

@@ -30,6 +30,9 @@ pub fn start() -> UnboundedReceiver<()> {
     let _ = WAKE.set(sender);
     kit::wake::install(wake);
     nr_transport_open(transport_woken);
+    // Dictation (ADR-0022): whether this build can record, and how the window is drawn again
+    // when the scribe has written down what was said.
+    northroom_core::dictation::ffi::dictation_offer(kit::microphone::records(), wake);
     woken
 }
 

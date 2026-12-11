@@ -8,7 +8,9 @@ use super::layout::message_box;
 use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
+use crate::dictation::{self, Hears, State, BARS};
 use crate::ffi::{paths_of, with_shown, NrRect};
+use crate::glyph::Glyph;
 use crate::page::inline::is_safe_link;
 use northroom_bridge::order::Order;
 
@@ -103,7 +105,7 @@ pub struct Message {
 /// The message box of terminal `number` in a view `width` × `height` that shows its
 /// conversation, when what is typed in it is set in `lines` lines at `Message::words`' width.
 pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usize) -> Message {
-    let message = message_box(width, height, lines, attached(number));
+    let message = placed(number, width, height, lines);
     Message {
         frame: rect(message.frame),
         words: rect(message.words),
@@ -111,6 +113,101 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
         line: message.face.1,
         over: message.over,
     }
+}
+
+/// The message box of terminal `number` as it is laid out everywhere: with the row over it
+/// when something is attached, and the microphone when the app dictates (ADR-0022).
+fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
+    let dictates = crate::dictation::ffi::dictation_offered();
+    message_box(width, height, lines, attached(number), dictates)
+}
+
+/// The microphone of a message box, and what the dictation does for the box now.
+pub struct Dictating {
+    /// The microphone's square: a press in it is the microphone's, not the box's.
+    pub square: NrRect,
+    /// The microphone and where it is drawn, while it is: struck through while it cannot
+    /// hear, which the box says why of only while it is empty.
+    pub glyph: Option<(Glyph, NrRect)>,
+    /// The bars drawn in its place while the person is heard, as tall as they are loud, and
+    /// while what they said is written down, when they are low and `faint`.
+    pub bars: Option<[NrRect; BARS]>,
+    pub faint: bool,
+    /// The line along the box's bottom that says how much of the speech model has come.
+    pub line: Option<NrRect>,
+    /// What the box says while it is empty.
+    pub asks: String,
+    /// What the shell does with the microphone.
+    pub hears: Hears,
+    /// Words heard for this box, given once: the shell puts them in at the caret.
+    pub heard: Option<String>,
+}
+
+/// The microphone of terminal `number`'s message box in a view `width` × `height` whose box
+/// holds `lines` lines, while the person is as `loud` as the bars' five numbers say, each
+/// from 0 to 1. `None` when the app does not dictate, and the box has no microphone.
+pub fn conversation_dictation(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: usize,
+    loud: [f32; BARS],
+) -> Option<Dictating> {
+    let message = placed(number, width, height, lines);
+    let square = message.microphone?;
+    let (state, hears, heard) = crate::dictation::ffi::shown(number);
+    let language = crate::ffi::interface_language();
+    let says = |key| crate::strings::text(language, key).to_owned();
+    let (bars, faint) = match state {
+        State::Listening { .. } => (Some(dictation::bars(square, loud)), false),
+        State::Working { .. } => (Some(dictation::bars(square, [0.0; BARS])), true),
+        State::Idle | State::Fetching { .. } | State::Blocked | State::Missing | State::Failed => {
+            (None, false)
+        }
+    };
+    let microphone = match state {
+        State::Blocked | State::Missing | State::Failed => Glyph::MicrophoneOff,
+        State::Idle | State::Fetching { .. } | State::Listening { .. } | State::Working { .. } => {
+            Glyph::Microphone
+        }
+    };
+    let asks = match state {
+        State::Idle => says(crate::strings::key::SESSIONS_MESSAGE),
+        State::Listening { .. } | State::Working { .. } => {
+            says(crate::strings::key::DICTATION_LISTENING)
+        }
+        State::Fetching { got, of } => crate::strings::format(
+            language,
+            crate::strings::key::DICTATION_FETCHING,
+            &[
+                ("got", &dictation::megabytes(got).to_string()),
+                ("of", &dictation::megabytes(of).to_string()),
+            ],
+        ),
+        State::Blocked => says(crate::strings::key::DICTATION_BLOCKED),
+        State::Missing => says(crate::strings::key::DICTATION_MISSING),
+        State::Failed => says(crate::strings::key::DICTATION_FAILED),
+    };
+    let line = match state {
+        State::Fetching { got, of } => Some(rect(dictation::fetched(message.frame, got, of))),
+        State::Idle
+        | State::Listening { .. }
+        | State::Working { .. }
+        | State::Blocked
+        | State::Missing
+        | State::Failed => None,
+    };
+    Some(Dictating {
+        square: rect(square),
+        glyph: bars
+            .is_none()
+            .then(|| (microphone, rect(dictation::glyph(square)))),
+        bars: bars.map(|bars| bars.map(rect)),
+        faint,
+        line,
+        asks,
+        hears,
+        heard,
+    })
 }
 
 /// What an empty message box says it is for, in the interface language.
@@ -167,7 +264,7 @@ pub fn conversation_commands(
     (width, height): (f64, f64),
     lines: usize,
 ) -> Option<Commands> {
-    let bottom = message_box(width, height, lines, attached(number)).top();
+    let bottom = placed(number, width, height, lines).top();
     name_from(number, typed);
     screen::shown(number, |shown| {
         let menu = shown.menu(typed, lit, first, bottom)?;
@@ -331,7 +428,7 @@ pub fn conversation_attached(
     (width, height): (f64, f64),
     lines: usize,
 ) -> Option<(PartShown, NrRect)> {
-    let row = message_box(width, height, lines, attached(number)).attached?;
+    let row = placed(number, width, height, lines).attached?;
     let marks = screen::shown(number, |shown| {
         PartShown::of(0.0, shown.attached_row(row.y))
     })?;

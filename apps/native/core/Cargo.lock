@@ -2674,6 +2674,7 @@ dependencies = [
  "northroom-keeper",
  "northroom-link",
  "northroom-media",
+ "northroom-scribe",
  "notify",
  "objc2",
  "polling",
@@ -2719,6 +2720,10 @@ dependencies = [
  "pollster",
  "wgpu",
 ]
+
+[[package]]
+name = "northroom-scribe"
+version = "0.1.0"
 
 [[package]]
 name = "notify"

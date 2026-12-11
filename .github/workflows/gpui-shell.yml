@@ -82,6 +82,7 @@ jobs:
           (cd gpui && cargo fmt --check)
           (cd crates/northroom-keeper && cargo fmt --check)
           (cd crates/northroom-bridge && cargo fmt --check)
+          (cd crates/northroom-scribe && cargo fmt --check)
 
       - name: Clippy, warnings as errors
         if: ${{ !cancelled() }}
@@ -90,6 +91,7 @@ jobs:
           (cd gpui && cargo clippy --locked -j 4 --workspace --all-targets -- -D warnings)
           (cd crates/northroom-keeper && cargo clippy --locked -j 4 --all-targets -- -D warnings)
           (cd crates/northroom-bridge && cargo clippy --locked -j 4 --all-targets -- -D warnings)
+          (cd crates/northroom-scribe && cargo clippy --locked -j 4 --all-targets -- -D warnings)
 
   tests:
     name: Tests (${{ matrix.os }})
@@ -147,6 +149,7 @@ jobs:
             apps/native/crates/northroom-link -> target
             apps/native/crates/northroom-keeper -> target
             apps/native/crates/northroom-bridge -> target
+            apps/native/crates/northroom-scribe -> target
 
       - name: Test kit and the shell
         working-directory: apps/native/gpui
@@ -171,6 +174,19 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-bridge
         run: cargo test --release --locked -j 4
+
+      - name: Test the scribe that writes down what is said
+        # What the scribe and the app say to each other, and the words its model's pieces
+        # spell, on every platform (ADR-0022). Its program, which links ONNX Runtime, is built
+        # and tested on a Mac, the one platform that has a microphone in this shell yet.
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/crates/northroom-scribe
+        shell: bash
+        run: |
+          cargo test --release --locked -j 4
+          if [ "$RUNNER_OS" = macOS ]; then
+            MACOSX_DEPLOYMENT_TARGET=14.0 cargo test --release --locked -j 4 --features program
+          fi
 
       - name: Test the core's media on this platform
         # Compares the Windows and Linux media backends with FFmpeg on files made on the runner

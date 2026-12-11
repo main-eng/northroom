@@ -19,10 +19,11 @@ use crate::script::{Answer, Pointer, Route, Step, Table};
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, SharedString, Styled, Task, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px, size,
+    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
+    Task, TextAlign, TextRun, UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px,
+    size,
 };
 use kit::controls::input::{
     Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Down as FieldDown, Field,
@@ -268,6 +269,10 @@ impl Terminal {
         cx: &mut Context<Self>,
     ) {
         let changed = match key {
+            // While the person is heard, Return ends listening and Escape drops what was
+            // said: neither says anything to the agent or stops it.
+            FieldKey::Return if conversation::Shown::end_dictation(self.shown) => true,
+            FieldKey::Escape if conversation::Shown::cancel_dictation(self.shown) => true,
             FieldKey::Return => self.conversation.say(self.shown, cx),
             // Escape puts the list of commands away, and with none goes to the agent.
             FieldKey::Escape => {
@@ -283,6 +288,48 @@ impl Terminal {
         if changed {
             cx.notify();
         }
+    }
+
+    /// The microphone's key in the message box: ⌥Space on a Mac, Control-Shift-Space
+    /// elsewhere. Down, it is a press on the microphone, and it is not the box's to type.
+    fn microphone_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_microphone_key(&event.keystroke) || !self.conversation.typing().is_focused(window) {
+            return;
+        }
+        self.conversation.key_microphone(self.shown);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// The key came up: a press held to talk ends there.
+    fn microphone_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.conversation.key_microphone_up(self.shown) {
+            cx.notify();
+        }
+    }
+
+    /// The pointer pressed the microphone, which is not a press on the box under it.
+    fn press_microphone(
+        &mut self,
+        _: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        conversation::Shown::press_microphone(self.shown);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// That press was let go, over the microphone or away from it.
+    fn release_microphone(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        conversation::Shown::release_microphone(self.shown);
+        cx.notify();
     }
 
     /// What is typed in the message box changed: the list of commands over it follows.
@@ -1052,14 +1099,55 @@ impl EntityInputHandler for Terminal {
     }
 }
 
+/// Whether `keystroke` is the microphone's key: ⌥Space on a Mac, Control-Shift-Space elsewhere.
+fn is_microphone_key(keystroke: &Keystroke) -> bool {
+    let held = keystroke.modifiers;
+    let chord = if cfg!(target_os = "macos") {
+        held.alt && !held.control && !held.shift
+    } else {
+        held.control && held.shift && !held.alt
+    };
+    keystroke.key == "space" && chord && !held.platform
+}
+
 impl Render for Terminal {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terminal = cx.entity();
         let frame = self.frame;
         let message = self.conversation.shows().then(|| {
             self.conversation.place_message(self.shown, frame, cx);
             self.conversation.message().clone()
         });
+        // The box's microphone, over the box: a press on it is not the box's.
+        let microphone = message
+            .as_ref()
+            .and_then(|_| self.conversation.dictate(self.shown, frame, window, cx))
+            .map(|square| {
+                let screen = terminal.clone();
+                kit::controls::placed("microphone", cx.entity_id(), square)
+                    .occlude()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_microphone))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::release_microphone))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_microphone))
+                    .on_hover(cx.listener(|terminal, over: &bool, _, cx| {
+                        if terminal.conversation.over_microphone(*over) {
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                screen.update(cx, |screen, cx| {
+                                    screen.conversation.paint_microphone(frame, window, cx);
+                                });
+                            },
+                        )
+                        .size_full(),
+                    )
+            });
+        let dictates = microphone.is_some();
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
             .key_context("Terminal")
@@ -1073,6 +1161,12 @@ impl Render for Terminal {
                     .capture_action(cx.listener(Self::list_up))
                     .capture_action(cx.listener(Self::list_down))
                     .capture_action(cx.listener(Self::paste_said))
+            })
+            .when(dictates, |screen| {
+                screen
+                    // Before the message box types it.
+                    .capture_key_down(cx.listener(Self::microphone_key))
+                    .on_key_up(cx.listener(Self::microphone_key_up))
             })
             .child(
                 canvas(
@@ -1094,7 +1188,11 @@ impl Render for Terminal {
                 )
                 .size_full(),
             )
-            .child(kit::controls::at_window_frames(frame).children(message))
+            .child(
+                kit::controls::at_window_frames(frame)
+                    .children(message)
+                    .children(microphone),
+            )
     }
 }
 
