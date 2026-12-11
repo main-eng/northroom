@@ -16,7 +16,17 @@
 //! - `{"fresh":true}`: the person cleared the conversation: the agent is to begin a new one
 //!   in place of the one open, with nothing of what was said in it.
 
+//!
+//! The line is written so that a shell would do nothing with it (`inert`): the bridge shares
+//! the terminal with the shell that started it, which reads what the bridge left unread when
+//! the bridge ends.
+
 use serde_json::{json, Value};
+use std::fmt::Write as _;
+
+/// The letters, besides those of the alphabet and digits, an order's line holds as they are:
+/// what JSON is written with, and what no shell acts on. Any other is written by its number.
+const PLAIN: &str = " \"{}[]:,.\\-_/+";
 
 /// One order.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,7 +72,7 @@ impl Order {
             Self::Earlier(session) => json!({ "earlier": session }),
             Self::Fresh => json!({ "fresh": true }),
         };
-        format!("\n{said}\n")
+        format!("\n{}\n", inert(&said.to_string()))
     }
 
     /// The order `line` says. `None` for a line that says none: anything else that reaches the
@@ -82,6 +92,22 @@ impl Order {
             _ => None,
         }
     }
+}
+
+/// The JSON `said` with every letter a shell could act on written by its number (`\u0060`
+/// for a backtick), which reads back as the same JSON: such a letter is only ever inside a
+/// string. What the person says may hold a command in backticks or after a `$`, and a shell
+/// handed the line would run it; like this the shell finds one word it does not know.
+fn inert(said: &str) -> String {
+    let mut line = String::with_capacity(said.len());
+    for letter in said.chars() {
+        if !letter.is_ascii() || letter.is_ascii_alphanumeric() || PLAIN.contains(letter) {
+            line.push(letter);
+        } else {
+            let _ = write!(line, "\\u{:04x}", u32::from(letter));
+        }
+    }
+    line
 }
 
 fn say(given: &Value) -> Option<Order> {
@@ -165,6 +191,53 @@ mod tests {
             assert!(line.starts_with('\n') && line.ends_with('\n'), "{line}");
             assert_eq!(line.trim().matches('\n').count(), 0, "{line}");
             assert_eq!(Order::read(&line), Some(order));
+        }
+    }
+
+    #[test]
+    fn an_order_s_line_is_nothing_a_shell_acts_on() {
+        // The bridge ended as this was sent: the shell after it read the line and ran the
+        // command in backticks (2026-12-11, found in review).
+        let said = "why does `rm -rf build` fail? $(id) $HOME !! 'a' \"b\" c:\\d; e & f | g > h < i * ? ~ # % ^ (j) =k é 👍";
+        let order = Order::Say {
+            text: said.to_owned(),
+            files: vec!["/tmp/a `b` $c.png".to_owned()],
+        };
+        let line = order.line();
+        for acted_on in "`$!';&|<>()*?~#%^=".chars() {
+            assert!(!line.contains(acted_on), "{acted_on} in {line}");
+        }
+        assert_eq!(Order::read(&line), Some(order));
+        // What a shell does not act on is written as it is.
+        let plain = Order::Say {
+            text: "Sort the receipts by month, é".to_owned(),
+            files: Vec::new(),
+        };
+        assert!(plain.line().contains("Sort the receipts by month, é"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_handed_an_order_s_line_runs_nothing_of_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let made = folder.path().join("made");
+        let order = Order::Say {
+            text: format!(
+                "why does `touch {0}` fail? $(touch {0}); touch {0}\ntouch {0}",
+                made.display()
+            ),
+            files: Vec::new(),
+        };
+        for shell in ["sh", "bash", "zsh"] {
+            let ran = std::process::Command::new(shell)
+                .arg("-c")
+                .arg(order.line())
+                .stdin(std::process::Stdio::null())
+                .output();
+            // A shell that is not on this computer checks nothing.
+            if ran.is_ok() {
+                assert!(!made.exists(), "{shell} ran it");
+            }
         }
     }
 

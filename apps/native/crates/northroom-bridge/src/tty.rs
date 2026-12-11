@@ -29,11 +29,13 @@ pub fn quiet() -> Quiet {
 }
 
 impl Drop for Quiet {
+    /// Puts the terminal back, and drops what was written to it and not read: an order of
+    /// the app's that came as the bridge ended is nothing for the shell after it to read.
     fn drop(&mut self) {
         if let Some(was) = &self.was {
             // SAFETY: sets the mode of a descriptor this process holds from the `termios`
             // read from it.
-            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, was) };
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, was) };
         }
     }
 }
