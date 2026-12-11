@@ -33,13 +33,15 @@ pub fn being_typed(typed: &str) -> Option<(usize, &str)> {
         let word = space.map_or(0, |(at, space)| at + space.len_utf8());
         return typed[word..].strip_prefix(BEGINS).map(|path| (word, path));
     };
-    let at = quote.checked_sub(BEGINS.len_utf8())?;
+    // The mark is the letter before the quote, when it is one: any other letter there may be
+    // of more bytes than the mark, and is not cut into.
+    let at = typed[..quote].strip_suffix(BEGINS)?.len();
     let begins_a_word = typed[..at]
         .chars()
         .next_back()
         .is_none_or(char::is_whitespace);
     let path = &typed[quote + QUOTE.len_utf8()..];
-    (typed[at..].starts_with(BEGINS) && begins_a_word).then_some((at, path))
+    begins_a_word.then_some((at, path))
 }
 
 /// One file or folder in a folder.
@@ -158,6 +160,7 @@ mod tests {
         );
         assert_eq!(being_typed("@\"a dir/icon@2x"), Some((0, "a dir/icon@2x")));
         assert_eq!(being_typed("é @ü"), Some((3, "ü")));
+        assert_eq!(being_typed("é @\"ü n"), Some((3, "ü n")));
         for none in [
             "",
             "see src/ma",
@@ -168,6 +171,11 @@ mod tests {
             "see @\"My notes/to do.md\" now",
             "he said \"see @src",
             "x@\"My notes/to",
+            // A quote after a letter of more bytes than the mark opens no path.
+            "café\"",
+            "—\"",
+            "これは\"",
+            "👍\"to",
         ] {
             assert_eq!(being_typed(none), None, "{none}");
         }
