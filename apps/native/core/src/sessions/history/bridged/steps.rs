@@ -45,7 +45,9 @@ pub(super) fn thinks(more: Option<&str>, held: &mut Held) {
     let Some(more) = more.filter(|more| !more.is_empty()) else {
         return;
     };
-    let at = held.thinks.unwrap_or_else(|| {
+    // A thought goes on only while nothing else was said or done since it began.
+    let goes_on = held.thinks.filter(|(part, _)| part + 1 == held.parts.len());
+    let at = goes_on.unwrap_or_else(|| {
         let language = crate::ffi::interface_language();
         let thought = strings::text(language, strings::key::SESSIONS_AGENT_THOUGHT);
         step(held, thought.to_owned())
@@ -130,32 +132,92 @@ fn block(item: &Value) -> Option<String> {
     }
 }
 
+/// The most a change's lines are compared one against another: the lines taken out times
+/// the lines put in. A longer change is all of the old taken out and all of the new put in.
+const COMPARED_MOST: usize = 250_000;
+
 /// A change to a file: its path, then its lines, those taken out and those put in each
-/// marked. The lines both texts begin with and end with are the same before and after, and
-/// are marked as neither.
+/// marked. A line both texts have, in the same order, is the same before and after, and is
+/// marked as neither.
 fn change(item: &Value) -> String {
     let lines = |at: &str| -> Vec<&str> { text_at(item, at).unwrap_or("").lines().collect() };
     let (old, new) = (lines("/oldText"), lines("/newText"));
-    let same = |old: &mut dyn Iterator<Item = &&str>, new: &mut dyn Iterator<Item = &&str>| {
-        old.zip(new).take_while(|(old, new)| old == new).count()
-    };
-    let before = same(&mut old.iter(), &mut new.iter());
-    let after = same(
-        &mut old[before..].iter().rev(),
-        &mut new[before..].iter().rev(),
-    );
-    let marked = |lines: &[&str], mark: char| -> Vec<String> {
-        lines.iter().map(|line| format!("{mark}{line}")).collect()
-    };
+    // What both begin and end with is not compared.
+    let before = alike(old.iter(), new.iter());
+    let after = alike(old[before..].iter().rev(), new[before..].iter().rev());
+    let (old_end, new_end) = (old.len() - after, new.len() - after);
+    let kept =
+        |lines: &[&str]| -> Vec<String> { lines.iter().map(|line| format!(" {line}")).collect() };
+    let within = compared(&old[before..old_end], &new[before..new_end]);
     let changed = [
-        marked(&old[..before], ' '),
-        marked(&old[before..old.len() - after], '-'),
-        marked(&new[before..new.len() - after], '+'),
-        marked(&old[old.len() - after..], ' '),
+        kept(&old[..before]),
+        within
+            .iter()
+            .map(|(mark, line)| format!("{mark}{line}"))
+            .collect(),
+        kept(&old[old_end..]),
     ]
     .concat();
     let path = text_at(item, "/path").unwrap_or("");
     format!("`{path}`\n\n{}", fenced("diff", &changed.join("\n")))
+}
+
+/// How many lines `old` and `new` begin with alike.
+fn alike<'a>(
+    old: impl Iterator<Item = &'a &'a str>,
+    new: impl Iterator<Item = &'a &'a str>,
+) -> usize {
+    old.zip(new).take_while(|(old, new)| old == new).count()
+}
+
+/// The lines of `old` and `new` in one run, each with its mark: a space for a line both
+/// have in the same order (as many of those as there can be), `-` for one only `old` has,
+/// `+` for one only `new` has. Lines taken out come before those put in their place.
+fn compared<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<(char, &'a str)> {
+    let mut marked = Vec::with_capacity(old.len() + new.len());
+    let (mut at_old, mut at_new) = (0, 0);
+    if old.len().saturating_mul(new.len()) <= COMPARED_MOST {
+        let across = new.len() + 1;
+        let shared = shared(old, new);
+        while at_old < old.len() && at_new < new.len() {
+            let (without_old, without_new) = (
+                shared[(at_old + 1) * across + at_new],
+                shared[at_old * across + at_new + 1],
+            );
+            if old[at_old] == new[at_new] {
+                marked.push((' ', old[at_old]));
+                (at_old, at_new) = (at_old + 1, at_new + 1);
+            } else if without_old >= without_new {
+                marked.push(('-', old[at_old]));
+                at_old += 1;
+            } else {
+                marked.push(('+', new[at_new]));
+                at_new += 1;
+            }
+        }
+    }
+    marked.extend(old[at_old..].iter().map(|line| ('-', *line)));
+    marked.extend(new[at_new..].iter().map(|line| ('+', *line)));
+    marked
+}
+
+/// For each line of `old` and each of `new`, how many lines the two have alike in the same
+/// order from there on: a table a row to a line of `old` and one more, `new.len() + 1`
+/// across.
+fn shared(old: &[&str], new: &[&str]) -> Vec<u32> {
+    let across = new.len() + 1;
+    let mut shared = vec![0; (old.len() + 1) * across];
+    for (at_old, old) in old.iter().enumerate().rev() {
+        for (at_new, new) in new.iter().enumerate().rev() {
+            let (here, under) = (at_old * across + at_new, (at_old + 1) * across + at_new);
+            shared[here] = if old == new {
+                shared[under + 1] + 1
+            } else {
+                shared[under].max(shared[here + 1])
+            };
+        }
+    }
+    shared
 }
 
 /// `text` as a block of code of `kind`, in a fence longer than any run of its mark in it.
@@ -163,4 +225,58 @@ fn fenced(kind: &str, text: &str) -> String {
     let longest = text.split(|letter| letter != '`').map(str::len).max();
     let fence = "`".repeat(longest.unwrap_or(0).max(2) + 1);
     format!("{fence}{kind}\n{text}\n{fence}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn marked(old: &[&str], new: &[&str]) -> String {
+        let lines = compared(old, new);
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|(mark, line)| format!("{mark}{line}"))
+            .collect();
+        lines.join("|")
+    }
+
+    #[test]
+    fn a_line_both_texts_have_is_neither_taken_out_nor_put_in() {
+        // One taken out before, one put in after, and the line between is as it was.
+        assert_eq!(
+            marked(&["2019", "2020"], &["2020", "2021"]),
+            "-2019| 2020|+2021"
+        );
+        // With nothing alike, all that was is taken out before what is put in.
+        assert_eq!(marked(&["a", "b"], &["c", "d"]), "-a|-b|+c|+d");
+        assert_eq!(marked(&[], &["c"]), "+c");
+        assert_eq!(marked(&["a"], &[]), "-a");
+        assert_eq!(marked(&[], &[]), "");
+        // Lines moved apart keep the most that can be kept in order.
+        assert_eq!(
+            marked(&["a", "b", "c", "d"], &["a", "x", "c", "y", "d"]),
+            " a|-b|+x| c|+y| d"
+        );
+        // Too long to compare line by line: the old out, the new in.
+        let old = vec!["same"; 600];
+        let new = vec!["same"; 600];
+        let long = compared(&old, &new);
+        assert_eq!(long.len(), 1200);
+        assert_eq!((long[0].0, long[600].0), ('-', '+'));
+    }
+
+    #[test]
+    fn a_change_is_its_path_over_its_lines_marked() {
+        let item = json!({ "type": "diff", "path": "receipts/index.md",
+            "oldText": "# Receipts\n- 2019\n- 2020\n\nEnd\n",
+            "newText": "# Receipts\n- 2020\n- 2021\n\nEnd\n" });
+        assert_eq!(
+            change(&item),
+            "`receipts/index.md`\n\n```diff\n # Receipts\n-- 2019\n - 2020\n+- 2021\n \n End\n```"
+        );
+        // A file that is new has every line put in.
+        let new = json!({ "type": "diff", "path": "a.md", "newText": "one\ntwo" });
+        assert_eq!(change(&new), "`a.md`\n\n```diff\n+one\n+two\n```");
+    }
 }

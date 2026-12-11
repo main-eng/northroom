@@ -23,6 +23,8 @@ struct Agent {
 
 /// The variable that has the stand-in want a sign-in first.
 const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
+/// The most letters of what was said that are said back.
+const SAID_BACK_MOST: usize = 200;
 
 /// What ends the prompt the stand-in waits on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,7 +167,8 @@ impl Agent {
                     "toolCall": { "toolCallId": "t1", "title": "Delete old receipts",
                         "rawInput": { "command": "rm receipts/2019/*.pdf" },
                         "content": [{ "type": "diff", "path": "receipts/index.md",
-                            "oldText": "- 2019\n- 2020\n", "newText": "- 2020\n" }] },
+                            "oldText": "# Receipts\n- 2019\n- 2020\n",
+                            "newText": "# Receipts\n- 2020\n- 2021\n" }] },
                     "options": [
                         { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
                         { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
@@ -182,7 +185,9 @@ impl Agent {
                 "rawInput": { "file_path": "/work/notes.md" },
                 "content": [{ "type": "content", "content": { "type": "text",
                     "text": "```\n1\t# Notes\n2\tBuy paint.\n```" } }] }));
-            words(&format!("You said: {text}"));
+            // Something said at length is not said back whole.
+            let said: String = text.chars().take(SAID_BACK_MOST).collect();
+            words(&format!("You said: {said}"));
             words(&format!(
                 " ({pictures} pictures, {links} links, {} model, {} effort)",
                 self.model, self.effort
@@ -262,7 +267,9 @@ fn questions() -> Value {
         "message": "Please answer the following questions.",
         "requestedSchema": { "type": "object", "properties": {
             "question_0": { "type": "string", "title": "Colour",
-                "description": "Which colour for the wall?", "oneOf": [
+                "description": "Which colour for the wall in the hall, where the light \
+                    comes from the north all day, the floor is dark oak, and the door to the \
+                    kitchen stays the green it is now?", "oneOf": [
                     { "const": "Blue", "title": "Blue", "description": "Calm, and cold in winter" },
                     { "const": "Ochre", "title": "Ochre", "description": "Warm in any light" },
                 ] },

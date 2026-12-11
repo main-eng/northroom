@@ -2,8 +2,9 @@
 //! choices it gives, and questions, from the form it sends for them (a JSON Schema whose
 //! properties are the questions).
 
-use super::{list_at, step_of, steps, text_at};
-use crate::sessions::history::{said, Ask, Choice, Held, Pick, Question, Typed, Wants};
+use super::{list_at, one_line, step_of, steps, text_at};
+use crate::sessions::history::{said, Ask, Choice, Held, Pick, Question, Takes, Typed, Wants};
+use crate::sessions::shortened;
 use crate::strings;
 use serde_json::{Map, Value};
 
@@ -12,6 +13,10 @@ pub(super) const QUESTIONS: &str = "elicitation/create";
 /// What ends the name of the field beside a question's that takes the person's own words,
 /// as Claude's adapter names it.
 const OWN_WORDS: &str = "_custom";
+/// The kind of a choice that gives leave for one thing, once.
+const ALLOWS_ONCE: &str = "allow_once";
+/// The most of a question that is kept: it is asked whole, in the lines it takes.
+const ASKED_MOST_CHARS: usize = 400;
 
 /// The agent asks leave for something, with the choices it gives. What it asks leave for is
 /// a step, which holds what the request says it would do.
@@ -22,9 +27,11 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     let choices = list_at(got, "/params/options")
         .filter_map(|choice| {
             let id = text_at(choice, "/optionId")?;
-            let name = text_at(choice, "/name").unwrap_or(id).to_owned();
-            let id = id.to_owned();
-            Some(Choice { id, name })
+            Some(Choice {
+                id: id.to_owned(),
+                name: text_at(choice, "/name").unwrap_or(id).to_owned(),
+                allows_once: text_at(choice, "/kind") == Some(ALLOWS_ONCE),
+            })
         })
         .collect();
     let tool = &got["params"]["toolCall"];
@@ -83,11 +90,12 @@ fn question(key: &str, fields: &Map<String, Value>, alone: Option<&str>) -> Opti
     let picks = picks(field, kind);
     let own = format!("{key}{OWN_WORDS}");
     let typed = if fields.contains_key(&own) {
-        Some((own, false))
+        Some((own, Takes::Words))
     } else if picks.is_empty() {
         match kind {
-            "string" => Some((key.to_owned(), false)),
-            "number" | "integer" => Some((key.to_owned(), true)),
+            "string" => Some((key.to_owned(), Takes::Words)),
+            "number" => Some((key.to_owned(), Takes::Number)),
+            "integer" => Some((key.to_owned(), Takes::Whole)),
             _ => None,
         }
     } else {
@@ -106,10 +114,10 @@ fn question(key: &str, fields: &Map<String, Value>, alone: Option<&str>) -> Opti
     .find(|text| !text.trim().is_empty());
     Some(Question {
         field: key.to_owned(),
-        text: step_of(text.unwrap_or(key)),
+        text: shortened(&one_line(text.unwrap_or(key)), ASKED_MOST_CHARS),
         picks,
         many: kind == "array",
-        typed: typed.map(|(field, number)| Typed { field, number }),
+        typed: typed.map(|(field, takes)| Typed { field, takes }),
     })
 }
 

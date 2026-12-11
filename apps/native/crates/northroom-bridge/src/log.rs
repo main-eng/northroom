@@ -1,7 +1,9 @@
 //! The log the bridge keeps of one conversation: a JSON object a line, in the order things
 //! happened. `{"sent": …}` is a message the bridge sent the agent and `{"got": …}` one the
-//! agent sent it, both as they went over the wire but for what a picture is made of;
-//! `{"note": …}` is the bridge's own:
+//! agent sent it, both as they went over the wire but for what a reader of the log has no
+//! use for: what a picture is made of, and of a step the agent did, its output a second time
+//! and any text of it past `HELD_MOST_BYTES`. The agent keeps the whole of what it did
+//! itself. `{"note": …}` is the bridge's own:
 //!
 //! - `{"opened":{"agent":"claude-acp","folder":"/the/folder"}}`: the bridge started, for this
 //!   agent of the registry's, in this folder. Written again each time the conversation is
@@ -14,7 +16,8 @@
 //!
 //! The file only grows. The app reads it and never writes it.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +27,11 @@ pub const GOT: &str = "got";
 pub const NOTE: &str = "note";
 /// The folder the logs are in, inside the one the bridge keeps its files in.
 const LOGS: &str = "conversations";
+/// The most that is kept of one text a step holds: what a tool was given, or what came of
+/// it. A reader shows less; a tool's output can be megabytes.
+pub const HELD_MOST_BYTES: usize = 32 * 1024;
+/// What ends a text that was cut.
+const CUT: &str = "…";
 
 /// The log of `conversation`, in the folder the bridge keeps its files in.
 pub fn file(keeps_in: &Path, conversation: &str) -> PathBuf {
@@ -50,7 +58,7 @@ impl Log {
     }
 
     pub fn got(&mut self, message: &Value) {
-        self.line(GOT, message);
+        self.line(GOT, &lean(message));
     }
 
     pub fn note(&mut self, note: &Value) {
@@ -77,6 +85,76 @@ fn slim(message: &Value) -> Value {
         }
     }
     kept
+}
+
+/// `message` from the agent as it is kept. A step it did (`tool_call`, `tool_call_update`)
+/// is kept without its output as the tool gave it (`rawOutput`) when the agent wrote that
+/// out to be read (`content`), and with each text it holds cut to `HELD_MOST_BYTES`.
+/// Anything else is kept as it came.
+fn lean(message: &Value) -> Cow<'_, Value> {
+    let step = message
+        .pointer("/params/update")
+        .and_then(Value::as_object)
+        .filter(|update| {
+            let kind = update.get("sessionUpdate").and_then(Value::as_str);
+            matches!(kind, Some("tool_call" | "tool_call_update"))
+        });
+    let (Some(step), Some(params)) = (step, message.get("params").and_then(Value::as_object))
+    else {
+        return Cow::Borrowed(message);
+    };
+    let params = with(params, "update", Value::Object(lean_step(step)));
+    let kept = message
+        .as_object()
+        .map(|message| with(message, "params", Value::Object(params)));
+    kept.map_or(Cow::Borrowed(message), |kept| {
+        Cow::Owned(Value::Object(kept))
+    })
+}
+
+/// `step` without its output a second time, its texts cut.
+fn lean_step(step: &Map<String, Value>) -> Map<String, Value> {
+    let written_out = step
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| !content.is_empty());
+    step.iter()
+        .filter(|(name, _)| !(written_out && name.as_str() == "rawOutput"))
+        .map(|(name, value)| (name.clone(), cut(value)))
+        .collect()
+}
+
+/// `object` with `value` under `name`, in place of what it had there. What it had there is
+/// not copied: it may be large.
+fn with(object: &Map<String, Value>, name: &str, value: Value) -> Map<String, Value> {
+    let mut copy: Map<String, Value> = object
+        .iter()
+        .filter(|(held, _)| held.as_str() != name)
+        .map(|(held, value)| (held.clone(), value.clone()))
+        .collect();
+    copy.insert(name.to_owned(), value);
+    copy
+}
+
+/// `value` with every text in it cut to `HELD_MOST_BYTES`, at the end of a whole letter.
+fn cut(value: &Value) -> Value {
+    match value {
+        Value::String(text) if text.len() > HELD_MOST_BYTES => {
+            let mut end = HELD_MOST_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            Value::String(format!("{}{CUT}", &text[..end]))
+        }
+        Value::Array(values) => Value::Array(values.iter().map(cut).collect()),
+        Value::Object(fields) => {
+            let cut = fields
+                .iter()
+                .map(|(name, value)| (name.clone(), cut(value)));
+            Value::Object(cut.collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// What a log says of the conversation it is of, for the bridge that takes it up again.
@@ -155,6 +233,57 @@ mod tests {
         assert_eq!(begun.agent, "claude-acp");
         assert_eq!(begun.folder, "/work");
         assert_eq!(begun.session.as_deref(), Some("theirs-2"));
+    }
+
+    #[test]
+    fn a_step_is_kept_without_its_output_twice_and_with_its_long_texts_cut() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = file(folder.path(), "3f2a");
+        let mut log = Log::open(&path).expect("log");
+        let long = "é".repeat(HELD_MOST_BYTES);
+        let update = |update: Value| {
+            json!({ "jsonrpc": "2.0", "method": "session/update",
+                "params": { "sessionId": "theirs", "update": update } })
+        };
+        // Written out to be read, the output is kept once; a long text is cut.
+        log.got(&update(
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "t1",
+            "status": "completed", "rawInput": { "command": "cat big", "note": long },
+            "rawOutput": { "stdout": long },
+            "content": [{ "type": "content", "content": { "type": "text", "text": long } }] }),
+        ));
+        // With nothing written out, the output the tool gave is what there is.
+        log.got(&update(
+            json!({ "sessionUpdate": "tool_call", "toolCallId": "t2",
+            "content": [], "rawOutput": "short" }),
+        ));
+        // What the agent says is kept whole.
+        let said = update(json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": long } }));
+        log.got(&said);
+
+        let kept = fs::read_to_string(&path).expect("kept");
+        let lines: Vec<Value> = kept
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .collect();
+        let step = &lines[0]["got"]["params"]["update"];
+        assert_eq!(lines[0]["got"]["params"]["sessionId"], "theirs");
+        assert_eq!(lines[0]["got"]["method"], "session/update");
+        assert!(step.get("rawOutput").is_none());
+        assert_eq!(step["rawInput"]["command"], "cat big");
+        assert_eq!(step["status"], "completed");
+        for text in [
+            &step["rawInput"]["note"],
+            &step["content"][0]["content"]["text"],
+        ] {
+            let text = text.as_str().expect("text");
+            // Half the letters fit: each is two bytes.
+            assert_eq!(text.chars().count(), HELD_MOST_BYTES / 2 + 1);
+            assert!(text.ends_with(CUT));
+        }
+        assert_eq!(lines[1]["got"]["params"]["update"]["rawOutput"], "short");
+        assert_eq!(lines[2]["got"], said);
     }
 
     #[test]

@@ -15,41 +15,65 @@ pub enum Target {
     /// A word of what was asked or said. It may name a file (`terminal::paths::named`), as a
     /// word in a terminal may.
     Word(String),
-    /// What the agent did: a press lists its steps, or folds them into one line again.
+    /// What the agent did: a press lists its steps, or folds them into one line again. And
+    /// the line under what the person said at length: a press shows all of it, or how it
+    /// begins again.
     Steps,
     /// The line of a step that holds more than it, by the step's place: a press shows what
     /// it holds under it, or puts that away.
     Step(usize),
 }
 
+/// A mark and where it is drawn.
+type Placed = (Mark, crate::board::Frame);
+
 /// What is at (`x`, `y`) of `part` laid out as `laid`, from the part's own corner. `None` on
 /// nothing a press acts on.
 pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
-    let on = |(_, bounds): &(Mark, crate::board::Frame)| {
+    let on = |(_, bounds): &Placed| {
         bounds.x <= x
             && x < bounds.x + bounds.width
             && bounds.y <= y
             && y < bounds.y + bounds.height
     };
-    if let Part::Did { steps } = part {
-        let mark = laid.marks.iter().position(on)?;
-        let step = laid.steps.iter().position(|step| step.mark == mark);
-        return match step {
-            Some(step) if laid.steps[step].holds => Some(Target::Step(step)),
-            // What a step holds is under its line, and not the line.
-            None if !laid.steps.is_empty() => None,
-            _ => (steps.len() > 1).then_some(Target::Steps),
-        };
+    // The line under what the person said at length is the only line such a part has.
+    let folds = |placed: &Placed| matches!(placed.0, Mark::Line { .. }) && on(placed);
+    match part {
+        Part::Did { steps } => step_at(laid, steps.len(), laid.marks.iter().position(on)?),
+        Part::You { .. } if laid.marks.iter().any(folds) => Some(Target::Steps),
+        Part::You { .. } | Part::Said { .. } => {
+            let words = laid
+                .marks
+                .iter()
+                .enumerate()
+                .filter(|(_, placed)| on(placed));
+            in_words(laid, words, x, y)
+        }
     }
-    let (mark, words) = laid
-        .marks
-        .iter()
-        .enumerate()
-        .filter(|(_, placed)| on(placed))
-        .find_map(|(index, (mark, _))| match mark {
-            Mark::PageWords(words) => Some((index, words)),
-            _ => None,
-        })?;
+}
+
+/// What a press on mark `mark` of what the agent did, `steps` steps in all, acts on.
+fn step_at(laid: &Laid, steps: usize, mark: usize) -> Option<Target> {
+    let step = laid.steps.iter().position(|step| step.mark == mark);
+    match step {
+        Some(step) if laid.steps[step].holds => Some(Target::Step(step)),
+        // What a step holds is under its line, and not the line.
+        None if !laid.steps.is_empty() => None,
+        _ => (steps > 1).then_some(Target::Steps),
+    }
+}
+
+/// The address or word at (`x`, `y`) in the words among the marks `under` that point.
+fn in_words<'a>(
+    laid: &Laid,
+    mut under: impl Iterator<Item = (usize, &'a Placed)>,
+    x: f64,
+    y: f64,
+) -> Option<Target> {
+    let (mark, words) = under.find_map(|(index, (mark, _))| match mark {
+        Mark::PageWords(words) => Some((index, words)),
+        _ => None,
+    })?;
     let (run, byte) = letter_at(words, x, y)?;
     let link = laid
         .links
@@ -91,6 +115,21 @@ mod tests {
 
     fn word(word: &str) -> Target {
         Target::Word(word.to_owned())
+    }
+
+    #[test]
+    fn a_press_on_the_line_under_what_was_said_at_length_opens_it() {
+        let long = Part::You {
+            text: "word ".repeat(2000),
+        };
+        let laid = lay_out(&long, &Opened::plainly(false), 600.0, "en", &mut measure);
+        let (_, line) = laid.marks.last().expect("the line");
+        let on_line = target(&long, &laid, line.x + 4.0, line.y + 4.0);
+        assert_eq!(on_line, Some(Target::Steps));
+        // The words over it are words still.
+        let (_, words) = laid.marks[1];
+        let on_words = target(&long, &laid, words.x + 4.0, words.y + 4.0);
+        assert_eq!(on_words, Some(word("word")));
     }
 
     #[test]

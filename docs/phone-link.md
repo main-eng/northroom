@@ -279,6 +279,11 @@ place: what the person asked, what the agent answered, and what it did between.
   `working`, and when its `activity` changes.
 - What a device types still goes into the session's terminal (`type`, `press`), and what the
   session asks is in its `question`.
+- A session whose agent Northroom's bridge runs has no terminal program to type into. There
+  `type` is something said to the agent; `press` with `escape` or `interrupt` stops what it is
+  doing; `press` with `enter` gives the leave it asks for, this once (the choice the agent
+  marks `allow_once`, never one that allows always); and no other key does anything. A device
+  cannot yet pick another of the agent's choices or answer its questions.
 
 `no-history` is the answer for a shell, for an agent whose history the computer has no reader
 for, and for a session in which nothing has been said yet. Northroom reads Claude Code's

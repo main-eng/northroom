@@ -11,7 +11,7 @@
 //! name: its earlier conversations in the same folder. Picking it lists them, the newest
 //! first, and picking one has the agent take it up in place of the one open.
 
-use crate::board::card::{Font, Ink, Mark};
+use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::sessions::history::{Choice, Earlier, Live, Setting};
 use crate::strings;
@@ -336,8 +336,8 @@ pub fn lay_out(
     found: &[Listed],
     lists: Lists,
     (lit, first): (usize, usize),
-    across: f64,
-    bottom: f64,
+    (across, bottom): (f64, f64),
+    measure: &mut Measure,
 ) -> Option<Menu> {
     let lit = lit.min(found.len().checked_sub(1)?);
     let shown = found.len().min(ROWS_MOST);
@@ -345,11 +345,15 @@ pub fn lay_out(
         .min(lit)
         .max(lit + 1 - shown.min(lit + 1))
         .min(found.len() - shown);
+    let wide = (across - (AROUND + WORDS_IN) * 2.0).max(0.0);
     let heading = match lists {
         Lists::Commands => None,
-        Lists::Answers(asked) => asked,
+        Lists::Answers(asked) => asked.map(|asked| heading(asked, wide, measure)),
     };
-    let headed = if heading.is_some() { ROW } else { 0.0 };
+    // What is asked has the room a row has around its line.
+    let headed = heading
+        .as_ref()
+        .map_or(0.0, |(_, tall)| tall + ROW - TYPE.1);
     let height = shown as f64 * ROW + headed + AROUND * 2.0;
     let frame = Frame {
         x: 0.0,
@@ -367,11 +371,15 @@ pub fn lay_out(
         fill(frame, CORNERS, Token::Border, 1.0),
         fill(inner, CORNERS - 1.0, Token::Popover, 1.0),
     ];
-    let wide = (across - (AROUND + WORDS_IN) * 2.0).max(0.0);
-    if let Some(heading) = heading {
-        let top = frame.y + AROUND + (ROW - TYPE.1) / 2.0;
-        let x = AROUND + WORDS_IN;
-        marks.push(line(heading, Font::MEDIUM, Token::Foreground, x, top, wide));
+    if let Some((mut words, tall)) = heading {
+        words.top = frame.y + AROUND + (ROW - TYPE.1) / 2.0;
+        let within = Frame {
+            x: words.x,
+            y: words.top,
+            width: wide,
+            height: tall,
+        };
+        marks.push((Mark::PageWords(words), within));
     }
     let mut rows = Vec::new();
     for (at, listed) in found.iter().enumerate().skip(first).take(shown) {
@@ -398,6 +406,26 @@ pub fn lay_out(
         first,
         lit,
     })
+}
+
+/// What is `asked`, over the answers: its words set `wide` across in as many lines as they
+/// take, their top still to be placed, and how tall they are.
+fn heading(asked: &str, wide: f64, measure: &mut Measure) -> (Words, f64) {
+    let (size, line_height) = TYPE;
+    let font = Font::sans(size, Font::MEDIUM);
+    let words = Words {
+        x: AROUND + WORDS_IN,
+        top: 0.0,
+        width: wide,
+        wraps: true,
+        line_height,
+        line_font: font,
+        tab_spaces: 0,
+        clip: None,
+        runs: plain(asked, font, Token::Foreground),
+    };
+    let lines = measure(&words).lines.max(1);
+    (words, lines as f64 * line_height)
 }
 
 /// An answer's row: its words, then what it says of itself, in the `wide` room a row has
@@ -470,6 +498,7 @@ fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] 
 mod tests {
     use super::*;
     use crate::sessions::history::{Command, Value};
+    use crate::text::typeset::measure;
 
     fn value(id: &str, name: &str, about: &str) -> Value {
         Value {
@@ -586,7 +615,14 @@ mod tests {
     #[test]
     fn the_list_is_over_the_message_box_with_the_lit_row_in_view() {
         let found = matching(&live(), "/");
-        let menu = lay_out(&found, Lists::Commands, (1, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(
+            &found,
+            Lists::Commands,
+            (1, 0),
+            (600.0, 500.0),
+            &mut measure,
+        )
+        .expect("a list");
         assert_eq!(menu.rows.len(), 4);
         assert_eq!((menu.first, menu.lit), (0, 1));
         let bottom = menu.frame.y + menu.frame.height;
@@ -606,12 +642,21 @@ mod tests {
         assert_eq!(&texts[..2], ["/model", "Model: Smart"]);
         // Lit past the end is the last; nothing to list is no list.
         assert_eq!(
-            lay_out(&found, Lists::Commands, (9, 0), 600.0, 500.0)
-                .expect("a list")
-                .lit,
+            lay_out(
+                &found,
+                Lists::Commands,
+                (9, 0),
+                (600.0, 500.0),
+                &mut measure
+            )
+            .expect("a list")
+            .lit,
             3
         );
-        assert_eq!(lay_out(&[], Lists::Commands, (0, 0), 600.0, 500.0), None);
+        assert_eq!(
+            lay_out(&[], Lists::Commands, (0, 0), (600.0, 500.0), &mut measure),
+            None
+        );
 
         // More than fit: scrolled only as far as brings the lit one in view.
         let many: Vec<Listed> = (0..12)
@@ -622,9 +667,11 @@ mod tests {
                 calls: None,
             })
             .collect();
-        let menu = lay_out(&many, Lists::Commands, (9, 0), 600.0, 500.0).expect("a list");
+        let menu =
+            lay_out(&many, Lists::Commands, (9, 0), (600.0, 500.0), &mut measure).expect("a list");
         assert_eq!((menu.rows.len(), menu.first, menu.lit), (ROWS_MOST, 2, 9));
-        let menu = lay_out(&many, Lists::Commands, (3, 2), 600.0, 500.0).expect("a list");
+        let menu =
+            lay_out(&many, Lists::Commands, (3, 2), (600.0, 500.0), &mut measure).expect("a list");
         assert_eq!(menu.first, 2);
     }
 
@@ -634,15 +681,17 @@ mod tests {
             Choice {
                 id: "allow-once".to_owned(),
                 name: "Yes".to_owned(),
+                allows_once: true,
             },
             Choice {
                 id: "reject".to_owned(),
                 name: "No, keep them".to_owned(),
+                allows_once: false,
             },
         ];
         let found = choices(&given);
         let asks = Lists::Answers(Some("rm -rf old"));
-        let menu = lay_out(&found, asks, (0, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(&found, asks, (0, 0), (600.0, 500.0), &mut measure).expect("a list");
         // A row for each choice, under the row that says what is asked.
         assert_eq!(menu.rows.len(), 2);
         assert!((menu.frame.height - (3.0 * ROW + AROUND * 2.0)).abs() < 0.01);
@@ -655,7 +704,29 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, ["rm -rf old", "Yes", "No, keep them"]);
+        assert_eq!(texts, ["Yes", "No, keep them"]);
+        assert_eq!(asked(&menu), ["rm -rf old"]);
+
+        // Something asked at length is set in the lines it takes, and the rows are under
+        // them.
+        let long = "Which of the two colours would you like on the wall? ".repeat(4);
+        let wrapped = lay_out(
+            &found,
+            Lists::Answers(Some(&long)),
+            (0, 0),
+            (600.0, 500.0),
+            &mut measure,
+        );
+        let wrapped = wrapped.expect("a list");
+        let lines = ((wrapped.frame.height - menu.frame.height) / TYPE.1).round();
+        assert!(lines >= 1.0, "{lines} more lines");
+        assert_eq!(asked(&wrapped), [long.as_str()]);
+        let (_, heading) = wrapped.marks[2];
+        assert!(wrapped.rows[0].y >= heading.y + heading.height);
+        assert!(
+            (wrapped.frame.y + wrapped.frame.height - (menu.frame.y + menu.frame.height)).abs()
+                < 0.01
+        );
 
         // An answer that says something of itself has that beside it; and what is asked
         // may go unsaid, which leaves the rows alone.
@@ -665,7 +736,14 @@ mod tests {
             asks: false,
             calls: None,
         }];
-        let menu = lay_out(&answers, Lists::Answers(None), (0, 0), 600.0, 500.0).expect("a list");
+        let menu = lay_out(
+            &answers,
+            Lists::Answers(None),
+            (0, 0),
+            (600.0, 500.0),
+            &mut measure,
+        )
+        .expect("a list");
         assert!((menu.frame.height - (ROW + AROUND * 2.0)).abs() < 0.01);
         let texts: Vec<&str> = menu
             .marks
@@ -677,6 +755,23 @@ mod tests {
             .collect();
         assert_eq!(texts, ["Ochre", "Warm in any light"]);
     }
+
+    /// What `menu` says is asked, as it is set.
+    fn asked(menu: &Menu) -> Vec<&str> {
+        use crate::board::card::Run;
+        let mut asked = Vec::new();
+        for (mark, _) in &menu.marks {
+            let Mark::PageWords(words) = mark else {
+                continue;
+            };
+            asked.extend(words.runs.iter().filter_map(|run| match run {
+                Run::Words { text, .. } => Some(text.as_str()),
+                Run::Space { .. } => None,
+            }));
+        }
+        asked
+    }
+
     /// The agent of `live` with two earlier conversations, the newer first.
     fn with_earlier() -> Live {
         let earlier = |id: &str, title: &str, updated: &str| Earlier {
@@ -716,7 +811,8 @@ mod tests {
         assert_eq!(takes_up(&live, "/model e-2"), None);
         assert_eq!(takes_up(&Live::default(), "/resume e-2"), None);
         // Its row is its title alone, not a command's name.
-        let menu = lay_out(&rows, Lists::Commands, (0, 0), 600.0, 500.0).expect("a list");
+        let menu =
+            lay_out(&rows, Lists::Commands, (0, 0), (600.0, 500.0), &mut measure).expect("a list");
         let texts: Vec<&str> = menu
             .marks
             .iter()

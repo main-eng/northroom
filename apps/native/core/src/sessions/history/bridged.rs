@@ -127,7 +127,8 @@ fn settle(held: &mut Held, id: Option<&Value>) {
 
 /// Part `part` is another than it was when first read.
 fn changed(held: &mut Held, part: usize) {
-    held.changed.push(part);
+    held.changes += 1;
+    held.changed.insert(part, held.changes);
 }
 
 // MARK: What the agent sent

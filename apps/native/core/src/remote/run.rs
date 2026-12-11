@@ -73,6 +73,29 @@ struct TableRead {
     table: Arc<Table>,
 }
 
+/// Gives the agent of `session`, in `conversation`, the leave it asks for, this once: what
+/// a yes from a phone means. Nothing where it asks for none, or gives no choice that is
+/// leave for once.
+fn give_leave_once(session: &str, conversation: Option<&str>) {
+    let order = conversation.and_then(|conversation| {
+        let keeps_in = crate::paths::get().bridge();
+        let reading = crate::app()
+            .conversations
+            .bridged(&keeps_in, conversation)?;
+        let mut reading = reading.relock();
+        reading.catch_up();
+        let asks = reading.live().asks.first()?;
+        Some(northroom_bridge::order::Order::Answer {
+            request: asks.request.clone(),
+            option: Some(asks.allowing_once()?.id.clone()),
+        })
+    });
+    let sessions = crate::app().sessions.relock();
+    if let (Some(order), Some(terminal)) = (order, sessions.get(session)) {
+        terminal.order(&order);
+    }
+}
+
 /// The app's running terminals (`App::sessions`) and its drive's files.
 #[derive(Default)]
 struct AppDesk {
@@ -405,10 +428,16 @@ impl Desk for AppDesk {
             Pressed::Interrupt | Pressed::Key(crate::terminal::input::Key::Escape)
         );
         match pressed {
-            // The bridge that runs a session's agent is told to stop it; no other key of a
-            // phone's means anything to it.
+            // The bridge that runs a session's agent is told to stop it. Return, a phone's
+            // yes, gives the leave its agent asks for; no other key means anything to it.
             _ if terminal.bridged() && stops => {
                 terminal.order(&northroom_bridge::order::Order::Stop);
+            }
+            Pressed::Key(crate::terminal::input::Key::Return) if terminal.bridged() => {
+                let conversation = terminal.logged();
+                // The sessions are let go before the conversation's log is read.
+                drop(sessions);
+                give_leave_once(session, conversation.as_deref());
             }
             Pressed::Key(key) => terminal.key(key, Modifiers::default()),
             Pressed::Interrupt => terminal.input(INTERRUPT),

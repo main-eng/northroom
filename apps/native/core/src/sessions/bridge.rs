@@ -42,6 +42,15 @@ fn bridged(command: &str, program: &Path, keeps_in: &Path) -> Option<String> {
     ))
 }
 
+/// Deletes the log the bridge keeps of `conversation` in the folder it `keeps_in`, as the
+/// conversation's session ends: nothing reads it after. A bridge still writing it writes
+/// into a file that is gone when it stops. An id that is not one names no file.
+pub fn forget(keeps_in: &Path, conversation: &str) {
+    if crate::terminal::resume::is_conversation_id(conversation) {
+        let _ = std::fs::remove_file(northroom_bridge::log::file(keeps_in, conversation));
+    }
+}
+
 /// `text` as one shell word: in single quotes, each quote in it closed and escaped.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -75,5 +84,25 @@ mod tests {
         for command in ["claude --model opus", "aider", "", "cursor-agent"] {
             assert_eq!(through(command), None, "{command}");
         }
+    }
+
+    #[test]
+    fn a_conversation_s_log_goes_with_its_session_and_nothing_else_does() {
+        let keeps_in = tempfile::tempdir().expect("folder");
+        let log = |id: &str| northroom_bridge::log::file(keeps_in.path(), id);
+        for id in ["3f2a-c91", "another"] {
+            northroom_bridge::log::Log::open(&log(id)).expect("a log");
+        }
+        let beside = keeps_in.path().join("registry.json");
+        std::fs::write(&beside, "{}").expect("a file");
+
+        forget(keeps_in.path(), "3f2a-c91");
+        assert!(!log("3f2a-c91").exists());
+        assert!(log("another").exists());
+        // No id, and no id that reaches out of the folder, deletes anything.
+        forget(keeps_in.path(), "../registry");
+        forget(keeps_in.path(), "");
+        forget(keeps_in.path(), "gone");
+        assert!(beside.exists() && log("another").exists());
     }
 }

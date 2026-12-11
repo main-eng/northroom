@@ -38,6 +38,8 @@ const BEAT: Duration = Duration::from_millis(200);
 const LINGER: Duration = Duration::from_secs(2);
 /// The room above a conversation's first part.
 const LEAD: f64 = 16.0;
+/// The room between the end of a conversation and the list of what its agent asks.
+const ASKED_OVER: f64 = 8.0;
 
 /// A conversation an agent is in, by the agent and the id it gave it.
 pub(super) type Held = (Agent, String);
@@ -102,13 +104,16 @@ pub(super) struct OnScreen {
     answering: Answering,
     /// How many changes to parts already read (`Reading::changed_since`) the view has taken
     /// in.
-    changes_seen: usize,
+    changes_seen: u64,
     /// The folder its session was started in, once a file was named in its message box,
     /// and the folder last listed for one, with what is in it.
     folder: Option<std::path::PathBuf>,
     listed: Option<(std::path::PathBuf, Vec<mentions::Entry>)>,
-    /// The list over the message box, lent while it shows.
+    /// The list over the message box, lent while it shows; and where its top is while it
+    /// lists what the agent asks: the conversation ends over it then, so that what is asked
+    /// about is not under the list.
     menu: Option<Lent>,
+    asked_under: Option<f64>,
     /// The files that go with the next thing said, by their paths, and the row that names
     /// them, lent while it shows.
     attached: Vec<String>,
@@ -146,6 +151,7 @@ impl OnScreen {
             folder: None,
             listed: None,
             menu: None,
+            asked_under: None,
             attached: Vec::new(),
             row: None,
             draft: String::new(),
@@ -322,6 +328,8 @@ impl OnScreen {
     fn offered(&mut self, live: Live) {
         let was = self.asked_step();
         self.live = live;
+        let asked = self.live.asks.first().map(|asks| &asks.request);
+        self.answering.keep_only_for(asked);
         for (part, _) in was.into_iter().chain(self.asked_step()) {
             self.view.forget(part);
         }
@@ -329,7 +337,7 @@ impl OnScreen {
 
     /// Takes in that the parts at `changed` are other than when they were laid out, which
     /// makes `told` changes in all.
-    fn revised(&mut self, changed: &[usize], told: usize) {
+    fn revised(&mut self, changed: &[usize], told: u64) {
         for part in changed {
             self.view.forget(*part);
         }
@@ -394,12 +402,15 @@ impl OnScreen {
             None => Some(self.offers(typed).0),
         };
         let asked = asked.is_some();
-        let laid = found
-            .and_then(|found| commands::lay_out(&found, lists, (lit, first), self.across, bottom));
+        let laid = found.and_then(|found| {
+            let room = (self.across, bottom);
+            commands::lay_out(&found, lists, (lit, first), room, &mut typeset::measure)
+        });
         let Some(menu) = laid else {
-            self.menu = None;
+            (self.menu, self.asked_under) = (None, None);
             return None;
         };
+        self.asked_under = asked.then_some(menu.frame.y);
         let lent = self.menu.insert(Lent::of(&menu.marks));
         Some(Menu {
             lent,
@@ -438,6 +449,8 @@ impl OnScreen {
         } else {
             wanted
         };
+        let over_asked = self.asked_under.map(|list| (list - ASKED_OVER).max(0.0));
+        let height = over_asked.map_or(height, |over| height.min(over));
         let line = working.then(|| working_line(across, height, interface_language()));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
@@ -493,7 +506,7 @@ impl OnScreen {
 
 /// How the steps of part `at` of `reading` show: as the person has them `unfolded`, and with
 /// what the step `asked` leave for holds, while it is one of them.
-fn opened(
+pub(super) fn opened(
     reading: &Reading,
     at: usize,
     unfolded: Unfolded,
@@ -688,7 +701,7 @@ struct Watched {
     held: Held,
     reading: Option<Read>,
     revision: u64,
-    changes_seen: usize,
+    changes_seen: u64,
 }
 
 /// Finds the log of the conversation terminal `number` shows, when it is not found yet,
@@ -743,10 +756,8 @@ fn offers(reading: &Read, kept: u64) -> Option<Live> {
 
 /// The parts of `reading` changed after they were first read, since `seen` such changes
 /// were taken in, and how many changes there have been.
-fn revised(reading: &Read, seen: usize) -> (Vec<usize>, usize) {
-    let reading = reading.relock();
-    let (changed, told) = reading.changed_since(seen);
-    (changed.to_vec(), told)
+fn revised(reading: &Read, seen: u64) -> (Vec<usize>, u64) {
+    reading.relock().changed_since(seen)
 }
 
 /// Reads what was written to `reading`'s log since it was last read. True when that added to
@@ -840,6 +851,43 @@ mod tests {
         assert!(working.working.is_some());
         let (_, lower) = length(&working);
         assert!(lower > offset && lower < offset + 40.0, "{lower} {offset}");
+    }
+
+    #[test]
+    fn what_the_agent_asks_takes_its_room_from_the_end_of_the_conversation() {
+        use crate::sessions::history::{Ask, Choice};
+        let long = format!("{ASKED}{SAID}").repeat(40);
+        let (_home, _file, reading) = reading(&long);
+        assert!(grows(&reading));
+        let mut shown = on_screen_with(&reading);
+        let resting = shown.show((1000.0, 300.0), 0.0, false);
+        let offset = resting.offset;
+        assert_eq!(resting.view, 300.0);
+        // The agent asks leave: its choices are listed over the message box, and the
+        // conversation ends over the list, still at its end, so what is asked about shows.
+        shown.live.asks.push(Ask {
+            request: serde_json::json!(41),
+            title: "rm -rf old".to_owned(),
+            wants: Wants::Leave(vec![Choice {
+                id: "once".to_owned(),
+                name: "Allow".to_owned(),
+                allows_once: true,
+            }]),
+            step: None,
+        });
+        assert!(shown.menu("", 0, 0, 308.0).is_some());
+        let list = shown.asked_under.expect("the list's top");
+        assert!(list < 300.0 - 60.0, "{list}");
+        let asked = shown.show((1000.0, 300.0), offset, false);
+        assert_eq!(asked.view, list - ASKED_OVER);
+        assert_eq!(asked.offset, asked.length - asked.view);
+        assert!(asked.offset > offset);
+        // A list of the agent's commands takes none, and once it is answered the room is
+        // the conversation's again.
+        shown.live.asks.clear();
+        let _ = shown.menu("", 0, 0, 308.0);
+        assert_eq!(shown.asked_under, None);
+        assert_eq!(shown.show((1000.0, 300.0), offset, false).view, 300.0);
     }
 
     #[test]

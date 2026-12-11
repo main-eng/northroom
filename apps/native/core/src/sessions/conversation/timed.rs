@@ -1,0 +1,107 @@
+//! Times reading and laying out a real conversation, the core's work only. It is not one of
+//! the ordinary checks: it runs when asked for, on a log the bridge kept.
+//!
+//! `NR_TIMED_LOG=<…/agents/conversations/<id>.jsonl> cargo test --release --lib timed -- --ignored --nocapture`
+
+use super::screen::opened;
+use super::view::{Unfolded, View};
+use crate::sessions::conversation::layout::lay_out;
+use crate::sessions::history::{Part, Reading};
+use crate::text::typeset::measure;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// The view timed: as wide and as tall as a conversation's column in an ordinary window.
+const ROOM: (f64, f64) = (720.0, 700.0);
+/// How many frames are scrolled, and how far each moves.
+const FRAMES: usize = 400;
+const MOVED: f64 = 160.0;
+
+/// How many of the parts that took longest to lay out are named.
+const SLOWEST: usize = 6;
+
+/// What kind of part `part` is and how much it holds.
+fn sized(part: &Part) -> String {
+    match part {
+        Part::You { text } => format!("you said {} letters", text.len()),
+        Part::Said { text } => format!("it said {} letters", text.len()),
+        Part::Did { steps } => format!("it did {} steps", steps.len()),
+    }
+}
+
+fn milliseconds(took: Duration) -> f64 {
+    took.as_secs_f64() * 1000.0
+}
+
+/// How long `work` takes, with what it gives.
+fn timed<T>(work: impl FnOnce() -> T) -> (f64, T) {
+    let began = Instant::now();
+    let done = work();
+    (milliseconds(began.elapsed()), done)
+}
+
+#[test]
+#[ignore = "times a real log; run with NR_TIMED_LOG set to a log the bridge kept"]
+fn a_real_conversation_is_read_and_laid_out() {
+    let log = PathBuf::from(std::env::var_os("NR_TIMED_LOG").expect("NR_TIMED_LOG"));
+    let conversation = log.file_stem().expect("a name").to_string_lossy();
+    let keeps_in = log.parent().and_then(|folder| folder.parent());
+    let megabytes = log.metadata().expect("the log").len() as f64 / 1e6;
+    let mut reading = Reading::bridged(keeps_in.expect("a folder"), &conversation).expect("it");
+
+    let (read, ()) = timed(|| reading.catch_up());
+    let (again, ()) = timed(|| reading.catch_up());
+    let parts = reading.parts().len();
+    let steps = |part: &Part| match part {
+        Part::Did { steps } => steps.len(),
+        _ => 0,
+    };
+    let stepped: usize = reading.parts().iter().map(steps).sum();
+    let holding: Vec<(usize, usize)> = (0..parts)
+        .flat_map(|part| reading.holding(part).map(move |step| (part, step)))
+        .collect();
+    let held: usize = holding
+        .iter()
+        .filter_map(|(part, step)| reading.held_by(*part, *step))
+        .map(|held| held.len())
+        .sum();
+    println!(
+        "log {megabytes:.1} MB: read in {read:.1} ms, read again with nothing new in {again:.3} ms"
+    );
+    println!(
+        "{parts} parts, {stepped} steps, {} of them hold {:.1} MB",
+        holding.len(),
+        held as f64 / 1e6
+    );
+
+    let mut laid = 0_usize;
+    let mut slowest: Vec<(f64, String)> = Vec::new();
+    let mut lay = |at: usize, part: &Part, unfolded: Unfolded| {
+        laid += 1;
+        let opened = opened(&reading, at, unfolded, None);
+        let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
+        slowest.push((took, format!("part {at}: {}", sized(part))));
+        laid
+    };
+    let mut view = View::default();
+    let (first, offset) = timed(|| view.show(reading.parts(), ROOM, 0.0, &mut lay).offset);
+    let mut wanted = offset;
+    let mut frames = Vec::with_capacity(FRAMES);
+    for _ in 0..FRAMES {
+        wanted = (wanted - MOVED).max(0.0);
+        let (took, offset) = timed(|| view.show(reading.parts(), ROOM, wanted, &mut lay).offset);
+        wanted = offset;
+        frames.push(took);
+    }
+    let (still, _) = timed(|| view.show(reading.parts(), ROOM, wanted, &mut lay).offset);
+    let worst = frames.iter().copied().fold(0.0, f64::max);
+    let mean = frames.iter().sum::<f64>() / FRAMES as f64;
+    slowest.sort_by(|one, other| other.0.total_cmp(&one.0));
+    for (took, what) in slowest.iter().take(SLOWEST) {
+        println!("  {took:.2} ms to lay out {what}");
+    }
+    println!(
+        "first shown in {first:.2} ms; {FRAMES} frames scrolled: worst {worst:.2} ms, \
+         mean {mean:.3} ms; a frame with nothing moved {still:.4} ms; {laid} parts laid out"
+    );
+}

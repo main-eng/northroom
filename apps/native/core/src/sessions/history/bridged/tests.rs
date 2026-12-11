@@ -1,4 +1,4 @@
-use super::super::{Live, Part, Reading, Wants};
+use super::super::{Live, Part, Reading, Takes, Wants};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -181,6 +181,37 @@ fn an_agent_with_modes_alone_has_them_as_its_one_option() {
         ("mode", "code")
     );
     assert_eq!(modes.values[0].about, "Asks first");
+}
+
+#[test]
+fn a_plain_yes_gives_leave_once_and_no_more() {
+    let asks_with = |options: serde_json::Value| {
+        let (folder, mut log) = kept();
+        log.sent(&prompt(3, json!([{ "type": "text", "text": "Clean up" }])));
+        log.got(
+            &json!({ "id": 41, "method": "session/request_permission", "params": {
+            "sessionId": "theirs",
+            "toolCall": { "toolCallId": "t1", "title": "rm -rf old" },
+            "options": options } }),
+        );
+        let reading = reading(&folder);
+        let asks = reading.live().asks.first().expect("it asks");
+        asks.allowing_once().map(|choice| choice.id.clone())
+    };
+    // Wherever the agent puts it among its choices.
+    let once = asks_with(json!([
+        { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
+        { "optionId": "once", "name": "Allow", "kind": "allow_once" },
+        { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+    ]));
+    assert_eq!(once.as_deref(), Some("once"));
+    // With no such choice, a yes is leave for nothing: never for always.
+    let none = asks_with(json!([
+        { "optionId": "always", "name": "Always allow", "kind": "allow_always" },
+        { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+        { "optionId": "odd", "name": "Something else" },
+    ]));
+    assert_eq!(none, None);
 }
 
 #[test]
@@ -390,7 +421,7 @@ fn a_step_holds_what_the_tool_was_given_and_what_came_of_it() {
     assert_eq!(reading.holding(0).count(), 0);
     // The part was changed after it was first read, which who has laid it out is told.
     let (changed, told) = reading.changed_since(seen);
-    assert!(!changed.is_empty() && changed.iter().all(|part| *part == 1));
+    assert_eq!(changed, [1]);
     assert_eq!(reading.changed_since(told).0, [0_usize; 0]);
 }
 
@@ -459,8 +490,8 @@ fn questions_are_read_from_the_form_the_agent_sends_and_the_answers_are_what_was
     assert_eq!(colour.picks[1].value, json!("Ochre"));
     let typed = colour.typed.as_ref().expect("its own words");
     assert_eq!(
-        (typed.field.as_str(), typed.number),
-        ("question_0_custom", false)
+        (typed.field.as_str(), typed.takes),
+        ("question_0_custom", Takes::Words)
     );
     assert!(rooms.many);
     assert_eq!(rooms.picks[0].name, "The hall");
@@ -519,9 +550,10 @@ fn a_form_of_any_fields_is_questions_and_one_alone_is_asked_by_what_the_form_say
     }));
     let fields: Vec<&str> = several.iter().map(|asked| asked.field.as_str()).collect();
     assert_eq!(fields, ["count", "name", "size"]);
-    assert!(several[0].typed.as_ref().is_some_and(|typed| typed.number));
+    let takes = |asked: usize| several[asked].typed.as_ref().map(|typed| typed.takes);
+    assert_eq!(takes(0), Some(Takes::Whole));
     assert_eq!(several[1].text, "Your name");
-    assert!(several[1].typed.as_ref().is_some_and(|typed| !typed.number));
+    assert_eq!(takes(1), Some(Takes::Words));
     assert_eq!(several[2].picks[1].name, "M");
     // A form that sends the person to an address asks nothing here.
     let (folder, mut log) = kept();

@@ -4694,6 +4694,11 @@ pub(crate) fn end_session(id: &str) {
     }
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {
+        // The log of its conversation goes with it: the agent keeps its own record, which
+        // another session takes the conversation up from.
+        if let Some(conversation) = session.logged() {
+            crate::sessions::bridge::forget(&crate::paths::get().bridge(), &conversation);
+        }
         session.stop();
     }
     // Nothing of it comes back at the next launch.

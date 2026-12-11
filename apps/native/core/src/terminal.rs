@@ -1008,6 +1008,12 @@ impl Terminal {
         Some((agent, conversation.to_owned()))
     }
 
+    /// The conversation the app's bridge keeps a log of for this session (`Session::logged`).
+    pub fn logged(&self) -> Option<String> {
+        let state = self.shared.state.relock();
+        state.session.logged().map(str::to_owned)
+    }
+
     /// Says which conversation the agent was in at the last quit (`Session::was_in`).
     pub fn was_in(&self, conversation: &str) {
         self.shared.state.relock().session.was_in(conversation);

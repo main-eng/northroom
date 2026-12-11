@@ -20,6 +20,8 @@ const PICTURE_PIXELS: u32 = 2048;
 const IMAGE_MARGIN: f64 = 6.0;
 /// Corner radius of backgrounds, pictures and selected rows.
 const RADIUS: f64 = 6.0;
+/// What a block of code that shows a change to a file says its language is.
+const CHANGE: &str = "diff";
 
 /// The input to layout: the open page as last read.
 pub struct Sheet<'a> {
@@ -203,6 +205,30 @@ fn fill(frame: Frame, radius: f64, token: Token, opacity: f64) -> Mark {
             opacity,
         },
     }
+}
+
+/// The colour of one line of a change to a file: taken out, put in, or as it was.
+fn change_color(line: &str) -> Token {
+    match line.as_bytes().first() {
+        Some(b'+') => Token::StatusSuccess,
+        Some(b'-') => Token::Destructive,
+        _ => Token::Foreground,
+    }
+}
+
+/// A change to a file as runs: each stretch of lines of one colour is one run, its line ends
+/// with it.
+fn change_runs(source: &str, font: Font) -> Vec<Run> {
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let alike = |one: &&str, next: &&str| change_color(one) == change_color(next);
+    let stretches = lines.chunk_by(alike);
+    let runs: Vec<Run> = stretches
+        .flat_map(|stretch| plain(&stretch.concat(), font, change_color(stretch[0])))
+        .collect();
+    if runs.is_empty() {
+        return plain(source, font, Token::Foreground);
+    }
+    runs
 }
 
 /// Text in one font, colour and line height, wrapped to `width`.
@@ -651,9 +677,10 @@ impl PageWriter<'_, '_, '_, '_> {
                 self.put_list_item(index, segments, &block.kind, *indent, sheet.numbers[index]);
             }
             BlockKind::Quote { .. } => self.put_quote(index, segments),
-            BlockKind::Code { text: source, .. } | BlockKind::Html { text: source } => {
-                self.put_code(index, source);
+            BlockKind::Code { language, text } => {
+                self.put_code(index, text, language.as_deref());
             }
+            BlockKind::Html { text } => self.put_code(index, text, None),
             BlockKind::Divider => self.put_divider(block_top),
             BlockKind::Table { rows, .. } => self.put_table(index, rows),
             BlockKind::Media { caption, .. } => {
@@ -794,18 +821,17 @@ impl PageWriter<'_, '_, '_, '_> {
     }
 
     /// The source in monospace, 12 pt inside its background above and below and 16 pt in, on as
-    /// many 20.15 pt lines as it needs.
-    fn put_code(&mut self, index: usize, source: &str) {
+    /// many 20.15 pt lines as it needs. A change to a file has its lines in the colours of
+    /// what they do (`change_runs`).
+    fn put_code(&mut self, index: usize, source: &str, language: Option<&str>) {
         let (side, column, y) = (self.side, self.column, self.y);
         let font = Font::mono(13.0);
-        let words = set(
-            side + 16.0,
-            y + 12.0,
-            column - 32.0,
-            20.15,
-            font,
-            plain(source, font, Token::Foreground),
-        );
+        let runs = if language == Some(CHANGE) {
+            change_runs(source, font)
+        } else {
+            plain(source, font, Token::Foreground)
+        };
+        let words = set(side + 16.0, y + 12.0, column - 32.0, 20.15, font, runs);
         let lines = if source.is_empty() {
             0
         } else {
@@ -1697,6 +1723,38 @@ mod tests {
         );
         assert!((slot.frame.height - 40.3).abs() < 1e-9);
         assert!((code.height - (2.0 + 40.3 + 24.0 + 2.0)).abs() < 1e-9);
+        // A change to a file: what is taken out and put in is in the colour of each, a
+        // stretch of lines to a run, and takes the room the same lines take plain.
+        let colors = |markdown: &str| -> Vec<(String, Token)> {
+            let laid = layout(markdown);
+            let runs = laid.marks.iter().filter_map(|(mark, _, _)| match mark {
+                Mark::PageWords(words) if words.line_font == Font::mono(13.0) => Some(&words.runs),
+                _ => None,
+            });
+            let said = |run: &Run| match run {
+                Run::Words { text, style } => Some((text.clone(), style.color)),
+                Run::Space { .. } => None,
+            };
+            runs.flatten().filter_map(said).collect()
+        };
+        assert_eq!(
+            colors("```diff\n same\n-old\n-older\n+new\n same\n```\n"),
+            [
+                (" same\n".to_owned(), Token::Foreground),
+                ("-old\n-older\n".to_owned(), Token::Destructive),
+                ("+new\n".to_owned(), Token::StatusSuccess),
+                (" same".to_owned(), Token::Foreground),
+            ]
+        );
+        assert_eq!(
+            colors("```\n-old\n+new\n```\n"),
+            [("-old\n+new".to_owned(), Token::Foreground)]
+        );
+        let (plain, change) = (
+            layout("```\n-old\n+new\n```\n"),
+            layout("```diff\n-old\n+new\n```\n"),
+        );
+        assert_eq!(plain.blocks[0].frame, change.blocks[0].frame);
         let divider = laid.blocks[2].frame;
         assert_eq!(divider.height, 21.0);
         assert!(laid.marks.iter().any(|(mark, _, _)| *mark

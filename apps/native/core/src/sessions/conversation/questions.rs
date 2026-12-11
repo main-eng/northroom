@@ -6,7 +6,7 @@
 //! question has one.
 
 use super::commands::Listed;
-use crate::sessions::history::{Question, Typed};
+use crate::sessions::history::{Question, Takes, Typed};
 use crate::strings;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -63,11 +63,26 @@ fn word(key: strings::Key) -> String {
     strings::text(crate::ffi::interface_language(), key).to_owned()
 }
 
+/// `typed` as the answer it is to a field that takes what `takes` says. `None` when it is
+/// no answer to it: nothing, or words where a number is asked for.
+fn in_words(takes: Takes, typed: &str) -> Option<Value> {
+    match takes {
+        _ if typed.is_empty() => None,
+        Takes::Words => Some(Value::from(typed)),
+        Takes::Number => {
+            let number = typed
+                .parse::<f64>()
+                .ok()
+                .filter(|number| number.is_finite());
+            number.map(Value::from)
+        }
+        Takes::Whole => typed.parse::<i64>().ok().map(Value::from),
+    }
+}
+
 /// Whether `typed` answers a question that takes words as `takes` says.
 fn answers_in_words(takes: Option<&Typed>, typed: &str) -> bool {
-    takes.is_some_and(|takes| {
-        !typed.is_empty() && (!takes.number || typed.parse::<f64>().is_ok_and(f64::is_finite))
-    })
+    takes.is_some_and(|typed_in| in_words(typed_in.takes, typed).is_some())
 }
 
 /// The rows under `question` while `typed` is in the message box; under no question, the
@@ -77,21 +92,25 @@ fn rows(question: Option<&Question>, typed: &str) -> Vec<Row> {
         return vec![Row::Done];
     };
     let own = answers_in_words(question.typed.as_ref(), typed).then_some(Row::Own);
-    if question.picks.is_empty() {
-        return own.into_iter().chain([Row::Skip]).collect();
-    }
     let offered = (0..question.picks.len()).map(Row::Offered);
-    let done = question.many.then_some(Row::Done);
-    offered.chain(own).chain(done).collect()
-}
-
-/// `typed` as the answer it is to a question that takes words as `takes` says.
-fn in_words(takes: &Typed, typed: &str) -> Value {
-    let number = typed.parse::<f64>().ok().filter(|_| takes.number);
-    number.map_or_else(|| Value::from(typed), Value::from)
+    // One answer in words is given by its row; any number of answers end with a row.
+    let last = match (question.many, question.picks.is_empty()) {
+        (true, _) => Some(Row::Done),
+        (false, true) => Some(Row::Skip),
+        (false, false) => None,
+    };
+    offered.chain(own).chain(last).collect()
 }
 
 impl Answering {
+    /// Lets go of the answers kept unless they are to `request`, which the agent asks now:
+    /// a request it took back or had answered may be numbered as its next one is.
+    pub fn keep_only_for(&mut self, request: Option<&Value>) {
+        if self.request.as_ref() != request {
+            *self = Self::default();
+        }
+    }
+
     /// Takes up the questions of `request`, from the first, unless they are the ones being
     /// answered.
     fn take_up(&mut self, request: &Value) {
@@ -217,15 +236,14 @@ impl Answering {
             }
             Row::Skip => false,
         };
-        let takes = question
+        let said = question
             .typed
             .as_ref()
-            .filter(|takes| own && answers_in_words(Some(takes), typed));
-        if let Some(takes) = takes {
-            self.answers
-                .insert(takes.field.clone(), in_words(takes, typed));
-        }
-        takes.is_some()
+            .filter(|_| own)
+            .and_then(|takes| Some((takes.field.clone(), in_words(takes.takes, typed)?)));
+        let in_words = said.is_some();
+        self.answers.extend(said);
+        in_words
     }
 
     /// The question asked is answered: the next of `count` is asked, or the answers are sent.
@@ -261,7 +279,7 @@ mod tests {
     fn own(field: &str) -> Option<Typed> {
         Some(Typed {
             field: field.to_owned(),
-            number: false,
+            takes: Takes::Words,
         })
     }
 
@@ -371,17 +389,21 @@ mod tests {
 
     #[test]
     fn a_question_with_no_answers_offered_is_answered_in_words_or_passed_over() {
-        let asks = |field: &str, number: bool| Question {
+        let asks = |field: &str, takes: Takes| Question {
             field: field.to_owned(),
             text: format!("Your {field}?"),
             picks: Vec::new(),
             many: false,
             typed: Some(Typed {
                 field: field.to_owned(),
-                number,
+                takes,
             }),
         };
-        let questions = [asks("name", false), asks("age", true), asks("town", false)];
+        let questions = [
+            asks("name", Takes::Words),
+            asks("age", Takes::Whole),
+            asks("town", Takes::Words),
+        ];
         let request = json!("r");
         let mut answering = Answering::default();
         assert_eq!(names(&answering.listed(&request, &questions, "")), ["Skip"]);
@@ -393,11 +415,13 @@ mod tests {
             answering.pick(&request, &questions, 0, "Ada"),
             Picked::Next { in_words: true }
         );
-        // A number is asked for: words that are none are no answer.
-        assert_eq!(
-            names(&answering.listed(&request, &questions, "old")),
-            ["Skip"]
-        );
+        // A whole number is asked for: words, and a number that is not whole, are no answer.
+        for none in ["old", "3.5"] {
+            assert_eq!(
+                names(&answering.listed(&request, &questions, none)),
+                ["Skip"]
+            );
+        }
         assert_eq!(
             answering.pick(&request, &questions, 0, "36"),
             Picked::Next { in_words: true }
@@ -405,10 +429,45 @@ mod tests {
         assert_eq!(
             answering.pick(&request, &questions, 0, ""),
             Picked::Done {
-                answers: json!({ "name": "Ada", "age": 36.0 }),
+                answers: json!({ "name": "Ada", "age": 36 }),
                 in_words: false,
             }
         );
+
+        // A number that need not be whole is sent as it was typed.
+        let part = [asks("share", Takes::Number)];
+        let mut answering = Answering::default();
+        assert_eq!(
+            answering.pick(&request, &part, 0, "0.5"),
+            Picked::Done {
+                answers: json!({ "share": 0.5 }),
+                in_words: true,
+            }
+        );
+
+        // Any number of answers with none offered: the person's own, ticked, then the row
+        // that ends it.
+        let many = [Question {
+            many: true,
+            ..asks("guests", Takes::Words)
+        }];
+        let mut answering = Answering::default();
+        assert_eq!(names(&answering.listed(&request, &many, "")), ["Done"]);
+        assert_eq!(answering.pick(&request, &many, 0, "Ada"), Picked::Ticked);
+        assert_eq!(
+            answering.pick(&request, &many, 1, "Ada"),
+            Picked::Done {
+                answers: json!({ "guests": "Ada" }),
+                in_words: true,
+            }
+        );
+        // Sent, they are asked no more; until the agent asks nothing, after which a request
+        // of the same number is another.
+        assert_eq!(answering.listed(&request, &many, ""), None);
+        answering.keep_only_for(Some(&request));
+        assert_eq!(answering.listed(&request, &many, ""), None);
+        answering.keep_only_for(None);
+        assert!(answering.listed(&request, &many, "").is_some());
 
         // Nothing to ask is one row that sends no answers.
         let mut answering = Answering::default();

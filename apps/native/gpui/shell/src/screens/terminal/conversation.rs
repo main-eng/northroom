@@ -301,6 +301,8 @@ impl Shown {
         };
         let (width, height) = extent(bounds);
         let wanted = self.scroller.long_offset();
+        // The list is found first: what the agent asks takes its room from the conversation.
+        let list = self.commands(number, screen, cx);
         let shown = conversation_shown(number, (width, height), wanted);
         self.shows = shown.is_some();
         let Some(shown) = shown else {
@@ -326,7 +328,7 @@ impl Shown {
         }
         self.scroller.paint_bar(window, bounds, moment);
         self.paint_attached(number, screen, corner, window, cx);
-        self.paint_commands(number, screen, corner, window, cx);
+        self.paint_commands(list, screen, corner, window, cx);
         let pointer = if self.presses {
             CursorStyle::PointingHand
         } else {
@@ -608,20 +610,21 @@ impl Shown {
         (self.lit, self.first, self.dismissed) = (0, 0, false);
     }
 
-    /// Draws the list of the agent's commands that what is typed in the message box could
+    /// Draws the `list` of the agent's commands that what is typed in the message box could
     /// be, over the box of the screen at `screen`, its marks from `corner`; and keeps where
     /// its rows are.
     fn paint_commands(
         &mut self,
-        number: u64,
+        list: Option<Commands>,
         screen: Bounds<Pixels>,
         corner: Point<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let list = self.commands(number, screen, cx);
         self.listed.clear();
         let Some(list) = list else {
+            // What the agent asks next is listed from its first choice again.
+            self.asked = false;
             return;
         };
         (self.lit, self.first) = (list.lit, list.first);

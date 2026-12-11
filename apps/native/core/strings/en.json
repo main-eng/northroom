@@ -235,6 +235,8 @@
   "sessions_agent_picked": "✓ {name}",
   "sessions_agent_picks_done": "Done",
   "sessions_agent_signing_in": "Signing in with {name}…",
+  "sessions_agent_show_all": "Show all",
+  "sessions_agent_show_less": "Show less",
   "sessions_agent_skip": "Skip",
   "sessions_agent_thought": "Thought",
   "sessions_agent_yes": "Yes",

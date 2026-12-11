@@ -23,6 +23,13 @@ const STEP: (f64, f64) = (13.0, 20.0);
 const ASKED_SHARE: f64 = 0.8;
 const ASKED_IN: (f64, f64) = (12.0, 8.0);
 const ASKED_RADIUS: f64 = 14.0;
+/// What the person said at more length than `ASKED_WHOLE_MOST` bytes shows only its first
+/// `ASKED_FOLDED`, until a press on the line under it shows it all: something pasted in can
+/// be a hundred screens long, and all of it would be set and drawn to show the first.
+const ASKED_WHOLE_MOST: usize = 1600;
+const ASKED_FOLDED: usize = 800;
+/// The room between what was said and the line under it that shows it all, or less again.
+const ASKED_MORE_OVER: f64 = 4.0;
 /// The room under what was asked or said, and under steps.
 const UNDER: f64 = 16.0;
 const UNDER_STEPS: f64 = 10.0;
@@ -81,7 +88,8 @@ pub struct Stepped {
 /// How the steps of what an agent did show.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Opened {
-    /// Each step has its line, where one line stands for them all otherwise.
+    /// Each step has its line, where one line stands for them all otherwise. For what the
+    /// person said at length: all of it shows, not only how it begins.
     pub listed: bool,
     /// The steps that hold more than their line, by their place: what one holds (Markdown)
     /// while that shows under it, nothing while it is put away.
@@ -107,7 +115,7 @@ pub fn lay_out(
     measure: &mut Measure,
 ) -> Laid {
     match part {
-        Part::You { text } => asked(text, width, measure),
+        Part::You { text } => asked(text, opened.listed, (width, language), measure),
         Part::Said { text } => said(text, width, language, measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
     }
@@ -122,9 +130,26 @@ fn frame(x: f64, y: f64, width: f64, height: f64) -> Frame {
     }
 }
 
+/// How `text` the person said at length begins: its first `ASKED_FOLDED` bytes, ended at a
+/// whole word where one ends near there.
+fn beginning(text: &str) -> String {
+    let mut end = ASKED_FOLDED;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let begins = &text[..end];
+    let word = begins.rfind(char::is_whitespace);
+    let whole = word.filter(|word| end - word < ASKED_FOLDED / 8);
+    format!("{}…", begins[..whole.unwrap_or(end)].trim_end())
+}
+
 /// What the person asked, as they typed it: in a bubble as wide as its longest line, at the
-/// column's right.
-fn asked(text: &str, width: f64, measure: &mut Measure) -> Laid {
+/// column's right. Said at length, it is how it begins unless it shows `whole`, over a line
+/// a press on changes that.
+fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
+    let folds = text.len() > ASKED_WHOLE_MOST;
+    let begins = (folds && !whole).then(|| beginning(text));
+    let text = begins.as_deref().unwrap_or(text);
     let (size, line) = BODY;
     let (side, above) = ASKED_IN;
     let font = Font::sans(size, Font::REGULAR);
@@ -157,11 +182,25 @@ fn asked(text: &str, width: f64, measure: &mut Measure) -> Laid {
         ink: Ink::of(Token::Muted),
     };
     let bounds = frame(words.x, words.top, words.width, height);
+    let mut marks = vec![(ground, bubble), (Mark::PageWords(words), bounds)];
+    let mut height = bubble.height;
+    if folds {
+        let key = if whole {
+            strings::key::SESSIONS_AGENT_SHOW_LESS
+        } else {
+            strings::key::SESSIONS_AGENT_SHOW_ALL
+        };
+        // Under the bubble, from where its words begin.
+        let more = strings::text(language, key).to_owned();
+        let top = height + ASKED_MORE_OVER;
+        marks.push(step_line(more, (bounds.x, top), bounds.width));
+        height = top + STEP.1;
+    }
     Laid {
-        marks: vec![(ground, bubble), (Mark::PageWords(words), bounds)],
+        marks,
         links: Vec::new(),
         steps: Vec::new(),
-        height: bubble.height + UNDER,
+        height: height + UNDER,
     }
 }
 
@@ -255,19 +294,19 @@ fn at_rest(layout: Layout) -> (Vec<(Mark, Frame)>, Vec<Linked>) {
     (marks, links)
 }
 
-/// A step's line, its top at `top`. One too long for the column is cut.
-fn step_line(text: String, top: f64, width: f64) -> (Mark, Frame) {
+/// A step's line, its corner at (`x`, `top`). One too long for its `width` is cut.
+fn step_line(text: String, (x, top): (f64, f64), width: f64) -> (Mark, Frame) {
     let (size, line) = STEP;
     let mark = Mark::Line {
         text,
         font: Font::sans(size, Font::REGULAR),
         color: Token::MutedForeground.into(),
-        x: 0.0,
+        x,
         top,
         line_height: line,
         max_width: width,
     };
-    (mark, frame(0.0, top, width, line))
+    (mark, frame(x, top, width, line))
 }
 
 /// What the agent did: one line that counts the steps and names the last; or, listed or
@@ -283,7 +322,7 @@ fn did(
     let line = STEP.1;
     if !opened.listed && steps.len() > 1 {
         return Laid {
-            marks: vec![step_line(folded(steps, language), 0.0, width)],
+            marks: vec![step_line(folded(steps, language), (0.0, 0.0), width)],
             links: Vec::new(),
             steps: Vec::new(),
             height: line + UNDER_STEPS,
@@ -298,7 +337,7 @@ fn did(
             mark: marks.len(),
             holds: holds.is_some(),
         });
-        marks.push(step_line(text.clone(), top, width));
+        marks.push(step_line(text.clone(), (0.0, top), width));
         top += line;
         if let Some(Some(held)) = holds {
             let under = (HELD_SIDE, top + HELD_OVER);
@@ -474,6 +513,50 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn what_the_person_said_at_length_shows_how_it_begins_until_it_is_opened() {
+        let lines = |laid: &Laid| -> Vec<String> {
+            let line = |(mark, _): &(Mark, Frame)| match mark {
+                Mark::Line { text, .. } => Some(text.clone()),
+                _ => None,
+            };
+            laid.marks.iter().filter_map(line).collect()
+        };
+        let words = |laid: &Laid| -> usize {
+            let length = |run: &Run| match run {
+                Run::Words { text, .. } => text.len(),
+                Run::Space { .. } => 0,
+            };
+            let runs = words_of(laid).into_iter().flat_map(|words| &words.runs);
+            runs.map(length).sum()
+        };
+        let short = Part::You {
+            text: "word ".repeat(ASKED_WHOLE_MOST / 5),
+        };
+        let long = Part::You {
+            text: "wörd ".repeat(ASKED_WHOLE_MOST),
+        };
+        let shown = |part: &Part, whole: bool| {
+            lay_out(part, &Opened::plainly(whole), 700.0, "en", &mut measure)
+        };
+        // Short enough, it is all there and nothing folds.
+        assert!(lines(&shown(&short, false)).is_empty());
+        // At length: how it begins, ended at a whole word, over the line that shows it all.
+        let folded = shown(&long, false);
+        assert_eq!(lines(&folded), ["Show all"]);
+        assert!(words(&folded) <= ASKED_FOLDED + '…'.len_utf8());
+        assert!(words(&folded) > ASKED_FOLDED / 2);
+        let whole = shown(&long, true);
+        assert_eq!(lines(&whole), ["Show less"]);
+        assert!(words(&whole) > ASKED_WHOLE_MOST * 5);
+        assert!(whole.height > folded.height * 4.0);
+        // The line is under the bubble, inside the part.
+        let (_, line) = folded.marks.last().expect("the line");
+        let (_, bubble) = folded.marks[0];
+        assert!(line.y >= bubble.y + bubble.height);
+        assert!(line.y + line.height <= folded.height);
     }
 
     #[test]

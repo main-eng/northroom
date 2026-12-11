@@ -853,6 +853,13 @@ impl Session {
         !self.ended && crate::terminal::agent::Agent::runs_bridge(&self.launched.arguments)
     }
 
+    /// The conversation the app's bridge keeps a log of for this session, whether or not
+    /// its agent still runs. `None` for a session the bridge does not run.
+    pub fn logged(&self) -> Option<&str> {
+        let bridged = crate::terminal::agent::Agent::runs_bridge(&self.launched.arguments);
+        self.conversation.as_deref().filter(|_| bridged)
+    }
+
     /// The conversation the agent opened since this was last asked, once: the moment to see
     /// whether another session already holds it (`sessions::ffi::merge_reopened`).
     pub fn take_opened(&mut self) -> Option<String> {

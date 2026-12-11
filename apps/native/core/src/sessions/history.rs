@@ -131,6 +131,8 @@ pub struct Setting {
 pub struct Choice {
     pub id: String,
     pub name: String,
+    /// Whether picking it gives the leave asked for this once, and no more than that.
+    pub allows_once: bool,
 }
 
 /// One answer the agent offers to a question: what it stands for in the answer, and its
@@ -142,12 +144,21 @@ pub struct Pick {
     pub about: String,
 }
 
-/// Where the person's own words answer a question: the field they go in, and whether what
-/// it takes is a number.
+/// What a field that is answered in the person's own words takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    Words,
+    /// A number, whole or not.
+    Number,
+    /// A whole number.
+    Whole,
+}
+
+/// Where the person's own words answer a question: the field they go in, and what it takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Typed {
     pub field: String,
-    pub number: bool,
+    pub takes: Takes,
 }
 
 /// One question of those an agent asks together.
@@ -183,6 +194,17 @@ pub struct Ask {
     pub wants: Wants,
     /// The step it asks leave for, by its part and its place among the part's steps.
     pub step: Option<(usize, usize)>,
+}
+
+impl Ask {
+    /// The choice that gives the leave asked for this once and no more, where the agent
+    /// gives one: what a plain yes means. None for questions, which a yes does not answer.
+    pub fn allowing_once(&self) -> Option<&Choice> {
+        match &self.wants {
+            Wants::Leave(choices) => choices.iter().find(|choice| choice.allows_once),
+            Wants::Answers(_) => None,
+        }
+    }
 }
 
 /// What a step holds besides its line: what the agent gave the tool, and what came of it,
@@ -233,9 +255,11 @@ struct Held {
     again: Option<serde_json::Value>,
     /// What the steps that hold more than their line hold, by part and step.
     holds: BTreeMap<(usize, usize), HeldStep>,
-    /// The parts changed after they were first read, in the order they were: a step named
-    /// anew or given more to hold, a list of what is to do ticked off.
-    changed: Vec<usize>,
+    /// The parts changed after they were first read (a step named anew or given more to
+    /// hold, a list of what is to do ticked off), each with the number of the change that
+    /// last did, of the `changes` there have been.
+    changed: BTreeMap<usize, u64>,
+    changes: u64,
     /// The step that is the agent thinking, while it still is.
     thinks: Option<(usize, usize)>,
     /// The part that lists what the agent is to do in this turn.
@@ -358,9 +382,15 @@ impl Reading {
 
     /// The parts changed after they were first read, since `seen` such changes were told:
     /// those, and how many changes there have been.
-    pub fn changed_since(&self, seen: usize) -> (&[usize], usize) {
-        let changed = &self.held.changed;
-        (changed.get(seen..).unwrap_or(&[]), changed.len())
+    pub fn changed_since(&self, seen: u64) -> (Vec<usize>, u64) {
+        let Held {
+            changed, changes, ..
+        } = &self.held;
+        if *changes == seen {
+            return (Vec::new(), seen);
+        }
+        let since = changed.iter().filter(|(_, change)| **change > seen);
+        (since.map(|(part, _)| *part).collect(), *changes)
     }
 }
 

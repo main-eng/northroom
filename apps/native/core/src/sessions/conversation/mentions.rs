@@ -13,27 +13,53 @@ pub const BEGINS: char = '@';
 const QUOTE: char = '"';
 /// The most files and folders listed.
 const LISTED_MOST: usize = 50;
+/// The most of a folder that is read to list from.
+const ENTRIES_MOST: usize = 10_000;
 
 /// What is being typed of a file's name at the end of `typed`: where its mark is, and its
 /// path so far. `None` when what `typed` ends with is no file's name being typed: the mark
-/// begins one only at the start or after a space, a path in quotes ends with its closing
-/// quote, and one without ends at a space.
+/// begins one only at the start of a word, a path in quotes ends with its closing quote, and
+/// one without ends at a space.
 pub fn being_typed(typed: &str) -> Option<(usize, &str)> {
-    let at = typed.rfind(BEGINS)?;
-    let begins = typed[..at]
+    // A quote opened and not closed holds the path, spaces and all.
+    let open = (typed.matches(QUOTE).count() % 2 == 1)
+        .then(|| typed.rfind(QUOTE))
+        .flatten();
+    let Some(quote) = open else {
+        let space = typed
+            .char_indices()
+            .rev()
+            .find(|(_, letter)| letter.is_whitespace());
+        let word = space.map_or(0, |(at, space)| at + space.len_utf8());
+        return typed[word..].strip_prefix(BEGINS).map(|path| (word, path));
+    };
+    let at = quote.checked_sub(BEGINS.len_utf8())?;
+    let begins_a_word = typed[..at]
         .chars()
         .next_back()
         .is_none_or(char::is_whitespace);
-    let after = &typed[at + BEGINS.len_utf8()..];
-    let path = match after.strip_prefix(QUOTE) {
-        Some(quoted) => (!quoted.contains(QUOTE)).then_some(quoted),
-        None => (!after.contains(char::is_whitespace)).then_some(after),
-    };
-    path.filter(|_| begins).map(|path| (at, path))
+    let path = &typed[quote + QUOTE.len_utf8()..];
+    (typed[at..].starts_with(BEGINS) && begins_a_word).then_some((at, path))
 }
 
-/// One file or folder in a folder: its name, and whether it is a folder.
-pub type Entry = (String, bool);
+/// One file or folder in a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// Its name in small letters, which it is matched and put in order by.
+    small: String,
+    pub is_folder: bool,
+}
+
+impl Entry {
+    pub fn named(name: &str, is_folder: bool) -> Self {
+        Self {
+            name: name.to_owned(),
+            small: name.to_lowercase(),
+            is_folder,
+        }
+    }
+}
 
 /// The folder whose files the `path` being typed is among, under the session's `folder`,
 /// and the start of a name typed after it.
@@ -46,50 +72,53 @@ pub fn among<'a>(folder: &Path, path: &'a str) -> (PathBuf, &'a str) {
 }
 
 /// The files and folders in `folder`, by name: folders and files together, as a person
-/// lists them, whatever case their names are in. None for a folder that can't be read.
+/// lists them, whatever case their names are in. The first `ENTRIES_MOST` the system gives
+/// of a folder with more; none for a folder that can't be read. A name that can't be written
+/// in a path as it is said to an agent (one with a quote in it, or not text) is left out.
 pub fn entries(folder: &Path) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
     let mut entries: Vec<Entry> = read
         .filter_map(Result::ok)
-        .map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // A link to a folder is a folder to list.
-            (name, entry.path().is_dir())
+        .take(ENTRIES_MOST)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let kind = entry.file_type().ok()?;
+            // A link to a folder is a folder to list; only a link costs a look at where
+            // it leads.
+            let is_folder = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
+            (!name.contains(QUOTE)).then(|| Entry::named(&name, is_folder))
         })
         .collect();
-    entries.sort_by_key(|(name, _)| name.to_lowercase());
+    entries.sort_by(|one, other| one.small.cmp(&other.small));
     entries
 }
 
 /// The rows for the `path` being typed, of the `entries` of the folder it is among: those
-/// whose names begin as its last part does, then those that hold it. A name that begins
-/// with a dot is listed only once a dot is typed. Each row is called by what picking it
-/// types in place of what was typed from the mark on; a folder's row leaves its path open
-/// for what is in it.
+/// whose names begin as its last part does, then those that hold it, `LISTED_MOST` at most.
+/// A name that begins with a dot is listed only once a dot is typed. Each row is called by
+/// what picking it types in place of what was typed from the mark on; a folder's row leaves
+/// its path open for what is in it.
 pub fn matching(entries: &[Entry], path: &str) -> Vec<Listed> {
     let (inside, typed) = path
         .rsplit_once('/')
         .map_or(("", path), |(inside, name)| (&path[..=inside.len()], name));
     let typed = typed.to_lowercase();
     let hidden = typed.starts_with('.');
-    let (mut begin, mut hold) = (Vec::new(), Vec::new());
-    for (name, is_folder) in entries {
-        let lower = name.to_lowercase();
-        if lower.starts_with('.') != hidden {
-            continue;
-        }
-        let row = || row(&format!("{inside}{name}"), *is_folder);
-        if lower.starts_with(&typed) {
-            begin.push(row());
-        } else if lower.contains(&typed) {
-            hold.push(row());
-        }
-    }
-    begin.append(&mut hold);
-    begin.truncate(LISTED_MOST);
+    let listed = || {
+        entries
+            .iter()
+            .filter(|entry| entry.small.starts_with('.') == hidden)
+    };
+    let begin = listed().filter(|entry| entry.small.starts_with(&typed));
+    let hold =
+        listed().filter(|entry| !entry.small.starts_with(&typed) && entry.small.contains(&typed));
     begin
+        .chain(hold)
+        .take(LISTED_MOST)
+        .map(|entry| row(&format!("{inside}{}", entry.name), entry.is_folder))
+        .collect()
 }
 
 /// The row of the file or folder at `path` from the session's folder.
@@ -122,13 +151,23 @@ mod tests {
         assert_eq!(being_typed("see @src/ma"), Some((4, "src/ma")));
         assert_eq!(being_typed("see @\"My notes/to"), Some((4, "My notes/to")));
         assert_eq!(being_typed("a @one and @tw"), Some((11, "tw")));
+        // A mark inside the path is part of it.
+        assert_eq!(
+            being_typed("see @node_modules/@types/no"),
+            Some((4, "node_modules/@types/no"))
+        );
+        assert_eq!(being_typed("@\"a dir/icon@2x"), Some((0, "a dir/icon@2x")));
+        assert_eq!(being_typed("é @ü"), Some((3, "ü")));
         for none in [
             "",
             "see src/ma",
             "mail@example.com",
             "see @src/main.rs now",
+            "see @src/main.rs ",
             "see @\"My notes/to do.md\"",
             "see @\"My notes/to do.md\" now",
+            "he said \"see @src",
+            "x@\"My notes/to",
         ] {
             assert_eq!(being_typed(none), None, "{none}");
         }
@@ -139,7 +178,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let inside = folder.path().join("My notes");
         std::fs::create_dir_all(inside.join("old")).expect("folders");
-        for name in ["To do.md", "plan.md", ".hidden"] {
+        for name in ["To do.md", "plan.md", ".hidden", "a \"quoted\".md"] {
             std::fs::write(inside.join(name), "").expect("file");
         }
         std::fs::write(folder.path().join("Notes.txt"), "").expect("file");
@@ -150,8 +189,8 @@ mod tests {
         assert_eq!(
             top,
             [
-                ("My notes".to_owned(), true),
-                ("Notes.txt".to_owned(), false)
+                Entry::named("My notes", true),
+                Entry::named("Notes.txt", false)
             ]
         );
         // Those that begin as typed come first; a folder is left open, in quotes when its
@@ -169,7 +208,8 @@ mod tests {
             ]
         );
 
-        // Inside the folder: its files by name, hidden ones once a dot is typed.
+        // Inside the folder: its files by name, hidden ones once a dot is typed, and none
+        // whose name can't be said.
         let (among_inside, name) = among(folder.path(), "My notes/");
         assert_eq!((among_inside.as_path(), name), (inside.as_path(), ""));
         let within = entries(&among_inside);
@@ -191,5 +231,20 @@ mod tests {
         assert!(entries(&among(folder.path(), "nowhere/x").0).is_empty());
         // A path from the root is among the root's folders.
         assert_eq!(among(folder.path(), "/us").0, Path::new("/"));
+    }
+
+    #[test]
+    fn no_more_is_listed_than_the_list_holds() {
+        let many: Vec<Entry> = (0..LISTED_MOST * 3)
+            .map(|at| Entry::named(&format!("file-{at:04}.md"), false))
+            .collect();
+        let rows = matching(&many, "");
+        assert_eq!(rows.len(), LISTED_MOST);
+        assert_eq!(rows[0].name, "file-0000.md");
+        // Those that begin as typed are before those that only hold it.
+        let rows = matching(&many, "01");
+        assert_eq!(rows[0].name, "file-0001.md");
+        let rows = matching(&many, "file-014");
+        assert_eq!(rows.len(), 10);
     }
 }
