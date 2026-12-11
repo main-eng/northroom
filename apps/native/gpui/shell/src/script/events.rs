@@ -6,9 +6,9 @@
 
 use super::{Answer, Handler, Pointer, Route, Step, Table, workspace};
 use gpui::{
-    App, Bounds, ExternalPaths, FileDropEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, PlatformInput, Point, ScrollDelta,
-    ScrollEvent, TouchPhase, Window, WindowAppearance, point,
+    App, Bounds, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, TouchPhase, Window, WindowAppearance, point,
 };
 use kit::core::c;
 use kit::nr::*;
@@ -275,7 +275,8 @@ fn pinch(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) 
     Answer::Done
 }
 
-/// GPUI's keystroke for a core key, using `characters` when the key has no name.
+/// GPUI's keystroke for a core key, using `characters` when the key has no name. The space
+/// bar is named and types its space, as GPUI reads a real press of it.
 fn keystroke(key: NrKey, characters: &str, held: Modifiers) -> Keystroke {
     let typed =
         (!held.platform && !held.control && !characters.is_empty()).then(|| characters.to_owned());
@@ -284,6 +285,11 @@ fn keystroke(key: NrKey, characters: &str, held: Modifiers) -> Keystroke {
             modifiers: held,
             key: name,
             key_char: None,
+        },
+        None if characters == " " => Keystroke {
+            modifiers: held,
+            key: "space".to_owned(),
+            key_char: typed,
         },
         None => Keystroke {
             modifiers: held,
@@ -307,12 +313,14 @@ fn press_key(key: NrKey, characters: &str, held: Modifiers, window: &mut Window,
     if page_has_keys(window, cx) && posted(window) {
         return;
     }
-    if !window.dispatch_keystroke(keystroke(key, characters, held), cx)
-        && (held.platform || held.control)
-    {
+    let keystroke = keystroke(key, characters, held);
+    if !window.dispatch_keystroke(keystroke.clone(), cx) && (held.platform || held.control) {
         #[cfg(target_os = "macos")]
         posted(window);
+        return;
     }
+    // The key comes up again, for what follows how long it was held (the microphone's key).
+    window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
 }
 
 /// Whether the open file is a live page whose screen has GPUI focus and whose view has
