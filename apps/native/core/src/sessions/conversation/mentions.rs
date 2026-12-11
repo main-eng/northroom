@@ -240,8 +240,9 @@ mod tests {
         assert_eq!(names("My notes/."), ["@\"My notes/.hidden\""]);
         // A folder that is not there lists nothing.
         assert!(entries(&among(folder.path(), "nowhere/x").0).is_empty());
-        // A path from the root is among the root's folders.
-        assert_eq!(among(folder.path(), "/us").0, Path::new("/"));
+        // A path from the root is among the root's folders: `/`, or the drive's on Windows.
+        let root = among(folder.path(), "/us").0;
+        assert!(root.has_root() && root.parent().is_none(), "{root:?}");
     }
 
     #[test]
