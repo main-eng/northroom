@@ -292,6 +292,9 @@ fn open_window(attendance: Attendance, cx: &mut App) -> WindowHandle<workspace::
     let _ = handle.update(cx, |_, window, _| {
         platform::report_accessibility_focus(window)
     });
+    // Take a screenshot's thumbnail and other promised files as dropped files.
+    #[cfg(target_os = "macos")]
+    let _ = handle.update(cx, |_, window, _| platform::accept_promised_files(window));
     handle
 }
 

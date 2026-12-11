@@ -30,6 +30,19 @@ unsafe impl objc2::encode::Encode for Size {
         objc2::encode::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+// SAFETY: Core Graphics' `CGPoint`, two doubles.
+unsafe impl objc2::encode::Encode for Point {
+    const ENCODING: objc2::encode::Encoding =
+        objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+}
+
 /// `paths` as an autoreleased `NSArray` of file `NSURL`s.
 pub fn file_urls(paths: &[std::path::PathBuf]) -> Id {
     // SAFETY: Foundation's array and URLs, built from autoreleased strings.
