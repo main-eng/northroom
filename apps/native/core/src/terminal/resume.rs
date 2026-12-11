@@ -201,11 +201,14 @@ fn bridged(conversation: &str, folder: Option<&str>, launched: &[String]) -> Opt
     let resumed = launched
         .iter()
         .position(|word| word == northroom_bridge::RESUMES);
+    // The bridge is the one beside the app as it runs now, where there is one: the app may be
+    // somewhere else than when the session started (an AppImage is, at every launch).
+    let own = crate::sessions::bridge::program().map(|own| own.to_string_lossy().into_owned());
     let mut words: Vec<String> = launched
         .iter()
         .enumerate()
         .filter(|(at, _)| resumed.is_none_or(|resumed| *at != resumed && *at != resumed + 1))
-        .map(|(_, word)| quoted(word))
+        .map(|(at, word)| quoted(own.as_ref().filter(|_| at == 0).unwrap_or(word)))
         .collect();
     words.extend([
         northroom_bridge::RESUMES.to_owned(),

@@ -76,16 +76,18 @@ impl Agent {
     }
 
     /// The agent's id in the registry of agents that speak the Agent Client Protocol, which
-    /// is what the app's bridge starts it by (ADR-0021).
-    pub fn bridged(self) -> &'static str {
+    /// is what the app's bridge starts it by (ADR-0021). `None` for an agent the bridge can't
+    /// start, whose session is its own terminal program: the registry lists Cursor's program
+    /// with no sum to check it against (2026-12-11), and the bridge runs none unchecked.
+    pub fn bridged(self) -> Option<&'static str> {
         match self {
-            Self::Claude => "claude-acp",
-            Self::Codex => "codex-acp",
-            Self::Cursor => "cursor",
-            Self::Antigravity => "antigravity-acp",
-            Self::OpenCode => "opencode",
-            Self::Gemini => "gemini",
-            Self::Grok => "grok-build",
+            Self::Claude => Some("claude-acp"),
+            Self::Codex => Some("codex-acp"),
+            Self::Cursor => None,
+            Self::Antigravity => Some("antigravity-acp"),
+            Self::OpenCode => Some("opencode"),
+            Self::Gemini => Some("gemini"),
+            Self::Grok => Some("grok-build"),
         }
     }
 
@@ -96,6 +98,7 @@ impl Agent {
         let name = started_name(arguments)?;
         if name == northroom_bridge::PROGRAM {
             let runs = arguments.get(1)?;
+            let runs = Some(runs.as_str());
             return Self::ALL.into_iter().find(|agent| agent.bridged() == runs);
         }
         Self::ALL

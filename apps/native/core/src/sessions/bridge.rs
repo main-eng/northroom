@@ -7,7 +7,7 @@ use crate::terminal::agent::Agent;
 use std::path::{Path, PathBuf};
 
 /// The bridge's program, when it is where the app's own is. Only macOS and Linux have one.
-fn program() -> Option<PathBuf> {
+pub(crate) fn program() -> Option<PathBuf> {
     if cfg!(not(unix)) {
         return None;
     }
@@ -27,7 +27,8 @@ pub fn through(command: &str) -> String {
 }
 
 /// The command that has the bridge at `program`, keeping its files in `keeps_in`, run the
-/// known agent that `command` starts with nothing added. `None` for any other command.
+/// known agent that `command` starts with nothing added. `None` for any other command, and
+/// for an agent the bridge can't start.
 fn bridged(command: &str, program: &Path, keeps_in: &Path) -> Option<String> {
     let plain = command.trim();
     let agent = Agent::ALL
@@ -36,7 +37,7 @@ fn bridged(command: &str, program: &Path, keeps_in: &Path) -> Option<String> {
     Some(format!(
         "{} {} {} {}",
         quoted(&program.to_string_lossy()),
-        agent.bridged(),
+        agent.bridged()?,
         northroom_bridge::KEEPS_IN,
         quoted(&keeps_in.to_string_lossy()),
     ))
@@ -84,6 +85,8 @@ mod tests {
         for command in ["claude --model opus", "aider", "", "cursor-agent"] {
             assert_eq!(through(command), None, "{command}");
         }
+        // Cursor's own program is not one the bridge can start: its session is a terminal.
+        assert_eq!(through("agent"), None);
     }
 
     #[test]
