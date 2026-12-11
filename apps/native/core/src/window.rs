@@ -27,7 +27,7 @@ pub const WINDOW_MIN_SIZE: (f64, f64) = (1024.0, 700.0);
 const INSET: f64 = 4.0;
 /// A row of the sessions list, as tall as the tree's rows, and the list's inset above its
 /// first row and below its last.
-pub const SESSION_ROW_HEIGHT: f64 = 28.0;
+pub const SESSION_ROW_HEIGHT: f64 = crate::list::ROW;
 /// How tall a heading of the sessions list is: its words alone, close over the rows they name.
 pub const SESSION_HEADING_HEIGHT: f64 = 20.0;
 pub const SESSIONS_INSET: f64 = 6.0;
@@ -312,14 +312,14 @@ mod tests {
         assert_eq!(sessions_list_height(rows(3), 758.0, Some(0.5)), 379.0);
         assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.5)), 379.0);
         // It holds at least one row and leaves the files room.
-        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.0)), 40.0);
+        assert_eq!(sessions_list_height(rows(40), 758.0, Some(0.0)), rows(1));
         assert_eq!(sessions_list_height(rows(1), 758.0, Some(1.0)), 638.0);
     }
 
     #[test]
     fn the_line_above_the_sessions_list_stays_where_it_is_let_go() {
         let tall = 758.0;
-        for dragged in [40.0, 100.5, 303.0, 500.0] {
+        for dragged in [rows(1), 100.5, 303.0, 500.0] {
             let share = sessions_share_dragged(dragged, tall);
             for listed in [rows(1), rows(3), rows(40)] {
                 assert_eq!(
@@ -330,7 +330,7 @@ mod tests {
         }
         // It stops at one row and short of the sidebar's top.
         let share = sessions_share_dragged(2.0, tall);
-        assert_eq!(sessions_list_height(rows(40), tall, Some(share)), 40.0);
+        assert_eq!(sessions_list_height(rows(40), tall, Some(share)), rows(1));
         let share = sessions_share_dragged(900.0, tall);
         assert_eq!(sessions_list_height(rows(3), tall, Some(share)), 638.0);
     }

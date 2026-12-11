@@ -216,8 +216,8 @@ mod tests {
         assert!(listed[0].entry.is_empty() && listed[0].ends.is_empty() && listed[0].quiet);
         // It says which sessions it is over, and is shorter than they are.
         assert_eq!((listed[0].activity, listed[2].activity), (4, 3));
-        assert_eq!((top_of(&listed, 1), top_of(&listed, 2)), (26.0, 54.0));
-        assert_eq!(height(&listed), 6.0 + 2.0 * 20.0 + 3.0 * 28.0 + 6.0);
+        assert_eq!((top_of(&listed, 1), top_of(&listed, 2)), (26.0, 56.0));
+        assert_eq!(height(&listed), 6.0 + 2.0 * 20.0 + 3.0 * 30.0 + 6.0);
     }
 
     #[test]
@@ -302,8 +302,8 @@ mod tests {
             ("far-session:k:s1", "")
         );
         assert_eq!((far.logo, far.quiet), ("codex", true));
-        assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 62.0));
-        assert_eq!((height(&listed), height(&[])), (116.0, 0.0));
+        assert_eq!((top_of(&listed, 0), top_of(&listed, 2)), (6.0, 66.0));
+        assert_eq!((height(&listed), height(&[])), (122.0, 0.0));
         // With nothing open the row that starts a session is still there.
         assert!(headed(vec![]).is_empty());
         assert_eq!(rows(Row::start("New session"), vec![], vec![]).len(), 1);

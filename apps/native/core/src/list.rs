@@ -130,10 +130,20 @@ pub struct RowLayout {
     pub placeholder: f64,
     /// Row height, which is also the row pitch and the hit height.
     pub height: f64,
+    /// The gap between one row's bar and the next (the selection's bar or the hover's), half
+    /// of it above the bar and half below: the bar is `height - gap` tall.
+    pub gap: f64,
 }
 
-/// Row height in the tree and in the sessions list.
-const ROW: f64 = 28.0;
+/// How tall a row's bar is in the tree and in the sessions list.
+const BAR: f64 = 28.0;
+
+/// The gap between one row's bar and the next, so a selected row and the row under the pointer
+/// next to it read as two.
+const GAP: f64 = 2.0;
+
+/// Row height in the tree and in the sessions list: a bar and the gap to the next.
+pub const ROW: f64 = BAR + GAP;
 
 /// Indent per level of folder nesting in the tree.
 const DEPTH_INDENT: f64 = 16.0;
@@ -150,6 +160,7 @@ pub fn list_row_layout(depth: u32) -> RowLayout {
         rename: indent + 50.0,
         placeholder: indent + 32.0,
         height: ROW,
+        gap: GAP,
     }
 }
 
@@ -163,6 +174,7 @@ pub fn session_row_layout(width: f64) -> RowLayout {
         rename: 36.0,
         placeholder: 40.0,
         height: ROW,
+        gap: GAP,
     }
 }
 
@@ -227,7 +239,8 @@ mod tests {
                 name: 54.0,
                 rename: 50.0,
                 placeholder: 32.0,
-                height: 28.0
+                height: 30.0,
+                gap: 2.0
             }
         );
         assert_eq!(list_row_layout(2).caret, 40.0);
@@ -238,6 +251,8 @@ mod tests {
     #[test]
     fn a_session_row_is_as_tall_as_a_tree_row() {
         assert_eq!(session_row_layout(240.0).height, list_row_layout(0).height);
+        assert_eq!(session_row_layout(240.0).gap, list_row_layout(0).gap);
+        assert_eq!(crate::window::SESSION_ROW_HEIGHT, list_row_layout(0).height);
         assert_eq!(session_row_layout(240.0).rename, 36.0);
     }
 

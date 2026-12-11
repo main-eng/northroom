@@ -21,7 +21,7 @@ pub mod voiceover;
 
 use crate::controls::input;
 use crate::core::{frame, inset, text};
-use crate::draw::{fill, oval, rounded};
+use crate::draw::{oval, rounded};
 use crate::icons::{self, Glyph};
 use crate::nr::{NrDriveEdit, nr_drive_edit, nr_drive_paste};
 use crate::theme::{self, CONTROL_RADIUS, Token, color, mixed};
@@ -176,57 +176,35 @@ pub fn selected() -> Vec<usize> {
     rows_of(&nr_rows_selected())
 }
 
+/// How far a row's bar starts from the row's left, and how much narrower than the row it is.
+const BAR_LEFT: f32 = 4.0;
+const BAR_SHORT: f32 = 9.0;
+
+/// The bar of the row at `row`, the selection's or the hover's: a little in from the row's
+/// sides, with half the `gap` to the next row's bar above it and half below, so the bars of two
+/// rows next to each other never touch.
+pub fn bar_of(row: Bounds<Pixels>, gap: f32) -> Bounds<Pixels> {
+    frame(
+        f32::from(row.origin.x) + BAR_LEFT,
+        f32::from(row.origin.y) + gap / 2.0,
+        f32::from(row.size.width) - BAR_SHORT,
+        f32::from(row.size.height) - gap,
+    )
+}
+
 /// The bar behind the row under the pointer: the hover overlay, the text colour at 8%.
 pub fn hover_bar(window: &mut Window, bar: Bounds<Pixels>) {
     rounded(window, bar, mixed(Token::Foreground, 0.08), CONTROL_RADIUS);
 }
 
-/// Draws a selected row's bar. A run of selected rows reads as one shape, rounded only at its
-/// ends, with a hairline between rows inset 16 px. The active table uses the accent surface (a
-/// raised grey, never the inverted primary); other tables use the muted surface.
-pub fn selection_bar(
-    window: &mut Window,
-    bar: Bounds<Pixels>,
-    worked_in: bool,
-    above: bool,
-    below: bool,
-) {
-    let ground = if worked_in {
-        color(Token::Accent)
-    } else {
-        color(Token::Muted)
-    };
-    let (top, bottom) = (
-        if above { 0.0 } else { CONTROL_RADIUS },
-        if below { 0.0 } else { CONTROL_RADIUS },
-    );
-    window.paint_quad(gpui::fill(bar, ground).corner_radii(Corners {
-        top_left: px(top),
-        top_right: px(top),
-        bottom_left: px(bottom),
-        bottom_right: px(bottom),
-    }));
-    if above {
-        let line = if worked_in {
-            mixed(Token::AccentForeground, 0.10)
-        } else {
-            mixed(Token::Foreground, 0.10)
-        };
-        fill(
-            window,
-            frame(
-                f32::from(bar.origin.x) + 16.0,
-                f32::from(bar.origin.y),
-                f32::from(bar.size.width) - 32.0,
-                1.0,
-            ),
-            line,
-        );
-    }
+/// Draws a selected row's bar, in the accent surface (a raised grey, never the inverted
+/// primary).
+pub fn selection_bar(window: &mut Window, bar: Bounds<Pixels>) {
+    rounded(window, bar, color(Token::Accent), CONTROL_RADIUS);
 }
 
-/// Draws a 2 px ring inside a row to mark the drop target folder. Square unless the row is
-/// selected, then it follows the selection's corners.
+/// Draws a 2 px ring inside a row's bar to mark the drop target folder. Square unless the row
+/// is selected, then it follows the selection's corners.
 pub fn drop_ring(window: &mut Window, bar: Bounds<Pixels>, selected: bool) {
     let radius = if selected { CONTROL_RADIUS - 1.0 } else { 0.0 };
     crate::draw::stroke(

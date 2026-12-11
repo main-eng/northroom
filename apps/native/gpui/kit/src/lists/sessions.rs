@@ -20,7 +20,7 @@
 
 use super::rename::Said;
 use super::scroll::Scroller;
-use super::{Item, asks_for_menu, file_icon, hover_bar, selection_bar};
+use super::{Item, asks_for_menu, bar_of, file_icon, hover_bar, selection_bar};
 use crate::controls::close;
 use crate::core::{c, contains, frame, inset};
 use crate::draw::fill;
@@ -401,12 +401,7 @@ impl Sessions {
             paint_heading(window, cx, shown, view, left, top);
             return;
         }
-        let bar = frame(
-            left + 4.0,
-            top,
-            f32::from(at.size.width) - 9.0,
-            f32::from(at.size.height),
-        );
+        let bar = bar_of(at, layout.gap as f32);
         let pointed = self.pointed == Some(row);
         let ink = self.paint_bar(window, bar, row, shown.quiet);
         let tall = f32::from(at.size.height);
@@ -428,7 +423,7 @@ impl Sessions {
             Face::sans(12.0, 400.0),
             ink,
             left + name,
-            top + 6.0,
+            top + (tall - 16.0) / 2.0,
             16.0,
             trailing - name - shown.depth as f32 * 14.0,
             None,
@@ -451,9 +446,7 @@ impl Sessions {
     ) -> gpui::Hsla {
         let pointed = self.pointed == Some(row);
         if self.lit(row) {
-            // Selected rows next to each other read as one shape.
-            let (above, below) = (row > 0 && self.lit(row - 1), self.lit(row + 1));
-            selection_bar(window, bar, true, above, below);
+            selection_bar(window, bar);
             return color(Token::AccentForeground);
         }
         if pointed {

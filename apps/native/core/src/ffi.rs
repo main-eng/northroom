@@ -1938,6 +1938,8 @@ pub struct NrRowLayout {
     pub placeholder: f64,
     /// The row's height, and its pitch.
     pub height: f64,
+    /// The gap between one row's bar and the next: the bar is `height - gap` tall.
+    pub gap: f64,
 }
 
 impl From<crate::list::RowLayout> for NrRowLayout {
@@ -1949,6 +1951,7 @@ impl From<crate::list::RowLayout> for NrRowLayout {
             rename: layout.rename,
             placeholder: layout.placeholder,
             height: layout.height,
+            gap: layout.gap,
         }
     }
 }

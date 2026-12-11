@@ -9,7 +9,7 @@ use super::rename::{Ended, Rename, Said};
 use super::rows::{Key, Released, Rows};
 use super::scroll::Scroller;
 use super::{
-    DriveCommands, Item, drop_ring, file_icon, hover_bar, rows_of, selected, selection_bar,
+    DriveCommands, Item, bar_of, drop_ring, file_icon, hover_bar, rows_of, selected, selection_bar,
     voiceover,
 };
 use crate::core::{c, contains, frame, text, zeroed};
@@ -36,9 +36,6 @@ use std::rc::Rc;
 
 /// The space above the first row and below the last.
 const INSET: f32 = 4.0;
-/// A row's bar starts this far in and stops this far short of the tree's right edge.
-const BAR_LEFT: f32 = 4.0;
-const BAR_SHORT: f32 = 9.0;
 
 /// One row as the core lists it (`NrListRow`).
 #[derive(Clone, Debug, PartialEq)]
@@ -267,9 +264,11 @@ impl List {
     /// The rename field's rect over its row's name (the core's `rename` offset).
     fn rename_frame(&self, id: &str) -> Option<Bounds<Pixels>> {
         let row = self.rows.iter().position(|row| row.item.id == id)?;
-        let bar = self.frame_of(row);
-        let x = f32::from(bar.origin.x) + nr_list_row_layout(self.rows[row].depth).rename as f32;
-        let end = f32::from(bar.origin.x) + f32::from(bar.size.width) - BAR_SHORT;
+        let layout = nr_list_row_layout(self.rows[row].depth);
+        let at = self.frame_of(row);
+        let bar = bar_of(at, layout.gap as f32);
+        let x = f32::from(at.origin.x) + layout.rename as f32;
+        let end = f32::from(bar.origin.x) + f32::from(bar.size.width);
         Some(frame(x, f32::from(bar.origin.y) + 4.0, end - x, 20.0))
     }
 
@@ -604,7 +603,7 @@ impl List {
     }
 
     fn paint_rows(&self, window: &mut Window, cx: &mut App) {
-        let height = self.row_height;
+        let (height, gap) = (self.row_height, nr_list_row_layout(0).gap as f32);
         let scrolled = self.scroller.offset() - INSET;
         let selected = selected();
         // Visible rows only.
@@ -614,19 +613,12 @@ impl List {
             .max(0.0) as usize)
             .min(self.rows.len());
         for (index, row) in self.rows.iter().enumerate().take(last).skip(first) {
-            let bounds = self.frame_of(index);
-            let bar = frame(
-                f32::from(bounds.origin.x) + BAR_LEFT,
-                f32::from(bounds.origin.y),
-                f32::from(bounds.size.width) - BAR_SHORT,
-                height,
-            );
+            let at = self.frame_of(index);
+            let bar = bar_of(at, gap);
             let is_selected = selected.binary_search(&index).is_ok();
             if is_selected {
-                let above = index > 0 && selected.binary_search(&(index - 1)).is_ok();
-                let below = selected.binary_search(&(index + 1)).is_ok();
                 // The selection uses the accent whether or not the tree has the keys.
-                selection_bar(window, bar, true, above, below);
+                selection_bar(window, bar);
             } else if self.hover == Some(index) && row.placeholder.is_empty() {
                 hover_bar(window, bar);
             }
@@ -637,21 +629,22 @@ impl List {
                 .rename
                 .as_ref()
                 .is_some_and(|rename| rename.id == row.item.id);
-            paint_row(window, cx, row, bar, is_selected, renaming);
+            paint_row(window, cx, row, (at, bar), is_selected, renaming);
         }
     }
 }
 
-/// Draws one row over its `bar`. With `renaming`, the field over it draws the name.
+/// Draws one row: its parts across the row `at` (the core's offsets), down from the top of its
+/// `bar`. With `renaming`, the field over it draws the name.
 fn paint_row(
     window: &mut Window,
     cx: &mut App,
     row: &Row,
-    bar: Bounds<Pixels>,
+    (at, bar): (Bounds<Pixels>, Bounds<Pixels>),
     emphasized: bool,
     renaming: bool,
 ) {
-    let x0 = f32::from(bar.origin.x) - BAR_LEFT;
+    let x0 = f32::from(at.origin.x);
     let y0 = f32::from(bar.origin.y);
     let end = f32::from(bar.origin.x) + f32::from(bar.size.width) - 6.0;
     let ink = if emphasized {
