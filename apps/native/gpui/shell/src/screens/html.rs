@@ -93,7 +93,9 @@ impl Html {
             };
             if let Some(failure) = &failure {
                 eprintln!("html\tthe page did not load: {failure}");
-            } else {
+            } else if !back.settled.get() {
+                // Only the file as it opens, or loads again after a change: a page its
+                // link led to opens at its own top, or where the link says.
                 scroll_back(page.clone(), back.clone());
             }
             #[cfg(not(target_os = "macos"))]

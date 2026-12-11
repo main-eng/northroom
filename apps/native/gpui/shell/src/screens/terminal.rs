@@ -348,9 +348,13 @@ impl Terminal {
     }
 
     /// The button that says what is in the message box, or stops the agent, was pressed.
-    fn press_sends(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let said = self.conversation.press_sends(self.shown, cx);
-        self.follow(said, window, cx);
+    /// The second press of two in a row asks nothing more: the first said what was in the
+    /// box, and the button it left is the one that stops the agent.
+    fn press_sends(&mut self, press: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if press.click_count <= 1 {
+            let said = self.conversation.press_sends(self.shown, cx);
+            self.follow(said, window, cx);
+        }
         self.pressed_control(window, cx);
     }
 
