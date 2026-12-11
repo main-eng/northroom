@@ -1,8 +1,9 @@
 //! The sidebar's sessions list, under the tree: everything there is to do with sessions, with
-//! nothing to open first. Its first row starts a session. Under it come the open sessions,
-//! under a heading for what they are doing, the ones that need the person first
-//! (`sessions::grouped`), then each paired computer under its name with the row that starts a
-//! terminal there and the sessions running there.
+//! nothing to open first. Its first row starts a session. Under it come the open sessions of
+//! the space shown, or all of them while the whole drive is shown, under a heading for what they
+//! are doing, the ones that need the person first (`sessions::grouped`), then each paired
+//! computer under its name with the row that starts a terminal there and the sessions running
+//! there.
 //!
 //! A row that is not an open session is a sessions menu entry (`menus::Entry`): a press runs
 //! its id and its X runs what ends it, as choosing it in a menu does (`menus::ffi`).

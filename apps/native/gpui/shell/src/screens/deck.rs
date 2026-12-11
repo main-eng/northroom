@@ -9,6 +9,7 @@
 //! of text of a document is typed over where it stands: a press on it puts the caret there,
 //! and the page sets what is typed as it sets the file's own text (`deck::edit`).
 
+use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
 use gpui::{
@@ -111,6 +112,8 @@ pub struct Deck {
     /// Where its slides sit for the view's size.
     page: Option<Page>,
     down: Scroller,
+    /// Where the tab left the slides, and where they are now (`kept_scroll`).
+    kept: KeptScroll,
     /// Selected text: the slide, and the glyph the drag began on and the one it reached.
     selection: Option<(usize, usize, usize)>,
     /// Whether a drag is selecting text.
@@ -338,6 +341,7 @@ impl Deck {
             shown: None,
             page: None,
             down: Scroller::default(),
+            kept: KeptScroll::opened(),
             selection: None,
             selecting: false,
             pressed_at: None,
@@ -1101,6 +1105,7 @@ impl Deck {
         let now = now();
         let shown = f32::from(self.frame.size.height);
         self.down.set_extent(shown, (page.height as f32).max(shown));
+        self.kept.follow(&mut self.down);
         let scrolled = f64::from(self.down.offset());
         let view = f64::from(shown);
         for (index, slide) in page.slides.iter().enumerate() {

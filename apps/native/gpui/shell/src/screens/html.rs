@@ -4,6 +4,8 @@
 //! page reloads (the core's `page::watch`). A database the page queried (`window.__nr.sql`) is
 //! different: when something else changes it, the page stays and is notified.
 //!
+//! The page opens where its tab left it and comes back there when it reloads (`Scrolled`).
+//!
 //! The web view sits under the window's GPUI view (`kit::hosted`), which leaves a hole for it.
 //! Presses, drags and scrolls GPUI receives over the hole are forwarded (`kit::hosted_input`),
 //! and the pressed view takes the keys. AppKit sends it every key, and keys the page ignores
@@ -17,7 +19,7 @@ use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
 use gpui::{
     App, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox, HitboxBehavior,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Window, canvas,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Task, Window, canvas,
 };
 #[cfg(target_os = "macos")]
 use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent};
@@ -26,11 +28,26 @@ use kit::core::c;
 #[cfg(target_os = "macos")]
 use kit::hosted_input::Forward;
 use kit::nr::*;
+use std::cell::Cell;
 #[cfg(not(target_os = "macos"))]
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 use webhost::HtmlPage;
+
+/// How often a shown page is asked how far down it is scrolled: the web view scrolls it out of
+/// the window's sight, by wheel, keys or its own script.
+const READ_SCROLL: Duration = Duration::from_millis(500);
+
+/// How far down the page is scrolled, kept with the tab that shows it (`kept_scroll`): it loads
+/// there, and each reload of the file comes back there.
+struct Scrolled {
+    /// In the page's pixels, which are points.
+    at: Cell<f64>,
+    /// The page has loaded and been scrolled there, so what it reads is the person's doing.
+    settled: Cell<bool>,
+}
 
 pub struct Html {
     frame: Bounds<Pixels>,
@@ -38,6 +55,8 @@ pub struct Html {
     page: Rc<HtmlPage>,
     /// The core's id for this page.
     id: u64,
+    scrolled: Rc<Scrolled>,
+    _reading: Task<()>,
     /// Why the page failed to load, shown in its place (off macOS).
     #[cfg(not(target_os = "macos"))]
     failed: Rc<RefCell<Option<String>>>,
@@ -63,12 +82,19 @@ impl Html {
         let loaded = Rc::downgrade(&page);
         let woken = cx.weak_entity();
         let async_cx = cx.to_async();
+        let scrolled = Rc::new(Scrolled {
+            at: Cell::new(nr_opened_scroll()),
+            settled: Cell::new(false),
+        });
+        let back = scrolled.clone();
         page.on_loaded(move |failure| {
             let Some(page) = Weak::upgrade(&loaded) else {
                 return;
             };
             if let Some(failure) = &failure {
                 eprintln!("html\tthe page did not load: {failure}");
+            } else {
+                scroll_back(page.clone(), back.clone());
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -94,10 +120,55 @@ impl Html {
             drawn: drawn::Drawn::new(page.clone(), cx),
             page,
             id,
+            scrolled,
+            _reading: cx.spawn(async move |html, cx| read_scroll(html, cx).await),
             #[cfg(not(target_os = "macos"))]
             failed,
             #[cfg(target_os = "macos")]
             forward: Forward::default(),
+        }
+    }
+}
+
+/// Scrolls `page`, just loaded, back to where it was, then lets what it reads count.
+fn scroll_back(page: Rc<HtmlPage>, scrolled: Rc<Scrolled>) {
+    webhost::run::spawn(async move {
+        let at = scrolled.at.get();
+        if at > 0.0 {
+            let _ = page
+                .evaluate(&format!("window.scrollTo(0, {at}); null"))
+                .await;
+        }
+        scrolled.settled.set(true);
+    });
+}
+
+/// Asks the page how far down it is, every `READ_SCROLL` while it shows, and keeps each new
+/// answer with its tab (`nr_keep_opened_scroll`).
+async fn read_scroll(html: gpui::WeakEntity<Html>, cx: &mut gpui::AsyncApp) {
+    loop {
+        cx.background_executor().timer(READ_SCROLL).await;
+        let Ok((page, scrolled)) =
+            html.read_with(cx, |html, _| (html.page.clone(), html.scrolled.clone()))
+        else {
+            return;
+        };
+        if !scrolled.settled.get() {
+            continue;
+        }
+        let said = page.evaluate("String(window.scrollY)").await;
+        let Some(at) = said
+            .ok()
+            .flatten()
+            .and_then(|said| said.parse::<f64>().ok())
+        else {
+            continue;
+        };
+        // The answer counts only while the page still shows, and only once it has settled.
+        let shows = html.update(cx, |_, _| ()).is_ok();
+        if shows && scrolled.settled.get() && at != scrolled.at.get() {
+            scrolled.at.set(at);
+            nr_keep_opened_scroll(at);
         }
     }
 }
@@ -119,12 +190,12 @@ pub fn hosted(view: *mut std::ffi::c_void, window: &mut Window) -> kit::hosted::
     hosted
 }
 
-/// What `page` shows, for a check: its text, the colours of its body and each element with an
-/// id, where it was served from, and the requests that failed.
+/// What `page` shows, for a check: its text, how far down it is scrolled, the colours of its
+/// body and each element with an id, where it was served from, and the requests that failed.
 fn probe_page(page: Rc<HtmlPage>, cx: &mut App) {
     const SCRIPT: &str = "(() => { const look = (e) => { const s = getComputedStyle(e); return { text: e.innerText ?? e.textContent, color: s.color, background: s.backgroundColor } };\
             const ids = {}; document.querySelectorAll('[id]').forEach((e, i) => { if (i < 20) ids[e.id] = look(e) });\
-            return JSON.stringify({ href: location.href, title: document.title, text: document.body ? document.body.innerText : '', body: document.body ? look(document.body) : null, ids }) })()";
+            return JSON.stringify({ href: location.href, title: document.title, scrollY: window.scrollY, text: document.body ? document.body.innerText : '', body: document.body ? look(document.body) : null, ids }) })()";
     cx.foreground_executor()
         .spawn(async move {
             let said = page.evaluate(SCRIPT).await;
@@ -252,6 +323,8 @@ impl Screen for Html {
     /// databases it queried that something else changed.
     fn reload(&mut self, _: &mut Window, _: &mut Context<Self>) {
         if nr_html_page_changed(self.id) {
+            // What it reads while it reloads is not where the person left it.
+            self.scrolled.settled.set(false);
             self.page.reload();
         } else if self.page.data_changed() {
             let page = self.page.clone();

@@ -482,25 +482,17 @@ fn show_space(space: Option<&str>) -> Effect {
     Effect::Changed
 }
 
-/// Whether a session waits for the person in a space other than the one shown, so the space
-/// switcher marks itself. Never while the whole drive is shown: its sessions list has them all
-/// in view.
+/// Whether a session waits for the person outside the space shown, where the sessions list
+/// does not list it, so the space switcher marks itself. Never while the whole drive is shown:
+/// its sessions list has them all in view.
 pub fn space_waits_elsewhere() -> bool {
     let running = crate::sessions::ffi::running_for_devices();
     let waiting: Vec<String> = crate::sessions::waiting(&running)
         .into_iter()
         .map(|session| session.id.clone())
         .collect();
-    with_columns(|columns| {
-        let Some(shown) = columns.space().map(str::to_owned) else {
-            return false;
-        };
-        waiting.iter().any(|id| {
-            let folder = columns.session(id).map(|session| session.folder.clone());
-            folder.and_then(|folder| columns.space_at(&folder)) != Some(shown.clone())
-        })
-    })
-    .unwrap_or(false)
+    with_columns(|columns| waiting.iter().any(|id| !columns.runs_in_space_shown(id)))
+        .unwrap_or(false)
 }
 
 /// Whether a press on the sessions list's first row asks what to start: nothing has been started

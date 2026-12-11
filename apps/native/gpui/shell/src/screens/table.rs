@@ -16,6 +16,7 @@
 //! cell, ⌘C and ⌘V copy and paste its text, and ⌘Z and ⇧⌘Z take a change back and make it
 //! again. Every change is written to the file at once by the core.
 
+use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
 use gpui::{
@@ -73,6 +74,8 @@ pub struct Table {
     hovered: Option<usize>,
     placed: Option<View>,
     down: Scroller,
+    /// Where the tab left the sheet shown, and where it is now (`kept_scroll`).
+    kept: KeptScroll,
     across: Scroller,
     /// The chosen cell's row and column.
     chosen: Option<(usize, usize)>,
@@ -91,6 +94,7 @@ impl Table {
             hovered: None,
             placed: None,
             down: Scroller::default(),
+            kept: KeptScroll::opened(),
             across: Scroller::default(),
             chosen: None,
             editor: None,
@@ -549,6 +553,7 @@ impl Table {
             let shown = f64::from(f32::from(grid.size.height));
             self.down
                 .set_long_extent(shown, placed.grid_height.max(shown));
+            self.kept.follow(&mut self.down);
             self.across.set_extent(
                 f32::from(grid.size.width),
                 (placed.grid_width as f32).max(f32::from(grid.size.width)),

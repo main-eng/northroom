@@ -17,6 +17,7 @@ pub mod deck;
 pub mod details;
 pub mod fields;
 pub mod html;
+pub mod kept_scroll;
 pub mod model;
 pub mod onboarding;
 pub mod page;

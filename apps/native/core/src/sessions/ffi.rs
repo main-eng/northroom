@@ -118,13 +118,15 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 }
 
 /// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
-/// every open terminal's session under a heading for what it is doing (`sessions::grouped`; shells waiting at their prompt too, since
-/// no folder lists a terminal file and its row is the way back to one), and the paired
-/// computers.
+/// the sessions of the space shown, or all of them while the whole drive is shown
+/// (`Columns::runs_in_space_shown`), under a heading for what each is doing
+/// (`sessions::grouped`; shells waiting at their prompt too, since no folder lists a terminal
+/// file and its row is the way back to one), and the paired computers.
 pub fn listed_rows() -> Vec<Row> {
     use crate::menus;
     let language = crate::ffi::interface_language();
-    let running = running_for_devices();
+    let mut running = running_for_devices();
+    with_columns(|columns| running.retain(|session| columns.runs_in_space_shown(&session.id)));
     let shown =
         with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
     let row_of = |session: &Running| {

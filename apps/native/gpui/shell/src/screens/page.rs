@@ -13,6 +13,7 @@ mod field;
 pub(super) mod marks;
 mod slash;
 
+use super::kept_scroll::KeptScroll;
 use super::page_players::{KeyHolder, PagePlayers, PageState, key_holder};
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
@@ -191,6 +192,8 @@ pub struct Page {
     /// Where the window placed the page.
     frame: Bounds<Pixels>,
     scroller: Scroller,
+    /// Where the tab left the page, and where it is now (`kept_scroll`).
+    kept: KeptScroll,
     laid: Option<Laid>,
     /// The layout is stale and is rebuilt before the next draw or hit test.
     stale: bool,
@@ -263,6 +266,7 @@ impl Page {
             field_focus,
             frame: Bounds::default(),
             scroller: Scroller::default(),
+            kept: KeptScroll::opened(),
             laid: None,
             stale: true,
             players,
@@ -1487,6 +1491,9 @@ impl Page {
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         self.lay_out(window, cx);
+        if self.laid.is_some() {
+            self.kept.follow(&mut self.scroller);
+        }
         let frame = self.frame;
         // A page sits on the panel colour, a shade off the folder background.
         window.paint_quad(gpui::fill(frame, color(Token::Panel)));

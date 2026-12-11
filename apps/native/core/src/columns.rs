@@ -77,7 +77,7 @@ pub fn list_menu(
 }
 
 /// The file or session a tab shows beside the sidebar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Opened {
     pub id: String,
     pub kind: EntryKind,
@@ -88,6 +88,9 @@ pub struct Opened {
     /// Opened by its card's play button: the film or video starts playing as its view opens
     /// (`take_starts_playing`).
     pub starts_playing: bool,
+    /// How far down its view was scrolled when last shown, in points, so the tab shows it there
+    /// again (`keep_opened_scroll`).
+    scroll: f64,
 }
 
 impl Opened {
@@ -99,17 +102,20 @@ impl Opened {
             title: entry.title,
             together: Vec::new(),
             starts_playing: false,
+            scroll: 0.0,
         }
     }
 }
 
 /// A tab closed lately, as Reopen Closed Tab brings it back: where it stood among the tabs
 /// and what it showed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ClosedTab {
     at: usize,
     /// The id of the file or session it showed.
     opened: Option<String>,
+    /// How far down that was scrolled (`Opened::scroll`).
+    scroll: f64,
     /// It showed Settings.
     settings: bool,
 }
@@ -174,6 +180,8 @@ struct KeptTab {
     /// The session shown in place of a file, by its id (`sessions::open`). The flag is always
     /// false; it keeps the file's shape.
     session: Option<(String, bool)>,
+    /// How far down what it shows was scrolled (`Opened::scroll`).
+    scroll: f64,
     /// The tab showed Settings.
     settings: bool,
 }
@@ -482,6 +490,7 @@ impl Columns {
             let closed = ClosedTab {
                 at: self.tabs.len(),
                 opened,
+                scroll: tab.scroll,
                 settings: tab.settings,
             };
             self.place_tab(closed);
@@ -542,6 +551,7 @@ impl Columns {
                 .and_then(|id| workspace.path_of(&id).ok())
                 .map(|path| (path, false)),
             session: session.map(|id| (id, false)),
+            scroll: tab.opened.as_ref().map_or(0.0, |opened| opened.scroll),
             settings,
         }
     }
@@ -602,17 +612,19 @@ impl Columns {
 
     /// Shows `opened` in the active tab in place of what it showed, which Back returns to. The
     /// tree selects its row (`choose_opened`).
-    fn show_opened(&mut self, opened: Opened) {
+    fn show_opened(&mut self, mut opened: Opened) {
         let tab = self.tab_mut();
         tab.settings = false;
-        let same = tab
-            .opened
-            .as_ref()
-            .is_some_and(|before| before.id == opened.id);
-        if let Some(before) = tab.opened.replace(opened).filter(|_| !same) {
-            tab.past.push(before);
-            tab.future.clear();
+        match tab.opened.take() {
+            // Shown again where it is: it stays where it was scrolled.
+            Some(before) if before.id == opened.id => opened.scroll = before.scroll,
+            Some(before) => {
+                tab.past.push(before);
+                tab.future.clear();
+            }
+            None => {}
         }
+        tab.opened = Some(opened);
         self.revision += 1;
         self.choose_opened();
     }
@@ -1058,6 +1070,28 @@ impl Columns {
         self.tab().id
     }
 
+    /// How far down the active tab's file was scrolled when it was last shown, in points; 0 for
+    /// one not scrolled yet. Its view opens there (`keep_opened_scroll`).
+    pub fn opened_scroll(&self) -> f64 {
+        self.tab()
+            .opened
+            .as_ref()
+            .map_or(0.0, |opened| opened.scroll)
+    }
+
+    /// Keeps how far down the active tab's file is scrolled as its view moves, so the tab
+    /// shows it there again after another tab, another space, Back or the next launch. What the
+    /// window shows does not change: no revision.
+    pub fn keep_opened_scroll(&mut self, offset: f64) {
+        if let Some(opened) = self.tab_mut().opened.as_mut() {
+            opened.scroll = if offset.is_finite() {
+                offset.max(0.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
     /// The file or session a tab shows. The tab is named and marked for it, so a tab says what
     /// is being worked in.
     fn tab_file(&self, index: usize) -> Option<&Opened> {
@@ -1114,6 +1148,19 @@ impl Columns {
     /// The open session `id`.
     pub fn session(&self, id: &str) -> Option<&crate::sessions::open::Session> {
         self.sessions.get(id)
+    }
+
+    /// Whether session `id` runs in the space shown, in its folder or one inside it, so the
+    /// sessions list lists it. Every session does while the whole drive is shown; one that has
+    /// ended does not.
+    pub fn runs_in_space_shown(&mut self, id: &str) -> bool {
+        let Some(folder) = self.sessions.get(id).map(|session| session.folder.clone()) else {
+            return false;
+        };
+        match self.space.clone() {
+            Some(shown) => self.space_at(&folder) == Some(shown),
+            None => true,
+        }
     }
 
     /// Every open session, oldest first.
@@ -1173,6 +1220,7 @@ impl Columns {
             title,
             together: Vec::new(),
             starts_playing: false,
+            scroll: 0.0,
         });
     }
 
@@ -1324,6 +1372,14 @@ impl Columns {
         self.choose_opened();
         if let Some(id) = closed.opened.filter(|_| !closed.settings) {
             self.show_id(&id);
+            if let Some(opened) = self
+                .tab_mut()
+                .opened
+                .as_mut()
+                .filter(|shown| shown.id == id)
+            {
+                opened.scroll = closed.scroll;
+            }
         }
     }
 
@@ -1344,6 +1400,7 @@ impl Columns {
         }
         self.closed.push(ClosedTab {
             at: index,
+            scroll: tab.opened.as_ref().map_or(0.0, |opened| opened.scroll),
             opened: tab.opened.map(|opened| opened.id),
             settings: tab.settings,
         });
@@ -3024,7 +3081,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_of_another_space_shows_its_space_and_a_space_gone_shows_the_drive() {
+    fn a_space_lists_its_own_sessions_and_one_of_another_space_shows_its_space() {
         let (root, _metadata, mut columns) = columns();
         fs::create_dir(root.path().join("Trading")).expect("a folder");
         columns.refresh().expect("listed");
@@ -3043,12 +3100,68 @@ mod tests {
         columns.show_space(None).expect("shown");
         columns.show_session(&in_trading);
         assert_eq!(columns.space(), None);
+        // A space lists its own sessions; the whole drive lists them all.
+        let at_top = columns.start_terminal("en").expect("started");
+        assert!(columns.runs_in_space_shown(&in_trading) && columns.runs_in_space_shown(&at_top));
+        columns.show_space(Some(&trading)).expect("shown");
+        assert!(columns.runs_in_space_shown(&in_trading));
+        assert!(!columns.runs_in_space_shown(&at_top));
+        columns.show_space(Some(&films)).expect("shown");
+        assert!(!columns.runs_in_space_shown(&in_trading));
+        assert!(!columns.runs_in_space_shown("ended"));
         // A space whose folder is removed gives way to the whole drive.
         columns.show_space(Some(&films)).expect("shown");
         fs::remove_dir_all(root.path().join("Films")).expect("removed");
         columns.refresh().expect("listed");
         assert_eq!(columns.space(), None);
         assert!(listed(&mut columns).contains(&"Trading".to_owned()));
+    }
+
+    #[test]
+    fn a_tab_shows_each_file_where_it_was_scrolled() {
+        let (root, metadata, mut columns) = columns();
+        fs::write(root.path().join("Notes.md"), b"x").expect("a page");
+        columns.refresh().expect("listed");
+        let id_of = |columns: &Columns, title: &str| {
+            let entry = columns.top().iter().find(|entry| entry.title == title);
+            entry.expect("listed").id.clone()
+        };
+        let (agents, notes) = (id_of(&columns, "AGENTS"), id_of(&columns, "Notes"));
+        columns.open_in_folder(&agents).expect("opened");
+        assert_eq!(columns.opened_scroll(), 0.0);
+        columns.keep_opened_scroll(400.0);
+        // Shown again where it is, it stays where it was.
+        columns.open_in_folder(&agents).expect("opened");
+        assert_eq!(columns.opened_scroll(), 400.0);
+        // Another file starts at its top; Back and Forward return to where each was.
+        columns.open_in_folder(&notes).expect("opened");
+        assert_eq!(columns.opened_scroll(), 0.0);
+        columns.keep_opened_scroll(90.0);
+        columns.go_back();
+        assert_eq!(columns.opened_scroll(), 400.0);
+        columns.go_forward();
+        assert_eq!(columns.opened_scroll(), 90.0);
+        // Another tab, and another space, leave it where it was.
+        columns.open_tab();
+        assert_eq!(columns.opened_scroll(), 0.0);
+        columns.select_tab(0);
+        assert_eq!(columns.opened_scroll(), 90.0);
+        let films = columns.spaces()[0].id.clone();
+        columns.show_space(Some(&films)).expect("shown");
+        assert_eq!(columns.opened_scroll(), 0.0);
+        columns.show_space(None).expect("shown");
+        assert_eq!((columns.active_tab(), columns.opened_scroll()), (0, 90.0));
+        // So do closing the tab and opening it again, and the next launch.
+        columns.close_tab(0);
+        columns.reopen_closed_tab();
+        assert_eq!(columns.opened_scroll(), 90.0);
+        columns.keep_tabs();
+        drop(columns);
+        let mut again = reopened(&root, &metadata);
+        assert_eq!(again.opened_scroll(), 90.0);
+        // A view that reports no number keeps the top.
+        again.keep_opened_scroll(f64::NAN);
+        assert_eq!(again.opened_scroll(), 0.0);
     }
 
     #[test]

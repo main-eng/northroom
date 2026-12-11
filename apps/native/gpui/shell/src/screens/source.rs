@@ -15,6 +15,7 @@
 //! theme's colours, and the text stays plain until the grammars compile. The core shapes each
 //! line and `kit::text` draws it; hit testing and selection use the same shaped lines.
 
+use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
 use gpui::{
@@ -275,6 +276,8 @@ pub struct Source {
     /// The width of the widest shaped line.
     widest: f32,
     down: Scroller,
+    /// Where the tab left the text, and where it is now (`kept_scroll`).
+    kept: KeptScroll,
     across: Scroller,
     /// Where the selection started and where it ends now.
     anchor: Spot,
@@ -305,6 +308,7 @@ impl Source {
             lines: Vec::new(),
             widest: 0.0,
             down: Scroller::default(),
+            kept: KeptScroll::opened(),
             across: Scroller::default(),
             anchor: Spot::default(),
             head: Spot::default(),
@@ -1057,6 +1061,9 @@ impl Source {
         let view = self.frame;
         fill(window, view, color(Token::Panel));
         self.set_extents();
+        if !self.lines.is_empty() {
+            self.kept.follow(&mut self.down);
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds: view }), |window| {
             self.paint_lines(window, cx);
             self.down.paint_bar(window, view, now);

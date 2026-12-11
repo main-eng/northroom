@@ -71,7 +71,8 @@ pub extern "C" fn nr_set_sidebar_width(width: f64, keep: bool) {
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another
 /// file, another tab, or the same file moving from beside the sidebar to filling the tab). Empty
 /// when no file is open. It uses the file id, so two `index.html` files in different folders
-/// differ.
+/// differ, and the tab's own id, so the first tabs of two spaces showing one file differ while a
+/// tab that only moves along the row does not.
 #[no_mangle]
 pub extern "C" fn nr_opened_identity() -> NrText {
     let identity = with_columns(|columns| opened_identity(columns))
@@ -85,13 +86,27 @@ pub extern "C" fn nr_opened_identity() -> NrText {
     lend(identity + shown)
 }
 
+/// How far down the open file's view was scrolled when its tab last showed it, in points
+/// (`Columns::opened_scroll`): where a view made for it opens.
+#[no_mangle]
+pub extern "C" fn nr_opened_scroll() -> f64 {
+    with_columns(|columns| columns.opened_scroll()).unwrap_or(0.0)
+}
+
+/// Keeps how far down the open file's view is scrolled, as it moves
+/// (`Columns::keep_opened_scroll`).
+#[no_mangle]
+pub extern "C" fn nr_keep_opened_scroll(offset: f64) {
+    with_columns(|columns| columns.keep_opened_scroll(offset));
+}
+
 fn opened_identity(columns: &crate::columns::Columns) -> Option<String> {
     let opened = columns.opened()?;
     let together: Vec<&str> = opened.together.iter().map(|(id, _)| id.as_str()).collect();
     Some(format!(
         "{}:{}:{}:{}:{}",
         file_kind(opened.kind) as u32,
-        columns.active_tab(),
+        columns.active_tab_id().0,
         opened.id,
         columns.opened_fills_tab(),
         together.join(",")
