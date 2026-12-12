@@ -71,7 +71,7 @@ After 20 seconds without a start reply it reconnects and discards the pending co
 
 ## Check a running Northroom
 
-Choose Northroom > Connect Phone…, read the QR code's link with any QR reader, then:
+Choose Northroom > Connect Device…, read the QR code's link with any QR reader, then:
 
 ```bash
 swift build
@@ -101,7 +101,7 @@ The forms are listed at the top of `Sources/phone-link-check/main.swift`.
 swift test
 ```
 
-The UI tests need a running Northroom showing Connect Phone…. Without the link they are skipped.
+The UI tests need a running Northroom showing Connect Device…. Without the link they are skipped.
 Use a fresh pairing link and an isolated workspace for each test. `MobileBridgeTests` also needs
 `TEST_RUNNER_NR_STAND_IN=1`, the local Claude test double from the native provider check, and a
 `readme.md` headed "Work notes". It sends messages and exercises both permission choices.

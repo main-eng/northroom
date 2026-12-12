@@ -615,17 +615,20 @@ mod tests {
         let heard = Shared::default();
         let began = Instant::now();
         let stopped = play(said, heard.clone());
-        std::thread::sleep(Duration::from_millis(120));
-        let taken = locked(&heard).samples.len();
+        // A busy runner can delay the worker's first time slice. Wait for six
+        // stretches, still checking that they did not arrive ahead of schedule.
+        let target = STRETCH * 6;
+        let taken = loop {
+            let count = locked(&heard).samples.len();
+            if count >= target || began.elapsed() >= Duration::from_secs(3) {
+                break count;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
         let waited = began.elapsed();
         stopped.store(true, Ordering::SeqCst);
-        // A fiftieth of a second a stretch: about six in this time, and never more than the
-        // time waited holds, however long the test itself was kept waiting.
         let most = (waited.as_millis() as usize / 20 + 1) * STRETCH;
-        assert!(
-            (STRETCH * 2..=most).contains(&taken),
-            "{taken} in {waited:?}"
-        );
+        assert!((target..=most).contains(&taken), "{taken} in {waited:?}");
         assert!(locked(&heard).samples.iter().all(|sample| *sample == 0.25));
     }
 
