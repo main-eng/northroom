@@ -3,8 +3,9 @@
 //! each thing said with `You said: …`; something said with `ask` in it has it ask for leave
 //! first, with `question` in it has it ask two questions, and with `slow` in it has it wait
 //! until it is stopped. `todo` has it keep a list of what it does, `think` has it think
-//! first, `full` has it say its context is nearly full, and `title` has it name the
-//! conversation. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
+//! first, `full` has it say its context is nearly full, `title` has it name the
+//! conversation, and `code` has it say first an answer longer than a window, with a code
+//! block a step. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
 //! signed in to, the one way it has.
 
 use serde_json::{json, Value};
@@ -261,6 +262,16 @@ fn said_first(said: &str) {
     }
     if said.contains("full") {
         update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
+    }
+    if said.contains("code") {
+        // An answer longer than a window, with a code block a step: one to select across while
+        // it scrolls, and blocks to copy.
+        for step in 1..=12 {
+            words(&format!(
+                "Step {step}: run the check for part {step}, then read what it says.\n\n\
+                 ```sh\ncargo test --lib part_{step}\n```\n\n"
+            ));
+        }
     }
 }
 

@@ -4,8 +4,19 @@
 //! scrolls them with the kit's scroller, whose offset the core answers each draw.
 //!
 //! A press selects: dragged from, pressed twice for a word and three times for a block, and
-//! with Shift to where it is. A press that selected nothing does, when the button comes up,
-//! what the core says a press there does.
+//! with Shift to where it is. Dragged past the conversation's top or bottom, it scrolls that
+//! way, the faster the further past. A press that selected nothing does, when the button comes
+//! up, what the core says a press there does.
+//!
+//! A code block shows a button in its corner while the pointer is on it, which copies the
+//! block's source and shows a tick for a moment; and the agent's answer, on the pointer
+//! anywhere in its turn, a button under its last words that copies all it said in the turn.
+//!
+//! While the view is far from the conversation's end, a round button over its bottom goes
+//! there. Up in an empty message box puts in what the person last said, and again what they
+//! said before; Down goes forward again. ⌘F opens a find field over the conversation's top
+//! right: what is typed there is marked wherever it is drawn, Return shows the match before
+//! the one shown and ⇧Return the one after, and Escape closes it.
 //!
 //! Under it is the message box, the kit's field where the core places it: what is typed there
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
@@ -40,15 +51,29 @@ use northroom_core::dictation::ffi::{
 use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, Dictating, Listed, Message, PartShown, Pressed, Sends,
-    conversation_answer, conversation_attach, conversation_attach_picture, conversation_attached,
-    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
-    conversation_copied, conversation_detach, conversation_dictation, conversation_draft,
-    conversation_dragged, conversation_keep_draft, conversation_message, conversation_message_asks,
-    conversation_picks_files, conversation_picks_files_with, conversation_pressed,
-    conversation_presses, conversation_put_away, conversation_refer, conversation_released,
-    conversation_say, conversation_select_all, conversation_shown, conversation_stop,
+    Answered, Buttons, Commands, CopyButton, Dictating, Latest, Listed, Message, PartShown,
+    Pressed, Sends, conversation_answer, conversation_attach, conversation_attach_picture,
+    conversation_attached, conversation_begins, conversation_buttons, conversation_command,
+    conversation_commands, conversation_copied, conversation_copy, conversation_copy_buttons,
+    conversation_detach, conversation_dictation, conversation_draft, conversation_dragged,
+    conversation_edge_scroll, conversation_find, conversation_find_asks, conversation_find_end,
+    conversation_find_next, conversation_keep_draft, conversation_latest, conversation_message,
+    conversation_message_asks, conversation_picks_files, conversation_picks_files_with,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
+    conversation_refer, conversation_released, conversation_say, conversation_select_all,
+    conversation_shown, conversation_stop, conversation_to_latest,
 };
+
+/// How long a button that copied shows a tick in place of its mark, in seconds.
+const COPIED_SHOWS: f64 = 1.5;
+/// The find field (⌘F), as a deck's: its size and its inset from the conversation's top right.
+const FIND_WIDTH: f32 = 240.0;
+const FIND_HEIGHT: f32 = 28.0;
+const FIND_INSET: f32 = 12.0;
+
+/// What a button that copies copies: its part, and its place among the part's code blocks,
+/// none for the answer the part ends.
+type Copies = (usize, Option<usize>);
 
 /// A button in the message box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +83,8 @@ pub enum Control {
     Microphone,
     /// Says what is in the box, or stops the agent.
     Sends,
+    /// Goes to the conversation's end, over its bottom while the view is far from there.
+    Latest,
 }
 
 /// What saying what is in the message box, or a press, did.
@@ -92,6 +119,29 @@ pub struct Shown {
     presses: bool,
     /// The button is held from a press on the conversation: the pointer's moves select.
     selecting: bool,
+    /// Where the pointer was last, in the window. While a selection is dragged past the
+    /// conversation's top or bottom it scrolls on with the pointer held still there, and the
+    /// code block the pointer is on shows the button that copies it.
+    pointer: Point<Pixels>,
+    /// When the conversation last scrolled for a selection dragged past its edge, while it
+    /// does.
+    edge_at: Option<f64>,
+    /// The buttons that copy what the pointer is on, as last drawn: the code block's, and the
+    /// answer's.
+    copies: Vec<CopyButton>,
+    /// What a button last copied, and when: the button shows a tick a moment.
+    copied: Option<(Copies, f64)>,
+    /// What Up put in the message box from what the person said before, and how many times
+    /// before the last: Up again goes further back, Down forward, while the box holds it.
+    recalled: Option<(usize, String)>,
+    /// The find field (⌘F), whether it is open, and where it was last placed in the window.
+    /// It has the warning border while what is typed in it is found nowhere.
+    finder: Entity<Field>,
+    finds: FocusHandle,
+    finding: bool,
+    find_frame: Option<Bounds<Pixels>>,
+    /// The button that goes to the conversation's end, as last given.
+    latest: Option<Latest>,
     /// Where the conversation was last drawn: the screen, down to the message box.
     room: Bounds<Pixels>,
     /// The message box, and what has the keys when it does.
@@ -186,6 +236,16 @@ impl Shown {
             field
         });
         let typing = message.focus_handle(cx);
+        let finds = conversation_find_asks();
+        let finder = cx.new(|cx| {
+            let mut field = Field::new(finds, "", window, cx);
+            field.keys = Keys::Dialog;
+            field.ground = Ground::Dialog { wrong: false };
+            field.placeholder = Placeholder::Words(finds.to_owned());
+            field.blinks = blinks;
+            field
+        });
+        let finds = finder.focus_handle(cx);
         Self {
             scroller: Scroller::default(),
             shows: false,
@@ -198,6 +258,16 @@ impl Shown {
             attached: None,
             presses: false,
             selecting: false,
+            pointer: Point::default(),
+            edge_at: None,
+            copies: Vec::new(),
+            copied: None,
+            recalled: None,
+            finder,
+            finds,
+            finding: false,
+            find_frame: None,
+            latest: None,
             room: Bounds::default(),
             message,
             typing,
@@ -364,7 +434,7 @@ impl Shown {
             size: size(screen.size.width, px(over)),
         };
         let (width, height) = extent(bounds);
-        let wanted = self.scroller.long_offset();
+        let wanted = self.edge(number, bounds, window);
         // The list is found first: what the agent asks takes its room from the conversation.
         let list = self.commands(number, screen, cx);
         let shown = conversation_shown(number, (width, height), wanted);
@@ -382,6 +452,7 @@ impl Shown {
                 paint_part(part, corner + under, height, window, cx);
             }
             paint_part(&shown.working, corner, height, window, cx);
+            self.paint_copy(number, bounds, window, cx);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
         self.scroller.scroll_to_long(shown.offset);
@@ -402,6 +473,74 @@ impl Shown {
         true
     }
 
+    /// While a selection is dragged with the pointer past the top or bottom of the
+    /// conversation at `bounds`, scrolls it that way, the faster the further past, and has the
+    /// selection run to the line at that edge. Where the scroller says the view's top is then.
+    fn edge(&mut self, number: u64, bounds: Bounds<Pixels>, window: &mut Window) -> f64 {
+        let (x, y) = within(self.pointer, bounds);
+        let height = extent(bounds).1;
+        if !self.selecting || (0.0..=height).contains(&y) {
+            self.edge_at = None;
+            return self.scroller.long_offset();
+        }
+        let moment = now();
+        let since = self.edge_at.replace(moment).unwrap_or(moment);
+        let was = self.scroller.long_offset();
+        let by = conversation_edge_scroll(y, height, moment - since);
+        self.scroller.scroll_to_long(was + by);
+        let offset = self.scroller.long_offset();
+        // The first frame past the edge starts the clock; after it, frames come while it moves.
+        if offset != was || moment == since {
+            window.request_animation_frame();
+        }
+        if offset != was {
+            conversation_dragged(number, x, y.clamp(0.0, height));
+        }
+        offset
+    }
+
+    /// The buttons that copy what is at window point `at` of the conversation at `bounds`:
+    /// none while selecting, or off the conversation.
+    fn copies_at(&self, number: u64, at: Point<Pixels>, bounds: Bounds<Pixels>) -> Vec<CopyButton> {
+        if self.selecting || !kit::core::contains(&bounds, at) {
+            return Vec::new();
+        }
+        let (x, y) = within(at, bounds);
+        conversation_copy_buttons(number, x, y)
+    }
+
+    /// Draws the buttons that copy what the pointer is on, in the conversation at `bounds`: a
+    /// code block's over what is in the block's corner, and the answer's under its words; a
+    /// tick on one a moment once it copied.
+    fn paint_copy(
+        &mut self,
+        number: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = self.pointer;
+        self.copies = self.copies_at(number, at, bounds);
+        let moment = now();
+        for button in &self.copies {
+            let ticked = self.copied.is_some_and(|(copies, when)| {
+                copies == button.copies && moment - when < COPIED_SHOWS
+            });
+            if ticked {
+                // Drawn again until the tick goes.
+                window.request_animation_frame();
+            }
+            let square = placed(&button.square, bounds);
+            // A code block's words may run under its button.
+            if button.copies.1.is_some() {
+                kit::draw::rounded(window, square, color(Token::Muted), 6.0);
+            }
+            let glyph = if ticked { Glyph::Check } else { Glyph::Copy };
+            let lit = kit::core::contains(&square, at).then_some(square);
+            paint_quiet(glyph, placed(&button.mark, bounds), lit, window, cx);
+        }
+    }
+
     /// A wheel or trackpad event over the conversation. True when it scrolled.
     pub fn wheel(&mut self, event: &ScrollEvent) -> bool {
         self.scroller.wheel(event, now())
@@ -411,16 +550,25 @@ impl Shown {
     /// a press there would act.
     pub fn moved(&mut self, number: u64, at: Point<Pixels>) -> bool {
         let bounds = self.room;
+        self.pointer = at;
+        let (x, y) = within(at, bounds);
         if self.selecting {
-            let (x, y) = within(at, bounds);
-            return conversation_dragged(number, x, y);
+            // Past the top or the bottom, the selection runs to the line at that edge, and the
+            // conversation scrolls on while it is drawn (`edge`).
+            let height = extent(bounds).1;
+            let dragged = conversation_dragged(number, x, y.clamp(0.0, height));
+            return dragged || !(0.0..=height).contains(&y);
         }
         if self.scroller.is_held() || self.scroller.pointer(at, bounds, now()) {
             return true;
         }
-        let (x, y) = within(at, bounds);
-        let presses = kit::core::contains(&bounds, at) && conversation_presses(number, x, y);
-        let changed = presses != self.presses;
+        let inside = kit::core::contains(&bounds, at);
+        let presses = inside && conversation_presses(number, x, y);
+        let copies = |buttons: &[CopyButton]| -> Vec<Copies> {
+            buttons.iter().map(|button| button.copies).collect()
+        };
+        let now_copies = copies(&self.copies_at(number, at, bounds));
+        let changed = presses != self.presses || now_copies != copies(&self.copies);
         self.presses = presses;
         changed
     }
@@ -448,8 +596,8 @@ impl Shown {
     }
 
     /// A press that is not on the list: on the row that names what is attached, which takes
-    /// it off; on the scrollbar; or on the conversation, where selecting begins. True when
-    /// what is drawn changed.
+    /// it off; on the scrollbar; on a button that copies; or on the conversation, where
+    /// selecting begins. True when what is drawn changed.
     fn pressed_under(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
         let (at, bounds) = (event.position, self.room);
         if self
@@ -464,9 +612,14 @@ impl Shown {
         if !kit::core::contains(&bounds, at) {
             return false;
         }
+        let (x, y) = within(at, bounds);
+        if let Some((copies, text)) = conversation_copy(number, x, y) {
+            kit::platform::write_clipboard(&text, cx);
+            self.copied = Some((copies, now()));
+            return true;
+        }
         self.selecting = true;
         self.message.update(cx, |field, cx| field.deselect(cx));
-        let (x, y) = within(at, bounds);
         conversation_pressed(number, x, y, event.click_count, event.modifiers.shift)
     }
 
@@ -510,6 +663,10 @@ impl Shown {
             Control::Microphone => {
                 let dictating = self.dictating.as_ref()?;
                 (&dictating.square, &dictating.hint)
+            }
+            Control::Latest => {
+                let latest = self.latest.as_ref()?;
+                (&latest.disc, &latest.hint)
             }
         };
         Some((placed(square, frame), hint.clone()))
@@ -620,10 +777,196 @@ impl Shown {
     }
 
     /// Takes the conversation of terminal `number` off screen, as its view goes. The core
-    /// keeps it for the session's next view. What was being said for its box is dropped.
+    /// keeps it for the session's next view. What was being said for its box is dropped, and
+    /// what was being found.
     pub fn put_away(number: u64) {
         dictation_cancelled(number);
+        conversation_find_end(number);
         conversation_put_away(number);
+    }
+
+    // MARK: Going to the end
+
+    /// The button that goes to the end of terminal `number`'s conversation in the screen at
+    /// `frame`, in the window, while the view is far from there and no list is over the box.
+    pub fn latest(&mut self, number: u64, frame: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        self.latest = conversation_latest(number).filter(|_| !self.lists());
+        self.latest
+            .as_ref()
+            .map(|latest| placed(&latest.disc, frame))
+    }
+
+    /// Whether the button that goes to the end shows otherwise than it was placed: the view
+    /// came near the end, or went far from it, as the conversation was drawn.
+    pub fn latest_changed(&self, number: u64) -> bool {
+        let shows = conversation_latest(number).is_some() && !self.lists();
+        shows != self.latest.is_some()
+    }
+
+    /// Draws that button in the screen at `frame`: a disc with a ring and an arrow down,
+    /// brighter while the pointer is over it.
+    pub fn paint_latest(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(latest) = &self.latest else {
+            return;
+        };
+        let disc = placed(&latest.disc, frame);
+        let round = f32::from(disc.size.width) / 2.0;
+        kit::draw::rounded(window, disc, color(Token::Background), round);
+        if self.over == Some(Control::Latest) {
+            let ground = kit::theme::mixed(Token::Foreground, 0.08);
+            kit::draw::rounded(window, disc, ground, round);
+        }
+        let ring = kit::theme::mixed(Token::Foreground, 0.15);
+        kit::draw::stroke(window, disc, ring, round, 1.0);
+        let mark = placed(&latest.mark, frame);
+        kit::icons::draw(window, cx, Glyph::ArrowDown, mark, color(Token::Foreground));
+    }
+
+    /// The button that goes to the end of terminal `number`'s conversation was pressed.
+    pub fn to_latest(number: u64) {
+        conversation_to_latest(number);
+    }
+
+    // MARK: Going back through what was said
+
+    /// Up in the message box: lights the choice before while what the agent asks is listed;
+    /// else, in an empty box or one holding what Up put there, puts in what the person said
+    /// before; else lights the command before. False when it does none of these, and the box
+    /// takes the key.
+    pub fn up(&mut self, number: u64, cx: &mut App) -> bool {
+        if self.asked && self.lists() {
+            return self.step(false);
+        }
+        self.recall(number, true, cx) || self.step(false)
+    }
+
+    /// Down there: the same, forward, to an empty box after the last thing said.
+    pub fn down(&mut self, number: u64, cx: &mut App) -> bool {
+        if self.asked && self.lists() {
+            return self.step(true);
+        }
+        self.recall(number, false, cx) || self.step(true)
+    }
+
+    /// Puts in the message box what the person said one time further back (`older`) or
+    /// forward from what Up last put there. True when the key was this.
+    fn recall(&mut self, number: u64, older: bool, cx: &mut App) -> bool {
+        let typed = self.message.read(cx).editing.content.clone();
+        let recalling = self
+            .recalled
+            .as_ref()
+            .filter(|(_, text)| *text == typed)
+            .map(|(back, _)| *back);
+        let back = match (recalling, older) {
+            (None, true) if typed.is_empty() => 0,
+            (Some(back), true) => back + 1,
+            (Some(back), false) => match back.checked_sub(1) {
+                Some(back) => back,
+                None => {
+                    self.recalled = None;
+                    self.put_typed(number, "", cx);
+                    return true;
+                }
+            },
+            (None, _) => return false,
+        };
+        // Past the first thing said, the box keeps what it holds.
+        let Some(text) = conversation_recalled(number, back) else {
+            return recalling.is_some();
+        };
+        self.recalled = Some((back, text.clone()));
+        self.put_typed(number, &text, cx);
+        true
+    }
+
+    /// Puts `text` in the message box, as what is typed in it.
+    fn put_typed(&mut self, number: u64, text: &str, cx: &mut App) {
+        self.message
+            .update(cx, |field, cx| field.set_content(text, cx));
+        self.typed(number, text);
+    }
+
+    // MARK: Finding
+
+    /// The find field.
+    pub fn finder(&self) -> &Entity<Field> {
+        &self.finder
+    }
+
+    /// Whether the find field has the keys.
+    pub fn finds(&self, window: &Window) -> bool {
+        self.finding && self.finds.is_focused(window)
+    }
+
+    /// Opens the find field over the conversation, or brings the keys back to it, with what
+    /// it holds selected to be typed over (⌘F).
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut App) {
+        self.finding = true;
+        self.finder.update(cx, |field, cx| {
+            field.editing.selected = 0..field.editing.content.len();
+            cx.notify();
+        });
+        window.focus(&self.finds, cx);
+    }
+
+    /// What is typed in the find field changed to `query`: it is found in terminal `number`'s
+    /// conversation, and the field says so when it is nowhere.
+    pub fn find(&mut self, number: u64, query: &str, cx: &mut App) {
+        let found = conversation_find(number, query);
+        self.nothing_found(!found && !query.is_empty(), cx);
+    }
+
+    /// Shows the match before the one shown (`older`, Return) or after it (⇧Return).
+    pub fn find_next(&mut self, number: u64, older: bool, cx: &mut App) {
+        let query = self.finder.read(cx).editing.content.clone();
+        let found = conversation_find_next(number, older);
+        self.nothing_found(!found && !query.is_empty(), cx);
+    }
+
+    /// Closes the find field (Escape): nothing is marked any more, and the keys go back to
+    /// the message box.
+    pub fn close_find(&mut self, number: u64, window: &mut Window, cx: &mut App) {
+        self.finding = false;
+        self.find_frame = None;
+        conversation_find_end(number);
+        window.focus(&self.typing, cx);
+    }
+
+    /// The find field has the warning border while what is typed in it is found `nothing`.
+    fn nothing_found(&self, nothing: bool, cx: &mut App) {
+        self.finder.update(cx, |field, cx| {
+            field.ground = Ground::Dialog { wrong: nothing };
+            cx.notify();
+        });
+    }
+
+    /// Places the find field over the top right of the conversation in the screen at `frame`,
+    /// while it is open, and gives it to be drawn.
+    pub fn place_find(&mut self, frame: Bounds<Pixels>, cx: &mut App) -> Option<Entity<Field>> {
+        if !self.finding || !self.shows {
+            self.find_frame = None;
+            return None;
+        }
+        let bounds = Bounds {
+            origin: point(
+                frame.origin.x + frame.size.width - px(FIND_WIDTH + FIND_INSET),
+                frame.origin.y + px(FIND_INSET),
+            ),
+            size: size(px(FIND_WIDTH), px(FIND_HEIGHT)),
+        };
+        self.find_frame = Some(bounds);
+        self.finder.update(cx, |field, cx| {
+            if field.frame != bounds {
+                field.place(bounds, Field::settings(bounds), cx);
+            }
+        });
+        Some(self.finder.clone())
+    }
+
+    /// Whether window point `at` is on the find field, whose presses are its own.
+    pub fn over_find(&self, at: Point<Pixels>) -> bool {
+        self.find_frame
+            .is_some_and(|frame| kit::core::contains(&frame, at))
     }
 
     // MARK: Dictation
@@ -803,6 +1146,14 @@ impl Shown {
     /// starts again from its first.
     pub fn typed(&mut self, number: u64, typed: &str) {
         conversation_keep_draft(number, typed);
+        // Typed over, what Up put in the box is the person's own words.
+        if self
+            .recalled
+            .as_ref()
+            .is_some_and(|(_, text)| text != typed)
+        {
+            self.recalled = None;
+        }
         (self.lit, self.first, self.dismissed) = (0, 0, false);
         // Typing puts away a list the button opened: the list is for what is typed again.
         self.menu = None;

@@ -28,7 +28,7 @@ use gpui::{
 };
 use kit::controls::input::{
     Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Down as FieldDown, Field,
-    Paste as FieldPaste, SelectAll as FieldSelectAll, Up as FieldUp,
+    NewLine as FieldNewLine, Paste as FieldPaste, SelectAll as FieldSelectAll, Up as FieldUp,
 };
 use kit::lists::chip;
 use kit::nr::*;
@@ -36,6 +36,15 @@ use kit::platform::{read_clipboard, write_clipboard};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+
+/// The key context of a terminal and the conversation shown in its place, where ⌘F finds.
+const KEYS: &str = "Terminal";
+
+gpui::actions!(terminal_view, [Find]);
+
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    vec![gpui::KeyBinding::new("cmd-f", Find, Some(KEYS))]
+}
 
 pub struct Terminal {
     focus: FocusHandle,
@@ -61,7 +70,7 @@ pub struct Terminal {
     blink: Option<Task<()>>,
     /// The session's conversation, when it shows in place of the grid.
     conversation: conversation::Shown,
-    _message: [gpui::Subscription; 2],
+    _message: [gpui::Subscription; 4],
 }
 
 impl Terminal {
@@ -91,6 +100,8 @@ impl Terminal {
         let message = [
             cx.subscribe_in(conversation.message(), window, Self::message_key),
             cx.subscribe_in(conversation.message(), window, Self::message_typed),
+            cx.subscribe_in(conversation.finder(), window, Self::find_key),
+            cx.subscribe_in(conversation.finder(), window, Self::find_typed),
         ];
         Self {
             focus,
@@ -129,6 +140,8 @@ impl Terminal {
             Some("TerminalView")
         } else if self.conversation.typing().is_focused(window) {
             Some("MessageBox")
+        } else if self.conversation.finds(window) {
+            Some("FindField")
         } else {
             None
         }
@@ -195,8 +208,9 @@ impl Terminal {
             .conversation
             .paint(self.shown, bounds, hitbox, window, cx);
         self.keys_follow(shows, window, cx);
-        if shows != showed {
-            // The message box comes with the conversation, and goes with it.
+        // The message box comes with the conversation, and goes with it; the button that goes
+        // to the end comes as the view leaves the end.
+        if shows != showed || (shows && self.conversation.latest_changed(self.shown)) {
             cx.notify();
         }
         if shows {
@@ -440,21 +454,78 @@ impl Terminal {
         cx.notify();
     }
 
-    /// Up while the list of commands shows over the message box lights the command before,
-    /// and is not the message box's then.
-    fn list_up(&mut self, _: &FieldUp, _: &mut Window, cx: &mut Context<Self>) {
-        if self.conversation.step(false) {
+    /// Up in the find field shows the match before; in the message box it lights the
+    /// command or choice before, or puts in what the person said before (`Shown::up`), and
+    /// is not the box's then.
+    fn list_up(&mut self, _: &FieldUp, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversation.finds(window) {
+            self.conversation.find_next(self.shown, true, cx);
+        } else if !self.conversation.up(self.shown, cx) {
+            return;
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// Down the same, the other way.
+    fn list_down(&mut self, _: &FieldDown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversation.finds(window) {
+            self.conversation.find_next(self.shown, false, cx);
+        } else if !self.conversation.down(self.shown, cx) {
+            return;
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// ⌘F while the conversation shows: the find field opens, or takes the keys again.
+    fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.open_find(window, cx);
+        cx.notify();
+    }
+
+    /// What is typed in the find field changed: it is found.
+    fn find_typed(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        typed: &FieldTyped,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.conversation.find(self.shown, &typed.0, cx);
+        cx.notify();
+    }
+
+    /// Return in the find field shows the match before the one shown; Escape closes it.
+    fn find_key(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        key: &FieldKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            FieldKey::Return => self.conversation.find_next(self.shown, true, cx),
+            FieldKey::Escape => self.conversation.close_find(self.shown, window, cx),
+            FieldKey::Tab | FieldKey::BackTab => return,
+        }
+        cx.notify();
+    }
+
+    /// ⇧Return in the find field shows the match after the one shown, and starts no line.
+    fn find_newer(&mut self, _: &FieldNewLine, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conversation.finds(window) {
+            self.conversation.find_next(self.shown, false, cx);
             cx.notify();
             cx.stop_propagation();
         }
     }
 
-    /// Down while the list of commands shows lights the command after.
-    fn list_down(&mut self, _: &FieldDown, _: &mut Window, cx: &mut Context<Self>) {
-        if self.conversation.step(true) {
-            cx.notify();
-            cx.stop_propagation();
-        }
+    /// The button that goes to the conversation's end was pressed, which is not a press on
+    /// the conversation under it.
+    fn press_latest(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        conversation::Shown::to_latest(self.shown);
+        self.pressed_control(window, cx);
     }
 
     /// Paste in the message box with files or a picture on the clipboard: they are attached
@@ -716,6 +787,10 @@ impl Terminal {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.conversation.shows() {
+            // A press on the find field is the field's, and it keeps the keys.
+            if self.conversation.over_find(event.position) {
+                return;
+            }
             // The keys stay with the message box, wherever the press is.
             window.focus(self.conversation.typing(), cx);
             self.press_conversation(event, window, cx);
@@ -1278,9 +1353,32 @@ impl Render for Terminal {
                 );
             [lists, sends]
         });
+        let finder = message
+            .as_ref()
+            .and_then(|_| self.conversation.place_find(frame, cx));
+        // Over the conversation's bottom while the view is far from its end.
+        let latest = message
+            .as_ref()
+            .and_then(|_| self.conversation.latest(self.shown, frame))
+            .map(|disc| {
+                let screen = terminal.clone();
+                Self::control("latest", Control::Latest, disc, cx)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_latest))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                screen.update(cx, |screen, cx| {
+                                    screen.conversation.paint_latest(frame, window, cx);
+                                });
+                            },
+                        )
+                        .size_full(),
+                    )
+            });
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            .key_context(KEYS)
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_files))
             .when(message.is_some(), |screen| {
@@ -1288,8 +1386,10 @@ impl Render for Terminal {
                     .on_action(cx.listener(Self::copy_said))
                     .on_action(cx.listener(Self::select_said))
                     // Before the message box takes them as its own.
+                    .on_action(cx.listener(Self::find))
                     .capture_action(cx.listener(Self::list_up))
                     .capture_action(cx.listener(Self::list_down))
+                    .capture_action(cx.listener(Self::find_newer))
                     .capture_action(cx.listener(Self::paste_said))
             })
             .when(dictates, |screen| {
@@ -1322,7 +1422,9 @@ impl Render for Terminal {
                 kit::controls::at_window_frames(frame)
                     .children(message)
                     .children(microphone)
-                    .children(buttons.into_iter().flatten()),
+                    .children(buttons.into_iter().flatten())
+                    .children(latest)
+                    .children(finder),
             )
     }
 }

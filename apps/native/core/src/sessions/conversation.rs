@@ -1,7 +1,7 @@
 //! A session shown as a conversation (ADR-0021): what was said in it, read from the log the
 //! app's bridge keeps of it (`sessions::history`) and kept read for everything that shows it
 //! (`readings`), laid out as marks a shell draws (`layout`), only the parts in view (`view`),
-//! with the places in them a press acts on (`hit`). `screen` holds the ones on screen and
+//! with the places in them a press acts on (`hit`) and the words found in them (`find`). `screen` holds the ones on screen and
 //! keeps them read; `commands` is the list over the message box, of what the agent takes by
 //! name and of the choices it gives with what it asks, `questions` is how the questions it
 //! asks are answered there, and `mentions` how a file is named there. A shell asks for what
@@ -13,6 +13,7 @@
 
 pub mod commands;
 pub mod ffi;
+pub mod find;
 pub mod hit;
 pub mod layout;
 mod mentions;

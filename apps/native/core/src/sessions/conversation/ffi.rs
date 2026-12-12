@@ -635,6 +635,130 @@ pub fn conversation_copied(number: u64) -> Option<String> {
     screen::shown(number, |shown| shown.copied()).flatten()
 }
 
+/// How far the conversation of a view `height` tall scrolls in `seconds` while a selection is
+/// dragged with the pointer `y` from its top (`view::edge_scroll`).
+pub fn conversation_edge_scroll(y: f64, height: f64, seconds: f64) -> f64 {
+    super::view::edge_scroll(y, height, seconds)
+}
+
+/// A button that copies, shown while the pointer is on what it copies: a code block's, in the
+/// block's corner, and an answer's, under the last the agent said in its turn.
+pub struct CopyButton {
+    /// Its square and where its mark is drawn, from the view's top left corner.
+    pub square: NrRect,
+    pub mark: NrRect,
+    /// What it copies: its part, and its place among the part's code blocks, none for the
+    /// answer the part ends.
+    pub copies: (usize, Option<usize>),
+}
+
+/// The buttons that copy at (`x`, `y`) of the conversation terminal `number` shows, from the
+/// view's top left corner: the code block's the pointer is on, and the answer's of the turn
+/// it is on.
+pub fn conversation_copy_buttons(number: u64, x: f64, y: f64) -> Vec<CopyButton> {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        let across = |frame: crate::board::Frame| {
+            rect(crate::board::Frame {
+                x: frame.x + left,
+                ..frame
+            })
+        };
+        let buttons = shown.copy_buttons(x - left, y);
+        buttons
+            .into_iter()
+            .map(|button| CopyButton {
+                square: across(button.square),
+                mark: across(layout::copy_mark(button.square)),
+                copies: (button.part, button.code),
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// What the button that copies at (`x`, `y`) of the conversation terminal `number` shows
+/// copies.
+fn copy_at(number: u64, x: f64, y: f64) -> Option<(usize, Option<usize>)> {
+    let buttons = conversation_copy_buttons(number, x, y);
+    let on = |square: &NrRect| {
+        (square.x..square.x + square.width).contains(&x)
+            && (square.y..square.y + square.height).contains(&y)
+    };
+    buttons
+        .into_iter()
+        .find(|button| on(&button.square))
+        .map(|button| button.copies)
+}
+
+/// What a press at (`x`, `y`) of the conversation terminal `number` shows copies, and which
+/// button it was: a code block's source or the agent's whole answer. `None` when it is on no
+/// such button.
+pub fn conversation_copy(number: u64, x: f64, y: f64) -> Option<((usize, Option<usize>), String)> {
+    let copies = copy_at(number, x, y)?;
+    let text = screen::shown(number, |shown| shown.copy_text(copies.0, copies.1)).flatten()?;
+    Some((copies, text))
+}
+
+/// What a find field in a conversation says while it is empty.
+pub fn conversation_find_asks() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::SESSIONS_FIND,
+    )
+}
+
+/// Finds `query` in the conversation terminal `number` shows (`find`): every place it is drawn
+/// is marked, and the last of them at or above the view's bottom is shown. True when it is
+/// drawn somewhere.
+pub fn conversation_find(number: u64, query: &str) -> bool {
+    screen::shown(number, |shown| shown.find(query)) == Some(true)
+}
+
+/// Shows the match before the one shown (`older`, up the conversation), or after it, going
+/// round at the ends. True when there is one.
+pub fn conversation_find_next(number: u64, older: bool) -> bool {
+    screen::shown(number, |shown| shown.find_next(older)) == Some(true)
+}
+
+/// Stops finding in the conversation terminal `number` shows.
+pub fn conversation_find_end(number: u64) {
+    screen::shown(number, screen::OnScreen::find_end);
+}
+
+/// The button that goes to the end of the conversation terminal `number` shows, while the
+/// view is far from there.
+pub struct Latest {
+    /// Its disc, from the view's top left corner, and where the arrow is drawn on it.
+    pub disc: NrRect,
+    pub mark: NrRect,
+    /// What the pointer resting on it is told it does.
+    pub hint: String,
+}
+
+/// The button that goes to the end of the conversation terminal `number` shows, as last
+/// shown. `None` while the view is at the end or near it.
+pub fn conversation_latest(number: u64) -> Option<Latest> {
+    let disc = screen::shown(number, |shown| shown.latest()).flatten()?;
+    let language = crate::ffi::interface_language();
+    Some(Latest {
+        disc: rect(disc),
+        mark: rect(layout::latest_mark(disc)),
+        hint: crate::strings::text(language, crate::strings::key::SESSIONS_LATEST).to_owned(),
+    })
+}
+
+/// Goes to the end of the conversation terminal `number` shows, to stay there as it grows.
+pub fn conversation_to_latest(number: u64) {
+    screen::shown(number, |shown| shown.view.go_to_end());
+}
+
+/// What the person said in the conversation terminal `number` shows, `back` times before the
+/// last thing they said: with 0, that last thing. For Up in an empty message box.
+pub fn conversation_recalled(number: u64, back: usize) -> Option<String> {
+    screen::shown(number, |shown| shown.recalled(back)).flatten()
+}
+
 /// The button came up at (`x`, `y`) of the conversation terminal `number` shows. A press that
 /// selected nothing did what a press there does: a link opens, as does the file a word or a
 /// link names, and steps are listed or folded.
@@ -673,6 +797,9 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
 /// something, so the pointer says so. Whether a word names a file is asked once while the
 /// pointer stays on it.
 pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
+    if copy_at(number, x, y).is_some() {
+        return true;
+    }
     let word = match target_at(number, x, y) {
         Some((_, Target::Steps | Target::Step(_))) => return true,
         Some((_, Target::Address(address))) if is_safe_link(&address) => return true,

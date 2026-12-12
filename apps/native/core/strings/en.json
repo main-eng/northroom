@@ -247,6 +247,8 @@
   "sessions_agent_yes": "Yes",
   "sessions_asks_tool": "Allow {tool}?",
   "sessions_asks_tool_what": "Allow {tool}: {what}?",
+  "sessions_find": "Find",
+  "sessions_latest": "Go to the end",
   "sessions_message": "Message, / for commands, @ for files",
   "sessions_message_lists": "Files, options and commands",
   "sessions_message_says": "Send",

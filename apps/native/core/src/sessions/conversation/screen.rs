@@ -12,11 +12,13 @@
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
 use super::commands::{self, Listed, Lists};
-use super::layout::{attached_row, column, lay_out, working_line, Opened};
+use super::find;
+use super::layout::{attached_row, column, latest_button, lay_out, working_line, Opened};
 use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
-use super::view::{Unfolded, View};
+use super::select::{self, At};
+use super::view::{CopyAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::ffi::{interface_language, with_shown, NrRect};
@@ -209,6 +211,96 @@ impl OnScreen {
                 lay_out(part, &opened, across, language, &mut typeset::measure)
             });
         (!copied.is_empty()).then_some(copied)
+    }
+
+    // MARK: Finding, copying, and going to the end
+
+    /// Finds `query` (`find`): every place it is drawn is marked, and the match shown is the
+    /// last at or above the bottom of the view, else the last of all. An empty `query` finds
+    /// nothing. True when it is drawn somewhere.
+    pub fn find(&mut self, query: &str) -> bool {
+        self.view.find(Some(query));
+        self.lent.clear();
+        let parts = self.with_parts(<[Part]>::len).unwrap_or(0);
+        let bottom = self.view.last_in_view().or(parts.checked_sub(1));
+        bottom.is_some_and(|bottom| self.find_from(At::end_of(bottom), true))
+    }
+
+    /// Shows the match of what is being found before the one shown (`older`), or after it.
+    /// True when there is one.
+    pub fn find_next(&mut self, older: bool) -> bool {
+        match self.view.found() {
+            Some(found) => self.find_from(found.from, older),
+            None => self
+                .view
+                .finding()
+                .map(str::to_owned)
+                .is_some_and(|query| self.find(&query)),
+        }
+    }
+
+    /// Stops finding: nothing is marked any more.
+    pub fn find_end(&mut self) {
+        self.view.find(None);
+        self.lent.clear();
+    }
+
+    /// Shows the match of what is being found next to `from`, up the conversation (`older`)
+    /// or down it, and brings it into view. True when there is one.
+    fn find_from(&mut self, from: At, older: bool) -> bool {
+        let Some(query) = self.view.finding().map(str::to_owned) else {
+            return false;
+        };
+        let language = interface_language();
+        let (across, asked) = (self.across, self.asked_step());
+        let reading = self.reading.clone();
+        let Some(reading) = reading.as_ref().and_then(unless_read) else {
+            return false;
+        };
+        let parts = reading.parts();
+        let view = &self.view;
+        let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
+            let opened = opened(&reading, at, unfolded, asked);
+            lay_out(part, &opened, across, language, &mut typeset::measure)
+        };
+        let found = find::next(parts, &query, (from, older), &mut |at| {
+            view.lay_now(at, parts, lay)
+        });
+        let Some(found) = found else {
+            return false;
+        };
+        let laid = view.lay_now(found.from.part, parts, lay);
+        let y = select::frame_of(found.from.part, &laid, &found).map_or(0.0, |frame| frame.y);
+        self.view.show_found(found, y);
+        self.lent.clear();
+        true
+    }
+
+    /// The buttons that copy at (`x`, `y`) of the view last shown, `x` from the column's left
+    /// edge (`View::copy_buttons`).
+    pub fn copy_buttons(&self, x: f64, y: f64) -> Vec<CopyAt> {
+        self.with_parts(|parts| self.view.copy_buttons(parts, x, y))
+            .unwrap_or_default()
+    }
+
+    /// What the button that copies code block `code` of part `part`, or the answer the part
+    /// ends, copies (`View::copy_text`).
+    pub fn copy_text(&self, part: usize, code: Option<usize>) -> Option<String> {
+        self.with_parts(|parts| self.view.copy_text(parts, part, code))
+            .flatten()
+    }
+
+    /// The disc of the button that goes to the conversation's end, from the view's top left
+    /// corner, while the view is far from there.
+    pub fn latest(&self) -> Option<crate::board::Frame> {
+        let far = self.view.far_from_end(self.scrolls_in);
+        far.then(|| latest_button(self.left, self.across, self.scrolls_in))
+    }
+
+    /// What the person said `back` times before the last thing they said: with 0, that last
+    /// thing.
+    pub fn recalled(&self, back: usize) -> Option<String> {
+        self.with_parts(|parts| recalled_in(parts, back)).flatten()
     }
 
     /// The conversation as it is kept while no view shows it: the marks lent are let go.
@@ -535,7 +627,17 @@ pub(super) fn opened(
     Opened {
         listed: unfolded.listed || asked.is_some(),
         holds: holds.collect(),
+        answer: super::layout::ends_turn(reading.parts(), at),
     }
+}
+
+/// What the person said in `parts` `back` times before the last thing they said.
+fn recalled_in(parts: &[Part], back: usize) -> Option<String> {
+    let said = parts.iter().rev().filter_map(|part| match part {
+        Part::You { text } => Some(text),
+        Part::Said { .. } | Part::Did { .. } => None,
+    });
+    said.into_iter().nth(back).cloned()
 }
 
 /// `reading`, unless its history is being read this moment: the thread that draws waits for
@@ -791,6 +893,27 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[test]
+    fn up_in_an_empty_box_goes_back_through_what_the_person_said_newest_first() {
+        let you = |text: &str| Part::You {
+            text: text.to_owned(),
+        };
+        let parts = [
+            you("first"),
+            Part::Said {
+                text: "Done.".to_owned(),
+            },
+            you("second"),
+            Part::Did {
+                steps: vec!["Read notes.md".to_owned()],
+            },
+        ];
+        assert_eq!(recalled_in(&parts, 0).as_deref(), Some("second"));
+        assert_eq!(recalled_in(&parts, 1).as_deref(), Some("first"));
+        assert_eq!(recalled_in(&parts, 2), None);
+        assert_eq!(recalled_in(&[], 0), None);
+    }
 
     /// A reading of a Claude Code history that holds `lines`, and the file to add to.
     fn reading(lines: &str) -> (tempfile::TempDir, PathBuf, Read) {

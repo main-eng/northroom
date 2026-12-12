@@ -81,10 +81,12 @@ pub enum Glyph {
     MicrophoneOff,
     /// Says what is in a message box.
     ArrowUp,
+    /// Goes to a conversation's end.
+    ArrowDown,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 60] = [
+    pub const ALL: [Glyph; 61] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -145,6 +147,7 @@ impl Glyph {
         Glyph::Microphone,
         Glyph::MicrophoneOff,
         Glyph::ArrowUp,
+        Glyph::ArrowDown,
     ];
 
     /// The name a shell knows the glyph by.
@@ -174,6 +177,7 @@ impl Glyph {
             Glyph::Microphone => "microphone",
             Glyph::MicrophoneOff => "microphoneOff",
             Glyph::ArrowUp => "arrowUp",
+            Glyph::ArrowDown => "arrowDown",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -225,6 +229,7 @@ impl Glyph {
             Glyph::ArrowLeft => r##"<path d="m12 19l-7-7l7-7m7 7H5"/>"##,
             Glyph::ArrowRight => r##"<path d="M5 12h14m-7-7l7 7l-7 7"/>"##,
             Glyph::ArrowUp => r##"<path d="m5 12l7-7l7 7m-7 7V5"/>"##,
+            Glyph::ArrowDown => r##"<path d="M12 5v14m7-7l-7 7l-7-7"/>"##,
             Glyph::House => {
                 r##"<path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"##
             }

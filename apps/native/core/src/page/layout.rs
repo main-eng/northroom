@@ -124,6 +124,9 @@ pub struct Layout {
     pub media: Vec<(usize, Frame)>,
     /// Each player block's box.
     pub players: Vec<(usize, PlayerPlaced)>,
+    /// Each code block's ground, by its block: where a conversation puts the button that
+    /// copies it.
+    pub codes: Vec<(usize, Frame)>,
     /// The side margin.
     pub side: f64,
     /// The page's whole height.
@@ -598,6 +601,7 @@ impl<'a, 'b, 'c, 'd> PageWriter<'a, 'b, 'c, 'd> {
                 todos: Vec::new(),
                 media: Vec::new(),
                 players: Vec::new(),
+                codes: Vec::new(),
                 side,
                 height: 0.0,
             },
@@ -844,6 +848,7 @@ impl PageWriter<'_, '_, '_, '_> {
             Shown::Always,
             ground,
         );
+        self.layout.codes.push((index, ground));
         let bounds = frame(words.x, words.top, words.width, height);
         self.setter
             .mark(Mark::PageWords(words), Shown::Always, bounds);
@@ -1189,6 +1194,7 @@ fn lay_out_document(sheet: &Sheet, room: Room, setter: &mut Setter) -> Layout {
         todos: Vec::new(),
         media: Vec::new(),
         players: Vec::new(),
+        codes: Vec::new(),
         side,
         height: room.viewport.max(y - 13.6 + 48.0),
     }

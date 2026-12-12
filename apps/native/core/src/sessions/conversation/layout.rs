@@ -8,7 +8,7 @@ use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
 use crate::page::media::ImageShows;
-use crate::page::Page;
+use crate::page::{BlockKind, Page};
 use crate::sessions::history::Part;
 use crate::strings;
 use crate::theme::Token;
@@ -64,6 +64,22 @@ const ATTACHED_UNDER: f64 = 6.0;
 const ATTACHED_IN: f64 = 10.0;
 const ATTACHED_RADIUS: f64 = 8.0;
 const ATTACHED_OFF: f64 = 18.0;
+/// The button that copies a code block, in the block's top right corner while the pointer is
+/// on the block: its square, how far that is from the block's top and right edges, and the
+/// mark drawn in it.
+const COPY: f64 = 24.0;
+const COPY_IN: f64 = 6.0;
+const COPY_MARK: f64 = 14.0;
+/// Under what the agent said last in a turn, the row that holds the button copying the whole
+/// answer: the button is `COPY` square at the row's left, and this much room is under it.
+const ANSWER_UNDER: f64 = 8.0;
+/// The button that goes to a conversation's end, over its bottom while the view is far from
+/// there: its disc, the room under it, the mark on it, and how far the end must be under the
+/// view's bottom for it to show.
+const LATEST: f64 = 32.0;
+const LATEST_UNDER: f64 = 12.0;
+const LATEST_MARK: f64 = 16.0;
+pub const LATEST_FAR: f64 = 120.0;
 
 /// One part laid out.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,8 +91,61 @@ pub struct Laid {
     /// The steps that each have a line of their own, in order; none while one line stands
     /// for them all, or for a part that is not steps.
     pub steps: Vec<Stepped>,
+    /// The code blocks in it, in order.
+    pub codes: Vec<Code>,
+    /// Where what the agent said last in a turn has the button that copies the whole answer
+    /// (`select::answer`): its square, under the words. None for any other part.
+    pub answer: Option<Frame>,
     /// Its height, the room under it before the next part included.
     pub height: f64,
+}
+
+/// A code block in a part: its ground, from the part's corner, and its source as written,
+/// which the button in the ground's corner copies (`copy_button`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Code {
+    pub ground: Frame,
+    pub source: String,
+}
+
+/// The square of the button that copies the code block on `ground`, in its top right corner.
+pub fn copy_button(ground: Frame) -> Frame {
+    frame(
+        ground.x + ground.width - COPY_IN - COPY,
+        ground.y + COPY_IN,
+        COPY,
+        COPY,
+    )
+}
+
+/// Where the mark is drawn in that button's square, or in the square of the button that
+/// copies an answer.
+pub fn copy_mark(square: Frame) -> Frame {
+    centred(square, COPY_MARK)
+}
+
+/// Whether part `at` of `parts` is what the agent said last in a turn: words of its, with
+/// nothing after them or the person's next words. It has the button that copies the answer.
+pub fn ends_turn(parts: &[Part], at: usize) -> bool {
+    let said = matches!(parts.get(at), Some(Part::Said { .. }));
+    let next = parts.get(at + 1);
+    said && matches!(next, None | Some(Part::You { .. }))
+}
+
+/// The disc of the button that goes to the conversation's end, in a column at `left`, `across`
+/// wide, over the bottom of the room the parts scroll in, `bottom` down from the view's top.
+pub fn latest_button(left: f64, across: f64, bottom: f64) -> Frame {
+    frame(
+        left + ((across - LATEST) / 2.0).round(),
+        bottom - LATEST_UNDER - LATEST,
+        LATEST,
+        LATEST,
+    )
+}
+
+/// Where the arrow is drawn on that disc.
+pub fn latest_mark(disc: Frame) -> Frame {
+    centred(disc, LATEST_MARK)
 }
 
 /// One step's line.
@@ -97,6 +166,9 @@ pub struct Opened {
     /// The steps that hold more than their line, by their place: what one holds (Markdown)
     /// while that shows under it, nothing while it is put away.
     pub holds: BTreeMap<usize, Option<String>>,
+    /// For what the agent said: it is the last it said in its turn (`ends_turn`), and has the
+    /// row under it with the button that copies the answer.
+    pub answer: bool,
 }
 
 impl Opened {
@@ -105,6 +177,7 @@ impl Opened {
         Self {
             listed,
             holds: BTreeMap::new(),
+            answer: false,
         }
     }
 }
@@ -119,7 +192,7 @@ pub fn lay_out(
 ) -> Laid {
     match part {
         Part::You { text } => asked(text, opened.listed, (width, language), measure),
-        Part::Said { text } => said(text, width, language, measure),
+        Part::Said { text } => said(text, opened.answer, (width, language), measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
     }
 }
@@ -203,32 +276,44 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
         marks,
         links: Vec::new(),
         steps: Vec::new(),
+        codes: Vec::new(),
+        answer: None,
         height: height + UNDER,
     }
 }
 
-/// What the agent said: its Markdown as blocks, across the column.
-fn said(text: &str, width: f64, language: &str, measure: &mut Measure) -> Laid {
-    let layout = markdown(text, (0.0, 0.0), width, language, measure);
-    let height = layout.height + UNDER;
+/// What the agent said: its Markdown as blocks, across the column. The last it said in a turn
+/// has the row under it with the button that copies the `answer`.
+fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
+    let (layout, codes) = markdown(text, (0.0, 0.0), width, language, measure);
+    let words = layout.height;
     let (marks, links) = at_rest(layout);
+    let (answer, height) = match answer {
+        true => (
+            Some(frame(0.0, words, COPY, COPY)),
+            words + COPY + ANSWER_UNDER,
+        ),
+        false => (None, words + UNDER),
+    };
     Laid {
         marks,
         links,
         steps: Vec::new(),
+        codes,
+        answer,
         height,
     }
 }
 
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
-/// with `side` kept clear at either side of them.
+/// with `side` kept clear at either side of them; and its code blocks.
 fn markdown(
     text: &str,
     (side, top): (f64, f64),
     width: f64,
     language: &str,
     measure: &mut Measure,
-) -> Layout {
+) -> (Layout, Vec<Code>) {
     let mut blocks = 0_u32;
     let page = Page::shown(text, &mut || {
         blocks += 1;
@@ -244,7 +329,7 @@ fn markdown(
     };
     // A picture is not fetched or read for a conversation: its words stand for it. A player has
     // nothing to play from, so its box is empty and its source shows as text.
-    lay_out_shown_under(
+    let layout = lay_out_shown_under(
         &sheet,
         (side, top),
         width,
@@ -255,7 +340,22 @@ fn markdown(
             frame: frame(side, top, 0.0, 0.0),
             drawn: false,
         },
-    )
+    );
+    let codes = layout
+        .codes
+        .iter()
+        .filter_map(|(block, ground)| {
+            let source = match &page.blocks.get(*block)?.kind {
+                BlockKind::Code { text, .. } | BlockKind::Html { text } => text.clone(),
+                _ => return None,
+            };
+            Some(Code {
+                ground: *ground,
+                source,
+            })
+        })
+        .collect();
+    (layout, codes)
 }
 
 /// What stands for the picture that is segment `segment` of `page`'s block `block`: its alt
@@ -328,11 +428,14 @@ fn did(
             marks: vec![step_line(folded(steps, language), (0.0, 0.0), width)],
             links: Vec::new(),
             steps: Vec::new(),
+            codes: Vec::new(),
+            answer: None,
             height: line + UNDER_STEPS,
         };
     }
     let mut marks = Vec::with_capacity(steps.len());
     let mut stepped = Vec::with_capacity(steps.len());
+    let mut codes = Vec::new();
     let mut top = 0.0;
     for (at, text) in steps.iter().enumerate() {
         let holds = opened.holds.get(&at);
@@ -344,15 +447,18 @@ fn did(
         top += line;
         if let Some(Some(held)) = holds {
             let under = (HELD_SIDE, top + HELD_OVER);
-            let layout = markdown(held, under, width, language, measure);
+            let (layout, held_codes) = markdown(held, under, width, language, measure);
             top = layout.height + HELD_UNDER;
             marks.extend(at_rest(layout).0);
+            codes.extend(held_codes);
         }
     }
     Laid {
         marks,
         links: Vec::new(),
         steps: stepped,
+        codes,
+        answer: None,
         height: top + UNDER_STEPS,
     }
 }
@@ -701,6 +807,71 @@ mod tests {
         };
         assert!(bubble.width <= 480.0 && bubble.width > 400.0, "{bubble:?}");
         assert!(bubble.height >= 3.0 * 24.0 + 16.0, "{bubble:?}");
+    }
+
+    #[test]
+    fn the_last_the_agent_said_in_a_turn_has_a_row_under_it_for_copying_the_answer() {
+        let words = Part::Said {
+            text: "All done.".to_owned(),
+        };
+        let plain = laid(&words, false);
+        let opened = Opened {
+            answer: true,
+            ..Opened::plainly(false)
+        };
+        let answered = lay_out(&words, &opened, 600.0, "en", &mut measure);
+        let square = answered.answer.expect("a button");
+        // At the column's left under the words, and the part taller by the row.
+        let under_words = plain.height - UNDER;
+        assert_eq!((square.x, square.y), (0.0, under_words));
+        assert_eq!(answered.height, under_words + COPY + ANSWER_UNDER);
+        assert_eq!(plain.answer, None);
+        // What ends a turn: words of the agent's with nothing after them, or the person's.
+        let you = Part::You {
+            text: "Go".to_owned(),
+        };
+        let did = Part::Did {
+            steps: vec!["Read notes.md".to_owned()],
+        };
+        let parts = [you.clone(), words.clone(), did, words.clone(), you, words];
+        let ends: Vec<bool> = (0..parts.len()).map(|at| ends_turn(&parts, at)).collect();
+        assert_eq!(ends, [false, false, false, true, false, true]);
+        // The button to the end is in the middle of the column, over the bottom given.
+        let disc = latest_button(100.0, 600.0, 500.0);
+        assert_eq!(disc.x + disc.width / 2.0, 400.0);
+        assert_eq!(disc.y + disc.height, 500.0 - LATEST_UNDER);
+        let mark = latest_mark(disc);
+        assert!(mark.x > disc.x && mark.y > disc.y);
+    }
+
+    #[test]
+    fn a_code_block_is_kept_with_its_source_and_its_copy_button_is_in_its_corner() {
+        let part = Part::Said {
+            text: "First:\n\n```\nlet a = 1;\n```\n\nThen:\n\n```rust\nfn main() {}\n```"
+                .to_owned(),
+        };
+        let said = laid(&part, false);
+        let sources: Vec<&str> = said.codes.iter().map(|code| code.source.as_str()).collect();
+        assert_eq!(sources, ["let a = 1;", "fn main() {}"]);
+        // Each ground is the code's own fill, across the column, the second under the first.
+        let (first, second) = (said.codes[0].ground, said.codes[1].ground);
+        assert!(said
+            .marks
+            .iter()
+            .any(|(mark, frame)| matches!(mark, Mark::Fill { .. }) && *frame == first));
+        assert_eq!((first.x, first.width), (0.0, 600.0));
+        assert!(second.y > first.y + first.height);
+        // The button is inside the ground's top right corner, its mark inside the button.
+        let button = copy_button(first);
+        assert_eq!(button.x + button.width, first.x + first.width - COPY_IN);
+        assert_eq!(button.y, first.y + COPY_IN);
+        let mark = copy_mark(button);
+        assert!(mark.x > button.x && mark.x + mark.width < button.x + button.width);
+        // What the person asked shows as typed: it holds no code blocks.
+        let asked = Part::You {
+            text: "```\nnot code\n```".to_owned(),
+        };
+        assert!(laid(&asked, false).codes.is_empty());
     }
 
     #[test]

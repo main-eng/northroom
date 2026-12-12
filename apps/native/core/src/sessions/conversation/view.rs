@@ -11,10 +11,11 @@
 //! It also holds what is selected (`select`), which is in places of the conversation and not
 //! of the view, so it stays as the view moves.
 
+use super::find;
 use super::hit::{target, Target};
-use super::layout::Laid;
-use super::select::{around, copied, marked, place_at, At, Selected};
-use crate::board::card::Mark;
+use super::layout::{copy_button, ends_turn, Laid, LATEST_FAR};
+use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
+use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
 use crate::sessions::history::Part;
 use std::borrow::Cow;
@@ -28,6 +29,62 @@ const KEPT_NEAR: usize = 8;
 /// A move of more than this many views is a jump to a place (the scrollbar's knob dragged, a
 /// press on its track) and not a scroll through every part on the way.
 const JUMP_VIEWS: f64 = 2.0;
+/// How fast a selection dragged past the view's top or bottom scrolls it, in points a second:
+/// the least, what each point the pointer is past the edge adds, and the most. A second the
+/// window was not drawn in counts for no more than `EDGE_GAP_MOST`.
+const EDGE_LEAST: f64 = 60.0;
+const EDGE_PER_POINT: f64 = 12.0;
+const EDGE_MOST: f64 = 3000.0;
+const EDGE_GAP_MOST: f64 = 0.1;
+
+/// How far a view `height` tall scrolls in `seconds` while a selection is dragged with the
+/// pointer `y` from its top: up it (negative) above the top, down it under the bottom, the
+/// faster the further past, and not at all while the pointer is in the view.
+pub fn edge_scroll(y: f64, height: f64, seconds: f64) -> f64 {
+    let past = if y < 0.0 {
+        y
+    } else if y > height {
+        y - height
+    } else {
+        return 0.0;
+    };
+    let pace = (EDGE_LEAST + past.abs() * EDGE_PER_POINT).min(EDGE_MOST);
+    pace.copysign(past) * seconds.clamp(0.0, EDGE_GAP_MOST)
+}
+
+/// How strong the marks under the words found are, in amber as a browser marks them: every
+/// match, and the one shown.
+const FOUND: f64 = 0.3;
+const FOUND_SHOWN: f64 = 0.65;
+/// A match brought into view is put this far down it, as a share of its height.
+const REVEALED_AT: f64 = 1.0 / 3.0;
+/// The room a line of a match takes, for whether it is in view already.
+const REVEALED_LINE: f64 = 24.0;
+
+/// A code block in view: its part, its place among the part's code blocks, and its ground, `y`
+/// from the view's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodeAt {
+    pub part: usize,
+    pub code: usize,
+    pub ground: Frame,
+}
+
+/// A button in view that copies: its part, the code block it copies (none for the answer the
+/// part ends), and its square, `y` from the view's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CopyAt {
+    pub part: usize,
+    pub code: Option<usize>,
+    pub square: Frame,
+}
+
+/// The words being found, and the match shown, once one is.
+#[derive(Clone, Debug, PartialEq)]
+struct Finding {
+    query: String,
+    shown: Option<Selected>,
+}
 
 /// How the person has the steps of one part show: each on its line where one line stands
 /// for them otherwise, and the steps among them whose holdings show under their lines.
@@ -91,6 +148,10 @@ pub struct View {
     shown: Shown,
     /// What is selected, from where a press began; nothing when its ends are one place.
     selected: Option<Selected>,
+    /// The words being found (`find`), while the person finds some.
+    finding: Option<Finding>,
+    /// A place to bring into view at the next showing: a part, and how far down it.
+    reveal: Option<(usize, f64)>,
 }
 
 impl Default for View {
@@ -106,6 +167,8 @@ impl Default for View {
             seen: (0, 0),
             shown: Shown::default(),
             selected: None,
+            finding: None,
+            reveal: None,
         }
     }
 }
@@ -153,6 +216,9 @@ impl View {
         } else if moved != 0.0 {
             self.scroll(moved, &mut showing);
         }
+        if let Some((part, y)) = self.reveal.take() {
+            self.bring_into_view(part, y, &mut showing);
+        }
         let in_view = self.in_view(&mut showing);
         self.keep_near(&in_view);
         let (length, offset) = self.measured(&in_view, height);
@@ -162,6 +228,66 @@ impl View {
             offset,
         };
         &self.shown
+    }
+
+    /// Puts `y` down part `part` a third of the way down the view, unless it is in view
+    /// already.
+    fn bring_into_view(&mut self, part: usize, y: f64, showing: &mut Showing) {
+        if part >= showing.parts.len() {
+            return;
+        }
+        let height = showing.height;
+        let seen = self.shown.parts.iter().find(|at| at.part == part);
+        let down = seen.map(|at| at.top + y);
+        if down.is_some_and(|down| down >= 0.0 && down + REVEALED_LINE <= height) {
+            return;
+        }
+        self.place = Place::At { part, above: 0.0 };
+        let by = self.above(part) + y - height * REVEALED_AT;
+        self.scroll(by, showing);
+    }
+
+    /// Whether the end of the conversation is far under the bottom of a view `height` tall:
+    /// the button that goes there shows.
+    pub fn far_from_end(&self, height: f64) -> bool {
+        let shown = &self.shown;
+        !self.follows() && shown.length - shown.offset - height > LATEST_FAR
+    }
+
+    /// The last part in view, as last shown.
+    pub fn last_in_view(&self) -> Option<usize> {
+        self.shown.parts.last().map(|at| at.part)
+    }
+
+    // MARK: Finding
+
+    /// Finds `query`'s words, every place they are drawn marked, or stops finding with none.
+    /// No match is shown yet.
+    pub fn find(&mut self, query: Option<&str>) {
+        self.finding = query
+            .filter(|query| !query.is_empty())
+            .map(|query| Finding {
+                query: query.to_owned(),
+                shown: None,
+            });
+    }
+
+    /// The words being found, while some are.
+    pub fn finding(&self) -> Option<&str> {
+        self.finding.as_ref().map(|finding| finding.query.as_str())
+    }
+
+    /// The match shown, while one is.
+    pub fn found(&self) -> Option<Selected> {
+        self.finding.as_ref().and_then(|finding| finding.shown)
+    }
+
+    /// Shows `found` as the match, brought into view at `y` down its part at the next showing.
+    pub fn show_found(&mut self, found: Selected, y: f64) {
+        if let Some(finding) = &mut self.finding {
+            finding.shown = Some(found);
+            self.reveal = Some((found.from.part, y));
+        }
     }
 
     /// Whether the view is at the conversation's end, and stays there as it grows.
@@ -196,6 +322,87 @@ impl View {
         let laid = self.laid.get(&over.part)?;
         let found = target(parts.get(over.part)?, laid, x, y - over.top)?;
         Some((over.part, found))
+    }
+
+    /// The code block at (`x`, `y`) of the view last shown, `x` from the column's left edge and
+    /// `y` from the view's top.
+    pub fn code_at(&self, x: f64, y: f64) -> Option<CodeAt> {
+        let over = self
+            .shown
+            .parts
+            .iter()
+            .rev()
+            .find(|in_view| in_view.top <= y)?;
+        let laid = self.laid.get(&over.part)?;
+        let down = y - over.top;
+        let code = laid.codes.iter().position(|code| {
+            let ground = code.ground;
+            (ground.x..ground.x + ground.width).contains(&x)
+                && (ground.y..ground.y + ground.height).contains(&down)
+        })?;
+        let ground = laid.codes[code].ground;
+        Some(CodeAt {
+            part: over.part,
+            code,
+            ground: Frame {
+                y: ground.y + over.top,
+                ..ground
+            },
+        })
+    }
+
+    /// The source of code block `code` of part `part`, while the part is laid out.
+    pub fn code_source(&self, part: usize, code: usize) -> Option<&str> {
+        let code = self.laid.get(&part)?.codes.get(code)?;
+        Some(&code.source)
+    }
+
+    /// The button that copies the answer of the turn the agent is in at `y` of the view last
+    /// shown, from its top: under the last it said in that turn, when that is in view.
+    pub fn answer_at(&self, parts: &[Part], y: f64) -> Option<CopyAt> {
+        let in_view = &self.shown.parts;
+        let over = in_view.iter().rposition(|at| at.top <= y)?;
+        if matches!(parts.get(in_view[over].part), Some(Part::You { .. }) | None) {
+            return None;
+        }
+        // The turn goes on down to what it said last, or the person's next words.
+        for at in &in_view[over..] {
+            if matches!(parts.get(at.part), Some(Part::You { .. })) {
+                return None;
+            }
+            if ends_turn(parts, at.part) {
+                let square = self.laid.get(&at.part)?.answer?;
+                return Some(CopyAt {
+                    part: at.part,
+                    code: None,
+                    square: Frame {
+                        y: square.y + at.top,
+                        ..square
+                    },
+                });
+            }
+        }
+        None
+    }
+
+    /// The buttons that copy at (`x`, `y`) of the view last shown, `x` from the column's left
+    /// edge and `y` from the view's top: the code block's there, and the answer's of the turn.
+    pub fn copy_buttons(&self, parts: &[Part], x: f64, y: f64) -> Vec<CopyAt> {
+        let code = self.code_at(x, y).map(|found| CopyAt {
+            part: found.part,
+            code: Some(found.code),
+            square: copy_button(found.ground),
+        });
+        code.into_iter().chain(self.answer_at(parts, y)).collect()
+    }
+
+    /// What the button that copies code block `code` of part `part` copies, or with none the
+    /// answer the part ends, while the part is laid out.
+    pub fn copy_text(&self, parts: &[Part], part: usize, code: Option<usize>) -> Option<String> {
+        match code {
+            Some(code) => self.code_source(part, code).map(str::to_owned),
+            None => self.laid.get(&part)?.answer.map(|_| answer(parts, part)),
+        }
     }
 
     /// Lists the steps of part `part`, or folds them into one line again. Nothing stays
@@ -297,13 +504,39 @@ impl View {
     }
 
     /// Part `part`'s marks as they are drawn, when it is in view or near it: as laid out, with
-    /// what is selected of it marked under its letters.
+    /// the words found in it and what is selected of it marked under their letters.
     pub fn drawn(&self, part: usize) -> Option<Cow<'_, [(Mark, Frame)]>> {
         let laid = self.laid.get(&part)?;
-        Some(match self.selected() {
-            Some(selected) if selected.reaches(part) => Cow::Owned(marked(part, laid, selected)),
-            _ => Cow::Borrowed(&laid.marks),
+        let mut under = Vec::new();
+        if let Some(finding) = &self.finding {
+            for found in find::matches(part, laid, &finding.query) {
+                let strength = match finding.shown == Some(found) {
+                    true => FOUND_SHOWN,
+                    false => FOUND,
+                };
+                let ink = Ink {
+                    paint: crate::theme::Token::StatusWarning.into(),
+                    opacity: strength,
+                };
+                under.push((found, ink));
+            }
+        }
+        if let Some(selected) = self.selected().filter(|selected| selected.reaches(part)) {
+            under.push((*selected, selected_ink()));
+        }
+        Some(match under.is_empty() {
+            true => Cow::Borrowed(&laid.marks),
+            false => Cow::Owned(marked_with(part, laid, &under)),
         })
+    }
+
+    /// Part `at` of `parts` laid out as it shows: as it is, when it is near the view, else
+    /// laid out now by `lay` and not kept.
+    pub fn lay_now(&self, at: usize, parts: &[Part], lay: &mut Lay) -> Laid {
+        match self.laid.get(&at) {
+            Some(laid) => laid.clone(),
+            None => lay(at, &parts[at], self.unfolded(at)),
+        }
     }
 
     /// What is selected of `parts`, as words (`select::copied`); empty when nothing is.
@@ -336,6 +569,9 @@ impl View {
             self.shown_steps.clear();
             self.selected = None;
             self.place = Place::End;
+            if let Some(finding) = &mut self.finding {
+                finding.shown = None;
+            }
         }
         if anew || width != self.width {
             self.width = width;
@@ -535,6 +771,8 @@ mod tests {
             marks: Vec::new(),
             links: Vec::new(),
             steps: Vec::new(),
+            codes: Vec::new(),
+            answer: None,
             height,
         }
     }
@@ -807,5 +1045,160 @@ mod tests {
             Some((1, Target::Steps))
         );
         assert_eq!(view.target(&said, 590.0, 14.0), None);
+    }
+
+    #[test]
+    fn a_code_block_in_view_is_found_under_the_pointer_with_its_source() {
+        let said = vec![
+            Part::You {
+                text: "How do I run it?".to_owned(),
+            },
+            Part::Said {
+                text: "Run this:\n\n```sh\ncargo run --release\n```\n\nThen look.".to_owned(),
+            },
+        ];
+        let mut view = View::led(16.0);
+        view.show(&said, (600.0, 400.0), 0.0, &mut drawn(600.0));
+        let part = view.shown.parts[1];
+        let ground = view.laid(1).expect("laid out").codes[0].ground;
+        // In the middle of the block: it, with its ground from the view's top.
+        let (x, y) = (ground.x + 40.0, part.top + ground.y + ground.height / 2.0);
+        let found = view.code_at(x, y).expect("a code block");
+        assert_eq!((found.part, found.code), (1, 0));
+        assert_eq!(found.ground.y, part.top + ground.y);
+        assert_eq!(view.code_source(1, 0), Some("cargo run --release"));
+        // Over the words before it, and over what was asked, there is none.
+        assert_eq!(view.code_at(x, part.top + 4.0), None);
+        assert_eq!(view.code_at(x, view.shown.parts[0].top + 4.0), None);
+        assert_eq!(view.code_source(1, 1), None);
+    }
+
+    /// Lays a part of `parts` out as it is drawn, 600 wide, what ends a turn with the row for
+    /// copying the answer.
+    fn answered(parts: Vec<Part>) -> impl FnMut(usize, &Part, Unfolded) -> Laid {
+        use crate::sessions::conversation::layout::{lay_out, Opened};
+        use crate::text::typeset::measure;
+        move |at, part, unfolded| {
+            let opened = Opened {
+                answer: ends_turn(&parts, at),
+                ..Opened::plainly(unfolded.listed)
+            };
+            lay_out(part, &opened, 600.0, "en", &mut measure)
+        }
+    }
+
+    #[test]
+    fn the_answer_button_is_under_the_turns_last_words_from_anywhere_in_the_turn() {
+        let parts = vec![
+            Part::You {
+                text: "Why does it fail?".to_owned(),
+            },
+            Part::Said {
+                text: "Let me look.".to_owned(),
+            },
+            Part::Did {
+                steps: vec!["Read main.rs".to_owned()],
+            },
+            Part::Said {
+                text: "It reads the wrong file.".to_owned(),
+            },
+        ];
+        let mut view = View::default();
+        view.show(&parts, (600.0, 400.0), 0.0, &mut answered(parts.clone()));
+        let tops: Vec<f64> = view.shown.parts.iter().map(|at| at.top).collect();
+        // On the agent's first words of the turn: the button under its last.
+        let button = view.answer_at(&parts, tops[1] + 4.0).expect("a button");
+        assert_eq!((button.part, button.code), (3, None));
+        let square = view.laid(3).and_then(|laid| laid.answer).expect("a row");
+        assert_eq!(button.square.y, tops[3] + square.y);
+        assert_eq!(view.answer_at(&parts, tops[3] + 4.0), Some(button));
+        // On what the person asked: none.
+        assert_eq!(view.answer_at(&parts, tops[0] + 4.0), None);
+        // It copies all the agent said in the turn, and nothing for a part that ends none.
+        assert_eq!(
+            view.copy_text(&parts, 3, None).as_deref(),
+            Some("Let me look.\n\nIt reads the wrong file.")
+        );
+        assert_eq!(view.copy_text(&parts, 1, None), None);
+        assert_eq!(view.copy_buttons(&parts, 20.0, tops[1] + 4.0), [button]);
+    }
+
+    #[test]
+    fn words_found_are_marked_and_the_match_shown_is_brought_into_view() {
+        use crate::sessions::conversation::find;
+        let parts: Vec<Part> = (0..40)
+            .map(|at| Part::Said {
+                text: match at {
+                    3 => "Here is the needle, and another needle.".to_owned(),
+                    _ => format!("Answer {at} has words"),
+                },
+            })
+            .collect();
+        let mut lay = drawn(300.0);
+        let mut view = View::default();
+        view.show(&parts, (300.0, 100.0), 0.0, &mut lay);
+        assert!(view.follows());
+        assert!(!view.far_from_end(100.0));
+        view.find(Some("needle"));
+        assert_eq!(view.finding(), Some("needle"));
+        // The second needle of part 3, far up the conversation, is shown.
+        let laid = lay(3, &parts[3], view.unfolded(3));
+        let found = find::matches(3, &laid, "needle");
+        assert_eq!(found.len(), 2);
+        let y = crate::sessions::conversation::select::frame_of(3, &laid, &found[1])
+            .expect("drawn")
+            .y;
+        view.show_found(found[1], y);
+        let offset = view.shown.offset;
+        view.show(&parts, (300.0, 100.0), offset, &mut lay);
+        let at = view
+            .shown
+            .parts
+            .iter()
+            .find(|at| at.part == 3)
+            .expect("in view");
+        assert!(at.top + y >= 0.0 && at.top + y < 100.0);
+        assert!(view.far_from_end(100.0));
+        // Both are marked under their letters, the one shown stronger.
+        let marks = view.drawn(3).expect("laid out");
+        let strengths: Vec<f64> = marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::Fill { ink, .. } if ink.opacity < 1.0 => Some(ink.opacity),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(strengths, [FOUND, FOUND_SHOWN]);
+        // Shown again where it is, the view stays.
+        view.show_found(found[1], y);
+        let tops = view.shown.clone();
+        view.show(&parts, (300.0, 100.0), view.shown.offset, &mut lay);
+        assert_eq!(view.shown.parts, tops.parts);
+        // Finding stopped, nothing is marked.
+        view.find(None);
+        assert!(matches!(view.drawn(3), Some(Cow::Borrowed(_))));
+        assert_eq!(view.found(), None);
+        view.go_to_end();
+        view.show(&parts, (300.0, 100.0), view.shown.offset, &mut lay);
+        assert!(!view.far_from_end(100.0));
+    }
+
+    #[test]
+    fn a_selection_dragged_past_an_edge_scrolls_faster_the_further_past() {
+        // In the view, nothing.
+        assert_eq!(edge_scroll(0.0, 300.0, 0.5), 0.0);
+        assert_eq!(edge_scroll(300.0, 300.0, 0.5), 0.0);
+        // Above it up, under it down, by the same for the same distance.
+        let up = edge_scroll(-10.0, 300.0, 0.05);
+        assert!(up < 0.0);
+        assert_eq!(edge_scroll(310.0, 300.0, 0.05), -up);
+        // Further past is faster, to a most.
+        assert!(edge_scroll(-60.0, 300.0, 0.05) < up);
+        assert_eq!(edge_scroll(-5000.0, 300.0, 0.05), -EDGE_MOST * 0.05);
+        // A long gap between draws is no jump.
+        assert_eq!(
+            edge_scroll(-10.0, 300.0, 3.0),
+            edge_scroll(-10.0, 300.0, EDGE_GAP_MOST)
+        );
     }
 }

@@ -328,25 +328,38 @@ pub fn around(at: At, laid: &Laid, block: bool) -> Option<Selected> {
     })
 }
 
+/// The ink what is selected is marked with under its letters.
+pub fn selected_ink() -> Ink {
+    Ink {
+        paint: Token::Primary.into(),
+        opacity: TINT,
+    }
+}
+
 /// The marks of part `part`, laid out as `laid`, with what is `selected` of it marked under
 /// its letters.
 pub fn marked(part: usize, laid: &Laid, selected: &Selected) -> Vec<(Mark, Frame)> {
+    marked_with(part, laid, &[(*selected, selected_ink())])
+}
+
+/// The marks of part `part`, laid out as `laid`, with each of `marked` marked under its
+/// letters in its ink, the first under the rest.
+pub fn marked_with(part: usize, laid: &Laid, marked: &[(Selected, Ink)]) -> Vec<(Mark, Frame)> {
     let read = rows(laid).concat();
     let mut marks = Vec::with_capacity(laid.marks.len());
     for (drawn, (mark, frame)) in laid.marks.iter().enumerate() {
         let words = read.iter().position(|at| *at == drawn);
         if let (Some(at), Some(set)) = (words, set_of(mark)) {
-            let bytes = selected.of_mark(part, at, set.text.len());
-            for frame in set.frames(&bytes) {
-                let fill = Mark::Fill {
-                    frame,
-                    radius: 0.0,
-                    ink: Ink {
-                        paint: Token::Primary.into(),
-                        opacity: TINT,
-                    },
-                };
-                marks.push((fill, frame));
+            for (selected, ink) in marked {
+                let bytes = selected.of_mark(part, at, set.text.len());
+                for frame in set.frames(&bytes) {
+                    let fill = Mark::Fill {
+                        frame,
+                        radius: 0.0,
+                        ink: *ink,
+                    };
+                    marks.push((fill, frame));
+                }
             }
         }
         marks.push((mark.clone(), *frame));
@@ -354,8 +367,32 @@ pub fn marked(part: usize, laid: &Laid, selected: &Selected) -> Vec<(Mark, Frame
     marks
 }
 
+/// The words of each of `laid`'s marks of words, in the order they are read: a place's `mark`
+/// is its place in this list, and its `byte` a byte of these words.
+pub fn read_words(laid: &Laid) -> Vec<String> {
+    rows(laid)
+        .concat()
+        .into_iter()
+        .filter_map(|drawn| Some(set_of(&laid.marks[drawn].0)?.text))
+        .collect()
+}
+
+/// Where the first letters `selected` of part `part`, laid out as `laid`, are drawn, from the
+/// part's corner: the room they take on their first line.
+pub fn frame_of(part: usize, laid: &Laid, selected: &Selected) -> Option<Frame> {
+    let read = rows(laid).concat();
+    read.iter().enumerate().find_map(|(at, drawn)| {
+        let set = set_of(&laid.marks[*drawn].0)?;
+        let bytes = selected.of_mark(part, at, set.text.len());
+        if bytes.is_empty() {
+            return None;
+        }
+        set.frames(&bytes).into_iter().next()
+    })
+}
+
 /// `part` as it was written.
-fn written(part: &Part) -> String {
+pub(super) fn written(part: &Part) -> String {
     match part {
         Part::You { text } | Part::Said { text } => text.clone(),
         Part::Did { steps } => steps.join("\n"),
@@ -399,6 +436,24 @@ fn copied_of(at: usize, part: &Part, selected: &Selected, lay: &mut dyn FnMut() 
         (_, true) => written(part),
         (lines, false) => lines.join("\n"),
     }
+}
+
+/// The answer the agent gave in the turn that part `at` of `parts` ends: what it said since the
+/// person last said something, as written, one blank line between, without its steps.
+pub fn answer(parts: &[Part], at: usize) -> String {
+    let end = (at + 1).min(parts.len());
+    let begins = parts[..end]
+        .iter()
+        .rposition(|part| matches!(part, Part::You { .. }))
+        .map_or(0, |you| you + 1);
+    let said: Vec<&str> = parts[begins..end]
+        .iter()
+        .filter_map(|part| match part {
+            Part::Said { text } => Some(text.trim_matches(['\n', '\r'])),
+            Part::You { .. } | Part::Did { .. } => None,
+        })
+        .collect();
+    said.join("\n\n")
 }
 
 /// What is `selected` of `parts`, as words: the parts a blank line apart. `lay` lays out the
@@ -521,6 +576,8 @@ mod tests {
             marks: Vec::new(),
             links: Vec::new(),
             steps: Vec::new(),
+            codes: Vec::new(),
+            answer: None,
             height: 0.0,
         };
         assert_eq!(place_at(0, &none, 0.0, 0.0), None);
@@ -579,6 +636,26 @@ mod tests {
             (block.from.byte, block.to.byte),
             (0, "Sort the receipts".len())
         );
+    }
+
+    #[test]
+    fn an_answer_is_what_the_agent_said_in_its_turn_without_its_steps() {
+        let parts = [
+            Part::You {
+                text: "Fix it".to_owned(),
+            },
+            said("Looking.\n\n"),
+            Part::Did {
+                steps: vec!["Read main.rs".to_owned()],
+            },
+            said("Fixed **it**."),
+            Part::You {
+                text: "Thanks".to_owned(),
+            },
+            said("Any time."),
+        ];
+        assert_eq!(answer(&parts, 3), "Looking.\n\nFixed **it**.");
+        assert_eq!(answer(&parts, 5), "Any time.");
     }
 
     #[test]
