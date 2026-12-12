@@ -1144,6 +1144,15 @@ impl Shown {
         dictation_cancelled(number)
     }
 
+    /// The message box of terminal `number` told that what it holds changed. What it holds
+    /// now is what is kept, not what it held as it told: the telling comes after the turn
+    /// it was made in, and in that turn the words may have been said and the box emptied
+    /// (dictation ended with Return puts the words in and says them at once).
+    pub fn message_changed(&mut self, number: u64, cx: &App) {
+        let typed = self.message.read(cx).editing.content.clone();
+        self.typed(number, &typed);
+    }
+
     /// What is in the message box of terminal `number` changed to `typed`: it is kept with
     /// the conversation, for the view that shows the session next, and the list of commands
     /// starts again from its first.

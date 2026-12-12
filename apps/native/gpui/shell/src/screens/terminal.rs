@@ -442,15 +442,17 @@ impl Terminal {
         cx.notify();
     }
 
-    /// What is typed in the message box changed: the list of commands over it follows.
+    /// What is typed in the message box changed: it is kept as the draft, and the list of
+    /// commands over it follows. What the box holds now counts, not what it held as it
+    /// told (`Shown::message_changed`).
     fn message_typed(
         &mut self,
         _: &gpui::Entity<Field>,
-        typed: &FieldTyped,
+        _: &FieldTyped,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.conversation.typed(self.shown, &typed.0);
+        self.conversation.message_changed(self.shown, cx);
         cx.notify();
     }
 
