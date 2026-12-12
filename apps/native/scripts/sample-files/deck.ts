@@ -2,7 +2,7 @@
  * The pitch deck's slides, laid out in points on PowerPoint's 16:9 slide: the title, why a
  * subscription, the three plans, the box, the first year and the launch date.
  */
-import type { Deck, DeckBox, DeckShape, HexColour } from "../../../web/scripts/office-files";
+import type { Deck, DeckBox, DeckShape, HexColour } from "./office";
 import { BUSINESS, COLOUR, FORECAST, PLANS, TYPE, dollars, planMarginPercent } from "./story";
 
 const SLIDE = { widthPt: 960, heightPt: 540 } as const;

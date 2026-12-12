@@ -13,15 +13,8 @@ public struct Notice: Decodable, Equatable, Sendable {
     /// `needs-you` or `finished`.
     public var activity: String
 
-    /// The category of a notice that can be answered Yes or No where it is shown.
-    public static let answerable = "needs-you"
-    public static let yes = "yes"
-    public static let no = "no"
     /// Where a shown notice keeps its session's id.
     public static let sessionKey = "session"
-    /// Where it keeps what the session asked, so an answer goes to that question only.
-    public static let questionKey = "question"
-
     public var needsYou: Bool { activity == "needs-you" }
 
     /// Opens what the computer sealed: base64 of twelve bytes, what they seal and its tag
@@ -41,8 +34,8 @@ public struct Notice: Decodable, Equatable, Sendable {
         content.subtitle = needsYou ? "Needs you" : "Finished"
         content.body = question.isEmpty ? doing : question
         content.threadIdentifier = session
-        content.userInfo = [Notice.sessionKey: session, Notice.questionKey: question]
-        if needsYou { content.categoryIdentifier = Notice.answerable }
+        content.userInfo = [Notice.sessionKey: session]
+        content.categoryIdentifier = ""
     }
 }
 

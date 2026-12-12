@@ -49,6 +49,15 @@ pub enum Leave {
 /// and how loud the newest stretch of them is.
 type Judge = Box<dyn FnMut(&[f32], f32) -> Recorded + Send>;
 
+/// When capture ends on the recording thread the window might be hidden.
+/// Stop at the source, and ignore any remaining callbacks as the queue drains.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Refill,
+    Stop,
+    Discard,
+}
+
 /// What has been heard and not let go of, filled from the microphone's own thread.
 #[derive(Default)]
 struct Heard {
@@ -64,19 +73,26 @@ struct Heard {
 impl Heard {
     /// Hears the next `stretch` of samples: takes it in, lets go of what the judge says
     /// the scribe was given, and takes nothing more once the judge says listening is over.
-    fn hear(&mut self, stretch: &[f32]) {
-        if self.over || stretch.is_empty() {
-            return;
+    fn hear(&mut self, stretch: &[f32]) -> Next {
+        if self.over {
+            return Next::Discard;
+        }
+        if stretch.is_empty() {
+            return Next::Refill;
         }
         let loud = self.take(stretch);
         let Some(judge) = &mut self.judge else {
-            return;
+            return Next::Refill;
         };
         match judge(&self.samples, loud) {
             Recorded::Given(count) => {
                 self.samples.drain(..count.min(self.samples.len()));
+                Next::Refill
             }
-            Recorded::Over => self.over = true,
+            Recorded::Over => {
+                self.over = true;
+                Next::Stop
+            }
         }
     }
 
@@ -194,8 +210,8 @@ fn play(bytes: Vec<u8>, heard: Shared) -> Arc<AtomicBool> {
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             due += every;
             let stretch = stretches.next().unwrap_or(&[0.0; STRETCH]);
-            if !seen.load(Ordering::SeqCst) {
-                locked(&heard).hear(stretch);
+            if seen.load(Ordering::SeqCst) || locked(&heard).hear(stretch) != Next::Refill {
+                break;
             }
         }
     });
@@ -242,7 +258,7 @@ pub const SETTINGS: &str =
 mod mac {
     //! The default input, heard through an audio queue, and the person's leave to hear it.
 
-    use super::{Leave, RATE, STRETCH, Shared};
+    use super::{Leave, Next, RATE, STRETCH, Shared};
     use block2::RcBlock;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
@@ -348,12 +364,21 @@ mod mac {
             let heard = &*context.cast::<std::sync::Mutex<super::Heard>>();
             let count = (*buffer).bytes as usize / size_of::<f32>();
             let samples = std::slice::from_raw_parts((*buffer).data.cast::<f32>(), count);
-            heard
+            let next = heard
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .hear(samples);
-            // A queue that is stopping refuses the buffer, which is then its to free.
-            AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null());
+            // Release the lock before calling the queue. The asynchronous stop can
+            // deliver more buffers. Queue::stop still owns disposal and the context.
+            match next {
+                Next::Refill => {
+                    AudioQueueEnqueueBuffer(queue, buffer, 0, std::ptr::null());
+                }
+                Next::Stop => {
+                    AudioQueueStop(queue, 0);
+                }
+                Next::Discard => {}
+            }
         }
     }
 
@@ -541,9 +566,10 @@ mod tests {
         heard.hear(&stretch(0.5));
         heard.hear(&stretch(0.5));
         assert_eq!(heard.samples.len(), STRETCH * 3);
-        // The stretch that ended it is kept, and those after it are not heard.
-        heard.hear(&stretch(0.5));
-        heard.hear(&stretch(0.5));
+        // Stop once, then discard every late callback, including empty ones.
+        assert_eq!(heard.hear(&stretch(0.5)), Next::Stop);
+        assert_eq!(heard.hear(&stretch(0.5)), Next::Discard);
+        assert_eq!(heard.hear(&[]), Next::Discard);
         assert_eq!(heard.samples.len(), STRETCH * 4);
         assert!(heard.over);
     }
@@ -562,6 +588,22 @@ mod tests {
         assert!(heard.loud()[2] < 0.001);
         // Only what the bars need of the loudness is kept, however long it goes on.
         assert_eq!(heard.loud.len(), BARS * BARS_APART);
+    }
+
+    #[test]
+    fn the_recorder_stops_on_its_own_without_waiting_for_another_frame() {
+        let heard = Shared::new(Mutex::new(Heard {
+            judge: Some(Box::new(|_, _| Recorded::Over)),
+            ..Heard::default()
+        }));
+        let stopped = play(Vec::new(), heard.clone());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Arc::strong_count(&heard) > 1 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stopped.store(true, Ordering::SeqCst);
+        assert_eq!(Arc::strong_count(&heard), 1);
+        assert_eq!(locked(&heard).samples.len(), STRETCH);
     }
 
     #[test]

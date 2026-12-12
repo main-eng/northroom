@@ -3,16 +3,17 @@
 # the scratch drive with its own app folder, catalog and trash, and passes if a window
 # snapshot lands in NR_SNAPSHOT_DIR. The package workflows run it on the setup and AppImage.
 #
-# Usage: scripts/starts-check.sh <program> <folder>   (<folder> must be under a system temp
+# Usage: scripts/starts-check.sh <program> <folder>   (use a new folder under a system temp
 #        folder; stderr is left in <folder>/stderr.txt)
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 program=${1:?usage: starts-check.sh <program> <folder>}
 out=${2:?usage: starts-check.sh <program> <folder>}
 seconds=${NR_START_SECONDS:-12}
-rm -rf "$out"
+# A stale picture must never count as a successful start. Keep existing results intact.
+mkdir "$out"
+out=$(sh "$here/scripts/scratch-path.sh" "$out")
 mkdir -p "$out/support" "$out/metadata" "$out/trash" "$out/drive" "$out/picture"
-out=$(cd "$out" && pwd -P)
 sh "$here/scripts/scratch-drive.sh" "$out/drive" >/dev/null
 NR_APP="$program" NR_SCRATCH="$out" NR_SUPPORT="$out/support" NR_METADATA="$out/metadata" \
   NR_TRASH="$out/trash" NR_WORKSPACE="$out/drive" NR_SNAPSHOT_DIR="$out/picture" \

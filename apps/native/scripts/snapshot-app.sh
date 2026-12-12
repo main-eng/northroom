@@ -10,11 +10,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 into=${1:?usage: snapshot-app.sh <folder>}
 built="$here/gpui/target/release"
 mkdir -p "$into"
-into=$(cd "$into" && pwd -P)
-case "$into" in
-  /private/tmp/?*|/private/var/folders/?*) ;;
-  *) echo "snapshot-app.sh: $into is not under the system's temporary folders" >&2; exit 2 ;;
-esac
+into=$(sh "$here/scripts/scratch-path.sh" "$into")
 rm -rf "$into/app.writing"
 mkdir -p "$into/app.writing"
 "$here/scripts/with-build-lock.sh" sh -c '

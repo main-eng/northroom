@@ -18,8 +18,6 @@ use serde_json::Value;
 /// The notice an agent takes a request back by (`northroom_bridge::client::WITHDRAWN`, which
 /// only a system with a bridge has).
 const WITHDRAWN: &str = "$/cancel_request";
-/// The kinds of option the person sets by name, by the protocol's category for each.
-const SET_BY_NAME: [&str; 5] = ["model", "thought_level", "mode", "speed", "model_config"];
 /// The requests an agent takes up an earlier conversation by.
 const TAKES_UP: [&str; 2] = ["session/load", "session/resume"];
 /// The most earlier conversations kept to offer.
@@ -155,9 +153,11 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
 fn answered(result: &Value, held: &mut Held) {
     if result.get("configOptions").is_some_and(Value::is_array) {
         set_options(result, held);
-    } else if result.get("modes").is_some_and(Value::is_object) {
-        set_modes(&result["modes"], held);
-    } else if result.get("sessions").is_some_and(Value::is_array) {
+    }
+    if let Some(modes) = result.get("modes").filter(|value| value.is_object()) {
+        set_modes(modes, held);
+    }
+    if result.get("sessions").is_some_and(Value::is_array) {
         set_earlier(result, held);
     }
     if result.get("stopReason").is_some() && !held.live.asks.is_empty() {
@@ -307,6 +307,7 @@ fn lists(update: &Value, held: &mut Held) {
         .filter_map(|command| {
             Some(Command {
                 name: text_at(command, "/name")?.to_owned(),
+                input: command.get("input").is_some_and(Value::is_object),
                 about: text_at(command, "/description").unwrap_or("").to_owned(),
             })
         })
@@ -316,28 +317,41 @@ fn lists(update: &Value, held: &mut Held) {
 
 /// The agent's options as `from` gives them, all of them: those the person sets by name.
 fn set_options(from: &Value, held: &mut Held) {
-    held.live.settings = list_at(from, "/configOptions")
+    let mut settings: Vec<_> = list_at(from, "/configOptions")
         .filter_map(setting)
         .collect();
+    // A provider can offer the model as a config option and modes separately.
+    if !settings.iter().any(|setting| setting.id == "mode") {
+        settings.extend(held.live.settings.drain(..).filter(|setting| setting.mode));
+    }
+    held.live.settings = settings;
     held.live.revision += 1;
 }
 
 fn setting(option: &Value) -> Option<Setting> {
-    let chosen = text_at(option, "/type") == Some("select");
-    let category = text_at(option, "/category").unwrap_or("");
-    if !(chosen && SET_BY_NAME.contains(&category)) {
+    // Categories are optional. Claude's agent picker has none, and Codex
+    // supplies its own for collaboration mode. The id is what the bridge sends.
+    let id = text_at(option, "/id")?;
+    if text_at(option, "/type") != Some("select")
+        || id.is_empty()
+        || id.contains(['/', '\0'])
+        || id.contains(char::is_whitespace)
+    {
         return None;
     }
     // Values are listed plainly, or in groups of them.
-    let values = list_at(option, "/options")
+    let values: Vec<_> = list_at(option, "/options")
         .flat_map(|value| match value.get("options") {
             Some(_) => list_at(value, "/options").collect::<Vec<_>>(),
             None => vec![value],
         })
         .filter_map(|value| offered(value, "/value"))
         .collect();
+    if values.is_empty() {
+        return None;
+    }
     Some(Setting {
-        id: text_at(option, "/id")?.to_owned(),
+        id: id.to_owned(),
         name: text_at(option, "/name").unwrap_or("").to_owned(),
         current: text_at(option, "/currentValue").unwrap_or("").to_owned(),
         values,
@@ -356,20 +370,29 @@ fn offered(value: &Value, id_at: &str) -> Option<Offered> {
 
 /// The agent's modes as the protocol first had them, as the one option they are.
 fn set_modes(modes: &Value, held: &mut Held) {
+    if held
+        .live
+        .settings
+        .iter()
+        .any(|setting| setting.id == "mode" && !setting.mode)
+    {
+        return;
+    }
+    held.live.settings.retain(|setting| !setting.mode);
+    held.live.revision += 1;
     let values: Vec<Offered> = list_at(modes, "/availableModes")
         .filter_map(|mode| offered(mode, "/id"))
         .collect();
     if values.is_empty() {
         return;
     }
-    held.live.settings = vec![Setting {
+    held.live.settings.push(Setting {
         id: "mode".to_owned(),
         name: String::new(),
         current: text_at(modes, "/currentModeId").unwrap_or("").to_owned(),
         values,
         mode: true,
-    }];
-    held.live.revision += 1;
+    });
 }
 
 fn in_mode(mode: Option<&str>, held: &mut Held) {

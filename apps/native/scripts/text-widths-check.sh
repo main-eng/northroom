@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compares the core's typesetter (core/src/text/typeface.rs, typeset.rs) with Core Text. Measures
-# every word and sentence from the scratch drive and the Latin-script UI languages in every face
+# every word and sentence from the scratch drive and the app's UI catalogs in every face
 # the app uses, plus wrapped and unwrapped line counts. Widths must agree within 0.001 pt and
 # line counts exactly.
 #
@@ -49,10 +49,11 @@ for folder, folders, files in os.walk(drive):
                 continue
             texts.add(words)
             shown.add(words)
-# UI strings in the Latin-script languages (core/strings).
-import json
-for language in ("en", "es", "pt", "fr", "de", "it", "nl", "pl", "sv", "cs", "tr", "id", "vi"):
-    catalog = json.load(open(os.path.join(here, "core/strings", f"{language}.json"), encoding="utf-8"))
+# UI strings in the shipped catalogs (core/strings).
+import json, pathlib
+catalogs = pathlib.Path(here, "core/strings")
+for path in sorted(catalogs.glob("*.json")):
+    catalog = json.loads(path.read_text(encoding="utf-8"))
     texts.update(catalog.values())
     shown.update(catalog.values())
 words = set()

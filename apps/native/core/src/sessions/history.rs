@@ -101,6 +101,8 @@ fn weight(parts: &[Part]) -> usize {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub name: String,
+    /// Picking a command that takes words leaves it in the box to be completed.
+    pub input: bool,
     pub about: String,
 }
 

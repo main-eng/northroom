@@ -89,6 +89,12 @@ fn said_parts() -> Vec<Part> {
 }
 
 impl Desk for FakeDesk {
+    fn import(&self, name: &str, bytes: &[u8]) -> Option<String> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        self.done.borrow_mut().push(format!("import {name} {text}"));
+        Some("id".into())
+    }
+
     fn sessions(&self) -> Vec<Running> {
         self.running.borrow().clone()
     }
@@ -359,7 +365,7 @@ fn fixture(sessions: &[(&str, Activity)]) -> Fixture {
     let folder = tempfile::tempdir().unwrap();
     let devices = Devices::open(&folder.path().join(FILE), || [7; 32]);
     Fixture {
-        service: Service::new("Mac".to_owned(), devices),
+        service: Service::new("Mac".to_owned(), devices, true),
         desk: FakeDesk::with(sessions),
         now: Instant::now(),
         _folder: folder,
@@ -962,7 +968,9 @@ fn a_file_is_written_piece_by_piece_and_answered_after_the_last() {
 fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
-    assert!(told.ends_with(r#""can":["end","start-in","write","change","notify","history"]}"#));
+    assert!(
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","resolve","compose"]}"#)
+    );
 }
 
 #[test]
@@ -1194,4 +1202,73 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
             r#""parts":[{"part":"did","steps":["Read money.db"]},{"part":"said","text":"Sorted 41."}]}"#
         )
     );
+}
+
+#[test]
+fn a_phone_decision_can_only_answer_the_review_that_was_shown() {
+    let mut fixture = fixture(&[("agent", Activity::NeedsYou)]);
+    fixture.paired(1);
+    let out = fixture.ask(
+        1,
+        r#"{"type":"decide","session":"agent","token":"stale","allow":true}"#,
+    );
+    let [Out::Tell(1, answer)] = out.as_slice() else {
+        panic!("expected receipt")
+    };
+    let reply: serde_json::Value = serde_json::from_slice(&answer.encoded()).unwrap();
+    assert_eq!(reply["type"], "receipt");
+    assert_eq!(reply["token"], "stale");
+    assert_eq!(reply["ok"], false);
+    assert!(fixture.desk.done().is_empty());
+}
+
+#[test]
+fn phone_imports_are_scoped_to_a_link_and_never_accept_paths_or_missing_bytes() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    fixture.paired(2);
+    let mut ask = |link, name: &str, from, last| {
+        let message = serde_json::json!({"type":"upload","token":"chunk","name":name,"from":from,"last":last,"data":"QUJD"});
+        let replies = fixture.ask(link, &message.to_string());
+        let [Out::Tell(_, answer)] = replies.as_slice() else {
+            panic!("expected upload receipt")
+        };
+        let reply: serde_json::Value = serde_json::from_slice(&answer.encoded()).unwrap();
+        assert_eq!(reply["type"], "receipt");
+        reply["ok"].as_bool().unwrap()
+    };
+    assert!(!ask(1, "../lost.txt", 0, true));
+    assert!(ask(1, "notes.txt", 0, false));
+    assert!(!ask(2, "notes.txt", 3, true));
+    assert!(!ask(1, "notes.txt", 4, true));
+    assert!(ask(1, "notes.txt", 0, false));
+    assert!(ask(1, "notes.txt", 3, true));
+    assert_eq!(fixture.desk.done(), ["import notes.txt ABCABC"]);
+}
+
+#[test]
+fn a_reply_link_is_a_drive_file_not_an_external_path() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let out = fixture.ask(
+        1,
+        r#"{"type":"resolve","token":"link","path":"../other.txt"}"#,
+    );
+    assert!(matches!(
+        out.as_slice(),
+        [Out::Tell(1, Tell::Receipt { ok: false, .. })]
+    ));
+}
+
+#[test]
+fn a_host_without_the_bridge_does_not_offer_live_composition() {
+    let mut fixture = fixture(&[]);
+    fixture.service.has_bridge = false;
+    fixture.paired(1);
+    let out = fixture.ask(1, r#"{"type":"hello"}"#);
+    let Out::Tell(_, Tell::Welcome { can, .. }) = &out[0] else {
+        panic!("welcome")
+    };
+    assert!(!can.contains(&"compose"));
+    assert!(can.contains(&"upload"));
 }

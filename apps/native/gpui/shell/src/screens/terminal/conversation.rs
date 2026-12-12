@@ -359,8 +359,11 @@ impl Shown {
         }
         let lit = self.lit_row(number, &typed);
         // A row that goes on, and a file's name, are typed out; a command is what is said.
-        if let Some(row) = lit.as_ref().filter(|row| row.goes_on || !row.command) {
-            self.type_out(number, &row.typed, cx);
+        if let Some(row) = lit
+            .as_ref()
+            .filter(|row| row.input || row.goes_on || !row.command)
+        {
+            self.complete_row(number, row, cx);
             return Said::Changed;
         }
         let text = lit.map_or(typed, |row| row.typed);
@@ -1188,12 +1191,12 @@ impl Shown {
             origin: corner,
             size: screen.size,
         };
+        paint_part(&list.marks(), corner, extent(screen).1, window, cx);
         self.listed = list
             .rows
             .into_iter()
             .map(|row| in_window(row, frame))
             .collect();
-        paint_part(&list.marks, corner, extent(screen).1, window, cx);
     }
 
     /// Draws the row over the message box that names what is attached to the next thing
@@ -1275,7 +1278,7 @@ impl Shown {
     pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.listed_for(cx);
         match self.lit_row(number, &typed) {
-            Some(row) => self.type_out(number, &row.typed, cx),
+            Some(row) => self.complete_row(number, &row, cx),
             None => false,
         }
     }
@@ -1286,6 +1289,16 @@ impl Shown {
         (self.lists() && !self.asked)
             .then(|| conversation_command(number, typed, self.lit))
             .flatten()
+    }
+
+    /// An agent command with input needs the actual message box. From the plus
+    /// menu, keep any draft as its argument so it can still be edited.
+    fn complete_row(&mut self, number: u64, row: &Listed, cx: &mut App) -> bool {
+        if row.input && self.menu.take().is_some() {
+            let typed = format!("{}{}", row.typed, self.message.read(cx).editing.content);
+            return self.type_out(number, &typed, cx);
+        }
+        self.type_out(number, &row.typed, cx)
     }
 
     /// Puts `typed` in the message box, as a row of the list typed out; or, while the list

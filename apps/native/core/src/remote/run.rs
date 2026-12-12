@@ -73,29 +73,6 @@ struct TableRead {
     table: Arc<Table>,
 }
 
-/// Gives the agent of `session`, in `conversation`, the leave it asks for, this once: what
-/// a yes from a phone means. Nothing where it asks for none, or gives no choice that is
-/// leave for once.
-fn give_leave_once(session: &str, conversation: Option<&str>) {
-    let order = conversation.and_then(|conversation| {
-        let keeps_in = crate::paths::get().bridge();
-        let reading = crate::app()
-            .conversations
-            .bridged(&keeps_in, conversation)?;
-        let mut reading = reading.relock();
-        reading.catch_up();
-        let asks = reading.live().asks.first()?;
-        Some(northroom_bridge::order::Order::Answer {
-            request: asks.request.clone(),
-            option: Some(asks.allowing_once()?.id.clone()),
-        })
-    });
-    let sessions = crate::app().sessions.relock();
-    if let (Some(order), Some(terminal)) = (order, sessions.get(session)) {
-        terminal.order(&order);
-    }
-}
-
 /// The app's running terminals (`App::sessions`) and its drive's files.
 #[derive(Default)]
 struct AppDesk {
@@ -107,6 +84,42 @@ struct AppDesk {
 /// The path of the drive's file `file`.
 fn path_of(file: &str) -> Option<PathBuf> {
     crate::ffi::with_columns(|columns| columns.workspace().path_of(file))?.ok()
+}
+
+/// Resolve an agent's reference relative to its folder, then the drive.
+/// Only existing files in this drive can be opened from a reply.
+fn resolve_in(root: &Path, folder: Option<&Path>, path: &Path) -> Option<String> {
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let root = root.canonicalize().ok()?;
+    let within = |base: &Path| {
+        let candidate = base.join(path);
+        candidate.strip_prefix(&root).ok()?;
+        let file = candidate.canonicalize().ok()?;
+        let relative = file.strip_prefix(&root).ok()?;
+        file.is_file().then_some(())?;
+        Some(relative.to_str()?.replace(std::path::MAIN_SEPARATOR, "/"))
+    };
+    folder
+        .and_then(|p| p.canonicalize().ok())
+        .as_deref()
+        .and_then(within)
+        .or_else(|| within(&root))
+}
+
+/// Resolve only listed files inside the current drive, never an arbitrary
+/// absolute path supplied by the device.
+fn attachment(id: &str) -> Option<String> {
+    let root = crate::ffi::with_columns(|columns| columns.workspace().root().to_owned())?;
+    let path = path_of(id)?.canonicalize().ok()?;
+    if !path.starts_with(root.canonicalize().ok()?) || !path.is_file() {
+        return None;
+    }
+    path.to_str().map(str::to_owned)
 }
 
 /// Reads the file at `path` as pages when its name and contents say it is a kind shown as
@@ -201,6 +214,63 @@ fn piece_of(bytes: &[u8], from: u64, length: usize) -> Piece {
 }
 
 impl Desk for AppDesk {
+    fn resolve(&self, session: Option<&str>, path: &str) -> Option<String> {
+        let (root, folder) = crate::ffi::with_columns(|columns| {
+            let folder = session
+                .and_then(|id| columns.session(id))
+                .map(|s| s.folder.clone());
+            (columns.workspace().root().to_owned(), folder)
+        })?;
+        resolve_in(&root, folder.as_deref(), Path::new(path))
+    }
+
+    fn compose(&self, program: &str, folder: Option<&str>) -> Option<String> {
+        use crate::terminal::agent::Agent;
+        crate::sessions::bridge::program()?;
+        let agent = Agent::ALL
+            .into_iter()
+            .find(|a| a.programs()[0] == program)?;
+        agent.bridged()?;
+        crate::ffi::start_unshown_for(folder, Some(agent.programs()[0]))
+    }
+
+    fn import(&self, name: &str, bytes: &[u8]) -> Option<String> {
+        let id = crate::ffi::with_columns(|columns| {
+            columns
+                .workspace()
+                .create_file(&crate::workspace::Location::ROOT, name, bytes)
+                .ok()
+        })??;
+        crate::notify_changed();
+        Some(id)
+    }
+
+    fn message(&self, session: &str, bridge: &str, text: String, files: &[String]) -> bool {
+        if bridge.is_empty() || files.len() > 8 || text.len() > 65536 {
+            return false;
+        }
+        let Some(files) = files
+            .iter()
+            .map(|id| attachment(id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        super::review::submit(
+            session,
+            bridge,
+            &northroom_bridge::order::Order::Say { text, files },
+        )
+    }
+
+    fn describe(&self, row: &mut super::protocol::Session) {
+        super::review::describe(row);
+    }
+
+    fn decide(&self, session: &str, token: &str, allow: bool) -> bool {
+        super::review::decide(session, token, allow)
+    }
+
     fn sessions(&self) -> Vec<Running> {
         crate::sessions::ffi::running_for_devices()
     }
@@ -428,16 +498,12 @@ impl Desk for AppDesk {
             Pressed::Interrupt | Pressed::Key(crate::terminal::input::Key::Escape)
         );
         match pressed {
-            // The bridge that runs a session's agent is told to stop it. Return, a phone's
-            // yes, gives the leave its agent asks for; no other key means anything to it.
-            _ if terminal.bridged() && stops => {
-                terminal.order(&northroom_bridge::order::Order::Stop);
-            }
-            Pressed::Key(crate::terminal::input::Key::Return) if terminal.bridged() => {
-                let conversation = terminal.logged();
-                // The sessions are let go before the conversation's log is read.
-                drop(sessions);
-                give_leave_once(session, conversation.as_deref());
+            // A key press has no request identity. In particular the Enter after
+            // pasting a message must never grant a pending permission.
+            _ if terminal.bridged() => {
+                if stops {
+                    terminal.order(&northroom_bridge::order::Order::Stop);
+                }
             }
             Pressed::Key(key) => terminal.key(key, Modifiers::default()),
             Pressed::Interrupt => terminal.input(INTERRUPT),
@@ -682,7 +748,11 @@ impl Link {
         });
         #[cfg(not(unix))]
         let _ = socket;
-        let mut service = Service::new(name.clone(), devices);
+        let mut service = Service::new(
+            name.clone(),
+            devices,
+            crate::sessions::bridge::program().is_some(),
+        );
         // A followed session's output goes out as it is written, not with the answers. The
         // hold on the carriers is weak, so it does not keep the link alive.
         let carrying = Arc::downgrade(&carriers);

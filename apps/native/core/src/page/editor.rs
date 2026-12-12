@@ -1429,7 +1429,12 @@ impl Editor {
     }
 
     fn pick_slash<P: Pages>(&mut self, pages: &mut P, command: usize, typing: &Typing) -> bool {
-        let Some(slash) = self.slash.take() else {
+        // A click may arrive after typing changed the filtered rows. Never
+        // erase the query or change the block for a row that is no longer there.
+        let Some(entry) = COMMANDS.get(command) else {
+            return false;
+        };
+        let Some(slash) = self.slash.take_if(|menu| menu.shown.contains(&command)) else {
             return false;
         };
         self.emit(Effect::Slash);
@@ -1442,11 +1447,7 @@ impl Editor {
             }
         }
         self.store(pages, &text);
-        // The index comes from the shell; one past the menu lands nowhere.
-        let landing = match COMMANDS.get(command) {
-            Some(entry) => step(pages, |page| page.set_kind(slash.block, entry.kind)),
-            None => None,
-        };
+        let landing = step(pages, |page| page.set_kind(slash.block, entry.kind));
         self.land(pages, landing);
         true
     }

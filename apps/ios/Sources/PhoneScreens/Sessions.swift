@@ -1,32 +1,6 @@
 import PhoneLink
 import SwiftUI
 
-/// Every session running on the computer, the ones that need the person first (the computer's
-/// order), and a way to start a plain terminal.
-struct SessionsScreen: View {
-    @Environment(Phone.self) private var phone
-
-    var body: some View {
-        List(phone.running) { session in
-            NavigationLink(value: session.id) { SessionRow(session: session) }
-        }
-        .overlay {
-            if phone.state != .connected {
-                Reaching()
-            } else if phone.running.isEmpty {
-                ContentUnavailableView(
-                    "No sessions running", systemImage: "terminal",
-                    description: Text("Start one with the plus."))
-            }
-        }
-        .navigationTitle("Sessions")
-        .toolbar {
-            Button("New Terminal", systemImage: "plus") { Task { await phone.start() } }
-                .disabled(phone.state != .connected)
-        }
-    }
-}
-
 struct SessionRow: View {
     let session: Session
 

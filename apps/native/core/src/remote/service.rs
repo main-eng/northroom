@@ -39,6 +39,24 @@ const SCROLL_MOST_LINES: i32 = 500;
 pub trait Desk {
     /// Every open terminal's session, a shell waiting at its prompt included.
     fn sessions(&self) -> Vec<Running>;
+    fn resolve(&self, _session: Option<&str>, _path: &str) -> Option<String> {
+        None
+    }
+    fn compose(&self, _program: &str, _folder: Option<&str>) -> Option<String> {
+        None
+    }
+    fn import(&self, _name: &str, _bytes: &[u8]) -> Option<String> {
+        None
+    }
+    fn message(&self, _session: &str, _bridge: &str, _text: String, _files: &[String]) -> bool {
+        false
+    }
+
+    fn describe(&self, _session: &mut Session) {}
+    fn decide(&self, _session: &str, _token: &str, _allow: bool) -> bool {
+        false
+    }
+
     /// Makes a terminal in `folder`, or at the top of the drive, and starts its session,
     /// returning its id; `None` when it can't be made.
     fn start(&self, folder: Option<&str>) -> Option<String>;
@@ -142,6 +160,65 @@ pub type Carry = Arc<dyn Fn(u64, Tell) + Send + Sync>;
 /// The most bytes of a session's output one `output` message carries.
 const OUTPUT_MOST_BYTES: usize = 256 * 1024;
 
+/// A file in transit belongs to a single paired link. It enters the drive
+/// as one new, numbered file only after the last contiguous chunk arrives.
+#[derive(Default)]
+struct Upload {
+    name: String,
+    bytes: Vec<u8>,
+}
+
+impl Upload {
+    fn append(
+        &mut self,
+        name: String,
+        from: usize,
+        data: &str,
+        last: bool,
+        desk: &dyn Desk,
+    ) -> Option<String> {
+        if from == 0 {
+            *self = Self::default();
+            if !valid_filename(&name) {
+                return None;
+            }
+            self.name = name.clone();
+        }
+        if self.name.is_empty() || name != self.name || self.bytes.len() != from {
+            return None;
+        }
+        let chunk = crate::remote::bytes::read(data)?;
+        if chunk.len() > 1024 * 1024 || from + chunk.len() > 20 * 1024 * 1024 {
+            return None;
+        }
+        self.bytes.extend(chunk);
+        if !last {
+            return Some(String::new());
+        }
+        let done = std::mem::take(self);
+        desk.import(&done.name, &done.bytes)
+    }
+}
+
+fn valid_filename(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 240
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', ':'])
+        && !name.chars().any(char::is_control)
+}
+
+fn receipt(link: u64, token: String, value: Option<String>) -> Out {
+    Out::Tell(
+        link,
+        Tell::Receipt {
+            token,
+            ok: value.is_some(),
+            value,
+        },
+    )
+}
+
 /// One connected device.
 struct Linked {
     peer: Key,
@@ -152,6 +229,7 @@ struct Linked {
     following: BTreeSet<String>,
     /// What it was last told, so only changes are sent.
     sessions_told: Option<Vec<Session>>,
+    upload: Upload,
     screen_told: Option<Screen>,
 }
 
@@ -159,6 +237,7 @@ struct Linked {
 pub struct Service {
     /// This computer's name, as devices show it.
     host: String,
+    has_bridge: bool,
     devices: Devices,
     offer: Option<Offer>,
     links: HashMap<u64, Linked>,
@@ -403,9 +482,10 @@ fn answer_change(ask: Ask, desk: &dyn Desk) -> Option<Tell> {
 }
 
 impl Service {
-    pub fn new(host: String, devices: Devices) -> Self {
+    pub fn new(host: String, devices: Devices, has_bridge: bool) -> Self {
         Self {
             host,
+            has_bridge,
             devices,
             offer: None,
             links: HashMap::new(),
@@ -470,6 +550,7 @@ impl Service {
                 watching: None,
                 following: BTreeSet::new(),
                 sessions_told: None,
+                upload: Upload::default(),
                 screen_told: None,
             },
         );
@@ -486,6 +567,7 @@ impl Service {
                 watching: None,
                 following: BTreeSet::new(),
                 sessions_told: None,
+                upload: Upload::default(),
                 screen_told: None,
             },
         );
@@ -545,10 +627,16 @@ impl Service {
     }
 
     fn welcome(&self) -> Tell {
+        let can = crate::remote::protocol::CAN;
+        let can = if self.has_bridge {
+            can
+        } else {
+            can.strip_suffix(&["compose"]).unwrap_or(can)
+        };
         Tell::Welcome {
             host: self.host.clone(),
             version: env!("CARGO_PKG_VERSION"),
-            can: crate::remote::protocol::CAN,
+            can,
         }
     }
 
@@ -556,6 +644,65 @@ impl Service {
     fn answer(&mut self, link: u64, ask: Ask, desk: &dyn Desk) -> Vec<Out> {
         match ask {
             Ask::Pair { .. } => Vec::new(),
+            Ask::Resolve {
+                token,
+                session,
+                path,
+            } => {
+                vec![receipt(
+                    link,
+                    token,
+                    desk.resolve(session.as_deref(), &path),
+                )]
+            }
+            Ask::Upload {
+                token,
+                name,
+                from,
+                data,
+                last,
+            } => {
+                let value = self
+                    .links
+                    .get_mut(&link)
+                    .and_then(|linked| linked.upload.append(name, from, &data, last, desk));
+                vec![receipt(link, token, value)]
+            }
+            Ask::Compose {
+                token,
+                program,
+                folder,
+            } => {
+                let session = desk.compose(&program, folder.as_deref());
+                let mut out = self.tell_sessions(link, desk);
+                out.push(receipt(link, token, session));
+                out
+            }
+            Ask::Message {
+                token,
+                session,
+                bridge,
+                text,
+                files,
+            } => {
+                let ok = desk.message(&session, &bridge, text, &files);
+                vec![receipt(link, token, ok.then(String::new))]
+            }
+            Ask::Decide {
+                session,
+                token,
+                allow,
+            } => {
+                let ok = desk.decide(&session, &token, allow);
+                vec![Out::Tell(
+                    link,
+                    Tell::Receipt {
+                        token,
+                        ok,
+                        value: None,
+                    },
+                )]
+            }
             Ask::Hello => {
                 let mut out = vec![Out::Tell(link, self.welcome())];
                 out.extend(self.tell_sessions(link, desk));
@@ -792,7 +939,10 @@ impl Service {
 
     /// The sessions, when they differ from what `link`'s device was last told.
     fn tell_sessions(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
-        let now = listed(&desk.sessions());
+        let mut now = listed(&desk.sessions());
+        for row in &mut now {
+            desk.describe(row);
+        }
         let Some(linked) = self.links.get_mut(&link) else {
             return Vec::new();
         };

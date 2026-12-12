@@ -33,8 +33,6 @@ final class PairAndAnswerTests: XCTestCase {
         }
         openFiles(in: app)
         app.buttons["Inbox"].tap()
-        more(in: app).tap()
-        app.buttons["All Sessions"].tap()
 
         // Opens a session that is running, or starts one.
         let session = app.cells.firstMatch
@@ -42,6 +40,7 @@ final class PairAndAnswerTests: XCTestCase {
             keep("2 sessions")
             session.tap()
         } else {
+            more(in: app).tap()
             app.buttons["New Terminal"].tap()
         }
 
@@ -101,7 +100,7 @@ final class InboxTests: XCTestCase {
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
 
-        let pencil = app.buttons["New Chat"]
+        let pencil = app.buttons["Compose"]
         XCTAssertTrue(pencil.waitForExistence(timeout: 30), "it paired, and the inbox is first")
         XCTAssertFalse(app.buttons["Sessions"].exists, "there is no sessions tab")
         keep("1 empty inbox")
@@ -120,9 +119,16 @@ final class InboxTests: XCTestCase {
         XCTAssertTrue(about.waitForExistence(timeout: 10), "the file opens with a field to ask of it")
         sleep(3)
         keep("2 file from the inbox")
+        app.navigationBars.buttons["More"].firstMatch.tap()
+        let share = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5))
+        keep("2 share")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
         app.navigationBars.buttons.firstMatch.tap()
 
         pencil.tap()
+        app.buttons["Start, Live session"].tap()
+        app.buttons["Quick chat"].tap()
         let message = app.descendants(matching: .any)["Message"]
         XCTAssertTrue(message.waitForExistence(timeout: 5), "the pencil opens a chat")
         keep("3 new chat")
@@ -137,16 +143,11 @@ final class InboxTests: XCTestCase {
         sleep(1)
         keep("5 inbox")
 
-        more(in: app).tap()
-        let new = app.buttons["New Session"]
-        XCTAssertTrue(new.waitForExistence(timeout: 5))
-        print("NRTEST new session enabled:", new.isEnabled)
-        new.tap()
-        let ask = app.descendants(matching: .any)["Ask"]
-        XCTAssertTrue(ask.waitForExistence(timeout: 5))
-        ask.tap()
+        pencil.tap()
+        XCTAssertTrue(message.waitForExistence(timeout: 5))
+        message.tap()
         app.typeText("build the thing")
-        app.buttons["Start"].tap()
+        app.buttons["Send"].tap()
         // The row's line is what the session came to, then what was asked.
         let started = app.staticTexts.containing(
             NSPredicate(format: "label CONTAINS 'build the thing'")
@@ -159,18 +160,27 @@ final class InboxTests: XCTestCase {
         keep("6 session")
         app.navigationBars.buttons.firstMatch.tap()
 
+        XCTAssertTrue(pencil.waitForExistence(timeout: 5))
+        started.swipeLeft()
+        let clear = app.buttons["Clear"].firstMatch
+        if clear.waitForExistence(timeout: 2) { clear.tap() }
+        XCTAssertTrue(started.waitForNonExistence(timeout: 5))
         more(in: app).tap()
-        app.buttons["All Sessions"].tap()
-        XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
-        sleep(1)
-        keep("7 all sessions")
+        let restore = app.buttons["Show hidden sessions"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 4))
+        restore.tap()
+        more(in: app).tap()
+        XCTAssertFalse(app.buttons["All Sessions"].exists)
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["Forget This Computer"].waitForExistence(timeout: 5))
+        keep("7 settings")
 
         // Opened as the owner opens it, with nothing passed: locked until the system has
         // seen who holds the phone.
         app.terminate()
         app.launchArguments = []
         app.launch()
-        XCTAssertFalse(app.buttons["New Chat"].waitForExistence(timeout: 6), "it opens locked")
+        XCTAssertFalse(app.buttons["Compose"].waitForExistence(timeout: 6), "it opens locked")
         sleep(1)
         keep("8 locked")
     }
@@ -184,12 +194,10 @@ final class InboxTests: XCTestCase {
     }
 }
 
-/// The inbox's menu of everything but a new chat: the last button of its bar.
+/// The inbox overflow menu is the last button of its bar.
 @MainActor
 func more(in app: XCUIApplication) -> XCUIElement {
-    let buttons = app.navigationBars["Inbox"].buttons
-    print("inbox bar buttons:", buttons.allElementsBoundByIndex.map(\.label))
-    return buttons.element(boundBy: buttons.count - 1)
+    app.navigationBars["Inbox"].buttons["More"].firstMatch
 }
 
 /// Changing files from the phone against a running Northroom whose drive is a copy of the
@@ -401,7 +409,6 @@ final class ConversationTests: XCTestCase {
         // A new terminal has nothing said in it yet: it shows as a terminal.
         app.buttons["Inbox"].tap()
         more(in: app).tap()
-        app.buttons["All Sessions"].tap()
         app.buttons["New Terminal"].tap()
         let terminal = app.otherElements["Terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 10), "a session with no history is a terminal")
@@ -425,6 +432,7 @@ final class ConversationTests: XCTestCase {
         sleep(1)
         keep("3 steps")
 
+        app.buttons["Session options"].tap()
         app.buttons["Terminal"].tap()
         XCTAssertTrue(terminal.waitForExistence(timeout: 10), "the terminal is a button away")
         sleep(2)
@@ -439,6 +447,7 @@ final class ConversationTests: XCTestCase {
         keep("5 writing")
         app.buttons["Send"].tap()
         sleep(2)
+        app.buttons["Session options"].tap()
         app.buttons["Terminal"].tap()
         XCTAssertTrue(terminal.waitForExistence(timeout: 10))
         sleep(2)
@@ -453,3 +462,122 @@ final class ConversationTests: XCTestCase {
         add(shot)
     }
 }
+
+/// Only run against the scratch agent from the bridge example. This fixture
+/// simulates permission requests without performing the operation.
+final class MobileBridgeTests: XCTestCase {
+    @MainActor
+    func testPhoneAndComputerShareOneConversation() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["NR_STAND_IN"] == "1", let link = env["NR_PAIR_LINK"], let url = URL(string: link)
+        else { throw XCTSkip("needs an isolated stand-in-agent desktop") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let compose = app.buttons["Compose"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        keep("1 inbox")
+        compose.tap()
+        let field = app.descendants(matching: .any)["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        keep("2 compose")
+        app.buttons["Agent, Claude Code"].tap()
+        XCTAssertTrue(app.buttons["Codex"].waitForExistence(timeout: 5))
+        keep("2 providers")
+        app.buttons["Claude Code"].tap()
+        app.buttons["Attach"].tap()
+        app.buttons["From drive"].tap()
+        let file = app.staticTexts["readme"]
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.tap()
+        field.tap()
+        app.typeText("Open readme.md")
+        keep("3 attachment")
+        app.buttons["Send"].tap()
+        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS '1 links'")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 32))
+        keep("4 reply")
+        let output = app.buttons["Open readme.md"]
+        XCTAssertTrue(output.waitForExistence(timeout: 8))
+        output.tap()
+        XCTAssertTrue(app.staticTexts["Work notes"].waitForExistence(timeout: 10))
+        keep("4 file")
+        app.buttons["Close"].firstMatch.tap()
+        for decision in ["Reject", "Allow once"] {
+            field.tap()
+            app.typeText("ask")
+            app.buttons["Send"].tap()
+            let review = app.buttons["Review request"].firstMatch
+            XCTAssertTrue(review.waitForExistence(timeout: 15))
+            review.tap()
+            let action = app.buttons[decision]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            keep(decision == "Reject" ? "5 review" : "6 allow")
+            action.tap()
+            let expected = decision == "Reject" ? "Left alone." : "Deleted."
+            XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 10))
+        }
+        keep("7 resolved")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["Files"].tap()
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.press(forDuration: 0.8)
+        app.buttons["Ask about this"].tap()
+        XCTAssertTrue(app.buttons["Remove readme.md"].waitForExistence(timeout: 5))
+        keep("8 file question")
+    }
+
+    @MainActor private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
+
+#if targetEnvironment(simulator)
+/// Run only in a disposable simulator with sample images and a stand-in desktop.
+final class PhotoTests: XCTestCase {
+    @MainActor
+    func testAttachingASamplePhoto() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["NR_STAND_IN"] == "1", env["NR_SAMPLE_LIBRARY"] == "1",
+            let link = env["NR_PAIR_LINK"], let url = URL(string: link)
+        else { throw XCTSkip("needs a disposable sample library and a stand-in agent") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let compose = app.buttons["Compose"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        compose.tap()
+        app.buttons["Attach"].tap()
+        app.buttons["Photo library"].tap()
+        let sample = app.images.matching(identifier: "PXGGridLayout-Info").firstMatch
+        XCTAssertTrue(sample.waitForExistence(timeout: 10))
+        // The system picker exposes the thumbnail's frame but no AX hit point.
+        let frame = sample.frame
+        app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: frame.midX, dy: frame.midY)
+        ).tap()
+        let attached = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Remove Photo.'")).firstMatch
+        XCTAssertTrue(attached.waitForExistence(timeout: 10))
+        app.descendants(matching: .any)["Message"].tap()
+        app.typeText("Describe the picture")
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "1 photo"
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Send"].tap()
+        let reply = app.staticTexts.containing(NSPredicate(format: "label CONTAINS '1 pictures'")).firstMatch
+        XCTAssertTrue(reply.waitForExistence(timeout: 32))
+    }
+}
+#endif

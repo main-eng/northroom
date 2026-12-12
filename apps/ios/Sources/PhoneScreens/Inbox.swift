@@ -1,20 +1,17 @@
 import PhoneLink
 import SwiftUI
 
-/// The inbox. First a card for each session that needs an answer, with what it asks and Yes and
-/// No; then the sessions at work; then, newest first, a row for each chat, each session that came
+/// The inbox. First the sessions that need an answer, then the sessions at work; then, newest first, a row for each chat, each session that came
 /// to something and each new file of the folders the person follows. A row not yet opened has a
-/// dot and a heavier name. The pencil starts a chat with the agent.
+/// dot and a heavier name. The pencil starts a conversation.
 struct InboxScreen: View {
     @Environment(Phone.self) private var phone
     /// The session, chat or file on screen, when one is.
     @State private var path = NavigationPath()
-    @State private var asking = false
-    @State private var choosingAgent = false
-    @State private var agentTyped = ""
-
-    /// A place the inbox leads to that is not a session, a chat or a file.
-    private enum Place: Hashable { case sessions }
+    @State private var settings = false
+    @State private var composing = false
+    // Clearing a row never stops the session. Show it again on new activity.
+    @State private var hiddenSessions = Set<String>()
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -37,9 +34,19 @@ struct InboxScreen: View {
                             Button("Clear", systemImage: "trash", role: .destructive) { clear(row) }
                         }
                 }
+                ForEach(remaining) { session in
+                    Button { path.append(session.id) } label: {
+                        SessionRow(session: session).padding(.horizontal, 16).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).edgeToEdge()
+                    .swipeActions {
+                        Button("Hide", systemImage: "eye.slash") { hiddenSessions.insert(session.id) }
+                    }
+                }
             }
             .listStyle(.plain)
-            .overlay { if needing.isEmpty && working.isEmpty && rows.isEmpty { empty } }
+            .overlay { if needing.isEmpty && working.isEmpty && remaining.isEmpty && rows.isEmpty { empty } }
             // The tab says where this is, so the bar has no title; back buttons still read it.
             .navigationTitle("Inbox")
             #if os(iOS)
@@ -57,52 +64,40 @@ struct InboxScreen: View {
             .navigationDestination(for: Report.self) { report in
                 ReportScreen(report: report) { path.append($0) }
             }
-            .navigationDestination(for: Place.self) { _ in SessionsScreen() }
             .toolbar {
                 ToolbarItem(placement: .principal) { Text("").accessibilityHidden(true) }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("New Chat", systemImage: "square.and.pencil") {
-                        path.append(phone.newChat())
+                    Button("Compose", systemImage: "square.and.pencil") { composing = true }
+                }
+                ToolbarItem(placement: .secondaryAction) {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                }
+                if !hiddenSessions.isEmpty {
+                    ToolbarItem(placement: .secondaryAction) {
+                        Button("Show hidden sessions", systemImage: "eye") { hiddenSessions.removeAll() }
                     }
                 }
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("New Session", systemImage: "plus.rectangle") { asking = true }
-                        .disabled(phone.state != .connected)
+                    Button("New Terminal", systemImage: "terminal") { Task { await phone.start() } }
+                        .disabled(phone.starting || phone.state != .connected)
                 }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("All Sessions", systemImage: "terminal") { path.append(Place.sessions) }
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Agent: \(phone.agent)", systemImage: "gearshape") {
-                        agentTyped = phone.agent
-                        choosingAgent = true
-                    }
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Clear Inbox", systemImage: "trash", role: .destructive) {
-                        phone.clearNotes()
-                    }
-                }
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Forget This Computer", systemImage: "xmark.circle", role: .destructive) {
-                        Task { await phone.forget() }
+            }
+            .sheet(isPresented: $settings) { PhoneSettings() }
+            .sheet(isPresented: $composing) {
+                Compose { destination in
+                    composing = false
+                    switch destination {
+                    case .session(let id): path.append(id)
+                    case .chat(let id): path.append(id)
                     }
                 }
             }
-            .sheet(isPresented: $asking) { AskSheet() }
-            .alert("The command that starts your agent", isPresented: $choosingAgent) {
-                TextField("claude", text: $agentTyped)
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                Button("Cancel", role: .cancel) {}
-                Button("Save") {
-                    let typed = agentTyped.trimmingCharacters(in: .whitespaces)
-                    if !typed.isEmpty { phone.agent = typed }
-                }
+            .onChange(of: phone.running) { _, sessions in
+                guard !hiddenSessions.isEmpty else { return }
+                let quiet = sessions.filter { $0.activity == .idle || $0.activity == .finished }
+                hiddenSessions.formIntersection(quiet.map(\.id))
             }
-            // A terminal started from the sessions list opens.
+            // A terminal started from the overflow menu opens.
             .onChange(of: phone.started) { _, started in
                 guard let started else { return }
                 path.append(started)
@@ -115,12 +110,19 @@ struct InboxScreen: View {
 
     private var empty: some View {
         ContentUnavailableView {
-            Label("Nothing yet", systemImage: "tray")
+            Label("Your inbox is clear", systemImage: "tray")
         } description: {
             Text(
-                "Ask your agent anything with the pencil. Sessions that need you, and new files in the folders you star in Files, show here."
+                "Start a conversation or follow a folder in Files to see new work here."
             )
+        } actions: {
+            Button("New conversation") { composing = true }.buttonStyle(.borderedProminent)
         }
+    }
+
+    private var remaining: [Session] {
+        let listed = hiddenSessions.union(phone.notes.compactMap(\.session))
+        return phone.running.filter { ($0.activity == .idle || $0.activity == .finished) && !listed.contains($0.id) }
     }
 
     private var needing: [Session] { phone.running.filter { $0.activity == .needsYou } }
@@ -170,7 +172,9 @@ struct InboxScreen: View {
     private func clear(_ row: Row) {
         switch row {
         case .chat(let chat): phone.clearChat(chat.id)
-        case .note(let note): phone.clear(note.id)
+        case .note(let note):
+            if let session = running(note) { hiddenSessions.insert(session.id) }
+            phone.clear(note.id)
         }
     }
 
@@ -234,45 +238,29 @@ private struct RowFrame<Mark: View>: View {
     }
 }
 
-/// A session that waits on the person: what it asks, and the answers, given without opening it.
-/// A touch anywhere else on the card opens the session.
+/// The full request is always available. Generic terminal prompts do not
+/// have safe, named approval choices and must be opened to answer.
 private struct NeedsCard: View {
     let session: Session
     let open: () -> Void
-    @Environment(Phone.self) private var phone
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("\(Phone.title(of: session)) needs you")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.orange)
-            if !asks.isEmpty { Text(asks).font(.headline).lineLimit(4) }
-            HStack(spacing: 8) {
-                Button { Task { await phone.answer(session.id, yes: true) } } label: {
-                    Text("Yes").fontWeight(.semibold).frame(maxWidth: .infinity)
+        VStack(alignment: .leading, spacing: 6) {
+            Button(action: open) {
+                HStack {
+                    Text("\(Phone.title(of: session)) needs you").font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
                 }
-                .buttonStyle(.borderedProminent)
-                Button { Task { await phone.answer(session.id, yes: false) } } label: {
-                    Text("No").fontWeight(.semibold).frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .foregroundStyle(.primary)
+                .contentShape(Rectangle())
+            }.buttonStyle(.borderless)
+            if let review = session.review {
+                Permission(session: session, review: review).id(review.token)
+            } else {
+                Text(session.question ?? session.doing).lineLimit(3)
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
-            .controlSize(.large)
-            .padding(.top, 10)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .contentShape(Rectangle())
-        .onTapGesture(perform: open)
-        .accessibilityAction(named: "Open", open)
-    }
-
-    /// What it asks, from a computer that says; otherwise what it says it is doing.
-    private var asks: String {
-        if let question = session.question, !question.isEmpty { return question }
-        return session.doing
+        }.padding(12)
     }
 }
 
@@ -345,6 +333,7 @@ private struct InboxRow: View {
         switch note.what {
         case .file(_, _, let folder): return note.preview.isEmpty ? folder.last ?? "" : note.preview
         case .session(_, _, _, let said):
+            if !note.preview.isEmpty { return note.preview }
             let doing = running.map(\.doing).flatMap { $0.isEmpty ? nil : $0 } ?? said
             return doing.isEmpty ? state : "\(state). \(doing)"
         }
@@ -357,60 +346,6 @@ private struct InboxRow: View {
         case .finished: return "Finished"
         case .working: return "Working"
         default: return "At its prompt"
-        }
-    }
-}
-
-/// A new session: what to ask the agent to do and the folder it works in. It runs in a terminal,
-/// asks before it changes anything, and has its own row.
-private struct AskSheet: View {
-    @Environment(Phone.self) private var phone
-    @Environment(\.dismiss) private var dismiss
-    @State private var prompt = ""
-    /// Where the ask runs; `nil` is the top of the drive.
-    @State private var folder: Item?
-    @FocusState private var writing: Bool
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Picker("In", selection: $folder) {
-                    Text("Whole drive").tag(Item?.none)
-                    ForEach(spaces) { space in Text(space.name).tag(Item?.some(space)) }
-                }
-                TextField("Ask \(phone.agent) to do something", text: $prompt, axis: .vertical)
-                    .lineLimit(6...12)
-                    .focused($writing)
-                    .accessibilityIdentifier("Ask")
-            }
-            .navigationTitle("New Session")
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Start") {
-                        let asked = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task { await phone.ask(asked, in: folder) }
-                        dismiss()
-                    }
-                    .disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-            .task {
-                writing = true
-                await phone.list(folder: nil)
-            }
-        }
-    }
-
-    /// The folders at the top of the drive, which an ask can run in.
-    private var spaces: [Item] {
-        if case .listed(_, let items) = phone.folders[Phone.top] {
-            items.filter(\.isFolder)
-        } else {
-            []
         }
     }
 }

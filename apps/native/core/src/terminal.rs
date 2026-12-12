@@ -1524,6 +1524,10 @@ mod tests {
                 let built = std::process::Command::new(env!("CARGO"))
                     .args(["build", "--locked", "--manifest-path"])
                     .arg(crate_folder.join("Cargo.toml"))
+                    // The test launches the keeper at this exact path, even when
+                    // the outer build uses a shared CARGO_TARGET_DIR.
+                    .arg("--target-dir")
+                    .arg(crate_folder.join("target"))
                     .status()
                     .expect("cargo runs");
                 assert!(built.success(), "the keeper did not build");
@@ -1665,9 +1669,10 @@ mod tests {
         use crate::terminal::activity::Activity;
         let kept = KeptSession::new();
         let terminal = kept.start();
-        // The agent's hook and its title, as a program writes them.
+        // Keep the simulated program in the foreground through rejoin. A new
+        // shell prompt can replace its window title with the working directory.
         terminal.input(
-            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1))\r",
+            b"printf '\\033]6973;northroom;activity=working\\007\\033]2;my task\\007'; echo said-$((1+1)); read -r held\r",
         );
         wait_until(&terminal, |text| has_line(text, "said-2"));
         let started = Instant::now();

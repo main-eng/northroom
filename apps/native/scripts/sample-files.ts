@@ -24,7 +24,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { deckFile, workbookFile, zipFile } from "../../web/scripts/office-files";
+import { deckFile, workbookFile, zipFile } from "./sample-files/office";
 import { logoSvg } from "./sample-files/art";
 import { DECK_PICTURE, pitchDeck } from "./sample-files/deck";
 import {
@@ -106,13 +106,10 @@ const FOLDER_ABOUT: Record<string, string> = {
   [FOLDER.video]: "The 8-second promo film, one per video format.",
   [FOLDER.sound]: "Music, a door bell, the roaster and a voice memo, one per sound format.",
   [FOLDER.models]: "A mug, a bag and a bean, one per 3D format.",
-  [FOLDER.code]: "The small programs and settings the roastery runs on, and a terminal.",
+  [FOLDER.code]: "The small programs and settings the roastery runs on.",
   [FOLDER.fonts]: "Typefaces copied from this Mac, one per font format.",
   [FOLDER.other]: "A contact card, a calendar and a zip that nothing previews.",
 };
-
-/** The terminal file the app makes for a new terminal (ADR-0005). */
-const TERMINAL_FILE_TEXT = `${JSON.stringify({ terminal: 1 }, null, 2)}\n`;
 
 /** System fonts copied into the folder at run time; font files are never kept in the repo. */
 const FONTS = [
@@ -751,11 +748,6 @@ function writeCode(folder: SampleFolder): void {
     folder.write(join(FOLDER.code, name), text, about);
   }
   chmodSync(join(folder.root, FOLDER.code, "backup-orders.sh"), 0o755);
-  folder.write(
-    join(FOLDER.code, "Terminal.nterm"),
-    TERMINAL_FILE_TEXT,
-    "A terminal: opens a shell in this folder (Northroom terminal).",
-  );
 }
 
 function writeFonts(folder: SampleFolder): void {
@@ -792,7 +784,7 @@ function writeOther(folder: SampleFolder, work: string): void {
   ]);
   folder.write(
     join(FOLDER.other, "Press kit.zip"),
-    pinZipDates(kit, STORY_DATE),
+    kit,
     "The logo, the announcement and a short blurb, zipped: nothing previews a zip, so the app shows its fallback.",
   );
 }

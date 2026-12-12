@@ -277,13 +277,9 @@ place: what the person asked, what the agent answered, and what it did between.
   change lets go of the parts it has.
 - The computer does not say when a history grows. A device asks again while the session is
   `working`, and when its `activity` changes.
-- What a device types still goes into the session's terminal (`type`, `press`), and what the
-  session asks is in its `question`.
-- A session whose agent Northroom's bridge runs has no terminal program to type into. There
-  `type` is something said to the agent; `press` with `escape` or `interrupt` stops what it is
-  doing; `press` with `enter` gives the leave it asks for, this once (the choice the agent
-  marks `allow_once`, never one that allows always); and no other key does anything. A device
-  cannot yet pick another of the agent's choices or answer its questions.
+- A terminal program receives `type` and `press`. For a bridged agent, prefer `message`.
+  Escape and interrupt stop the current turn. Other keys, including Return, grant no permissions.
+  Use `decide` to answer a specific request.
 
 `no-history` is the answer for a shell, for an agent whose history the computer has no reader
 for, and for a session in which nothing has been said yet. Northroom reads Claude Code's
@@ -348,6 +344,33 @@ what carries them differs.
   runs `ssh` with `BatchMode=yes`, so a sign-in that needs a password or a code typed fails,
   and what `ssh` said is shown under the machine's name.
 
+## Conversations and phone files
+
+Use each message only when its name appears in the computer's `welcome.can`. Each gets a
+`{"type":"receipt","token":"…","ok":true,"value":"…"}`. Use a fresh token for each request
+except `decide`, which echoes the review token. Failure returns `ok:false` without a value.
+A successful message or decision confirms dispatch. The agent can still fail or decline it.
+
+- `{"type":"compose","token":"…","program":"claude","folder":"…"}` starts a bridged session.
+  Omit the folder id for the drive root. The host advertises this when the bridge is available.
+  Programs are `claude`, `codex`, `agy`, `opencode`, `gemini` and `grok`. The receipt gives the
+  session id after a sessions update. Wait for its nonempty `bridge` before sending text.
+- `{"type":"message","token":"…","session":"…","bridge":"…","text":"…","files":[]}`
+  delivers up to 65,536 bytes of text and eight drive file ids to that conversation. If the
+  conversation changes, check the new session before sending again. Success returns an empty string.
+- A session can carry `review` with `token`, `title`, `detail` and `allow`. Show the operation
+  and send `{"type":"decide","session":"…","token":"…","allow":true}` for a single grant
+  only if offered. Use false to reject. The computer checks the current request again.
+  The receipt has no value. A device cannot grant permanent access with this message.
+- `{"type":"upload","token":"…","name":"notes.md","from":0,"data":"…","last":true}`
+  sends base64 data in order from byte zero. Send one file per connection at a time, up to
+  1 MiB per piece before encoding and 20 MiB in all. Intermediate receipts return an empty
+  string. The last piece creates a new file at the drive root and returns its id. Use a single
+  visible filename. Uploading and sending to the agent are separate operations.
+- `{"type":"resolve","token":"…","session":"…","path":"…"}` checks a file mentioned in a
+  reply, optionally using the session folder. The returned path is relative to the drive.
+  Use the normal folder listing and file readers to open it.
+
 ## Notices
 
 A phone whose app is not running can't be reached over the link: only its maker can wake it. So
@@ -363,8 +386,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   link open. A device with a link open shows the sessions itself; one that closed its link
   within thirty seconds of the session coming to wait is told all the same. A session back at
   the same question within a minute of its notice is not told of again.
-- A device that answers a session from a notice answers only when the session's `question` in
-  `sessions` is still the notice's.
+- Tapping a notice opens the session. The phone refreshes its state and uses the current
+  review token for decisions. A notice alone cannot identify a permission request.
 - What the notice says is JSON, sealed with the device's key (ChaCha20-Poly1305: twelve random
   bytes, what they seal, the tag), then base64:
   `{"session":"<id>","name":"…","doing":"…","question":"…","activity":"needs-you"}`, `activity`

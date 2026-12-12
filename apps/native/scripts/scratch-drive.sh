@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes a small drive for checks that run the app: nested and empty folders, media, Markdown
-# pages, a tagged picture, a long file name, code, plain text and a shell terminal. Every byte
+# pages, a tagged picture, a long file name, code and plain text. Every byte
 # and date is identical on every run and platform.
 #
 # Media files are checked in under drive-media because each ffmpeg version writes different
@@ -35,12 +35,10 @@ subprocess.run(["xattr", "-wx", "com.apple.metadata:_kMDItemUserTags", tags.hex(
 PY
 fi
 printf '# Plan\n\nA short page inside a folder.\n\n- first\n- second\n' > Notes/Plan.md
-# The other card kinds: source code, a text file with no extension, and a terminal that runs
-# the plain shell, never an agent.
+# The other card kinds: source code and a text file with no extension.
 mkdir -p Extras
 printf 'def greet(name):\n\treturn f"hello {name}"\n\n\nif __name__ == "__main__":\n\tprint(greet("world"))\n' > Extras/script.py
 printf 'First paragraph of a file\nwith no extension.\n\nSecond paragraph.\n' > Extras/README
-printf '{\n  "terminal": 1\n}\n' > Extras/Shell.nterm
 # A Rust card shows the top of the code, and all of it when selected or opened.
 printf 'use std::fmt;\n\n/// Greets by name.\npub fn greet(name: &str) -> String {\n    format!("hello {name}")\n}\n\nfn main() {\n    let count: u32 = 3;\n    for _ in 0..count {\n        println!("{}", greet("world"));\n    }\n}\n' > Extras/main.rs
 cat > "All blocks.md" <<'PAGE'

@@ -1665,6 +1665,70 @@ fn the_slash_menu_closes_on_escape_and_leaves_keys_alone_when_nothing_matches() 
 }
 
 #[test]
+fn every_slash_entry_converts_the_block_by_key_and_by_click() {
+    let queries = [
+        "plain", "h1", "h2", "h3", "bullet", "number", "todo", "quote", "code", "divider", "table",
+    ];
+    assert_eq!(queries.len(), COMMANDS.len());
+    for (index, query) in queries.iter().enumerate() {
+        for by_key in [true, false] {
+            let mut pages = page(vec![words("")]);
+            let mut editor = typing_in(&pages, Field::Block(0));
+            let text = format!("/{query}");
+            editor.typed(&mut pages, 0, 0, &text, false, &typing("", 0, 0));
+            let field = typing(&text, text.len(), text.len());
+            assert_eq!(
+                editor.slash.as_ref().unwrap().shown.first(),
+                Some(&index),
+                "{text}"
+            );
+            let picked = if by_key {
+                editor.command(&mut pages, Command::Newline, &field)
+            } else {
+                editor.choose_slash(&mut pages, index, &field)
+            };
+            assert!(picked.taken && editor.slash.is_none(), "{text}");
+            let kind = &pages.page.blocks[0].kind;
+            assert!(
+                matches!(
+                    (index, kind),
+                    (0, BlockKind::Paragraph { .. })
+                        | (1, BlockKind::Heading { level: 1, .. })
+                        | (2, BlockKind::Heading { level: 2, .. })
+                        | (3, BlockKind::Heading { level: 3, .. })
+                        | (4, BlockKind::Bullet { .. })
+                        | (5, BlockKind::Numbered { .. })
+                        | (6, BlockKind::Todo { checked: false, .. })
+                        | (7, BlockKind::Quote { .. })
+                        | (8, BlockKind::Code { .. })
+                        | (9, BlockKind::Divider)
+                        | (10, BlockKind::Table { .. })
+                ),
+                "{text} became {kind:?}"
+            );
+            assert_eq!(pages.page.text(0).unwrap_or(""), "");
+        }
+    }
+}
+
+#[test]
+fn a_stale_slash_click_leaves_the_query_and_page_intact() {
+    let mut pages = page(vec![words("ab")]);
+    let mut editor = typing_in(&pages, Field::Block(0));
+    editor.typed(&mut pages, 2, 2, " /h1", false, &typing("ab", 2, 2));
+    let saves = pages.saves;
+    for index in [10, COMMANDS.len(), usize::MAX] {
+        assert!(
+            !editor
+                .choose_slash(&mut pages, index, &typing("ab /h1", 6, 6))
+                .taken
+        );
+        assert!(editor.slash.is_some());
+        assert_eq!(pages.saves, saves);
+    }
+}
+
+#[test]
 fn a_slash_entry_chosen_with_the_pointer_takes_the_query_out_of_the_line() {
     let mut pages = page(vec![words("ab")]);
     let mut editor = typing_in(&pages, Field::Block(0));

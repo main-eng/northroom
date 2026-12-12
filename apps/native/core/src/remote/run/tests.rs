@@ -348,3 +348,30 @@ fn a_written_file_takes_all_its_pieces_at_once_and_only_while_it_is_as_it_was() 
     assert!(write_piece(&gone, 0, b"x", Some(Ends { was: None })).is_err());
     assert!(!gone.exists());
 }
+
+#[test]
+fn reply_files_belong_to_the_drive_and_prefer_the_session_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("drive");
+    let work = root.join("Work");
+    std::fs::create_dir_all(&work).unwrap();
+    for folder in [temp.path(), &root, &work] {
+        std::fs::write(folder.join("plan.md"), b"plan").unwrap();
+    }
+    let resolve = |path: &Path| super::resolve_in(&root, Some(&work), path);
+    assert_eq!(
+        resolve(Path::new("plan.md")).as_deref(),
+        Some("Work/plan.md")
+    );
+    assert_eq!(
+        resolve(&root.canonicalize().unwrap().join("plan.md")).as_deref(),
+        Some("plan.md")
+    );
+    assert!(resolve(Path::new("../../plan.md")).is_none());
+    assert!(resolve(&temp.path().join("plan.md")).is_none());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(temp.path().join("plan.md"), work.join("alias")).unwrap();
+        assert!(resolve(Path::new("alias")).is_none());
+    }
+}

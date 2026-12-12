@@ -18,7 +18,7 @@ struct SessionScreen: View {
     var body: some View {
         Group {
             switch showing {
-            case .conversation where read:
+            case .conversation where read || runningBridge:
                 ConversationScreen(session: session) { showing = .terminal }
             case .none:
                 // Until the computer says whether there is a history to read.
@@ -28,7 +28,7 @@ struct SessionScreen: View {
                         .toolbar(.hidden, for: .tabBar)
                     #endif
             default:
-                TerminalScreen(session: session, conversation: read ? { showing = .conversation } : nil)
+                TerminalScreen(session: session, conversation: read || runningBridge ? { showing = .conversation } : nil)
             }
         }
         .task(id: phone.state) {
@@ -44,12 +44,14 @@ struct SessionScreen: View {
     /// Whether parts of the session's history are here.
     private var read: Bool { phone.conversations[session]?.parts.isEmpty == false }
 
+    private var runningBridge: Bool { phone.sessions.first { $0.id == session }?.bridge != nil }
+
     private var running: Bool { phone.sessions.contains { $0.id == session } }
 
     /// What to show, as far as is known: the conversation once it has come, the terminal once
     /// the computer says there is none or can't say.
     private var found: Showing? {
-        if read { return .conversation }
+        if read || runningBridge { return .conversation }
         guard phone.state == .connected, asked else { return nil }
         return !phone.readsHistory || phone.unread.contains(session) ? .terminal : nil
     }
@@ -63,7 +65,7 @@ struct ConversationScreen: View {
     /// Shows the session's terminal in this screen's place.
     let terminal: () -> Void
     @Environment(Phone.self) private var phone
-    @State private var message = ""
+    @State private var draft = Draft()
     @FocusState private var writing: Bool
     /// The first part here when earlier ones were asked for, to stay on as they come.
     @State private var held: Int?
@@ -81,7 +83,7 @@ struct ConversationScreen: View {
                         .frame(maxWidth: .infinity)
                     }
                     ForEach(Array(said.parts.enumerated()), id: \.offset) { offset, part in
-                        PartView(part: part).id(said.from + offset)
+                        PartView(part: part, session: session).id(said.from + offset)
                     }
                     if activity == .working { Working(doing: running?.doing ?? "") }
                 }
@@ -97,15 +99,29 @@ struct ConversationScreen: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 if activity == .needsYou { asked }
-                MessageField(prompt: "Message", text: $message, focused: $writing, send: send)
+                if requiresUpdate {
+                    Text("Update Northroom on your computer to reply safely.")
+                        .font(.footnote).foregroundStyle(.secondary).padding()
+                } else {
+                    let bridge = running?.bridge
+                    MessageComposer(draft: draft, focused: $writing,
+                        attach: bridge != nil && phone.can.contains("upload")) { text, files in
+                        try await send(text, files, expecting: bridge)
+                    }
+                    .disabled(activity == .needsYou || bridge == "")
+                }
             }
         }
-        .navigationTitle(running?.name ?? "")
+        .navigationTitle(running?.agent.isEmpty == false ? running?.agent ?? "" : running?.name ?? "")
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
-        .toolbar { Button("Terminal", systemImage: "terminal", action: terminal) }
+        .toolbar {
+            Menu {
+                Button("Terminal", systemImage: "terminal", action: terminal)
+            } label: { Label("Session options", systemImage: "ellipsis.circle") }
+        }
         // Read again as the session works, and once more as it comes to rest.
         .task(id: activity) {
             await phone.readHistory(of: session)
@@ -124,42 +140,38 @@ struct ConversationScreen: View {
 
     private var activity: Activity? { running?.activity }
 
-    /// What the session asks, over one-tap answers: Enter takes the choice it offers, Escape
-    /// turns it down.
-    private var asked: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let question = running?.question, !question.isEmpty {
-                Text(question).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack(spacing: 12) {
-                Button { Task { await phone.answer(session, yes: true) } } label: {
-                    Text("Yes").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                Button { Task { await phone.answer(session, yes: false) } } label: {
-                    Text("No").frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-            }
-            .controlSize(.large)
-            .buttonBorderShape(.capsule)
+    @ViewBuilder private var asked: some View {
+        if let running, let review = running.review {
+            Permission(session: running, review: review).id(review.token).padding(.horizontal)
+        } else if running?.bridge != nil {
+            Label("Answer this question on your computer.", systemImage: "desktopcomputer")
+                .font(.subheadline).padding()
+        } else {
+            Button("Open terminal to answer", action: terminal).buttonStyle(.bordered)
         }
-        .padding(14)
-        .glass(in: .bubble)
-        .padding(.horizontal, 12)
     }
 
-    private func send() {
-        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        message = ""
-        phone.say(text, in: session)
+    // Older hosts can interpret the Return after typed text as an approval.
+    private var requiresUpdate: Bool {
+        running?.agent.isEmpty == false && !phone.can.contains("decide")
+    }
+
+    private func send(_ text: String, _ files: [String], expecting bridge: String?) async throws {
+        guard let running, running.bridge == bridge, running.activity != .needsYou, !requiresUpdate
+        else { throw DraftError.changed }
+        if let bridge {
+            try await phone.deliver(text, files: files, to: session, expecting: bridge)
+        } else {
+            guard files.isEmpty else { throw DraftError.changed }
+            phone.say(text, in: session)
+        }
     }
 }
 
 /// One part of a conversation.
-private struct PartView: View {
+struct PartView: View {
     let part: Part
+    var session: String? = nil
 
     var body: some View {
         switch part.part {
@@ -175,7 +187,13 @@ private struct PartView: View {
             .background(.bubble, in: .bubble)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.trailing, 24)
-        case "did": Steps(steps: part.steps ?? []).padding(.horizontal, 8)
+            ReplyFiles(text: part.text ?? "", session: session)
+        case "did":
+            Steps(steps: part.steps ?? []).padding(.horizontal, 8)
+            let written = (part.steps ?? []).filter { step in
+                ["edit ", "write ", "create ", "wrote ", "updated "].contains { step.lowercased().hasPrefix($0) }
+            }
+            if !written.isEmpty { ReplyFiles(text: written.joined(separator: "\n"), session: session) }
         default: EmptyView()
         }
     }

@@ -42,12 +42,16 @@ pub fn registry(keeps_in: &Path) -> Result<Value, String> {
     if let Some(registry) = read(&kept).filter(|_| is_fresh(&kept)) {
         return Ok(registry);
     }
-    let fetched = keeps_in.join(format!("{REGISTRY_FILE}.new"));
+    // Several sessions can refresh at launch. A shared temporary file could be
+    // renamed by one bridge while another curl was still writing through it.
+    let fetched = keeps_in.join(format!("{REGISTRY_FILE}.{}.new", std::process::id()));
     let got = fetch(registry::ADDRESS, &fetched, Some(REGISTRY_PATIENCE))
         .and_then(|()| read(&fetched).ok_or_else(|| "it is not JSON".to_owned()));
     match got {
         Ok(registry) => {
-            let _ = fs::rename(&fetched, &kept);
+            if fs::rename(&fetched, &kept).is_err() {
+                let _ = fs::remove_file(&fetched);
+            }
             Ok(registry)
         }
         Err(why) => {

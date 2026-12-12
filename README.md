@@ -1,7 +1,7 @@
 # Northroom
 
 Northroom is a desktop file browser for working with AI agents. It shows a folder on your
-computer. Your agents run in terminals inside the app, and Northroom shows everything they make:
+computer. You can use your agents in conversations and terminals and preview their work as
 pages, live HTML, video, sound, pictures, 3D models and tables.
 
 It's free, has no accounts and generates nothing itself. Bring your own agent and model.
@@ -23,6 +23,21 @@ SHA-512 (base64) to check a download against. Intel Macs aren't supported; build
 
 Then [set up your workspace](./SETUP.md): one folder for your work, rules and memory every
 agent shares, and screenshots where agents can see them.
+
+## Conversations
+
+On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`
+or `grok` to open a conversation. You'll need a working sign-in and a model your account can
+use. Cursor, commands with extra arguments, remote sessions and Windows use the terminal.
+
+Type `/` to see the commands and settings available in this session. Use the arrow keys to
+choose a row. Return selects it, Tab fills in the command, and Escape dismisses the list.
+If a command asks for input, add your words and press Return to send. Choose a setting such
+as `/model` to see and change its value.
+
+Use `/attach` to add files and `/clear` to start a fresh conversation while keeping the old
+messages in view. When the agent provides its own command with either name, that command
+takes precedence. Use `/resume` to choose an earlier conversation when the agent lists them.
 
 ## Layout
 

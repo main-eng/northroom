@@ -23,7 +23,7 @@ final class PhoneNoticeTests: XCTestCase {
         XCTAssertEqual(content.title, "app")
         XCTAssertEqual(content.subtitle, "Needs you")
         XCTAssertEqual(content.body, "Allow edit?")
-        XCTAssertEqual(content.categoryIdentifier, Notice.answerable)
+        XCTAssertEqual(content.categoryIdentifier, "")
         XCTAssertEqual(content.userInfo[Notice.sessionKey] as? String, "s1")
     }
 

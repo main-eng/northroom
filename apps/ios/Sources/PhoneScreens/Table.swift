@@ -7,6 +7,7 @@ struct TableView: View {
     let file: String
     let sheets: [SheetHead]
     @State private var shown = 0
+    @Environment(Phone.self) private var phone
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,10 @@ struct TableView: View {
                 .padding(.vertical, 4)
             }
         }
+        .onAppear {
+            if let index = phone.readingPlaces["sheet-" + file], sheets.indices.contains(index) { shown = index }
+        }
+        .onChange(of: shown) { _, index in phone.readingPlaces["sheet-" + file] = index }
     }
 }
 
@@ -55,10 +60,12 @@ private struct SheetGrid: View {
                             .background(.bar)
                     }
                 }
+                .scrollTargetLayout()
                 // A short sheet starts at the top left, not in the middle.
                 .frame(
                     minWidth: space.size.width, minHeight: space.size.height, alignment: .topLeading)
             }
+            .modifier(ReadingPlace(key: "rows-\(sheet)-\(file)"))
         }
         .font(.system(size: 13))
     }

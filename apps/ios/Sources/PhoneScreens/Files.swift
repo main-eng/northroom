@@ -3,16 +3,30 @@ import SwiftUI
 
 /// The computer's drive, a folder at a time, from the top.
 struct FilesScreen: View {
+    @State private var path = NavigationPath()
+    @State private var asking: Item?
+
     var body: some View {
-        NavigationStack {
-            FolderScreen(folder: nil, name: nil)
+        NavigationStack(path: $path) {
+            FolderScreen(folder: nil, name: nil, asking: $asking)
+                .navigationDestination(for: String.self) { SessionScreen(session: $0) }
+                .navigationDestination(for: UUID.self) { ChatScreen(chat: $0) }
                 .navigationDestination(for: Item.self) { item in
                     if item.isFolder {
-                        FolderScreen(folder: item.id, name: item.name)
+                        FolderScreen(folder: item.id, name: item.name, asking: $asking)
                     } else {
                         FileScreen(item: item)
                     }
                 }
+        }
+        .sheet(item: $asking) { item in
+            Compose(about: item) { destination in
+                asking = nil
+                switch destination {
+                case .chat(let id): path.append(id)
+                case .session(let id): path.append(id)
+                }
+            }
         }
     }
 }
@@ -23,17 +37,18 @@ private struct FolderScreen: View {
     let folder: String?
     /// Its name until the computer has listed it.
     let name: String?
+    @Binding var asking: Item?
     @Environment(Phone.self) private var phone
 
     var body: some View {
         let listed = phone.folders[folder ?? Phone.top]
-        List(items(of: listed)) { item in
-            // A terminal is opened from Sessions, where the running ones are.
-            if item.kind == "terminal" {
-                ItemRow(item: item)
-            } else {
-                NavigationLink(value: item) { ItemRow(item: item) }
-            }
+        List(items(of: listed).filter { $0.kind != "terminal" }) { item in
+            NavigationLink(value: item) { ItemRow(item: item) }
+                .contextMenu {
+                    if !item.isFolder {
+                        Button("Ask about this", systemImage: "text.bubble") { asking = item }
+                    }
+                }
         }
         .overlay { note(for: listed) }
         .navigationTitle(title(of: listed))

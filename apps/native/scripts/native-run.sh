@@ -15,13 +15,7 @@ seconds=${1:?usage: native-run.sh <seconds> <stderr-file>}
 log=${2:?usage: native-run.sh <seconds> <stderr-file>}
 refuse() { echo "native-run.sh: $1; nothing was started" >&2; exit 2; }
 [ -n "${NR_SCRATCH:-}" ] && [ -d "$NR_SCRATCH" ] || refuse "NR_SCRATCH is not a folder"
-scratch=$(cd "$NR_SCRATCH" && pwd -P)
-# System temp folders on the Mac, Linux and Git Bash on Windows.
-temporary=$(cd "${TMPDIR:-/tmp}" && pwd -P)
-case "$scratch" in
-  /private/tmp/?*|/private/var/folders/?*|/tmp/?*|"$temporary"/?*) ;;
-  *) refuse "NR_SCRATCH ($scratch) is not under the system's temporary folders" ;;
-esac
+scratch=$(sh "$here/scripts/scratch-path.sh" "$NR_SCRATCH")
 for name in NR_SUPPORT NR_METADATA NR_TRASH NR_WORKSPACE; do
   value=$(eval "printf '%s' \"\${$name:-}\"")
   [ -n "$value" ] || refuse "$name is not set"

@@ -358,10 +358,9 @@ pub fn conversation_picks_files_with() -> &'static str {
 /// The list over a message box: what the agent takes by name that what is typed in the box
 /// could be, or the choices it gives with something it asks (`commands`).
 pub struct Commands {
-    /// Its marks, drawn as a part's are from the column's left edge and the view's top. Lent
-    /// until the list is next asked for.
-    pub marks: PartShown,
-    /// The rows in view, from the same corner: a press in one picks it.
+    /// Own the marks across the call that selects the conversation to paint.
+    marks: Lent,
+    /// Rows from the column's left edge and the view's top. A press in one picks it.
     pub rows: Vec<NrRect>,
     /// The first row in view and the one lit, which the shell keeps and says again.
     pub first: usize,
@@ -369,6 +368,13 @@ pub struct Commands {
     /// The rows are the choices the agent gives with what it asks: picking one answers it
     /// (`conversation_answer`).
     pub asked: bool,
+}
+
+impl Commands {
+    /// Draw from the column's left edge and the view's top while this list is held.
+    pub fn marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.marks)
+    }
 }
 
 /// The list over the message box of terminal `number`, in a view `width` × `height` whose
@@ -386,7 +392,7 @@ pub fn conversation_commands(
     screen::shown(number, |shown| {
         let menu = shown.menu(typed, lit, first, bottom)?;
         Some(Commands {
-            marks: PartShown::of(0.0, menu.lent),
+            marks: menu.lent,
             rows: menu.rows.iter().map(|row| rect(*row)).collect(),
             first: menu.first,
             lit: menu.lit,
@@ -407,14 +413,20 @@ pub struct Listed {
     pub goes_on: bool,
     /// It is a command or option of the agent's, and not a file's name.
     pub command: bool,
+    /// The agent lists input for this command. Let the person supply it before sending.
+    pub input: bool,
 }
 
 /// What picking row `index` of those listed for `typed` in the message box of terminal
 /// `number` does. `None` when the list has no such row.
 pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Listed> {
     name_from(number, typed);
-    let (found, named_at) = screen::shown(number, |shown| shown.offers(typed))?;
-    let row = found.get(index)?;
+    let (row, named_at, input) = screen::shown(number, |shown| {
+        let (found, named_at) = shown.offers(typed);
+        let row = found.into_iter().nth(index)?;
+        let input = named_at.is_none() && row.calls.is_none() && shown.takes_input(&row.name);
+        Some((row, named_at, input))
+    })??;
     let calls = row.calls.as_ref().unwrap_or(&row.name);
     let typed = match named_at {
         // A file's name takes the place of what was typed of it; a folder's is left open.
@@ -426,6 +438,7 @@ pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Li
         typed,
         goes_on: row.asks,
         command: named_at.is_none(),
+        input,
     })
 }
 

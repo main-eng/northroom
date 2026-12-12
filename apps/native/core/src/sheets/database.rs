@@ -118,19 +118,57 @@ pub fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// A database's on-disk version: size and modification time of the file and its write-ahead
-/// log, which holds the newest rows.
+/// Two writes can share both size and timestamp. Each observed version keeps a
+/// token alive until all its readers have gone. A local commit invalidates just
+/// that path, without opening the database outside SQLite on every frame.
+static WATCHED: Mutex<BTreeMap<PathBuf, std::sync::Weak<()>>> = Mutex::new(BTreeMap::new());
+
+#[derive(Clone, Debug)]
+struct Revision(std::sync::Arc<()>);
+
+impl PartialEq for Revision {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Revision {}
+
+fn committed(path: &Path) {
+    WATCHED.relock().remove(path);
+}
+
+fn revision(path: &Path) -> Revision {
+    use std::sync::{Arc, Weak};
+    let mut paths = WATCHED.relock();
+    if let Some(known) = paths.get(path).and_then(Weak::upgrade) {
+        return Revision(known);
+    }
+    paths.retain(|_, token| token.strong_count() > 0);
+    let token = Arc::new(());
+    paths.insert(path.to_owned(), Arc::downgrade(&token));
+    Revision(token)
+}
+
+/// Other programs' changes are tracked through the database and write-ahead log.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version([Option<(u64, Option<SystemTime>)>; 2]);
+pub struct Version {
+    database: Option<(u64, Option<SystemTime>)>,
+    revision: Revision,
+    wal: Option<(u64, Option<SystemTime>)>,
+}
 
 impl Version {
     pub fn of(path: &Path) -> Self {
-        let stat = |file: &Path| {
+        let stamp = |file: &Path| {
             std::fs::metadata(file)
                 .ok()
                 .map(|stat| (stat.len(), stat.modified().ok()))
         };
-        Self([stat(path), stat(&beside(path, "-wal"))])
+        Self {
+            revision: revision(path),
+            database: stamp(path),
+            wal: stamp(&beside(path, "-wal")),
+        }
     }
 }
 
@@ -653,7 +691,7 @@ fn json_value(value: &Value, out: &mut String) {
 /// Runs one statement and writes `{"columns": [name], "rows": [{name: value}], "changes": n,
 /// "lastInsertRowid": id}` to `out`, with row values in column order. A read-only statement
 /// reports no changes and no insert.
-fn answer(connection: &Connection, asked: &Asked, out: &mut String) -> Result<(), Failure> {
+fn answer(connection: &Connection, asked: &Asked, out: &mut String) -> Result<bool, Failure> {
     let mut statement = connection.prepare(&asked.sql)?;
     statement.bind(&asked.values)?;
     let names: Vec<String> = statement
@@ -675,13 +713,14 @@ fn answer(connection: &Connection, asked: &Asked, out: &mut String) -> Result<()
             ));
         }
     }
-    let (changes, put) = if statement.only_reads() {
+    let reads = statement.only_reads();
+    let (changes, put) = if reads {
         (0, 0)
     } else {
         (connection.changes(), connection.last_insert_rowid())
     };
     let _ = write!(out, "],\"changes\":{changes},\"lastInsertRowid\":{put}}}");
-    Ok(())
+    Ok(!reads)
 }
 
 /// One result row, with JSON-quoted column names in the statement's order.
@@ -700,6 +739,7 @@ fn write_answer_row(statement: &Statement<'_>, names: &[String], out: &mut Strin
 
 /// Runs several statements in one transaction. Closing on an error rolls them all back.
 fn answer_statements(
+    file: &Path,
     connection: &Connection,
     statements: &[Asked],
     access: Access,
@@ -713,14 +753,18 @@ fn answer_statements(
         })?;
     }
     let mut out = String::from("{\"results\":[");
+    let mut wrote = false;
     for (index, asked) in statements.iter().enumerate() {
         if index > 0 {
             out.push(',');
         }
-        answer(connection, asked, &mut out)?;
+        wrote |= answer(connection, asked, &mut out)?;
     }
     if together {
         connection.run("COMMIT")?;
+    }
+    if wrote {
+        committed(file);
     }
     out.push_str("]}");
     Ok(out)
@@ -734,7 +778,7 @@ pub fn ask(file: &Path, statements: &[Asked], access: Access) -> Result<String, 
     let made = access == Access::Creates && !file.exists();
     // Closing a connection mid-transaction rolls it back.
     let answer = Connection::open(file, access, PAGE_PATIENCE)
-        .and_then(|connection| answer_statements(&connection, statements, access))
+        .and_then(|connection| answer_statements(file, &connection, statements, access))
         .map_err(|failure| failure.to_string());
     if made && std::fs::metadata(file).is_ok_and(|stat| stat.len() == 0) {
         let _ = std::fs::remove_file(file);
@@ -783,6 +827,35 @@ mod tests {
             Table::Database(workbook) => workbook.sheets,
             other => panic!("not a database: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_commit_with_the_same_size_and_modified_time_changes_the_version() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = made(
+            folder.path(),
+            "data.db",
+            &["CREATE TABLE t (v)", "INSERT INTO t VALUES (10)"],
+        );
+        let before = Version::of(&file);
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        let call = |sql: &str| {
+            let statements = asked(&serde_json::json!([[sql, []]])).unwrap();
+            ask(&file, &statements, Access::Writes).unwrap();
+        };
+        call("SELECT v FROM t");
+        assert_eq!(before, Version::of(&file));
+        call("UPDATE t SET v = 11");
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let after = Version::of(&file);
+        assert_eq!(before.database, after.database);
+        assert_eq!(before.wal, after.wal);
+        assert_ne!(before, after);
     }
 
     #[test]

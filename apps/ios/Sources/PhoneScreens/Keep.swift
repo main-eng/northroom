@@ -39,6 +39,10 @@ public struct Note: Codable, Hashable, Identifiable, Sendable {
 public struct Chat: Codable, Hashable, Identifiable, Sendable {
     public struct Turn: Codable, Hashable, Sendable {
         public var asked: String
+        /// Only the name of a supported program, never custom arguments.
+        var agent: String?
+        /// A local error is never part of the history sent on the next turn.
+        var failed: Bool?
         /// What the agent answered, once it has.
         public var answer: String?
         public var at = Date()

@@ -23,6 +23,35 @@ pub enum Ask {
     Pair { code: String, name: String },
     /// A paired device has connected and wants the sessions.
     Hello,
+    Resolve {
+        token: String,
+        session: Option<String>,
+        path: String,
+    },
+    Compose {
+        token: String,
+        program: String,
+        folder: Option<String>,
+    },
+    Message {
+        token: String,
+        session: String,
+        bridge: String,
+        text: String,
+        files: Vec<String>,
+    },
+    Upload {
+        token: String,
+        name: String,
+        from: usize,
+        data: String,
+        last: bool,
+    },
+    Decide {
+        session: String,
+        token: String,
+        allow: bool,
+    },
     /// Show `session`'s terminal, fitted to a grid of this size, until another `watch` or a
     /// `leave`.
     Watch {
@@ -200,7 +229,10 @@ pub enum Ask {
 }
 
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
-pub const CAN: &[&str] = &["end", "start-in", "write", "change", "notify", "history"];
+pub const CAN: &[&str] = &[
+    "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
+    "resolve", "compose",
+];
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -228,6 +260,10 @@ pub struct Session {
     pub question: String,
     /// `needs-you`, `finished`, `working` or `idle`.
     pub activity: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<super::review::Review>,
 }
 
 impl Session {
@@ -240,6 +276,8 @@ impl Session {
             agent: running.agent.clone(),
             question: crate::remote::notice::question(&running.question),
             activity: activity_word(running.activity),
+            bridge: None,
+            review: None,
         }
     }
 }
@@ -376,6 +414,12 @@ pub enum Tell {
     Output { session: String, data: String },
     /// The session a `start` made, already in the `sessions` sent just before.
     Started { session: String },
+    Receipt {
+        token: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
     /// What is in `folder`, or at the top of the drive when it names none.
     Folder {
         #[serde(skip_serializing_if = "Option::is_none")]

@@ -396,14 +396,27 @@ pub fn register(table: &mut Table) {
     table.answer(Route::Kind(NrScriptKind::HtmlProbe), probe_step);
 }
 
-/// Reports what the open HTML page shows, or that none is open.
-fn probe_step(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
-    let open: Option<Entity<Html>> = workspace(window)
+fn open(window: &Window, cx: &App) -> Option<Entity<Html>> {
+    workspace(window)
         .read(cx)
         .opened
-        .as_ref()
-        .and_then(|opened| opened.screen.view().downcast::<Html>().ok());
-    match open {
+        .as_ref()?
+        .screen
+        .view()
+        .downcast::<Html>()
+        .ok()
+}
+
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+pub fn viewport(window: &Window, cx: &App) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
+    let html = open(window, cx)?;
+    let page = html.read(cx);
+    Some((page.page.clone(), page.frame))
+}
+
+/// Reports what the open HTML page shows, or that none is open.
+fn probe_step(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
+    match open(window, cx) {
         Some(html) => {
             let page = html.read(cx).page.clone();
             probe_page(page, cx);

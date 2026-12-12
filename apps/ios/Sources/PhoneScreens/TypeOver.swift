@@ -186,9 +186,9 @@ struct TextFile: View {
     var body: some View {
         Group {
             if !phone.canWrite {
-                if isPage { PageText(text: text) } else { PlainText(text: text) }
+                if isPage { PageText(text: text, file: item.id) } else { PlainText(text: text) }
             } else if isPage, !typingIn {
-                PageText(text: text)
+                PageText(text: text, file: item.id)
             } else {
                 TextEditor(text: $text)
                     .font(isPage ? .body : .system(.footnote, design: .monospaced))

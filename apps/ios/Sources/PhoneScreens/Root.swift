@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The whole app: the scan screen until a computer is paired, then the inbox and its files.
 public struct Root: View {
+    @State private var tab = 0
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -16,14 +17,17 @@ public struct Root: View {
             } else if !lock.open {
                 LockedScreen(lock: lock)
             } else {
-                TabView {
+                TabView(selection: $tab) {
                     InboxScreen().tabItem { Label("Inbox", systemImage: "tray") }
-                        .badge(phone.waiting)
-                    FilesScreen().tabItem { Label("Files", systemImage: "folder") }
+                        .badge(phone.waiting).tag(0)
+                    FilesScreen().tabItem { Label("Files", systemImage: "folder") }.tag(1)
                 }
             }
         }
         .environment(phone)
+        .onChange(of: Notices.shared.tapped, initial: true) { _, session in
+            if session != nil { tab = 0 }
+        }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }
         .task(id: phase) {

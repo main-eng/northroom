@@ -20,6 +20,7 @@ pub mod pages;
 pub mod pairing;
 pub mod protocol;
 pub mod reach;
+pub mod review;
 pub mod run;
 pub mod screen;
 pub mod service;

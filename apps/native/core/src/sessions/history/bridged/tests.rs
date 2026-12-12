@@ -98,6 +98,29 @@ fn a_log_reads_as_what_was_said_and_done() {
 }
 
 #[test]
+fn provider_specific_and_uncategorized_selections_are_set_by_their_ids() {
+    let (folder, mut log) = kept();
+    let values = json!([{"value":"default"}, {"value":"plan"}]);
+    let options = json!([
+        {"id":"agent","type":"select","options":values},
+        {"id":"collaboration_mode","category":"collaboration_mode","type":"select","options":values},
+        {"id":"","type":"select","options":values},
+        {"id":"a b","type":"select","options":values},
+        {"id":"a/b","type":"select","options":values}
+    ]);
+    log.got(&json!({"id":2,"result":{"configOptions":options}}));
+    let read = reading(&folder);
+    let live = read.live();
+    assert_eq!(live.settings.len(), 2);
+    for name in ["agent", "collaboration_mode"] {
+        let command = format!("/{name} plan");
+        let (setting, value) =
+            crate::sessions::conversation::commands::sets(live, &command).unwrap();
+        assert_eq!((setting.id.as_str(), value), (name, "plan"));
+    }
+}
+
+#[test]
 fn what_the_agent_offers_is_what_it_said_last() {
     let (folder, mut log) = kept();
     let options = |model: &str| {
@@ -114,7 +137,7 @@ fn what_the_agent_offers_is_what_it_said_last() {
                     { "value": "read-only", "name": "Read only" },
                 ] },
               ] },
-            // Not one the person sets by name: a switch, and an option of no known kind.
+            // Neither a switch nor an empty selection gives a value to pick.
             { "id": "fast-mode", "category": "speed", "type": "boolean", "currentValue": true },
             { "id": "agent", "type": "select", "currentValue": "a", "options": [] },
         ])
@@ -138,6 +161,8 @@ fn what_the_agent_offers_is_what_it_said_last() {
         .collect();
     assert_eq!(names, ["review", "plan"]);
     assert_eq!(live.commands[0].about, "Review the changes");
+    assert!(!live.commands[0].input);
+    assert!(live.commands[1].input);
     let ids: Vec<&str> = live
         .settings
         .iter()
@@ -156,6 +181,30 @@ fn what_the_agent_offers_is_what_it_said_last() {
     let again = reading(&folder);
     assert_eq!(again.live().settings[0].current, "fast");
     assert!(again.live().revision > live.revision);
+}
+
+#[test]
+fn modes_and_config_options_can_be_offered_together() {
+    let (folder, mut log) = kept();
+    let options = json!([
+        {"id":"model", "category":"model", "type":"select", "currentValue":"a", "options":[{"value":"a"}]},
+        {"id":"empty", "category":"speed", "type":"select", "currentValue":"", "options":[]}
+    ]);
+    log.got(&json!({"id":2,"result":{"configOptions":options,"modes":{
+        "currentModeId":"plan","availableModes":[{"id":"plan"},{"id":"build"}]
+    }}}));
+    log.got(&update(
+        json!({"sessionUpdate":"config_option_update","configOptions":options}),
+    ));
+    log.got(&update(
+        json!({"sessionUpdate":"current_mode_update","currentModeId":"build"}),
+    ));
+    let read = reading(&folder);
+    let settings = &read.live().settings;
+    assert_eq!(settings.len(), 2);
+    assert_eq!(settings[0].id, "model");
+    assert!(settings[1].mode);
+    assert_eq!(settings[1].current, "build");
 }
 
 #[test]

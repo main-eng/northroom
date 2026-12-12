@@ -250,6 +250,11 @@ extension Phone {
             if let next = unsaved.removeValue(forKey: file) {
                 write(next, to: file, was: stamp)
             } else {
+                // ShareLink exports this temporary copy. Keep it in step with
+                // the bytes the computer actually accepted.
+                if let bytes = saving[file], case .ready(let url) = fetches[file] {
+                    try? bytes.write(to: url, options: .atomic)
+                }
                 saves[file] = .saved
                 saving[file] = nil
             }

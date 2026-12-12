@@ -171,12 +171,22 @@ pub fn run(handle: WindowHandle<Workspace>, cx: &mut App) {
             if over {
                 break;
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(u64::from(delay)))
-                .await;
+            wait_for_frame(handle, delay, cx).await;
         }
     })
     .detach();
+}
+
+/// A background window can miss every display tick during a scripted pause.
+/// Attach new views before the next step tries to use them, such as when
+/// pasting into a terminal that is attached during draw.
+async fn wait_for_frame(handle: WindowHandle<Workspace>, delay: u32, cx: &mut AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(u64::from(delay)))
+        .await;
+    if delay > 0 && nr_script_run().scripted {
+        let _ = cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx));
+    }
 }
 
 /// Performs `step`. Returns false when the run ends: the step is unsupported or the window is
@@ -236,6 +246,38 @@ const HOSTED_PICTURE_WAIT: Duration = Duration::from_secs(2);
 /// Longest a snapshot waits for the core to draw the pictures of the open deck.
 const DECK_PICTURE_WAIT: Duration = Duration::from_secs(5);
 
+/// Capture the web view just before drawing the frame. A hidden or stalled
+/// page must never hold the script open indefinitely.
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+async fn web_picture(
+    handle: WindowHandle<Workspace>,
+    cx: &mut AsyncApp,
+) -> Option<(std::rc::Rc<webhost::HtmlPage>, kit::hosted::Picture)> {
+    use futures::future::{Either, select};
+    let (page, _) = cx
+        .update_window(handle.into(), |_, window, cx| {
+            crate::screens::html::viewport(window, cx)
+        })
+        .ok()??;
+    let deadline = cx.background_executor().timer(HOSTED_PICTURE_WAIT);
+    let Either::Left((Some(pixels), _)) = select(page.snapshot(), deadline).await else {
+        eprintln!("gpui\tno picture of the web view");
+        return None;
+    };
+    let mut rgb = Vec::with_capacity(pixels.rgba.len() / 4 * 3);
+    for pixel in pixels.rgba.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    Some((
+        page,
+        kit::hosted::Picture {
+            width: pixels.width,
+            height: pixels.height,
+            rgb,
+        },
+    ))
+}
+
 /// Saves a snapshot of the window. Draws the frame here because GPUI only draws on display
 /// refresh while the window is uncovered, and a check's window often isn't.
 async fn picture(handle: WindowHandle<Workspace>, path: &str, whole: bool, cx: &mut AsyncApp) {
@@ -280,10 +322,23 @@ async fn picture(handle: WindowHandle<Workspace>, path: &str, whole: bool, cx: &
             .timer(Duration::from_millis(250))
             .await;
     }
+    #[cfg(all(target_os = "macos", feature = "pictures"))]
+    let web = web_picture(handle, cx).await;
     let path = path.to_owned();
     let _ = cx.update_window(handle.into(), move |_, window, cx| {
         window.draw(cx).clear(cx);
-        save(window, &path);
+        // The user could have switched tabs while WebKit was taking the picture.
+        #[cfg(all(target_os = "macos", feature = "pictures"))]
+        let web = web.and_then(|(page, picture)| {
+            let (shown, frame) = crate::screens::html::viewport(window, cx)?;
+            std::rc::Rc::ptr_eq(&page, &shown).then_some((frame, picture))
+        });
+        save(
+            window,
+            &path,
+            #[cfg(all(target_os = "macos", feature = "pictures"))]
+            web,
+        );
     });
     let _ = handle.update(cx, |workspace, _, cx| {
         workspace.picture_whole = true;
@@ -299,11 +354,19 @@ fn save(window: &mut Window, path: &str) {
 }
 
 #[cfg(all(feature = "pictures", not(target_os = "linux")))]
-fn save(window: &mut Window, path: &str) {
+fn save(
+    window: &mut Window,
+    path: &str,
+    #[cfg(target_os = "macos")] web: Option<(gpui::Bounds<Pixels>, kit::hosted::Picture)>,
+) {
     match window.render_to_image() {
         Ok(mut image) => {
             // Paint native hosted views into their holes.
             kit::hosted::fill_holes(&mut image, window.scale_factor());
+            #[cfg(target_os = "macos")]
+            if let Some((frame, picture)) = web {
+                kit::hosted::lay_under(&mut image, window.scale_factor(), frame, &picture);
+            }
             if let Err(error) = kit::display::save(&image, path) {
                 eprintln!("gpui\tthe picture {path} was not saved: {error}");
             }

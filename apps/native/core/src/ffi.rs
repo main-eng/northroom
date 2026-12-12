@@ -638,6 +638,10 @@ const UNSHOWN_VIEW: crate::terminal::ViewSize = crate::terminal::ViewSize {
 /// showing it, for a paired device. Returns its id, or `None` when no drive is open or the
 /// folder is not in it.
 pub(crate) fn start_unshown_session(folder: Option<&str>) -> Option<String> {
+    start_unshown_for(folder, None)
+}
+
+pub(crate) fn start_unshown_for(folder: Option<&str>, program: Option<&str>) -> Option<String> {
     let location = crate::workspace::Location {
         folder_id: folder.map(str::to_owned),
     };
@@ -652,6 +656,9 @@ pub(crate) fn start_unshown_session(folder: Option<&str>) -> Option<String> {
             return None;
         }
     };
+    if let Some(program) = program {
+        run_at_start(&session.id, program);
+    }
     start_unshown(&session);
     // The sessions lists gained a row off the shell's thread.
     crate::notify_changed();

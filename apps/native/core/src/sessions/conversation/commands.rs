@@ -2,7 +2,7 @@
 //! begins a command, the agent's own commands and options to pick from; and while the agent
 //! asks leave for something, the choices it gives.
 //!
-//! Nothing in the list is the app's: the commands are those the agent says it takes, the
+//! The commands are those the agent says it takes, the
 //! options (its model, how hard it thinks, its mode) those it says it has with the values
 //! each can be set to, and the choices those it gives with its question. A command is said
 //! to the agent as it is typed; an option is set through the bridge.
@@ -237,17 +237,20 @@ pub fn matching(live: &Live, typed: &str) -> Vec<Listed> {
         None => (known(live), name, 0),
     };
     let typed = typed.to_lowercase();
-    let (mut begin, mut hold) = (Vec::new(), Vec::new());
+    let (mut exact, mut begin, mut hold) = (Vec::new(), Vec::new(), Vec::new());
     for listed in among {
         let lower = listed.name[after..].to_lowercase();
-        if lower.starts_with(&typed) {
+        if lower == typed {
+            exact.push(listed);
+        } else if lower.starts_with(&typed) {
             begin.push(listed);
         } else if lower.contains(&typed) {
             hold.push(listed);
         }
     }
-    begin.append(&mut hold);
-    begin
+    exact.append(&mut begin);
+    exact.append(&mut hold);
+    exact
 }
 
 /// The rows the list shows while a command is being typed in `typed`: the message box's own
@@ -265,7 +268,14 @@ pub fn listed(live: &Live, typed: &str) -> Vec<Listed> {
         }
         _ => None,
     };
-    attach.into_iter().chain(matching(live, typed)).collect()
+    let mut rows = matching(live, typed);
+    if let Some(attach) = attach {
+        let exact = rows
+            .first()
+            .is_some_and(|row| row.name.eq_ignore_ascii_case(&typed[1..]));
+        rows.insert(usize::from(exact), attach);
+    }
+    rows
 }
 
 /// Attaching files is the message box's to offer: the agent has no command of its own by
@@ -307,6 +317,12 @@ pub fn clears(live: &Live, said: &str) -> bool {
     said_command(said) == Some((CLEAR, "")) && app_clears(live)
 }
 
+/// If no one-time grant is offered, Return must not select a permanent grant.
+/// The bridge can always cancel a request, even one with no options.
+pub fn needs_cancel(choices: &[Choice]) -> bool {
+    !choices.first().is_some_and(|choice| choice.allows_once)
+}
+
 /// The `choices` the agent gives with what it asks leave for, as rows.
 pub fn choices(choices: &[Choice]) -> Vec<Listed> {
     let rows = choices.iter().map(|choice| Listed {
@@ -315,7 +331,13 @@ pub fn choices(choices: &[Choice]) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
-    rows.collect()
+    let cancel = needs_cancel(choices).then(|| Listed {
+        name: words(strings::key::ACCOUNT_CANCEL),
+        about: String::new(),
+        asks: false,
+        calls: None,
+    });
+    cancel.into_iter().chain(rows).collect()
 }
 
 // MARK: The list over the message box
@@ -400,11 +422,6 @@ pub fn lay_out(
     measure: &mut Measure,
 ) -> Option<Menu> {
     let lit = lit.min(found.len().checked_sub(1)?);
-    let shown = found.len().min(ROWS_MOST);
-    let first = first
-        .min(lit)
-        .max(lit + 1 - shown.min(lit + 1))
-        .min(found.len() - shown);
     let wide = (across - (AROUND + WORDS_IN) * 2.0).max(0.0);
     let heading = match lists {
         Lists::Commands => None,
@@ -414,6 +431,13 @@ pub fn lay_out(
     let headed = heading
         .as_ref()
         .map_or(0.0, |(_, tall)| tall + ROW - TYPE.1);
+    let room = (bottom - UNDER - headed - AROUND * 2.0).max(0.0);
+    let fit = (room / ROW) as usize;
+    let shown = found.len().min(ROWS_MOST).min(fit.max(1));
+    let first = first
+        .min(lit)
+        .max((lit + 1).saturating_sub(shown))
+        .min(found.len() - shown);
     let height = shown as f64 * ROW + headed + AROUND * 2.0;
     let frame = Frame {
         x: 0.0,
@@ -572,6 +596,7 @@ mod tests {
     /// an option is.
     fn live() -> Live {
         let command = |name: &str, about: &str| Command {
+            input: false,
             name: name.to_owned(),
             about: about.to_owned(),
         };
@@ -664,10 +689,30 @@ mod tests {
         own.commands.push(Command {
             name: "attach".to_owned(),
             about: "Join the call".to_owned(),
+            input: false,
         });
         assert_eq!(listed(&own, "/att"), matching(&own, "/att"));
         assert_eq!(listed(&own, "/att")[0].about, "Join the call");
         assert!(!attaches(&own, "/attach"));
+    }
+
+    #[test]
+    fn a_complete_command_or_value_beats_a_longer_prefix() {
+        let mut live = live();
+        live.commands.push(Command {
+            name: "at".into(),
+            about: String::new(),
+            input: false,
+        });
+        live.commands.push(Command {
+            name: "re".into(),
+            about: String::new(),
+            input: false,
+        });
+        live.settings[0].values.push(value("fa", "Fa", ""));
+        assert_eq!(listed(&live, "/at")[0].name, "at");
+        assert_eq!(listed(&live, "/re")[0].name, "re");
+        assert_eq!(listed(&live, "/model fa")[0].name, "model fa");
     }
 
     #[test]
@@ -765,6 +810,10 @@ mod tests {
         let menu =
             lay_out(&many, Lists::Commands, (3, 2), (600.0, 500.0), &mut measure).expect("a list");
         assert_eq!(menu.first, 2);
+        let small = lay_out(&many, Lists::Commands, (9, 0), (320.0, 120.0), &mut measure).unwrap();
+        assert_eq!(small.rows.len(), 3);
+        assert_eq!(small.first, 7);
+        assert!(small.frame.y + small.frame.height <= 120.0 - UNDER);
     }
 
     #[test]
@@ -897,6 +946,7 @@ mod tests {
         own.commands.push(Command {
             name: "clear".to_owned(),
             about: "Forget it all".to_owned(),
+            input: false,
         });
         let found = matching(&own, "/cle");
         assert_eq!(found.len(), 1);

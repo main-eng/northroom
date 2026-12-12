@@ -237,14 +237,17 @@ pub fn set_cell(
     let found = found(path, sheet, row, column)?;
     let after = typed_value(&found.value, typed).filter(|after| *after != found.value)?;
     match store(&found, &after) {
-        Ok(true) => Some(Changed {
-            table: found.table.clone(),
-            column: found.column.clone(),
-            key: found.key,
-            id: found.id,
-            before: found.value.clone(),
-            after,
-        }),
+        Ok(true) => {
+            super::committed(path);
+            Some(Changed {
+                table: found.table.clone(),
+                column: found.column.clone(),
+                key: found.key,
+                id: found.id,
+                before: found.value.clone(),
+                after,
+            })
+        }
         Ok(false) => None,
         Err(failure) => {
             eprintln!("the database's cell was not changed: {failure}");
@@ -269,6 +272,9 @@ pub fn put(path: &Path, change: &Changed, value: &Value) -> bool {
             value,
         )
     });
+    if matches!(stored, Ok(true)) {
+        super::committed(path);
+    }
     stored.unwrap_or_else(|failure| {
         eprintln!("the database's cell was not changed: {failure}");
         false

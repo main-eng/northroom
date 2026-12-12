@@ -4,6 +4,11 @@ import Foundation
 public enum Ask: Equatable, Sendable {
     case pair(code: String, name: String)
     case hello
+    case resolve(token: String, session: String?, path: String)
+    case compose(token: String, program: String, folder: String?)
+    case message(token: String, session: String, bridge: String, text: String, files: [String])
+    case upload(token: String, name: String, from: Int, data: Data, last: Bool)
+    case decide(session: String, token: String, allow: Bool)
     case watch(session: String, columns: Int, lines: Int)
     case leave
     /// Makes a terminal on the computer and starts its session: at the top of the drive, or in
@@ -57,6 +62,22 @@ public enum Ask: Equatable, Sendable {
         let fields: [String: Any]
         switch self {
         case .pair(let code, let name): fields = ["type": "pair", "code": code, "name": name]
+        case .resolve(let token, let session, let path):
+            var request: [String: Any] = ["type": "resolve", "token": token, "path": path]
+            request["session"] = session
+            fields = request
+        case .compose(let token, let program, let folder):
+            var request: [String: Any] = ["type": "compose", "program": program, "token": token]
+            request["folder"] = folder
+            fields = request
+        case .message(let token, let session, let bridge, let text, let files):
+            fields = ["type": "message", "token": token, "session": session, "bridge": bridge,
+                      "text": text, "files": files]
+        case .upload(let token, let name, let from, let data, let last):
+            fields = ["type": "upload", "token": token, "name": name, "from": from,
+                      "data": data.base64EncodedString(), "last": last]
+        case .decide(let session, let token, let allow):
+            fields = ["type": "decide", "session": session, "token": token, "allow": allow]
         case .hello: fields = ["type": "hello"]
         case .watch(let session, let columns, let lines):
             fields = ["type": "watch", "session": session, "columns": columns, "lines": lines]
@@ -173,6 +194,15 @@ public enum Activity: String, Codable, Sendable {
     case finished, working, idle
 }
 
+/// One permission offer. Only a decision naming this exact offer can resolve it.
+public struct Review: Codable, Equatable, Sendable, Identifiable {
+    public var token: String
+    public var title: String
+    public var detail: String
+    public var allow: Bool
+    public var id: String { token }
+}
+
 /// One running session.
 public struct Session: Codable, Equatable, Identifiable, Sendable {
     public var id: String
@@ -183,6 +213,8 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     /// What the session asks the person, from a computer that says; absent when it asks nothing.
     public var question: String?
     public var activity: Activity
+    public var bridge: String?
+    public var review: Review?
 }
 
 /// One file or folder in a listed folder.
@@ -383,6 +415,7 @@ public enum Tell: Equatable, Sendable {
     /// `why` is `not-paired`, `wrong-code` or `not-understood`.
     case refused(why: String)
     case sessions([Session])
+    case receipt(token: String, ok: Bool, value: String?)
     case screen(session: String, Screen)
     case gone(session: String)
     /// The session a `start` made.
@@ -450,6 +483,9 @@ public enum Tell: Equatable, Sendable {
         var items: [Item]?
         var host: String?
         var why: String?
+        var token: String?
+        var ok: Bool?
+        var value: String?
         var sessions: [Session]?
         var session: String?
         var screen: Screen?
@@ -472,6 +508,9 @@ public enum Tell: Equatable, Sendable {
         switch (wire.type, wire.session, wire.screen) {
         case ("welcome", _, _): self = .welcome(host: wire.host ?? "", can: wire.can ?? [])
         case ("refused", _, _): self = .refused(why: wire.why ?? "")
+        case ("receipt", _, _):
+            guard let token = wire.token, let ok = wire.ok else { return nil }
+            self = .receipt(token: token, ok: ok, value: wire.value)
         case ("sessions", _, _): self = .sessions(wire.sessions ?? [])
         case ("screen", let session?, let screen?): self = .screen(session: session, screen)
         case ("gone", let session?, _): self = .gone(session: session)

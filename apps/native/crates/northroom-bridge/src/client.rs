@@ -161,14 +161,23 @@ impl Client {
     /// Whether `message`, from the agent, goes in the log: all but what it says again of a
     /// conversation taken up, which the log holds from when it was first said.
     pub fn keeps(&self, message: &Value) -> bool {
-        let update = matches!(
-            wire::heard(message),
+        if !self.replaying {
+            return true;
+        }
+        // A load replays the transcript, but this adapter's commands and settings
+        // may have changed since the log was written.
+        match wire::heard(message) {
             Some(Heard::Notice {
                 method: "session/update",
-                ..
-            })
-        );
-        !(self.replaying && update)
+                params,
+            }) => matches!(
+                params
+                    .pointer("/update/sessionUpdate")
+                    .and_then(Value::as_str),
+                Some("available_commands_update" | "config_option_update" | "current_mode_update")
+            ),
+            _ => true,
+        }
     }
 
     /// What to do about `message` from the agent.
@@ -304,8 +313,11 @@ impl Client {
             Ok(opened) => opened,
             Err(error) => return self.unopened(way, error),
         };
-        let named = opened.get("sessionId").and_then(Value::as_str);
+        let named = session_id(opened);
         self.session = named.map(str::to_owned).or(self.resumes.take());
+        if self.session.is_none() {
+            return self.fail(&missing_session());
+        }
         let mut outs = vec![Out::Report("activity=idle".to_owned())];
         outs.extend(self.next_turn());
         outs.extend(self.list());
@@ -327,6 +339,9 @@ impl Client {
                 let sign_in = self.request(Asked::SignIn, "authenticate", params);
                 vec![Out::Note(json!({ "signing-in": name })), Out::Send(sign_in)]
             }
+            // A missing sign-in says nothing about whether the old session exists.
+            // Keep it available for the next start instead of opening a fresh one.
+            None if code == Some(wire::NOT_SIGNED_IN) => self.fail(error),
             None if way != Asked::New => self.anew(),
             None => self.fail(error),
         }
@@ -524,7 +539,7 @@ impl Client {
     /// notes, and the one that was open still is.
     fn begun_fresh(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
         let before = self.before.take();
-        let named = answer.map(|opened| opened.get("sessionId").and_then(Value::as_str));
+        let named = answer.map(session_id);
         let mut outs = Vec::new();
         self.said.clear();
         match named {
@@ -540,7 +555,10 @@ impl Client {
                 }
                 outs.extend(self.list());
             }
-            Ok(None) => self.session = before,
+            Ok(None) => {
+                self.session = before;
+                outs.push(failure(&missing_session()));
+            }
             Err(error) => {
                 self.session = before;
                 outs.push(failure(error));
@@ -613,11 +631,31 @@ fn only_sign_in(can: &Value) -> Option<(String, String)> {
     Some((id.to_owned(), name.to_owned()))
 }
 
+fn session_id(opened: &Value) -> Option<&str> {
+    opened
+        .get("sessionId")?
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn missing_session() -> Value {
+    json!({ "message": "The agent opened no session. Try starting a new session." })
+}
+
 /// The note that says the agent answered with `error`.
 fn failure(error: &Value) -> Out {
-    let text = error.get("message").and_then(Value::as_str);
+    let text = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("The agent failed.");
+    let text = if error.get("code").and_then(Value::as_i64) == Some(wire::NOT_SIGNED_IN) {
+        let reason = text.trim_end_matches(['.', ' ']);
+        format!("{reason}. Sign in with the agent's own program in a terminal, then reopen the session.")
+    } else {
+        text.to_owned()
+    };
     Out::Note(json!({ "error": {
-        "text": text.unwrap_or("The agent failed."),
+        "text": text,
         "code": error.get("code"),
     } }))
 }

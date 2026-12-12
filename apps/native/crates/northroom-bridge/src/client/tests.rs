@@ -336,6 +336,13 @@ fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
     let again = update(json!({ "sessionUpdate": "agent_message_chunk",
         "content": { "type": "text", "text": "Before." } }));
     assert!(!client.keeps(&again));
+    for kind in [
+        "available_commands_update",
+        "current_mode_update",
+        "config_option_update",
+    ] {
+        assert!(client.keeps(&update(json!({"sessionUpdate": kind}))));
+    }
     client.heard(&again);
     client.heard(&answer(sent(&outs), json!(null)));
     assert!(client.keeps(&again));
@@ -354,6 +361,34 @@ fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
 }
 
 #[test]
+fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_prompts() {
+    for missing in [
+        json!({}),
+        json!({"sessionId":""}),
+        json!({"sessionId":"  "}),
+    ] {
+        let (mut client, first) = Client::begin("/work", None);
+        let new = client.heard(&answer(sent(&first), json!({})));
+        let outs = client.heard(&answer(sent(&new), missing.clone()));
+        assert!(matches!(outs.as_slice(), [Out::Note(_)]));
+        assert!(client.failed());
+
+        let mut client = open();
+        let fresh = client.told(&Order::Fresh);
+        let [Out::Note(_), Out::Send(new)] = fresh.as_slice() else {
+            panic!("{fresh:?}")
+        };
+        let outs = client.heard(&answer(new, missing));
+        assert!(matches!(outs.as_slice(), [Out::Note(_)]));
+        assert!(!client.failed());
+        let turn = client.say(words("Continue"));
+        assert!(
+            matches!(&turn[1], Out::Deliver(prompt) if prompt["params"]["sessionId"] == "theirs")
+        );
+    }
+}
+
+#[test]
 fn a_conversation_that_can_t_be_opened_has_failed() {
     let (mut client, first) = Client::begin("/work", None);
     let new = client.heard(&answer(sent(&first), json!({})));
@@ -361,7 +396,7 @@ fn a_conversation_that_can_t_be_opened_has_failed() {
     assert_eq!(
         outs,
         [Out::Note(
-            json!({ "error": { "text": "Authentication required", "code": -32000 } })
+            json!({ "error": { "text": "Authentication required. Sign in with the agent's own program in a terminal, then reopen the session.", "code": -32000 } })
         )]
     );
     assert!(client.failed());
@@ -609,11 +644,12 @@ fn an_agent_with_one_way_of_signing_in_is_signed_in_to_and_the_conversation_open
 fn picking_among_several_ways_of_signing_in_is_left_to_the_person() {
     let several = json!([{ "id": "chatgpt", "name": "ChatGPT" }, { "id": "key", "name": "Key" }]);
     for ways in [several, json!([])] {
-        let (client, outs) = not_signed_in(ways, None);
+        let (client, outs) = not_signed_in(ways, Some("earlier"));
         let [Out::Note(note)] = outs.as_slice() else {
             panic!("{outs:?}");
         };
-        assert_eq!(note["error"]["text"], "Authentication required");
+        assert!(note["error"]["text"].as_str().unwrap().contains("Sign in"));
+        assert_eq!(client.resumes.as_deref(), Some("earlier"));
         assert!(client.failed());
     }
 }

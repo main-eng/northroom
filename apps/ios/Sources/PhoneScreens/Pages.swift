@@ -39,8 +39,9 @@ struct PagesView: View {
                                 width: width * scale,
                                 height: width * pageHeight / max(pageWidth, 1) * scale)
                     }
-                }
+                }.scrollTargetLayout()
             }
+            .modifier(ReadingPlace(key: "pages-" + file))
             .gesture(
                 MagnifyGesture()
                     .updating($pinch) { value, pinch, _ in pinch = value.magnification }

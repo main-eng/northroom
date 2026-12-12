@@ -362,8 +362,12 @@ pub(crate) mod tests {
     pub(crate) fn local_ssh(folder: &Path, home: &Path) -> Ssh {
         use std::os::unix::fs::PermissionsExt;
         let program = folder.join("ssh-stand-in");
+        // The simulated machine has its own /Applications too. Never run a host
+        // installed on the Mac running these tests.
         let script = format!(
-            "#!/bin/sh\nfor last; do :; done\nHOME='{}' exec sh -c \"$last\"\n",
+            "#!/bin/sh\nfor last; do :; done\n\
+             line=$(printf '%s' \"$last\" | sed 's|\"/Applications/|\"$HOME/system/Applications/|g')\n\
+             HOME='{}' exec sh -c \"$line\"\n",
             home.display()
         );
         std::fs::write(&program, script).unwrap();

@@ -56,7 +56,7 @@ struct TerminalScreen: View {
         .background(ground.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if asks { answers }
+                if asks && running?.bridge == nil { answers }
                 if !direct { field }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -119,11 +119,11 @@ struct TerminalScreen: View {
     private var answers: some View {
         HStack(spacing: 12) {
             Button { Task { await phone.press(.enter) } } label: {
-                Text("Yes").frame(maxWidth: .infinity)
+                Text("Enter").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             Button { Task { await phone.press(.escape) } } label: {
-                Text("No").frame(maxWidth: .infinity)
+                Text("Escape").frame(maxWidth: .infinity)
             }
             .buttonStyle(.bordered)
         }
@@ -207,8 +207,10 @@ struct TerminalScreen: View {
             keys.keyboardTaken = { active = $0 }
             guard active != keys.isFirstResponder else { return }
             // After this update, when the view is in its window.
-            DispatchQueue.main.async {
-                if active { keys.becomeFirstResponder() } else { keys.resignFirstResponder() }
+            DispatchQueue.main.async { [weak keys] in
+                guard let keys, keys.window != nil, active != keys.isFirstResponder else { return }
+                let changed = active ? keys.becomeFirstResponder() : keys.resignFirstResponder()
+                if !changed { active = keys.isFirstResponder }
             }
         }
     }

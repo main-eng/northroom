@@ -148,6 +148,34 @@ impl HtmlPage {
         Retained::as_ptr(&self.inner.web_view).cast_mut().cast()
     }
 
+    /// WebKit composites separately from GPUI. Ask it for the visible viewport
+    /// only when a check captures the window, never on a normal render pass.
+    pub fn snapshot(&self) -> crate::run::Promise<Option<crate::Picture>> {
+        use objc2_app_kit::NSImage;
+        use objc2_foundation::NSError;
+
+        let (resolver, result) = crate::run::promise();
+        let once = crate::run::Once::new(resolver);
+        let finished = block2::RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+            // SAFETY: WebKit lends the image for this callback, or passes nil on
+            // failure. No proposed rectangle, graphics context or hints are needed.
+            let pixels = unsafe {
+                image.as_ref().and_then(|image| {
+                    image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+                })
+            };
+            once.resolve(pixels.and_then(|image| super::pixels::picture_of(&image)));
+        });
+        // SAFETY: called on the main thread. WebKit copies the block and calls it
+        // on the main thread with the visible portion of the view.
+        unsafe {
+            self.inner
+                .web_view
+                .takeSnapshotWithConfiguration_completionHandler(None, &finished)
+        };
+        result
+    }
+
     /// Evaluates `script` in the page.
     pub async fn evaluate(&self, script: &str) -> web::Said {
         web::evaluate(&self.inner.web_view, script).await

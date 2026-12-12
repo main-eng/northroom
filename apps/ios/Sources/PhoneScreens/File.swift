@@ -9,17 +9,19 @@ struct FileScreen: View {
     let item: Item
     @Environment(Phone.self) private var phone
 
+    @State private var sharing = false
+
     /// The kinds this device shows from the file's own bytes, with nothing to ask first.
     private static let fetchedKinds: Set<String> = ["video", "audio", "page"]
 
     var body: some View {
         Group {
-            if phone.fetches[item.id] != nil {
-                fetched
-            } else if case .pages(let width, let height, let count) = phone.paged[item.id] {
+            if case .pages(let width, let height, let count) = phone.paged[item.id] {
                 PagesView(file: item.id, pageWidth: width, pageHeight: height, count: count)
             } else if case .sheets(let sheets) = phone.tabled[item.id] {
                 TableView(file: item.id, sheets: sheets)
+            } else if phone.fetches[item.id] != nil {
+                fetched
             } else {
                 ProgressView()
             }
@@ -30,7 +32,32 @@ struct FileScreen: View {
             .toolbar(.hidden, for: .tabBar)
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
-        .toolbar { ChangeButtons(item: item) }
+        .toolbar {
+            ChangeButtons(item: item)
+            ToolbarItem(placement: .secondaryAction) {
+                if case .ready(let url) = phone.fetches[item.id] {
+                    ShareLink(item: url).disabled(phone.saves[item.id] == .saving)
+                } else {
+                    Button("Share", systemImage: "square.and.arrow.up") {
+                        sharing = true
+                        phone.fetch(item)
+                    }.disabled(phone.state != .connected || phone.fetches[item.id] != nil)
+                }
+            }
+        }
+        .sheet(isPresented: $sharing, onDismiss: { phone.discard(item.id) }) {
+            NavigationStack {
+                Group {
+                    switch phone.fetches[item.id] {
+                    case .ready(let url): ShareLink(item: url).buttonStyle(.borderedProminent)
+                    case .failed: Text("Couldn’t prepare a copy.")
+                    default: ProgressView("Preparing a copy…")
+                    }
+                }
+                .navigationTitle(item.fileName)
+                .toolbar { Button("Done") { sharing = false } }
+            }.presentationDetents([.medium])
+        }
         .task {
             // A page is text; any other file may hold text about itself.
             if item.kind != "page" { phone.askHeld(of: item.id) }
@@ -210,18 +237,21 @@ struct PlainText: View {
 /// line.
 struct PageText: View {
     let text: String
+    let file: String
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+            LazyVStack(alignment: .leading, spacing: 10) {
                 ForEach(Array(PageBlock.blocks(of: text).enumerated()), id: \.offset) { _, block in
                     block.view
                 }
             }
+            .scrollTargetLayout()
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
+        .modifier(ReadingPlace(key: "text-" + file))
     }
 }
 

@@ -6,7 +6,7 @@ import SwiftUI
 struct ChatScreen: View {
     let chat: UUID
     @Environment(Phone.self) private var phone
-    @State private var message = ""
+    @State private var draft = Draft()
     @FocusState private var writing: Bool
 
     var body: some View {
@@ -20,7 +20,7 @@ struct ChatScreen: View {
                 ForEach(Array((talk?.turns ?? []).enumerated()), id: \.offset) { _, turn in
                     Bubble(text: turn.asked, mine: true)
                     if let answer = turn.answer {
-                        Bubble(text: answer, mine: false)
+                        PartView(part: Part(part: "said", text: answer))
                     } else {
                         Thinking()
                     }
@@ -32,10 +32,10 @@ struct ChatScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .overlay { if talk?.turns.isEmpty ?? true { empty } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MessageField(prompt: "Message", text: $message, focused: $writing, send: send)
-                .disabled(talk?.waiting ?? false)
+            MessageComposer(draft: draft, focused: $writing, attach: phone.can.contains("upload"), send: send)
+                .disabled(phone.starting || (talk?.waiting ?? false))
         }
-        .navigationTitle(talk?.turns.isEmpty ?? true ? "New Chat" : "Chat")
+        .navigationTitle(Provider.name(talk?.turns.last?.agent ?? phone.agent))
         #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
@@ -57,11 +57,9 @@ struct ChatScreen: View {
         }
     }
 
-    private func send() {
-        let asked = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !asked.isEmpty else { return }
-        message = ""
-        Task { await phone.chat(asked, in: chat) }
+    private func send(_ text: String, _ files: [String]) async throws {
+        let prompt = try await phone.withReferences(text, files: files)
+        await phone.chat(prompt, in: chat, using: talk?.turns.last?.agent)
     }
 }
 
@@ -108,35 +106,6 @@ private struct Thinking: View {
     }
 }
 
-/// A line to write, in one pill of glass that floats over what is above it. The button that
-/// sends it is inside the pill, and there only once something is written.
-struct MessageField: View {
-    let prompt: String
-    @Binding var text: String
-    var focused: FocusState<Bool>.Binding
-    let send: () -> Void
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            TextField(prompt, text: $text, axis: .vertical)
-                .lineLimit(1...5)
-                .focused(focused)
-                .padding(.vertical, 14)
-                .accessibilityIdentifier(prompt)
-            if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 34))
-                }
-                .padding(.bottom, 7)
-                .accessibilityLabel("Send")
-            }
-        }
-        .padding(.leading, 20).padding(.trailing, 8)
-        .glass(in: RoundedRectangle(cornerRadius: 25, style: .continuous))
-        .padding(.horizontal, 12).padding(.vertical, 8)
-    }
-}
-
 extension Shape where Self == RoundedRectangle {
     /// The shape of a message.
     static var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
@@ -170,22 +139,21 @@ struct ReportScreen: View {
     /// Called with the chat a question started.
     let asked: (UUID) -> Void
     @Environment(Phone.self) private var phone
-    @State private var message = ""
+    @State private var draft = Draft()
     @FocusState private var writing: Bool
 
     var body: some View {
         FileScreen(item: report.item)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                MessageField(prompt: "Ask about this", text: $message, focused: $writing, send: send)
+                MessageComposer(draft: draft, focused: $writing, attach: phone.can.contains("upload"), prompt: "Ask about this", send: send)
+                    .disabled(phone.starting)
             }
     }
 
-    private func send() {
-        let question = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
-        message = ""
+    private func send(_ question: String, _ files: [String]) async throws {
+        let prompt = try await phone.withReferences(question, files: files)
         let chat = phone.newChat(about: report.path)
-        Task { await phone.chat(question, in: chat) }
+        await phone.chat(prompt, in: chat)
         asked(chat)
     }
 }

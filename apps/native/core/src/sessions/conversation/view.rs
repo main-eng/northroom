@@ -127,6 +127,16 @@ pub struct Shown {
     pub offset: f64,
 }
 
+/// The sum and count of measured parts in a group. The scrollbar needs both:
+/// unmeasured parts count for the current mean, which changes as the view moves.
+#[derive(Clone, Copy, Default)]
+struct Measured {
+    height: f64,
+    count: usize,
+}
+
+const GROUP: usize = 128;
+
 /// A view of one conversation.
 pub struct View {
     /// The room above the conversation's first part.
@@ -135,6 +145,7 @@ pub struct View {
     width: f64,
     /// Each part's height once it was laid out at `width`.
     heights: Vec<Option<f64>>,
+    groups: Vec<Measured>,
     /// The parts laid out now: those in view and near it.
     laid: BTreeMap<usize, Laid>,
     /// The parts whose steps are listed.
@@ -160,6 +171,7 @@ impl Default for View {
             lead: 0.0,
             width: 0.0,
             heights: Vec::new(),
+            groups: Vec::new(),
             laid: BTreeMap::new(),
             open: BTreeSet::new(),
             shown_steps: BTreeMap::new(),
@@ -552,8 +564,10 @@ impl View {
 
     /// Has part `part` laid out again when it is next in view: it is another than it was.
     pub fn forget(&mut self, part: usize) {
-        if let Some(height) = self.heights.get_mut(part) {
-            *height = None;
+        if let Some(height) = self.heights.get_mut(part).and_then(Option::take) {
+            let group = &mut self.groups[part / GROUP];
+            group.height -= height;
+            group.count -= 1;
         }
         self.laid.remove(&part);
     }
@@ -576,6 +590,7 @@ impl View {
         if anew || width != self.width {
             self.width = width;
             self.heights.clear();
+            self.groups.clear();
             self.laid.clear();
         }
         let now = (parts.len(), parts.last().map_or(0, Part::weight));
@@ -584,6 +599,8 @@ impl View {
             self.seen = now;
         }
         self.heights.resize(parts.len(), None);
+        self.groups
+            .resize(parts.len().div_ceil(GROUP), Measured::default());
     }
 
     /// Part `part`'s height, laying it out when that is not known or its marks were let go.
@@ -593,7 +610,12 @@ impl View {
         }
         let laid = (showing.lay)(part, &showing.parts[part], self.unfolded(part));
         let height = laid.height + self.above(part);
-        self.heights[part] = Some(height);
+        let group = &mut self.groups[part / GROUP];
+        match self.heights[part].replace(height) {
+            Some(old) => group.height -= old,
+            None => group.count += 1,
+        }
+        group.height += height;
         self.laid.insert(part, laid);
         height
     }
@@ -705,11 +727,37 @@ impl View {
 
     /// What a part not laid out yet counts for: the mean of those that were.
     fn guessed(&self) -> f64 {
-        let known: Vec<f64> = self.heights.iter().copied().flatten().collect();
-        if known.is_empty() {
+        let measured = self.measured_before(self.heights.len());
+        if measured.count == 0 {
             return HEIGHT_GUESSED;
         }
-        known.iter().sum::<f64>() / known.len() as f64
+        measured.height / measured.count as f64
+    }
+
+    /// Count whole groups, then at most one partial group. Even a stationary frame
+    /// used to walk the entire history several times and allocate a copy of the heights.
+    fn measured_before(&self, end: usize) -> Measured {
+        let mut known = Measured::default();
+        let whole = end / GROUP;
+        for group in &self.groups[..whole] {
+            known.height += group.height;
+            known.count += group.count;
+        }
+        for height in self.heights[whole * GROUP..end].iter().flatten() {
+            known.height += height;
+            known.count += 1;
+        }
+        known
+    }
+
+    fn before(&self, end: usize, guessed: f64) -> f64 {
+        let known = self.measured_before(end);
+        let lead = if end > 0 && self.known(0).is_none() {
+            self.lead
+        } else {
+            0.0
+        };
+        known.height + (end - known.count) as f64 * guessed + lead
     }
 
     /// What part `part` counts for in the conversation's length: its height once it was laid
@@ -721,9 +769,7 @@ impl View {
 
     /// How long the conversation is with each part not laid out counting for `guessed`.
     fn length(&self, guessed: f64) -> f64 {
-        (0..self.heights.len())
-            .map(|part| self.counted(part, guessed))
-            .sum()
+        self.before(self.heights.len(), guessed)
     }
 
     /// What the scrollbar says with `in_view` shown in a view `height` tall: how long the
@@ -737,9 +783,7 @@ impl View {
         if self.place == Place::End {
             return (length, (length - height).max(0.0));
         }
-        let before: f64 = (0..first.part)
-            .map(|part| self.counted(part, guessed))
-            .sum();
+        let before = self.before(first.part, guessed);
         (length, before + self.above(first.part) - first.top)
     }
 }
@@ -943,6 +987,22 @@ mod tests {
         let (bottom, _) = show(&mut view, &said, 150.0);
         assert_eq!(tops(&bottom), [(1, -20.0), (2, 40.0)]);
         assert!(view.follows());
+    }
+
+    #[test]
+    fn grouped_heights_agree_with_every_part_after_jumps_and_invalidations() {
+        let parts = parts(&vec![25; GROUP * 4 + 3]);
+        let mut view = View::led(12.0);
+        for wanted in [0.0, 0.0, 5100.0, 3200.0, 0.0, 14000.0] {
+            view.show(&parts, (640.0, 400.0), wanted, &mut tall);
+            view.forget(GROUP);
+            view.forget(GROUP);
+            let guess = view.guessed();
+            for end in [0, 1, GROUP, GROUP + 1, GROUP * 3, parts.len()] {
+                let counted: f64 = (0..end).map(|part| view.counted(part, guess)).sum();
+                assert!((counted - view.before(end, guess)).abs() < 0.0001);
+            }
+        }
     }
 
     #[test]

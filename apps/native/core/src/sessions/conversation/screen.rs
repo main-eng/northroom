@@ -87,8 +87,8 @@ pub(super) struct Showing<'a> {
 /// The list over a conversation's message box, as it shows now: its marks, from the column's
 /// left edge and the view's top, the rows in view, the first of them and the one lit, and
 /// whether it is the choices the agent gives with something it asks.
-pub(super) struct Menu<'a> {
-    pub lent: &'a Lent,
+pub(super) struct Menu {
+    pub lent: Lent,
     pub rows: Vec<crate::board::Frame>,
     pub first: usize,
     pub lit: usize,
@@ -111,11 +111,11 @@ pub(super) struct OnScreen {
     /// and the folder last listed for one, with what is in it.
     folder: Option<std::path::PathBuf>,
     listed: Option<(std::path::PathBuf, Vec<mentions::Entry>)>,
-    /// The list over the message box, lent while it shows; and where its top is while it
-    /// lists what the agent asks: the conversation ends over it then, so that what is asked
-    /// about is not under the list.
-    menu: Option<Lent>,
+    /// The top of a list of answers. The conversation ends above it.
     asked_under: Option<f64>,
+    /// Which request was actually displayed. The reader may have received
+    /// a different one before a key or click reaches this view.
+    displayed_request: Option<serde_json::Value>,
     /// The files that go with the next thing said, by their paths, and the row that names
     /// them, lent while it shows.
     attached: Vec<String>,
@@ -152,8 +152,8 @@ impl OnScreen {
             changes_seen: 0,
             folder: None,
             listed: None,
-            menu: None,
             asked_under: None,
+            displayed_request: None,
             attached: Vec::new(),
             row: None,
             draft: String::new(),
@@ -307,7 +307,7 @@ impl OnScreen {
     fn put_away(mut self) -> Self {
         self.lent.clear();
         self.working = None;
-        (self.menu, self.row) = (None, None);
+        self.row = None;
         self
     }
 
@@ -388,13 +388,22 @@ impl OnScreen {
         let Some(asks) = self.live.asks.first() else {
             return (Picked::Nothing, None);
         };
+        if self.displayed_request.as_ref() != Some(&asks.request) {
+            return (Picked::Nothing, None);
+        }
         let request = asks.request.clone();
         match &asks.wants {
             Wants::Leave(choices) => {
-                let Some(choice) = choices.get(index) else {
-                    return (Picked::Nothing, None);
+                let cancel = usize::from(commands::needs_cancel(choices));
+                let option = match index.checked_sub(cancel) {
+                    None => None,
+                    Some(row) => {
+                        let Some(choice) = choices.get(row) else {
+                            return (Picked::Nothing, None);
+                        };
+                        Some(choice.id.clone())
+                    }
                 };
-                let option = Some(choice.id.clone());
                 let order = Order::Answer { request, option };
                 (Picked::Next { in_words: false }, Some(order))
             }
@@ -463,10 +472,17 @@ impl OnScreen {
     /// The list over a message box whose top is `bottom` under the view's, row `lit` lit and
     /// the list scrolled from `first` (`commands::lay_out`): what `typed` in the box could be
     /// of what the agent takes by name, else the choices the agent gives with what it asks.
-    /// Its marks are lent until it is next asked for.
-    pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu<'_>> {
+    /// The list owns its marks through paint, even if the conversation changes.
+    pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu> {
         let commanding = commands::being_typed(typed).is_some();
         let asks = self.live.asks.first().filter(|_| !commanding);
+        let request = asks.map(|ask| &ask.request);
+        let (lit, first) = if self.displayed_request.as_ref() == request {
+            (lit, first)
+        } else {
+            self.displayed_request = request.cloned();
+            (0, 0)
+        };
         // The folder a file's name is among is listed anew each time one begins.
         if mentions::being_typed(typed).is_none() {
             self.listed = None;
@@ -503,11 +519,11 @@ impl OnScreen {
             commands::lay_out(&found, lists, (lit, first), room, &mut typeset::measure)
         });
         let Some(menu) = laid else {
-            (self.menu, self.asked_under) = (None, None);
+            self.asked_under = None;
             return None;
         };
         self.asked_under = asked.then_some(menu.frame.y);
-        let lent = self.menu.insert(Lent::of(&menu.marks));
+        let lent = Lent::of(&menu.marks);
         Some(Menu {
             lent,
             rows: menu.rows,
@@ -523,6 +539,17 @@ impl OnScreen {
         self.unplaced = true;
         self.lively_until = Instant::now() + LINGER;
         self
+    }
+
+    /// A provider command that expects words, unless a setting or the list of
+    /// earlier conversations has taken its place.
+    pub fn takes_input(&self, name: &str) -> bool {
+        self.live
+            .commands
+            .iter()
+            .any(|command| command.name == name && command.input)
+            && !self.live.settings.iter().any(|setting| setting.id == name)
+            && !(name == "resume" && !self.live.earlier.is_empty())
     }
 
     /// Whether saying `said` asks for files to attach, and is said to nobody
@@ -752,12 +779,30 @@ fn bring_back(number: u64, id: &str, held: &Held) {
     if all.contains_key(&number) {
         return;
     }
+    // A replacement can draw before the previous view is dropped (e.g. sidebar
+    // toggled). Hand over the live state, including unsent files and scroll position.
+    if let Some(previous) = take_previous(&mut all, number, held) {
+        all.insert(number, previous.back());
+        return;
+    }
     let Some(kept) = PUT_AWAY.relock().remove(id) else {
         return;
     };
     if kept.held == *held {
         all.insert(number, kept.back());
     }
+}
+
+/// Terminal numbers increase as views are made. An older view cannot take a
+/// conversation back from its replacement.
+fn take_previous(all: &mut BTreeMap<u64, OnScreen>, number: u64, held: &Held) -> Option<OnScreen> {
+    let previous = all
+        .range(..number)
+        .rev()
+        .find(|(_, view)| &view.held == held)?
+        .0;
+    let previous = *previous;
+    all.remove(&previous)
 }
 
 // MARK: Keeping them read
@@ -895,6 +940,21 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn replacing_a_view_before_it_is_dropped_keeps_the_draft_and_files() {
+        let held = (Agent::Claude, "one".to_owned());
+        let mut shown = OnScreen::of(held.clone());
+        shown.draft = "unsent".into();
+        shown.attach(["image.png".into()]);
+        let mut all = BTreeMap::from([(7, shown)]);
+        assert!(take_previous(&mut all, 6, &held).is_none());
+        assert!(take_previous(&mut all, 8, &(Agent::Claude, "two".into())).is_none());
+        let replacement = take_previous(&mut all, 8, &held).unwrap().back();
+        assert_eq!(replacement.draft, "unsent");
+        assert_eq!(replacement.attached, ["image.png"]);
+        assert!(all.is_empty());
+    }
+
+    #[test]
     fn up_in_an_empty_box_goes_back_through_what_the_person_said_newest_first() {
         let you = |text: &str| Part::You {
             text: text.to_owned(),
@@ -1000,6 +1060,42 @@ mod tests {
         assert!(working.working.is_some());
         let (_, lower) = length(&working);
         assert!(lower > offset && lower < offset + 40.0, "{lower} {offset}");
+    }
+
+    #[test]
+    fn a_new_request_cannot_inherit_a_grant_or_an_old_click() {
+        use crate::sessions::history::{Ask, Choice};
+        let mut shown = OnScreen::of((Agent::Codex, "one".to_owned()));
+        shown.live.asks.push(Ask {
+            request: 1.into(),
+            title: "Save changes?".into(),
+            wants: Wants::Leave(vec![Choice {
+                id: "always".into(),
+                name: "Always".into(),
+                allows_once: false,
+            }]),
+            step: None,
+        });
+        shown.across = 500.0;
+        let menu = shown.menu("", 1, 0, 400.0).unwrap();
+        assert_eq!((menu.lit, menu.rows.len()), (0, 2));
+        assert_eq!(
+            shown.answer(0, "").1,
+            Some(Order::Answer {
+                request: 1.into(),
+                option: None
+            })
+        );
+        assert_eq!(
+            shown.answer(1, "").1,
+            Some(Order::Answer {
+                request: 1.into(),
+                option: Some("always".into())
+            })
+        );
+        shown.live.asks[0].request = 2.into();
+        assert_eq!(shown.answer(1, "").1, None);
+        assert_eq!(shown.menu("", 1, 0, 400.0).unwrap().lit, 0);
     }
 
     #[test]

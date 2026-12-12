@@ -41,12 +41,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 scratch=${1:?usage: update-check.sh <scratch folder> [case ...]}
 shift
 mkdir -p "$scratch"
-scratch=$(cd "$scratch" && pwd -P)
-temporary=$(cd "${TMPDIR:-/tmp}" && pwd -P)
-case "$scratch" in
-  /private/tmp/?*|/private/var/folders/?*|/tmp/?*|"$temporary"/?*) ;;
-  *) echo "update-check.sh: $scratch is not under the system's temporary folders" >&2; exit 2 ;;
-esac
+scratch=$(sh "$here/scripts/scratch-path.sh" "$scratch")
 case "$(uname -s)" in
   Darwin) platform=mac ;;
   Linux) platform=linux ;;

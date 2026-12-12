@@ -179,28 +179,43 @@ pub struct Begun {
 /// opened for an agent.
 pub fn begun(path: &Path) -> Option<Begun> {
     let mut begun = Begun::default();
+    let mut loading = None;
     for line in BufReader::new(File::open(path).ok()?).lines() {
         let Ok(line) = serde_json::from_str::<Value>(&line.ok()?) else {
             continue;
         };
-        read(&line, &mut begun);
+        read(&line, &mut begun, &mut loading);
     }
     (!begun.agent.is_empty()).then_some(begun)
 }
 
-fn read(line: &Value, begun: &mut Begun) {
+fn read(line: &Value, begun: &mut Begun, loading: &mut Option<(Value, String)>) {
     let text = |at: &str| line.pointer(at).and_then(Value::as_str).map(str::to_owned);
     if let Some(agent) = text("/note/opened/agent") {
+        *loading = None;
         begun.agent = agent;
         begun.folder = text("/note/opened/folder").unwrap_or_default();
     }
-    if let Some(session) = text("/got/result/sessionId") {
-        begun.session = Some(session);
+    // A request to take up a conversation can fail, or the bridge can go
+    // away before it is answered. Only a successful answer changes the id.
+    if matches!(
+        line.pointer("/sent/method").and_then(Value::as_str),
+        Some("session/load" | "session/resume")
+    ) {
+        *loading = line
+            .pointer("/sent/id")
+            .cloned()
+            .zip(text("/sent/params/sessionId"));
     }
-    // A conversation taken up again is named by the bridge, in what it asked for; one it
-    // asked to have closed is the one left, not the one open.
-    let closes = line.pointer("/sent/method").and_then(Value::as_str) == Some("session/close");
-    if let Some(session) = text("/sent/params/sessionId").filter(|_| !closes) {
+    if let Some((id, session)) = loading {
+        if line.pointer("/got/id") == Some(id) {
+            if line.pointer("/got/result").is_some() {
+                begun.session = Some(std::mem::take(session));
+            }
+            *loading = None;
+        }
+    }
+    if let Some(session) = text("/got/result/sessionId").filter(|id| !id.trim().is_empty()) {
         begun.session = Some(session);
     }
 }
@@ -208,6 +223,26 @@ fn read(line: &Value, begun: &mut Begun) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarting_uses_only_a_conversation_the_agent_actually_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = file(folder.path(), "3f2a");
+        let mut log = Log::open(&path).unwrap();
+        log.note(&json!({"opened":{"agent":"codex-acp","folder":"/work"}}));
+        log.got(&json!({"id":2,"result":{"sessionId":"open"}}));
+        let session = || begun(&path).unwrap().session.unwrap();
+        log.sent(&json!({"id":3,"method":"session/load","params":{"sessionId":"gone"}}));
+        assert_eq!(session(), "open");
+        log.got(&json!({"id":3,"error":{"message":"gone"}}));
+        assert_eq!(session(), "open");
+        log.sent(&json!({"id":4,"method":"session/resume","params":{"sessionId":"old"}}));
+        log.got(&json!({"id":9,"result":{}}));
+        assert_eq!(session(), "open");
+        log.got(&json!({"id":4,"result":null}));
+        log.sent(&json!({"id":5,"method":"session/close","params":{"sessionId":"open"}}));
+        assert_eq!(session(), "old");
+    }
 
     #[test]
     fn a_log_keeps_a_line_for_each_thing_and_no_picture() {
