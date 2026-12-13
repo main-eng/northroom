@@ -35,6 +35,13 @@ removes the type preference. Open the workspace menu in the title bar and choose
 Each person's choices stay in their local settings. An HTML file named `Apps.html` starts
 with the four-square Apps icon. Changing its icon leaves the file and its contents alone.
 
+## Switching HTML files
+
+Northroom keeps the current page visible while the next one loads. If a dashboard reads
+data on opening, set `aria-busy="true"` on its `<html>` element, then remove the attribute
+after drawing the first results or an error. Northroom waits briefly for that first draw
+so a slow or missing data source cannot block switching indefinitely.
+
 ## Conversations
 
 On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`

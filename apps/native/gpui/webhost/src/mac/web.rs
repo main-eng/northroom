@@ -603,6 +603,50 @@ pub fn evaluate(web_view: &WKWebView, script: &str) -> Promise<Said> {
     answer
 }
 
+/// Wait for a layout and paint in the main frame, independently of the page's own scripts.
+/// Dashboards can mark the document busy until their first data draw.
+pub fn first_paint(web_view: &WKWebView, scroll: f64) -> Promise<Said> {
+    let body = r#"
+        const root = document.documentElement;
+        const busy = () => root.getAttribute('aria-busy') === 'true';
+        if (busy()) {
+            await new Promise(resolve => {
+                function finish() {
+                    clearTimeout(timeout);
+                    observer.disconnect();
+                    resolve();
+                }
+                const timeout = setTimeout(finish, 1500);
+                const observer = new MutationObserver(() => { if (!busy()) finish(); });
+                observer.observe(root, {attributeFilter: ['aria-busy']});
+            });
+        }
+        await document.fonts.ready;
+        if (saved > 0) window.scrollTo(0, saved);
+        // Background windows suspend animation frames. Layout is enough until they return.
+        if (document.hidden) {
+            root.getBoundingClientRect();
+            return;
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    "#;
+    let script = NSString::from_str(&format!("const saved = {scroll};{body}"));
+    let (resolver, answer) = promise();
+    let block = answered(resolver);
+    // SAFETY: WebKit copies the block and runs the script in its isolated client world.
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::defaultClientWorld(main_thread());
+        web_view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+            &script,
+            None,
+            None,
+            &world,
+            Some(&block),
+        );
+    }
+    answer
+}
+
 fn answered(resolver: Resolver<Said>) -> RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> {
     let once = Once::new(resolver);
     RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| once.resolve(said(value, error)))

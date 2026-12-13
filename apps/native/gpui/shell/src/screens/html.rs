@@ -10,7 +10,8 @@
 //! Presses, drags and scrolls GPUI receives over the hole are forwarded (`kit::hosted_input`),
 //! and the pressed view takes the keys. AppKit sends it every key, and keys the page ignores
 //! reach the menu bar (`keys`). Off macOS the web view is offscreen: this view draws its
-//! snapshots, forwards input (`drawn`) and shows, in the core's words, why a page failed to load.
+//! snapshots and forwards input (`drawn`). Switching files keeps the last visible page in place
+//! until the new one has loaded and restored its scroll position.
 
 #[cfg(target_os = "macos")]
 use super::on_bubble;
@@ -29,10 +30,10 @@ use kit::core::c;
 use kit::hosted_input::Forward;
 use kit::nr::*;
 use std::cell::Cell;
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use std::cell::RefCell;
 use std::path::Path;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::Duration;
 use webhost::HtmlPage;
 
@@ -57,11 +58,10 @@ pub struct Html {
     id: u64,
     scrolled: Rc<Scrolled>,
     _reading: Task<()>,
-    /// Why the page failed to load, shown in its place (off macOS).
-    #[cfg(not(target_os = "macos"))]
-    failed: Rc<RefCell<Option<String>>>,
+    opening: Option<Task<()>>,
+    failed: Option<String>,
     #[cfg(target_os = "macos")]
-    hosted: kit::hosted::HostedView,
+    stack: Stack,
     #[cfg(not(target_os = "macos"))]
     drawn: drawn::Drawn,
     #[cfg(target_os = "macos")]
@@ -70,43 +70,24 @@ pub struct Html {
 
 impl Html {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    pub fn new(path: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: &str,
+        previous: Option<Entity<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let page = Rc::new(HtmlPage::new(Path::new(path)));
         let named = c(path);
         // SAFETY: a NUL-terminated path.
         let id = unsafe { nr_html_page_open(named.as_ptr()) };
-        #[cfg(not(target_os = "macos"))]
-        let failed = Rc::new(RefCell::new(None));
-        #[cfg(not(target_os = "macos"))]
-        let said = failed.clone();
-        let loaded = Rc::downgrade(&page);
         let woken = cx.weak_entity();
         let async_cx = cx.to_async();
         let scrolled = Rc::new(Scrolled {
             at: Cell::new(nr_opened_scroll()),
             settled: Cell::new(false),
         });
-        let back = scrolled.clone();
         page.on_loaded(move |failure| {
-            let Some(page) = Weak::upgrade(&loaded) else {
-                return;
-            };
-            if let Some(failure) = &failure {
-                eprintln!("html\tthe page did not load: {failure}");
-            } else if !back.settled.get() {
-                // Only the file as it opens, or loads again after a change: a page its
-                // link led to opens at its own top, or where the link says.
-                scroll_back(page.clone(), back.clone());
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                *said.borrow_mut() = failure.as_ref().map(ToString::to_string);
-            }
-            let served: Vec<String> = page.served().into_iter().collect();
-            let served = c(&served.join("\n"));
-            // SAFETY: a NUL-terminated list.
-            unsafe { nr_html_page_loaded(id, served.as_ptr()) };
-            let _ = woken.update(&mut async_cx.clone(), |_, cx| cx.notify());
+            let _ = woken.update(&mut async_cx.clone(), |html, cx| html.loaded(failure, cx));
         });
         let starting = page.clone();
         webhost::run::spawn(async move { starting.start().await });
@@ -117,32 +98,83 @@ impl Html {
             frame: Bounds::default(),
             focus,
             #[cfg(target_os = "macos")]
-            hosted: hosted(page.view(), window),
+            stack: Stack::new(&page, previous.as_ref().map(|old| old.read(cx)), window),
             #[cfg(not(target_os = "macos"))]
-            drawn: drawn::Drawn::new(page.clone(), cx),
+            drawn: drawn::Drawn::new(
+                page.clone(),
+                previous.and_then(|old| old.read(cx).drawn.picture()),
+                cx,
+            ),
             page,
             id,
             scrolled,
             _reading: cx.spawn(async move |html, cx| read_scroll(html, cx).await),
-            #[cfg(not(target_os = "macos"))]
-            failed,
+            opening: Some(cx.spawn(async move |html, cx| {
+                let deadline = Duration::from_secs_f64(webhost::core::ready_timeout_seconds());
+                cx.background_executor().timer(deadline).await;
+                let _ = html.update(cx, |html, cx| {
+                    html.failed = Some("This page took too long to open.".into());
+                    cx.notify();
+                });
+            })),
+            failed: None,
             #[cfg(target_os = "macos")]
             forward: Forward::default(),
         }
     }
+
+    fn loaded(&mut self, failure: Option<webhost::HostError>, cx: &mut Context<Self>) {
+        let served: Vec<String> = self.page.served().into_iter().collect();
+        let served = c(&served.join("\n"));
+        // SAFETY: a NUL-terminated list.
+        unsafe { nr_html_page_loaded(self.id, served.as_ptr()) };
+        self.opening = None;
+        self.failed = failure.map(|error| error.to_string());
+        if let Some(reason) = &self.failed {
+            eprintln!("html\tthe page did not load: {reason}");
+        } else if !self.scrolled.settled.get() {
+            // Only restore on open or reload. Followed links keep their own scroll position.
+            let page = self.page.clone();
+            let at = self.scrolled.at.get();
+            self.opening = Some(cx.spawn(async move |html, cx| {
+                first_frame(page, at, cx).await;
+                let _ = html.update(cx, |html, cx| {
+                    html.scrolled.settled.set(true);
+                    #[cfg(not(target_os = "macos"))]
+                    html.drawn.shown.loaded.set(true);
+                    cx.notify();
+                });
+            }));
+        }
+        cx.notify();
+    }
 }
 
-/// Scrolls `page`, just loaded, back to where it was, then lets what it reads count.
-fn scroll_back(page: Rc<HtmlPage>, scrolled: Rc<Scrolled>) {
-    webhost::run::spawn(async move {
-        let at = scrolled.at.get();
+/// A background window can suspend animation frames. Never strand a loaded document behind
+/// the old one if it stays busy or its rendering clock stops.
+async fn first_frame(page: Rc<HtmlPage>, at: f64, cx: &mut gpui::AsyncApp) {
+    let deadline = cx.background_executor().timer(Duration::from_secs(2));
+    #[cfg(target_os = "macos")]
+    let paint = page.first_paint(at);
+    #[cfg(not(target_os = "macos"))]
+    let paint = async {
+        // Offscreen views may suspend animation frames. Ask only while a dashboard is busy.
+        const BUSY: &str = "document.documentElement.getAttribute('aria-busy')";
+        while let Ok(Some(state)) = page.evaluate(BUSY).await {
+            if state != "true" {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(33))
+                .await;
+        }
         if at > 0.0 {
             let _ = page
                 .evaluate(&format!("window.scrollTo(0, {at}); null"))
                 .await;
         }
-        scrolled.settled.set(true);
-    });
+    };
+    futures::future::select(Box::pin(paint), Box::pin(deadline)).await;
 }
 
 /// Asks the page how far down it is, every `READ_SCROLL` while it shows, and keeps each new
@@ -175,21 +207,57 @@ async fn read_scroll(html: gpui::WeakEntity<Html>, cx: &mut gpui::AsyncApp) {
     }
 }
 
-/// A view under the window's GPUI view, on the panel background, filled by `view` (a web view
-/// or a PDF's pages).
+/// During a switch both web views share the same frame. The last visible page covers the
+/// new one until WebKit paints. Only its pixels are needed, so the old screen and its scroll
+/// reader can go away immediately.
 #[cfg(target_os = "macos")]
-pub fn hosted(view: *mut std::ffi::c_void, window: &mut Window) -> kit::hosted::HostedView {
-    let ground = kit::theme::stated(kit::theme::Token::Panel);
-    let hosted = kit::hosted::HostedView::plain(
-        window,
-        [
-            f64::from(ground.r),
-            f64::from(ground.g),
-            f64::from(ground.b),
-        ],
-    );
-    hosted.hold(view, None);
-    hosted
+struct Stack {
+    host: Rc<RefCell<kit::hosted::HostedView>>,
+    cover: Option<Rc<HtmlPage>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Stack {
+    fn new(page: &HtmlPage, previous: Option<&Html>, window: &mut Window) -> Self {
+        if let Some(old) = previous.filter(|old| old.failed.is_none()) {
+            kit::hosted_input::keep_keys(window);
+            let host = old.stack.host.clone();
+            let cover = old.stack.visible(&old.page).clone();
+            // Another click before the last switch finished: discard the unshown middle page.
+            if old.stack.cover.is_some() {
+                kit::hosted::HostedView::let_go(old.page.view());
+            }
+            host.borrow().hold(page.view(), Some(cover.view()));
+            return Self {
+                host,
+                cover: Some(cover),
+            };
+        }
+        let ground = kit::theme::stated(kit::theme::Token::Panel);
+        let host = kit::hosted::HostedView::plain(
+            window,
+            [
+                f64::from(ground.r),
+                f64::from(ground.g),
+                f64::from(ground.b),
+            ],
+        );
+        host.hold(page.view(), None);
+        Self {
+            host: Rc::new(RefCell::new(host)),
+            cover: None,
+        }
+    }
+
+    fn visible<'a>(&'a self, page: &'a Rc<HtmlPage>) -> &'a Rc<HtmlPage> {
+        self.cover.as_ref().unwrap_or(page)
+    }
+
+    fn uncover(&mut self) {
+        if let Some(cover) = self.cover.take() {
+            kit::hosted::HostedView::let_go(cover.view());
+        }
+    }
 }
 
 /// What `page` shows, for a check: its text, how far down it is scrolled, the colours of its
@@ -224,12 +292,27 @@ fn probe_page(page: Rc<HtmlPage>, cx: &mut App) {
 
 impl Html {
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(failure) = &self.failed {
+            #[cfg(target_os = "macos")]
+            self.stack.uncover();
+            say_in_middle(failure, self.frame, window, cx);
+            return;
+        }
         #[cfg(target_os = "macos")]
-        self.hosted.place(self.frame, window);
+        {
+            self.stack.host.borrow_mut().place(self.frame, window);
+            if self.scrolled.settled.get() {
+                self.stack.uncover();
+            } else {
+                return;
+            }
+        }
         #[cfg(not(target_os = "macos"))]
-        match self.failed.borrow().as_ref() {
-            Some(failure) => say_in_middle(failure, self.frame, window, cx),
-            None => self.drawn.paint(self.frame, window),
+        {
+            self.drawn.paint(self.frame, window);
+            if !self.drawn.shown.ready.get() {
+                return;
+            }
         }
         self.listen(hitbox, window, cx);
     }
@@ -291,7 +374,6 @@ pub fn pass_pointer_on(
 
 /// Paints `words` centred in `frame` on the panel background, explaining a missing platform
 /// view.
-#[cfg(not(target_os = "macos"))]
 pub fn say_in_middle(words: &str, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     use kit::theme::{Face, color};
     kit::draw::fill(window, frame, color(kit::theme::Token::Panel));
@@ -327,6 +409,9 @@ impl Screen for Html {
         if nr_html_page_changed(self.id) {
             // What it reads while it reloads is not where the person left it.
             self.scrolled.settled.set(false);
+            self.opening = None;
+            #[cfg(not(target_os = "macos"))]
+            self.drawn.shown.loaded.set(false);
             self.page.reload();
         } else if self.page.data_changed() {
             let page = self.page.clone();
@@ -362,21 +447,26 @@ impl Render for Html {
             use gpui::StatefulInteractiveElement;
             placed
                 .role(gpui::Role::Group)
-                .accessibility_id(self.hosted.read_in_place())
+                .accessibility_id(self.stack.host.borrow().read_in_place())
         };
         // Off macOS, keys the view receives go to the page's web view.
         #[cfg(not(target_os = "macos"))]
         let placed = {
-            let (down, up) = (self.drawn.shown.clone(), self.drawn.shown.clone());
-            placed
-                .on_key_down(move |event, _, _| down.key_down(event))
-                .on_key_up(move |event, _, _| up.key_up(event))
+            if self.drawn.shown.ready.get() {
+                let (down, up) = (self.drawn.shown.clone(), self.drawn.shown.clone());
+                placed
+                    .on_key_down(move |event, _, _| down.key_down(event))
+                    .on_key_up(move |event, _, _| up.key_up(event))
+            } else {
+                placed
+            }
         };
+        let live = self.failed.is_none();
         placed.child(
             canvas(
-                |bounds, window, _| {
+                move |bounds, window, _| {
                     // The page shows through the window here.
-                    if cfg!(target_os = "macos") {
+                    if live && cfg!(target_os = "macos") {
                         kit::hosted::cut_used(bounds, None);
                     }
                     window.insert_hitbox(bounds, HitboxBehavior::Normal)
@@ -411,7 +501,9 @@ fn open(window: &Window, cx: &App) -> Option<Entity<Html>> {
 pub fn viewport(window: &Window, cx: &App) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let html = open(window, cx)?;
     let page = html.read(cx);
-    Some((page.page.clone(), page.frame))
+    page.failed
+        .is_none()
+        .then(|| (page.stack.visible(&page.page).clone(), page.frame))
 }
 
 /// Reports what the open HTML page shows, or that none is open.
@@ -452,6 +544,8 @@ pub mod drawn {
     pub struct Shown {
         pub page: Rc<HtmlPage>,
         image: RefCell<Option<Arc<RenderImage>>>,
+        pub(super) loaded: Cell<bool>,
+        pub(super) ready: Cell<bool>,
         /// Snapshots stay frequent until this time (motion clock seconds).
         busy_until: Cell<f64>,
         /// The button pressed over the page, for the drags and release that follow.
@@ -477,10 +571,16 @@ pub mod drawn {
 
     impl Drawn {
         /// Shows `page` in `cx`'s view, which redraws with each new snapshot.
-        pub fn new<T: 'static>(page: Rc<HtmlPage>, cx: &mut Context<T>) -> Self {
+        pub fn new<T: 'static>(
+            page: Rc<HtmlPage>,
+            previous: Option<Arc<RenderImage>>,
+            cx: &mut Context<T>,
+        ) -> Self {
             let shown = Rc::new(Shown {
                 page,
-                image: RefCell::new(None),
+                image: RefCell::new(previous),
+                loaded: Cell::new(false),
+                ready: Cell::new(false),
                 busy_until: Cell::new(kit::motion::now() + BUSY_SECONDS),
                 pressed: Cell::new(None),
                 frame: Cell::new(Bounds::default()),
@@ -493,6 +593,10 @@ pub mod drawn {
                 shown,
                 _drawing: drawing,
             }
+        }
+
+        pub(super) fn picture(&self) -> Option<Arc<RenderImage>> {
+            self.shown.image.borrow().clone()
         }
 
         /// Sizes the page to `frame` and draws its last snapshot there.
@@ -511,8 +615,12 @@ pub mod drawn {
     /// Takes snapshots of the page, redrawing `view` after each, while the view lives.
     async fn keep_pictures<T: 'static>(shown: &Shown, view: WeakEntity<T>, cx: &mut AsyncApp) {
         loop {
-            if let Ok(picture) = shown.page.picture().await {
-                *shown.image.borrow_mut() = image(picture);
+            if shown.loaded.get()
+                && let Ok(picture) = shown.page.picture().await
+                && let Some(image) = image(picture)
+            {
+                *shown.image.borrow_mut() = Some(image);
+                shown.ready.set(true);
                 if view.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }

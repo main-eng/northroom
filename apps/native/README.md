@@ -51,8 +51,9 @@ with a 1600 × 1000 display. Live sign-in and model access need separate checks.
 - `NR_SNAPSHOT_DIR=<folder>` saves a picture of the window. For a live HTML page, run
   `htmlprobe` to check the text, styles and load errors and `ev:shot:page` to save
   `page.png`. On macOS the snapshot includes the viewport supplied by WebKit.
-  Run `scripts/html-check.sh` after a build to verify the script result and a sample
-  of the rendered pixels. It needs Python 3, FFmpeg and a desktop session.
+  Run `scripts/html-check.sh` after a build to verify script results and sample the
+  rendered pixels before, during and after switching to a second page. It needs
+  Python 3, FFmpeg and a desktop session.
 - `NR_DO=<steps>` runs check steps in order (`core/src/script.rs`), for example
   `at:click:Notes,sidebar,ev:observe`: a click on the tree's row, the sidebar put away, and
   what the window shows as one line of JSON.

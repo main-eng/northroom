@@ -176,6 +176,11 @@ impl HtmlPage {
         result
     }
 
+    /// Restores the saved position before the first frame shown by the shell.
+    pub async fn first_paint(&self, scroll: f64) {
+        let _ = web::first_paint(&self.inner.web_view, scroll).await;
+    }
+
     /// Evaluates `script` in the page.
     pub async fn evaluate(&self, script: &str) -> web::Said {
         web::evaluate(&self.inner.web_view, script).await

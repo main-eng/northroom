@@ -218,9 +218,14 @@ impl Workspace {
             return;
         }
         self.opened_key = key;
-        self.opened = None;
+        let previous = self
+            .opened
+            .take()
+            .and_then(|opened| opened.screen.view().downcast::<screens::html::Html>().ok());
         let file = nr_opened_view();
-        let Some((screen, name)) = screens::opened(file.view, &text(&file.path), window, cx) else {
+        let Some((screen, name)) =
+            screens::opened(file.view, &text(&file.path), previous, window, cx)
+        else {
             return;
         };
         // Focus a view that takes keys; a view beside the sidebar leaves focus with the tree.

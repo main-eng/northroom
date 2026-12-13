@@ -168,6 +168,7 @@ impl<T: Screen> Hosted for Entity<T> {
 pub fn opened(
     kind: NrOpenedViewKind,
     path: &str,
+    previous: Option<Entity<html::Html>>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<(Box<dyn Hosted>, &'static str)> {
@@ -186,7 +187,7 @@ pub fn opened(
             "TerminalView",
         ),
         NrOpenedViewKind::Html => made(
-            cx.new(|cx| html::Html::new(path, window, cx)),
+            cx.new(|cx| html::Html::new(path, previous, window, cx)),
             "HtmlFileView",
         ),
         NrOpenedViewKind::Page => made(cx.new(|cx| page::Page::new(window, cx)), "PageView"),
