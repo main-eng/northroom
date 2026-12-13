@@ -174,6 +174,7 @@ reason it was rejected.
 
 ## ADR-0014: Settings are one file people and their agents edit
 
+- The `icons` key groups personal choices by absolute workspace root. Each workspace has `items` keyed by relative path (`.` for the root) and `defaults` keyed by lowercase extension including the dot, `folder` or `file` for extensionless files. Values are glyph names from ADR-0013. Resolution starts at the item, then its type, then the shipped icon rules and the usual glyph or thumbnail. A reset removes a choice so changes to the underlying default reach everyone who inherits it. The sidebar, tabs and space switcher share these choices. Moves inside Northroom carry the paths with them, including descendants and undo. External renames leave choices at the former path.
 - A `drive` change applies at the next start.
 - Its `agents` key lists what a new session can start with beside the known agents, each a command with its flags, and `agents_hidden` the known agents' commands taken off the menu (ADR-0005). The new-session menu writes it too. A command from it is asked about once before it first runs.
 - **Why:** an agent can change settings by editing a file.

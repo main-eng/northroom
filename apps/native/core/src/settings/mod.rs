@@ -2,4 +2,5 @@
 
 pub mod appearance;
 pub mod file;
+pub mod icons;
 pub mod page;

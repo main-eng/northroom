@@ -845,19 +845,25 @@ pub struct NrFileRow {
     /// The name, among the app's pictures, of the mark of the agent started in a terminal;
     /// empty for a terminal with none, which shows the terminal glyph, and for anything else.
     pub terminal_logo: NrText,
+    pub use_icon: bool,
     /// The glyph shown where no picture of the file is drawn, by its name (`glyph::Glyph`).
     pub glyph: NrText,
 }
 
 /// One file as a shell's row. The text borrows from `entry`.
 pub(crate) fn file_row(entry: &crate::workspace::Entry, running: &[RunningSession]) -> NrFileRow {
-    file_row_with(entry, running.iter().find(|session| session.id == entry.id))
+    file_row_with(
+        entry,
+        running.iter().find(|session| session.id == entry.id),
+        None,
+    )
 }
 
 /// One row of a file, as `file_row` makes it, with `session` the one running in it, if any.
 pub(crate) fn file_row_with(
     entry: &crate::workspace::Entry,
     session: Option<&RunningSession>,
+    icon: Option<crate::glyph::Glyph>,
 ) -> NrFileRow {
     let activity = session.map_or(0, |session| session.activity);
     let takes_references = entry.kind == EntryKind::Terminal
@@ -873,7 +879,11 @@ pub(crate) fn file_row_with(
         takes_drops: entry.kind == EntryKind::Folder || takes_references,
         takes_references,
         terminal_logo: NrText::borrowing(session.map_or("", RunningSession::logo)),
-        glyph: NrText::borrowing(crate::list::file_glyph(entry.kind, entry.family).name()),
+        use_icon: icon.is_some(),
+        glyph: NrText::borrowing(
+            icon.unwrap_or_else(|| crate::list::file_glyph(entry.kind, entry.family))
+                .name(),
+        ),
     }
 }
 
@@ -1233,6 +1243,7 @@ fn system_trash(trash: NrTrash) -> crate::workspace::Trash {
 fn open_drive(directory: &Path, metadata: &Path) -> crate::workspace::DriveResult<Columns> {
     let mut workspace = Workspace::open(directory, metadata)?;
     equip(&mut workspace);
+    workspace.load_icons(&crate::paths::get().settings_file);
     Columns::open(workspace)
 }
 
@@ -1661,10 +1672,18 @@ pub unsafe extern "C" fn nr_details_load(out: *mut NrDetails) -> bool {
             id: NrText::borrowing(&details.id),
             path: NrText::borrowing(&details.path),
             glyph: NrText::borrowing(
-                crate::list::file_glyph(
-                    details.kind,
-                    crate::workspace::FileFamily::of_path(std::path::Path::new(&details.path)),
-                )
+                with_columns(|columns| {
+                    columns
+                        .workspace()
+                        .icon(&details.id, details.kind.holds_files())
+                })
+                .flatten()
+                .unwrap_or_else(|| {
+                    crate::list::file_glyph(
+                        details.kind,
+                        crate::workspace::FileFamily::of_path(std::path::Path::new(&details.path)),
+                    )
+                })
                 .name(),
             ),
             shows: details.shows,
@@ -1901,7 +1920,7 @@ pub unsafe extern "C" fn nr_list_row(index: usize, out: *mut NrListRow) -> bool 
     unsafe {
         out.write(NrListRow {
             title: NrText::borrowing(&row.entry.title),
-            file: file_row_with(&row.entry, session.as_ref()),
+            file: file_row_with(&row.entry, session.as_ref(), row.icon),
             depth: row.depth,
             expanded: row.expanded,
             parent: NrText::borrowing(row.parent.folder_id.as_deref().unwrap_or("")),
@@ -4193,8 +4212,12 @@ fn settings_file_changed(file: &Path) {
         }
         differs
     });
+    let icons_changed =
+        with_columns(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
         apply_appearance();
+    }
+    if changed || icons_changed {
         crate::notify_changed();
     }
 }

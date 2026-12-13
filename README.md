@@ -24,6 +24,17 @@ SHA-512 (base64) to check a download against. Intel Macs aren't supported; build
 Then [set up your workspace](./SETUP.md): one folder for your work, rules and memory every
 agent shares, and screenshots where agents can see them.
 
+## Workspace icons
+
+Right-click a file or folder in the sidebar and choose **Change Icon**. Pick an icon for
+that item, or use the last submenu to set the default for folders or a file extension in
+this workspace. **Use Default** removes the individual choice. **Northroom Default**
+removes the type preference. Open the workspace menu in the title bar and choose
+**Workspace Icon** to change the workspace's own mark.
+
+Each person's choices stay in their local settings. An HTML file named `Apps.html` starts
+with the four-square Apps icon. Changing its icon leaves the file and its contents alone.
+
 ## Conversations
 
 On macOS and Linux, start a local session with `claude`, `codex`, `agy`, `opencode`, `gemini`

@@ -235,6 +235,8 @@ impl Placeholder {
 
 /// One row of the tree: a file, or the words that stand in for an open folder's files.
 pub struct ListRow {
+    /// A chosen icon replaces the file's usual glyph or thumbnail.
+    pub icon: Option<crate::glyph::Glyph>,
     pub entry: Entry,
     /// How many open folders the row is inside; 0 for the drive's own files.
     pub depth: u32,
@@ -839,6 +841,7 @@ impl Columns {
                 folder_id: Some(entry.id.clone()),
             };
             rows.push(ListRow {
+                icon: self.workspace.icon(&entry.id, entry.kind.holds_files()),
                 depth,
                 expanded,
                 parent: parent.clone(),
@@ -858,6 +861,7 @@ impl Columns {
             };
             if let Some(placeholder) = placeholder {
                 rows.push(ListRow {
+                    icon: None,
                     entry,
                     depth: depth + 1,
                     expanded: false,
@@ -1228,9 +1232,13 @@ impl Columns {
     /// the others.
     pub fn tab_glyph(&self, index: usize) -> crate::list::Glyph {
         use crate::list::Glyph;
-        let page = self
-            .tab_file(index)
-            .is_some_and(|opened| opened.kind == EntryKind::Page);
+        let file = self.tab_file(index);
+        let page = file.is_some_and(|opened| opened.kind == EntryKind::Page);
+        if self.tab_kind(index) == 3 {
+            if let Some(icon) = file.and_then(|opened| self.workspace.icon(&opened.id, false)) {
+                return icon;
+            }
+        }
         match self.tab_kind(index) {
             3 if page => Glyph::FileText,
             3 => Glyph::File,
@@ -1238,6 +1246,12 @@ impl Columns {
             7 => Glyph::Gear,
             _ => Glyph::House,
         }
+    }
+
+    pub(crate) fn space_icon(&self, id: Option<&str>) -> crate::glyph::Glyph {
+        self.workspace
+            .icon(id.unwrap_or(crate::workspace::DRIVE_ROOT_ID), true)
+            .unwrap_or(crate::glyph::Glyph::Folder)
     }
 
     /// The name a tab shows: the file or session it shows (`tab_file`), or the shown space's,
@@ -3844,6 +3858,33 @@ mod tests {
         assert!(fourth != first && fourth != third);
         columns.select_tab(0);
         assert_eq!(columns.active_tab_id(), second);
+    }
+
+    #[test]
+    fn the_tree_and_tab_share_an_icon_across_a_rename_and_undo() {
+        use crate::glyph::Glyph;
+        use crate::settings::icons::Change;
+        let (root, metadata, mut columns) = columns();
+        let file = metadata.path().join("settings.json");
+        columns.workspace.load_icons(&file);
+        fs::write(root.path().join("Apps.html"), "hello").expect("apps");
+        columns.refresh().expect("list");
+        let id = id_of(&mut columns, "Apps.html");
+        press(&mut columns, "Apps.html");
+        assert_eq!(columns.tab_glyph(0), Glyph::SquaresFour);
+        columns
+            .workspace
+            .set_icon(&id, Change::Item(Some(Glyph::Gamepad)), "en")
+            .expect("icon");
+        columns.rename_id(&id, "Arcade.html").expect("rename");
+        let row = row_of(&mut columns, "Arcade.html");
+        assert_eq!(columns.list_rows()[row].icon, Some(Glyph::Gamepad));
+        assert_eq!(columns.tab_glyph(0), Glyph::Gamepad);
+        columns.undo().expect("undo").expect("rename back");
+        let mut again = reopened(&root, &metadata);
+        again.workspace.load_icons(&file);
+        let row = row_of(&mut again, "Apps.html");
+        assert_eq!(again.list_rows()[row].icon, Some(Glyph::Gamepad));
     }
 
     #[test]

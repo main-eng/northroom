@@ -26,6 +26,9 @@ pub enum Glyph {
     CaretRight,
     FilePlus,
     FolderPlus,
+    ChartLine,
+    CreditCard,
+    Gamepad,
     SquaresFour,
     TerminalWindow,
     FolderOpen,
@@ -86,7 +89,7 @@ pub enum Glyph {
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 61] = [
+    pub const ALL: [Glyph; 64] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -101,6 +104,9 @@ impl Glyph {
         Glyph::CaretRight,
         Glyph::FilePlus,
         Glyph::FolderPlus,
+        Glyph::ChartLine,
+        Glyph::CreditCard,
+        Glyph::Gamepad,
         Glyph::SquaresFour,
         Glyph::TerminalWindow,
         Glyph::FolderOpen,
@@ -167,6 +173,9 @@ impl Glyph {
             Glyph::CaretRight => "caretRight",
             Glyph::FilePlus => "filePlus",
             Glyph::FolderPlus => "folderPlus",
+            Glyph::ChartLine => "chartLine",
+            Glyph::CreditCard => "creditCard",
+            Glyph::Gamepad => "gamepad",
             Glyph::SquaresFour => "squaresFour",
             Glyph::TerminalWindow => "terminalWindow",
             Glyph::TerminalPlus => "terminalPlus",
@@ -255,6 +264,15 @@ impl Glyph {
             }
             Glyph::FolderPlus => {
                 r##"<path d="M12 10v6m-3-3h6m5 7a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"##
+            }
+            Glyph::ChartLine => {
+                r##"<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="m19 9-5 5-4-4-3 3"/>"##
+            }
+            Glyph::CreditCard => {
+                r##"<rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/><path d="M6 14h2"/>"##
+            }
+            Glyph::Gamepad => {
+                r##"<line x1="6" x2="10" y1="11" y2="11"/><line x1="8" x2="8" y1="9" y2="13"/><line x1="15" x2="15.01" y1="12" y2="12"/><line x1="18" x2="18.01" y1="10" y2="10"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59l-.017.152C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258q-.01-.075-.017-.151A4 4 0 0 0 17.32 5"/>"##
             }
             Glyph::SquaresFour => {
                 r##"<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>"##

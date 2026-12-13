@@ -411,6 +411,11 @@ fn drive_name(columns: &mut Columns) -> String {
         .unwrap_or_default()
 }
 
+/// The icon of the folder named in the space switcher.
+pub fn space_icon() -> Option<crate::glyph::Glyph> {
+    with_columns(|columns| columns.space_icon(columns.space()))
+}
+
 /// What the title bar's space switcher says: the shown space's name, or the drive's with the
 /// whole drive shown. Empty with no drive open.
 pub fn space_shown() -> String {
@@ -442,23 +447,43 @@ pub fn menu_spaces() -> menus::Menu {
         let rows: Vec<menus::SpaceRow> = spaces
             .iter()
             .map(|space| menus::SpaceRow {
+                icon: columns.space_icon(Some(&space.id)),
                 name: space.name.clone(),
                 shown: space.shown,
                 waits: waits_in.contains(&space.id),
             })
             .collect();
         let ids: Vec<String> = spaces.into_iter().map(|space| space.id).collect();
-        (drive_name(columns), columns.space().is_none(), rows, ids)
+        let choice = columns
+            .workspace()
+            .icon_choice(crate::workspace::DRIVE_ROOT_ID, true);
+        (
+            drive_name(columns),
+            columns.space().is_none(),
+            columns.space_icon(None),
+            rows,
+            ids,
+            choice,
+        )
     });
-    let Some((drive, drive_shown, rows, ids)) = listed else {
+    let Some((drive, drive_shown, drive_icon, rows, ids, choice)) = listed else {
         return menus::Menu::new("", Vec::new());
     };
     *SPACES_MENU.relock() = ids;
-    menus::spaces_menu(&drive, drive_shown, &rows, language())
+    let mut menu = menus::spaces_menu(&drive, drive_shown, drive_icon, &rows, language());
+    if let Some(choice) = choice {
+        menu.entries.push(menus::Entry::separator());
+        menu.entries
+            .push(menus::icons::entry(&choice, true, language()));
+    }
+    menu
 }
 
 /// Shows the space chosen in the space switcher's menu, or the whole drive.
 fn run_spaces_menu(id: &str) -> Effect {
+    if let Some(change @ crate::settings::icons::Change::Item(_)) = menus::icons::command(id) {
+        return change_icon(crate::workspace::DRIVE_ROOT_ID, change);
+    }
     let Some(place) = menus::space_entry(id) else {
         return Effect::Nothing;
     };
@@ -713,6 +738,12 @@ static FOLDER_MENU: Mutex<Option<FolderMenu>> = Mutex::new(None);
 fn menu_file(entry: Entry) -> menus::File {
     let beside = beside(&entry);
     menus::File {
+        icons: with_columns(|columns| {
+            columns
+                .workspace()
+                .icon_choice(&entry.id, entry.kind.holds_files())
+        })
+        .flatten(),
         beside,
         terminal: entry.kind == EntryKind::Terminal,
         running: entry.kind == EntryKind::Terminal
@@ -809,6 +840,17 @@ pub fn menu_folder(which: NrMenu, clicked: &str, selected: &[String]) -> menus::
     menu
 }
 
+fn change_icon(id: &str, change: crate::settings::icons::Change) -> Effect {
+    match with_columns(|columns| columns.workspace().set_icon(id, change, language())) {
+        Some(Ok(())) => {
+            crate::notify_changed();
+            Effect::Changed
+        }
+        Some(Err(error)) => Effect::Toast(menus::update_failed(language()), error),
+        None => Effect::Nothing,
+    }
+}
+
 fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
     let group = &menu.group;
     match command {
@@ -818,6 +860,7 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
             with_columns(|columns| columns.show_in_tab(&menu.clicked));
             changed(None)
         }
+        FolderCommand::Icon(change) => change_icon(&menu.clicked, change),
         FolderCommand::Rename => Effect::Rename(menu.clicked.clone()),
         FolderCommand::Duplicate => changed(with_columns(|columns| columns.duplicate(group))),
         FolderCommand::Compress => start_compress(group),

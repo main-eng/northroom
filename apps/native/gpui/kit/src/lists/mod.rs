@@ -47,6 +47,7 @@ pub struct Item {
     pub kind: NrFileKind,
     /// The core's glyph for the file's kind, if any.
     pub glyph: Option<Glyph>,
+    pub use_icon: bool,
     pub holds_files: bool,
     pub terminal_activity: u32,
     pub terminal_logo: String,
@@ -58,6 +59,7 @@ impl Item {
             id: text(&row.id),
             title: text(&row.title),
             kind: row.kind,
+            use_icon: row.use_icon,
             glyph: icons::named(&text(&row.glyph)),
             holds_files: row.holds_files,
             terminal_activity: row.terminal_activity,
@@ -232,7 +234,8 @@ pub fn file_icon(
         }
     };
     match item.kind {
-        NrFileKind::Folder => folder_icon(window, cx, item, slot, text_color),
+        _ if item.use_icon => large_icon(window, cx, item, slot, text_color),
+        NrFileKind::Folder => large_icon(window, cx, item, slot, text_color),
         NrFileKind::Terminal => terminal_icon(window, cx, item, slot),
         NrFileKind::Image | NrFileKind::Video => {
             match thumbs::picture(&item.id, 96, item.kind == NrFileKind::Video) {
@@ -270,7 +273,7 @@ fn file_picture(window: &mut Window, item: &Item, slot: Bounds<Pixels>) -> bool 
     true
 }
 
-fn folder_icon(
+fn large_icon(
     window: &mut Window,
     cx: &mut App,
     item: &Item,

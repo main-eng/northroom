@@ -545,6 +545,7 @@ fn paint_mark(
                 title: shown.words.clone(),
                 kind: NrFileKind::Terminal,
                 glyph: None,
+                use_icon: false,
                 holds_files: false,
                 terminal_activity: shown.activity,
                 terminal_logo: shown.logo.to_owned(),

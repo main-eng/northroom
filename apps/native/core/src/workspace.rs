@@ -907,6 +907,8 @@ fn identity_id(device: &str, inode: &str) -> String {
 }
 
 pub struct Workspace {
+    icons: crate::settings::icons::Icons,
+    icon_settings: Option<PathBuf>,
     root: PathBuf,
     root_label: String,
     /// The app's per-drive data folder (view state and the like).
@@ -942,6 +944,8 @@ impl Workspace {
             |name| name.to_string_lossy().into_owned(),
         );
         Ok(Self {
+            icons: Default::default(),
+            icon_settings: None,
             root,
             root_label,
             metadata_directory: metadata_directory.to_path_buf(),
@@ -955,6 +959,68 @@ impl Workspace {
             index: None,
             kind_describer: None,
         })
+    }
+
+    /// Loads only this drive's personal choices. A malformed edit leaves the last good set.
+    pub(crate) fn load_icons(&mut self, file: &Path) -> bool {
+        self.icon_settings = Some(file.to_owned());
+        let Ok(next) = crate::settings::icons::Icons::read(file, &self.root) else {
+            return false;
+        };
+        let changed = next != self.icons;
+        self.icons = next;
+        changed
+    }
+
+    fn icon_path(&self, id: &str) -> Option<&Path> {
+        let relative = self.listed_path(id)?.strip_prefix(&self.root).ok()?;
+        Some(if relative.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            relative
+        })
+    }
+
+    pub(crate) fn icon(&self, id: &str, folder: bool) -> Option<crate::glyph::Glyph> {
+        self.icons.icon(self.icon_path(id)?, folder)
+    }
+
+    pub(crate) fn icon_choice(
+        &self,
+        id: &str,
+        folder: bool,
+    ) -> Option<crate::settings::icons::Choice> {
+        Some(self.icons.choice(self.icon_path(id)?, folder))
+    }
+
+    pub(crate) fn set_icon(
+        &mut self,
+        id: &str,
+        change: crate::settings::icons::Change,
+        language: &str,
+    ) -> Result<(), String> {
+        let path = self.path_of(id).map_err(|e| e.say(language))?;
+        let Some(relative) = self.icon_path(id).map(Path::to_owned) else {
+            return Ok(());
+        };
+        let Some(file) = &self.icon_settings else {
+            return Ok(());
+        };
+        self.icons
+            .set(file, &self.root, &relative, path.is_dir(), change)
+    }
+
+    fn move_icons(&mut self, from: &Path, to: &Path) {
+        let Some(file) = &self.icon_settings else {
+            return;
+        };
+        let (Ok(before), Ok(after)) = (from.strip_prefix(&self.root), to.strip_prefix(&self.root))
+        else {
+            return;
+        };
+        if let Err(error) = self.icons.moved(file, &self.root, before, after) {
+            eprintln!("could not move the icon choices: {error}");
+        }
     }
 
     /// The resolved root folder.
@@ -1084,6 +1150,7 @@ impl Workspace {
                 self.ids_by_path.insert(current.path.clone(), id);
             }
         }
+        self.move_icons(&source, destination);
         // Recorded after each move so a later failure cannot lose a moved file's id.
         Ok(())
     }

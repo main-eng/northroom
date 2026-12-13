@@ -51,6 +51,7 @@ struct Bar {
     /// no drive open, when there is no switcher.
     space: String,
     space_width: f64,
+    space_icon: Option<Glyph>,
     /// A session waits in a space that is not shown (`space_waits_elsewhere`).
     space_waits: bool,
 }
@@ -66,6 +67,7 @@ impl Bar {
             String::new()
         };
         Self {
+            space_icon: space_icon(),
             space_width: f64::from(width(&space, title_face())),
             space_waits: !space.is_empty() && space_waits_elsewhere(),
             space,
@@ -528,7 +530,13 @@ fn paint_space(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, 
     place.light(window, space, 0.08 * level);
     let ink = color(Token::Foreground);
     let glyph = place.at(rect(&bar.space_glyph));
-    icons::draw(window, cx, Glyph::Folder, glyph, ink);
+    icons::draw(
+        window,
+        cx,
+        read.space_icon.unwrap_or(Glyph::Folder),
+        glyph,
+        ink,
+    );
     if read.space_waits {
         let at = frame(
             f32::from(glyph.origin.x + glyph.size.width) - 4.0,

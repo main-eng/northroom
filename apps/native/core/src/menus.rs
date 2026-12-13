@@ -9,6 +9,7 @@
 
 pub mod far;
 pub mod ffi;
+mod icons;
 pub mod keys;
 pub mod layout;
 pub mod slash;
@@ -730,6 +731,7 @@ pub enum Beside {
 /// One of the files a folder's menu is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
+    pub icons: Option<crate::settings::icons::Choice>,
     pub id: String,
     pub title: String,
     /// Why the system protects it from changes, as shown text; `None` for an ordinary file.
@@ -774,6 +776,9 @@ pub fn file_menu(group: &[File], desktop: Desktop, language: &str) -> Menu {
                 .icon(Glyph::PencilSimple)
                 .enabled(free),
         );
+    }
+    if let Some(choices) = one.and_then(|file| file.icons.as_ref()) {
+        changing.push(icons::entry(choices, false, language));
     }
     let beside = group.first().map(|file| file.beside);
     changing.extend([
@@ -875,6 +880,7 @@ pub fn background_menu(refusal: Option<&str>, clipboard: Clipboard, language: &s
 /// The action of a folder menu entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderCommand {
+    Icon(crate::settings::icons::Change),
     Open,
     /// Opens the file in a new tab beside the active one.
     OpenInNewTab,
@@ -921,7 +927,7 @@ pub fn folder_command(id: &str) -> Option<FolderCommand> {
         "new-terminal-inside" => FolderCommand::NewTerminalInside,
         "import" => FolderCommand::Import,
         "paste" => FolderCommand::Paste,
-        _ => return None,
+        _ => FolderCommand::Icon(icons::command(id)?),
     })
 }
 
@@ -1203,6 +1209,7 @@ pub const SPACE_ENTRY: &str = "space:";
 /// A space as the spaces menu lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceRow {
+    pub icon: Glyph,
     pub name: String,
     /// The window shows it now.
     pub shown: bool,
@@ -1213,16 +1220,22 @@ pub struct SpaceRow {
 /// The menu of the title bar's space switcher: the whole drive, called `drive`, then each
 /// folder at the top of it as a space. The one shown is ticked, and a space with a session
 /// that waits for the person says so under its name, in `language`.
-pub fn spaces_menu(drive: &str, drive_shown: bool, spaces: &[SpaceRow], language: &str) -> Menu {
+pub fn spaces_menu(
+    drive: &str,
+    drive_shown: bool,
+    drive_icon: Glyph,
+    spaces: &[SpaceRow],
+    language: &str,
+) -> Menu {
     let mut entries = vec![Entry::item(SPACE_ENTRY, drive)
-        .icon(Glyph::Folder)
+        .icon(drive_icon)
         .ticked(drive_shown)];
     if !spaces.is_empty() {
         entries.push(Entry::separator());
     }
     for (at, space) in spaces.iter().enumerate() {
         let row = Entry::item(format!("{SPACE_ENTRY}{at}"), space.name.clone())
-            .icon(Glyph::Folder)
+            .icon(space.icon)
             .ticked(space.shown);
         entries.push(if space.waits {
             row.detail(strings::text(language, key::TERMINAL_ACTIVITY_NEEDS_YOU))
@@ -1574,6 +1587,10 @@ mod tests {
 
     fn file(id: &str, protection: Option<&'static str>) -> File {
         File {
+            icons: Some(crate::settings::icons::Choice {
+                kind: ".txt".into(),
+                ..Default::default()
+            }),
             id: id.to_owned(),
             title: format!("{id}.txt"),
             protection,
@@ -1762,12 +1779,13 @@ mod tests {
     #[test]
     fn the_spaces_menu_lists_the_drive_then_its_folders_and_ticks_the_one_shown() {
         let space = |name: &str, shown: bool, waits: bool| SpaceRow {
+            icon: Glyph::Folder,
             name: name.to_owned(),
             shown,
             waits,
         };
         let spaces = [space("Trading", true, false), space("Website", false, true)];
-        let menu = spaces_menu("My Workspace", false, &spaces, "en");
+        let menu = spaces_menu("My Workspace", false, Glyph::Folder, &spaces, "en");
         let said: Vec<(&str, &str, Check, &str)> = menu
             .entries
             .iter()
@@ -1802,7 +1820,12 @@ mod tests {
             Some(BarCommand::ShowSpace(Some(2)))
         );
         // A drive with no folders lists itself alone, with no line under it.
-        assert_eq!(spaces_menu("Drive", true, &[], "en").entries.len(), 1);
+        assert_eq!(
+            spaces_menu("Drive", true, Glyph::Folder, &[], "en")
+                .entries
+                .len(),
+            1
+        );
     }
 
     /// Every key of the menu bar.
@@ -1956,6 +1979,7 @@ mod tests {
                 "Move to Trash",
                 "-",
                 "Rename",
+                "Change Icon",
                 "Compress",
                 "Duplicate",
                 "-",
@@ -1987,6 +2011,7 @@ mod tests {
                 "Move to Trash",
                 "-",
                 "Rename",
+                "Change Icon",
                 "Compress",
                 "Duplicate",
                 "-",
@@ -2033,7 +2058,7 @@ mod tests {
         assert_eq!(reveal(Desktop::Linux), ("Show in Folder".to_owned(), false));
         let linux = file_menu(&[file("a", None)], Desktop::Linux, "en");
         assert_eq!(
-            titles(&linux)[8..],
+            titles(&linux)[9..],
             ["-", "Copy", "Show in Folder"],
             "Copy and the reveal go together with no Share"
         );
@@ -2065,6 +2090,7 @@ mod tests {
                 "Move to Trash",
                 "-",
                 "Rename",
+                "Change Icon",
                 "Compress",
                 "Duplicate",
                 "-",
