@@ -7,10 +7,13 @@
 //! back to it, so that it knows what came before. The pieces spell the words (`words`).
 //!
 //! The steps follow the model's own reference decoding, greedy: the likeliest piece each
-//! time. The lengths of time the model also guesses are not used, so every step is asked.
+//! time, and with it the likeliest length, how many steps on the next piece is said. The
+//! model is taught to skip the steps between, so the decoder moves on by that length and
+//! does not ask them: asked there, it says the piece it has just said again ("uh uh uh",
+//! "hhh"). So NVIDIA's NeMo and istupakov's `onnx-asr` decode this model.
 //!
 //! Written after the Parakeet engine of `transcribe-rs` 0.3.12 (MIT; its notice is in
-//! `core/assets/licenses/transcribe-rs.txt` and goes in the bundle).
+//! `core/assets/licenses/transcribe-rs.txt` and goes in the bundle), which reads no lengths.
 
 use crate::model;
 use crate::words::Vocabulary;
@@ -155,13 +158,11 @@ impl Parakeet {
                 ])
                 .map_err(told)?;
             let (_, likely) = part::<f32>(&answered, "outputs")?;
-            // After the pieces come the lengths of time, which are not read.
-            let likely = &likely[..likely.len().min(self.vocabulary.len())];
-            let piece = likely
-                .iter()
-                .enumerate()
-                .max_by(|one, other| one.1.total_cmp(other.1))
-                .map_or(self.vocabulary.blank, |(number, _)| number);
+            // After the pieces come the lengths: 0 to 4 steps, each at its own place.
+            let (pieces_likely, lengths_likely) =
+                likely.split_at(likely.len().min(self.vocabulary.len()));
+            let piece = likeliest(pieces_likely).unwrap_or(self.vocabulary.blank);
+            let length = likeliest(lengths_likely).unwrap_or(0);
             if piece != self.vocabulary.blank {
                 memories = [
                     part::<f32>(&answered, "output_states_1")?.1.to_vec(),
@@ -170,13 +171,26 @@ impl Parakeet {
                 pieces.push(piece);
                 at_this_step += 1;
             }
-            if piece == self.vocabulary.blank || at_this_step == PIECES_A_STEP {
-                step += 1;
+            // A piece said with no length is followed by another at the same step, unless
+            // the step has had all it may; nothing said always moves on.
+            let stays = piece != self.vocabulary.blank && at_this_step < PIECES_A_STEP;
+            let moves = if stays { length } else { length.max(1) };
+            if moves > 0 {
+                step += moves;
                 at_this_step = 0;
             }
         }
         Ok(pieces)
     }
+}
+
+/// The place of the highest of `scores`. `None` when there are none.
+fn likeliest(scores: &[f32]) -> Option<usize> {
+    scores
+        .iter()
+        .enumerate()
+        .max_by(|one, other| one.1.total_cmp(other.1))
+        .map(|(place, _)| place)
 }
 
 /// The part named `name` of what a network answered: its shape and its numbers.
