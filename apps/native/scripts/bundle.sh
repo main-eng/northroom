@@ -117,6 +117,10 @@ cat >"$app/Contents/Info.plist" <<PLIST
        is pressed. A program in one of the app's terminals that records is asked for in these
        words too. -->
   <key>NSMicrophoneUsageDescription</key><string>Northroom writes down what you say when you press the microphone in a message box. What you say stays on this Mac.</string>
+  <!-- A program in one of the app's terminals that controls another app, such as an agent's
+       computer use: what the system says when it asks, once for each app (the apple-events
+       entitlement in gpui/shell/Northroom.entitlements). -->
+  <key>NSAppleEventsUsageDescription</key><string>A program running in Northroom, such as an agent using computer use, wants to control this app.</string>
 </dict>
 </plist>
 PLIST

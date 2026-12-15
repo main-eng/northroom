@@ -12,15 +12,24 @@
                  the hardened runtime the system gives an app without it silence, and never
                  asks the person.
 
+     apple-events A program in one of the app's terminals that tells another app what to do:
+                 Codex's computer use, a browser tool's Chrome, `open`. The system holds the
+                 app responsible for what its terminals run, and without this refuses every
+                 such program without asking the person (51 refusals in this Mac's privacy log
+                 over 2026-12-13 to 15, 17 of them Codex's computer use). Ghostty and iTerm2
+                 have it for the same reason. With it the person is asked once for each app.
+
      Left out, each checked by running the hardened app without it: WKWebView (pages, model
      stills) runs its JavaScript in the system's own web content processes; Metal, VideoToolbox
-     and AVFoundation need nothing; the terminal's shells are programs of their own; the
-     update's code-signature check needs nothing outside a sandbox. -->
+     and AVFoundation need nothing; the terminal's shells need nothing of their own beyond
+     apple-events; the update's code-signature check needs nothing outside a sandbox. -->
 <plist version="1.0">
 <dict>
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
   <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.automation.apple-events</key>
   <true/>
 </dict>
 </plist>
