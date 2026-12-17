@@ -191,6 +191,16 @@ struct KeptTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabId(pub(crate) u64);
 
+/// Where a file another program opens goes among the tabs (`Columns::open_from_outside`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// Its tab is the one in use from then on.
+    Front,
+    /// Its tab waits beside the one in use, which stays in use: the person is saying
+    /// something to a session there, and the window is not taken from them mid-sentence.
+    Behind,
+}
+
 /// One open place: what it shows beside the tree, and what it showed before and after.
 struct Tab {
     id: TabId,
@@ -945,14 +955,22 @@ impl Columns {
 
     /// Opens `path` for another program or an agent (`open -a Northroom <path>`). A folder opens
     /// in the tree. A file shows in the tab that already shows it, else in a new tab beside the
-    /// active one, so the tab in use is left as it was. Refused, with no tab added, when
-    /// `go_to_path` refuses it.
-    pub fn open_from_outside(&mut self, path: &std::path::Path) -> DriveResult<()> {
+    /// active one, so the tab in use is left as it was; that tab becomes the one in use, or
+    /// waits beside it, as `opening` says. Refused, with no tab added, when `go_to_path`
+    /// refuses it.
+    pub fn open_from_outside(
+        &mut self,
+        path: &std::path::Path,
+        opening: Opening,
+    ) -> DriveResult<()> {
         if path.is_dir() {
             return self.go_to_path(path);
         }
         if let Some(index) = self.tab_showing(path) {
-            self.select_tab(index);
+            match opening {
+                Opening::Front => self.select_tab(index),
+                Opening::Behind => {}
+            }
             return Ok(());
         }
         let before = self.active;
@@ -963,11 +981,12 @@ impl Columns {
         // open one more tab each time. It stays in the tree, its folders open, and takes no
         // tab.
         let handed_on = self.elsewhere.take().is_some();
-        if opened.is_err() || handed_on || self.tab().opened.is_none() {
+        let shown = opened.is_ok() && !handed_on && self.tab().opened.is_some();
+        if !shown {
             self.tabs.remove(self.active);
-            self.active = before;
-            self.revision += 1;
-            self.choose_opened();
+        }
+        if !shown || opening == Opening::Behind {
+            self.select_tab(before);
         }
         opened
     }
@@ -2658,7 +2677,7 @@ mod tests {
         let session = columns.start_terminal("en").expect("started");
         // The session's agent opens a file: a new tab beside the session's.
         columns
-            .open_from_outside(&root.path().join("AGENTS.md"))
+            .open_from_outside(&root.path().join("AGENTS.md"), Opening::Front)
             .expect("a file");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
         // The session's row goes back to its tab, and the file keeps the other one.
@@ -2696,19 +2715,23 @@ mod tests {
         let page = root.path().join("AGENTS.md");
         // The tab in use stays as it was; the file opens in a new tab beside it.
         press(&mut columns, "Claude Code");
-        columns.open_from_outside(&page).expect("a file");
+        columns
+            .open_from_outside(&page, Opening::Front)
+            .expect("a file");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         columns.select_tab(0);
         assert_eq!(opened_title(&columns), Some("Claude Code"));
 
         // Asked again, it switches to that tab instead of opening another.
-        columns.open_from_outside(&page).expect("again");
+        columns
+            .open_from_outside(&page, Opening::Front)
+            .expect("again");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
 
         // A folder opens in the tree with the folders it is in, selected, and takes no tab.
         columns
-            .open_from_outside(&root.path().join("Films").join("Shots"))
+            .open_from_outside(&root.path().join("Films").join("Shots"), Opening::Front)
             .expect("a folder");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
         assert_eq!(
@@ -2727,9 +2750,45 @@ mod tests {
 
         // A refused path adds no tab and leaves the active one.
         assert!(columns
-            .open_from_outside(&root.path().join("missing"))
+            .open_from_outside(&root.path().join("missing"), Opening::Front)
             .is_err());
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+    }
+
+    #[test]
+    fn a_file_another_program_opens_behind_waits_beside_the_tab_in_use() {
+        let (root, _metadata, mut columns) = columns();
+        let session = columns.start_terminal("en").expect("started");
+        let page = root.path().join("AGENTS.md");
+        // The person is saying something to the session: its tab stays in use, and the file's
+        // tab waits beside it.
+        columns
+            .open_from_outside(&page, Opening::Behind)
+            .expect("a file");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.as_str()),
+            Some(&*session)
+        );
+        columns.select_tab(1);
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+
+        // Asked for again while its tab waits, nothing moves.
+        columns.select_tab(0);
+        columns
+            .open_from_outside(&page, Opening::Behind)
+            .expect("again");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+
+        // A refused path adds no tab and leaves the tab in use.
+        assert!(columns
+            .open_from_outside(&root.path().join("missing"), Opening::Behind)
+            .is_err());
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!(
+            columns.opened().map(|opened| opened.id.as_str()),
+            Some(&*session)
+        );
     }
 
     #[test]
@@ -2741,7 +2800,9 @@ mod tests {
         // It takes no tab and is handed on to nothing, so an app that is the file's default
         // can't send it back.
         for _ in 0..5 {
-            columns.open_from_outside(&image).expect("a file");
+            columns
+                .open_from_outside(&image, Opening::Front)
+                .expect("a file");
             assert_eq!(columns.tab_count(), 1);
             assert!(columns.take_opened_elsewhere().is_none(), "not handed on");
         }

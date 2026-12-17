@@ -361,6 +361,9 @@ pub enum Step {
     /// `new:folder`, `new:page`, `new:terminal`: runs the background menu's New entry in the
     /// drive's own folder, as a person would.
     New(String),
+    /// `outside:<path>`: another program asks the app to open the path, as
+    /// `open -a Northroom <path>` does (`nr_open_path`).
+    Outside(String),
     Preview(PreviewStep),
     Terminal(TerminalStep),
     /// Only redraws the window: `update:launched` (the app's launch update check runs meanwhile)
@@ -394,6 +397,7 @@ const PREFIXED_STEPS: &[(&str, ReadStep)] = &[
     ("rightclick:", |rest, _| Step::right_click(rest)),
     ("menurow:", |row, _| Step::MenuRow(row.parse().unwrap_or(0))),
     ("new:", |kind, _| Step::New(format!("new-{kind}"))),
+    ("outside:", |path, _| Step::Outside(path.to_owned())),
     ("preview", |_, text| Step::Preview(PreviewStep::parse(text))),
 ];
 
@@ -1401,6 +1405,10 @@ mod tests {
         assert_eq!(Step::parse("rightclick:100"), Step::Nothing);
         assert_eq!(Step::parse("menurow:2"), Step::MenuRow(2));
         assert_eq!(Step::parse("new:folder"), Step::New("new-folder".into()));
+        assert_eq!(
+            Step::parse("outside:/tmp/a/plan.html"),
+            Step::Outside("/tmp/a/plan.html".into())
+        );
         assert_eq!(Step::parse("menurow:x"), Step::MenuRow(0));
         assert_eq!(
             Step::parse("act:name=Ada"),

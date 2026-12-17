@@ -4,7 +4,7 @@
 //! Strings the core hands out are borrowed UTF-8, not NUL-terminated, valid until the call that
 //! documents otherwise.
 
-use crate::columns::Columns;
+use crate::columns::{Columns, Opening};
 use crate::preview::Preview;
 use crate::sessions::open::Session;
 use crate::terminal::launch::{build_launch, choose_shell, runs_first, HOST_SHELL};
@@ -1428,24 +1428,41 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
         *WAITING_PATH.relock() = Some(path);
         return lend(String::new());
     }
-    let refusal = file_operation(|columns| columns.open_from_outside(&path));
+    let opening = opening_asked();
+    let refusal = file_operation(|columns| columns.open_from_outside(&path, opening));
     crate::notify_changed();
     refusal
+}
+
+/// Where a file another program asks to open goes among the tabs. Behind the tab in use while
+/// the person is saying something to a session: by voice, or in the message box of the one
+/// that has the keys, holding words not yet said. Showing the file then would take the box
+/// from them, and stop the microphone, mid-sentence. In front otherwise.
+fn opening_asked() -> Opening {
+    let speaking = crate::dictation::ffi::is_busy();
+    let draft = crate::sessions::conversation::ffi::conversation_draft(front_terminal());
+    if speaking || !draft.trim().is_empty() {
+        Opening::Behind
+    } else {
+        Opening::Front
+    }
 }
 
 /// Opens the copy of another computer's file at `path` in the drive, now that it is whole
 /// (`remote::app::fetch_far`), as a path another program asks for opens.
 pub(crate) fn open_fetched(path: &std::path::Path) {
-    let _ = file_operation(|columns| columns.open_from_outside(path));
+    let opening = opening_asked();
+    let _ = file_operation(|columns| columns.open_from_outside(path, opening));
     crate::notify_changed();
 }
 
-/// Opens the path that waited for the drive, now that it is open.
+/// Opens the path that waited for the drive, now that it is open: in front, since nothing
+/// was being said before there was a window to say it in.
 fn open_waiting_path() {
     let Some(path) = WAITING_PATH.relock().take() else {
         return;
     };
-    let _ = file_operation(|columns| columns.open_from_outside(&path));
+    let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
 }
 
 /// Runs a file operation and reports a refusal. Returns the refusal's words, or an empty text
@@ -4349,9 +4366,10 @@ fn opens_path(
 
 /// Opens `path` in a tab of its own, as a path another program asks for
 /// (`Columns::open_from_outside`): a file a session names, pressed in its terminal or in its
-/// conversation. False when it cannot be opened.
+/// conversation. The person pressed it, so its tab is the one in use. False when it cannot be
+/// opened.
 pub(crate) fn open_in_tab(path: &std::path::Path) -> bool {
-    let opened = with_columns(|columns| columns.open_from_outside(path));
+    let opened = with_columns(|columns| columns.open_from_outside(path, Opening::Front));
     if !matches!(opened, Some(Ok(()))) {
         return false;
     }

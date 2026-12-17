@@ -563,6 +563,10 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
             crate::ffi::toggle_as_text();
         }
         Step::New(command) => return new_step(&command),
+        Step::Outside(path) => {
+            // SAFETY: a NUL-terminated string.
+            let _ = unsafe { nr_open_path(c(&path).as_ptr()) };
+        }
         Step::Dialog => return rename_dialog(),
         Step::Phone => return pairing_dialog(),
         Step::Machine => {
