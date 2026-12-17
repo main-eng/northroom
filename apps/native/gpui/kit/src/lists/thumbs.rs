@@ -8,7 +8,9 @@
 //! never read.
 
 use crate::core::{c, text};
-use gpui::{App, RenderImage, Window};
+use gpui::{
+    App, Bounds, Corners, Hsla, Pixels, RenderImage, SharedString, TransformationMatrix, Window,
+};
 use northroom_core::Relock;
 use northroom_core::ffi::nr_entry_path;
 use std::cell::RefCell;
@@ -356,8 +358,8 @@ pub fn reading() -> usize {
 }
 
 /// Bundled marks for the terminal programs the core names (`NrFileRow::terminal_logo`), in
-/// their own sRGB colours.
-const LOGOS: [(&str, &[u8]); 4] = [
+/// their own sRGB colours, which read on a light ground and a dark one alike.
+const LOGOS: [(&str, &[u8]); 3] = [
     (
         "antigravity",
         include_bytes!("../../assets/antigravity.svg"),
@@ -367,8 +369,44 @@ const LOGOS: [(&str, &[u8]); 4] = [
         include_bytes!("../../assets/claude-code.svg"),
     ),
     ("codex", include_bytes!("../../assets/codex.svg")),
-    ("cursor", include_bytes!("../../assets/cursor.svg")),
 ];
+
+/// Bundled single-colour marks, by program name and drawing key, drawn in the theme's text
+/// colour: Cursor ships its mark light grey, which vanishes on a light ground.
+const PLAIN_LOGOS: [(&str, &str, &[u8]); 1] = [(
+    "cursor",
+    "logo/cursor.svg",
+    include_bytes!("../../assets/cursor.svg"),
+)];
+
+/// Paints terminal program `name`'s mark filling `bounds`: a logo in its own colours, or a
+/// single-colour one in `tint`, so it follows the theme. False for the plain shell (empty
+/// name) or a program the app has no mark for.
+pub fn paint_logo(
+    window: &mut Window,
+    cx: &App,
+    name: &str,
+    bounds: Bounds<Pixels>,
+    tint: Hsla,
+) -> bool {
+    if let Some(&(_, key, svg)) = PLAIN_LOGOS.iter().find(|(plain, ..)| *plain == name) {
+        let _ = window.paint_svg(
+            bounds,
+            SharedString::new_static(key),
+            Some(svg),
+            TransformationMatrix::unit(),
+            tint,
+            cx,
+        );
+        return true;
+    }
+    let pixels = f32::from(bounds.size.width) * window.scale_factor();
+    let Some(drawn) = logo(name, pixels, cx) else {
+        return false;
+    };
+    let _ = window.paint_image(bounds, bounds, Corners::default(), drawn, 0, false);
+    true
+}
 
 /// A logo's viewBox side, in its own units.
 const LOGO_BOX: f32 = 24.0;
@@ -383,9 +421,9 @@ thread_local! {
     static DRAWN_LOGOS: RefCell<DrawnLogos> = RefCell::new(HashMap::new());
 }
 
-/// The mark for terminal program `name` in a slot `pixels` wide. `None` for the plain shell
-/// (empty name) or an unknown program.
-pub fn logo(name: &str, pixels: f32, cx: &App) -> Option<Arc<RenderImage>> {
+/// The full-colour mark for terminal program `name` in a slot `pixels` wide. `None` for the
+/// plain shell (empty name), a single-colour mark or an unknown program.
+fn logo(name: &str, pixels: f32, cx: &App) -> Option<Arc<RenderImage>> {
     if name.is_empty() {
         return None;
     }

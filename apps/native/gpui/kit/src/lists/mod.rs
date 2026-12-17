@@ -285,8 +285,9 @@ fn large_icon(
     }
 }
 
-/// Draws a terminal's mark (its program's logo or a terminal glyph) on ink, ringed by its
-/// activity, with a corner dot while it has something to say.
+/// Draws a terminal's mark (its program's logo or a terminal glyph) on a tile of the theme's
+/// muted surface, a step from the person's own background in light and dark alike, ringed by
+/// its activity, with a corner dot while it has something to say.
 fn terminal_icon(window: &mut Window, cx: &mut App, item: &Item, slot: Bounds<Pixels>) {
     let look = nr_terminal_look(item.terminal_activity);
     rounded(
@@ -295,20 +296,18 @@ fn terminal_icon(window: &mut Window, cx: &mut App, item: &Item, slot: Bounds<Pi
         theme::named(&text(&look.ring)).alpha(look.ring_opacity as f32),
         8.0,
     );
-    rounded(window, slot, color(Token::Ink), 7.0);
+    let tile = color(Token::Muted);
+    rounded(window, slot, tile, 7.0);
+    let mark = color(Token::Foreground);
     let shown = inset(slot, 4.0, 4.0);
-    let pixels = f32::from(shown.size.width) * window.scale_factor();
-    match thumbs::logo(&item.terminal_logo, pixels, cx) {
-        Some(logo) => {
-            let _ = window.paint_image(shown, shown, Corners::default(), logo, 0, false);
-        }
-        None => icons::draw(
+    if !thumbs::paint_logo(window, cx, &item.terminal_logo, shown, mark) {
+        icons::draw(
             window,
             cx,
             Glyph::TerminalWindow,
             inset(slot, 5.0, 5.0),
-            color(Token::Paper),
-        ),
+            mark,
+        );
     }
     let dot = text(&look.dot);
     if !dot.is_empty() {
@@ -322,7 +321,7 @@ fn terminal_icon(window: &mut Window, cx: &mut App, item: &Item, slot: Bounds<Pi
         oval(
             window,
             inset(crate::signs::reach(&sign, at), -1.5, -1.5),
-            color(Token::Ink),
+            tile,
         );
         crate::signs::paint(
             window,

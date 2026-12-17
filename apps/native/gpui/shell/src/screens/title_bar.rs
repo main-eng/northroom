@@ -15,9 +15,9 @@
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
 use gpui::{
-    App, Bounds, Context, Corners, EventEmitter, Hitbox, HitboxBehavior, Hsla, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, ScrollDelta, ScrollEvent, Styled, Window, canvas, point, px,
+    App, Bounds, Context, EventEmitter, Hitbox, HitboxBehavior, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, Styled, Window, canvas, point, px,
 };
 use kit::controls::spinner;
 use kit::core::{c, contains, frame, inset, offset, rect, text, zeroed};
@@ -667,16 +667,10 @@ fn paint_tab_mark(
     shade: Hsla,
 ) {
     let terminal = &read.terminals[index];
-    let pixels = f32::from(slot.size.width) * window.scale_factor();
-    match kit::lists::thumbs::logo(&terminal.logo, pixels, cx) {
-        Some(logo) => {
-            let _ = window.paint_image(slot, slot, Corners::default(), logo, 0, false);
-        }
-        None => {
-            if let Some(glyph) = read.glyphs[index] {
-                icons::draw(window, cx, glyph, slot, shade);
-            }
-        }
+    if !kit::lists::thumbs::paint_logo(window, cx, &terminal.logo, slot, shade)
+        && let Some(glyph) = read.glyphs[index]
+    {
+        icons::draw(window, cx, glyph, slot, shade);
     }
     let look = nr_terminal_look(terminal.activity);
     let dot = text(&look.dot);
