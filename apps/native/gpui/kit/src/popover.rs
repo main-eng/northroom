@@ -15,7 +15,7 @@ use gpui::{
     deferred, div, point, px,
 };
 use northroom_core::ffi::{NrMotion, NrRect};
-use northroom_core::menus::ffi::nr_menu_place;
+use northroom_core::menus::ffi::{nr_menu_fitted_height, nr_menu_place};
 
 /// Layer order, lowest first. Menus sit over notices and dialogs because a dialog's select opens
 /// a menu; tooltips sit over everything.
@@ -96,6 +96,26 @@ pub fn place(
             px(height - placed.origin_y as f32),
         ),
     }
+}
+
+/// The height, in whole points, that a scrolling popover `height` tall is drawn at when placed
+/// by `place`: whole when it fits in the window, else cut so it scrolls there
+/// (`nr_menu_fitted_height`).
+pub fn fitted_height(anchor: Bounds<Pixels>, height: f32, below: bool, window: &Window) -> f32 {
+    let view = window.viewport_size();
+    let (view_width, view_height) = (f64::from(view.width), f64::from(view.height));
+    let fitted = nr_menu_fitted_height(
+        up(anchor, view_height),
+        f64::from(height),
+        NrRect {
+            x: 0.0,
+            y: 0.0,
+            width: view_width,
+            height: view_height,
+        },
+        below,
+    );
+    fitted.floor() as f32
 }
 
 /// Converts `frame` (window points, y down) to a core rect with y up in a view `height` tall.

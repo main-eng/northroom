@@ -204,9 +204,14 @@ fn held_inside(
     scale: f64,
 ) -> (f64, f64) {
     let x = x.min(bounds.max_x() - width).max(bounds.x);
-    let y = (anchor.max_y() - height)
-        .max(bounds.y)
-        .min(bounds.max_y() - height);
+    let y = if height >= bounds.height - 2.0 * EDGE {
+        // As tall as the window allows (`fitted_height`): as far from its bottom as its top.
+        bounds.y + ((bounds.height - height) / 2.0).max(0.0)
+    } else {
+        (anchor.max_y() - height)
+            .max(bounds.y)
+            .min(bounds.max_y() - height)
+    };
     ((x * scale).round() / scale, (y * scale).round() / scale)
 }
 
@@ -227,6 +232,35 @@ pub fn place_left(
         x = anchor.max_x() + gap;
     }
     held_inside(x, anchor, width, height, bounds, scale)
+}
+
+/// How far a menu taller than the window stays from its top and bottom edges.
+const EDGE: f64 = 8.0;
+/// The least room under its control in which a hanging menu scrolls rather than moving up over
+/// the control: five rows and the menu's padding.
+const ROOM_UNDER_LEAST: f64 = 140.0;
+
+/// The height a menu `height` tall is drawn at when placed by `place` inside `bounds`: whole
+/// when it fits, else cut so its rows scroll, as a Mac cuts a menu at the screen's edge. One
+/// hanging `below` its control keeps to the room under it while that holds five rows; any
+/// other keeps `EDGE` from the top and bottom of `bounds`.
+pub fn fitted_height(anchor: Rect, height: f64, bounds: Rect, below: bool) -> f64 {
+    let whole = (bounds.height - 2.0 * EDGE).max(0.0);
+    let under = anchor.max_y() - bounds.y - EDGE;
+    let room = if below && under >= ROOM_UNDER_LEAST {
+        under
+    } else {
+        whole
+    };
+    height.min(room)
+}
+
+/// The scroll offset that shows the row from `top` to `bottom` (from the menu's top) in a menu
+/// drawn `height` tall over `content` and scrolled to `offset`: moved only as far as it takes,
+/// with the menu's padding kept in view beside its first and last rows.
+pub fn revealed(offset: f64, height: f64, content: f64, top: f64, bottom: f64) -> f64 {
+    use crate::menus::layout::INSET;
+    crate::scroll::route::reveal(offset, height, content, top - INSET, bottom + INSET)
 }
 
 /// Where a menu redrawn in another's place goes: its top-left corner (`left`, `top`) kept, and
@@ -457,6 +491,60 @@ mod tests {
                 placed.origin_y
             ),
             (400.0, 600.0, 0.0, 1.0, 100.0, 100.0)
+        );
+    }
+
+    #[test]
+    fn a_menu_taller_than_the_window_is_cut_to_scroll_inside_it() {
+        let pointer = Rect {
+            x: 400.0,
+            y: 400.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        assert_eq!(fitted_height(pointer, 300.0, WINDOW, false), 300.0, "fits");
+        let cut = fitted_height(pointer, 2000.0, WINDOW, false);
+        assert_eq!(cut, 784.0, "8 pt from the window's top and bottom");
+        let placed = place(pointer, 200.0, cut, WINDOW, 2.0, false, 2.0);
+        assert_eq!(placed.y, 58.0, "moved up whole into the window");
+    }
+
+    #[test]
+    fn a_menu_hanging_under_its_control_scrolls_there_while_five_rows_fit() {
+        // A switcher 36 pt below the window's top.
+        let switcher = Rect {
+            x: 186.0,
+            y: 814.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let cut = fitted_height(switcher, 2000.0, WINDOW, true);
+        assert_eq!(cut, 756.0);
+        let placed = place(switcher, 260.0, cut, WINDOW, 0.0, true, 2.0);
+        assert_eq!(placed.y + cut, 814.0, "its top stays under the switcher");
+        assert_eq!(fitted_height(switcher, 400.0, WINDOW, true), 400.0);
+        // Too little room under a control low in the window: it takes the window's height.
+        let low = Rect {
+            y: 150.0,
+            ..switcher
+        };
+        assert_eq!(fitted_height(low, 2000.0, WINDOW, true), 784.0);
+    }
+
+    #[test]
+    fn a_lit_row_out_of_sight_scrolls_just_into_view() {
+        assert_eq!(revealed(0.0, 200.0, 1000.0, 300.0, 324.0), 129.0, "below");
+        assert_eq!(revealed(500.0, 200.0, 1000.0, 100.0, 124.0), 95.0, "above");
+        assert_eq!(
+            revealed(129.0, 200.0, 1000.0, 200.0, 224.0),
+            129.0,
+            "in view"
+        );
+        assert_eq!(revealed(300.0, 200.0, 1000.0, 5.0, 29.0), 0.0, "the first");
+        assert_eq!(
+            revealed(0.0, 200.0, 1000.0, 971.0, 995.0),
+            800.0,
+            "the last"
         );
     }
 

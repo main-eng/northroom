@@ -12,7 +12,7 @@ use crate::core::{c, contains, rect};
 use crate::icons::{self, Glyph};
 use crate::menu_model::{Check, Entry, Kind, Menu};
 use crate::motion::{Move, Pose, number};
-use crate::popover::{Layer, place};
+use crate::popover::{Layer, fitted_height, place};
 use crate::theme::{Face, Token, color, mixed};
 use gpui::{
     App, Bounds, Context, DispatchPhase, Entity, FocusHandle, HitboxBehavior, Hsla, IntoElement,
@@ -26,7 +26,7 @@ use northroom_core::ffi::{
 use northroom_core::menus::ffi::{
     NrMenuIntent, NrMenuItem, NrMenuRow, NrMenuRowKind, NrMenuStyle, nr_menu_first_row,
     nr_menu_hover, nr_menu_key, nr_menu_layout, nr_menu_light, nr_menu_replacing_y,
-    nr_menu_stays_lit,
+    nr_menu_revealed, nr_menu_stays_lit,
 };
 use std::ffi::CString;
 use std::rc::Rc;
@@ -276,6 +276,28 @@ impl Panel {
         })
     }
 
+    /// Lights row `index` from the keys, scrolling just far enough to show it
+    /// (`nr_menu_revealed`).
+    fn light(&mut self, index: usize) {
+        self.lit = Some(index);
+        let frame = self.rows[index].place.frame;
+        let top = f64::from(frame.origin.y);
+        self.offset = nr_menu_revealed(
+            f64::from(self.offset),
+            f64::from(self.height),
+            f64::from(self.content_height),
+            top,
+            top + f64::from(frame.size.height),
+        ) as f32;
+    }
+
+    /// Whether any of `row` is inside the drawn height at the current scroll.
+    fn shows(&self, row: &Row) -> bool {
+        let frame = row.place.frame;
+        let top = frame.origin.y - px(self.offset);
+        top + frame.size.height > px(0.0) && top < px(self.height)
+    }
+
     /// The rows in the form `nr_menu_key` takes.
     fn key_rows(&self) -> Vec<NrMenuRow> {
         self.rows
@@ -407,14 +429,15 @@ impl Menus {
         window: &Window,
     ) {
         let laid = lay_out(&menu);
-        let placed = place(anchor, laid.width, laid.height, gap, below, window);
+        let height = fitted_height(anchor, laid.height, below, window);
+        let placed = place(anchor, laid.width, height, gap, below, window);
         self.opened += 1;
         self.panels.push(Panel {
             serial: self.opened,
             menu,
             rows: laid.rows,
             width: laid.width,
-            height: laid.height,
+            height,
             content_height: laid.content_height,
             at: placed.at,
             slide: placed.slide,
@@ -554,22 +577,27 @@ impl Menus {
         let laid = lay_out(&menu);
         let view_height = f64::from(window.viewport_size().height);
         let top = view_height - f64::from(old.at.y);
-        let bottom = nr_menu_replacing_y(top, f64::from(laid.height), 0.0);
+        let corner = Bounds {
+            origin: old.at,
+            size: size(px(0.0), px(0.0)),
+        };
+        let height = fitted_height(corner, laid.height, true, window);
+        let bottom = nr_menu_replacing_y(top, f64::from(height), 0.0);
         let rows = laid.rows.len();
         self.panels.push(Panel {
             serial: old.serial,
             menu,
             rows: laid.rows,
             width: laid.width,
-            height: laid.height,
+            height,
             content_height: laid.content_height,
-            at: point(old.at.x, px((view_height - bottom) as f32 - laid.height)),
+            at: point(old.at.x, px((view_height - bottom) as f32 - height)),
             slide: Point::default(),
             origin: Point::default(),
             motion: None,
             // A menu read again with fewer rows lights none past its end.
             lit: old.lit.filter(|&lit| lit < rows),
-            offset: old.offset.min((laid.content_height - laid.height).max(0.0)),
+            offset: old.offset.min((laid.content_height - height).max(0.0)),
             from_row: old.from_row,
             pointed: old.pointed,
             over_end: false,
@@ -701,7 +729,7 @@ impl Menus {
         let row = answer.row;
         match answer.intent {
             NrMenuIntent::CloseAll => self.close_all(window, cx),
-            NrMenuIntent::Light => self.panels[depth].lit = Some(row),
+            NrMenuIntent::Light => self.panels[depth].light(row),
             NrMenuIntent::OpenSubmenu => {
                 self.hover(Some(row), depth, false, window, cx);
                 if self.panels.len() > depth + 1 {
@@ -873,7 +901,9 @@ fn draw_panel_at(panel: &Panel, pose: Pose, window: &mut Window, cx: &mut App) {
     let clip = pose.rect(crate::core::inset(whole, 1.0, 1.0));
     window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
         for (index, row) in panel.rows.iter().enumerate() {
-            painter.draw_row(window, cx, index, row);
+            if panel.shows(row) {
+                painter.draw_row(window, cx, index, row);
+            }
         }
     });
 }

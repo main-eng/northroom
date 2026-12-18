@@ -2084,15 +2084,15 @@ pub extern "C" fn nr_menu_place(
     below: bool,
     scale: f64,
 ) -> NrMenuPlace {
-    use crate::menus::keys::Rect;
-    let rect = |rect: NrRect| Rect {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-    };
-    let placed =
-        crate::menus::keys::place(rect(anchor), width, height, rect(bounds), gap, below, scale);
+    let placed = crate::menus::keys::place(
+        keys_rect(anchor),
+        width,
+        height,
+        keys_rect(bounds),
+        gap,
+        below,
+        scale,
+    );
     NrMenuPlace {
         x: placed.x,
         y: placed.y,
@@ -2101,6 +2101,42 @@ pub extern "C" fn nr_menu_place(
         origin_x: placed.origin_x,
         origin_y: placed.origin_y,
     }
+}
+
+/// The height a menu `height` tall is drawn at when placed `nr_menu_place`'s way beside
+/// `anchor` inside `bounds`, or hanging `below` its control: whole when it fits, else cut so its
+/// rows scroll (`menus::keys::fitted_height`). Rectangles have y increasing upwards.
+#[no_mangle]
+pub extern "C" fn nr_menu_fitted_height(
+    anchor: NrRect,
+    height: f64,
+    bounds: NrRect,
+    below: bool,
+) -> f64 {
+    crate::menus::keys::fitted_height(keys_rect(anchor), height, keys_rect(bounds), below)
+}
+
+/// `rect` as the menu keys' placement reads it.
+fn keys_rect(rect: NrRect) -> crate::menus::keys::Rect {
+    crate::menus::keys::Rect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    }
+}
+
+/// The scroll offset that brings the row from `top` to `bottom` into a menu drawn `height` tall
+/// over `content` and scrolled to `offset` (`menus::keys::revealed`).
+#[no_mangle]
+pub extern "C" fn nr_menu_revealed(
+    offset: f64,
+    height: f64,
+    content: f64,
+    top: f64,
+    bottom: f64,
+) -> f64 {
+    crate::menus::keys::revealed(offset, height, content, top, bottom)
 }
 
 /// The lower edge of a menu redrawn in another's place, keeping its `top` and no lower than
