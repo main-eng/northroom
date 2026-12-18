@@ -60,6 +60,8 @@ enum Wants {
 struct Started {
     busy: bool,
     cancels: bool,
+    /// Started in a conversation the person has left: what it says no longer counts.
+    left: bool,
 }
 
 /// What a request of the bridge's asked for.
@@ -479,13 +481,13 @@ impl Client {
         let Some(session) = update.get("sessionId").and_then(Value::as_str) else {
             return Vec::new();
         };
-        if self.replaying {
+        if self.replaying || self.agents.get(session).is_some_and(|agent| agent.left) {
             return Vec::new();
         }
         let was = self.busy();
         let agent = self.agents.entry(session.to_owned()).or_insert(Started {
             busy: true,
-            cancels: false,
+            ..Started::default()
         });
         if let Some(can) = update.get("capabilities") {
             agent.cancels = can.get("cancel").is_some_and(Value::is_object);
@@ -569,13 +571,31 @@ impl Client {
         let (Some(method), Some(_), None) = (self.takes_up, &self.session, self.turn) else {
             return Vec::new();
         };
+        let mut outs = self.leave_agents();
         self.before = self.session.take();
         self.resumes = Some(session.to_owned());
         let params = json!({ "sessionId": session, "cwd": self.folder, "mcpServers": [] });
-        vec![
-            Out::Note(json!({ "earlier": { "session": session } })),
-            Out::Send(self.request(Asked::Earlier, method, params)),
-        ]
+        outs.push(Out::Note(json!({ "earlier": { "session": session } })));
+        outs.push(Out::Send(self.request(Asked::Earlier, method, params)));
+        outs
+    }
+
+    /// Leaves the agents the agent started in the conversation the person leaves: each at work
+    /// that can be stopped is told, what they asked is answered with no choice made, and none
+    /// holds the session at work any more, whatever it says after.
+    fn leave_agents(&mut self) -> Vec<Out> {
+        let was = self.agents_busy();
+        let mut outs = self.stop_agents();
+        for agent in self.agents.values_mut() {
+            *agent = Started {
+                left: true,
+                ..Started::default()
+            };
+        }
+        if was {
+            outs.push(Out::Report("activity=finished".to_owned()));
+        }
+        outs
     }
 
     /// The earlier conversation is the one open now; or it could not be taken up, which the
@@ -604,12 +624,12 @@ impl Client {
         let (Some(_), None) = (&self.session, self.turn) else {
             return Vec::new();
         };
+        let mut outs = self.leave_agents();
         self.before = self.session.take();
         let params = json!({ "cwd": self.folder, "mcpServers": [] });
-        vec![
-            Out::Note(json!({ "fresh": true })),
-            Out::Send(self.request(Asked::Fresh, "session/new", params)),
-        ]
+        outs.push(Out::Note(json!({ "fresh": true })));
+        outs.push(Out::Send(self.request(Asked::Fresh, "session/new", params)));
+        outs
     }
 
     /// The new conversation is the one open now; the one left is closed, when the agent
@@ -668,18 +688,21 @@ impl Client {
             let cancel = wire::notice("session/cancel", json!({ "sessionId": session }));
             outs.push(Out::Send(cancel));
         }
-        let stoppable: Vec<String> = self
+        outs.extend(self.stop_agents());
+        outs
+    }
+
+    /// Tells every agent the agent started that is at work and can be stopped to stop, and
+    /// answers each thing asked with no choice made.
+    fn stop_agents(&mut self) -> Vec<Out> {
+        let stoppable = self
             .agents
             .iter()
-            .filter(|(_, agent)| agent.busy && agent.cancels)
-            .map(|(session, _)| session.clone())
+            .filter(|(_, agent)| agent.busy && agent.cancels);
+        let cancels = stoppable.map(|(agent, _)| json!({ "sessionId": agent }));
+        let mut outs: Vec<Out> = cancels
+            .map(|params| Out::Send(wire::notice("session/cancel", params)))
             .collect();
-        for agent in stoppable {
-            outs.push(Out::Send(wire::notice(
-                "session/cancel",
-                json!({ "sessionId": agent }),
-            )));
-        }
         for (asked, wants, _) in std::mem::take(&mut self.asks) {
             outs.push(Out::Send(wire::result(&asked, unanswered(wants))));
         }

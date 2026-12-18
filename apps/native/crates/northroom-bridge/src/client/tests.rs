@@ -802,6 +802,41 @@ fn stopping_stops_the_agents_its_agent_started_and_one_is_stopped_alone() {
 }
 
 #[test]
+fn agents_at_work_in_a_conversation_cleared_are_stopped_and_hold_the_session_no_longer() {
+    let mut client = open();
+    client.say(words("Fan out"));
+    client.heard(&update(
+        json!({ "sessionUpdate": "subagent_update", "sessionId": "one",
+        "capabilities": { "cancel": {} }, "state": { "state": "running" } }),
+    ));
+    client.heard(&wire::request(
+        11,
+        "session/request_permission",
+        json!({ "sessionId": "one", "toolCall": { "toolCallId": "a", "title": "Fetch" } }),
+    ));
+    client.heard(&json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "end_turn" } }));
+    // Cleared while it works on: it is stopped, its question answered as not answered, and the
+    // session is done before the new conversation begins.
+    let outs = client.told(&Order::Fresh);
+    let [Out::Send(cancel), Out::Send(unanswered), Out::Report(done), Out::Note(_), Out::Send(new)] =
+        outs.as_slice()
+    else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], "one");
+    assert_eq!(unanswered["id"], 11);
+    assert_eq!(done, "activity=finished");
+    assert_eq!(new["method"], "session/new");
+    // Whatever it says after, it neither sets the session working nor is stopped again.
+    client.heard(&answer(new, json!({ "sessionId": "fresh" })));
+    assert!(client
+        .heard(&agent_stands("one", json!({ "state": "running" })))
+        .is_empty());
+    assert!(client.told(&Order::Stop).is_empty());
+}
+
+#[test]
 fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
     let (mut client, first) = Client::begin("/work", Some("before".to_owned()));
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
