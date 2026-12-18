@@ -5,13 +5,16 @@
 //!
 //! Also forwards the core's queued requests to `transport`.
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::mpsc::{Receiver, Sender, channel};
 use kit::nr::*;
-use std::sync::OnceLock;
+use northroom_core::Relock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-/// Asks the UI thread to draw again.
-static WAKE: OnceLock<UnboundedSender<()>> = OnceLock::new();
+/// A wake carries no data. The flags below and the core hold all pending work.
+/// futures reserves one slot per sender, so a single shared sender and no extra
+/// buffer keep exactly one wake pending, even during a burst of filesystem events.
+static WAKE: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
 /// A listed folder changed on disk; the tree relists before the next draw.
 static REFRESH: AtomicBool = AtomicBool::new(false);
 /// The core has news; its effects are taken on the next draw.
@@ -19,15 +22,15 @@ static WOKEN: AtomicBool = AtomicBool::new(false);
 
 fn wake() {
     if let Some(wake) = WAKE.get() {
-        let _ = wake.unbounded_send(());
+        let _ = wake.relock().try_send(());
     }
 }
 
 /// Installs the window wake-up (`kit::wake`) and registers it with the core. Wake-ups arrive on
 /// the returned receiver, which the app reads on the UI thread.
-pub fn start() -> UnboundedReceiver<()> {
-    let (sender, woken) = unbounded();
-    let _ = WAKE.set(sender);
+pub fn start() -> Receiver<()> {
+    let (sender, woken) = channel(0);
+    let _ = WAKE.set(Mutex::new(sender));
     kit::wake::install(wake);
     nr_transport_open(transport_woken);
     // Dictation (ADR-0022): whether this build can record, and how the window is drawn again
@@ -69,5 +72,27 @@ pub fn take_refresh() -> bool {
 pub fn pump_transport() {
     while let Some((id, request)) = transport_next() {
         crate::transport::send(id, request, transport_woken);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pending_redraw_also_delivers_later_news_and_then_rearms() {
+        let (sender, mut pending) = channel(0);
+        assert!(WAKE.set(Mutex::new(sender)).is_ok());
+        wake();
+        changed_on_disk();
+        transport_woken();
+        assert_eq!(pending.try_recv(), Ok(()));
+        assert!(pending.try_recv().is_err());
+        assert!(take_news());
+        assert!(take_refresh());
+        wake();
+        assert_eq!(pending.try_recv(), Ok(()));
+        assert!(!take_news());
+        assert!(!take_refresh());
     }
 }

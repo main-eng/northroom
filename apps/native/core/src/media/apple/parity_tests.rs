@@ -36,6 +36,28 @@ const PICTURE_SD: &str = "testsrc2=size=320x240:rate=30:duration=3";
 const PICTURE_PAL: &str = "testsrc2=size=720x576:rate=25:duration=3";
 const TWO_TONES: &str = "aevalsrc=0.4*sin(2*PI*(220+200*t)*t)|0.3*sin(2*PI*330*t+1):s=48000:d=4";
 
+const H264_WITH_SOUND: &[&str] = &[
+    "-f",
+    "lavfi",
+    "-i",
+    PICTURE,
+    "-f",
+    "lavfi",
+    "-i",
+    TWO_TONES,
+    "-c:v",
+    "libx264",
+    "-bf",
+    "3",
+    "-g",
+    "30",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-shortest",
+];
+
 fn ffmpeg() -> String {
     std::env::var("NR_FFMPEG").unwrap_or_else(|_| "/opt/homebrew/bin/ffmpeg".into())
 }
@@ -103,25 +125,13 @@ fn video_pairs(folder: &Path) -> Vec<Pair> {
             twin,
         });
     };
-    let h264 = [
-        &lavfi(PICTURE)[..],
-        &lavfi(TWO_TONES),
-        &[
-            "-c:v",
-            "libx264",
-            "-bf",
-            "3",
-            "-g",
-            "30",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-shortest",
-        ],
-    ]
-    .concat();
-    pair("H.264 + AAC (B-frames)", "h264.mkv", "h264.mp4", &h264, &[]);
+    pair(
+        "H.264 + AAC (B-frames)",
+        "h264.mkv",
+        "h264.mp4",
+        H264_WITH_SOUND,
+        &[],
+    );
     let ntsc = [
         &lavfi(PICTURE_NTSC)[..],
         &[
@@ -852,35 +862,11 @@ fn matroska_parity_audio_matches_the_platform_path() {
     // The H.264 file's sound, in a file with video and cues for the video only. Its twin is the
     // same encode into MP4 (a copy out of Matroska would lose the priming FFmpeg reads as the
     // codec delay).
-    let h264_twin = make(
-        &folder,
-        "h264-av.mp4",
-        &[
-            "-f",
-            "lavfi",
-            "-i",
-            PICTURE,
-            "-f",
-            "lavfi",
-            "-i",
-            TWO_TONES,
-            "-c:v",
-            "libx264",
-            "-bf",
-            "3",
-            "-g",
-            "30",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-shortest",
-        ],
-    );
+    // Use separate names so audio can run first, alone or alongside the video test.
     pairs.push(Pair {
         name: "AAC beside H.264",
-        matroska: folder.join("h264.mkv").to_string_lossy().into_owned(),
-        twin: h264_twin,
+        matroska: make(&folder, "h264-av.mkv", H264_WITH_SOUND),
+        twin: make(&folder, "h264-av.mp4", H264_WITH_SOUND),
     });
     pairs.push(Pair {
         name: "Opus written live",

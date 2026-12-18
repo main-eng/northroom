@@ -2293,6 +2293,8 @@ pub extern "C" fn nr_columns_refresh() {
             eprintln!("the drive did not refresh: {error}");
         }
     });
+    // Expanded folders can move while the window stays open.
+    watch_open_columns();
 }
 
 /// Fills `out` with the file filling the window. Returns false when none is open. The text is

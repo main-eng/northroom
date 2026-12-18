@@ -6,7 +6,7 @@ use crate::sessions::history::Reading;
 use crate::terminal::agent::Agent;
 use crate::Relock;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The most readings kept that nothing else holds. Past it those are let go, and read again
@@ -16,10 +16,17 @@ const KEPT: usize = 16;
 /// One conversation as far as it was read. Whoever reads its file holds the lock while it does.
 pub type Read = Arc<Mutex<Reading>>;
 
-/// Every conversation read so far, by its id.
+/// Conversation ids are local to the program and folder that store the log.
+#[derive(PartialEq, Eq, Hash)]
+enum Source {
+    Agent(Agent, PathBuf),
+    Bridge(PathBuf),
+}
+
+/// Every conversation read so far, by its source and id.
 #[derive(Default)]
 pub struct Readings {
-    read: Mutex<HashMap<String, Read>>,
+    read: Mutex<HashMap<(Source, String), Read>>,
 }
 
 impl Readings {
@@ -28,32 +35,41 @@ impl Readings {
     /// no history that can be read of it (`Reading::of`), which is asked again each time, since
     /// an agent writes a conversation's history only once something is said in it.
     pub fn reading(&self, agent: Agent, home: &Path, conversation: &str) -> Option<Read> {
-        let mut read = self.read.relock();
-        if let Some(reading) = read.get(conversation) {
-            return Some(Arc::clone(reading));
-        }
-        let reading = Arc::new(Mutex::new(Reading::of(agent, home, conversation)?));
-        if read.len() >= KEPT {
-            read.retain(|_, kept| Arc::strong_count(kept) > 1);
-        }
-        read.insert(conversation.to_owned(), Arc::clone(&reading));
-        Some(reading)
+        self.shared(Source::Agent(agent, home.to_owned()), conversation, || {
+            Reading::of(agent, home, conversation)
+        })
     }
 
     /// The reading of the log the app's bridge keeps of `conversation` in the folder it
     /// `keeps_in` (`Reading::bridged`): the one already begun, else a new one. `None` when
     /// the bridge keeps no log of it yet.
     pub fn bridged(&self, keeps_in: &Path, conversation: &str) -> Option<Read> {
-        let mut read = self.read.relock();
-        if let Some(reading) = read.get(conversation) {
+        self.shared(Source::Bridge(keeps_in.to_owned()), conversation, || {
+            Reading::bridged(keeps_in, conversation)
+        })
+    }
+
+    fn shared(
+        &self,
+        source: Source,
+        conversation: &str,
+        open: impl FnOnce() -> Option<Reading>,
+    ) -> Option<Read> {
+        let key = (source, conversation.to_owned());
+        if let Some(reading) = self.read.relock().get(&key) {
             return Some(Arc::clone(reading));
         }
-        let reading = Arc::new(Mutex::new(Reading::bridged(keeps_in, conversation)?));
+        // Finding an agent's log may search many folders. Other conversations need
+        // the lock in the meantime. If two callers find the log, share the first.
+        let reading = open()?;
+        let mut read = self.read.relock();
         if read.len() >= KEPT {
             read.retain(|_, kept| Arc::strong_count(kept) > 1);
         }
-        read.insert(conversation.to_owned(), Arc::clone(&reading));
-        Some(reading)
+        let shared = read
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(reading)));
+        Some(Arc::clone(shared))
     }
 }
 
@@ -91,6 +107,29 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &reading("two").expect("another")));
         assert!(reading("three").is_none());
         assert!(read.reading(Agent::Codex, home.path(), "four").is_none());
+    }
+
+    #[test]
+    fn matching_ids_in_different_histories_never_share_a_reading() {
+        let ids = ["same".to_owned()];
+        let first = home(&ids);
+        let second = home(&ids);
+        let read = Readings::default();
+        let agent = read
+            .reading(Agent::Claude, first.path(), "same")
+            .expect("history");
+        assert!(read.reading(Agent::Codex, first.path(), "same").is_none());
+        let other = read
+            .reading(Agent::Claude, second.path(), "same")
+            .expect("other history");
+        assert!(!Arc::ptr_eq(&agent, &other));
+        assert!(read.bridged(first.path(), "same").is_none());
+        let path = northroom_bridge::log::file(first.path(), "same");
+        let _log = northroom_bridge::log::Log::open(&path).expect("log");
+        let bridge = read.bridged(first.path(), "same").expect("bridge");
+        assert!(!Arc::ptr_eq(&agent, &bridge));
+        let again = read.bridged(first.path(), "same").expect("same bridge");
+        assert!(Arc::ptr_eq(&bridge, &again));
     }
 
     #[test]

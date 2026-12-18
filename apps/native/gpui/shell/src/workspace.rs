@@ -158,13 +158,13 @@ impl Workspace {
         all
     }
 
-    /// Syncs the screens with the core's tree and open file.
-    pub fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Returns whether the revision changed and all screens were reloaded.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if news::take_refresh() {
             nr_columns_refresh();
         }
         if !self.sync_onboarding(window, cx) {
-            return;
+            return false;
         }
         // A just-opened file the window can't show goes to its default app.
         let elsewhere = text(&nr_take_opened_elsewhere());
@@ -173,7 +173,7 @@ impl Workspace {
         }
         let revision = nr_columns_revision();
         if revision == self.drawn_revision {
-            return;
+            return false;
         }
         self.drawn_revision = revision;
         self.sync_settings(nr_shell_view().settings, window, cx);
@@ -185,6 +185,7 @@ impl Workspace {
         }
         self.bar.update(cx, |bar, cx| bar.reload(window, cx));
         cx.notify();
+        true
     }
 
     /// Shows onboarding over everything while no folder is open. Returns whether one is open.
@@ -251,11 +252,12 @@ impl Workspace {
         // A conversation an agent has just opened again shows in the session already in it.
         northroom_core::sessions::ffi::merge_reopened();
         effects::carry_out_left(self, window, cx);
-        self.sync(window, cx);
-        self.bar.update(cx, |bar, cx| bar.reload(window, cx));
-        // Sessions start, end and change what they need without the drive changing.
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.reload_sessions(cx));
+        if !self.sync(window, cx) {
+            // Sessions also change independently of the drive revision.
+            self.bar.update(cx, |bar, cx| bar.reload(window, cx));
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.reload_sessions(cx));
+        }
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
         // Refresh open menus, which the core rebuilds as sessions change state.

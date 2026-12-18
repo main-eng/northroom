@@ -22,7 +22,7 @@ mod updates;
 mod workspace;
 
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
+use futures::channel::mpsc::Receiver;
 use gpui::{
     App, AppContext, Bounds, TitlebarOptions, WindowAppearance, WindowBounds, WindowHandle,
     WindowOptions, point, px, size,
@@ -337,11 +337,7 @@ fn window_options(attendance: Attendance, size_wanted: &NrWindowSize, cx: &App) 
 }
 
 /// Handles each window wake-up for the life of the app.
-fn follow_news(
-    mut woken: UnboundedReceiver<()>,
-    handle: WindowHandle<workspace::Workspace>,
-    cx: &mut App,
-) {
+fn follow_news(mut woken: Receiver<()>, handle: WindowHandle<workspace::Workspace>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while woken.next().await.is_some() {
             // A loaded picture only needs a redraw; core news is taken in first.

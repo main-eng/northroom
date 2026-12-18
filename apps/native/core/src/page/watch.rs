@@ -14,22 +14,31 @@ use std::time::SystemTime;
 /// column and filling the tab), so each page has its own id.
 struct Page {
     id: u64,
-    file: PathBuf,
-    read: Vec<PathBuf>,
-    version: Option<SystemTime>,
+    file: WatchedFile,
+    read: Vec<WatchedFile>,
 }
 
-impl Page {
-    /// The latest change among the page's file and the files it read.
-    fn newest(&self) -> Option<SystemTime> {
-        std::iter::once(&self.file)
-            .chain(&self.read)
-            .filter_map(|file| {
-                std::fs::metadata(file)
-                    .and_then(|stat| stat.modified())
-                    .ok()
-            })
-            .max()
+/// Track each file separately. A newer page must not hide the removal or
+/// replacement of an older stylesheet, image or script.
+struct WatchedFile {
+    path: PathBuf,
+    version: Option<(SystemTime, u64)>,
+}
+
+impl WatchedFile {
+    fn new(path: PathBuf) -> Self {
+        let version = Self::version(&path);
+        Self { path, version }
+    }
+
+    fn version(path: &Path) -> Option<(SystemTime, u64)> {
+        let stat = std::fs::metadata(path).ok()?;
+        Some((stat.modified().ok()?, stat.len()))
+    }
+
+    fn changed(&mut self) -> bool {
+        let now = Self::version(&self.path);
+        std::mem::replace(&mut self.version, now) != now
     }
 }
 
@@ -49,14 +58,11 @@ impl Pages {
     /// Records a newly opened page of `file`, which has read nothing yet. Returns its id.
     pub fn open(&mut self, file: &Path) -> u64 {
         self.1 += 1;
-        let mut page = Page {
+        self.0.push(Page {
             id: self.1,
-            file: file.to_owned(),
+            file: WatchedFile::new(file.to_owned()),
             read: Vec::new(),
-            version: None,
-        };
-        page.version = page.newest();
-        self.0.push(page);
+        });
         self.1
     }
 
@@ -65,9 +71,12 @@ impl Pages {
         let Some(page) = self.0.iter_mut().find(|page| page.id == id) else {
             return;
         };
-        let folder = page.file.parent().unwrap_or(Path::new("")).to_owned();
-        page.read = served.iter().map(|name| folder.join(name)).collect();
-        page.version = page.newest();
+        page.file.version = WatchedFile::version(&page.file.path);
+        let folder = page.file.path.parent().unwrap_or(Path::new(""));
+        page.read = served
+            .iter()
+            .map(|name| WatchedFile::new(folder.join(name)))
+            .collect();
     }
 
     /// Whether a file page `id` read changed since it loaded. Each change is reported once; the
@@ -76,12 +85,12 @@ impl Pages {
         let Some(page) = self.0.iter_mut().find(|page| page.id == id) else {
             return false;
         };
-        let now = page.newest();
-        if now == page.version {
-            return false;
+        let mut changed = page.file.changed();
+        // Update every baseline even when several files changed together.
+        for file in &mut page.read {
+            changed |= file.changed();
         }
-        page.version = now;
-        true
+        changed
     }
 
     /// Forgets page `id`. Closing the last page also drops the database folders.
@@ -115,7 +124,7 @@ impl Pages {
             .0
             .iter()
             .flat_map(|page| std::iter::once(&page.file).chain(&page.read))
-            .filter_map(|file| file.parent());
+            .filter_map(|file| file.path.parent());
         for folder in read.chain(self.2.folders.iter().map(PathBuf::as_path)) {
             if !folders.iter().any(|known| known == folder) {
                 folders.push(folder.to_owned());
@@ -189,6 +198,33 @@ mod tests {
         assert!(pages.changed(again));
         pages.close(again);
         assert!(pages.folders().is_empty());
+    }
+
+    #[test]
+    fn a_newer_page_does_not_hide_changes_to_older_assets() {
+        let folder = tempfile::tempdir().expect("folder");
+        let page = folder.path().join("index.html");
+        let style = folder.path().join("style.css");
+        std::fs::write(&page, "<p>hi</p>").expect("page");
+        std::fs::write(&style, "p {}").expect("style");
+        touch(&page, 3_000);
+        touch(&style, 1_000);
+        let mut pages = Pages::default();
+        let id = pages.open(&page);
+        pages.loaded(id, &["style.css".to_owned()]);
+        touch(&style, 2_000);
+        assert!(pages.changed(id));
+        std::fs::remove_file(&style).expect("remove");
+        assert!(pages.changed(id));
+        assert!(!pages.changed(id));
+        std::fs::write(&style, "p { color: red }").expect("restore");
+        touch(&style, 2_000);
+        touch(&page, 4_000);
+        assert!(pages.changed(id));
+        assert!(!pages.changed(id), "one reload for both files");
+        std::fs::write(&style, "p {}").expect("shorter");
+        touch(&style, 2_000);
+        assert!(pages.changed(id), "size changed at the same timestamp");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use crate::list::row_pointer::{Chosen, Mode, Selected};
 use crate::strings::Message;
 use crate::workspace::{DriveError, DriveResult, Entry, EntryKind, Location, Trashed, Workspace};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -358,7 +359,10 @@ pub struct Columns {
     away: std::collections::HashMap<Option<String>, (Vec<Tab>, usize)>,
     /// The shown space's folder as listed, or the drive's own with no space: the top of the
     /// tree, the same in every tab.
-    top: Vec<Entry>,
+    top: Arc<[Entry]>,
+    /// Like the top, expanded folders keep their listing across tab and selection changes.
+    /// Refresh replaces these together, before tabs look up any renamed files.
+    children: std::collections::HashMap<String, Arc<[Entry]>>,
     /// The folders opened in place in the tree, by id.
     expanded: std::collections::HashSet<String>,
     /// The tree's rows as the shell last showed them, what is chosen among them, and the
@@ -404,7 +408,8 @@ impl Columns {
             space: None,
             space_name: None,
             away: std::collections::HashMap::new(),
-            top: Vec::new(),
+            top: Arc::default(),
+            children: Default::default(),
             expanded: std::collections::HashSet::new(),
             shown: Vec::new(),
             chosen: Chosen::default(),
@@ -430,7 +435,8 @@ impl Columns {
                 columns.space = None;
                 columns.workspace.all_contents(&Location::ROOT)?
             }
-        };
+        }
+        .into();
         // The tabs open at the last quit come back; with none, the drive's root opens.
         let kept: Option<KeptTabs> =
             std::fs::read_to_string(columns.workspace.metadata_directory().join(TABS_FILE))
@@ -664,14 +670,8 @@ impl Columns {
     /// (a hidden file), or it is a folder, which only the tree shows.
     fn opened_of(&mut self, id: &str) -> Option<Opened> {
         let folder = self.workspace.place_of(id).ok()?.folder;
-        let entry = self.entry_in(&folder, id).ok()??;
+        let entry = self.workspace.entry_in(&folder, id).ok()??;
         (!entry.kind.holds_files()).then(|| Opened::of(entry))
-    }
-
-    /// The file `id` as `parent` lists it.
-    fn entry_in(&mut self, parent: &Location, id: &str) -> DriveResult<Option<Entry>> {
-        let listed = self.workspace.all_contents(parent)?;
-        Ok(listed.into_iter().find(|entry| entry.id == id))
     }
 
     /// Shows the file or the session `id` in the active tab. One that has gone leaves the tab
@@ -807,7 +807,8 @@ impl Columns {
             .insert(self.space.take(), (left, std::mem::take(&mut self.active)));
         self.space = to.folder_id;
         self.name_space();
-        self.top = top;
+        self.top = top.into();
+        self.children.clear();
         self.scope = None;
         if let Some((tabs, active)) = self.away.remove(&self.space) {
             self.tabs = tabs;
@@ -841,15 +842,12 @@ impl Columns {
     fn push_list_rows(
         &mut self,
         rows: &mut Vec<ListRow>,
-        entries: Vec<Entry>,
+        entries: Arc<[Entry]>,
         parent: &Location,
         depth: u32,
     ) {
-        for entry in entries {
+        for entry in entries.iter() {
             let expanded = entry.kind.holds_files() && self.expanded.contains(&entry.id);
-            let inside = Location {
-                folder_id: Some(entry.id.clone()),
-            };
             rows.push(ListRow {
                 icon: self.workspace.icon(&entry.id, entry.kind.holds_files()),
                 depth,
@@ -861,7 +859,10 @@ impl Columns {
             if !expanded {
                 continue;
             }
-            let placeholder = match self.workspace.all_contents(&inside) {
+            let inside = Location {
+                folder_id: Some(entry.id.clone()),
+            };
+            let placeholder = match self.children_of(&inside) {
                 Ok(children) if children.is_empty() => Some(Placeholder::Empty),
                 Ok(children) => {
                     self.push_list_rows(rows, children, &inside, depth + 1);
@@ -872,7 +873,7 @@ impl Columns {
             if let Some(placeholder) = placeholder {
                 rows.push(ListRow {
                     icon: None,
-                    entry,
+                    entry: entry.clone(),
                     depth: depth + 1,
                     expanded: false,
                     parent: inside,
@@ -882,11 +883,23 @@ impl Columns {
         }
     }
 
+    fn children_of(&mut self, inside: &Location) -> DriveResult<Arc<[Entry]>> {
+        let Some(id) = inside.folder_id.as_ref() else {
+            return Ok(self.top.clone());
+        };
+        if let Some(children) = self.children.get(id) {
+            return Ok(children.clone());
+        }
+        let children: Arc<[Entry]> = self.workspace.all_contents(inside)?.into();
+        self.children.insert(id.clone(), children.clone());
+        Ok(children)
+    }
+
     /// Opens the file `id` listed in `parent`, as Return or a double click on its row does: a
     /// folder opens in place, or closes; a file shows beside the tree, unless the window cannot
     /// show it, when it opens in its own application and the tab stays as it was.
     pub fn open_in(&mut self, parent: &Location, id: &str) -> DriveResult<()> {
-        let Some(entry) = self.entry_in(parent, id)? else {
+        let Some(entry) = self.workspace.entry_in(parent, id)? else {
             return Ok(());
         };
         if entry.kind.holds_files() {
@@ -908,7 +921,10 @@ impl Columns {
 
     /// Opens a folder in place in the tree, or closes it.
     pub fn toggle_expanded(&mut self, id: &str) {
-        if !self.expanded.remove(id) {
+        if self.expanded.remove(id) {
+            // Descendants can change while their parent is closed.
+            self.children.clear();
+        } else {
             self.expanded.insert(id.to_owned());
         }
         self.revision += 1;
@@ -924,6 +940,8 @@ impl Columns {
     /// open too. Handles paths other programs and agents ask the app to open
     /// (`open -a Northroom <path>`). Refused when `path` is outside the drive.
     pub fn go_to_path(&mut self, path: &std::path::Path) -> DriveResult<()> {
+        // An external open can arrive before the file watcher.
+        self.children.clear();
         if path.is_dir() {
             let folder = self.workspace.location_at(path)?;
             let folders = self.workspace.path(&folder)?;
@@ -1499,7 +1517,7 @@ impl Columns {
     fn refresh_and_select(&mut self, folder: &Location, id: &str) -> DriveResult<()> {
         self.refresh()?;
         self.expanded.extend(folder.folder_id.clone());
-        match self.entry_in(folder, id)? {
+        match self.workspace.entry_in(folder, id)? {
             Some(entry) if !entry.kind.holds_files() => self.show_opened(Opened::of(entry)),
             _ => {
                 self.chosen = Chosen {
@@ -1808,7 +1826,7 @@ impl Columns {
     /// folder does not list it (a hidden file).
     fn listed(&mut self, id: &str) -> Option<(Location, Entry)> {
         let folder = self.workspace.place_of(id).ok()?.folder;
-        let entry = self.entry_in(&folder, id).ok()??;
+        let entry = self.workspace.entry_in(&folder, id).ok()??;
         Some((folder, entry))
     }
 
@@ -1966,7 +1984,7 @@ impl Columns {
             return Ok(());
         };
         let (anchor, focus) = (self.chosen.anchor.clone(), self.chosen.focus.clone());
-        if let Some(entry) = self.entry_in(&parent, &id)?.filter(is_readable) {
+        if let Some(entry) = self.workspace.entry_in(&parent, &id)?.filter(is_readable) {
             self.show_opened(Opened::of(entry));
             // The row the next range grows from is the one the press or key left it at.
             (self.chosen.anchor, self.chosen.focus) = (anchor, focus);
@@ -2126,7 +2144,7 @@ impl Columns {
     /// shows.
     pub fn refresh(&mut self) -> DriveResult<()> {
         match self.workspace.all_contents(&self.root()) {
-            Ok(top) => self.top = top,
+            Ok(top) => self.top = top.into(),
             // The shown space's folder has gone: the whole drive is shown.
             Err(_) if self.space.is_some() => {
                 return self.show_space(None).and_then(|()| self.refresh())
@@ -2134,6 +2152,7 @@ impl Columns {
             Err(_) => {}
         }
         self.name_space();
+        self.children.clear();
         self.list_rows();
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
@@ -3982,6 +4001,35 @@ mod tests {
         columns.refresh().expect("refresh");
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         assert_eq!(chosen_titles(&columns), ["AGENTS"]);
+    }
+
+    #[test]
+    fn expanded_folders_follow_refresh_reopening_and_an_external_open() {
+        let (root, _metadata, mut columns) = columns();
+        let films = root.path().join("Films");
+        let shots = films.join("Shots");
+        toggle(&mut columns, "Films");
+        toggle(&mut columns, "Shots");
+        assert!(listed(&mut columns).contains(&"Empty folder".into()));
+
+        let file = shots.join("take.txt");
+        fs::write(&file, "one").expect("new file");
+        columns.refresh().expect("refresh");
+        press(&mut columns, "take.txt");
+        assert_eq!(opened_title(&columns), Some("take.txt"));
+
+        toggle(&mut columns, "Films");
+        fs::write(shots.join("two.txt"), "two").expect("new file");
+        toggle(&mut columns, "Films");
+        assert!(listed(&mut columns).contains(&"two.txt".into()));
+
+        let latest = shots.join("three.txt");
+        fs::write(&latest, "three").expect("new file");
+        columns
+            .go_to_path(&latest)
+            .expect("open before watch event");
+        assert!(listed(&mut columns).contains(&"three.txt".into()));
+        assert_eq!(opened_title(&columns), Some("three.txt"));
     }
 
     #[test]

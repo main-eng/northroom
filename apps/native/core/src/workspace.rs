@@ -7,7 +7,7 @@
 
 use crate::strings::{key, Key, Message};
 use crate::threads::{each_on_threads, Spread};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -1713,14 +1713,23 @@ impl Workspace {
     /// The record for `path`: the one this run assigned, the same file's record from before a
     /// rename, or a new one for an unseen file.
     fn remember(&mut self, path: &Path) -> Result<Record, io::Error> {
+        self.remember_in(path, &mut None)
+    }
+
+    /// Share the check for renamed siblings across one directory listing. Only a save over
+    /// an existing path needs it. Never reuse the result for a later listing.
+    fn remember_in(
+        &mut self,
+        path: &Path,
+        siblings: &mut Option<HashSet<(String, String)>>,
+    ) -> Result<Record, io::Error> {
         let stat = fs::symlink_metadata(path)?;
         let (device, inode) = crate::drive::file_stat::identity(path, &stat);
         let previous = self
             .ids_by_path
             .get(path)
-            .and_then(|id| self.records.get(id))
-            .cloned();
-        if let Some(previous) = &previous {
+            .and_then(|id| self.records.get(id));
+        if let Some(previous) = previous {
             if previous.device == device && previous.inode == inode {
                 return Ok(previous.clone());
             }
@@ -1728,7 +1737,7 @@ impl Workspace {
             // and agents do: it is the same listed file and keeps its id, so the tab that
             // shows it stays. A file still in the folder under another name was renamed, and
             // the id is its own.
-            if !stat.is_dir() && !self.still_beside(previous) {
+            if !stat.is_dir() && !Self::still_beside(previous, siblings) {
                 let saved = Record {
                     device,
                     inode,
@@ -1737,7 +1746,8 @@ impl Workspace {
                 self.records.insert(saved.id.clone(), saved.clone());
                 return Ok(saved);
             }
-            self.records.remove(&previous.id);
+            let id = previous.id.clone();
+            self.records.remove(&id);
         }
         let record = match self.renamed(&device, &inode) {
             Some(mut renamed) => {
@@ -1760,23 +1770,27 @@ impl Workspace {
 
     /// Whether the file `record` was listed as is still in its folder under another name. Read
     /// only when a path is found holding a different file, which is seldom.
-    fn still_beside(&self, record: &Record) -> bool {
+    fn still_beside(record: &Record, siblings: &mut Option<HashSet<(String, String)>>) -> bool {
         if record.device.is_empty() || record.inode.is_empty() {
             return false;
         }
         let Some(folder) = record.path.parent() else {
             return false;
         };
-        let Ok(listed) = fs::read_dir(folder) else {
-            return false;
-        };
-        listed.filter_map(Result::ok).any(|entry| {
-            let path = entry.path();
-            fs::symlink_metadata(&path).is_ok_and(|stat| {
-                let (device, inode) = crate::drive::file_stat::identity(&path, &stat);
-                device == record.device && inode == record.inode
-            })
-        })
+        // Include hidden names too. A file moved to a hidden name is still a rename.
+        let identities = siblings.get_or_insert_with(|| {
+            fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let stat = fs::symlink_metadata(&path).ok()?;
+                    Some(crate::drive::file_stat::identity(&path, &stat))
+                })
+                .collect()
+        });
+        identities.contains(&(record.device.clone(), record.inode.clone()))
     }
 
     /// The record for this identity when its known path no longer holds it, meaning the file
@@ -1997,6 +2011,31 @@ impl Workspace {
         })
     }
 
+    /// One listed child, with fresh details. When its identity or parent has changed,
+    /// let a listing reconcile renames, replacements and links as usual.
+    pub(crate) fn entry_in(&mut self, parent: &Location, id: &str) -> DriveResult<Option<Entry>> {
+        let directory = self.require_directory(parent)?;
+        if let Ok(record) = self.listed_record(id) {
+            if record.path.parent() == Some(directory.as_path()) {
+                let name = record
+                    .path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                if !is_name_listed(&directory, &name, self.hidden_shown) {
+                    return Ok(None);
+                }
+                return match self.read_entry(&record) {
+                    Ok(entry) => Ok(Some(entry)),
+                    Err(cause) if is_skippable(&cause) => Ok(None),
+                    Err(cause) => Err(io_error("read", &record.path, &cause)),
+                };
+            }
+        }
+        let entries = self.all_contents(parent)?;
+        Ok(entries.into_iter().find(|entry| entry.id == id))
+    }
+
     /// The contents of `location` in name order, from a single read of the folder.
     pub fn all_contents(&mut self, location: &Location) -> DriveResult<Vec<Entry>> {
         let directory = self.require_directory(location)?;
@@ -2011,9 +2050,10 @@ impl Workspace {
         // Assign records first, in order, since only this changes known ids. Then read each
         // file's details, which hit the disk and platform readers once per file, in parallel.
         let mut records = Vec::with_capacity(names.len());
+        let mut siblings = None;
         for name in &names {
             let path = directory.join(name);
-            match self.remember(&path) {
+            match self.remember_in(&path, &mut siblings) {
                 Ok(record) => records.push(record),
                 Err(cause) if is_skippable(&cause) => {}
                 Err(cause) => return Err(io_error("read", &path, &cause)),
@@ -2461,6 +2501,69 @@ mod tests {
                 "shop.sqlite-wal"
             ]
         );
+    }
+
+    #[test]
+    fn one_entry_obeys_the_listing_and_follows_changes_before_a_refresh() {
+        let (root, _metadata, mut workspace) = drive();
+        let notes = root.path().join("notes.txt");
+        let id = workspace.id_at(&notes).expect("notes");
+        let hidden = workspace
+            .id_at(&root.path().join(".hidden"))
+            .expect("hidden");
+        let other = workspace
+            .location_at(&root.path().join("Northroom"))
+            .expect("folder");
+        assert!(workspace
+            .entry_in(&other, &id)
+            .expect("other folder")
+            .is_none());
+        assert!(workspace
+            .entry_in(&Location::ROOT, &hidden)
+            .expect("hidden")
+            .is_none());
+        workspace.set_hidden_shown(true);
+        assert!(workspace
+            .entry_in(&Location::ROOT, &hidden)
+            .expect("shown")
+            .is_some());
+
+        fs::write(&notes, "updated").expect("write");
+        let entry = workspace
+            .entry_in(&Location::ROOT, &id)
+            .expect("read")
+            .expect("notes");
+        assert_eq!(entry.size_bytes, Some(7));
+        let moved = root.path().join("new.md");
+        fs::rename(&notes, &moved).expect("rename");
+        let entry = workspace
+            .entry_in(&Location::ROOT, &id)
+            .expect("read")
+            .expect("page");
+        assert_eq!(entry.kind, EntryKind::Page);
+        assert_eq!(entry.title, "new");
+        fs::remove_file(&moved).expect("remove");
+        assert!(workspace
+            .entry_in(&Location::ROOT, &id)
+            .expect("gone")
+            .is_none());
+    }
+
+    #[test]
+    fn a_batch_of_saves_distinguishes_a_file_moved_to_a_hidden_name() {
+        let (root, _metadata, mut workspace) = drive();
+        let path = |name: &str| root.path().join(name);
+        fs::write(path("a.txt"), "a").expect("first");
+        let first = workspace.id_at(&path("a.txt")).expect("a");
+        let notes = workspace.id_at(&path("notes.txt")).expect("notes");
+        fs::write(path("staged"), "saved").expect("staged");
+        fs::rename(path("notes.txt"), path(".backup")).expect("move aside");
+        fs::write(path("notes.txt"), "other").expect("new notes");
+        fs::rename(path("staged"), path("a.txt")).expect("save");
+        let files = workspace.all_contents(&Location::ROOT).expect("list");
+        let listed = |name: &str| &files.iter().find(|e| e.title == name).expect("file").id;
+        assert_eq!(listed("a.txt"), &first);
+        assert_ne!(listed("notes.txt"), &notes);
     }
 
     #[test]

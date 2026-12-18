@@ -2,11 +2,12 @@
 //! terminal, another app) show up without a refresh.
 
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 pub struct FolderWatch {
     watcher: RecommendedWatcher,
-    watched: Vec<PathBuf>,
+    watched: BTreeSet<PathBuf>,
 }
 
 impl FolderWatch {
@@ -21,21 +22,28 @@ impl FolderWatch {
         })?;
         Ok(Self {
             watcher,
-            watched: Vec::new(),
+            watched: BTreeSet::new(),
         })
     }
 
     /// Watches exactly `folders`, non-recursively.
     pub fn watch(&mut self, folders: &[PathBuf]) {
-        for gone in self.watched.iter().filter(|path| !folders.contains(path)) {
+        let wanted: BTreeSet<_> = folders.iter().cloned().collect();
+        for gone in self.watched.difference(&wanted) {
             let _ = self.watcher.unwatch(gone);
         }
-        for added in folders.iter().filter(|path| !self.watched.contains(path)) {
-            let _ = self
-                .watcher
-                .watch(Path::new(added), RecursiveMode::NonRecursive);
-        }
-        self.watched = folders.to_vec();
+        // A folder can disappear between listing and watching. Retry it on the next
+        // update instead of treating a failed registration as an active watch.
+        self.watched = wanted
+            .into_iter()
+            .filter(|path| {
+                self.watched.contains(path)
+                    || self
+                        .watcher
+                        .watch(path, RecursiveMode::NonRecursive)
+                        .is_ok()
+            })
+            .collect();
     }
 }
 

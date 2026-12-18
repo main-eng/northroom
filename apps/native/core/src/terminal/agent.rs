@@ -15,7 +15,7 @@ const INTERPRETERS: [&str; 7] = ["node", "bun", "deno", "python3", "python", "sh
 /// Extensions a script name may add to the agent's name.
 const SCRIPT_ENDINGS: [&str; 3] = [".js", ".mjs", ".cjs"];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     Claude,
     Codex,

@@ -6,11 +6,9 @@ The Rust core and the GPUI shell for Mac, Windows and Linux (ADR-0001).
 core/      every rule, state, layout and word, behind a typed boundary
 gpui/      shell/ (the app, its icon and entitlements), kit/ (components),
            webhost/ (live HTML pages and 3D stills), mac-tools/ (helpers for the checks)
-crates/    libraries only the core uses: northroom-media, northroom-link (a paired phone's
-           connection, ADR-0016) and northroom-keeper, which is also the small program that
-           holds a session's shell while the app is away (ADR-0017); and northroom-host, the
-           program that is the core with no window, for a machine reached through SSH
-           (ADR-0019)
+crates/    northroom-media for GPU frames and colour, northroom-link for paired devices,
+           northroom-keeper for persistent terminals, northroom-bridge for agent sessions,
+           northroom-host for headless access and northroom-scribe for local dictation
 scripts/   build, package, release and checks
 ```
 
@@ -45,6 +43,20 @@ and that the reply uses the new effort. The Cursor check (`agent`) verifies that
 `/review` reaches the terminal program. The script prints the location of the
 screenshots and logs. Run the checks under `xvfb-run` on a headless Linux desktop
 with a 1600 × 1000 display. Live sign-in and model access need separate checks.
+
+## Measuring the sidebar
+
+Run this opt-in measurement from `apps/native` on an otherwise idle machine.
+
+```sh
+scripts/with-build-lock.sh cargo test --release --locked --manifest-path core/Cargo.toml --test sidebar_timing -- --ignored --nocapture
+```
+
+It makes 2,000 temporary files in one expanded folder. It times 20 selections, five
+refreshes with row reconstruction and a refresh after replacing 40 files. It checks the
+open file and the saved files’ identities. File creation, the saves themselves, GPUI layout
+and painting are outside the timings. Compare medians across several runs on the same
+filesystem. The test has no clock-based pass threshold.
 
 ## Debugging
 

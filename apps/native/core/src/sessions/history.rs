@@ -76,24 +76,29 @@ pub fn windowed(parts: &[Part], window: Which) -> (usize, &[Part]) {
     let count = window.count.clamp(1, PARTS_MOST);
     if let Some(from) = window.from {
         let start = from.min(parts.len());
-        let mut end = start.saturating_add(count).min(parts.len());
-        while end - start > 1 && weight(&parts[start..end]) > ANSWER_MOST_BYTES {
-            end -= 1;
-        }
-        return (start, &parts[start..end]);
+        let take = fitting(parts[start..].iter().take(count));
+        return (start, &parts[start..start + take]);
     }
     let end = window
         .before
         .map_or(parts.len(), |before| before.min(parts.len()));
-    let mut start = end.saturating_sub(count);
-    while end - start > 1 && weight(&parts[start..end]) > ANSWER_MOST_BYTES {
-        start += 1;
-    }
+    let start = end - fitting(parts[..end].iter().rev().take(count));
     (start, &parts[start..end])
 }
 
-fn weight(parts: &[Part]) -> usize {
-    parts.iter().map(Part::weight).sum()
+/// Count from the requested end, weighing each part at most once. Always return
+/// the first available part so a device can advance past an oversized message.
+fn fitting<'a>(parts: impl Iterator<Item = &'a Part>) -> usize {
+    let mut bytes = 0;
+    let mut count = 0;
+    for part in parts {
+        bytes += part.weight();
+        if count > 0 && bytes > ANSWER_MOST_BYTES {
+            break;
+        }
+        count += 1;
+    }
+    count
 }
 
 /// A command of the agent's own that the person calls by its name, as the agent lists it:
@@ -327,7 +332,13 @@ impl Reading {
         let Ok(mut file) = fs::File::open(&self.path) else {
             return;
         };
-        let length = file.metadata().map_or(0, |details| details.len());
+        let Ok(details) = file.metadata() else {
+            return;
+        };
+        let length = details.len();
+        if length == self.read {
+            return;
+        }
         if length < self.read {
             self.read = 0;
             self.held = Held::default();
@@ -893,6 +904,28 @@ mod tests {
         assert_eq!(window(None, Some(99), 4), (10, 0));
         assert_eq!(window(Some(99), None, 0), (9, 1));
         assert_eq!(window(None, None, 5000), (0, 10));
+    }
+
+    #[test]
+    fn a_window_fits_from_either_end_and_makes_progress_past_a_large_part() {
+        let parts = [
+            you("x"),
+            said_part(&"a".repeat(ANSWER_MOST_BYTES - 1)),
+            you("y"),
+        ];
+        let newest = Which {
+            count: 3,
+            ..Which::default()
+        };
+        let first = Which {
+            from: Some(0),
+            ..newest
+        };
+        assert_eq!(windowed(&parts, first), (0, &parts[..2]));
+        assert_eq!(windowed(&parts, newest), (1, &parts[1..]));
+        let large = [said_part(&"a".repeat(ANSWER_MOST_BYTES + 1)), you("x")];
+        assert_eq!(windowed(&large, first), (0, &large[..1]));
+        assert_eq!(windowed(&large, newest), (1, &large[1..]));
     }
 
     #[test]
