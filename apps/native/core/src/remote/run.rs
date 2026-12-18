@@ -473,7 +473,15 @@ impl Desk for AppDesk {
             }
             let all = reading.log(sub).parts();
             let (from, parts) = crate::sessions::history::windowed(all, window);
-            (!all.is_empty()).then(|| Said {
+            // A conversation cleared, or another taken up in its place, is another for the
+            // device, which lets go of the one it holds; and it is what shows, empty or not,
+            // since what the agent's report said last is of the one left.
+            let replaced = reading.replaced();
+            let conversation = match replaced {
+                0 => conversation,
+                _ => format!("{conversation}#{replaced}"),
+            };
+            (!all.is_empty() || replaced > 0).then(|| Said {
                 conversation,
                 from,
                 total: all.len(),

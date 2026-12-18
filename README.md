@@ -53,9 +53,10 @@ choose a row. Return selects it, Tab fills in the command, and Escape dismisses 
 If a command asks for input, add your words and press Return to send. Choose a setting such
 as `/model` to see and change its value.
 
-Use `/attach` to add files and `/clear` to start a fresh conversation while keeping the old
-messages in view. When the agent provides its own command with either name, that command
-takes precedence. Use `/resume` to choose an earlier conversation when the agent lists them.
+Use `/attach` to add files and `/clear` to start a fresh conversation on an empty screen.
+When the agent provides its own command with either name, that command takes precedence. Use
+`/resume` to choose an earlier conversation when the agent lists them; the screen then shows
+that conversation alone. The conversation you leave is listed under `/resume`.
 
 When the agent starts agents of its own, they show where it started them, a row each with what
 the agent is doing or what it did. Press a row to read that agent's log: what it was told, its

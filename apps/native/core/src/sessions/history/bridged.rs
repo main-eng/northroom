@@ -9,7 +9,7 @@ mod agents;
 mod asked;
 mod steps;
 
-use super::{did, Command, Earlier, Held, Log, Part, Setting, Value as Offered};
+use super::{did, Command, Earlier, Held, Leaving, Log, Part, Setting, Value as Offered};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
@@ -19,8 +19,10 @@ use serde_json::Value;
 /// The notice an agent takes a request back by (`northroom_bridge::client::WITHDRAWN`, which
 /// only a system with a bridge has).
 const WITHDRAWN: &str = "$/cancel_request";
-/// The requests an agent takes up an earlier conversation by.
+/// The requests an agent takes up an earlier conversation by, and the one it begins a new one
+/// by.
 const TAKES_UP: [&str; 2] = ["session/load", "session/resume"];
+const BEGINS: &str = "session/new";
 /// The most earlier conversations kept to offer.
 const EARLIER_MOST: usize = 50;
 /// How full of a hundred the agent's context is when the conversation says so: at each of
@@ -62,19 +64,41 @@ fn sent_by_bridge(sent: &Value, held: &mut Held) {
         // A turn begins: what the agent lists as to do, and thinks, is this turn's.
         (held.log.plans, held.log.thinks) = (None, None);
         if let Some(text) = prompted(sent) {
-            held.log.parts.push(Part::You { text });
+            said(text, held);
         }
-    } else if method.is_some_and(|method| TAKES_UP.contains(&method)) {
-        // The request an earlier conversation is said again for, once it was noted.
-        if held.again == Some(Value::Null) {
-            held.again = sent.get("id").cloned();
-        }
+    } else if let Some(opens) =
+        method.filter(|method| TAKES_UP.contains(method) || *method == BEGINS)
+    {
+        opening(opens, sent.get("id"), held);
     } else if method.is_none() {
         settle(held, sent.get("id"));
         if let Some(text) = asked::answered(sent) {
             held.log.parts.push(Part::You { text });
         }
     }
+}
+
+/// The bridge asks the agent to open a conversation by `method`, as request `id`: an earlier
+/// one, which it says again when it loads it, or a new one.
+fn opening(method: &str, id: Option<&Value>, held: &mut Held) {
+    let id = id.cloned().unwrap_or(Value::Null);
+    // The request an earlier conversation is said again for, once it was noted.
+    if held.again == Some(Value::Null) && method != BEGINS {
+        held.again = Some(id.clone());
+    }
+    // The request that opens the conversation the person went to.
+    if let Some(leaving) = held.leaving.as_mut().filter(|left| left.request.is_null()) {
+        (leaving.request, leaving.begun) = (id, method == BEGINS);
+    }
+}
+
+/// The person said `text`. While the agent has yet to open the conversation they went to, the
+/// one left keeps it too: the bridge gives it to that one when the other is not opened.
+fn said(text: String, held: &mut Held) {
+    if let Some(leaving) = held.leaving.as_mut() {
+        leaving.said.push(text.clone());
+    }
+    held.log.parts.push(Part::You { text });
 }
 
 /// What the person said in the prompt `sent`: their words, and under them the names of the
@@ -138,6 +162,7 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
             if held.again.is_some() && held.again.as_ref() == got.get("id") {
                 held.again = None;
             }
+            went(got, held);
             answered(&got["result"], held);
         }
     }
@@ -445,8 +470,8 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 
 /// A note of the bridge's the person should see is a step: that the agent's program is being
 /// fetched, that the agent is being signed in to, that the conversation could not be taken
-/// up and was begun anew, that an earlier one is taken up from here on, that the person
-/// cleared it and a new one follows, and what failed.
+/// up and was begun anew, that an earlier one is taken up, and what failed. That the person
+/// cleared the conversation, or took up an earlier one, puts the one shown by (`leave`).
 fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
     if let Some(opened) = note.get("opened") {
@@ -468,13 +493,14 @@ fn noted(note: &Value, held: &mut Held) {
     } else if note.get("anew").is_some() {
         strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned()
     } else if note.get("earlier").is_some() {
-        // What follows is the earlier conversation, said again and then gone on with.
+        // What follows is the earlier conversation, said again and then gone on with, under
+        // a line that says what it is: an agent that takes one up unseen says none of it.
+        leave(held);
         held.again = Some(Value::Null);
         strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned()
     } else if note.get("fresh").is_some() {
-        // What follows is a new conversation: the agent's context is empty again.
-        held.log.full = 0;
-        strings::text(language, strings::key::SESSIONS_AGENT_CLEARED).to_owned()
+        // What follows is a new conversation, with nothing of this one.
+        return leave(held);
     } else if let Some(failed) = text_at(note, "/error/text") {
         failed.to_owned()
     } else {
@@ -486,14 +512,82 @@ fn noted(note: &Value, held: &mut Held) {
 /// A bridge begins, as the session starts and each time it is started again, or ends: its
 /// agent asks nothing. What an earlier bridge's agent asked and was never answered went with
 /// that bridge, as did the turn it was in: asked on, it would be answered to nobody, or to
-/// another request the next agent gave the same number.
+/// another request the next agent gave the same number. A conversation the person went to
+/// that its agent never said it opened was not: the next bridge opens the one left.
 fn begun(held: &mut Held) {
     if !held.live.asks.is_empty() {
         held.live.asks.clear();
         held.live.revision += 1;
     }
+    stay(held);
     (held.again, held.log.thinks, held.log.plans) = (None, None, None);
     agents::gone(held);
+}
+
+// MARK: Another conversation
+
+/// The person leaves the conversation for another, a new one or an earlier one taken up, as
+/// other chat apps do: what shows is the other alone, from its start. The one left is put by
+/// until the agent has opened the other, and the agents started in it are stopped and left,
+/// as the bridge leaves them, so nothing they say after shows.
+fn leave(held: &mut Held) {
+    agents::gone(held);
+    for child in held.agents.values_mut() {
+        child.left = true;
+    }
+    let next = held.log.after();
+    let left = std::mem::replace(&mut held.log, next);
+    // Left twice before the agent answered, the one still open is the first.
+    if held.leaving.is_none() {
+        held.leaving = Some(Leaving {
+            log: left,
+            request: Value::Null,
+            begun: false,
+            said: Vec::new(),
+        });
+    }
+    held.replaced += 1;
+}
+
+/// The agent answered `got`: when it is the request that opens the conversation the person
+/// went to, the one left is let go once it opened it, and shows again when it did not. A new
+/// one is opened only when the answer names it.
+fn went(got: &Value, held: &mut Held) {
+    let Some(leaving) = &held.leaving else {
+        return;
+    };
+    if leaving.request.is_null() || got.get("id") != Some(&leaving.request) {
+        return;
+    }
+    let result = got.get("result");
+    let named = || {
+        let id = result.and_then(|result| text_at(result, "/sessionId"));
+        id.is_some_and(|id| !id.trim().is_empty())
+    };
+    if result.is_some() && (!leaving.begun || named()) {
+        held.leaving = None;
+    } else {
+        stay(held);
+    }
+}
+
+/// The conversation the person went to was not opened: the one left is open still, and
+/// shows again, with what the person said meanwhile under it, since the bridge gives it to
+/// that one; all else said in the other while it waited goes with it. So do the rows of agents
+/// told of meanwhile, which were in the other: they are left, as are the ones left before.
+fn stay(held: &mut Held) {
+    let Some(leaving) = held.leaving.take() else {
+        return;
+    };
+    let changes = held.log.changes;
+    held.log = leaving.log;
+    held.log.changes = held.log.changes.max(changes);
+    let said = leaving.said.into_iter().map(|text| Part::You { text });
+    held.log.parts.extend(said);
+    for child in held.agents.values_mut() {
+        child.left = true;
+    }
+    held.replaced += 1;
 }
 
 #[cfg(test)]

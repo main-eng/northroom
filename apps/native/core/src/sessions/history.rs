@@ -351,6 +351,15 @@ impl Log {
         &self.parts
     }
 
+    /// An empty log to follow this one, its changes counted on from this one's: who has taken
+    /// in this one's changes misses none of the next one's.
+    fn after(&self) -> Self {
+        Self {
+            changes: self.changes,
+            ..Self::default()
+        }
+    }
+
     /// The steps of part `part` that hold more than their line, by their places among the
     /// part's steps.
     pub fn holding(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
@@ -392,6 +401,9 @@ struct Child {
     state: SubState,
     /// Its agent lets it be stopped on its own.
     cancels: bool,
+    /// Started in a conversation the person left: its row went with that conversation's log,
+    /// and nothing it says after changes a row.
+    left: bool,
     log: Log,
 }
 
@@ -439,6 +451,25 @@ struct Held {
     /// The name of the conversation's own agent, as an agent it started is told it was by:
     /// its own (`Claude Code`), else the registry's id for it, once the log says.
     agent: String,
+    /// The conversation the person left for another, until the agent has opened that one.
+    leaving: Option<Leaving>,
+    /// Counts each time the conversation's own log was put in the place of the one shown: one
+    /// left for another, and one shown again when the other could not be opened. Who shows the
+    /// parts begins again when it changes.
+    replaced: u64,
+}
+
+/// The conversation the person left for another, a new one or an earlier one taken up, kept
+/// until the agent has opened the other: one it can't open leaves this one open, and showing.
+struct Leaving {
+    log: Log,
+    /// The request the other is opened by, once it is sent; nothing (`Null`) until then.
+    request: serde_json::Value,
+    /// Opened by `session/new`, whose answer names the conversation it began.
+    begun: bool,
+    /// What the person said meanwhile: the bridge holds it until the other is opened, and
+    /// gives it to this one when the other is not.
+    said: Vec<String>,
 }
 
 impl Held {
@@ -453,7 +484,7 @@ impl Held {
 
     /// The row of agent `id` says how it stands now.
     fn refresh(&mut self, id: &str) {
-        let Some(child) = self.agents.get(id) else {
+        let Some(child) = self.agents.get(id).filter(|child| !child.left) else {
             return;
         };
         let (sub, (part, row), parent) = (child.sub(id), child.row, child.parent.clone());
@@ -655,7 +686,7 @@ impl Reading {
             .held
             .agents
             .iter()
-            .filter(|(_, child)| child.state.busy())
+            .filter(|(_, child)| child.state.busy() && !child.left)
             .collect();
         busy.sort_by_key(|(_, child)| self.top_row(child));
         busy.into_iter()
@@ -676,6 +707,13 @@ impl Reading {
     /// The name of the conversation's own agent, as the agents it started were told by it.
     pub fn agent(&self) -> &str {
         &self.held.agent
+    }
+
+    /// How many times the conversation's own log was put in the place of the one shown: a
+    /// conversation left for a new or an earlier one, or one shown again when the other could
+    /// not be opened. The parts read before it changed are none of what shows now.
+    pub fn replaced(&self) -> u64 {
+        self.held.replaced
     }
 }
 

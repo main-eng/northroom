@@ -364,31 +364,179 @@ fn what_was_asked_and_never_answered_is_not_asked_by_the_bridge_started_again() 
 }
 
 #[test]
-fn a_cleared_conversation_reads_on_under_a_step_that_says_so() {
+fn a_cleared_conversation_shows_alone_from_an_empty_view() {
     let (folder, mut log) = kept();
     log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
     log.sent(&prompt(3, json!([{ "type": "text", "text": "First" }])));
     log.got(&chunk("Done."));
     log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    assert_eq!(reading(&folder).replaced(), 0);
+    // Cleared, nothing of the conversation left shows, even before the agent answers.
     log.note(&json!({ "fresh": true }));
     log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    let waiting = reading(&folder);
+    assert!(waiting.parts().is_empty(), "{:?}", waiting.parts());
+    assert_eq!(waiting.replaced(), 1);
+    // Begun, the new conversation is all that shows, from what is said in it.
+    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
     log.sent(&prompt(
         5,
         json!([{ "type": "text", "text": "Start over" }]),
     ));
-    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
     let reading = reading(&folder);
+    assert_eq!(reading.parts(), [you("Start over")]);
+    assert_eq!(reading.replaced(), 1);
+}
+
+#[test]
+fn a_conversation_the_agent_did_not_begin_in_place_of_the_one_open_leaves_that_one_showing() {
+    let first = || {
+        let (folder, mut log) = kept();
+        log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+        log.sent(&prompt(3, json!([{ "type": "text", "text": "First" }])));
+        log.got(&chunk("Done."));
+        log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+        log.note(&json!({ "fresh": true }));
+        log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+        (folder, log)
+    };
+    let said = [
+        you("First"),
+        Part::Said {
+            text: "Done.".to_owned(),
+        },
+    ];
+    let failed = Part::Did {
+        steps: vec!["Internal error".to_owned()],
+    };
+
+    // The agent failed to begin one: the one left is open still, and what failed is under it.
+    let (folder, mut log) = first();
+    log.got(&json!({ "id": 4, "error": { "code": -32603, "message": "Internal error" } }));
+    log.note(&json!({ "error": { "text": "Internal error", "code": -32603 } }));
+    let reading_after = reading(&folder);
     assert_eq!(
-        reading.parts(),
+        reading_after.parts(),
+        [said[0].clone(), said[1].clone(), failed]
+    );
+    // The view begins again twice: on the empty one, and on the one left shown again.
+    assert_eq!(reading_after.replaced(), 2);
+
+    // An answer that names no conversation began none.
+    let (folder, mut log) = first();
+    log.got(&json!({ "id": 4, "result": {} }));
+    assert_eq!(reading(&folder).parts(), said);
+
+    // The bridge went before the agent answered: the next one opens the one left.
+    let (folder, mut log) = first();
+    log.note(&json!({ "ended": 0 }));
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    assert_eq!(reading(&folder).parts(), said);
+}
+
+#[test]
+fn what_the_person_said_while_a_new_conversation_was_begun_stays_when_none_was() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "First" }])));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    log.note(&json!({ "fresh": true }));
+    log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    // Said before the agent answered: the bridge holds it until it does.
+    log.sent(&prompt(
+        5,
+        json!([{ "type": "text", "text": "Start over" }]),
+    ));
+    assert_eq!(reading(&folder).parts(), [you("Start over")]);
+    // None was begun: the bridge gives it to the one left, and the agent answers it there.
+    log.got(&json!({ "id": 4, "result": {} }));
+    log.got(&chunk("Starting."));
+    assert_eq!(
+        reading(&folder).parts(),
         [
             you("First"),
-            Part::Said {
-                text: "Done.".to_owned()
-            },
-            did(&["New conversation"]),
             you("Start over"),
+            Part::Said {
+                text: "Starting.".to_owned()
+            },
         ]
     );
+}
+
+#[test]
+fn a_conversation_cleared_and_taken_up_again_has_its_agents_rows() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&started("theirs", "a", "Research"));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Found it." } }),
+    ));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    log.note(&json!({ "fresh": true }));
+    log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
+    // Taken up again, the agent says the conversation again, its agents and theirs too.
+    log.note(&json!({ "earlier": { "session": "theirs" } }));
+    log.sent(&json!({ "id": 5, "method": "session/load",
+        "params": { "sessionId": "theirs", "cwd": "/work", "mcpServers": [] } }));
+    log.got(&update(json!({ "sessionUpdate": "user_message_chunk",
+        "content": { "type": "text", "text": "Go" } })));
+    log.got(&started("theirs", "a", "Research"));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Found it." } }),
+    ));
+    log.got(&json!({ "id": 5, "result": {} }));
+    let reading = reading(&folder);
+    let parts = reading.parts();
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    assert_eq!(parts[..2], [did(&["Earlier conversation"]), you("Go")]);
+    let titles: Vec<String> = rows(&parts[2]).into_iter().map(|row| row.0).collect();
+    assert_eq!(titles, ["Research"]);
+    // Its log is what it said this time, once.
+    assert_eq!(
+        reading.log(Some("a")).parts(),
+        [Part::Said {
+            text: "Found it.".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn agents_of_a_conversation_left_say_nothing_in_the_one_that_follows() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&started("theirs", "a", "Research"));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    assert_eq!(reading(&folder).busy().len(), 1);
+    log.note(&json!({ "fresh": true }));
+    log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
+    log.sent(&prompt(5, json!([{ "type": "text", "text": "Next" }])));
+    log.got(&started("theirs-2", "b", "Write"));
+    // What the agent left says, and how it says it stands, changes nothing that shows.
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": "Still here." } }),
+    ));
+    log.got(&stands("a", json!({ "state": "running" })));
+    let reading = reading(&folder);
+    assert_eq!(reading.parts().len(), 2, "{:?}", reading.parts());
+    assert_eq!(reading.parts()[0], you("Next"));
+    let titles: Vec<String> = rows(&reading.parts()[1])
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(titles, ["Write"]);
+    // Nor does it count as at work, whatever it says.
+    let busy: Vec<String> = reading.busy().into_iter().map(|(id, ..)| id).collect();
+    assert_eq!(busy, ["b"]);
 }
 
 #[test]
@@ -448,13 +596,10 @@ fn an_earlier_conversation_is_offered_and_read_from_where_it_is_taken_up() {
     log.sent(&prompt(6, json!([{ "type": "text", "text": "Find them" }])));
     log.got(&echo("Find them"));
     log.got(&chunk("Found."));
+    // Only the earlier conversation shows, under a line that says what it is.
     assert_eq!(
         reading(&folder).parts(),
         [
-            you("Hello"),
-            Part::Said {
-                text: "Hi.".to_owned()
-            },
             did(&["Earlier conversation"]),
             you("Which receipts are missing?"),
             Part::Said {

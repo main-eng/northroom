@@ -19,11 +19,16 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
         return;
     };
     let id = id.to_owned();
-    if !held.agents.contains_key(&id) {
+    if is_new(held, &id) {
         let parent = session
             .filter(|session| *session != id && held.agents.contains_key(*session))
             .map(str::to_owned);
         let row = placed(held, parent.as_deref(), &id);
+        // One an agent left started is left with it.
+        let left = parent
+            .as_deref()
+            .and_then(|parent| held.agents.get(parent))
+            .is_some_and(|parent| parent.left);
         let child = Child {
             parent,
             row,
@@ -31,6 +36,7 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
             about: String::new(),
             state: SubState::Working,
             cancels: false,
+            left,
             log: Log::default(),
         };
         held.agents.insert(id.clone(), child);
@@ -51,6 +57,19 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
         child.state = state_of(state);
     }
     held.refresh(&id);
+}
+
+/// Whether the agent `id` is told of for the first time in the conversation that shows: one
+/// never told of, or one of a conversation left that the agent tells of again as it says an
+/// earlier conversation again (`session/load`), which may be the one left.
+fn is_new(held: &Held, id: &str) -> bool {
+    let replaying = held
+        .leaving
+        .as_ref()
+        .is_some_and(|leaving| !leaving.begun && !leaving.request.is_null());
+    held.agents
+        .get(id)
+        .is_none_or(|child| child.left && replaying)
 }
 
 /// Puts the row of the agent `id` in the log of the one that started it, `parent`: in the part

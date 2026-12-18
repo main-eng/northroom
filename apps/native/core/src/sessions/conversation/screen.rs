@@ -112,6 +112,9 @@ pub(super) struct OnScreen {
     /// How many changes to parts already read (`Reading::changed_since`) the view has taken
     /// in.
     changes_seen: u64,
+    /// How many times the log was put in the place of the one shown (`Reading::replaced`),
+    /// as the view last took in.
+    replaced_seen: u64,
     /// The folder its session was started in, once a file was named in its message box,
     /// and the folder last listed for one, with what is in it.
     folder: Option<std::path::PathBuf>,
@@ -199,6 +202,7 @@ impl OnScreen {
             live: Live::default(),
             answering: Answering::default(),
             changes_seen: 0,
+            replaced_seen: 0,
             folder: None,
             listed: None,
             asked_under: None,
@@ -668,6 +672,21 @@ impl OnScreen {
         for (part, _) in was.into_iter().chain(self.asked_step()) {
             self.view.forget(part);
         }
+    }
+
+    /// Takes in that the conversation's own log was put in the place of the one shown, the
+    /// `replaced`th time: the person cleared the conversation or took up an earlier one (or
+    /// that could not be done, and the one they left is back). None of what showed is in it,
+    /// so the conversation's own log shows from a view begun again, at its end.
+    fn begin_again(&mut self, replaced: u64) {
+        self.replaced_seen = replaced;
+        if let Some(own) = self.inside.drain(..).next() {
+            self.changes_seen = own.changes_seen;
+        }
+        self.view = View::led(LEAD);
+        self.unplaced = true;
+        self.lent.clear();
+        (self.bar, self.working_at, self.about_off) = (None, None, false);
     }
 
     /// Takes in that the parts at `changed` are other than when they were laid out, which
@@ -1211,6 +1230,7 @@ fn catch_all_up() -> bool {
                 reading: shown.reading.clone(),
                 revision: shown.live.revision,
                 changes_seen: shown.changes_seen,
+                replaced_seen: shown.replaced_seen,
                 focus: shown.focus().map(str::to_owned),
             };
             (*number, watched)
@@ -1224,22 +1244,26 @@ fn catch_all_up() -> bool {
 }
 
 /// One conversation on screen, as the reading thread found it: which it is, its log as far
-/// as it is found, which state of what the agent offers and asks it keeps, and how many
-/// changes to parts already read it has taken in.
+/// as it is found, which state of what the agent offers and asks it keeps, how many changes
+/// to parts already read it has taken in, and how many times it took in that the log was
+/// replaced.
 struct Watched {
     held: Held,
     reading: Option<Read>,
     revision: u64,
     changes_seen: u64,
+    replaced_seen: u64,
     /// The agent whose log shows, by its id; `None` for the conversation's own.
     focus: Option<String>,
 }
 
-/// What the reading thread found of a conversation on screen: its log, what its agent offers
-/// and asks when that changed, the parts changed in the log of the agent that showed (with how
-/// many changes there have been, and which agent's log it was), and whether its agent works.
+/// What the reading thread found of a conversation on screen: its log, how many times the log
+/// was replaced when that is more than the view took in, what its agent offers and asks when
+/// that changed, the parts changed in the log of the agent that showed (with how many changes
+/// there have been, and which agent's log it was), and whether its agent works.
 struct Found {
     reading: Option<Read>,
+    replaced: Option<u64>,
     live: Option<Live>,
     revised: (Vec<usize>, u64, Option<String>),
     working: bool,
@@ -1250,6 +1274,9 @@ impl OnScreen {
     /// again.
     fn take_in(&mut self, found: Found, now: Instant) -> bool {
         self.reading = found.reading;
+        if let Some(replaced) = found.replaced {
+            self.begin_again(replaced);
+        }
         if let Some(live) = found.live {
             self.offered(live);
         }
@@ -1277,14 +1304,20 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     let live = reading
         .as_ref()
         .and_then(|reading| offers(reading, watched.revision));
+    let replaced = reading
+        .as_ref()
+        .and_then(|reading| replaced(reading, watched.replaced_seen));
+    // The parts changed are those of the view begun again, which has taken in none of them.
+    let focus = watched.focus.as_deref().filter(|_| replaced.is_none());
     let (revised, told) = reading.as_ref().map_or((Vec::new(), 0), |reading| {
-        revised(reading, watched.focus.as_deref(), watched.changes_seen)
+        revised(reading, focus, watched.changes_seen)
     });
-    changed |= live.is_some() || !revised.is_empty();
+    changed |= replaced.is_some() || live.is_some() || !revised.is_empty();
     let found = Found {
         reading,
+        replaced,
         live,
-        revised: (revised, told, watched.focus),
+        revised: (revised, told, focus.map(str::to_owned)),
         working: works(number),
     };
     let now = Instant::now();
@@ -1308,6 +1341,12 @@ fn offers(reading: &Read, kept: u64) -> Option<Live> {
     let reading = reading.relock();
     let live = reading.live();
     (live.revision != kept).then(|| live.clone())
+}
+
+/// How many times `reading`'s log was put in the place of the one shown, when that is another
+/// count than the one `seen`.
+fn replaced(reading: &Read, seen: u64) -> Option<u64> {
+    Some(reading.relock().replaced()).filter(|replaced| *replaced != seen)
 }
 
 /// The parts of the log of agent `focus` in `reading` (the conversation's own agent's with
@@ -1561,6 +1600,51 @@ mod tests {
         let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
         shown.reading = Some(Arc::clone(reading));
         shown
+    }
+
+    #[test]
+    fn a_cleared_conversation_shows_from_a_view_begun_again_on_its_own_log() {
+        let (folder, reading) = bridged(&[
+            agent("a", "Read the app log"),
+            update_of(
+                "theirs",
+                serde_json::json!({ "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": "Splitting it up." } }),
+            ),
+        ]);
+        let mut shown = on_screen_with(&reading);
+        let room = (1000.0, 600.0);
+        shown.show(room, 0.0, true);
+        assert_eq!(shown.with_parts(<[Part]>::len), Some(3));
+        assert_eq!(replaced(&reading, shown.replaced_seen), None);
+        shown.open("a");
+        shown.show(room, 0.0, true);
+        assert!(shown.bar.is_some());
+
+        // The person clears the conversation, from the agent's log that shows.
+        const ID: &str = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
+        let file = northroom_bridge::log::file(folder.path(), ID);
+        let mut log = northroom_bridge::log::Log::open(&file).expect("log");
+        log.got(&serde_json::json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+        log.note(&serde_json::json!({ "fresh": true }));
+        reading.relock().catch_up();
+        let found = Found {
+            reading: Some(Arc::clone(&reading)),
+            replaced: replaced(&reading, shown.replaced_seen),
+            live: None,
+            revised: (Vec::new(), 0, None),
+            working: false,
+        };
+        assert_eq!(found.replaced, Some(1));
+        shown.take_in(found, Instant::now());
+
+        // The conversation's own log shows, empty, and the next reading finds nothing new.
+        assert_eq!(shown.focus(), None);
+        assert!(shown.bar.is_none());
+        assert_eq!(shown.with_parts(<[Part]>::len), Some(0));
+        let showing = shown.show(room, 0.0, false);
+        assert!(showing.parts.is_empty());
+        assert_eq!(replaced(&reading, shown.replaced_seen), None);
     }
 
     #[test]

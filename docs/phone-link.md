@@ -286,7 +286,10 @@ place: what the person asked, what the agent answered, and what it did between.
   place of that part and after it.
 - `conversation` names the conversation the parts are of, as its agent does. When a session
   starts another conversation the numbers begin again at 0, and a device that sees the name
-  change lets go of the parts it has.
+  change lets go of the parts it has. A bridged session keeps one log across `/clear` and
+  `/resume`, so its name gains `#` and a count each time the person leaves the conversation
+  for another; such a conversation is answered with `history` even before anything is said
+  in it, with no parts.
 - The computer does not say when a history grows. A device asks again while the session is
   `working`, and when its `activity` changes.
 - A terminal program receives `type` and `press`. For a bridged agent, prefer `message`.
