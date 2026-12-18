@@ -58,12 +58,12 @@ When the agent provides its own command with either name, that command takes pre
 `/resume` to choose an earlier conversation when the agent lists them; the screen then shows
 that conversation alone. The conversation you leave is listed under `/resume`.
 
-When the agent starts agents of its own, they show where it started them, a row each with what
-the agent is doing or what it did. Press a row to read that agent's log: what it was told, its
-steps, and what it sent back, which is all the main agent sees of it. Press Escape, ⌘[ or the
-bar's back to return. The phone opens an agent's log from its row too. What you type there goes to the main agent, about that agent. The bar's Stop
-stops that agent alone; the stop button in the message box stops the agent and every agent it
-started.
+When the agent starts agents of its own, a tray over the message box lists them while they
+work: what each is doing, in the words the agent gave for it, and for how long. Point at a row
+and press its × to stop that agent alone; the stop button in the message box stops the agent and
+every agent it started. Where they were started, one line says so, then "Ran 3 agents · 3 min";
+press it to see how each ended. An agent's own log does not open: the main agent says what its
+agents found (ADR-0026).
 
 ## Layout
 

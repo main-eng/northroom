@@ -242,7 +242,7 @@ struct PhoneLinkTests {
             (#"{"type":"history","session":"s1","conversation":"c1","from":0,"total":1,"parts":["#
                 + #"{"part":"agents","agents":[{"id":"a","title":"Read the log","#
                 + #""about":"general-purpose","state":"working","steps":4,"last":"Read app.log","#
-                + #""files":0,"stops":true}]}]}"#).utf8)
+                + #""files":0,"stops":true,"began":1766000000000}]}]}"#).utf8)
         #expect(
             Tell(told)
                 == .history(
@@ -253,30 +253,10 @@ struct PhoneLinkTests {
                             agents: [
                                 Sub(
                                     id: "a", title: "Read the log", about: "general-purpose",
-                                    state: "working", steps: 4, last: "Read app.log")
+                                    state: "working", steps: 4, last: "Read app.log",
+                                    began: 1_766_000_000_000)
                             ])
                     ]))
-    }
-
-    @Test func theLogOfAnAgentAnAgentStartedIsAskedForAndReadAsItsOwn() throws {
-        #expect(
-            text(.history(session: "s1", agent: "a", from: 0, count: 100))
-                == #"{"agent":"a","count":100,"from":0,"session":"s1","type":"history"}"#)
-        let told = Data(
-            (#"{"type":"history","session":"s1","agent":"a","conversation":"c1","from":0,"#
-                + #""total":2,"parts":[{"part":"told","text":"Read the log","by":"Claude Code"},"#
-                + #"{"part":"reported","text":"3 errors.","to":"Claude Code"}]}"#).utf8)
-        #expect(
-            Tell(told)
-                == .agentLog(
-                    session: "s1", agent: "a", from: 0, total: 2,
-                    [
-                        Part(part: "told", text: "Read the log", by: "Claude Code"),
-                        Part(part: "reported", text: "3 errors.", to: "Claude Code"),
-                    ]))
-        #expect(
-            Tell(Data(#"{"type":"no-history","session":"s1","agent":"a"}"#.utf8))
-                == .noAgentLog(session: "s1", agent: "a"))
     }
 
     @Test func windowsOfAHistoryJoinIntoOneConversation() {

@@ -6,7 +6,7 @@
 
 mod agents;
 
-pub use agents::{bar, busy_line, on_agents, titled, Bar, OnAgents, BAR};
+pub use agents::{titled, tray, tray_lines, tray_row_at, OnTray, Tray, TRAY_LINGERS};
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
@@ -67,8 +67,6 @@ const BUTTON_BESIDE: f64 = 6.0;
 /// name, and how many pixels a side a picture is read at.
 const TILE: f64 = 48.0;
 const TILE_FILE: f64 = 168.0;
-/// How wide the tile is that says what is said next is about an agent whose log shows.
-const TILE_ABOUT: f64 = 320.0;
 const TILES_APART: f64 = 8.0;
 const TILES_UNDER: f64 = 8.0;
 const TILE_RADIUS: f64 = 8.0;
@@ -268,12 +266,8 @@ pub fn lay_out(
         Part::You { text } => asked(text, opened.listed, (width, language), measure),
         Part::Said { text } => said(text, opened.answer, (width, language), measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
-        // Listed, the agents fold into their top line: they show each on its row otherwise.
+        // Listed, the agents each have a line under the one that stands for them.
         Part::Agents { agents } => agents::agents(agents, opened.listed, width, language, measure),
-        Part::Told { text, by } => {
-            agents::told(text, by, opened.listed, (width, language), measure)
-        }
-        Part::Reported { text, to } => agents::reported(text, to, (width, language), measure),
     }
 }
 
@@ -615,15 +609,34 @@ pub struct MessageBox {
     pub microphone: Option<Frame>,
     /// The rows of tiles over it that show what is attached, when something is.
     pub attached: Option<Frame>,
-    /// The height left over it and that row for the conversation.
+    /// The tray over those, while agents the conversation's agent started work (ADR-0026).
+    pub tray: Option<Frame>,
+    /// The height left over it and what is over it for the conversation.
     pub over: f64,
 }
 
 impl MessageBox {
-    /// The top of the box, or of the row over it: what lists something over the box ends
+    /// The top of the box, or of what is over it: what lists something over the box ends
     /// above this.
     pub fn top(&self) -> f64 {
-        self.attached.map_or(self.frame.y, |row| row.y)
+        let row = self.attached.map_or(self.frame.y, |row| row.y);
+        self.tray.map_or(row, |tray| tray.y)
+    }
+
+    /// The box with the tray of `lines` lines over it and over the tiles of what is attached,
+    /// as wide as the box: the conversation ends over the tray. As it was with no lines.
+    pub fn with_tray(self, lines: usize) -> Self {
+        if lines == 0 {
+            return self;
+        }
+        let height = agents::tray_height(lines);
+        let y = (self.top() - TILES_UNDER - height).max(0.0);
+        let tray = frame(self.frame.x, y, self.frame.width, height);
+        Self {
+            tray: Some(tray),
+            over: (y - MESSAGE_OVER).max(0.0),
+            ..self
+        }
     }
 }
 
@@ -667,6 +680,7 @@ pub fn message_box(
         says,
         microphone,
         attached,
+        tray: None,
         over: (over - MESSAGE_OVER).max(0.0),
     }
 }
@@ -715,9 +729,6 @@ pub enum Attached {
     Picture(String),
     /// Any other file, by its name: the tile names it.
     File(String),
-    /// What is said next is about the agent whose log shows, by what the tile says: who it
-    /// goes to, and which agent it is about.
-    About(String),
 }
 
 impl Attached {
@@ -726,7 +737,6 @@ impl Attached {
         match self {
             Attached::Picture(_) => TILE,
             Attached::File(_) => TILE_FILE,
-            Attached::About(_) => TILE_ABOUT,
         }
     }
 }
@@ -790,7 +800,7 @@ fn tile_marks(file: &Attached, tile: Frame) -> Vec<(Mark, Frame)> {
             };
             (picture, tile)
         }
-        Attached::File(name) | Attached::About(name) => {
+        Attached::File(name) => {
             let (size, line) = STEP;
             let (x, top) = (tile.x + TILE_IN, tile.y + (TILE - line) / 2.0);
             let width = (tile.width - TILE_IN - OFF_RING - OFF_IN * 2.0).max(0.0);
@@ -930,6 +940,27 @@ mod tests {
         let (_, bubble) = folded.marks[0];
         assert!(line.y >= bubble.y + bubble.height);
         assert!(line.y + line.height <= folded.height);
+    }
+
+    #[test]
+    fn the_tray_goes_over_what_is_attached_and_the_conversation_ends_over_it() {
+        let attached = [Attached::File("notes.md".to_owned())];
+        let with = message_box(1000.0, 600.0, 1, &attached, false);
+        assert_eq!(with.with_tray(0), with);
+        let trayed = with.with_tray(3);
+        let tray = trayed.tray.expect("a tray");
+        let row = with.attached.expect("a row");
+        assert_eq!((tray.x, tray.width), (with.frame.x, with.frame.width));
+        assert_eq!(tray.y + tray.height + TILES_UNDER, row.y);
+        assert_eq!(tray.height, agents::tray_height(3));
+        assert_eq!((trayed.frame, trayed.attached), (with.frame, with.attached));
+        // What lists something over the box, and the conversation, end over the tray.
+        assert_eq!(trayed.top(), tray.y);
+        assert_eq!(trayed.over, tray.y - MESSAGE_OVER);
+        // With nothing attached, it is over the box itself.
+        let plain = message_box(1000.0, 600.0, 1, &[], false).with_tray(1);
+        let tray = plain.tray.expect("a tray");
+        assert_eq!(tray.y + tray.height + TILES_UNDER, plain.frame.y);
     }
 
     #[test]

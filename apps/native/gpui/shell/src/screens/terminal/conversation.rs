@@ -54,16 +54,16 @@ use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, Latest, Listed, Message, PartShown,
     Pressed, Sends, conversation_answer, conversation_attach, conversation_attach_picture,
-    conversation_attached, conversation_back, conversation_begins, conversation_buttons,
-    conversation_command, conversation_commands, conversation_copied, conversation_copy,
-    conversation_copy_buttons, conversation_detach, conversation_dictation, conversation_draft,
-    conversation_dragged, conversation_edge_scroll, conversation_find, conversation_find_asks,
-    conversation_find_end, conversation_find_next, conversation_keep_draft, conversation_latest,
-    conversation_message, conversation_message_asks, conversation_picks_files,
-    conversation_picks_files_with, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
-    conversation_say, conversation_scroll_code, conversation_select_all, conversation_shown,
-    conversation_stop, conversation_to_latest,
+    conversation_attached, conversation_begins, conversation_buttons, conversation_command,
+    conversation_commands, conversation_copied, conversation_copy, conversation_copy_buttons,
+    conversation_detach, conversation_dictation, conversation_draft, conversation_dragged,
+    conversation_edge_scroll, conversation_find, conversation_find_asks, conversation_find_end,
+    conversation_find_next, conversation_keep_draft, conversation_latest, conversation_message,
+    conversation_message_asks, conversation_picks_files, conversation_picks_files_with,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
+    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
+    conversation_select_all, conversation_shown, conversation_stop, conversation_to_latest,
+    conversation_tray, conversation_tray_point, conversation_tray_press,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -422,12 +422,6 @@ impl Shown {
         conversation_stop(number);
     }
 
-    /// Leaves the log of an agent another started, in the conversation of terminal `number`, for
-    /// the log it was opened from. True when one showed.
-    pub fn back(number: u64) -> bool {
-        conversation_back(number)
-    }
-
     /// Draws the conversation of terminal `number` in `bounds`. False when the terminal shows
     /// as itself, and nothing was drawn.
     pub fn paint(
@@ -464,8 +458,6 @@ impl Shown {
                 paint_part(part, corner + under, height, window, cx);
             }
             paint_part(&shown.working, corner, height, window, cx);
-            // The bar over an agent's log stays at the top, over what scrolls under it.
-            paint_part(&shown.bar, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
@@ -477,6 +469,7 @@ impl Shown {
         }
         self.scroller.paint_bar(window, bounds, moment);
         self.paint_attached(number, screen, corner, window, cx);
+        self.paint_tray(number, screen, corner, window, cx);
         self.paint_commands(list, screen, corner, window, cx);
         let pointer = if self.presses {
             CursorStyle::PointingHand
@@ -590,13 +583,15 @@ impl Shown {
         if self.scroller.is_held() || self.scroller.pointer(at, bounds, now()) {
             return true;
         }
+        // The tray over the message box is under the conversation, from the same corner.
+        let tray = conversation_tray_point(number, x, y);
         let inside = kit::core::contains(&bounds, at);
-        let presses = inside && conversation_presses(number, x, y);
+        let presses = tray.presses || (inside && conversation_presses(number, x, y));
         let copies = |buttons: &[CopyButton]| -> Vec<Copies> {
             buttons.iter().map(|button| button.copies).collect()
         };
         let now_copies = copies(&self.copies_at(number, at, bounds));
-        let changed = presses != self.presses || now_copies != copies(&self.copies);
+        let changed = tray.changed || presses != self.presses || now_copies != copies(&self.copies);
         self.presses = presses;
         changed
     }
@@ -624,13 +619,18 @@ impl Shown {
     }
 
     /// A press that is not on the list: on the mark in an attached file's tile, which takes
-    /// that file off; on the scrollbar; on a button that copies; or on the conversation, where
-    /// selecting begins. True when what is drawn changed.
+    /// that file off; on the tray, whose cross on a row stops that agent and whose line under
+    /// the rows shows more or fewer; on the scrollbar; on a button that copies; or on the
+    /// conversation, where selecting begins. True when what is drawn changed.
     fn pressed_under(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
         let (at, bounds) = (event.position, self.room);
         let mut offs = self.attached.iter();
         if let Some(index) = offs.position(|square| kit::core::contains(square, at)) {
             return conversation_detach(number, index);
+        }
+        let (x, y) = within(at, bounds);
+        if conversation_tray_press(number, x, y) {
+            return true;
         }
         if self.scroller.press(at, bounds, now()) {
             return true;
@@ -638,7 +638,6 @@ impl Shown {
         if !kit::core::contains(&bounds, at) {
             return false;
         }
-        let (x, y) = within(at, bounds);
         if let Some((copies, text)) = conversation_copy(number, x, y) {
             kit::platform::write_clipboard(&text, cx);
             self.copied = Some((copies, now()));
@@ -1247,6 +1246,27 @@ impl Shown {
             paint_part(&marks, corner, extent(screen).1, window, cx);
             offs.into_iter().map(|off| in_window(off, screen)).collect()
         });
+    }
+
+    /// Draws the tray over the message box while agents the conversation's agent started work,
+    /// wait on the person, or ended a moment ago (ADR-0026), its marks from `corner`. Its clocks
+    /// run and a row that ended goes, so while it shows it is drawn again frame by frame.
+    fn paint_tray(
+        &self,
+        number: u64,
+        screen: Bounds<Pixels>,
+        corner: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let lines = self.message.read(cx).line_count();
+        let Some(tray) = conversation_tray(number, extent(screen), lines) else {
+            return;
+        };
+        paint_part(&tray.part, corner, extent(screen).1, window, cx);
+        if tray.ticks {
+            window.request_animation_frame();
+        }
     }
 
     /// Attaches the files at `paths` to the next thing said to the agent of terminal

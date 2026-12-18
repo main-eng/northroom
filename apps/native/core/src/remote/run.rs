@@ -448,7 +448,7 @@ impl Desk for AppDesk {
         }
     }
 
-    fn history(&self, session: &str, sub: Option<&str>, window: Which) -> Option<Said> {
+    fn history(&self, session: &str, window: Which) -> Option<Said> {
         // The terminal is asked and let go before any file is read.
         let (held, bridged, said) = {
             let sessions = crate::app().sessions.relock();
@@ -467,11 +467,7 @@ impl Desk for AppDesk {
             };
             let mut reading = reading.relock();
             reading.catch_up();
-            // An agent's log is its own, and one the history does not hold has none.
-            if sub.is_some_and(|id| reading.started(id).is_none()) {
-                return None;
-            }
-            let all = reading.log(sub).parts();
+            let all = reading.log().parts();
             let (from, parts) = crate::sessions::history::windowed(all, window);
             // A conversation cleared, or another taken up in its place, is another for the
             // device, which lets go of the one it holds; and it is what shows, empty or not,
@@ -488,9 +484,6 @@ impl Desk for AppDesk {
                 parts: parts.to_vec(),
             })
         });
-        if sub.is_some() {
-            return read;
-        }
         // With no history to read, what the agent's own report said last is all of it.
         read.or_else(|| {
             let parts = vec![Part::Said { text: said? }];

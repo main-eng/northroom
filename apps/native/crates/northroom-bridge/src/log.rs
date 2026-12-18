@@ -14,6 +14,10 @@
 //!   words, with the agent's code when it gave one.
 //! - `{"ended":0}`: the agent's program ended, with this status.
 //!
+//! Each line also says when it was written (`"at"`, milliseconds since 1970 on this computer's
+//! clock), which is how long the agents an agent starts have been at work is known (ADR-0026).
+//! A log kept before this has no `at`.
+//!
 //! The file only grows. The app reads it and never writes it.
 
 use serde_json::{json, Map, Value};
@@ -21,10 +25,13 @@ use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const SENT: &str = "sent";
 pub const GOT: &str = "got";
 pub const NOTE: &str = "note";
+/// When a line was written, in milliseconds since 1970.
+pub const AT: &str = "at";
 /// The folder the logs are in, inside the one the bridge keeps its files in.
 const LOGS: &str = "conversations";
 /// The most that is kept of one text a step holds: what a tool was given, or what came of
@@ -72,11 +79,20 @@ impl Log {
         self.line(NOTE, note);
     }
 
-    /// Adds a line. One that can't be written is lost: the conversation goes on without it.
+    /// Adds a line, with when it was written. One that can't be written is lost: the
+    /// conversation goes on without it.
     fn line(&mut self, kind: &str, value: &Value) {
-        let line = format!("{}\n", json!({ kind: value }));
+        let line = format!("{}\n", json!({ kind: value, AT: now() }));
         let _ = self.file.write_all(line.as_bytes());
     }
+}
+
+/// Now, in milliseconds since 1970; 0 on a clock set before then.
+fn now() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// `message` without what its pictures and sounds are made of, which the agent needs and a
@@ -265,6 +281,15 @@ mod tests {
             .map(|line| serde_json::from_str(line).expect("json"))
             .collect();
         assert_eq!(lines.len(), 3);
+        // Each line says when it was written, in order.
+        let at: Vec<u64> = lines.iter().filter_map(|line| line[AT].as_u64()).collect();
+        assert_eq!(at.len(), 3);
+        assert!(at.windows(2).all(|two| two[0] <= two[1]));
+        assert!(
+            at[0] > 1_700_000_000_000,
+            "milliseconds since 1970: {}",
+            at[0]
+        );
         let picture = &lines[2]["sent"]["params"]["prompt"][1];
         assert_eq!(picture["uri"], "file:///a.png");
         assert!(picture.get("data").is_none());

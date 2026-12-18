@@ -119,12 +119,8 @@ public final class Phone {
     public private(set) var conversations: [String: Conversation] = [:]
     /// The sessions the computer said have no history to read: their terminals show.
     public private(set) var unread: Set<String> = []
-    /// What has come of the log of each agent a session's agent started, by session and agent.
-    public private(set) var agentLogs: [AgentLog: Conversation] = [:]
     /// The parts of a history one ask is for.
     private static let historyParts = 40
-    /// The parts of an agent's log one ask is for: the most the computer sends at once.
-    private static let logParts = 100
     /// What is being typed over now: a cell, a run, a field or what a file holds.
     public internal(set) var typing: Typing?
     /// The fields of a PDF's form on each page that is on screen.
@@ -449,13 +445,6 @@ public final class Phone {
         case .noHistory(let session):
             conversations[session] = nil
             unread.insert(session)
-        case .agentLog(let session, let agent, let from, let total, let parts):
-            let log = AgentLog(session: session, agent: agent)
-            var known = agentLogs[log] ?? Conversation(conversation: "", from: from, total: 0, parts: [])
-            known.take(conversation: "", from: from, total: total, parts: parts)
-            agentLogs[log] = known
-        case .noAgentLog(let session, let agent):
-            agentLogs[AgentLog(session: session, agent: agent)] = nil
         default: takeChange(tell)
         }
     }
@@ -475,15 +464,6 @@ public final class Phone {
         } else {
             try? await link?.ask(.history(session: session, count: Phone.historyParts))
         }
-    }
-
-    /// Asks for the log of `agent`, which the agent of `session` started: all of it the first
-    /// time, then the last part here (it may have grown) and what came since.
-    public func readLog(of agent: String, in session: String) async {
-        guard readsHistory else { return }
-        let from = agentLogs[AgentLog(session: session, agent: agent)].map { max($0.end - 1, 0) }
-        try? await link?.ask(
-            .history(session: session, agent: agent, from: from ?? 0, count: Phone.logParts))
     }
 
     /// Asks for the parts before the ones here.
@@ -1253,10 +1233,4 @@ private func within<T: Sendable>(
         guard let first = try await group.next() else { throw LinkError.closed }
         return first
     }
-}
-
-/// The log of an agent a session's agent started: the session, and the agent's id.
-public struct AgentLog: Hashable, Sendable {
-    public let session: String
-    public let agent: String
 }

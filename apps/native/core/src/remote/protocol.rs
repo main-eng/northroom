@@ -207,7 +207,8 @@ pub enum Ask {
     /// from part `from` on, else the ones just before part `before`, else the newest. Answered
     /// with `history`, or `no-history` when the session has none that can be read, which leaves
     /// its terminal to show. Only for a computer whose `can` lists `history`. With `agent`, the
-    /// log of that agent the session's agent started, by its id (ADR-0023).
+    /// log of an agent the session's agent started, by its id (ADR-0023), which is kept no more
+    /// (ADR-0026): always answered with `no-history`.
     History {
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -527,18 +528,17 @@ pub enum Tell {
     Changed { file: String },
     /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
     /// history holds now. `conversation` names the conversation they are of: after a session
-    /// starts another, the parts count from 0 again. With `agent`, they are that agent's log.
+    /// starts another, the parts count from 0 again.
     History {
         session: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent: Option<String>,
         conversation: String,
         from: usize,
         total: usize,
         parts: Vec<Part>,
     },
     /// `session` has no history that can be read: it runs no agent, its agent keeps none
-    /// known here, or nothing has been said yet. With `agent`, it has no such agent.
+    /// known here, or nothing has been said yet. With `agent`, the log of an agent it started
+    /// was asked for, and none is kept.
     NoHistory {
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

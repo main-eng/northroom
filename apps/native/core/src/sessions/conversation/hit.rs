@@ -1,7 +1,7 @@
 //! The places in a laid out part that a press acts on: a link, a word that may name a file, and
-//! the line that stands for the steps an agent took.
+//! the line that stands for the steps an agent took, or for the agents it started.
 
-use super::layout::{on_agents, Laid, OnAgents};
+use super::layout::Laid;
 use crate::board::card::{Mark, Run};
 use crate::page::layout::letter_at;
 use crate::sessions::history::Part;
@@ -15,40 +15,35 @@ pub enum Target {
     /// A word of what was asked or said. It may name a file (`terminal::paths::named`), as a
     /// word in a terminal may.
     Word(String),
-    /// What the agent did: a press lists its steps, or folds them into one line again. And
-    /// the line under what the person said at length: a press shows all of it, or how it
-    /// begins again.
+    /// What the agent did: a press lists its steps, or folds them into one line again. The
+    /// line that stands for the agents it started: a press lists them, a line each, or folds
+    /// them again. And the line under what the person said at length: a press shows all of it,
+    /// or how it begins again.
     Steps,
     /// The line of a step that holds more than it, by the step's place: a press shows what
     /// it holds under it, or puts that away.
     Step(usize),
-    /// The row of an agent the agent started, by its place in the part: a press shows that
-    /// agent's log.
-    Agent(usize),
-    /// "Stop all" over agents started together: a press stops those of them still at work.
-    StopAgents,
 }
 
 /// A mark and where it is drawn.
 type Placed = (Mark, crate::board::Frame);
 
-/// What is at (`x`, `y`) of `part` laid out as `laid`, from the part's own corner, its steps
-/// `listed` or not. `None` on nothing a press acts on.
-pub fn target(part: &Part, laid: &Laid, listed: bool, x: f64, y: f64) -> Option<Target> {
+/// What is at (`x`, `y`) of `part` laid out as `laid`, from the part's own corner. `None` on
+/// nothing a press acts on.
+pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
     let on = |placed: &Placed| pressed(placed, x, y);
     // The line under what the person said at length is the only line such a part has.
     let folds = |placed: &Placed| matches!(placed.0, Mark::Line { .. }) && on(placed);
     match part {
         Part::Did { steps } => step_at(laid, steps.len(), laid.marks.iter().position(on)?),
-        Part::Agents { agents } => Some(match on_agents(agents, listed, laid, x, y)? {
-            OnAgents::More => Target::Steps,
-            OnAgents::StopAll => Target::StopAgents,
-            OnAgents::Row(row) => Target::Agent(row),
-        }),
-        // What an agent was told has its teller's name over it, a line of its own.
-        Part::Told { .. } if laid.marks.iter().skip(1).any(folds) => Some(Target::Steps),
+        // The agents' line is their part's first mark; the lines under it open nothing.
+        Part::Agents { .. } => laid
+            .marks
+            .first()
+            .filter(|line| on(line))
+            .map(|_| Target::Steps),
         Part::You { .. } if laid.marks.iter().any(folds) => Some(Target::Steps),
-        Part::You { .. } | Part::Said { .. } | Part::Told { .. } | Part::Reported { .. } => {
+        Part::You { .. } | Part::Said { .. } => {
             let words = laid
                 .marks
                 .iter()
@@ -119,7 +114,7 @@ mod tests {
         let laid = lay_out(part, opened, 600.0, "en", &mut measure);
         let mut found: Vec<Target> = Vec::new();
         for x in 0..600 {
-            if let Some(target) = target(part, &laid, false, f64::from(x) + 0.5, y) {
+            if let Some(target) = target(part, &laid, f64::from(x) + 0.5, y) {
                 if found.last() != Some(&target) {
                     found.push(target);
                 }
@@ -144,10 +139,10 @@ mod tests {
         let y = ground.y + 12.0 + 10.0;
         crate::sessions::conversation::layout::scroll_code(&mut laid, 0, (0.0, code.over));
         // Left of the block is the conversation's margin, not the words scrolled out of sight.
-        assert_eq!(target(&said, &laid, false, ground.x - 4.0, y), None);
+        assert_eq!(target(&said, &laid, ground.x - 4.0, y), None);
         // The block's right end shows the line's last word, scrolled in, and a press finds it.
         let end = ground.x + ground.width - 16.0 - 4.0;
-        assert_eq!(target(&said, &laid, false, end, y), Some(word("tail.md")));
+        assert_eq!(target(&said, &laid, end, y), Some(word("tail.md")));
     }
 
     #[test]
@@ -157,11 +152,11 @@ mod tests {
         };
         let laid = lay_out(&long, &Opened::plainly(false), 600.0, "en", &mut measure);
         let (_, line) = laid.marks.last().expect("the line");
-        let on_line = target(&long, &laid, false, line.x + 4.0, line.y + 4.0);
+        let on_line = target(&long, &laid, line.x + 4.0, line.y + 4.0);
         assert_eq!(on_line, Some(Target::Steps));
         // The words over it are words still.
         let (_, words) = laid.marks[1];
-        let on_words = target(&long, &laid, false, words.x + 4.0, words.y + 4.0);
+        let on_words = target(&long, &laid, words.x + 4.0, words.y + 4.0);
         assert_eq!(on_words, Some(word("word")));
     }
 

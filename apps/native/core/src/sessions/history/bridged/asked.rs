@@ -19,7 +19,8 @@ const ALLOWS_ONCE: &str = "allow_once";
 const ASKED_MOST_CHARS: usize = 400;
 
 /// The agent asks leave for something, with the choices it gives. What it asks leave for is
-/// a step, which holds what the request says it would do.
+/// a step, which holds what the request says it would do; asked by an agent it started, it is
+/// a step that agent takes, which its row says.
 pub(super) fn leave(got: &Value, held: &mut Held) {
     let Some(request) = got.get("id") else {
         return;
@@ -38,15 +39,17 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     // the one lit as the list shows, which Return answers with. The rest keep their order.
     choices.sort_by_key(|choice| !choice.allows_once);
     let tool = &got["params"]["toolCall"];
-    // The step goes in the log of the agent that asks: one started in the conversation, or
-    // its own.
     let by = agents::asker(got, held);
-    let log = held.log_of(by.as_ref().map(|(id, _)| id.as_str()));
-    steps::does(tool, log);
-    let step = text_at(tool, "/toolCallId").and_then(|id| log.steps.get(id).copied());
-    if let Some((id, _)) = &by {
-        held.refresh(id);
-    }
+    let step = match &by {
+        Some((id, _)) => {
+            agents::stepped(id, tool, true, held);
+            None
+        }
+        None => {
+            steps::does(tool, &mut held.log);
+            text_at(tool, "/toolCallId").and_then(|id| held.log.steps.get(id).copied())
+        }
+    };
     held.live.asks.push(Ask {
         request: request.clone(),
         title: step_of(text_at(tool, "/title").unwrap_or("")),

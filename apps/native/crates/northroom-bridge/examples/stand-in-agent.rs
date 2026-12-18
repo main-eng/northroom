@@ -9,8 +9,10 @@
 //! and say a table whose cells hold Markdown and a diagram drawn in text wider than a
 //! window's column. `agents` has it start ten agents of its own (the protocol's subagents)
 //! and end its turn while the first works on, which a stop ends, and the second asks for
-//! leave; the other eight read a part each and send back what they found. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
-//! signed in to, the one way it has.
+//! leave; the other eight take a step a second, each saying what the step is for as Claude
+//! does, the third for two seconds and the tenth for nine, and then send back what they found.
+//! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
+//! one way it has.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -120,7 +122,7 @@ fn agent_message(n: usize, to_agent: bool, text: &str) {
 }
 
 /// Starts `AGENTS` agents: the first works on until it is stopped, the second asks for leave,
-/// and the rest each read a part and send back what they found.
+/// and the rest each read a part, a step a second, and send back what they found.
 fn start_agents() {
     for n in 1..=AGENTS {
         update(
@@ -137,7 +139,8 @@ fn start_agents() {
     update_in(
         &agent(1),
         json!({ "sessionUpdate": "tool_call", "toolCallId": "a1",
-        "title": "Fetch example.com", "kind": "fetch", "status": "in_progress" }),
+        "title": "Fetch example.com", "kind": "fetch", "status": "in_progress",
+        "rawInput": { "url": "https://example.com", "description": "Fetch the page the notes cite" } }),
     );
     update_in(
         &agent(2),
@@ -154,13 +157,31 @@ fn start_agents() {
             ] } }),
     );
     agent_stands(2, "requires_action", None);
-    for n in 3..=AGENTS {
+    std::thread::spawn(|| {
+        for second in 1..AGENTS {
+            for n in 3..=AGENTS {
+                read_on(n, second);
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
+    words("Started ten agents. The first is still at work.");
+}
+
+/// The agent numbered `n` at second `second` of its work: a step, as Claude takes one, with a
+/// command and what it is for; or, at second `n - 1`, what it found sent back, and its end.
+fn read_on(n: usize, second: usize) {
+    let command = format!("cd /work && grep -n 'part {n}' notes/part-{n}.md | head -{second}0");
+    if second + 1 < n {
         update_in(
             &agent(n),
             json!({ "sessionUpdate": "tool_call",
-            "toolCallId": format!("a{n}"), "title": format!("Read part-{n}.md"),
-            "kind": "read", "status": "completed" }),
+            "toolCallId": format!("a{n}-{second}"), "title": command,
+            "kind": "execute", "status": "completed",
+            "rawInput": { "command": command,
+                "description": format!("Read lines {}–{} of part {n}", second * 10 - 9, second * 10) } }),
         );
+    } else if second + 1 == n {
         let found = format!("Part {n} holds {} lines, none of them wrong.", n * 12);
         update_in(
             &agent(n),
@@ -170,7 +191,6 @@ fn start_agents() {
         agent_message(n, false, &found);
         agent_stands(n, "idle", Some("end_turn"));
     }
-    words("Started ten agents. The first is still at work.");
 }
 
 /// The person answered the second agent's request for leave: it does as told and sends back

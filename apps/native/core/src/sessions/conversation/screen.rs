@@ -13,8 +13,8 @@
 
 use super::commands::{self, Listed, Lists};
 use super::find;
-use super::layout::{attached_row, bar, busy_line, column, latest_button, lay_out, working_line};
-use super::layout::{Attached, Opened, BAR};
+use super::layout::{attached_row, column, latest_button, lay_out, tray, tray_lines, tray_row_at};
+use super::layout::{working_line, Attached, OnTray, Opened, TRAY_LINGERS};
 use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
@@ -24,7 +24,7 @@ use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{Live, Log, Part, Reading, Wants};
+use crate::sessions::history::{Live, Log, Part, Reading, Sub, Wants};
 use crate::strings;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
@@ -80,8 +80,6 @@ pub(super) struct Showing<'a> {
     pub parts: Vec<(f64, &'a Lent)>,
     /// The line that says the agent is working, when it is.
     pub working: Option<&'a Lent>,
-    /// The bar over the log of an agent another started, while that log shows.
-    pub bar: Option<&'a Lent>,
     /// How much of the view the parts scroll in, how long the conversation is as far as it is
     /// known, and how far down it the view's top is.
     pub view: f64,
@@ -144,50 +142,28 @@ pub(super) struct OnScreen {
     /// The word a press was last asked about, and whether it names a file.
     pub named: Option<(String, bool)>,
     lively_until: Instant,
-    /// The logs of agents another started that are open, one opened from another's: each
-    /// with how the view of the log it was opened from stood, which it comes back to. The last
-    /// is the log shown.
-    inside: Vec<Inside>,
-    /// The bar over the log shown, while it is an agent's: lent while it shows, and where its
-    /// buttons are.
-    bar: Option<(Lent, Buttons)>,
-    /// The person took off what said the message box is about the agent whose log shows.
-    about_off: bool,
-    /// The working line, while it names agents at work: where it is, and the part a press
-    /// on it brings into view, the one the first of them was started in.
-    working_at: Option<(crate::board::Frame, usize)>,
+    /// The agents in the tray over the message box (ADR-0026), as last found: those the
+    /// conversation's agent started that are at work or wait on the person, and those that
+    /// ended a moment ago.
+    tray: Vec<Sub>,
+    /// The tray shows a row for each of them, not only the first few.
+    tray_open: bool,
+    /// The row of the tray the pointer is on, by its place among those that show.
+    tray_pointed: Option<usize>,
+    /// The tray as last laid out: where it is, from the view's top left corner; its marks,
+    /// lent until it is next laid out; and where a press on it acts, from the column's left
+    /// edge and the view's top.
+    tray_frame: Option<Frame>,
+    tray_lent: Option<Lent>,
+    tray_presses: Vec<(Frame, OnTray)>,
 }
 
-/// The log of an agent another started, opened: which agent, and the view of the log it was
-/// opened from as it stood.
-struct Inside {
-    id: String,
-    view: View,
-    lent: BTreeMap<usize, Lent>,
-    changes_seen: u64,
-}
-
-/// Where the buttons of the bar over an agent's log are, from the column's left edge and the
-/// view's top.
-struct Buttons {
-    back: crate::board::Frame,
-    previous: Option<crate::board::Frame>,
-    next: Option<crate::board::Frame>,
-    stop: Option<crate::board::Frame>,
-    height: f64,
-}
-
-/// What a press on the bar over an agent's log is on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OnBar {
-    /// Back to the log it was opened from.
-    Back,
-    /// To another agent started with it, the one before or the one after.
-    Sibling { later: bool },
-    /// Stops the agent.
-    Stop,
-    /// The bar, where nothing is.
-    Bar,
+/// The tray over a message box as it shows: its marks, drawn from the column's left edge and
+/// the view's top, and whether it is to be drawn again soon though nothing else changes, for
+/// its clocks and for a row that ended a moment ago and goes.
+pub(super) struct TrayShown<'a> {
+    pub lent: &'a Lent,
+    pub ticks: bool,
 }
 
 /// A view's `width` × `height`, the room at its bottom where the working line goes taken off
@@ -219,139 +195,26 @@ impl OnScreen {
             scrolls_in: 0.0,
             named: None,
             lively_until: Instant::now() + LINGER,
-            inside: Vec::new(),
-            bar: None,
-            about_off: false,
-            working_at: None,
+            tray: Vec::new(),
+            tray_open: false,
+            tray_pointed: None,
+            tray_frame: None,
+            tray_lent: None,
+            tray_presses: Vec::new(),
         }
-    }
-
-    /// The agent whose log shows, by its id; `None` while the conversation's own shows.
-    pub fn focus(&self) -> Option<&str> {
-        self.inside.last().map(|inside| inside.id.as_str())
-    }
-
-    /// Shows the log of the agent `id`, another agent started, from the log that shows now: at
-    /// its end while it works, at its start once it is done.
-    pub fn open(&mut self, id: &str) {
-        let done = self
-            .reading
-            .as_ref()
-            .and_then(unless_read)
-            .is_some_and(|reading| {
-                reading
-                    .started(id)
-                    .is_some_and(|started| !started.sub.state.busy())
-            });
-        let mut view = View::led(LEAD + BAR);
-        if done {
-            view.go_to_start();
-        }
-        self.inside.push(Inside {
-            id: id.to_owned(),
-            view: std::mem::replace(&mut self.view, view),
-            lent: std::mem::take(&mut self.lent),
-            changes_seen: std::mem::take(&mut self.changes_seen),
-        });
-        self.about_off = false;
-    }
-
-    /// Shows the log the one shown was opened from, as it was left. True when an agent's log
-    /// showed.
-    pub fn go_back(&mut self) -> bool {
-        let Some(inside) = self.inside.pop() else {
-            return false;
-        };
-        self.view = inside.view;
-        self.lent = inside.lent;
-        self.changes_seen = inside.changes_seen;
-        self.bar = None;
-        self.about_off = false;
-        true
-    }
-
-    /// Shows the log of the agent started with the one shown before it, or after it (`later`),
-    /// round at the ends, in its place.
-    pub fn sibling(&mut self, later: bool) {
-        let Some(id) = self.focus().map(str::to_owned) else {
-            return;
-        };
-        let siblings = self
-            .reading
-            .as_ref()
-            .and_then(unless_read)
-            .and_then(|reading| reading.started(&id).map(|started| started.siblings));
-        let Some(siblings) = siblings.filter(|siblings| siblings.len() > 1) else {
-            return;
-        };
-        let at = siblings
-            .iter()
-            .position(|sibling| *sibling == id)
-            .unwrap_or(0);
-        let to = (if later {
-            at + 1
-        } else {
-            at + siblings.len() - 1
-        }) % siblings.len();
-        let Some(inside) = self.inside.pop() else {
-            return;
-        };
-        (self.view, self.lent, self.changes_seen) = (inside.view, inside.lent, inside.changes_seen);
-        self.open(&siblings[to]);
-    }
-
-    /// What a press at (`x`, `y`) of the view last shown, `x` from the column's left edge, is on
-    /// of the bar over an agent's log. `None` off the bar, or while no agent's log shows.
-    pub fn on_bar(&self, x: f64, y: f64) -> Option<OnBar> {
-        let (_, buttons) = self.bar.as_ref()?;
-        if y >= buttons.height {
-            return None;
-        }
-        let on = |frame: &crate::board::Frame| {
-            (frame.x..frame.x + frame.width).contains(&x)
-                && (frame.y..frame.y + frame.height).contains(&y)
-        };
-        Some(if on(&buttons.back) {
-            OnBar::Back
-        } else if buttons.previous.as_ref().is_some_and(on) {
-            OnBar::Sibling { later: false }
-        } else if buttons.next.as_ref().is_some_and(on) {
-            OnBar::Sibling { later: true }
-        } else if buttons.stop.as_ref().is_some_and(on) {
-            OnBar::Stop
-        } else {
-            OnBar::Bar
-        })
-    }
-
-    /// The part the working line brings into view, when a press at (`x`, `y`) of the view last
-    /// shown, `x` from the column's left edge, is on it while it names agents at work.
-    pub fn on_working(&self, x: f64, y: f64) -> Option<usize> {
-        let (frame, part) = self.working_at?;
-        let on = (frame.x..frame.x + frame.width).contains(&x)
-            && (frame.y..frame.y + frame.height).contains(&y);
-        on.then_some(part)
-    }
-
-    /// The log that shows of `reading`: the agent's whose log is open, else the conversation's
-    /// own agent's.
-    fn log<'r>(&self, reading: &'r Reading) -> &'r Log {
-        reading.log(self.focus())
     }
 
     /// Runs `action` on the conversation's parts as far as they are read, unless they are
     /// being read this moment.
     pub fn with_parts<T>(&self, action: impl FnOnce(&[Part]) -> T) -> Option<T> {
         let reading = unless_read(self.reading.as_ref()?)?;
-        Some(action(self.log(&reading).parts()))
+        Some(action(reading.log().parts()))
     }
 
     /// The step the agent asks leave for now, by its part and its place among the part's
-    /// steps: what it holds shows while it is asked about, in the log of the agent that asks.
+    /// steps: what it holds shows while it is asked about.
     fn asked_step(&self) -> Option<(usize, usize)> {
-        let asks = self.live.asks.first()?;
-        let by = asks.by.as_ref().map(|(id, _)| id.as_str());
-        (by == self.focus()).then_some(asks.step).flatten()
+        self.live.asks.first()?.step
     }
 
     /// The column's left edge as last shown.
@@ -376,7 +239,7 @@ impl OnScreen {
         let language = interface_language();
         let (across, asked) = (self.across, self.asked_step());
         let reading = unless_read(self.reading.as_ref()?)?;
-        let log = self.log(&reading);
+        let log = reading.log();
         let copied = self.view.copied(log.parts(), &mut |at, part, unfolded| {
             let opened = opened(log, at, unfolded, asked);
             lay_out(part, &opened, across, language, &mut typeset::measure)
@@ -428,7 +291,7 @@ impl OnScreen {
         let Some(reading) = reading.as_ref().and_then(unless_read) else {
             return false;
         };
-        let log = reading.log(self.focus());
+        let log = reading.log();
         let parts = log.parts();
         let view = &self.view;
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
@@ -494,6 +357,7 @@ impl OnScreen {
         self.lent.clear();
         self.working = None;
         self.row = None;
+        self.tray_lent = None;
         self
     }
 
@@ -502,19 +366,9 @@ impl OnScreen {
         self.attached.extend(paths);
     }
 
-    /// The tile `index` among those over the message box does not go with the next thing
-    /// said any more; the others still do. While an agent's log shows, the first tile says
-    /// what is said is about that agent, and taking it off says it is not. True when there
-    /// was one there.
+    /// The file `index` among those attached does not go with the next thing said any more;
+    /// the others still do. True when there was one there.
     pub fn detach(&mut self, index: usize) -> bool {
-        let index = match (self.about().is_some(), index) {
-            (true, 0) => {
-                self.about_off = true;
-                return true;
-            }
-            (true, index) => index - 1,
-            (false, index) => index,
-        };
         let held = index < self.attached.len();
         if held {
             self.attached.remove(index);
@@ -527,26 +381,9 @@ impl OnScreen {
         !self.attached.is_empty()
     }
 
-    /// What goes with the next thing said, in order, as its tiles show it: while an agent's
-    /// log shows, first who what is said goes to and that it is about that agent; then the
-    /// files.
+    /// The files that go with the next thing said, in order, as their tiles show them.
     pub fn tiles(&self) -> Vec<Attached> {
-        let about = self.about().map(|title| {
-            let language = interface_language();
-            let to = strings::format(
-                language,
-                strings::key::SESSIONS_AGENT_TO,
-                &[("name", &self.agent())],
-            );
-            let about = strings::format(
-                language,
-                strings::key::SESSIONS_AGENT_ABOUT,
-                &[("title", &title)],
-            );
-            Attached::About(format!("{to} · {about}"))
-        });
-        let files = self.attached.iter().map(|path| tile_of(path));
-        about.into_iter().chain(files).collect()
+        self.attached.iter().map(|path| tile_of(path)).collect()
     }
 
     /// The tiles of what is attached, in rows `across` wide with their top at `top`
@@ -555,23 +392,6 @@ impl OnScreen {
     pub fn attached_row(&mut self, top: f64, across: f64) -> (&Lent, Vec<Frame>) {
         let (marks, offs) = attached_row(&self.tiles(), across, top);
         (self.row.insert(Lent::of(&marks)), offs)
-    }
-
-    /// The agent whose log shows, by its title, while what is said next is about it.
-    fn about(&self) -> Option<String> {
-        let id = self.focus().filter(|_| !self.about_off)?;
-        let reading = unless_read(self.reading.as_ref()?)?;
-        let started = reading.started(id)?;
-        Some(super::layout::titled(&started.sub, interface_language()))
-    }
-
-    /// The name of the conversation's own agent, which what is said goes to.
-    fn agent(&self) -> String {
-        let reading = self.reading.as_ref().and_then(unless_read);
-        let named = reading.map(|reading| reading.agent().to_owned());
-        named
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| self.held.0.label().to_owned())
     }
 
     /// What the list offers for what is typed in the message box: what the agent takes by
@@ -680,13 +500,9 @@ impl OnScreen {
     /// so the conversation's own log shows from a view begun again, at its end.
     fn begin_again(&mut self, replaced: u64) {
         self.replaced_seen = replaced;
-        if let Some(own) = self.inside.drain(..).next() {
-            self.changes_seen = own.changes_seen;
-        }
         self.view = View::led(LEAD);
         self.unplaced = true;
         self.lent.clear();
-        (self.bar, self.working_at, self.about_off) = (None, None, false);
     }
 
     /// Takes in that the parts at `changed` are other than when they were laid out, which
@@ -716,26 +532,9 @@ impl OnScreen {
                 value: value.into(),
             },
             None => Order::Say {
-                text: self.about_said(text),
+                text: text.to_owned(),
                 files: self.attached.clone(),
             },
-        }
-    }
-
-    /// `text` as it is said to the conversation's agent: under a line that says it is about
-    /// the agent whose log shows, while it is.
-    fn about_said(&self, text: &str) -> String {
-        match self.about() {
-            Some(title) => {
-                let language = interface_language();
-                let about = strings::format(
-                    language,
-                    strings::key::SESSIONS_AGENT_ABOUT_SAID,
-                    &[("title", &title)],
-                );
-                format!("{about}\n\n{text}")
-            }
-            None => text.to_owned(),
         }
     }
 
@@ -838,8 +637,6 @@ impl OnScreen {
         if let Order::Say { .. } = order {
             self.draft.clear();
             self.attached.clear();
-            // What was said goes to the conversation's agent, whose log shows its answer.
-            while self.go_back() {}
         }
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;
@@ -861,90 +658,92 @@ impl OnScreen {
         let language = interface_language();
         let reading = self.reading.clone();
         let reading = reading.as_ref().and_then(unless_read);
-        let started = reading
-            .as_deref()
-            .and_then(|reading| self.shown_agent(reading));
-        // An agent's log says it works while that agent does.
-        let working = started
-            .as_ref()
-            .map_or(working, |started| started.sub.state.busy());
-        let mut line = working.then(|| working_line(across, height, language));
+        let line = working.then(|| working_line(across, height, language));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.scrolls_in = height - under;
-        self.working_at = None;
         if let Some(reading) = &reading {
-            if !self.log(reading).parts().is_empty() {
+            if !reading.log().parts().is_empty() {
                 self.lay_out(reading, (across, self.scrolls_in), wanted);
             }
-            if let (Some(((mark, frame), _)), None) = (&mut line, &started) {
-                self.name_busy(reading, mark, *frame);
-            }
-            self.bar = started.map(|started| self.bar_over(reading, &started, across));
         }
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
         self.showing()
     }
 
-    /// The agent of `reading` whose log shows, while one does. One whose log is no longer read
-    /// (the log was read again from its start) is left for the conversation's own.
-    fn shown_agent(&mut self, reading: &Reading) -> Option<crate::sessions::history::Started> {
-        let id = self.focus()?;
-        let started = reading.started(id);
-        if started.is_none() {
-            while self.go_back() {}
-        }
-        started
+    // MARK: The tray
+
+    /// How many lines the tray over the message box takes now (`layout::tray_lines`): none
+    /// while no agent the conversation's agent started works, waits on the person, or ended a
+    /// moment ago.
+    pub fn tray_lines(&mut self) -> usize {
+        self.find_tray(now());
+        tray_lines(&self.tray, self.tray_open)
     }
 
-    /// The bar over the log of agent `started` in `reading`, `across` wide, and where its
-    /// buttons are.
-    fn bar_over(
-        &self,
-        reading: &Reading,
-        started: &crate::sessions::history::Started,
-        across: f64,
-    ) -> (Lent, Buttons) {
-        let above = started.above.last().map(|(_, title)| title.clone());
-        let name = above.unwrap_or_else(|| self.agent());
-        let parts = self.log(reading).parts();
-        let told = parts.iter().any(|part| matches!(part, Part::Told { .. }));
+    /// Finds the agents in the tray at `now`, milliseconds since 1970, unless the log is being
+    /// read this moment: then they are those last found. With none, the tray is gone: closed
+    /// again, and nothing of where it was takes a press, which is the conversation's again.
+    fn find_tray(&mut self, now: u64) {
+        let reading = self.reading.as_ref().and_then(unless_read);
+        if let Some(reading) = reading {
+            self.tray = in_tray(reading.agents(), now);
+        }
+        if self.tray.is_empty() {
+            (self.tray_open, self.tray_pointed) = (false, None);
+            (self.tray_frame, self.tray_lent) = (None, None);
+            self.tray_presses.clear();
+        }
+    }
+
+    /// Lays the tray out at `frame`, from the view's top left corner, at `now`: its marks are lent
+    /// until it is next laid out.
+    pub fn tray_at(&mut self, frame: Frame) -> TrayShown<'_> {
+        let now = now();
+        self.find_tray(now);
         let language = interface_language();
-        let laid = bar(
-            started,
-            (&name, &name, told),
-            across,
-            language,
+        let state = (self.tray_open, self.tray_pointed);
+        let top = (frame.y, frame.width);
+        let laid = tray(
+            &self.tray,
+            state,
+            top,
+            (now, language),
             &mut typeset::measure,
         );
-        let buttons = Buttons {
-            back: laid.back,
-            previous: laid.previous,
-            next: laid.next,
-            stop: laid.stop,
-            height: laid.height,
-        };
-        (Lent::of(&laid.marks), buttons)
+        self.tray_frame = Some(frame);
+        self.tray_presses = laid.presses;
+        TrayShown {
+            lent: self.tray_lent.insert(Lent::of(&laid.marks)),
+            ticks: !self.tray.is_empty(),
+        }
     }
 
-    /// The working line `mark` at `frame` names the agents started in the conversation that
-    /// are at work, while none of their rows is in view; a press on it then brings the first of
-    /// them into view.
-    fn name_busy(
-        &mut self,
-        reading: &Reading,
-        mark: &mut crate::board::card::Mark,
-        frame: crate::board::Frame,
-    ) {
-        let busy = reading.busy();
-        let in_view: Vec<usize> = self.view.shown().parts.iter().map(|at| at.part).collect();
-        if busy.is_empty() || busy.iter().any(|(_, _, part)| in_view.contains(part)) {
-            return;
-        }
-        let titles: Vec<String> = busy.iter().map(|(_, title, _)| title.clone()).collect();
-        if let crate::board::card::Mark::Line { text, .. } = mark {
-            *text = busy_line(&titles, interface_language());
-        }
-        self.working_at = Some((frame, busy[0].2));
+    /// The pointer is at (`x`, `y`) of the view, from its top left corner: on a row of the tray
+    /// as last laid out, or not. True when that is another row than it was, and the tray is to
+    /// be drawn again.
+    pub fn tray_point(&mut self, x: f64, y: f64) -> bool {
+        let row = self.tray_frame.filter(|tray| inside(tray, x, y));
+        let row = row.and_then(|tray| tray_row_at(&self.tray, self.tray_open, y - tray.y));
+        std::mem::replace(&mut self.tray_pointed, row) != row
+    }
+
+    /// What a press at (`x`, `y`) of the view, from its top left corner, is on of the tray as
+    /// last laid out.
+    pub fn on_tray(&self, x: f64, y: f64) -> Option<OnTray> {
+        let left = self.tray_frame?.x;
+        let presses = self.tray_presses.iter();
+        let mut on = presses.filter(|(square, _)| inside(square, x - left, y));
+        on.next().map(|(_, on)| on.clone())
+    }
+
+    /// Where the tray was last laid out, from the view's top left corner.
+    pub fn tray_frame(&self) -> Option<Frame> {
+        self.tray_frame
+    }
+
+    /// The tray shows a row for every agent in it, or only the first few again.
+    pub fn open_tray(&mut self) {
+        self.tray_open = !self.tray_open;
     }
 
     /// Has the view show the parts of `reading`, and lends the marks of the parts that are
@@ -953,7 +752,7 @@ impl OnScreen {
         let language = interface_language();
         let asked = self.asked_step();
         let mut laid_again = Vec::new();
-        let log = reading.log(self.focus());
+        let log = reading.log();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
             let opened = opened(log, at, unfolded, asked);
@@ -981,7 +780,6 @@ impl OnScreen {
             left: self.left,
             parts,
             working: self.working.as_ref(),
-            bar: self.bar.as_ref().map(|(lent, _)| lent),
             view: self.scrolls_in,
             length: shown.length,
             offset: shown.offset,
@@ -1011,6 +809,29 @@ pub(super) fn opened(
 }
 
 /// What the person said in `parts` `back` times before the last thing they said.
+/// The agents of `agents` that are in the tray at `now`, milliseconds since 1970: those at
+/// work or waiting on the person, and those that ended less than `TRAY_LINGERS` before.
+fn in_tray(agents: Vec<Sub>, now: u64) -> Vec<Sub> {
+    let shows = |sub: &Sub| {
+        let ended = sub
+            .ended
+            .map(|ended| now.saturating_sub(ended) < TRAY_LINGERS);
+        sub.state.busy() || ended == Some(true)
+    };
+    agents.into_iter().filter(shows).collect()
+}
+
+/// Now, in milliseconds since 1970, as the bridge's log says when (`northroom_bridge::log::AT`).
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    u64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Whether (`x`, `y`) is inside `frame`.
+fn inside(frame: &Frame, x: f64, y: f64) -> bool {
+    (frame.x..frame.x + frame.width).contains(&x) && (frame.y..frame.y + frame.height).contains(&y)
+}
+
 fn recalled_in(parts: &[Part], back: usize) -> Option<String> {
     let said = parts.iter().rev().filter_map(|part| match part {
         Part::You { text } => Some(text),
@@ -1231,7 +1052,6 @@ fn catch_all_up() -> bool {
                 revision: shown.live.revision,
                 changes_seen: shown.changes_seen,
                 replaced_seen: shown.replaced_seen,
-                focus: shown.focus().map(str::to_owned),
             };
             (*number, watched)
         })
@@ -1253,19 +1073,17 @@ struct Watched {
     revision: u64,
     changes_seen: u64,
     replaced_seen: u64,
-    /// The agent whose log shows, by its id; `None` for the conversation's own.
-    focus: Option<String>,
 }
 
 /// What the reading thread found of a conversation on screen: its log, how many times the log
 /// was replaced when that is more than the view took in, what its agent offers and asks when
-/// that changed, the parts changed in the log of the agent that showed (with how many changes
-/// there have been, and which agent's log it was), and whether its agent works.
+/// that changed, the parts changed (with how many changes there have been), and whether its
+/// agent works.
 struct Found {
     reading: Option<Read>,
     replaced: Option<u64>,
     live: Option<Live>,
-    revised: (Vec<usize>, u64, Option<String>),
+    revised: (Vec<usize>, u64),
     working: bool,
 }
 
@@ -1280,11 +1098,8 @@ impl OnScreen {
         if let Some(live) = found.live {
             self.offered(live);
         }
-        // Another log shows than the one these changes are of: the next reading tells its own.
-        let (revised, told, focus) = found.revised;
-        if self.focus() == focus.as_deref() {
-            self.revised(&revised, told);
-        }
+        let (revised, told) = found.revised;
+        self.revised(&revised, told);
         if found.working {
             self.lively_until = now + LINGER;
         }
@@ -1307,17 +1122,15 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     let replaced = reading
         .as_ref()
         .and_then(|reading| replaced(reading, watched.replaced_seen));
-    // The parts changed are those of the view begun again, which has taken in none of them.
-    let focus = watched.focus.as_deref().filter(|_| replaced.is_none());
     let (revised, told) = reading.as_ref().map_or((Vec::new(), 0), |reading| {
-        revised(reading, focus, watched.changes_seen)
+        revised(reading, watched.changes_seen)
     });
     changed |= replaced.is_some() || live.is_some() || !revised.is_empty();
     let found = Found {
         reading,
         replaced,
         live,
-        revised: (revised, told, focus.map(str::to_owned)),
+        revised: (revised, told),
         working: works(number),
     };
     let now = Instant::now();
@@ -1349,15 +1162,14 @@ fn replaced(reading: &Read, seen: u64) -> Option<u64> {
     Some(reading.relock().replaced()).filter(|replaced| *replaced != seen)
 }
 
-/// The parts of the log of agent `focus` in `reading` (the conversation's own agent's with
-/// `None`) changed after they were first read, since `seen` such changes were taken in, and how
-/// many changes there have been.
-fn revised(reading: &Read, focus: Option<&str>, seen: u64) -> (Vec<usize>, u64) {
-    reading.relock().log(focus).changed_since(seen)
+/// The parts of `reading`'s log changed after they were first read, since `seen` such changes
+/// were taken in, and how many changes there have been.
+fn revised(reading: &Read, seen: u64) -> (Vec<usize>, u64) {
+    reading.relock().log().changed_since(seen)
 }
 
 /// Reads what was written to `reading`'s log since it was last read. True when that added to
-/// what any agent in it said or did.
+/// what was said or done.
 fn grows(reading: &Read) -> bool {
     let mut reading = reading.relock();
     let before = reading.extent();
@@ -1503,62 +1315,61 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_s_row_shows_its_log_under_a_bar_and_back_shows_the_conversation_again() {
+    fn agents_at_work_are_in_the_tray_whose_cross_stops_one_and_nothing_opens() {
         let (_folder, reading) = bridged(&[
             agent("a", "Read the app log"),
             agent("b", "Read the web log"),
             update_of(
                 "a",
-                serde_json::json!({ "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": "Reading it now." } }),
+                serde_json::json!({ "sessionUpdate": "tool_call", "toolCallId": "t1",
+                "title": "cd /work && grep -n error app.log",
+                "rawInput": { "command": "cd /work && grep -n error app.log",
+                    "description": "Find the errors in the app log" } }),
             ),
         ]);
         let mut shown = on_screen_with(&reading);
         let room = (1000.0, 600.0);
-        assert!(shown.show(room, 0.0, true).bar.is_none());
+        shown.show(room, 0.0, true);
+        // What was said, and the one line for the agents started together.
         assert_eq!(shown.with_parts(<[Part]>::len), Some(2));
-        // The first agent's log, under the bar that goes back and steps to the other.
-        shown.open("a");
-        assert_eq!(shown.focus(), Some("a"));
-        let showing = shown.show(room, 0.0, true);
-        assert!(showing.bar.is_some());
-        // Its agent works, so its log says it works whatever the session is doing.
-        assert!(showing.working.is_some());
-        assert_eq!(
-            shown.with_parts(<[Part]>::to_vec),
-            Some(vec![Part::Said {
-                text: "Reading it now.".to_owned()
-            }])
-        );
-        assert_eq!(shown.on_bar(4.0, 16.0), Some(OnBar::Back));
-        assert_eq!(shown.on_bar(4.0, 400.0), None);
-        shown.sibling(true);
-        assert_eq!(shown.focus(), Some("b"));
-        shown.sibling(true);
-        assert_eq!(shown.focus(), Some("a"));
-        // What is said in an agent's log goes to the conversation's agent, about that agent,
-        // until the person takes that off.
-        assert!(!shown.tiles().is_empty());
-        let said = shown.order("Only errors, please.");
-        let Order::Say { text, .. } = &said else {
-            panic!("{said:?}");
+        assert_eq!(shown.tray_lines(), 2);
+        let frame = Frame {
+            x: 140.0,
+            y: 400.0,
+            width: 720.0,
+            height: 56.0,
         };
+        let laid = shown.tray_at(frame);
+        assert!(laid.ticks && !laid.lent.marks().is_empty());
+        // Its row says what the agent is doing in the words Claude gave for it, not the command.
+        let doing: Vec<&str> = shown.tray.iter().map(|sub| sub.last.as_str()).collect();
+        assert_eq!(doing, ["Find the errors in the app log", ""]);
+        // Nothing to press until the pointer is on a row: then its cross stops that agent.
+        assert_eq!(shown.on_tray(820.0, 410.0), None);
+        assert!(shown.tray_point(400.0, 410.0));
+        assert!(!shown.tray_point(410.0, 412.0));
+        shown.tray_at(frame);
+        let cross = (140.0 + 720.0 - 20.0, 412.0);
         assert_eq!(
-            text,
-            "About your agent \u{201c}Read the app log\u{201d}:\n\nOnly errors, please."
+            shown.on_tray(cross.0, cross.1),
+            Some(OnTray::Stop("a".to_owned()))
         );
-        // That is the first tile over the box, before the files, and comes off as one does.
-        shown.attach(["/notes/plan.md".into()]);
-        assert_eq!(
-            shown.tiles(),
-            [
-                Attached::About("To Claude Code · About: Read the app log".into()),
-                Attached::File("plan.md".into()),
-            ]
-        );
-        assert!(shown.detach(1));
-        assert!(shown.detach(0));
-        assert!(!shown.detach(0));
+        assert!(shown.tray_point(400.0, 300.0));
+        shown.tray_at(frame);
+        assert_eq!(shown.on_tray(cross.0, cross.1), None);
+        // Pointed at again, then gone: once no agent is in the tray, where its cross was is the
+        // conversation's again.
+        shown.tray_point(400.0, 410.0);
+        shown.tray_at(frame);
+        assert!(shown.on_tray(cross.0, cross.1).is_some());
+        shown.reading = None;
+        shown.tray.clear();
+        assert_eq!(shown.tray_lines(), 0);
+        assert_eq!(shown.on_tray(cross.0, cross.1), None);
+        assert!(!shown.tray_point(400.0, 410.0));
+        assert_eq!(shown.tray_frame(), None);
+        // What is said goes to the conversation's agent as it is, with nothing over the box.
+        assert!(shown.tiles().is_empty());
         assert_eq!(
             shown.order("Only errors."),
             Order::Say {
@@ -1566,31 +1377,35 @@ mod tests {
                 files: Vec::new()
             }
         );
-        // Said, it shows the conversation again, where the answer comes.
-        shown.said(&said);
-        assert_eq!(shown.focus(), None);
-        assert!(!shown.go_back());
-        assert!(shown.tiles().is_empty());
     }
 
     #[test]
-    fn the_working_line_names_the_agents_at_work_while_none_of_their_rows_shows() {
-        let mut got = vec![agent("a", "Read the app log")];
-        // Enough said after the row for it to scroll out of view.
-        for at in 0..40 {
-            got.push(update_of(
-                "theirs",
-                serde_json::json!({ "sessionUpdate": "agent_message_chunk",
-                "content": { "type": "text", "text": format!("Line {at}.\n\n") } }),
-            ));
-        }
-        let (_folder, reading) = bridged(&got);
-        let mut shown = on_screen_with(&reading);
-        let showing = shown.show((1000.0, 300.0), 0.0, true);
-        assert!(showing.working.is_some());
-        let (frame, part) = shown.working_at.expect("names the agents at work");
-        assert_eq!(part, 1);
-        assert_eq!(shown.on_working(frame.x + 2.0, frame.y + 2.0), Some(1));
+    fn an_agent_stays_in_the_tray_while_it_works_and_a_moment_after_it_ends() {
+        use crate::sessions::history::SubState;
+        let now = 10_000_000;
+        let sub = |id: &str, state: SubState, ended: Option<u64>| Sub {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            about: String::new(),
+            state,
+            steps: 1,
+            last: String::new(),
+            files: 0,
+            stops: true,
+            began: Some(now - 60_000),
+            ended,
+        };
+        let agents = vec![
+            sub("working", SubState::Working, None),
+            sub("asks", SubState::NeedsYou, None),
+            sub("just", SubState::Finished, Some(now - 1_000)),
+            sub("before", SubState::Finished, Some(now - TRAY_LINGERS)),
+            sub("stopped", SubState::Stopped, Some(now - 2_000)),
+            // A log kept before it said when does not say when one ended: it is gone at once.
+            sub("unknown", SubState::Finished, None),
+        ];
+        let ids: Vec<String> = in_tray(agents, now).into_iter().map(|sub| sub.id).collect();
+        assert_eq!(ids, ["working", "asks", "just", "stopped"]);
     }
 
     const ASKED: &str = "{\"type\":\"user\",\"message\":{\"content\":\"Sort the receipts\"}}\n";
@@ -1617,11 +1432,9 @@ mod tests {
         shown.show(room, 0.0, true);
         assert_eq!(shown.with_parts(<[Part]>::len), Some(3));
         assert_eq!(replaced(&reading, shown.replaced_seen), None);
-        shown.open("a");
-        shown.show(room, 0.0, true);
-        assert!(shown.bar.is_some());
+        assert_eq!(shown.tray_lines(), 1);
 
-        // The person clears the conversation, from the agent's log that shows.
+        // The person clears the conversation.
         const ID: &str = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
         let file = northroom_bridge::log::file(folder.path(), ID);
         let mut log = northroom_bridge::log::Log::open(&file).expect("log");
@@ -1632,16 +1445,16 @@ mod tests {
             reading: Some(Arc::clone(&reading)),
             replaced: replaced(&reading, shown.replaced_seen),
             live: None,
-            revised: (Vec::new(), 0, None),
+            revised: (Vec::new(), 0),
             working: false,
         };
         assert_eq!(found.replaced, Some(1));
         shown.take_in(found, Instant::now());
 
-        // The conversation's own log shows, empty, and the next reading finds nothing new.
-        assert_eq!(shown.focus(), None);
-        assert!(shown.bar.is_none());
+        // The conversation's own log shows, empty, with no agent of the one left in the tray,
+        // and the next reading finds nothing new.
         assert_eq!(shown.with_parts(<[Part]>::len), Some(0));
+        assert_eq!(shown.tray_lines(), 0);
         let showing = shown.show(room, 0.0, false);
         assert!(showing.parts.is_empty());
         assert_eq!(replaced(&reading, shown.replaced_seen), None);

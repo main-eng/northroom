@@ -13,7 +13,7 @@ use super::{did, Command, Earlier, Held, Leaving, Log, Part, Setting, Value as O
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
-use northroom_bridge::log::{GOT, NOTE, SENT};
+use northroom_bridge::log::{AT, GOT, NOTE, SENT};
 use serde_json::Value;
 
 /// The notice an agent takes a request back by (`northroom_bridge::client::WITHDRAWN`, which
@@ -29,8 +29,9 @@ const EARLIER_MOST: usize = 50;
 /// these, once as it is passed.
 const FULL_TOLD: [u64; 2] = [80, 90];
 
-/// One line of the log.
+/// One line of the log, written when it says, when it does.
 pub(super) fn line(line: &Value, held: &mut Held) {
+    held.now = line.get(AT).and_then(Value::as_u64);
     if let Some(sent) = line.get(SENT) {
         sent_by_bridge(sent, held);
     } else if let Some(got) = line.get(GOT) {
@@ -189,23 +190,17 @@ fn answered(result: &Value, held: &mut Held) {
 }
 
 /// An update of the agent's, by the session it is of: the conversation's own, or that of an
-/// agent started in it, whose log it goes in.
+/// agent started in it, whose row it changes.
 fn updated(params: &Value, held: &mut Held) {
     let update = &params["update"];
     let session = text_at(params, "/sessionId");
     match text_at(update, "/sessionUpdate") {
         Some("subagent_update") => return agents::announced(session, update, held),
         Some("session_message") => return agents::message(update, held),
-        Some("session_message_chunk") => return agents::message_more(session, update, held),
         _ => {}
     }
     match session.filter(|session| held.agents.contains_key(*session)) {
-        Some(agent) => {
-            let agent = agent.to_owned();
-            if of_log(update, held.log_of(Some(&agent))) {
-                held.refresh(&agent);
-            }
-        }
+        Some(agent) => agents::works(agent, update, held),
         None => updated_here(update, held),
     }
 }

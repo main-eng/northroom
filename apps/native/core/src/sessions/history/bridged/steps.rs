@@ -22,8 +22,6 @@ pub(super) fn does(update: &Value, log: &mut Log) {
         return does_more(update, log);
     }
     let title = step_of(text_at(update, "/title").unwrap_or(""));
-    log.tools += 1;
-    log.last.clone_from(&title);
     let at = step(log, title);
     log.steps.insert(id.to_owned(), at);
     holds_more(update, log, at);
@@ -72,33 +70,23 @@ fn step(log: &mut Log, step: String) -> Place {
     (log.parts.len().saturating_sub(1), steps.saturating_sub(1))
 }
 
-/// The step at `at` is called `title` now. The last step its tools took is, when it is that.
+/// The step at `at` is called `title` now.
 fn call(log: &mut Log, at: Place, title: String) {
-    let last = log.steps.values().max() == Some(&at);
     let Some(Part::Did { steps }) = log.parts.get_mut(at.0) else {
         return;
     };
     let Some(called) = steps.get_mut(at.1).filter(|called| **called != title) else {
         return;
     };
-    if last {
-        log.last.clone_from(&title);
-    }
     *called = title;
     log.changed(at.0);
 }
 
 /// Takes in what `update` says the step at `at` was given, and what came of it. Each is all
-/// of it as it stands, not more to add. A file it changed is one more its agent changed.
+/// of it as it stands, not more to add.
 fn holds_more(update: &Value, log: &mut Log, at: Place) {
     let given = update.get("rawInput").and_then(given);
     let came = update.get("content").filter(|came| came.is_array());
-    for changed in list_at(came.unwrap_or(&Value::Null), "") {
-        let path = (text_at(changed, "/type") == Some("diff")).then(|| text_at(changed, "/path"));
-        if let Some(path) = path.flatten().filter(|path| !path.is_empty()) {
-            log.files.insert(path.to_owned());
-        }
-    }
     if given.is_none() && came.is_none() {
         return;
     }

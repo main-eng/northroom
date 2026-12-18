@@ -99,23 +99,9 @@ impl Desk for FakeDesk {
         self.running.borrow().clone()
     }
 
-    fn history(&self, session: &str, agent: Option<&str>, window: Which) -> Option<Said> {
+    fn history(&self, session: &str, window: Which) -> Option<Said> {
         self.shows.borrow().get(session)?;
-        // The session's agent started one agent, whose log is what it was told and sent back.
-        let all = match agent {
-            None => said_parts(),
-            Some("a1") => vec![
-                Part::Told {
-                    text: "Read the export".to_owned(),
-                    by: "Claude Code".to_owned(),
-                },
-                Part::Reported {
-                    text: "41 rows.".to_owned(),
-                    to: "Claude Code".to_owned(),
-                },
-            ],
-            Some(_) => return None,
-        };
+        let all = said_parts();
         let (from, parts) = crate::sessions::history::windowed(&all, window);
         Some(Said {
             conversation: "c1".to_owned(),
@@ -1169,7 +1155,6 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
             1,
             Tell::History {
                 session: "one".to_owned(),
-                agent: None,
                 conversation: "c1".to_owned(),
                 from,
                 total: 3,
@@ -1221,35 +1206,21 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
 }
 
 #[test]
-fn the_log_of_an_agent_a_session_s_agent_started_is_told_as_its_own_history() {
+fn the_log_of_an_agent_a_session_s_agent_started_is_kept_no_more_so_a_phone_asking_gets_none() {
     let mut fixture = fixture(&[("one", Activity::Working)]);
     fixture.paired(1);
-    let out = fixture.ask(
-        1,
-        r#"{"type":"history","session":"one","agent":"a1","count":40}"#,
-    );
-    let [Out::Tell(1, told)] = out.as_slice() else {
-        panic!("one answer: {out:?}");
-    };
-    assert_eq!(
-        String::from_utf8(told.encoded()).unwrap(),
-        concat!(
-            r#"{"type":"history","session":"one","agent":"a1","conversation":"c1","from":0,"#,
-            r#""total":2,"parts":[{"part":"told","text":"Read the export","by":"Claude Code"},"#,
-            r#"{"part":"reported","text":"41 rows.","to":"Claude Code"}]}"#
-        )
-    );
-    // An agent the session's agent did not start has no log.
+    // A phone that opened an agent's log before ADR-0026 asks for it by the agent's id: it is
+    // told there is none, not the session's own conversation in its place.
     assert_eq!(
         fixture.ask(
             1,
-            r#"{"type":"history","session":"one","agent":"a9","count":40}"#
+            r#"{"type":"history","session":"one","agent":"a1","count":40}"#
         ),
         [Out::Tell(
             1,
             Tell::NoHistory {
                 session: "one".to_owned(),
-                agent: Some("a9".to_owned()),
+                agent: Some("a1".to_owned()),
             }
         )]
     );

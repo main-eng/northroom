@@ -26,21 +26,6 @@ fn with_shortcut<'a>(menus: &'a [BarMenu], shortcut: &str) -> Option<&'a BarEntr
     })
 }
 
-/// Finds the entry in `menus` or their submenus whose id is `id`.
-fn with_id<'a>(menus: &'a [BarMenu], id: &str) -> Option<&'a BarEntry> {
-    menus.iter().find_map(|menu| {
-        menu.entries.iter().find_map(|entry| {
-            if entry.id == id {
-                return Some(entry);
-            }
-            entry
-                .submenu
-                .as_ref()
-                .and_then(|submenu| with_id(std::slice::from_ref(submenu), id))
-        })
-    })
-}
-
 /// The shortcut `keystroke` is, as the menu bar writes it: one key held with ⌘ or Control.
 fn shortcut_of(keystroke: &Keystroke) -> Option<String> {
     let press = kit::keys::press(keystroke);
@@ -52,15 +37,6 @@ fn shortcut_of(keystroke: &Keystroke) -> Option<String> {
         return None;
     };
     Some(text(&nr_shortcut_text(u32::from(key), press.held)))
-}
-
-/// Whether `keystroke` is the shortcut of the menu bar's entry `id`, whether it is enabled or
-/// not: a view that does that entry's work itself takes the key before the window runs it.
-pub fn is_shortcut_of(keystroke: &Keystroke, id: &str) -> bool {
-    let Some(shortcut) = shortcut_of(keystroke) else {
-        return false;
-    };
-    with_id(&menu_bar::menus(), id).is_some_and(|entry| entry.shortcut == shortcut)
 }
 
 /// Handles a key no view took by running the menu bar entry with that shortcut.

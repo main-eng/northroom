@@ -1,12 +1,13 @@
 //! The agents an agent starts (the protocol's subagents, which the bridge says the app shows):
 //! each runs in a session of its own, which its agent announces before anything of it
-//! (`subagent_update`) and says how it stands by after. Its row goes in the log of the agent
-//! that started it, where it was started; what it says and does goes in its own log; and the
-//! messages between the two (`session_message`) are what it was told to do and what it sent
-//! back, which is all the agent that started it sees of its work.
+//! (`subagent_update`) and says how it stands by after. Its row goes in the conversation's own
+//! log, where it was started. Of what it says and does, only what its row says is kept
+//! (ADR-0026): how many steps it took, the last of them in its agent's own words for what the
+//! step is for, the files they changed, and when it began and ended. What it is told and what
+//! it sends back are the agent's to pass on.
 
 use super::{list_at, step_of, text_at};
-use crate::sessions::history::{did, Child, Held, Log, Part, Sub, SubState};
+use crate::sessions::history::{did, Child, Held, Part, Sub, SubState};
 use crate::strings;
 use crate::terminal::agent::Agent;
 use serde_json::Value;
@@ -19,25 +20,36 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
         return;
     };
     let id = id.to_owned();
+    // What an agent says again as it takes up an earlier conversation happened then, not now.
+    let again = held.again.is_some();
+    let now = held.now.filter(|_| !again);
     if is_new(held, &id) {
-        let parent = session
-            .filter(|session| *session != id && held.agents.contains_key(*session))
-            .map(str::to_owned);
-        let row = placed(held, parent.as_deref(), &id);
         // One an agent left started is left with it.
-        let left = parent
-            .as_deref()
-            .and_then(|parent| held.agents.get(parent))
+        let left = session
+            .filter(|session| *session != id)
+            .and_then(|session| held.agents.get(session))
             .is_some_and(|parent| parent.left);
+        let row = placed(held, &id);
+        // One first told of as an earlier conversation is taken up is not at work, whatever
+        // else is said of it: it went with the agent that ran it.
+        let state = match again {
+            true => SubState::Stopped,
+            false => SubState::Working,
+        };
         let child = Child {
-            parent,
             row,
             title: String::new(),
             about: String::new(),
-            state: SubState::Working,
+            state,
             cancels: false,
             left,
-            log: Log::default(),
+            told: Vec::new(),
+            calls: Vec::new(),
+            last: String::new(),
+            described: false,
+            files: std::collections::BTreeSet::new(),
+            began: now,
+            ended: None,
         };
         held.agents.insert(id.clone(), child);
     }
@@ -54,9 +66,25 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
         child.cancels = can.get("cancel").is_some_and(Value::is_object);
     }
     if let Some(state) = update.get("state") {
-        child.state = state_of(state);
+        // One told of again was at work when the agent that ran it went, with it.
+        let state = match state_of(state) {
+            busy if again && busy.busy() => SubState::Stopped,
+            state => state,
+        };
+        stands(child, state, now);
     }
     held.refresh(&id);
+}
+
+/// `child` stands as `state` from `now`: one that goes to work again begins then, and one that
+/// stops working ends then.
+fn stands(child: &mut Child, state: SubState, now: Option<u64>) {
+    match (child.state.busy(), state.busy()) {
+        (false, true) => (child.began, child.ended) = (now, None),
+        (true, false) => child.ended = now,
+        _ => {}
+    }
+    child.state = state;
 }
 
 /// Whether the agent `id` is told of for the first time in the conversation that shows: one
@@ -72,11 +100,10 @@ fn is_new(held: &Held, id: &str) -> bool {
         .is_none_or(|child| child.left && replaying)
 }
 
-/// Puts the row of the agent `id` in the log of the one that started it, `parent`: in the part
-/// that lists those it started last, when nothing was said or done since, else in a part of its
-/// own. Where it is.
-fn placed(held: &mut Held, parent: Option<&str>, id: &str) -> (usize, usize) {
-    let log = held.log_of(parent);
+/// Puts the row of the agent `id` in the conversation's own log: in the part that lists those
+/// started last, when nothing was said or done since, else in a part of its own. Where it is.
+fn placed(held: &mut Held, id: &str) -> (usize, usize) {
+    let log = &mut held.log;
     log.thinks = None;
     let row = Sub {
         id: id.to_owned(),
@@ -87,6 +114,8 @@ fn placed(held: &mut Held, parent: Option<&str>, id: &str) -> (usize, usize) {
         last: String::new(),
         files: 0,
         stops: false,
+        began: None,
+        ended: None,
     };
     let last = log.parts.len().saturating_sub(1);
     if let Some(Part::Agents { agents }) = log.parts.last_mut() {
@@ -114,131 +143,90 @@ fn state_of(state: &Value) -> SubState {
     }
 }
 
-/// A message between an agent and one it started, as either's transcript tells it (each tells
-/// it, by the same id). What one is told goes in its log; what one sends back goes in its log
-/// too, as what the one that started it sees of it.
-pub(super) fn message(update: &Value, held: &mut Held) {
-    let Some(message) = text_at(update, "/messageId") else {
+/// An update of the session of the agent `id`, one started in the conversation: a step its
+/// tools take, which it `begins` (`tool_call`), or more of one (`tool_call_update`). Anything
+/// else it says is its own.
+pub(super) fn works(id: &str, update: &Value, held: &mut Held) {
+    let begins = match text_at(update, "/sessionUpdate") {
+        Some("tool_call") => true,
+        Some("tool_call_update") => false,
+        _ => return,
+    };
+    stepped(id, update, begins, held);
+}
+
+/// The agent `id` started in the conversation takes the step `step` tells of, or says more of
+/// it unless it `begins` it: its row counts the step, says it as the last, and counts the
+/// files it changes. A step said again as begun is said more of.
+pub(super) fn stepped(id: &str, step: &Value, begins: bool, held: &mut Held) {
+    let (Some(child), Some(call)) = (held.agents.get_mut(id), text_at(step, "/toolCallId")) else {
         return;
     };
-    let text = words(update);
-    let known = |id: Option<&str>| {
-        id.filter(|id| held.agents.contains_key(*id))
-            .map(str::to_owned)
-    };
-    let (sender, recipient) = (
-        known(text_at(update, "/senderSessionId")),
-        known(text_at(update, "/recipientSessionId")),
-    );
-    if let Some(to) = recipient.as_ref().filter(|to| sender.as_ref() != Some(to)) {
-        let by = held.name_of(sender.as_deref());
-        told(held, (to, sender.as_deref()), message, text.clone(), by);
+    let known = child.calls.iter().any(|known| known == call);
+    if begins && !known {
+        child.calls.push(call.to_owned());
+        (child.last, child.described) = (String::new(), false);
     }
-    // What an agent sends the one that started it is what it sent back; what it sends one it
-    // started is that one's to be told.
-    let back = sender.filter(|from| {
-        let parent = held.agents.get(from).and_then(|child| child.parent.clone());
-        parent == recipient
+    // What the step is called counts only while it is the last.
+    if child.calls.last().is_some_and(|last| last == call) {
+        let (words, described) = words_of(step);
+        let better = described || !child.described;
+        if let Some(words) = words.filter(|words| better && *words != child.last) {
+            (child.last, child.described) = (words, described);
+        }
+    }
+    let changed = list_at(step, "/content").filter_map(|item| {
+        let path = (text_at(item, "/type") == Some("diff")).then(|| text_at(item, "/path"));
+        path.flatten().filter(|path| !path.is_empty())
     });
-    if let Some(from) = back {
-        let to = held.name_of(recipient.as_deref());
-        reported(held, &from, message, text, to);
+    child.files.extend(changed.map(str::to_owned));
+    held.refresh(id);
+}
+
+/// What `step` is in words: what its agent said it is for (Claude's `description`), which says
+/// it is that (`true`); else what its agent calls it. `None` when it says neither.
+fn words_of(step: &Value) -> (Option<String>, bool) {
+    let said = |at: &str| {
+        text_at(step, at)
+            .map(step_of)
+            .filter(|words| !words.is_empty())
+    };
+    match said("/rawInput/description") {
+        Some(purpose) => (Some(purpose), true),
+        None => (said("/title"), false),
     }
 }
 
-/// More of a message, as the transcript of `session` tells it: added to it, where that is the
-/// log it went in. The other transcript's copy is passed over, as the message is in one log.
-pub(super) fn message_more(session: Option<&str>, update: &Value, held: &mut Held) {
-    let (Some(session), Some(message)) = (session, text_at(update, "/messageId")) else {
+/// A message between an agent and one it started, as either's session tells it (each tells it,
+/// by the same id). The first an agent is told is what it is to do; one told after is the agent
+/// that started it writing to it again, which the conversation says as a step when that is the
+/// conversation's own agent. What either sends back is that agent's to pass on.
+pub(super) fn message(update: &Value, held: &mut Held) {
+    let (Some(message), Some(to)) = (
+        text_at(update, "/messageId"),
+        text_at(update, "/recipientSessionId"),
+    ) else {
         return;
     };
-    let more = text_at(update, "/content/text").unwrap_or("");
-    let Some(child) = held.agents.get_mut(session) else {
+    let from = text_at(update, "/senderSessionId");
+    let by_own = from.is_none_or(|from| !held.agents.contains_key(from));
+    let Some(child) = held.agents.get_mut(to).filter(|_| from != Some(to)) else {
         return;
     };
-    let log = &mut child.log;
-    let at = ["told", "reported"]
-        .iter()
-        .find_map(|kind| log.messages.get(&format!("{kind}:{message}")).copied());
-    let Some(at) = at else {
-        return;
-    };
-    if let Some(Part::Told { text, .. } | Part::Reported { text, .. }) = log.parts.get_mut(at) {
-        text.push_str(more);
-        log.changed(at);
-    }
-}
-
-/// The agent `to` is told `text` `by` the one that started it, `from` (`None` for the
-/// conversation's own agent). The first time is what it was started to do; a later one says
-/// in the log of the one that told it that it wrote to it.
-fn told(
-    held: &mut Held,
-    (to, from): (&str, Option<&str>),
-    message: &str,
-    text: String,
-    by: String,
-) {
-    let Some(child) = held.agents.get_mut(to) else {
-        return;
-    };
-    let log = &mut child.log;
-    let key = format!("told:{message}");
-    if log.messages.contains_key(&key) {
+    if child.told.iter().any(|told| told == message) {
         return;
     }
-    let later = log
-        .parts
-        .iter()
-        .any(|part| matches!(part, Part::Told { .. }));
-    log.thinks = None;
-    log.messages.insert(key, log.parts.len());
-    log.parts.push(Part::Told { text, by });
-    let name = child.title.clone();
-    if later && !name.is_empty() {
+    let again = !child.told.is_empty();
+    child.told.push(message.to_owned());
+    if again && by_own && !child.title.is_empty() {
         let language = crate::ffi::interface_language();
         let wrote = strings::format(
             language,
             strings::key::SESSIONS_AGENT_WROTE,
-            &[("name", &name)],
+            &[("name", &child.title)],
         );
-        did(&mut held.log_of(from).parts, step_of(&wrote));
+        did(&mut held.log.parts, step_of(&wrote));
     }
-}
-
-/// The agent `from` sent `text` back `to` the one that started it. What it said last is what it
-/// sent, when that is the same words: that part becomes what it sent.
-fn reported(held: &mut Held, from: &str, message: &str, text: String, to: String) {
-    let Some(child) = held.agents.get_mut(from) else {
-        return;
-    };
-    let log = &mut child.log;
-    let key = format!("reported:{message}");
-    if log.messages.contains_key(&key) {
-        return;
-    }
-    log.thinks = None;
-    let last = log.parts.len().saturating_sub(1);
-    let same =
-        matches!(log.parts.last(), Some(Part::Said { text: said }) if said.trim() == text.trim());
-    if same {
-        log.parts[last] = Part::Reported { text, to };
-        log.messages.insert(key, last);
-        log.changed(last);
-    } else {
-        log.messages.insert(key, log.parts.len());
-        log.parts.push(Part::Reported { text, to });
-    }
-}
-
-/// The words of a message: its text, and the names of what it links to.
-fn words(update: &Value) -> String {
-    let blocks = list_at(update, "/content").filter_map(|block| match text_at(block, "/type") {
-        Some("text") => text_at(block, "/text"),
-        Some("resource_link") => text_at(block, "/name"),
-        _ => None,
-    });
-    blocks.collect::<Vec<_>>().join("\n").trim().to_owned()
 }
 
 /// The agent that asked what `got` asks: one started in the conversation, by its id and title,
@@ -250,8 +238,9 @@ pub(super) fn asker(got: &Value, held: &Held) -> Option<(String, String)> {
 }
 
 /// The bridge went, and with it the agents its agent started: each still at work or waiting is
-/// stopped.
+/// stopped, and ends then.
 pub(super) fn gone(held: &mut Held) {
+    let now = held.now;
     let busy: Vec<String> = held
         .agents
         .iter()
@@ -260,7 +249,7 @@ pub(super) fn gone(held: &mut Held) {
         .collect();
     for id in busy {
         if let Some(child) = held.agents.get_mut(&id) {
-            child.state = SubState::Stopped;
+            stands(child, SubState::Stopped, now);
         }
         held.refresh(&id);
     }

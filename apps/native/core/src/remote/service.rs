@@ -118,9 +118,9 @@ pub trait Desk {
     fn change(&self, _file: &str, _change: &Change) -> Result<(), Why> {
         Err(Why::Value)
     }
-    /// The parts `window` asks for of what was said in `session`, or with `agent` in the log
-    /// of that agent its agent started; `None` when it has no history that can be read.
-    fn history(&self, _session: &str, _agent: Option<&str>, _window: Which) -> Option<Said> {
+    /// The parts `window` asks for of what was said in `session`; `None` when it has no
+    /// history that can be read.
+    fn history(&self, _session: &str, _window: Which) -> Option<Said> {
         None
     }
 }
@@ -401,10 +401,13 @@ fn field_value(text: Option<String>, checked: Option<bool>) -> Option<crate::pdf
     }
 }
 
-/// What was said in `session`, or in the log of its agent's `agent`, or that it has no history
-/// to read.
+/// What was said in `session`, or that it has no history to read. The log of an agent its
+/// agent started is kept no more (ADR-0026): asked for by a phone that opened one, it has none.
 fn history(session: String, agent: Option<String>, window: Which, desk: &dyn Desk) -> Tell {
-    match desk.history(&session, agent.as_deref(), window) {
+    if agent.is_some() {
+        return Tell::NoHistory { session, agent };
+    }
+    match desk.history(&session, window) {
         Some(Said {
             conversation,
             from,
@@ -412,13 +415,15 @@ fn history(session: String, agent: Option<String>, window: Which, desk: &dyn Des
             parts,
         }) => Tell::History {
             session,
-            agent,
             conversation,
             from,
             total,
             parts,
         },
-        None => Tell::NoHistory { session, agent },
+        None => Tell::NoHistory {
+            session,
+            agent: None,
+        },
     }
 }
 
