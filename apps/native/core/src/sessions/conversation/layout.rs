@@ -6,6 +6,7 @@
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
+use crate::glyph::Glyph;
 use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
 use crate::page::media::ImageShows;
 use crate::page::{BlockKind, Page};
@@ -56,14 +57,24 @@ const BUTTON: f64 = 28.0;
 const BUTTON_IN: f64 = 8.0;
 const BUTTONS_APART: f64 = 4.0;
 const BUTTON_BESIDE: f64 = 6.0;
-/// The row over the message box that names what is attached to the next thing said: its
-/// height, the room under it, the room inside it either side, its corners, and the room its
-/// mark for taking the files off has at its right.
-const ATTACHED: f64 = 28.0;
-const ATTACHED_UNDER: f64 = 6.0;
-const ATTACHED_IN: f64 = 10.0;
-const ATTACHED_RADIUS: f64 = 8.0;
-const ATTACHED_OFF: f64 = 18.0;
+/// The tiles over the message box, one for each file attached to the next thing said: how
+/// tall each is (a picture's is square), how wide a file's that is not a picture is, the room
+/// between two and under the last row, their corners, the room inside a file's left of its
+/// name, and how many pixels a side a picture is read at.
+const TILE: f64 = 48.0;
+const TILE_FILE: f64 = 168.0;
+const TILES_APART: f64 = 8.0;
+const TILES_UNDER: f64 = 8.0;
+const TILE_RADIUS: f64 = 8.0;
+const TILE_IN: f64 = 10.0;
+const TILE_PIXELS: u32 = 144;
+/// The mark in each tile's top right corner that takes its file off: the disc, the ring
+/// round it that keeps it apart from a picture, how far the ring is from the tile's top and
+/// right edges, and the square there a press takes the file off in.
+const OFF_DISC: f64 = 16.0;
+const OFF_RING: f64 = 20.0;
+const OFF_IN: f64 = 3.0;
+const OFF_PRESS: f64 = 26.0;
 /// The button that copies a code block, in the block's top right corner while the pointer is
 /// on the block: its square, how far that is from the block's top and right edges, and the
 /// mark drawn in it.
@@ -484,7 +495,7 @@ pub struct MessageBox {
     pub says: Frame,
     /// The microphone's square left of that one, when the box has one.
     pub microphone: Option<Frame>,
-    /// The row over it that names what is attached, when something is.
+    /// The rows of tiles over it that show what is attached, when something is.
     pub attached: Option<Frame>,
     /// The height left over it and that row for the conversation.
     pub over: f64,
@@ -500,13 +511,13 @@ impl MessageBox {
 
 /// The message box of a view `width` × `height` when what is typed in it is set in `lines`
 /// lines: as wide as the column, at the bottom, as tall as its lines up to
-/// `MESSAGE_LINES_MOST`; with a row over it when something is `attached`, and its words
-/// between its buttons, the microphone among them when it has one (`dictates`).
+/// `MESSAGE_LINES_MOST`; with the tiles of what is `attached` over it, and its words between
+/// its buttons, the microphone among them when it has one (`dictates`).
 pub fn message_box(
     width: f64,
     height: f64,
     lines: usize,
-    attached: bool,
+    attached: &[Attached],
     dictates: bool,
 ) -> MessageBox {
     let (size, line) = BODY;
@@ -514,8 +525,13 @@ pub fn message_box(
     let (left, across) = column(width);
     let tall = lines.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
     let top = (height - MESSAGE_UNDER - tall - above * 2.0).max(0.0);
-    let row = (top - ATTACHED_UNDER - ATTACHED).max(0.0);
-    let attached = attached.then(|| frame(left, row, across, ATTACHED));
+    let rows = tiles(attached, across)
+        .last()
+        .map(|tile| tile.y + tile.height);
+    let attached = rows.map(|rows| {
+        let row = (top - TILES_UNDER - rows).max(0.0);
+        frame(left, row, across, rows)
+    });
     let over = attached.map_or(top, |row| row.y);
     let bottom = top + tall + above * 2.0;
     let button = |x: f64| frame(x, bottom - BUTTON_IN - BUTTON, BUTTON, BUTTON);
@@ -574,39 +590,130 @@ pub fn stops_square(square: Frame) -> Frame {
     centred(square, STOPS_SQUARE)
 }
 
-/// The row that names the files `attached` to the next thing said, `across` wide with its top
-/// at `top`, from the column's left edge: their names on one line, and at its right the mark
-/// that a press on the row takes them off by.
-pub fn attached_row(attached: &[String], across: f64, top: f64) -> Vec<(Mark, Frame)> {
-    let (size, line) = STEP;
-    let row = frame(0.0, top, across, ATTACHED);
-    let words_top = top + (ATTACHED - line) / 2.0;
-    let words = |text: String, x: f64, width: f64| {
-        let mark = Mark::Line {
-            text,
-            font: Font::sans(size, Font::REGULAR),
-            color: Token::MutedForeground.into(),
-            x,
-            top: words_top,
-            line_height: line,
-            max_width: width,
-        };
-        (mark, frame(x, words_top, width, line))
-    };
+/// A file attached to the next thing said, as its tile over the message box shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attached {
+    /// A picture the platform decodes, by its path: the tile shows the picture.
+    Picture(String),
+    /// Any other file, by its name: the tile names it.
+    File(String),
+}
+
+impl Attached {
+    /// How wide its tile is.
+    fn width(&self) -> f64 {
+        match self {
+            Attached::Picture(_) => TILE,
+            Attached::File(_) => TILE_FILE,
+        }
+    }
+}
+
+/// Where the tiles of what is `attached` go in rows `across` wide, in order, from the top
+/// left corner of the first row: each where the last ended, or at the start of the next row
+/// when it has no room there. Empty with nothing attached.
+pub fn tiles(attached: &[Attached], across: f64) -> Vec<Frame> {
+    let (mut x, mut y) = (0.0, 0.0);
+    attached
+        .iter()
+        .map(|file| {
+            let width = file.width().min(across);
+            if x > 0.0 && x + width > across {
+                (x, y) = (0.0, y + TILE + TILES_APART);
+            }
+            let tile = frame(x, y, width, TILE);
+            x += width + TILES_APART;
+            tile
+        })
+        .collect()
+}
+
+/// The tiles of the files `attached` to the next thing said, in rows `across` wide with
+/// their top at `top`, from the column's left edge: their marks, and for each file in order
+/// the square in its tile's top right corner that a press takes that file off by.
+pub fn attached_row(
+    attached: &[Attached],
+    across: f64,
+    top: f64,
+) -> (Vec<(Mark, Frame)>, Vec<Frame>) {
+    let mut marks = Vec::new();
+    let offs = attached
+        .iter()
+        .zip(tiles(attached, across))
+        .map(|(file, tile)| {
+            let tile = frame(tile.x, tile.y + top, tile.width, tile.height);
+            marks.extend(tile_marks(file, tile));
+            let right = tile.x + tile.width;
+            frame(right - OFF_PRESS, tile.y, OFF_PRESS, OFF_PRESS)
+        })
+        .collect();
+    (marks, offs)
+}
+
+/// What the tile at `tile` draws for `file`: on its ground, the picture or the file's name,
+/// and in its top right corner the mark that takes it off.
+fn tile_marks(file: &Attached, tile: Frame) -> Vec<(Mark, Frame)> {
     let ground = Mark::Fill {
-        frame: row,
-        radius: ATTACHED_RADIUS,
+        frame: tile,
+        radius: TILE_RADIUS,
         ink: Ink::of(Token::Muted),
     };
-    let names = (across - ATTACHED_IN * 2.0 - ATTACHED_OFF).max(0.0);
+    let shown = match file {
+        Attached::Picture(path) => {
+            let picture = Mark::PictureAt {
+                frame: tile,
+                path: path.clone(),
+                pixels: TILE_PIXELS,
+                radius: TILE_RADIUS,
+            };
+            (picture, tile)
+        }
+        Attached::File(name) => {
+            let (size, line) = STEP;
+            let (x, top) = (tile.x + TILE_IN, tile.y + (TILE - line) / 2.0);
+            let width = (tile.width - TILE_IN - OFF_RING - OFF_IN * 2.0).max(0.0);
+            let words = Mark::Line {
+                text: name.clone(),
+                font: Font::sans(size, Font::REGULAR),
+                color: Token::MutedForeground.into(),
+                x,
+                top,
+                line_height: line,
+                max_width: width,
+            };
+            (words, frame(x, top, width, line))
+        }
+    };
+    let ring = frame(
+        tile.x + tile.width - OFF_IN - OFF_RING,
+        tile.y + OFF_IN,
+        OFF_RING,
+        OFF_RING,
+    );
+    let disc = centred(ring, OFF_DISC);
+    let cross = Mark::Glyph {
+        frame: disc,
+        icon: Glyph::Close,
+        color: Token::Background.into(),
+    };
     vec![
-        (ground, row),
-        words(attached.join(", "), ATTACHED_IN, names),
-        words(
-            "×".to_owned(),
-            across - ATTACHED_IN - ATTACHED_OFF / 2.0,
-            ATTACHED_OFF,
+        (ground, tile),
+        shown,
+        (
+            Mark::Oval {
+                frame: ring,
+                ink: Ink::of(Token::Background),
+            },
+            ring,
         ),
+        (
+            Mark::Oval {
+                frame: disc,
+                ink: Ink::of(Token::Foreground),
+            },
+            disc,
+        ),
+        (cross, disc),
     ]
 }
 
@@ -704,24 +811,72 @@ mod tests {
     }
 
     #[test]
-    fn what_is_attached_is_named_in_a_row_over_the_message_box() {
-        let plain = message_box(1000.0, 600.0, 1, false, false);
-        let with = message_box(1000.0, 600.0, 1, true, false);
+    fn each_file_attached_is_a_tile_over_the_message_box_with_its_own_mark_to_take_it_off() {
+        let plain = message_box(1000.0, 600.0, 1, &[], false);
+        assert_eq!(plain.attached, None);
+        let attached = [
+            Attached::Picture("/shots/a.png".to_owned()),
+            Attached::Picture("/shots/b.png".to_owned()),
+            Attached::File("notes.md".to_owned()),
+        ];
+        let with = message_box(1000.0, 600.0, 1, &attached, false);
         assert_eq!(with.frame, plain.frame);
         let row = with.attached.expect("a row");
-        assert_eq!(row.y + ATTACHED + ATTACHED_UNDER, with.frame.y);
-        // The conversation, and what lists something over the box, end above the row.
+        assert_eq!(row.y + TILE + TILES_UNDER, with.frame.y);
+        // The conversation, and what lists something over the box, end above the tiles.
         assert_eq!((with.top(), plain.top()), (row.y, plain.frame.y));
-        assert_eq!(with.over, plain.over - ATTACHED - ATTACHED_UNDER);
-        let names = ["a.png".to_owned(), "b.md".to_owned()];
-        let marks = attached_row(&names, row.width, row.y);
-        assert!(matches!(&marks[1].0, Mark::Line { text, .. } if text == "a.png, b.md"));
-        assert_eq!(marks[0].1, frame(0.0, row.y, row.width, ATTACHED));
+        assert_eq!(with.over, plain.over - TILE - TILES_UNDER);
+        // Pictures are squares and a file is wider, side by side from the column's left.
+        let placed = tiles(&attached, row.width);
+        assert_eq!(placed[0], frame(0.0, 0.0, TILE, TILE));
+        assert_eq!(placed[1], frame(TILE + TILES_APART, 0.0, TILE, TILE));
+        assert_eq!(placed[2].x, (TILE + TILES_APART) * 2.0);
+        assert_eq!(placed[2].width, TILE_FILE);
+        let (marks, offs) = attached_row(&attached, row.width, row.y);
+        // A picture shows itself; a file is named.
+        let pictures: Vec<&str> = marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::PictureAt { path, .. } => Some(path.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures, ["/shots/a.png", "/shots/b.png"]);
+        assert!(marks
+            .iter()
+            .any(|(mark, _)| matches!(mark, Mark::Line { text, .. } if text == "notes.md")));
+        // One mark to take a file off for each, in its tile's top right corner.
+        assert_eq!(offs.len(), 3);
+        for (off, tile) in offs.iter().zip(&placed) {
+            assert_eq!(off.y, row.y + tile.y);
+            assert_eq!(off.x + off.width, tile.x + tile.width);
+            assert!(off.x > tile.x);
+        }
+    }
+
+    #[test]
+    fn tiles_that_have_no_room_left_in_a_row_go_on_the_next() {
+        let attached = vec![Attached::File("a.md".to_owned()); 3];
+        let across = TILE_FILE * 2.0 + TILES_APART;
+        let placed = tiles(&attached, across);
+        assert_eq!(
+            placed[1],
+            frame(TILE_FILE + TILES_APART, 0.0, TILE_FILE, TILE)
+        );
+        assert_eq!(placed[2], frame(0.0, TILE + TILES_APART, TILE_FILE, TILE));
+        // The box makes room for both rows.
+        let width = across + SIDE * 2.0;
+        let with = message_box(width, 600.0, 1, &attached, false);
+        let row = with.attached.expect("a row");
+        assert_eq!(row.height, TILE * 2.0 + TILES_APART);
+        assert_eq!(row.y + row.height + TILES_UNDER, with.frame.y);
+        // A file is never wider than the column.
+        assert_eq!(tiles(&attached[..1], 100.0)[0].width, 100.0);
     }
 
     #[test]
     fn the_words_of_a_message_box_are_between_its_buttons() {
-        let plain = message_box(1000.0, 600.0, 1, false, false);
+        let plain = message_box(1000.0, 600.0, 1, &[], false);
         let (right, bottom) = (
             plain.frame.x + plain.frame.width,
             plain.frame.y + plain.frame.height,
@@ -734,7 +889,7 @@ mod tests {
         assert_eq!(plain.words.x + plain.words.width, plain.says.x - 6.0);
         // The microphone is left of the right one, and the words end before it. Nothing
         // else moves.
-        let with = message_box(1000.0, 600.0, 1, false, true);
+        let with = message_box(1000.0, 600.0, 1, &[], true);
         let square = with.microphone.expect("a microphone");
         assert_eq!((with.frame, with.over), (plain.frame, plain.over));
         assert_eq!((with.lists, with.says), (plain.lists, plain.says));
@@ -742,7 +897,7 @@ mod tests {
         assert_eq!(with.words.x, plain.words.x);
         assert_eq!(with.words.x + with.words.width, square.x - 6.0);
         // In a taller box they stay at the last line.
-        let tall = message_box(1000.0, 600.0, 3, false, true);
+        let tall = message_box(1000.0, 600.0, 3, &[], true);
         let under = tall.frame.y + tall.frame.height - 8.0;
         for square in [tall.lists, tall.says, tall.microphone.expect("one")] {
             assert_eq!(square.y + square.height, under);
@@ -755,23 +910,23 @@ mod tests {
         assert_eq!(column(1000.0), (140.0, 720.0));
         // A narrow one: the room either side is kept.
         assert_eq!(column(400.0), (24.0, 352.0));
-        let one = message_box(1000.0, 600.0, 1, false, false);
+        let one = message_box(1000.0, 600.0, 1, &[], false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
         assert_eq!(one.words, frame(182.0, 550.0, 636.0, 24.0));
         assert_eq!(one.over, 532.0);
         // Nothing typed is one line, as one line typed is.
-        assert_eq!(message_box(1000.0, 600.0, 0, false, false), one);
+        assert_eq!(message_box(1000.0, 600.0, 0, &[], false), one);
         // Each line more makes it a line taller, upwards.
-        let three = message_box(1000.0, 600.0, 3, false, false);
+        let three = message_box(1000.0, 600.0, 3, &[], false);
         assert_eq!(three.frame, frame(140.0, 492.0, 720.0, 92.0));
         assert_eq!(three.words.height, 72.0);
         // Past the most, it stays as tall and its lines scroll.
         assert_eq!(
-            message_box(1000.0, 600.0, 40, false, false),
-            message_box(1000.0, 600.0, 8, false, false)
+            message_box(1000.0, 600.0, 40, &[], false),
+            message_box(1000.0, 600.0, 8, &[], false)
         );
         assert_eq!(
-            message_box(1000.0, 600.0, 8, false, false).words.height,
+            message_box(1000.0, 600.0, 8, &[], false).words.height,
             192.0
         );
     }

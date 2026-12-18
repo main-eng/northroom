@@ -432,11 +432,13 @@ fn nr_mark(mark: &Mark, runs: &[NrCardRun]) -> NrCardMark {
             frame,
             path,
             pixels,
+            radius,
         } => NrCardMark {
             kind: NrMarkKind::PictureAt,
             frame: rect(*frame),
             text: NrText::borrowing(path),
             pixels: *pixels,
+            radius: *radius,
             ..blank
         },
         Mark::SystemPicture { frame, pixels } => NrCardMark {

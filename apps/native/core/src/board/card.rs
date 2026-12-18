@@ -212,12 +212,14 @@ pub enum Mark {
         /// Shown whole inside `frame` rather than covering it (`board::shown_whole`).
         whole: bool,
     },
-    /// A picture the core keeps outside the drive at `path` (`film::poster` or a 3D model's
-    /// `model_still`), at most `pixels` on a side, covering `frame` about its middle.
+    /// A picture file outside the drive at `path` (a file attached to what is said next in a
+    /// conversation), at most `pixels` on a side, covering `frame` about its middle, its
+    /// corners rounded by `radius`.
     PictureAt {
         frame: Frame,
         path: String,
         pixels: u32,
+        radius: f64,
     },
     /// The system thumbnail of the card's file (`FileRead::shows_system_thumbnail`), at most
     /// `pixels` on a side, covering `frame` from its top edge so a document shows its first

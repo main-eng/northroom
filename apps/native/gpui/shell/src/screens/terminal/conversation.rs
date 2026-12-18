@@ -113,8 +113,9 @@ pub struct Shown {
     /// The list is the choices the agent gives with what it asks, as last drawn.
     asked: bool,
     listed: Vec<Bounds<Pixels>>,
-    /// The row that names what is attached, in the window as last drawn.
-    attached: Option<Bounds<Pixels>>,
+    /// The square in each tile over the message box that a press takes its file off by, in
+    /// the window as last drawn, in the order the files were attached.
+    attached: Vec<Bounds<Pixels>>,
     /// Whether the pointer is over something a press acts on.
     presses: bool,
     /// The button is held from a press on the conversation: the pointer's moves select.
@@ -255,7 +256,7 @@ impl Shown {
             dismissed: false,
             asked: false,
             listed: Vec::new(),
-            attached: None,
+            attached: Vec::new(),
             presses: false,
             selecting: false,
             pointer: Point::default(),
@@ -598,16 +599,14 @@ impl Shown {
         }
     }
 
-    /// A press that is not on the list: on the row that names what is attached, which takes
-    /// it off; on the scrollbar; on a button that copies; or on the conversation, where
+    /// A press that is not on the list: on the mark in an attached file's tile, which takes
+    /// that file off; on the scrollbar; on a button that copies; or on the conversation, where
     /// selecting begins. True when what is drawn changed.
     fn pressed_under(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> bool {
         let (at, bounds) = (event.position, self.room);
-        if self
-            .attached
-            .is_some_and(|row| kit::core::contains(&row, at))
-        {
-            return conversation_detach(number);
+        let mut offs = self.attached.iter();
+        if let Some(index) = offs.position(|square| kit::core::contains(square, at)) {
+            return conversation_detach(number, index);
         }
         if self.scroller.press(at, bounds, now()) {
             return true;
@@ -1208,8 +1207,8 @@ impl Shown {
             .collect();
     }
 
-    /// Draws the row over the message box that names what is attached to the next thing
-    /// said, its marks from `corner`, and keeps where it is.
+    /// Draws the tiles over the message box that show what is attached to the next thing
+    /// said, their marks from `corner`, and keeps where each one's mark that takes it off is.
     fn paint_attached(
         &mut self,
         number: u64,
@@ -1219,10 +1218,10 @@ impl Shown {
         cx: &mut App,
     ) {
         let lines = self.message.read(cx).line_count();
-        let row = conversation_attached(number, extent(screen), lines);
-        self.attached = row.map(|(marks, row)| {
+        let tiles = conversation_attached(number, extent(screen), lines);
+        self.attached = tiles.map_or_else(Vec::new, |(marks, offs)| {
             paint_part(&marks, corner, extent(screen).1, window, cx);
-            in_window(row, screen)
+            offs.into_iter().map(|off| in_window(off, screen)).collect()
         });
     }
 

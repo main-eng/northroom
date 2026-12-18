@@ -1,6 +1,7 @@
 //! Draws the open page's marks (`NrCardMark`, from `page::layout` and `nr_page_overlay`) the way
 //! card marks draw, without a card: glyphs, lines, text in the browser setting or the page's own
-//! (`Setting::Page`), fills, to-do boxes, outlines and picture files. Marks are in page points;
+//! (`Setting::Page`), fills, to-do boxes, outlines, picture files of the drive and pictures at a
+//! path (a conversation's attached files). Marks are in page points;
 //! `origin` is the page's top-left in the window. A session's conversation is drawn with the
 //! same marks (`terminal::conversation`).
 
@@ -115,6 +116,11 @@ pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point
             named(&text(&mark.color)),
             radius,
         ),
+        NrMarkKind::PictureAt => {
+            if let Some(image) = thumbs::picture_file(&text(&mark.text), mark.pixels) {
+                cover(window, &image, frame, gpui::Corners::all(px(radius)));
+            }
+        }
         NrMarkKind::Oval => kit::draw::oval(window, frame, mark_color(mark)),
         other => panic!("the page lays out no {other:?} mark"),
     }

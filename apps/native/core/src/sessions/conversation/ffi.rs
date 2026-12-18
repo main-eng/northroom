@@ -119,7 +119,8 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
 /// when something is attached, and the microphone when the app dictates (ADR-0022).
 fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
-    message_box(width, height, lines, attached(number), dictates)
+    let tiles = screen::shown(number, |shown| shown.tiles()).unwrap_or_default();
+    message_box(width, height, lines, &tiles, dictates)
 }
 
 /// The microphone of a message box, and what the dictation does for the box now.
@@ -542,27 +543,34 @@ pub fn conversation_refer(number: u64, ids: &[String]) -> bool {
     conversation_attach(number, &paths_of(ids))
 }
 
-/// Takes what was attached to the next thing said to the agent of terminal `number` off
-/// again. True when something was.
-pub fn conversation_detach(number: u64) -> bool {
-    screen::shown(number, |shown| shown.detach()) == Some(true)
+/// Takes the file `index` among those attached to the next thing said to the agent of
+/// terminal `number` off again; the others stay. True when there was one there.
+pub fn conversation_detach(number: u64, index: usize) -> bool {
+    screen::shown(number, |shown| shown.detach(index)) == Some(true)
 }
 
-/// The row over the message box of terminal `number` that names what is attached to the next
-/// thing said, in a view `width` × `height` whose box holds `lines` lines: its marks, drawn
-/// as a part's are from the column's left edge and the view's top, lent until it is next
-/// asked for, and where it is, which a press takes the files off by. `None` with nothing
+/// The tiles over the message box of terminal `number` that show what is attached to the
+/// next thing said, in a view `width` × `height` whose box holds `lines` lines: their marks,
+/// drawn as a part's are from the column's left edge and the view's top, lent until they are
+/// next asked for; and, from the view's top left corner, the square in each tile that a
+/// press takes its file off by (`conversation_detach`), in order. `None` with nothing
 /// attached.
 pub fn conversation_attached(
     number: u64,
     (width, height): (f64, f64),
     lines: usize,
-) -> Option<(PartShown, NrRect)> {
+) -> Option<(PartShown, Vec<NrRect>)> {
     let row = placed(number, width, height, lines).attached?;
-    let marks = screen::shown(number, |shown| {
-        PartShown::of(0.0, shown.attached_row(row.y))
-    })?;
-    Some((marks, rect(row)))
+    screen::shown(number, |shown| {
+        let (marks, offs) = shown.attached_row(row.y, row.width);
+        let offs = offs.iter().map(|off| {
+            rect(crate::board::Frame {
+                x: off.x + row.x,
+                ..*off
+            })
+        });
+        (PartShown::of(0.0, marks), offs.collect())
+    })
 }
 
 /// What is typed in the message box of terminal `number` and not said yet, kept with the

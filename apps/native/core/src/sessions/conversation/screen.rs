@@ -13,7 +13,7 @@
 
 use super::commands::{self, Listed, Lists};
 use super::find;
-use super::layout::{attached_row, column, latest_button, lay_out, working_line, Opened};
+use super::layout::{attached_row, column, latest_button, lay_out, working_line, Attached, Opened};
 use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
@@ -21,6 +21,7 @@ use super::select::{self, At};
 use super::view::{CopyAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
+use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
 use crate::sessions::history::{Live, Part, Reading, Wants};
 use crate::terminal::activity::Activity;
@@ -316,10 +317,13 @@ impl OnScreen {
         self.attached.extend(paths);
     }
 
-    /// No file goes with the next thing said any more. True when some did.
-    pub fn detach(&mut self) -> bool {
-        let held = !self.attached.is_empty();
-        self.attached.clear();
+    /// The file `index` among those attached does not go with the next thing said any more;
+    /// the others still do. True when there was one there.
+    pub fn detach(&mut self, index: usize) -> bool {
+        let held = index < self.attached.len();
+        if held {
+            self.attached.remove(index);
+        }
         held
     }
 
@@ -328,12 +332,17 @@ impl OnScreen {
         !self.attached.is_empty()
     }
 
-    /// The row that names what is attached, its top at `top` (`layout::attached_row`). Its
-    /// marks are lent until it is next asked for.
-    pub fn attached_row(&mut self, top: f64) -> &Lent {
-        let names: Vec<String> = self.attached.iter().map(|path| named(path)).collect();
-        let marks = attached_row(&names, self.across, top);
-        self.row.insert(Lent::of(&marks))
+    /// The files that go with the next thing said, in order, as their tiles show them.
+    pub fn tiles(&self) -> Vec<Attached> {
+        self.attached.iter().map(|path| tile_of(path)).collect()
+    }
+
+    /// The tiles of what is attached, in rows `across` wide with their top at `top`
+    /// (`layout::attached_row`), and the square that a press takes each file off by. The
+    /// marks are lent until they are next asked for.
+    pub fn attached_row(&mut self, top: f64, across: f64) -> (&Lent, Vec<Frame>) {
+        let (marks, offs) = attached_row(&self.tiles(), across, top);
+        (self.row.insert(Lent::of(&marks)), offs)
     }
 
     /// What the list offers for what is typed in the message box: what the agent takes by
@@ -686,6 +695,18 @@ fn named(path: &str) -> String {
     )
 }
 
+/// How the tile of the file attached at `path` shows it: as the picture, when it is one the
+/// platform decodes (`workspace::decodes_still`), else by its name.
+fn tile_of(path: &str) -> Attached {
+    let ending = std::path::Path::new(path).extension();
+    let ending = ending.map(|ending| ending.to_string_lossy().to_lowercase());
+    if ending.is_some_and(|ending| crate::workspace::decodes_still(&ending)) {
+        Attached::Picture(path.to_owned())
+    } else {
+        Attached::File(named(path))
+    }
+}
+
 // MARK: Which sessions show as one
 
 /// The conversation session `id` is, when the bridge runs its agent on this computer and has
@@ -952,6 +973,33 @@ mod tests {
         assert_eq!(replacement.draft, "unsent");
         assert_eq!(replacement.attached, ["image.png"]);
         assert!(all.is_empty());
+    }
+
+    #[test]
+    fn a_press_takes_off_only_the_file_it_is_on_and_pictures_show_as_themselves() {
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        shown.attach([
+            "/Desktop/Screenshot 1.png".into(),
+            "/Desktop/Screenshot 2.PNG".into(),
+            "/notes/plan.md".into(),
+        ]);
+        assert_eq!(
+            shown.tiles(),
+            [
+                Attached::Picture("/Desktop/Screenshot 1.png".into()),
+                Attached::Picture("/Desktop/Screenshot 2.PNG".into()),
+                Attached::File("plan.md".into()),
+            ]
+        );
+        assert!(shown.detach(0));
+        assert_eq!(
+            shown.attached,
+            ["/Desktop/Screenshot 2.PNG", "/notes/plan.md"]
+        );
+        assert!(!shown.detach(2));
+        assert!(shown.detach(1));
+        assert!(shown.detach(0));
+        assert!(!shown.attached());
     }
 
     #[test]
