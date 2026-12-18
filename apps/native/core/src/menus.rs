@@ -401,6 +401,10 @@ pub const NEXT_SESSION_KEYS: Shortcut = Shortcut::with('u', COMMAND | SHIFT);
 pub const START_TERMINAL_KEYS: Shortcut = Shortcut::command('n');
 /// The entry that starts a terminal, in the menu bar; the sessions list's first row runs it.
 pub const START_TERMINAL_ENTRY: &str = "start-terminal";
+
+/// The menu bar's Back, by its entry id: a conversation showing an agent's log takes it to
+/// leave that log before the window goes back a folder.
+pub const BACK_ENTRY: &str = "back";
 /// ⌘⇧T: Reopen Closed Tab, as in every browser.
 pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT);
 
@@ -551,7 +555,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                     Entry::item("reopen-closed-tab", say(key::MENU_REOPEN_CLOSED_TAB))
                         .keys(REOPEN_CLOSED_TAB_KEYS)
                         .hidden(),
-                    Entry::item("back", say(key::MENU_BACK))
+                    Entry::item(BACK_ENTRY, say(key::MENU_BACK))
                         .keys(Shortcut::command('['))
                         .hidden(),
                     Entry::item("forward", say(key::MENU_FORWARD))
@@ -652,7 +656,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "close-tab" => BarCommand::CloseTab,
         "quit" => BarCommand::Quit,
         "reopen-closed-tab" => BarCommand::ReopenClosedTab,
-        "back" => BarCommand::Back,
+        BACK_ENTRY => BarCommand::Back,
         "forward" => BarCommand::Forward,
         "logs" => BarCommand::OpenDiagnosticLogs,
         "help" => BarCommand::OpenHelp,

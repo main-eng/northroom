@@ -754,3 +754,324 @@ fn thinking_is_a_step_that_holds_the_thoughts_and_a_full_context_is_said_once() 
     );
     assert_eq!(reading.held_by(3, 0).as_deref(), Some("Or not."));
 }
+
+// MARK: The agents an agent starts
+
+/// An update of the session `session`'s: the conversation's (`theirs`), or an agent's it started.
+fn of(session: &str, update: Value) -> Value {
+    json!({ "method": "session/update", "params": { "sessionId": session, "update": update } })
+}
+
+/// The agent announces the agent it started in session `child`, from the session `parent`.
+fn started(parent: &str, child: &str, title: &str) -> Value {
+    of(
+        parent,
+        json!({ "sessionUpdate": "subagent_update", "sessionId": child, "title": title,
+            "description": "general-purpose", "capabilities": { "cancel": {} },
+            "state": { "state": "running" } }),
+    )
+}
+
+/// A message between two sessions, as the transcript of `session` tells it.
+fn message(session: &str, id: &str, (from, to): (&str, &str), text: &str) -> Value {
+    of(
+        session,
+        json!({ "sessionUpdate": "session_message", "messageId": id,
+            "senderSessionId": from, "recipientSessionId": to,
+            "content": [{ "type": "text", "text": text }] }),
+    )
+}
+
+fn stands(child: &str, state: Value) -> Value {
+    of(
+        "theirs",
+        json!({ "sessionUpdate": "subagent_update", "sessionId": child, "state": state }),
+    )
+}
+
+fn rows(part: &Part) -> Vec<(String, super::super::SubState, usize, String)> {
+    let Part::Agents { agents } = part else {
+        panic!("not agents: {part:?}");
+    };
+    agents
+        .iter()
+        .map(|sub| (sub.title.clone(), sub.state, sub.steps, sub.last.clone()))
+        .collect()
+}
+
+#[test]
+fn an_agent_started_has_a_row_where_it_was_started_and_a_log_of_its_own() {
+    use super::super::SubState::{Finished, Working};
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(
+        3,
+        json!([{ "type": "text", "text": "Look into the logs" }]),
+    ));
+    log.got(&chunk("Splitting it up."));
+    // Two started together share a part; the task each is given is told in each transcript.
+    log.got(&started("theirs", "a", "Read the app log"));
+    log.got(&message(
+        "theirs",
+        "t-a",
+        ("theirs", "a"),
+        "Read app.log and sum it up.",
+    ));
+    log.got(&message(
+        "a",
+        "t-a",
+        ("theirs", "a"),
+        "Read app.log and sum it up.",
+    ));
+    log.got(&started("theirs", "b", "Read the web log"));
+    // What an agent says and does goes in its log, not the conversation's: nor do its options.
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Reading it now." } }),
+    ));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read app.log" }),
+    ));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "c2", "title": "Edit notes.md",
+        "content": [{ "type": "diff", "path": "/work/notes.md", "newText": "x" }] }),
+    ));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "config_option_update", "configOptions": [] }),
+    ));
+    log.got(&of(
+        "a",
+        json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Two errors, both at start." } }),
+    ));
+    // What it sends back is the words it said last, which become what it sent.
+    log.got(&message(
+        "a",
+        "r-a",
+        ("a", "theirs"),
+        "Two errors, both at start.",
+    ));
+    log.got(&message(
+        "theirs",
+        "r-a",
+        ("a", "theirs"),
+        "Two errors, both at start.",
+    ));
+    log.got(&stands(
+        "a",
+        json!({ "state": "idle", "stopReason": "end_turn" }),
+    ));
+    // One that sends back without saying it first has what it sent added.
+    log.got(&message("theirs", "r-b", ("b", "theirs"), "Nothing in it."));
+    let reading = reading(&folder);
+
+    let parts = reading.parts();
+    assert_eq!(parts.len(), 3, "{parts:?}");
+    assert_eq!(
+        parts[..2],
+        [
+            you("Look into the logs"),
+            Part::Said {
+                text: "Splitting it up.".to_owned()
+            }
+        ]
+    );
+    assert_eq!(
+        rows(&parts[2]),
+        [
+            (
+                "Read the app log".to_owned(),
+                Finished,
+                2,
+                "Edit notes.md".to_owned()
+            ),
+            ("Read the web log".to_owned(), Working, 0, String::new()),
+        ]
+    );
+    let Part::Agents { agents } = &parts[2] else {
+        unreachable!()
+    };
+    assert_eq!(
+        (agents[0].about.as_str(), agents[0].files, agents[0].stops),
+        ("general-purpose", 1, true)
+    );
+    // The options an agent it started offers are not the conversation's.
+    assert_eq!(reading.live().settings, Vec::new());
+
+    let told = |text: &str| Part::Told {
+        text: text.to_owned(),
+        by: "Claude Code".to_owned(),
+    };
+    let sent = |text: &str| Part::Reported {
+        text: text.to_owned(),
+        to: "Claude Code".to_owned(),
+    };
+    assert_eq!(
+        reading.log(Some("a")).parts(),
+        [
+            told("Read app.log and sum it up."),
+            Part::Said {
+                text: "Reading it now.".to_owned()
+            },
+            did(&["Read app.log", "Edit notes.md"]),
+            sent("Two errors, both at start."),
+        ]
+    );
+    assert_eq!(reading.log(Some("b")).parts(), [sent("Nothing in it.")]);
+    // Asked for, an agent not started in the conversation is its own agent's log.
+    assert_eq!(reading.log(Some("none")).parts(), parts);
+
+    let opened = reading.started("b").expect("started");
+    assert_eq!(opened.siblings, ["a", "b"]);
+    assert!(opened.above.is_empty() && opened.cancels);
+    assert_eq!(
+        reading.busy(),
+        [("b".to_owned(), "Read the web log".to_owned(), 2)]
+    );
+}
+
+#[test]
+fn what_an_agent_started_asks_is_its_own_and_outlasts_the_turn() {
+    use super::super::SubState::NeedsYou;
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "codex-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Fan out" }])));
+    log.got(&started("theirs", "a", "Clean up"));
+    log.got(&stands("a", json!({ "state": "requires_action" })));
+    log.got(
+        &json!({ "id": 9, "method": "session/request_permission", "params": {
+        "sessionId": "a", "toolCall": { "toolCallId": "c1", "title": "rm -rf build" },
+        "options": [{ "optionId": "once", "name": "Allow", "kind": "allow_once" }] } }),
+    );
+    // The turn ends with the agent waiting: what it asks waits too.
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    let reading = reading(&folder);
+    let [asked] = reading.live().asks.as_slice() else {
+        panic!("{:?}", reading.live().asks);
+    };
+    assert_eq!(asked.by, Some(("a".to_owned(), "Clean up".to_owned())));
+    assert_eq!(asked.step, Some((0, 0)));
+    assert_eq!(reading.log(Some("a")).parts(), [did(&["rm -rf build"])]);
+    assert_eq!(rows(&reading.parts()[1])[0].1, NeedsYou);
+    // Started by Codex, it was told by Codex.
+    assert_eq!(reading.agent(), "Codex");
+}
+
+#[test]
+fn how_an_agent_ends_is_its_row_and_one_its_bridge_took_with_it_is_stopped() {
+    use super::super::SubState::{Failed, Stopped, Working};
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    for child in ["a", "b", "c"] {
+        log.got(&started("theirs", child, child));
+    }
+    log.got(&stands(
+        "a",
+        json!({ "state": "idle", "stopReason": "cancelled" }),
+    ));
+    log.got(&stands(
+        "b",
+        json!({ "state": "idle", "stopReason": "error" }),
+    ));
+    let states = |reading: &Reading| {
+        rows(&reading.parts()[1])
+            .into_iter()
+            .map(|row| row.1)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(&reading(&folder)), [Stopped, Failed, Working]);
+    // The bridge ended: the one at work went with it.
+    log.note(&json!({ "ended": 0 }));
+    assert_eq!(states(&reading(&folder)), [Stopped, Failed, Stopped]);
+}
+
+#[test]
+fn an_agent_told_more_later_and_one_started_by_another_are_where_they_belong() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&started("theirs", "a", "Research"));
+    log.got(&message("theirs", "t1", ("theirs", "a"), "Look at banks."));
+    // One the agent started starts its own: its row is in that agent's log.
+    log.got(&started("a", "a1", "Banks in Texas"));
+    log.got(&message("a", "t2", ("a", "a1"), "Only Texas."));
+    log.got(&chunk("Meanwhile, here is what I know."));
+    // Told more later, the agent that told it says it wrote to it.
+    log.got(&message(
+        "theirs",
+        "t3",
+        ("theirs", "a"),
+        "Credit unions too.",
+    ));
+    let reading = reading(&folder);
+    let parts = reading.parts();
+    assert_eq!(rows(&parts[1]).len(), 1, "{parts:?}");
+    assert_eq!(
+        parts[2..],
+        [
+            Part::Said {
+                text: "Meanwhile, here is what I know.".to_owned()
+            },
+            did(&["Wrote to Research"])
+        ]
+    );
+    let research = reading.log(Some("a")).parts();
+    assert_eq!(research.len(), 3, "{research:?}");
+    assert_eq!(rows(&research[1])[0].0, "Banks in Texas");
+    assert_eq!(
+        research[2],
+        Part::Told {
+            text: "Credit unions too.".to_owned(),
+            by: "Claude Code".to_owned()
+        }
+    );
+    assert_eq!(
+        reading.log(Some("a1")).parts(),
+        [Part::Told {
+            text: "Only Texas.".to_owned(),
+            by: "Research".to_owned()
+        }]
+    );
+    let inner = reading.started("a1").expect("started");
+    assert_eq!(inner.above, [("a".to_owned(), "Research".to_owned())]);
+    // Busy agents are in the order they were started, each with the part its first row is in.
+    let busy: Vec<(String, usize)> = reading
+        .busy()
+        .into_iter()
+        .map(|(id, _, part)| (id, part))
+        .collect();
+    assert_eq!(busy, [("a".to_owned(), 1), ("a1".to_owned(), 1)]);
+}
+
+#[test]
+fn words_of_another_message_are_a_part_of_their_own() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    let said = |text: &str, message: &str| {
+        update(
+            json!({ "sessionUpdate": "agent_message_chunk", "messageId": message,
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    // An agent that works on after its agents report says each thing as a message of its own.
+    log.got(&said("Both are running.", "m1"));
+    log.got(&said(" I'll wait.", "m1"));
+    log.got(&said("One has finished.", "m2"));
+    let reading = reading(&folder);
+    let text = |text: &str| Part::Said {
+        text: text.to_owned(),
+    };
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Go"),
+            text("Both are running. I'll wait."),
+            text("One has finished.")
+        ]
+    );
+}

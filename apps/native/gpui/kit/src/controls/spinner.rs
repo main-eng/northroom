@@ -5,7 +5,7 @@
 use crate::icons::{Glyph, drawing};
 use crate::nr::{nr_motion_spin, nr_motion_spins};
 use crate::theme::{Token, color};
-use gpui::{App, Bounds, Pixels, Radians, ScaledPixels, TransformationMatrix, Window, point};
+use gpui::{App, Bounds, Hsla, Pixels, Radians, ScaledPixels, TransformationMatrix, Window, point};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -27,6 +27,19 @@ pub fn paint(
     seconds: f64,
     reduced: bool,
 ) {
+    paint_in(window, cx, bounds, color(ink), seconds, reduced);
+}
+
+/// Draws the spinner as `paint` does, in the colour `ink` itself: a mark's, which names no
+/// token.
+pub fn paint_in(
+    window: &mut Window,
+    cx: &App,
+    bounds: Bounds<Pixels>,
+    ink: Hsla,
+    seconds: f64,
+    reduced: bool,
+) {
     let turned = nr_motion_spin(seconds, reduced);
     let (key, svg) = drawing(GLYPH);
     let scale = window.scale_factor();
@@ -40,7 +53,7 @@ pub fn paint(
         .translate(middle)
         .rotate(Radians((turned * std::f64::consts::TAU) as f32))
         .translate(back);
-    let _ = window.paint_svg(bounds, key, Some(&svg), turn, color(ink), cx);
+    let _ = window.paint_svg(bounds, key, Some(&svg), turn, ink, cx);
     if nr_motion_spins(reduced) {
         window.request_animation_frame();
     }

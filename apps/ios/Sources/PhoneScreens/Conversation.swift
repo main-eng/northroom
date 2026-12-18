@@ -117,6 +117,7 @@ struct ConversationScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
         #endif
+        .navigationDestination(for: AgentLog.self) { AgentLogScreen(log: $0) }
         .toolbar {
             Menu {
                 Button("Terminal", systemImage: "terminal", action: terminal)
@@ -177,25 +178,179 @@ struct PartView: View {
         switch part.part {
         case "you": Bubble(text: part.text ?? "", mine: true)
         case "said":
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(PageBlock.blocks(of: part.text ?? "").enumerated()), id: \.offset) {
-                    _, block in block.view
-                }
-            }
-            .textSelection(.enabled)
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .background(.bubble, in: .bubble)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.trailing, 24)
+            Said(text: part.text ?? "")
             ReplyFiles(text: part.text ?? "", session: session)
+        case "told":
+            // What the agent that started this one told it, under that agent's name.
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(part.by ?? "").font(.caption).foregroundStyle(.secondary)
+                Bubble(text: part.text ?? "", mine: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        case "reported":
+            // What this agent sent back: all the agent that started it sees of this log.
+            let to = part.to ?? ""
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Sent to \(to) · the only part \(to) sees")
+                    .font(.caption).foregroundStyle(.green)
+                Said(text: part.text ?? "")
+            }
         case "did":
             Steps(steps: part.steps ?? []).padding(.horizontal, 8)
             let written = (part.steps ?? []).filter { step in
                 ["edit ", "write ", "create ", "wrote ", "updated "].contains { step.lowercased().hasPrefix($0) }
             }
             if !written.isEmpty { ReplyFiles(text: written.joined(separator: "\n"), session: session) }
+        case "agents": Agents(agents: part.agents ?? [], session: session).padding(.horizontal, 8)
         default: EmptyView()
         }
+    }
+}
+
+/// The agents the agent started together: how many and how they stand, over a row each with
+/// what it is doing or what it did.
+private struct Agents: View {
+    let agents: [Sub]
+    /// The session whose agent started them: a row opens its agent's log.
+    var session: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if agents.count > 1 { Text(summary).foregroundStyle(.secondary) }
+            ForEach(agents, id: \.id) { agent in
+                if let session {
+                    NavigationLink(value: AgentLog(session: session, agent: agent.id)) {
+                        row(agent)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    row(agent)
+                }
+            }
+        }
+        .font(.footnote)
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(.quaternary))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("Agents")
+    }
+
+    private func row(_ agent: Sub) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            sign(agent.state)
+            Text(titled(agent)).lineLimit(1)
+            Text(doing(agent))
+                .foregroundStyle(agent.state == "needs-you" ? .orange : .secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if session != nil {
+                Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(.tertiary)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private var summary: String {
+        let count = { (state: String) in agents.filter { $0.state == state }.count }
+        var words = ["\(agents.count) agents"]
+        let needs = count("needs-you")
+        if needs > 0 { words.append(needs == 1 ? "1 needs you" : "\(needs) need you") }
+        for (state, word) in [("working", "working"), ("finished", "finished"),
+                              ("stopped", "stopped"), ("failed", "failed")] where count(state) > 0 {
+            words.append("\(count(state)) \(word)")
+        }
+        return words.joined(separator: " · ")
+    }
+
+    private func doing(_ agent: Sub) -> String {
+        let steps = agent.steps == 1 ? "1 step" : "\(agent.steps) steps"
+        let files = agent.files == 0 ? nil : agent.files == 1 ? "1 file changed" : "\(agent.files) files changed"
+        let done = { (lead: String?) in ([lead, steps, files].compactMap { $0 }).joined(separator: " · ") }
+        switch agent.state {
+        case "working": return agent.last.isEmpty ? "Working" : "\(steps) · \(agent.last)"
+        case "needs-you": return "Needs you"
+        case "stopped": return done("Stopped")
+        case "failed": return done("Failed")
+        default: return done(nil)
+        }
+    }
+
+    @ViewBuilder private func sign(_ state: String) -> some View {
+        switch state {
+        case "working": ProgressView().controlSize(.mini)
+        case "needs-you": Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+        case "finished": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+        case "stopped": Image(systemName: "stop.circle").foregroundStyle(.secondary)
+        default: Image(systemName: "circle").foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// What an agent is called on its row: its title, else what kind of agent it is.
+private func titled(_ agent: Sub) -> String {
+    [agent.title, agent.about].first { !$0.isEmpty } ?? "Agent"
+}
+
+/// What an agent said: its Markdown as a page in a bubble on the left.
+private struct Said: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(PageBlock.blocks(of: text).enumerated()), id: \.offset) {
+                _, block in block.view
+            }
+        }
+        .textSelection(.enabled)
+        .padding(.horizontal, 16).padding(.vertical, 14)
+        .background(.bubble, in: .bubble)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 24)
+    }
+}
+
+/// The log of an agent a session's agent started: what it was told, its words and steps, and
+/// what it sent back. It is read, not written to: what the person says goes to the session's
+/// agent, on the screen before this one (ADR-0023).
+struct AgentLogScreen: View {
+    let log: AgentLog
+    @Environment(Phone.self) private var phone
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(Array(said.parts.enumerated()), id: \.offset) { offset, part in
+                    PartView(part: part, session: log.session).id(said.from + offset)
+                }
+                if agent?.state == "working" { Working(doing: agent?.last ?? "") }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+        .defaultScrollAnchor(.bottom)
+        .navigationTitle(agent.map(titled) ?? "Agent")
+        #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
+        #endif
+        // Read again while the agent works, and once more as it comes to rest.
+        .task(id: agent?.state) {
+            await phone.readLog(of: log.agent, in: log.session)
+            while !Task.isCancelled, agent?.state == "working" || agent?.state == "needs-you" {
+                try? await Task.sleep(for: .seconds(2))
+                await phone.readLog(of: log.agent, in: log.session)
+            }
+        }
+    }
+
+    private var said: Conversation {
+        phone.agentLogs[log] ?? Conversation(conversation: "", from: 0, total: 0, parts: [])
+    }
+
+    /// The agent's row as the session's history has it now, for its title and how it stands.
+    private var agent: Sub? {
+        let parts = phone.conversations[log.session]?.parts ?? []
+        return parts.lazy.compactMap(\.agents).joined().last { $0.id == log.agent }
     }
 }
 

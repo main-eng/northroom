@@ -17,6 +17,7 @@ use northroom_bridge::order::Order;
 /// One part of a conversation in view: its marks, drawn in order from the part's top left
 /// corner, which is `top` under the view's top (above it when negative), and for each mark the
 /// frame none of it is outside. Lent until the conversation is next asked for.
+#[derive(Clone, Copy)]
 pub struct PartShown {
     pub top: f64,
     pub marks: *const NrCardMark,
@@ -42,6 +43,9 @@ pub struct Conversation {
     pub parts: Vec<PartShown>,
     /// The line that says the agent is working, from the view's top; no marks when it is not.
     pub working: PartShown,
+    /// The bar over the log of an agent another started, from the view's top, drawn over the
+    /// parts; no marks while the conversation's own agent's log shows.
+    pub bar: PartShown,
     /// What the scrollbar says: how much of the view's height the parts scroll in, how long
     /// the conversation is, and how far down it the view's top is. The shell's scroller is set
     /// to these, and what it says next is `wanted`.
@@ -82,6 +86,7 @@ pub fn conversation_shown(
             working: showing
                 .working
                 .map_or(none, |lent| PartShown::of(0.0, lent)),
+            bar: showing.bar.map_or(none, |lent| PartShown::of(0.0, lent)),
             view: showing.view,
             length: showing.length,
             offset: showing.offset,
@@ -300,7 +305,8 @@ fn sends(number: u64, typed: &str) -> Sends {
             false
         }
     };
-    if heard || !typed.trim().is_empty() || attached(number) {
+    let files = screen::shown(number, |shown| shown.has_files()).unwrap_or(false);
+    if heard || !typed.trim().is_empty() || files {
         Sends::Says
     } else if screen::works(number) {
         Sends::Stops
@@ -329,7 +335,7 @@ pub fn conversation_message_asks() -> &'static str {
 pub fn conversation_say(number: u64, text: &str) -> bool {
     let text = text.trim();
     let order = screen::shown(number, |shown| {
-        (!text.is_empty() || shown.attached()).then(|| shown.order(text))
+        (!text.is_empty() || shown.has_files()).then(|| shown.order(text))
     });
     let Some(order) = order.flatten() else {
         return false;
@@ -498,11 +504,6 @@ pub fn conversation_answer(number: u64, index: usize, typed: &str) -> Answered {
     }
 }
 
-/// Whether files go with the next thing said to the agent of terminal `number`.
-fn attached(number: u64) -> bool {
-    screen::shown(number, |shown| shown.attached()).unwrap_or(false)
-}
-
 /// Attaches the files at `paths` to the next thing said to the agent of terminal `number`:
 /// the conversation names them over its message box, and they go with what is said. False
 /// when the terminal shows no conversation.
@@ -584,9 +585,15 @@ pub fn conversation_keep_draft(number: u64, text: &str) {
     screen::shown(number, |shown| text.clone_into(&mut shown.draft));
 }
 
-/// Has the agent of terminal `number` stop what it does.
+/// Has the agent of terminal `number` stop what it does, and every agent it started.
 pub fn conversation_stop(number: u64) {
     with_shown(number, |terminal| terminal.order(&Order::Stop));
+}
+
+/// Shows, in the conversation terminal `number` shows, the log the agent's log that shows was
+/// opened from (Escape, or Back): an agent's log is left. True when one was.
+pub fn conversation_back(number: u64) -> bool {
+    screen::shown(number, screen::OnScreen::go_back) == Some(true)
 }
 
 /// Takes the conversation of terminal `number` off screen as its view goes. It is kept for
@@ -636,6 +643,13 @@ fn select(number: u64, change: impl FnOnce(&mut super::view::View, usize) -> boo
 /// (`conversation_released`). True when what is selected changed.
 pub fn conversation_pressed(number: u64, x: f64, y: f64, presses: usize, extend: bool) -> bool {
     let left = screen::shown(number, |shown| shown.left()).unwrap_or(0.0);
+    // The bar over an agent's log is pressed for its buttons, and selects nothing.
+    if screen::shown(number, |shown| shown.on_bar(x - left, y))
+        .flatten()
+        .is_some()
+    {
+        return false;
+    }
     select(number, |view, _| view.press(x - left, y, presses, extend))
 }
 
@@ -796,11 +810,17 @@ pub fn conversation_recalled(number: u64, back: usize) -> Option<String> {
 /// selected nothing did what a press there does: a link opens, as does the file a word or a
 /// link names, and steps are listed or folded.
 pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
+    if let Some(pressed) = pressed_over(number, x, y) {
+        return pressed;
+    }
     let selects = screen::shown(number, |shown| shown.view.selected().is_some());
     if selects != Some(false) {
         return Pressed::Nothing;
     }
     let word = match target_at(number, x, y) {
+        Some((part, on @ (Target::Agent(_) | Target::StopAgents))) => {
+            return pressed_agents(number, part, on)
+        }
         Some((part, steps @ (Target::Steps | Target::Step(_)))) => {
             select(number, |view, _| {
                 match steps {
@@ -826,6 +846,89 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
     }
 }
 
+/// What a press at (`x`, `y`) of the conversation terminal `number` shows did, when it is on
+/// what is drawn over the parts: the bar over an agent's log, or the working line while it
+/// names agents at work. `None` for a press on the parts.
+fn pressed_over(number: u64, x: f64, y: f64) -> Option<Pressed> {
+    let left = screen::shown(number, |shown| shown.left())?;
+    let on = screen::shown(number, |shown| {
+        (shown.on_bar(x - left, y), shown.on_working(x - left, y))
+    })?;
+    match on {
+        (Some(screen::OnBar::Back), _) => {
+            screen::shown(number, screen::OnScreen::go_back);
+            Some(Pressed::Changed)
+        }
+        (Some(screen::OnBar::Sibling { later }), _) => {
+            screen::shown(number, |shown| shown.sibling(later));
+            Some(Pressed::Changed)
+        }
+        (Some(screen::OnBar::Stop), _) => {
+            let id = screen::shown(number, |shown| shown.focus().map(str::to_owned)).flatten()?;
+            with_shown(number, |terminal| terminal.order(&Order::StopAgent(id)));
+            Some(Pressed::Nothing)
+        }
+        (Some(screen::OnBar::Bar), _) => Some(Pressed::Nothing),
+        (None, Some(part)) => {
+            screen::shown(number, |shown| shown.view.reveal(part));
+            Some(Pressed::Changed)
+        }
+        (None, None) => None,
+    }
+}
+
+/// What a press `on` an agent's row or "Stop all" in part `part` of the log terminal `number`
+/// shows did: the agent's log shows, or the agents there at work are stopped.
+fn pressed_agents(number: u64, part: usize, on: Target) -> Pressed {
+    match on {
+        Target::Agent(row) => {
+            let id = agent_at(number, part, row);
+            let opened = id.and_then(|id| screen::shown(number, |shown| shown.open(&id)));
+            if opened.is_some() {
+                Pressed::Changed
+            } else {
+                Pressed::Nothing
+            }
+        }
+        _ => {
+            for id in agents_in(number, part, true) {
+                with_shown(number, |terminal| terminal.order(&Order::StopAgent(id)));
+            }
+            Pressed::Nothing
+        }
+    }
+}
+
+/// The id of the agent on row `row` of part `part` of the log terminal `number` shows.
+fn agent_at(number: u64, part: usize, row: usize) -> Option<String> {
+    screen::shown(number, |shown| {
+        shown.with_parts(|parts| match parts.get(part) {
+            Some(crate::sessions::history::Part::Agents { agents }) => {
+                agents.get(row).map(|sub| sub.id.clone())
+            }
+            _ => None,
+        })
+    })
+    .flatten()
+    .flatten()
+}
+
+/// The ids of the agents listed in part `part` of the log terminal `number` shows; with
+/// `stoppable`, only those at work that can be stopped on their own.
+fn agents_in(number: u64, part: usize, stoppable: bool) -> Vec<String> {
+    let listed = screen::shown(number, |shown| {
+        shown.with_parts(|parts| match parts.get(part) {
+            Some(crate::sessions::history::Part::Agents { agents }) => agents
+                .iter()
+                .filter(|sub| !stoppable || (sub.state.busy() && sub.stops))
+                .map(|sub| sub.id.clone())
+                .collect(),
+            _ => Vec::new(),
+        })
+    });
+    listed.flatten().unwrap_or_default()
+}
+
 /// Whether a press at (`x`, `y`) of the conversation terminal `number` shows would do
 /// something, so the pointer says so. Whether a word names a file is asked once while the
 /// pointer stays on it.
@@ -833,8 +936,22 @@ pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
     if copy_at(number, x, y).is_some() {
         return true;
     }
+    let left = screen::shown(number, |shown| shown.left()).unwrap_or(0.0);
+    let over = screen::shown(number, |shown| {
+        let on_bar = shown.on_bar(x - left, y);
+        let pressed = matches!(on_bar, Some(on) if on != screen::OnBar::Bar);
+        (
+            on_bar.is_some(),
+            pressed || shown.on_working(x - left, y).is_some(),
+        )
+    });
+    if let Some((true, presses) | (false, presses @ true)) = over {
+        return presses;
+    }
     let word = match target_at(number, x, y) {
-        Some((_, Target::Steps | Target::Step(_))) => return true,
+        Some((_, Target::Steps | Target::Step(_) | Target::Agent(_) | Target::StopAgents)) => {
+            return true
+        }
         Some((_, Target::Address(address))) if is_safe_link(&address) => return true,
         Some((_, Target::Address(word) | Target::Word(word))) => word,
         None => return false,

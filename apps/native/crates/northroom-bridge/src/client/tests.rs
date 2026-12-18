@@ -57,10 +57,10 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
     // None of the protocol's services that act for the agent is offered: only questions,
-    // as a form.
+    // as a form, and the agents it starts shown each in a session of its own.
     assert_eq!(
         hello["params"]["clientCapabilities"],
-        json!({ "elicitation": { "form": {} } })
+        json!({ "elicitation": { "form": {} }, "subagents": {} })
     );
     assert!(!client.takes_pictures());
     assert!(open().takes_pictures());
@@ -669,4 +669,147 @@ fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
     let outs = client.heard(&refuse(new, -32000, "Authentication required"));
     assert!(matches!(outs.as_slice(), [Out::Note(_), Out::Send(sign_in)]
         if sign_in["method"] == "authenticate"));
+}
+
+/// An update of the session `session`'s: the conversation's, or that of an agent it started.
+fn update_of(session: &str, update: Value) -> Value {
+    wire::notice(
+        "session/update",
+        json!({ "sessionId": session, "update": update }),
+    )
+}
+
+/// The agent says the agent it started in session `agent` stands as `state`.
+fn agent_stands(agent: &str, state: Value) -> Value {
+    update(json!({ "sessionUpdate": "subagent_update", "sessionId": agent, "state": state }))
+}
+
+#[test]
+fn the_session_works_while_an_agent_its_agent_started_does() {
+    let mut client = open();
+    client.say(words("Look into it"));
+    // Announced as it starts, it can be stopped on its own.
+    let announced = update(
+        json!({ "sessionUpdate": "subagent_update", "sessionId": "child",
+        "title": "Look into it", "description": "general-purpose",
+        "capabilities": { "cancel": {} }, "state": { "state": "running" } }),
+    );
+    assert!(client.heard(&announced).is_empty());
+    // What it says is not what the turn ends with, and its steps do not clear that.
+    client.heard(&update(json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "It runs on." } })));
+    let its_words = update_of(
+        "child",
+        json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": "Reading the logs." } }),
+    );
+    client.heard(&its_words);
+    client.heard(&update_of(
+        "child",
+        json!({ "sessionUpdate": "tool_call",
+        "toolCallId": "c1", "title": "Read app.log" }),
+    ));
+    // The turn ends with the agent at work: what was said is reported, and the session works on.
+    let ended = client.heard(&json!({ "jsonrpc": "2.0", "id": 3,
+        "result": { "stopReason": "end_turn" } }));
+    assert_eq!(reports(&ended), [r#"said=It runs on."#]);
+    // Its question makes the session need the person, and answered it works again.
+    let asked = wire::request(
+        9,
+        "session/request_permission",
+        json!({ "sessionId": "child", "toolCall": { "toolCallId": "c2", "title": "rm -rf build" } }),
+    );
+    assert_eq!(
+        reports(&client.heard(&asked)),
+        ["allow=rm -rf build;", "activity=needs-you"]
+    );
+    let allowed = Order::Answer {
+        request: json!(9),
+        option: Some("allow-once".to_owned()),
+    };
+    assert_eq!(reports(&client.told(&allowed)), ["activity=working"]);
+    // It ends: the session is done.
+    let done = client.heard(&agent_stands(
+        "child",
+        json!({ "state": "idle", "stopReason": "end_turn" }),
+    ));
+    assert_eq!(reports(&done), ["activity=finished"]);
+    // Started again by a message, the session works again.
+    let again = client.heard(&agent_stands("child", json!({ "state": "running" })));
+    assert_eq!(reports(&again), ["activity=working"]);
+}
+
+#[test]
+fn stopping_stops_the_agents_its_agent_started_and_one_is_stopped_alone() {
+    let mut client = open();
+    client.say(words("Fan out"));
+    for (agent, cancel) in [
+        ("one", json!({})),
+        ("two", json!({})),
+        ("fixed", Value::Null),
+    ] {
+        client.heard(&update(
+            json!({ "sessionUpdate": "subagent_update", "sessionId": agent,
+            "capabilities": { "cancel": cancel }, "state": { "state": "running" } }),
+        ));
+    }
+    // One is stopped alone, its question answered as not answered; another's waits.
+    client.heard(&wire::request(
+        11,
+        "session/request_permission",
+        json!({ "sessionId": "one", "toolCall": { "toolCallId": "a", "title": "Fetch" } }),
+    ));
+    client.heard(&wire::request(
+        12,
+        "session/request_permission",
+        json!({ "sessionId": "two", "toolCall": { "toolCallId": "b", "title": "Fetch" } }),
+    ));
+    let outs = client.told(&Order::StopAgent("one".to_owned()));
+    let [Out::Send(cancel), Out::Send(unanswered)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(cancel["method"], "session/cancel");
+    assert_eq!(cancel["params"]["sessionId"], "one");
+    assert_eq!(unanswered["id"], 11);
+    // One its agent does not let be stopped, or one not at work, is not.
+    assert!(client
+        .told(&Order::StopAgent("fixed".to_owned()))
+        .is_empty());
+    client.heard(&agent_stands(
+        "one",
+        json!({ "state": "idle", "stopReason": "cancelled" }),
+    ));
+    assert!(client.told(&Order::StopAgent("one".to_owned())).is_empty());
+    // Stopping stops the turn and each agent still at work that can be stopped.
+    let outs = client.told(&Order::Stop);
+    let cancelled: Vec<&Value> = outs
+        .iter()
+        .filter_map(|out| match out {
+            Out::Send(sent) if sent["method"] == "session/cancel" => {
+                Some(&sent["params"]["sessionId"])
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cancelled, [&json!("theirs"), &json!("two")]);
+    assert!(outs
+        .iter()
+        .any(|out| matches!(out, Out::Send(sent) if sent["id"] == 12)));
+    // With the turn over and an agent still at work, stopping still stops it.
+    client.heard(&json!({ "jsonrpc": "2.0", "id": 3, "result": { "stopReason": "cancelled" } }));
+    let outs = client.told(&Order::Stop);
+    assert_eq!(sent(&outs)["params"]["sessionId"], "two");
+}
+
+#[test]
+fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
+    let (mut client, first) = Client::begin("/work", Some("before".to_owned()));
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
+    let load = client.heard(&answer(sent(&first), can));
+    assert_eq!(sent(&load)["method"], "session/load");
+    // The agent that ran it went with it: said again running, it is not counted.
+    client.heard(&agent_stands("child", json!({ "state": "running" })));
+    let outs = client.heard(&answer(sent(&load), json!({})));
+    assert_eq!(reports(&outs), ["activity=idle"]);
+    assert!(client.told(&Order::Stop).is_empty());
 }

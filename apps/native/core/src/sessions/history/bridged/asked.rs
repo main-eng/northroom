@@ -2,7 +2,7 @@
 //! choices it gives, and questions, from the form it sends for them (a JSON Schema whose
 //! properties are the questions).
 
-use super::{list_at, one_line, step_of, steps, text_at};
+use super::{agents, list_at, one_line, step_of, steps, text_at};
 use crate::sessions::history::{said, Ask, Choice, Held, Pick, Question, Takes, Typed, Wants};
 use crate::sessions::shortened;
 use crate::strings;
@@ -38,13 +38,21 @@ pub(super) fn leave(got: &Value, held: &mut Held) {
     // the one lit as the list shows, which Return answers with. The rest keep their order.
     choices.sort_by_key(|choice| !choice.allows_once);
     let tool = &got["params"]["toolCall"];
-    steps::does(tool, held);
-    let step = text_at(tool, "/toolCallId").and_then(|id| held.steps.get(id).copied());
+    // The step goes in the log of the agent that asks: one started in the conversation, or
+    // its own.
+    let by = agents::asker(got, held);
+    let log = held.log_of(by.as_ref().map(|(id, _)| id.as_str()));
+    steps::does(tool, log);
+    let step = text_at(tool, "/toolCallId").and_then(|id| log.steps.get(id).copied());
+    if let Some((id, _)) = &by {
+        held.refresh(id);
+    }
     held.live.asks.push(Ask {
         request: request.clone(),
         title: step_of(text_at(tool, "/title").unwrap_or("")),
         wants: Wants::Leave(choices),
         step,
+        by,
     });
     held.live.revision += 1;
 }
@@ -69,11 +77,13 @@ pub(super) fn questions(got: &Value, held: &mut Held) {
             .filter_map(|key| question(key, fields, alone))
             .collect()
     });
+    let by = agents::asker(got, held);
     held.live.asks.push(Ask {
         request: request.clone(),
         title: step_of(about),
         wants: Wants::Answers(asked.unwrap_or_default()),
         step: None,
+        by,
     });
     held.live.revision += 1;
 }

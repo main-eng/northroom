@@ -422,8 +422,16 @@ pub fn frame_of(part: usize, laid: &Laid, selected: &Selected) -> Option<Frame> 
 /// `part` as it was written.
 pub(super) fn written(part: &Part) -> String {
     match part {
-        Part::You { text } | Part::Said { text } => text.clone(),
+        Part::You { text }
+        | Part::Said { text }
+        | Part::Told { text, .. }
+        | Part::Reported { text, .. } => text.clone(),
         Part::Did { steps } => steps.join("\n"),
+        Part::Agents { agents } => agents
+            .iter()
+            .map(|sub| sub.title.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -478,7 +486,7 @@ pub fn answer(parts: &[Part], at: usize) -> String {
         .iter()
         .filter_map(|part| match part {
             Part::Said { text } => Some(text.trim_matches(['\n', '\r'])),
-            Part::You { .. } | Part::Did { .. } => None,
+            _ => None,
         })
         .collect();
     said.join("\n\n")

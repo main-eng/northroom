@@ -53,9 +53,10 @@ public enum Ask: Equatable, Sendable {
     /// Apple gave it, sealed with `key` (32 bytes as hex). With no token it takes none.
     case notify(token: String?, sandbox: Bool, key: String?)
     /// Asks what was said in `session`: up to `count` parts from part `from` on, else the ones
-    /// just before part `before`, else the newest. Only of a computer whose `can` lists
-    /// `history`.
-    case history(session: String, before: Int? = nil, from: Int? = nil, count: Int)
+    /// just before part `before`, else the newest. With `agent`, in the log of that agent the
+    /// session's agent started. Only of a computer whose `can` lists `history`.
+    case history(
+        session: String, agent: String? = nil, before: Int? = nil, from: Int? = nil, count: Int)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -130,8 +131,9 @@ public enum Ask: Equatable, Sendable {
             notify["token"] = token
             notify["key"] = key
             fields = notify
-        case .history(let session, let before, let from, let count):
+        case .history(let session, let agent, let before, let from, let count):
             var history: [String: Any] = ["type": "history", "session": session, "count": count]
+            history["agent"] = agent
             history["before"] = before
             history["from"] = from
             fields = history
@@ -355,17 +357,55 @@ public struct Screen: Codable, Equatable, Sendable {
 }
 
 /// One part of what was said in a session, in the order it happened. `part` is `you` (what
-/// the person asked), `said` (what the agent answered, as Markdown) or `did` (what it did
-/// between, a step a line). A part of a kind this version does not know reads as nothing said.
+/// the person asked), `said` (what the agent answered, as Markdown), `did` (what it did
+/// between, a step a line) or `agents` (the agents it started together, a row each). A part of
+/// a kind this version does not know reads as nothing said.
 public struct Part: Decodable, Equatable, Sendable {
     public var part: String
     public var text: String?
     public var steps: [String]?
+    public var agents: [Sub]?
+    /// In an agent's own log: who told it what it was to do (`told`), and who it sent what it
+    /// found back to (`reported`).
+    public var by: String?
+    public var to: String?
 
-    public init(part: String, text: String? = nil, steps: [String]? = nil) {
+    public init(
+        part: String, text: String? = nil, steps: [String]? = nil, agents: [Sub]? = nil,
+        by: String? = nil, to: String? = nil
+    ) {
         self.part = part
         self.text = text
         self.steps = steps
+        self.agents = agents
+        self.by = by
+        self.to = to
+    }
+}
+
+/// One agent an agent started, as its row says: what it is called and what kind it is, how it
+/// stands (`working`, `needs-you`, `finished`, `stopped`, `failed` or `unknown`), how many steps
+/// it took and the last, and how many files it changed.
+public struct Sub: Decodable, Equatable, Sendable {
+    public var id: String
+    public var title: String
+    public var about: String
+    public var state: String
+    public var steps: Int
+    public var last: String
+    public var files: Int
+
+    public init(
+        id: String, title: String, about: String = "", state: String, steps: Int = 0,
+        last: String = "", files: Int = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.about = about
+        self.state = state
+        self.steps = steps
+        self.last = last
+        self.files = files
     }
 }
 
@@ -462,6 +502,10 @@ public enum Tell: Equatable, Sendable {
     case history(session: String, conversation: String, from: Int, total: Int, [Part])
     /// `session` has no history that can be read: its terminal is what there is to show.
     case noHistory(session: String)
+    /// Parts of the log of `agent`, which the agent of `session` started, as `history` has them.
+    case agentLog(session: String, agent: String, from: Int, total: Int, [Part])
+    /// The agent of `session` started no `agent` whose log the computer can read.
+    case noAgentLog(session: String, agent: String)
 
     private struct Wire: Decodable {
         var type: String
@@ -500,6 +544,7 @@ public enum Tell: Equatable, Sendable {
         var conversation: String?
         var total: Int?
         var parts: [Part]?
+        var agent: String?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
@@ -549,6 +594,12 @@ public enum Tell: Equatable, Sendable {
         case ("no-table", _, _):
             guard let file = wire.file else { return nil }
             self = .noTable(file: file)
+        case ("history", let session?, _) where wire.agent != nil:
+            self = .agentLog(
+                session: session, agent: wire.agent ?? "", from: wire.from ?? 0,
+                total: wire.total ?? 0, wire.parts ?? [])
+        case ("no-history", let session?, _) where wire.agent != nil:
+            self = .noAgentLog(session: session, agent: wire.agent ?? "")
         case ("history", let session?, _):
             self = .history(
                 session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,

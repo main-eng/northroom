@@ -118,9 +118,9 @@ pub trait Desk {
     fn change(&self, _file: &str, _change: &Change) -> Result<(), Why> {
         Err(Why::Value)
     }
-    /// The parts `window` asks for of what was said in `session`; `None` when it has no
-    /// history that can be read.
-    fn history(&self, _session: &str, _window: Which) -> Option<Said> {
+    /// The parts `window` asks for of what was said in `session`, or with `agent` in the log
+    /// of that agent its agent started; `None` when it has no history that can be read.
+    fn history(&self, _session: &str, _agent: Option<&str>, _window: Which) -> Option<Said> {
         None
     }
 }
@@ -401,9 +401,10 @@ fn field_value(text: Option<String>, checked: Option<bool>) -> Option<crate::pdf
     }
 }
 
-/// What was said in `session`, or that it has no history to read.
-fn history(session: String, window: Which, desk: &dyn Desk) -> Tell {
-    match desk.history(&session, window) {
+/// What was said in `session`, or in the log of its agent's `agent`, or that it has no history
+/// to read.
+fn history(session: String, agent: Option<String>, window: Which, desk: &dyn Desk) -> Tell {
+    match desk.history(&session, agent.as_deref(), window) {
         Some(Said {
             conversation,
             from,
@@ -411,12 +412,13 @@ fn history(session: String, window: Which, desk: &dyn Desk) -> Tell {
             parts,
         }) => Tell::History {
             session,
+            agent,
             conversation,
             from,
             total,
             parts,
         },
-        None => Tell::NoHistory { session },
+        None => Tell::NoHistory { session, agent },
     }
 }
 
@@ -826,6 +828,7 @@ impl Service {
             } => self.notify(link, token.zip(key), sandbox),
             Ask::History {
                 session,
+                agent,
                 before,
                 from,
                 count,
@@ -835,7 +838,7 @@ impl Service {
                     from,
                     count,
                 };
-                vec![Out::Tell(link, history(session, window, desk))]
+                vec![Out::Tell(link, history(session, agent, window, desk))]
             }
             Ask::End { session } => {
                 desk.end(&session);

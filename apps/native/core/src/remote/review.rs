@@ -143,6 +143,7 @@ mod tests {
             request: json!(2),
             title: "Edit plan.md".into(),
             step: None,
+            by: None,
             wants: Wants::Leave(vec![
                 Choice {
                     id: "always".into(),

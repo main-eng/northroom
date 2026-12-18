@@ -5,10 +5,11 @@
 //! what its latest messages say of its commands, its options, its requests for leave and its
 //! questions.
 
+mod agents;
 mod asked;
 mod steps;
 
-use super::{did, Command, Earlier, Held, Part, Setting, Value as Offered};
+use super::{did, Command, Earlier, Held, Log, Part, Setting, Value as Offered};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
@@ -59,9 +60,9 @@ fn sent_by_bridge(sent: &Value, held: &mut Held) {
     let method = text_at(sent, "/method");
     if method == Some("session/prompt") {
         // A turn begins: what the agent lists as to do, and thinks, is this turn's.
-        (held.plans, held.thinks) = (None, None);
+        (held.log.plans, held.log.thinks) = (None, None);
         if let Some(text) = prompted(sent) {
-            held.parts.push(Part::You { text });
+            held.log.parts.push(Part::You { text });
         }
     } else if method.is_some_and(|method| TAKES_UP.contains(&method)) {
         // The request an earlier conversation is said again for, once it was noted.
@@ -71,7 +72,7 @@ fn sent_by_bridge(sent: &Value, held: &mut Held) {
     } else if method.is_none() {
         settle(held, sent.get("id"));
         if let Some(text) = asked::answered(sent) {
-            held.parts.push(Part::You { text });
+            held.log.parts.push(Part::You { text });
         }
     }
 }
@@ -123,17 +124,11 @@ fn settle(held: &mut Held, id: Option<&Value>) {
     }
 }
 
-/// Part `part` is another than it was when first read.
-fn changed(held: &mut Held, part: usize) {
-    held.changes += 1;
-    held.changed.insert(part, held.changes);
-}
-
 // MARK: What the agent sent
 
 fn sent_by_agent(got: &Value, held: &mut Held) {
     match text_at(got, "/method") {
-        Some("session/update") => updated(&got["params"]["update"], held),
+        Some("session/update") => updated(&got["params"], held),
         Some("session/request_permission") => asked::leave(got, held),
         Some(asked::QUESTIONS) => asked::questions(got, held),
         Some(WITHDRAWN) => settle(held, got.pointer("/params/requestId")),
@@ -160,23 +155,46 @@ fn answered(result: &Value, held: &mut Held) {
     if result.get("sessions").is_some_and(Value::is_array) {
         set_earlier(result, held);
     }
-    if result.get("stopReason").is_some() && !held.live.asks.is_empty() {
-        held.live.asks.clear();
+    // The turn ended: what its agent asked went with it. An agent it started may work on,
+    // and what that asks waits.
+    if result.get("stopReason").is_some() && held.live.asks.iter().any(|ask| ask.by.is_none()) {
+        held.live.asks.retain(|ask| ask.by.is_some());
         held.live.revision += 1;
     }
 }
 
-fn updated(update: &Value, held: &mut Held) {
+/// An update of the agent's, by the session it is of: the conversation's own, or that of an
+/// agent started in it, whose log it goes in.
+fn updated(params: &Value, held: &mut Held) {
+    let update = &params["update"];
+    let session = text_at(params, "/sessionId");
     match text_at(update, "/sessionUpdate") {
-        Some("agent_message_chunk") => says(text_at(update, "/content/text"), held),
-        Some("agent_thought_chunk") => steps::thinks(text_at(update, "/content/text"), held),
+        Some("subagent_update") => return agents::announced(session, update, held),
+        Some("session_message") => return agents::message(update, held),
+        Some("session_message_chunk") => return agents::message_more(session, update, held),
+        _ => {}
+    }
+    match session.filter(|session| held.agents.contains_key(*session)) {
+        Some(agent) => {
+            let agent = agent.to_owned();
+            if of_log(update, held.log_of(Some(&agent))) {
+                held.refresh(&agent);
+            }
+        }
+        None => updated_here(update, held),
+    }
+}
+
+/// An update of the conversation's own agent's: what it says and does, and what it offers.
+fn updated_here(update: &Value, held: &mut Held) {
+    if of_log(update, &mut held.log) {
+        return;
+    }
+    match text_at(update, "/sessionUpdate") {
         Some("user_message_chunk") if held.again.is_some() => {
             said_before(text_at(update, "/content/text"), held);
         }
-        Some("tool_call") => steps::does(update, held),
-        Some("tool_call_update") => steps::does_more(update, held),
-        Some("plan") => plans(update, held),
-        Some("usage_update") => fills(update, held),
+        Some("usage_update") => fills(update, &mut held.log),
         Some("available_commands_update") => lists(update, held),
         Some("config_option_update") => set_options(update, held),
         Some("current_mode_update") => in_mode(text_at(update, "/currentModeId"), held),
@@ -184,17 +202,37 @@ fn updated(update: &Value, held: &mut Held) {
     }
 }
 
-/// The agent says `more`: its words as they come, added to what it is saying.
-fn says(more: Option<&str>, held: &mut Held) {
+/// Takes in an update that says what an agent said and did, in its `log`. False for an update
+/// that says something else.
+fn of_log(update: &Value, log: &mut Log) -> bool {
+    match text_at(update, "/sessionUpdate") {
+        Some("agent_message_chunk") => {
+            let message = text_at(update, "/messageId");
+            says(text_at(update, "/content/text"), message, log);
+        }
+        Some("agent_thought_chunk") => steps::thinks(text_at(update, "/content/text"), log),
+        Some("tool_call") => steps::does(update, log),
+        Some("tool_call_update") => steps::does_more(update, log),
+        Some("plan") => plans(update, log),
+        _ => return false,
+    }
+    true
+}
+
+/// The agent says `more`: its words as they come, added to what it is saying, unless they are
+/// of another `message` than those, which begins a part of its own.
+fn says(more: Option<&str>, message: Option<&str>, log: &mut Log) {
     let Some(more) = more.filter(|more| !more.is_empty()) else {
         return;
     };
-    held.thinks = None;
-    // What it lists as to do is its own part, not words to add to.
-    let listed = held
-        .plans
-        .is_some_and(|plans| plans + 1 == held.parts.len());
-    if let (false, Some(Part::Said { text })) = (listed, held.parts.last_mut()) {
+    log.thinks = None;
+    // What it lists as to do is its own part, not words to add to; nor is another message.
+    let listed = log.plans.is_some_and(|plans| plans + 1 == log.parts.len());
+    let another = matches!((message, log.saying.as_deref()), (Some(new), Some(was)) if new != was);
+    if message.is_some() {
+        log.saying = message.map(str::to_owned);
+    }
+    if let (false, false, Some(Part::Said { text })) = (listed, another, log.parts.last_mut()) {
         if text.len() < TEXT_MOST_CHARS {
             text.push_str(more);
         }
@@ -203,7 +241,7 @@ fn says(more: Option<&str>, held: &mut Held) {
     let begins = more.trim_start();
     if !begins.is_empty() {
         let text = begins.to_owned();
-        held.parts.push(Part::Said { text });
+        log.parts.push(Part::Said { text });
     }
 }
 
@@ -214,7 +252,7 @@ fn said_before(more: Option<&str>, held: &mut Held) {
     let Some(more) = more.filter(|more| !more.is_empty()) else {
         return;
     };
-    if let Some(Part::You { text }) = held.parts.last_mut() {
+    if let Some(Part::You { text }) = held.log.parts.last_mut() {
         if text.len() < TEXT_MOST_CHARS {
             text.push_str(more);
         }
@@ -222,7 +260,7 @@ fn said_before(more: Option<&str>, held: &mut Held) {
     }
     let text = more.trim_start().to_owned();
     if !text.is_empty() {
-        held.parts.push(Part::You { text });
+        held.log.parts.push(Part::You { text });
     }
 }
 
@@ -246,7 +284,7 @@ fn set_earlier(result: &Value, held: &mut Held) {
 /// What the agent is to do in this turn, as it lists it: a part of its own, each thing a
 /// box that is ticked once done, the one it is at in bold. A list it sends again is the same
 /// part, as it stands now.
-fn plans(update: &Value, held: &mut Held) {
+fn plans(update: &Value, log: &mut Log) {
     let lines: Vec<String> = list_at(update, "/entries")
         .filter_map(|entry| {
             let what = one_line(text_at(entry, "/content")?);
@@ -261,17 +299,17 @@ fn plans(update: &Value, held: &mut Held) {
         return;
     }
     let text = lines.join("\n");
-    match held
+    match log
         .plans
-        .and_then(|part| Some((part, held.parts.get_mut(part)?)))
+        .and_then(|part| Some((part, log.parts.get_mut(part)?)))
     {
         Some((part, listed)) => {
             *listed = Part::Said { text };
-            changed(held, part);
+            log.changed(part);
         }
         None => {
-            held.plans = Some(held.parts.len());
-            held.parts.push(Part::Said { text });
+            log.plans = Some(log.parts.len());
+            log.parts.push(Part::Said { text });
         }
     }
 }
@@ -283,7 +321,7 @@ fn one_line(words: &str) -> String {
 
 /// How much of its context the agent has used: a step says so as it passes each of
 /// `FULL_TOLD`, and again only once it has been under it.
-fn fills(update: &Value, held: &mut Held) {
+fn fills(update: &Value, log: &mut Log) {
     let count = |at: &str| update.pointer(at).and_then(Value::as_u64);
     let (Some(used), Some(size)) = (count("/used"), count("/size").filter(|size| *size > 0)) else {
         return;
@@ -291,15 +329,15 @@ fn fills(update: &Value, held: &mut Held) {
     let full = used.saturating_mul(100) / size;
     let passed = FULL_TOLD.iter().rev().find(|told| full >= **told);
     let passed = passed.copied().unwrap_or(0);
-    if passed > held.full {
+    if passed > log.full {
         let step = strings::format(
             crate::ffi::interface_language(),
             strings::key::SESSIONS_AGENT_FULL,
             &[("percent", &full.to_string())],
         );
-        did(&mut held.parts, step);
+        did(&mut log.parts, step);
     }
-    held.full = passed;
+    log.full = passed;
 }
 
 fn lists(update: &Value, held: &mut Held) {
@@ -411,7 +449,11 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 /// cleared it and a new one follows, and what failed.
 fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
-    if note.get("opened").is_some() || note.get("ended").is_some() {
+    if let Some(opened) = note.get("opened") {
+        held.agent = agents::named(text_at(opened, "/agent").unwrap_or(""));
+        return begun(held);
+    }
+    if note.get("ended").is_some() {
         return begun(held);
     }
     let language = crate::ffi::interface_language();
@@ -431,14 +473,14 @@ fn noted(note: &Value, held: &mut Held) {
         strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned()
     } else if note.get("fresh").is_some() {
         // What follows is a new conversation: the agent's context is empty again.
-        held.full = 0;
+        held.log.full = 0;
         strings::text(language, strings::key::SESSIONS_AGENT_CLEARED).to_owned()
     } else if let Some(failed) = text_at(note, "/error/text") {
         failed.to_owned()
     } else {
         return;
     };
-    did(&mut held.parts, step_of(&step));
+    did(&mut held.log.parts, step_of(&step));
 }
 
 /// A bridge begins, as the session starts and each time it is started again, or ends: its
@@ -450,7 +492,8 @@ fn begun(held: &mut Held) {
         held.live.asks.clear();
         held.live.revision += 1;
     }
-    (held.again, held.thinks, held.plans) = (None, None, None);
+    (held.again, held.log.thinks, held.log.plans) = (None, None, None);
+    agents::gone(held);
 }
 
 #[cfg(test)]

@@ -26,6 +26,9 @@ fn sized(part: &Part) -> String {
         Part::You { text } => format!("you said {} letters", text.len()),
         Part::Said { text } => format!("it said {} letters", text.len()),
         Part::Did { steps } => format!("it did {} steps", steps.len()),
+        Part::Agents { agents } => format!("it started {} agents", agents.len()),
+        Part::Told { text, .. } => format!("it was told {} letters", text.len()),
+        Part::Reported { text, .. } => format!("it sent back {} letters", text.len()),
     }
 }
 
@@ -78,7 +81,7 @@ fn a_real_conversation_is_read_and_laid_out() {
     let mut slowest: Vec<(f64, String)> = Vec::new();
     let mut lay = |at: usize, part: &Part, unfolded: Unfolded| {
         laid += 1;
-        let opened = opened(&reading, at, unfolded, None);
+        let opened = opened(reading.log(None), at, unfolded, None);
         let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         slowest.push((took, format!("part {at}: {}", sized(part))));
         laid
@@ -136,7 +139,7 @@ fn every_step_of_a_real_conversation_is_opened() {
             listed: true,
             steps: &steps,
         };
-        let opened = opened(&reading, at, unfolded, None);
+        let opened = opened(reading.log(None), at, unfolded, None);
         let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         let (drawn_in, lines) = timed(|| set_all(&laid.marks));
         times.push((

@@ -206,9 +206,12 @@ pub enum Ask {
     /// What was said in `session`, as its agent's own history tells it: up to `count` parts
     /// from part `from` on, else the ones just before part `before`, else the newest. Answered
     /// with `history`, or `no-history` when the session has none that can be read, which leaves
-    /// its terminal to show. Only for a computer whose `can` lists `history`.
+    /// its terminal to show. Only for a computer whose `can` lists `history`. With `agent`, the
+    /// log of that agent the session's agent started, by its id (ADR-0023).
     History {
         session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<usize>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -524,17 +527,23 @@ pub enum Tell {
     Changed { file: String },
     /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
     /// history holds now. `conversation` names the conversation they are of: after a session
-    /// starts another, the parts count from 0 again.
+    /// starts another, the parts count from 0 again. With `agent`, they are that agent's log.
     History {
         session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         conversation: String,
         from: usize,
         total: usize,
         parts: Vec<Part>,
     },
     /// `session` has no history that can be read: it runs no agent, its agent keeps none
-    /// known here, or nothing has been said yet.
-    NoHistory { session: String },
+    /// known here, or nothing has been said yet. With `agent`, it has no such agent.
+    NoHistory {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+    },
     /// `file` did not take the change, and is as it was. `why` is `value` (the file cannot
     /// hold that there, or says it already), `formula` (a formula that reads the cell cannot
     /// be worked out here), `formula-cell` (a formula works the cell out), `same-length` (the

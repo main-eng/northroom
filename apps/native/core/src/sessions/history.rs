@@ -49,15 +49,77 @@ pub enum Part {
     Said { text: String },
     /// What the agent did between its words, a step a line.
     Did { steps: Vec<String> },
+    /// Agents the agent started, a row each as they stand now, where it started them. Those it
+    /// started together, with nothing said or done between, share one part.
+    Agents { agents: Vec<Sub> },
+    /// In the log of an agent another started: what the one that started it told it, `by`
+    /// its name. The first is what it was started to do.
+    Told { text: String, by: String },
+    /// In the log of an agent another started: what it sent back to the one that started it,
+    /// `to` its name. That one sees this and nothing else of the log.
+    Reported { text: String, to: String },
 }
 
 impl Part {
     /// About how many bytes the part is as a message. A part that has grown weighs more.
     pub(crate) fn weight(&self) -> usize {
         match self {
-            Self::You { text } | Self::Said { text } => text.len(),
+            Self::You { text }
+            | Self::Said { text }
+            | Self::Told { text, .. }
+            | Self::Reported { text, .. } => text.len(),
             Self::Did { steps } => steps.iter().map(|step| step.len() + 4).sum(),
+            Self::Agents { agents } => agents.iter().map(Sub::weight).sum(),
         }
+    }
+}
+
+/// One agent another started, as its row says: what it is called and what it is for, as the
+/// one that started it said; how it stands; and what it has done.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Sub {
+    /// The agent's id for it: the session it runs in.
+    pub id: String,
+    pub title: String,
+    /// What kind of agent it is, as the one that started it says (`general-purpose`).
+    pub about: String,
+    pub state: SubState,
+    /// How many steps it took with its tools, and the last of them.
+    pub steps: usize,
+    pub last: String,
+    /// How many files it changed.
+    pub files: usize,
+    /// Its agent lets it be stopped on its own.
+    pub stops: bool,
+}
+
+impl Sub {
+    fn weight(&self) -> usize {
+        self.id.len() + self.title.len() + self.about.len() + self.last.len() + 24
+    }
+}
+
+/// How an agent another started stands, as its agent last said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubState {
+    Working,
+    /// It waits on the person: something it asked.
+    NeedsYou,
+    /// It ended its work.
+    Finished,
+    /// It was stopped before it ended, or its agent went.
+    Stopped,
+    /// It ended on an error, or refused.
+    Failed,
+    /// Its agent can't say.
+    Unknown,
+}
+
+impl SubState {
+    /// Whether it is at work, or waits on the person to go on.
+    pub fn busy(self) -> bool {
+        matches!(self, Self::Working | Self::NeedsYou)
     }
 }
 
@@ -199,8 +261,12 @@ pub struct Ask {
     pub request: serde_json::Value,
     pub title: String,
     pub wants: Wants,
-    /// The step it asks leave for, by its part and its place among the part's steps.
+    /// The step it asks leave for, by its part and its place among the part's steps, in the
+    /// log of the agent that asks (`by`).
     pub step: Option<(usize, usize)>,
+    /// The agent another started that asks it, by its id and its title; `None` for the
+    /// conversation's own agent.
+    pub by: Option<(String, String)>,
 }
 
 impl Ask {
@@ -248,23 +314,19 @@ pub struct Live {
     pub revision: u64,
 }
 
-/// What is read of a history: what was said in it, and for a conversation through the bridge
-/// what the agent offers and asks.
+/// What one agent said and did: the conversation's own agent's, or that of an agent another
+/// started, which shows on its own when its row is pressed.
 #[derive(Default)]
-struct Held {
+pub struct Log {
     parts: Vec<Part>,
-    live: Live,
     /// Where the step of each thing the agent does is, by the agent's id for it: the part and
     /// the step in it. An agent says more of a step after it began it.
     steps: BTreeMap<String, (usize, usize)>,
-    /// The agent is saying an earlier conversation again, the person's side of it too: the
-    /// number of the request it does so for, nothing (`Null`) until that request is sent.
-    again: Option<serde_json::Value>,
     /// What the steps that hold more than their line hold, by part and step.
     holds: BTreeMap<(usize, usize), HeldStep>,
     /// The parts changed after they were first read (a step named anew or given more to
-    /// hold, a list of what is to do ticked off), each with the number of the change that
-    /// last did, of the `changes` there have been.
+    /// hold, a list of what is to do ticked off, a row of an agent it started), each with the
+    /// number of the change that last did, of the `changes` there have been.
     changed: BTreeMap<usize, u64>,
     changes: u64,
     /// The step that is the agent thinking, while it still is.
@@ -273,6 +335,148 @@ struct Held {
     plans: Option<usize>,
     /// How full the agent's context was last said to be, of `bridged::FULL_TOLD`.
     full: u64,
+    /// Its messages to and from other agents, by the ids they were sent with: the part each is.
+    messages: BTreeMap<String, usize>,
+    /// The id the agent gave what it is saying in its last part, when it gave one: words with
+    /// another id are another message, a part of their own.
+    saying: Option<String>,
+    /// The steps it took with its tools: how many, the last, and the files they changed.
+    tools: usize,
+    last: String,
+    files: std::collections::BTreeSet<String>,
+}
+
+impl Log {
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    /// The steps of part `part` that hold more than their line, by their places among the
+    /// part's steps.
+    pub fn holding(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
+        let steps = self.holds.range((part, 0)..(part + 1, 0));
+        steps.map(|((_, step), _)| *step)
+    }
+
+    /// What step `step` of part `part` holds besides its line, as Markdown: what the agent
+    /// gave the tool, then what came of it.
+    pub fn held_by(&self, part: usize, step: usize) -> Option<String> {
+        self.holds.get(&(part, step)).map(HeldStep::shown)
+    }
+
+    /// The parts changed after they were first read, since `seen` such changes were told:
+    /// those, and how many changes there have been.
+    pub fn changed_since(&self, seen: u64) -> (Vec<usize>, u64) {
+        if self.changes == seen {
+            return (Vec::new(), seen);
+        }
+        let since = self.changed.iter().filter(|(_, change)| **change > seen);
+        (since.map(|(part, _)| *part).collect(), self.changes)
+    }
+
+    /// Part `part` is another than it was when first read.
+    fn changed(&mut self, part: usize) {
+        self.changes += 1;
+        self.changed.insert(part, self.changes);
+    }
+}
+
+/// An agent another started, as far as its own agent has said.
+struct Child {
+    /// The agent that started it: another such agent, by its id, or the conversation's own.
+    parent: Option<String>,
+    /// Where its row is in its parent's log: the part, and the row in it.
+    row: (usize, usize),
+    title: String,
+    about: String,
+    state: SubState,
+    /// Its agent lets it be stopped on its own.
+    cancels: bool,
+    log: Log,
+}
+
+impl Child {
+    fn sub(&self, id: &str) -> Sub {
+        Sub {
+            id: id.to_owned(),
+            title: self.title.clone(),
+            about: self.about.clone(),
+            state: self.state,
+            steps: self.log.tools,
+            last: self.log.last.clone(),
+            files: self.log.files.len(),
+            stops: self.cancels,
+        }
+    }
+}
+
+/// An agent another started, as its log shows when one of its rows is pressed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Started {
+    pub id: String,
+    pub sub: Sub,
+    /// Its agent lets it be stopped on its own.
+    pub cancels: bool,
+    /// The agents above it, the one that started it last, by id and title. The conversation's
+    /// own agent is not among them.
+    pub above: Vec<(String, String)>,
+    /// The agents started with it, it among them, by id: those its row shares a part with.
+    pub siblings: Vec<String>,
+}
+
+/// What is read of a history: what was said in it, and for a conversation through the bridge
+/// what the agent offers and asks, and what each agent it started said and did.
+#[derive(Default)]
+struct Held {
+    /// The conversation's own agent's.
+    log: Log,
+    /// The agents started in it, at any depth, by their ids.
+    agents: BTreeMap<String, Child>,
+    live: Live,
+    /// The agent is saying an earlier conversation again, the person's side of it too: the
+    /// number of the request it does so for, nothing (`Null`) until that request is sent.
+    again: Option<serde_json::Value>,
+    /// The name of the conversation's own agent, as an agent it started is told it was by:
+    /// its own (`Claude Code`), else the registry's id for it, once the log says.
+    agent: String,
+}
+
+impl Held {
+    /// The log of the agent `id`, `None` for the conversation's own agent: that agent's own when
+    /// it is none started in the conversation.
+    fn log_of(&mut self, id: Option<&str>) -> &mut Log {
+        match id.and_then(|id| self.agents.get_mut(id)) {
+            Some(child) => &mut child.log,
+            None => &mut self.log,
+        }
+    }
+
+    /// The row of agent `id` says how it stands now.
+    fn refresh(&mut self, id: &str) {
+        let Some(child) = self.agents.get(id) else {
+            return;
+        };
+        let (sub, (part, row), parent) = (child.sub(id), child.row, child.parent.clone());
+        let log = self.log_of(parent.as_deref());
+        let Some(Part::Agents { agents }) = log.parts.get_mut(part) else {
+            return;
+        };
+        match agents.get_mut(row) {
+            Some(shown) if *shown == sub => return,
+            Some(shown) => *shown = sub,
+            None => return,
+        }
+        log.changed(part);
+    }
+
+    /// What the agent `id` is called where another is told it sent or was sent something: the
+    /// title of an agent started in the conversation, else the conversation's own agent.
+    fn name_of(&self, id: Option<&str>) -> String {
+        match id.and_then(|id| self.agents.get(id)) {
+            Some(child) => child.title.clone(),
+            None => self.agent.clone(),
+        }
+    }
 }
 
 /// Reads one line of an agent's history into what is read so far.
@@ -370,8 +574,20 @@ impl Reading {
         self.read += lines.len() as u64;
     }
 
+    /// How far what is read of the history reaches: how many parts its logs hold, and how much
+    /// the last of each holds. A reading that added to any agent's log reaches further.
+    pub fn extent(&self) -> (usize, usize) {
+        let logs = std::iter::once(&self.held.log)
+            .chain(self.held.agents.values().map(|child| &child.log));
+        logs.fold((0, 0), |(parts, last), log| {
+            let weight = log.parts.last().map_or(0, Part::weight);
+            (parts + log.parts.len(), last + weight)
+        })
+    }
+
+    /// The parts of the conversation's own agent's log.
     pub fn parts(&self) -> &[Part] {
-        &self.held.parts
+        &self.held.log.parts
     }
 
     /// What the agent offers and asks now, for a conversation through the bridge; nothing
@@ -380,30 +596,86 @@ impl Reading {
         &self.held.live
     }
 
+    /// The log of the agent `agent` started in the conversation; with `None`, or for one not
+    /// started in it, the conversation's own agent's.
+    pub fn log(&self, agent: Option<&str>) -> &Log {
+        match agent.and_then(|id| self.held.agents.get(id)) {
+            Some(child) => &child.log,
+            None => &self.held.log,
+        }
+    }
+
     /// The steps of part `part` that hold more than their line, by their places among the
     /// part's steps.
     pub fn holding(&self, part: usize) -> impl Iterator<Item = usize> + '_ {
-        let steps = self.held.holds.range((part, 0)..(part + 1, 0));
-        steps.map(|((_, step), _)| *step)
+        self.held.log.holding(part)
     }
 
     /// What step `step` of part `part` holds besides its line, as Markdown: what the agent
     /// gave the tool, then what came of it.
     pub fn held_by(&self, part: usize, step: usize) -> Option<String> {
-        self.held.holds.get(&(part, step)).map(HeldStep::shown)
+        self.held.log.held_by(part, step)
     }
 
     /// The parts changed after they were first read, since `seen` such changes were told:
     /// those, and how many changes there have been.
     pub fn changed_since(&self, seen: u64) -> (Vec<usize>, u64) {
-        let Held {
-            changed, changes, ..
-        } = &self.held;
-        if *changes == seen {
-            return (Vec::new(), seen);
+        self.held.log.changed_since(seen)
+    }
+
+    /// The agent `id` started in the conversation, as its log shows when its row is pressed.
+    /// `None` for one not started in it.
+    pub fn started(&self, id: &str) -> Option<Started> {
+        let child = self.held.agents.get(id)?;
+        let mut above = Vec::new();
+        let mut parent = child.parent.as_deref();
+        while let Some((at, over)) = parent.and_then(|at| Some((at, self.held.agents.get(at)?))) {
+            above.insert(0, (at.to_owned(), over.title.clone()));
+            parent = over.parent.as_deref();
         }
-        let since = changed.iter().filter(|(_, change)| **change > seen);
-        (since.map(|(part, _)| *part).collect(), *changes)
+        let log = self.log(child.parent.as_deref());
+        let siblings = match log.parts.get(child.row.0) {
+            Some(Part::Agents { agents }) => agents.iter().map(|sub| sub.id.clone()).collect(),
+            _ => vec![id.to_owned()],
+        };
+        Some(Started {
+            id: id.to_owned(),
+            sub: child.sub(id),
+            cancels: child.cancels,
+            above,
+            siblings,
+        })
+    }
+
+    /// The agents started in the conversation that are at work, or wait on the person, in the
+    /// order they were started: each by its id and title, with the part of the conversation's
+    /// own log its row is in, or that of the agent above it that started it.
+    pub fn busy(&self) -> Vec<(String, String, usize)> {
+        let mut busy: Vec<(&String, &Child)> = self
+            .held
+            .agents
+            .iter()
+            .filter(|(_, child)| child.state.busy())
+            .collect();
+        busy.sort_by_key(|(_, child)| self.top_row(child));
+        busy.into_iter()
+            .map(|(id, child)| (id.clone(), child.title.clone(), self.top_row(child).0))
+            .collect()
+    }
+
+    /// Where `child`'s row is in the conversation's own log, or that of the agent above it
+    /// that started it: the part, and the row.
+    fn top_row(&self, child: &Child) -> (usize, usize) {
+        let mut at = child;
+        while let Some(parent) = at.parent.as_deref().and_then(|id| self.held.agents.get(id)) {
+            at = parent;
+        }
+        at.row
+    }
+
+    /// The name of the conversation's own agent, as the agents it started were told by it.
+    pub fn agent(&self) -> &str {
+        &self.held.agent
     }
 }
 
@@ -531,14 +803,14 @@ fn claude_line(line: &serde_json::Value, held: &mut Held) {
     match kind_of(line) {
         Some("user") => {
             if let Some(text) = typed(line, content) {
-                held.parts.push(Part::You { text });
+                held.log.parts.push(Part::You { text });
             } else if let Some(written) = content.as_str() {
                 claude_called(written, held);
             }
         }
         Some("assistant") => {
             for block in content.as_array().into_iter().flatten() {
-                agent_block(block, &mut held.parts);
+                agent_block(block, &mut held.log.parts);
             }
         }
         _ => {}
@@ -557,8 +829,8 @@ fn claude_called(written: &str, held: &mut Held) {
     if let Some(name) = tagged(written, "command-name") {
         let given = tagged(written, "command-args").unwrap_or("");
         let text = said(&format!("{} {}", name.trim(), given.trim()));
-        if let Some(text) = text.filter(|_| !held.parts.is_empty()) {
-            held.parts.push(Part::You { text });
+        if let Some(text) = text.filter(|_| !held.log.parts.is_empty()) {
+            held.log.parts.push(Part::You { text });
         }
         return;
     }
@@ -571,7 +843,7 @@ fn claude_called(written: &str, held: &mut Held) {
     let printed = one_line(printed);
     if !printed.is_empty() {
         let printed = crate::sessions::shortened(&printed, PRINTED_MOST_CHARS);
-        did(&mut held.parts, printed);
+        did(&mut held.log.parts, printed);
     }
 }
 

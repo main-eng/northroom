@@ -10,7 +10,9 @@
 //! - `{"set":{"option":"model","value":"opus"}}`: the person changed one of the agent's
 //!   options.
 //! - `{"mode":"plan"}`: the person changed the agent's mode.
-//! - `{"stop":true}`: the agent is to stop what it is doing.
+//! - `{"stop":true}`: the agent is to stop what it is doing, and so is every agent it started
+//!   that is still at work.
+//! - `{"stop-agent":"a8e3…"}`: the agent it started that runs in this session is to stop.
 //! - `{"earlier":"3f2a…"}`: the person picked this earlier conversation of the agent's, by
 //!   the agent's id for it, to go on with in place of the one open.
 //! - `{"fresh":true}`: the person cleared the conversation: the agent is to begin a new one
@@ -49,6 +51,8 @@ pub enum Order {
     },
     Mode(String),
     Stop,
+    /// Stop the agent the agent started that runs in this session.
+    StopAgent(String),
     Earlier(String),
     Fresh,
 }
@@ -69,6 +73,7 @@ impl Order {
             Self::Set { option, value } => json!({ "set": { "option": option, "value": value } }),
             Self::Mode(mode) => json!({ "mode": mode }),
             Self::Stop => json!({ "stop": true }),
+            Self::StopAgent(session) => json!({ "stop-agent": session }),
             Self::Earlier(session) => json!({ "earlier": session }),
             Self::Fresh => json!({ "fresh": true }),
         };
@@ -87,6 +92,7 @@ impl Order {
             "set" => set(given),
             "mode" => Some(Self::Mode(given.as_str()?.to_owned())),
             "stop" => Some(Self::Stop),
+            "stop-agent" => Some(Self::StopAgent(given.as_str()?.to_owned())),
             "earlier" => Some(Self::Earlier(given.as_str()?.to_owned())),
             "fresh" => Some(Self::Fresh),
             _ => None,
@@ -182,6 +188,7 @@ mod tests {
             },
             Order::Mode("plan".to_owned()),
             Order::Stop,
+            Order::StopAgent("a8e3a7407ac71c41d".to_owned()),
             Order::Earlier("3f2a-theirs".to_owned()),
             Order::Fresh,
         ];

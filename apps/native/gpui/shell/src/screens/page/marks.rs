@@ -6,6 +6,7 @@
 //! same marks (`terminal::conversation`).
 
 use gpui::{App, Bounds, Hsla, Pixels, Point, Window, px};
+use kit::controls::spinner;
 use kit::core::{inset, offset, rect, text};
 use kit::draw::{cover, rounded, stroke};
 use kit::icons;
@@ -52,19 +53,25 @@ fn words(
     );
 }
 
+/// Draws glyph mark `mark` in `frame`. The circle-notch is the busy spinner wherever it is
+/// drawn, so it turns (`kit::controls::spinner`): an agent's row while that agent works.
+fn glyph(window: &mut Window, cx: &mut App, mark: &NrCardMark, frame: Bounds<Pixels>) {
+    let glyph = icons::named(&text(&mark.text)).expect("a glyph mark names its glyph");
+    if glyph == icons::Glyph::CircleNotch {
+        let (seconds, reduced) = (kit::motion::now(), kit::platform::reduce_motion());
+        spinner::paint_in(window, cx, frame, mark_color(mark), seconds, reduced);
+    } else {
+        icons::draw(window, cx, glyph, frame, mark_color(mark));
+    }
+}
+
 /// Draws one page mark with the page's top-left at `origin`.
 pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point<Pixels>) {
     let (dx, dy) = (f32::from(origin.x), f32::from(origin.y));
     let frame = offset(rect(&mark.frame), dx, dy);
     let radius = mark.radius as f32;
     match mark.kind {
-        NrMarkKind::Glyph => icons::draw(
-            window,
-            cx,
-            icons::named(&text(&mark.text)).expect("a glyph mark names its glyph"),
-            frame,
-            mark_color(mark),
-        ),
+        NrMarkKind::Glyph => glyph(window, cx, mark, frame),
         NrMarkKind::Line => draw_line(
             window,
             cx,

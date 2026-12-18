@@ -4,6 +4,10 @@
 //! (`page::layout::lay_out_shown`), and what it did between is a line, or a line a step once
 //! opened. Under them, where the next thing is said: the message box (`message_box`).
 
+mod agents;
+
+pub use agents::{bar, busy_line, on_agents, titled, Bar, OnAgents, BAR};
+
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
@@ -63,6 +67,8 @@ const BUTTON_BESIDE: f64 = 6.0;
 /// name, and how many pixels a side a picture is read at.
 const TILE: f64 = 48.0;
 const TILE_FILE: f64 = 168.0;
+/// How wide the tile is that says what is said next is about an agent whose log shows.
+const TILE_ABOUT: f64 = 320.0;
 const TILES_APART: f64 = 8.0;
 const TILES_UNDER: f64 = 8.0;
 const TILE_RADIUS: f64 = 8.0;
@@ -262,6 +268,12 @@ pub fn lay_out(
         Part::You { text } => asked(text, opened.listed, (width, language), measure),
         Part::Said { text } => said(text, opened.answer, (width, language), measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
+        // Listed, the agents fold into their top line: they show each on its row otherwise.
+        Part::Agents { agents } => agents::agents(agents, opened.listed, width, language, measure),
+        Part::Told { text, by } => {
+            agents::told(text, by, opened.listed, (width, language), measure)
+        }
+        Part::Reported { text, to } => agents::reported(text, to, (width, language), measure),
     }
 }
 
@@ -703,6 +715,9 @@ pub enum Attached {
     Picture(String),
     /// Any other file, by its name: the tile names it.
     File(String),
+    /// What is said next is about the agent whose log shows, by what the tile says: who it
+    /// goes to, and which agent it is about.
+    About(String),
 }
 
 impl Attached {
@@ -711,6 +726,7 @@ impl Attached {
         match self {
             Attached::Picture(_) => TILE,
             Attached::File(_) => TILE_FILE,
+            Attached::About(_) => TILE_ABOUT,
         }
     }
 }
@@ -774,7 +790,7 @@ fn tile_marks(file: &Attached, tile: Frame) -> Vec<(Mark, Frame)> {
             };
             (picture, tile)
         }
-        Attached::File(name) => {
+        Attached::File(name) | Attached::About(name) => {
             let (size, line) = STEP;
             let (x, top) = (tile.x + TILE_IN, tile.y + (TILE - line) / 2.0);
             let width = (tile.width - TILE_IN - OFF_RING - OFF_IN * 2.0).max(0.0);

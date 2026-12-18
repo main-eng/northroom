@@ -7,7 +7,9 @@
 //! conversation, and `code` has it say first an answer longer than a window, with a code
 //! block a step. `render` has it first read a long log, a step that holds hundreds of lines,
 //! and say a table whose cells hold Markdown and a diagram drawn in text wider than a
-//! window's column. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
+//! window's column. `agents` has it start ten agents of its own (the protocol's subagents)
+//! and end its turn while the first works on, which a stop ends, and the second asks for
+//! leave; the other eight read a part each and send back what they found. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
 //! signed in to, the one way it has.
 
 use serde_json::{json, Value};
@@ -72,8 +74,127 @@ fn answer(id: &Value, result: Value) {
 }
 
 fn update(update: Value) {
+    update_in("stand-in-1", update);
+}
+
+/// Tells of `update` in the session `session`: the conversation's, or an agent's it started.
+fn update_in(session: &str, update: Value) {
     say(&json!({ "jsonrpc": "2.0", "method": "session/update",
-        "params": { "sessionId": "stand-in-1", "update": update } }));
+        "params": { "sessionId": session, "update": update } }));
+}
+
+/// How many agents `agents` starts.
+const AGENTS: usize = 10;
+/// The request for leave the second of them makes.
+const AGENT_ASKS: u64 = 902;
+
+/// The session of the agent numbered `n` that `agents` starts.
+fn agent(n: usize) -> String {
+    format!("stand-in-agent-{n}")
+}
+
+/// The agent numbered `n` stands as `state`, which `reason` ended when it is `idle`.
+fn agent_stands(n: usize, state: &str, reason: Option<&str>) {
+    let mut stands = json!({ "state": state });
+    if let Some(reason) = reason {
+        stands["stopReason"] = json!(reason);
+    }
+    update(
+        json!({ "sessionUpdate": "subagent_update", "sessionId": agent(n),
+        "state": stands }),
+    );
+}
+
+/// A message between the conversation's session and the agent numbered `n`'s, `to_agent` or
+/// back, as both transcripts tell it.
+fn agent_message(n: usize, to_agent: bool, text: &str) {
+    let (from, to) = match to_agent {
+        true => ("stand-in-1".to_owned(), agent(n)),
+        false => (agent(n), "stand-in-1".to_owned()),
+    };
+    let message = json!({ "sessionUpdate": "session_message",
+        "messageId": format!("m{n}-{to_agent}"), "senderSessionId": from,
+        "recipientSessionId": to, "content": [{ "type": "text", "text": text }] });
+    update_in(&from, message.clone());
+    update_in(&to, message);
+}
+
+/// Starts `AGENTS` agents: the first works on until it is stopped, the second asks for leave,
+/// and the rest each read a part and send back what they found.
+fn start_agents() {
+    for n in 1..=AGENTS {
+        update(
+            json!({ "sessionUpdate": "subagent_update", "sessionId": agent(n),
+            "title": format!("Read part {n}"), "description": "general-purpose",
+            "state": { "state": "running" }, "capabilities": { "cancel": {} } }),
+        );
+        agent_message(
+            n,
+            true,
+            &format!("Read part {n} of the notes and say what it holds."),
+        );
+    }
+    update_in(
+        &agent(1),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "a1",
+        "title": "Fetch example.com", "kind": "fetch", "status": "in_progress" }),
+    );
+    update_in(
+        &agent(2),
+        json!({ "sessionUpdate": "tool_call", "toolCallId": "a2",
+        "title": "Delete part-2.md", "kind": "delete", "status": "pending" }),
+    );
+    say(
+        &json!({ "jsonrpc": "2.0", "id": AGENT_ASKS, "method": "session/request_permission",
+        "params": { "sessionId": agent(2),
+            "toolCall": { "toolCallId": "a2", "title": "Delete part-2.md" },
+            "options": [
+                { "optionId": "yes", "name": "Allow", "kind": "allow_once" },
+                { "optionId": "no", "name": "Deny", "kind": "reject_once" },
+            ] } }),
+    );
+    agent_stands(2, "requires_action", None);
+    for n in 3..=AGENTS {
+        update_in(
+            &agent(n),
+            json!({ "sessionUpdate": "tool_call",
+            "toolCallId": format!("a{n}"), "title": format!("Read part-{n}.md"),
+            "kind": "read", "status": "completed" }),
+        );
+        let found = format!("Part {n} holds {} lines, none of them wrong.", n * 12);
+        update_in(
+            &agent(n),
+            json!({ "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": found } }),
+        );
+        agent_message(n, false, &found);
+        agent_stands(n, "idle", Some("end_turn"));
+    }
+    words("Started ten agents. The first is still at work.");
+}
+
+/// The person answered the second agent's request for leave: it does as told and sends back
+/// what it did.
+fn agent_answered(message: &Value) {
+    let picked = message
+        .pointer("/result/outcome/optionId")
+        .and_then(Value::as_str);
+    let (status, said) = match picked {
+        Some("yes") => ("completed", "Deleted part-2.md."),
+        _ => ("failed", "Left part-2.md alone."),
+    };
+    update_in(
+        &agent(2),
+        json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a2",
+        "status": status }),
+    );
+    update_in(
+        &agent(2),
+        json!({ "sessionUpdate": "agent_message_chunk",
+        "content": { "type": "text", "text": said } }),
+    );
+    agent_message(2, false, said);
+    agent_stands(2, "idle", Some("end_turn"));
 }
 
 fn words(text: &str) {
@@ -113,7 +234,14 @@ impl Agent {
             }
             Some("session/prompt") => self.prompted(id, params),
             Some("session/set_config_option") => self.set(&id, params),
-            Some("session/cancel") => self.end("cancelled"),
+            // An agent it started is stopped on its own; the conversation's stop ends its turn.
+            Some("session/cancel") => match params["sessionId"].as_str() {
+                Some(session) if session.starts_with("stand-in-agent-") => {
+                    let n = session.trim_start_matches("stand-in-agent-");
+                    agent_stands(n.parse().unwrap_or(0), "idle", Some("cancelled"));
+                }
+                _ => self.end("cancelled"),
+            },
             None => self.answered(message),
             Some(_) => say(&json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32601, "message": "Method not found" } })),
@@ -185,6 +313,9 @@ impl Agent {
                     ] } }),
             );
             self.waits = Some((id, Waits::Leave));
+        } else if text.contains("agents") {
+            start_agents();
+            answer(&id, json!({ "stopReason": "end_turn" }));
         } else if text.contains("slow") {
             words("Thinking it over");
             self.waits = Some((id, Waits::Stop));
@@ -207,6 +338,9 @@ impl Agent {
 
     /// The bridge answered the request for leave, or the questions.
     fn answered(&mut self, message: &Value) {
+        if message["id"] == AGENT_ASKS {
+            return agent_answered(message);
+        }
         match self.waits {
             Some((_, Waits::Leave)) => {}
             Some((_, Waits::Answers)) => {

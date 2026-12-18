@@ -54,15 +54,16 @@ use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, Latest, Listed, Message, PartShown,
     Pressed, Sends, conversation_answer, conversation_attach, conversation_attach_picture,
-    conversation_attached, conversation_begins, conversation_buttons, conversation_command,
-    conversation_commands, conversation_copied, conversation_copy, conversation_copy_buttons,
-    conversation_detach, conversation_dictation, conversation_draft, conversation_dragged,
-    conversation_edge_scroll, conversation_find, conversation_find_asks, conversation_find_end,
-    conversation_find_next, conversation_keep_draft, conversation_latest, conversation_message,
-    conversation_message_asks, conversation_picks_files, conversation_picks_files_with,
-    conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
-    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
-    conversation_select_all, conversation_shown, conversation_stop, conversation_to_latest,
+    conversation_attached, conversation_back, conversation_begins, conversation_buttons,
+    conversation_command, conversation_commands, conversation_copied, conversation_copy,
+    conversation_copy_buttons, conversation_detach, conversation_dictation, conversation_draft,
+    conversation_dragged, conversation_edge_scroll, conversation_find, conversation_find_asks,
+    conversation_find_end, conversation_find_next, conversation_keep_draft, conversation_latest,
+    conversation_message, conversation_message_asks, conversation_picks_files,
+    conversation_picks_files_with, conversation_pressed, conversation_presses,
+    conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
+    conversation_say, conversation_scroll_code, conversation_select_all, conversation_shown,
+    conversation_stop, conversation_to_latest,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -416,9 +417,15 @@ impl Shown {
         answered != Answered::Nothing
     }
 
-    /// Has the agent of terminal `number` stop what it does.
+    /// Has the agent of terminal `number` stop what it does, and every agent it started.
     pub fn stop(number: u64) {
         conversation_stop(number);
+    }
+
+    /// Leaves the log of an agent another started, in the conversation of terminal `number`, for
+    /// the log it was opened from. True when one showed.
+    pub fn back(number: u64) -> bool {
+        conversation_back(number)
     }
 
     /// Draws the conversation of terminal `number` in `bounds`. False when the terminal shows
@@ -457,6 +464,8 @@ impl Shown {
                 paint_part(part, corner + under, height, window, cx);
             }
             paint_part(&shown.working, corner, height, window, cx);
+            // The bar over an agent's log stays at the top, over what scrolls under it.
+            paint_part(&shown.bar, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
         });
         self.scroller.set_long_extent(shown.view, shown.length);

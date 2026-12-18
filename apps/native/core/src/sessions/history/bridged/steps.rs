@@ -2,8 +2,8 @@
 //! step, by what the agent calls it, which holds what the agent gave the tool and what came
 //! of it. Its thinking is a step too, which holds what it thought.
 
-use super::{changed, list_at, step_of, text_at};
-use crate::sessions::history::{did, Held, HeldStep, Part};
+use super::{list_at, step_of, text_at};
+use crate::sessions::history::{did, HeldStep, Log, Part};
 use crate::sessions::history::{CAME_MOST_CHARS, GIVEN_MOST_CHARS};
 use crate::sessions::shortened;
 use crate::strings;
@@ -13,84 +13,96 @@ use serde_json::Value;
 type Place = (usize, usize);
 
 /// The agent begins something: a step, by what the agent calls it.
-pub(super) fn does(update: &Value, held: &mut Held) {
+pub(super) fn does(update: &Value, log: &mut Log) {
     let Some(id) = text_at(update, "/toolCallId") else {
         return;
     };
-    held.thinks = None;
-    if held.steps.contains_key(id) {
-        return does_more(update, held);
+    log.thinks = None;
+    if log.steps.contains_key(id) {
+        return does_more(update, log);
     }
-    let title = text_at(update, "/title").unwrap_or("");
-    let at = step(held, step_of(title));
-    held.steps.insert(id.to_owned(), at);
-    holds_more(update, held, at);
+    let title = step_of(text_at(update, "/title").unwrap_or(""));
+    log.tools += 1;
+    log.last.clone_from(&title);
+    let at = step(log, title);
+    log.steps.insert(id.to_owned(), at);
+    holds_more(update, log, at);
 }
 
 /// The agent says more of something it began: what it calls it now is its step, and what it
 /// gives the tool and gets from it now is what the step holds.
-pub(super) fn does_more(update: &Value, held: &mut Held) {
+pub(super) fn does_more(update: &Value, log: &mut Log) {
     let id = text_at(update, "/toolCallId");
-    let Some(at) = id.and_then(|id| held.steps.get(id).copied()) else {
+    let Some(at) = id.and_then(|id| log.steps.get(id).copied()) else {
         return;
     };
     if let Some(title) = text_at(update, "/title") {
-        call(held, at, step_of(title));
+        call(log, at, step_of(title));
     }
-    holds_more(update, held, at);
+    holds_more(update, log, at);
 }
 
 /// The agent thinks `more`: a step that holds what it thinks, as it comes.
-pub(super) fn thinks(more: Option<&str>, held: &mut Held) {
+pub(super) fn thinks(more: Option<&str>, log: &mut Log) {
     let Some(more) = more.filter(|more| !more.is_empty()) else {
         return;
     };
     // A thought goes on only while nothing else was said or done since it began.
-    let goes_on = held.thinks.filter(|(part, _)| part + 1 == held.parts.len());
+    let goes_on = log.thinks.filter(|(part, _)| part + 1 == log.parts.len());
     let at = goes_on.unwrap_or_else(|| {
         let language = crate::ffi::interface_language();
         let thought = strings::text(language, strings::key::SESSIONS_AGENT_THOUGHT);
-        step(held, thought.to_owned())
+        step(log, thought.to_owned())
     });
-    held.thinks = Some(at);
-    let holds = held.holds.entry(at).or_default();
+    log.thinks = Some(at);
+    let holds = log.holds.entry(at).or_default();
     if holds.came.len() < CAME_MOST_CHARS {
         holds.came.push_str(more);
     }
-    changed(held, at.0);
+    log.changed(at.0);
 }
 
 /// Adds `step` to what the agent is doing. Where it is.
-fn step(held: &mut Held, step: String) -> Place {
-    did(&mut held.parts, step);
-    let steps = match held.parts.last() {
+fn step(log: &mut Log, step: String) -> Place {
+    did(&mut log.parts, step);
+    let steps = match log.parts.last() {
         Some(Part::Did { steps }) => steps.len(),
         _ => 0,
     };
-    (held.parts.len().saturating_sub(1), steps.saturating_sub(1))
+    (log.parts.len().saturating_sub(1), steps.saturating_sub(1))
 }
 
-/// The step at `at` is called `title` now.
-fn call(held: &mut Held, at: Place, title: String) {
-    let Some(Part::Did { steps }) = held.parts.get_mut(at.0) else {
+/// The step at `at` is called `title` now. The last step its tools took is, when it is that.
+fn call(log: &mut Log, at: Place, title: String) {
+    let last = log.steps.values().max() == Some(&at);
+    let Some(Part::Did { steps }) = log.parts.get_mut(at.0) else {
         return;
     };
     let Some(called) = steps.get_mut(at.1).filter(|called| **called != title) else {
         return;
     };
+    if last {
+        log.last.clone_from(&title);
+    }
     *called = title;
-    changed(held, at.0);
+    log.changed(at.0);
 }
 
 /// Takes in what `update` says the step at `at` was given, and what came of it. Each is all
-/// of it as it stands, not more to add.
-fn holds_more(update: &Value, held: &mut Held, at: Place) {
+/// of it as it stands, not more to add. A file it changed is one more its agent changed.
+fn holds_more(update: &Value, log: &mut Log, at: Place) {
     let given = update.get("rawInput").and_then(given);
     let came = update.get("content").filter(|came| came.is_array());
+    for changed in list_at(came.unwrap_or(&Value::Null), "") {
+        let path = (text_at(changed, "/type") == Some("diff")).then(|| text_at(changed, "/path"));
+        if let Some(path) = path.flatten().filter(|path| !path.is_empty()) {
+            log.files.insert(path.to_owned());
+        }
+    }
     if given.is_none() && came.is_none() {
         return;
     }
-    let was = held.holds.get(&at).cloned().unwrap_or_default();
+    let was = log.holds.get(&at).cloned().unwrap_or_default();
     let now = HeldStep {
         given: given.unwrap_or_else(|| was.given.clone()),
         came: came.map_or_else(|| was.came.clone(), came_of),
@@ -99,11 +111,11 @@ fn holds_more(update: &Value, held: &mut Held, at: Place) {
         return;
     }
     if now == HeldStep::default() {
-        held.holds.remove(&at);
+        log.holds.remove(&at);
     } else {
-        held.holds.insert(at, now);
+        log.holds.insert(at, now);
     }
-    changed(held, at.0);
+    log.changed(at.0);
 }
 
 /// What a tool was given, as a block of Markdown: the command for one that runs commands,

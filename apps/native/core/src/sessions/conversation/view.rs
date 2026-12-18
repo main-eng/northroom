@@ -316,6 +316,19 @@ impl View {
         self.place = Place::End;
     }
 
+    /// Goes to the conversation's start.
+    pub fn go_to_start(&mut self) {
+        self.place = Place::At {
+            part: 0,
+            above: 0.0,
+        };
+    }
+
+    /// Brings part `part` into view at the next showing, unless it is in view already.
+    pub fn reveal(&mut self, part: usize) {
+        self.reveal = Some((part, 0.0));
+    }
+
     /// What the view last showed.
     pub fn shown(&self) -> &Shown {
         &self.shown
@@ -336,7 +349,8 @@ impl View {
             .rev()
             .find(|in_view| in_view.top <= y)?;
         let laid = self.laid.get(&over.part)?;
-        let found = target(parts.get(over.part)?, laid, x, y - over.top)?;
+        let listed = self.open.contains(&over.part);
+        let found = target(parts.get(over.part)?, laid, listed, x, y - over.top)?;
         Some((over.part, found))
     }
 
@@ -844,7 +858,11 @@ mod tests {
 
     fn tall(_: usize, part: &Part, unfolded: Unfolded) -> Laid {
         let height = match part {
-            Part::You { text } | Part::Said { text } => text.parse().expect("a height"),
+            Part::You { text }
+            | Part::Said { text }
+            | Part::Told { text, .. }
+            | Part::Reported { text, .. } => text.parse().expect("a height"),
+            Part::Agents { agents } => agents.len() as f64 * 26.0,
             Part::Did { steps } if unfolded.listed => {
                 (steps.len() + unfolded.steps.len()) as f64 * 20.0
             }

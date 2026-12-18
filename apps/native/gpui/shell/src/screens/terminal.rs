@@ -14,6 +14,7 @@
 mod conversation;
 
 use super::{Ask, Screen};
+use crate::menu_bar::RunCommand;
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table};
 use conversation::{Control, Said};
@@ -33,6 +34,7 @@ use kit::controls::input::{
 use kit::lists::chip;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
+use northroom_core::menus::BACK_ENTRY;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -274,8 +276,9 @@ impl Terminal {
         }
     }
 
-    /// Return in the message box says what is typed there to the agent; Escape goes to the
-    /// agent, which stops what it does.
+    /// Return in the message box says what is typed there to the agent; Escape leaves the log
+    /// of an agent the agent started, and with none open goes to the agent, which stops what
+    /// it does.
     fn message_key(
         &mut self,
         _: &gpui::Entity<Field>,
@@ -292,13 +295,15 @@ impl Terminal {
                 let said = self.conversation.say(self.shown, cx);
                 self.follow(said, window, cx)
             }
-            // Escape puts the list of commands away, and with none goes to the agent.
+            // Escape puts the list of commands away; with none, leaves an agent's log; and with
+            // none open goes to the agent.
             FieldKey::Escape => {
                 let listed = self.conversation.put_list_away();
-                if !listed {
+                let left = !listed && conversation::Shown::back(self.shown);
+                if !listed && !left {
                     conversation::Shown::stop(self.shown);
                 }
-                listed
+                listed || left
             }
             FieldKey::Tab => self.conversation.complete(self.shown, cx),
             FieldKey::BackTab => false,
@@ -568,10 +573,20 @@ impl Terminal {
         unsafe { nr_terminal_input(self.shown, text.as_ptr(), text.len()) };
     }
 
+    /// A key the message box leaves while the conversation shows, which is not the terminal's:
+    /// Back (⌘[) leaves an agent's log while one shows, as Escape does, before the window goes
+    /// back a folder.
+    fn conversation_key(&self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let back = crate::keys::is_shortcut_of(&event.keystroke, BACK_ENTRY);
+        if back && conversation::Shown::back(self.shown) {
+            cx.notify();
+            cx.stop_propagation();
+        }
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // A key the message box leaves is not the terminal's while the conversation shows.
         if self.conversation.shows() {
-            return;
+            return self.conversation_key(event, cx);
         }
         let keystroke = &event.keystroke;
         let held = keystroke.modifiers;
@@ -777,6 +792,16 @@ impl Terminal {
     fn copy_said(&mut self, _: &FieldCopy, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(copied) = conversation::Shown::copied(self.shown) {
             write_clipboard(&copied, cx);
+        }
+    }
+
+    /// Back, from the menu or ⌘[, while the conversation shows: leaves an agent's log while
+    /// one shows, as Escape does. Otherwise it is the window's, which goes back a folder.
+    fn menu_back(&mut self, command: &RunCommand, _: &mut Window, cx: &mut Context<Self>) {
+        if command.id == BACK_ENTRY && conversation::Shown::back(self.shown) {
+            cx.notify();
+        } else {
+            cx.propagate();
         }
     }
 
@@ -1385,6 +1410,7 @@ impl Render for Terminal {
             .on_drop(cx.listener(Self::drop_files))
             .when(message.is_some(), |screen| {
                 screen
+                    .on_action(cx.listener(Self::menu_back))
                     .on_action(cx.listener(Self::copy_said))
                     .on_action(cx.listener(Self::select_said))
                     // Before the message box takes them as its own.

@@ -6,6 +6,11 @@
 //! writing files, running terminals): the agent does its work with its own tools, as it does
 //! in its own program. What it wants of the person it asks through the protocol: leave for
 //! something, by the choices it gives, and answers to questions, as a form filled in.
+//!
+//! The bridge says the app shows the agents an agent starts (the protocol's subagents): the
+//! agent then runs each in a session of its own, announced first, and what each says and does
+//! is of that session. What the session as a whole is doing counts them: it works while its
+//! agent or any agent it started works, and stopping it stops them all.
 
 use crate::order::Order;
 use crate::wire::{self, Heard};
@@ -48,6 +53,13 @@ enum Wants {
     Leave,
     /// Answers to its questions.
     Answers,
+}
+
+/// An agent the agent started, as it last said how it stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Started {
+    busy: bool,
+    cancels: bool,
 }
 
 /// What a request of the bridge's asked for.
@@ -103,8 +115,12 @@ pub struct Client {
     turn: Option<u64>,
     /// What the person said that the agent could not take yet, each with its number.
     queued: VecDeque<(u64, Value)>,
-    /// The agent's requests the person has not answered, each with what it waits for.
-    asks: Vec<(Value, Wants)>,
+    /// The agent's requests the person has not answered, each with what it waits for and the
+    /// session it is of, when that is one of an agent it started.
+    asks: Vec<(Value, Wants, Option<String>)>,
+    /// The agents it started, by the sessions they run in: whether each is at work or waits on
+    /// the person, and whether it can be stopped on its own.
+    agents: BTreeMap<String, Started>,
     /// What the agent said last in this turn.
     said: String,
     failed: bool,
@@ -131,13 +147,15 @@ impl Client {
             turn: None,
             queued: VecDeque::new(),
             asks: Vec::new(),
+            agents: BTreeMap::new(),
             said: String::new(),
             failed: false,
         };
         let hello = json!({
             "protocolVersion": VERSION,
-            // Questions are taken as a form; an address to go to is not.
-            "clientCapabilities": { "elicitation": { "form": {} } },
+            // Questions are taken as a form; an address to go to is not. The agents an agent
+            // starts are shown, each in a session of its own.
+            "clientCapabilities": { "elicitation": { "form": {} }, "subagents": {} },
             "clientInfo": {
                 "name": "northroom",
                 "title": "Northroom",
@@ -221,6 +239,7 @@ impl Client {
             ),
             Order::Mode(mode) => self.set("session/set_mode", json!({ "modeId": mode })),
             Order::Stop => self.stop(),
+            Order::StopAgent(session) => self.stop_agent(session),
             Order::Earlier(session) => self.earlier(session),
             Order::Fresh => self.fresh(),
         }
@@ -398,23 +417,45 @@ impl Client {
         if let Some(said) = shortened(&said, SAID_MOST_CHARS) {
             outs.push(Out::Report(format!("said={}", escaped(&said))));
         }
-        outs.push(Out::Report("activity=finished".to_owned()));
+        // Agents it started may work on after its turn: the session works until they end.
+        if !self.agents_busy() {
+            outs.push(Out::Report("activity=finished".to_owned()));
+        }
         outs.extend(self.next_turn());
         outs
+    }
+
+    /// Whether an agent the agent started is at work, or waits on the person.
+    fn agents_busy(&self) -> bool {
+        self.agents.values().any(|agent| agent.busy)
+    }
+
+    /// Whether the session is at work: its agent's turn, or an agent it started.
+    fn busy(&self) -> bool {
+        self.turn.is_some() || self.agents_busy()
     }
 
     // MARK: What the agent says and asks
 
     fn noticed(&mut self, method: &str, params: &Value) -> Vec<Out> {
         match method {
-            "session/update" => self.updated(&params["update"]),
+            "session/update" => self.updated(params),
             WITHDRAWN => self.withdrawn(params),
             _ => Vec::new(),
         }
     }
 
-    fn updated(&mut self, update: &Value) -> Vec<Out> {
+    fn updated(&mut self, params: &Value) -> Vec<Out> {
+        let update = &params["update"];
         let text = |at: &str| update.pointer(at).and_then(Value::as_str);
+        if text("/sessionUpdate") == Some("subagent_update") {
+            return self.agent_updated(update);
+        }
+        // What an agent it started says and does is that agent's, not what it ends its turn with.
+        let of = params.get("sessionId").and_then(Value::as_str);
+        if of.is_some_and(|of| self.agents.contains_key(of)) {
+            return Vec::new();
+        }
         match text("/sessionUpdate") {
             // What the agent calls the conversation names the session, said again or not.
             Some("session_info_update") => {
@@ -431,12 +472,45 @@ impl Client {
         Vec::new()
     }
 
+    /// An agent the agent started was announced, or says how it stands now. Every field but its
+    /// session is a patch: one left out is as it was. One said again while a conversation is
+    /// taken up went with the agent that ran it.
+    fn agent_updated(&mut self, update: &Value) -> Vec<Out> {
+        let Some(session) = update.get("sessionId").and_then(Value::as_str) else {
+            return Vec::new();
+        };
+        if self.replaying {
+            return Vec::new();
+        }
+        let was = self.busy();
+        let agent = self.agents.entry(session.to_owned()).or_insert(Started {
+            busy: true,
+            cancels: false,
+        });
+        if let Some(can) = update.get("capabilities") {
+            agent.cancels = can.get("cancel").is_some_and(Value::is_object);
+        }
+        if let Some(state) = update.get("state") {
+            let state = state.get("state").and_then(Value::as_str);
+            agent.busy = matches!(state, Some("running" | "requires_action"));
+        }
+        match (was, self.busy()) {
+            (true, false) if self.asks.is_empty() => {
+                vec![Out::Report("activity=finished".to_owned())]
+            }
+            (false, true) if self.asks.is_empty() => {
+                vec![Out::Report("activity=working".to_owned())]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The agent takes back a request for leave it made: the person has nothing to answer.
     fn withdrawn(&mut self, params: &Value) -> Vec<Out> {
         let before = self.asks.len();
         self.asks
-            .retain(|(asked, _)| Some(asked) != params.get("requestId"));
-        if self.asks.len() == before || !self.asks.is_empty() || self.turn.is_none() {
+            .retain(|(asked, _, _)| Some(asked) != params.get("requestId"));
+        if self.asks.len() == before || !self.asks.is_empty() || !self.busy() {
             return Vec::new();
         }
         vec![Out::Report("activity=working".to_owned())]
@@ -453,7 +527,11 @@ impl Client {
             QUESTIONS => (Wants::Answers, params.get("message")),
             _ => return vec![Out::Send(wire::refusal(id))],
         };
-        self.asks.push((id.clone(), wants));
+        let of = params.get("sessionId").and_then(Value::as_str);
+        let of = of
+            .filter(|of| self.agents.contains_key(*of))
+            .map(str::to_owned);
+        self.asks.push((id.clone(), wants, of));
         let what = what.and_then(Value::as_str).unwrap_or("");
         let what = shortened(&what.replace(';', ","), LINE_MOST_CHARS);
         let what = escaped(&what.unwrap_or_default());
@@ -472,13 +550,13 @@ impl Client {
     /// Answers the agent's `request` with `answer`, when it is one the person has not
     /// answered and waits for what the answer is.
     fn answer(&mut self, request: &Value, wants: Wants, answer: Value) -> Vec<Out> {
-        let asked = (request.clone(), wants);
-        let Some(at) = self.asks.iter().position(|ask| *ask == asked) else {
+        let asked = |ask: &&(Value, Wants, Option<String>)| ask.0 == *request && ask.1 == wants;
+        let Some(at) = self.asks.iter().position(|ask| asked(&ask)) else {
             return Vec::new();
         };
         self.asks.remove(at);
         let mut outs = vec![Out::Send(wire::result(request, answer))];
-        if self.asks.is_empty() && self.turn.is_some() {
+        if self.asks.is_empty() && self.busy() {
             outs.push(Out::Report("activity=working".to_owned()));
         }
         outs
@@ -578,22 +656,67 @@ impl Client {
         vec![Out::Send(self.request(Asked::Other, method, params))]
     }
 
-    /// Stops the turn: the agent is told, and each thing it asked is answered with no choice
-    /// made, as the protocol has it. The agent then ends the turn itself.
+    /// Stops the turn, and every agent it started that is at work and can be stopped: each is
+    /// told, and each thing asked is answered with no choice made, as the protocol has it. The
+    /// agent then ends the turn itself, and says each agent stopped.
     fn stop(&mut self) -> Vec<Out> {
-        let (Some(session), Some(_)) = (&self.session, self.turn) else {
+        let Some(session) = self.session.clone().filter(|_| self.busy()) else {
             return Vec::new();
         };
-        let cancel = wire::notice("session/cancel", json!({ "sessionId": session }));
-        let mut outs = vec![Out::Send(cancel)];
-        for (asked, wants) in self.asks.drain(..) {
-            let unanswered = match wants {
-                Wants::Leave => outcome(None),
-                Wants::Answers => json!({ "action": "cancel" }),
-            };
-            outs.push(Out::Send(wire::result(&asked, unanswered)));
+        let mut outs = Vec::new();
+        if self.turn.is_some() {
+            let cancel = wire::notice("session/cancel", json!({ "sessionId": session }));
+            outs.push(Out::Send(cancel));
+        }
+        let stoppable: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|(_, agent)| agent.busy && agent.cancels)
+            .map(|(session, _)| session.clone())
+            .collect();
+        for agent in stoppable {
+            outs.push(Out::Send(wire::notice(
+                "session/cancel",
+                json!({ "sessionId": agent }),
+            )));
+        }
+        for (asked, wants, _) in std::mem::take(&mut self.asks) {
+            outs.push(Out::Send(wire::result(&asked, unanswered(wants))));
         }
         outs
+    }
+
+    /// Stops the agent the agent started that runs in `session`, when it is at work and can be
+    /// stopped on its own: it is told, and what it asked is answered with no choice made.
+    fn stop_agent(&mut self, session: &str) -> Vec<Out> {
+        let stops = self
+            .agents
+            .get(session)
+            .is_some_and(|agent| agent.busy && agent.cancels);
+        if !stops {
+            return Vec::new();
+        }
+        let mut outs = vec![Out::Send(wire::notice(
+            "session/cancel",
+            json!({ "sessionId": session }),
+        ))];
+        let (its, others) = std::mem::take(&mut self.asks)
+            .into_iter()
+            .partition(|(_, _, of)| of.as_deref() == Some(session));
+        self.asks = others;
+        for (asked, wants, _) in its {
+            outs.push(Out::Send(wire::result(&asked, unanswered(wants))));
+        }
+        outs
+    }
+}
+
+/// The answer to a request the person did not answer, as the protocol has it for one whose
+/// turn was stopped.
+fn unanswered(wants: Wants) -> Value {
+    match wants {
+        Wants::Leave => outcome(None),
+        Wants::Answers => json!({ "action": "cancel" }),
     }
 }
 
