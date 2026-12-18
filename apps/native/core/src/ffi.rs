@@ -4,7 +4,7 @@
 //! Strings the core hands out are borrowed UTF-8, not NUL-terminated, valid until the call that
 //! documents otherwise.
 
-use crate::columns::{Columns, Opening};
+use crate::columns::{Arrivals, Columns, Opening};
 use crate::preview::Preview;
 use crate::sessions::open::Session;
 use crate::terminal::launch::{build_launch, choose_shell, runs_first, HOST_SHELL};
@@ -1413,10 +1413,15 @@ pub unsafe extern "C" fn nr_selection_choose(
 /// A path asked for before the drive opened, as when the request launched the app.
 static WAITING_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
+/// The window's coming forward and the files opened while it was away, which decide whether a
+/// file another program opens shows at once (`Arrivals`).
+static ARRIVALS: std::sync::Mutex<Arrivals> = std::sync::Mutex::new(Arrivals::new());
+
 /// Opens `path` in the drive in its own tab, as `Columns::open_from_outside` does: what another
 /// program or an agent asks the app to open (`open -a Northroom <path>` on a Mac,
-/// `northroom <path>` elsewhere). Before the drive is open the path waits for it. Returns why not, or an empty text; the window draws
-/// again either way.
+/// `northroom <path>` elsewhere). It shows at once when the open brought the window forward,
+/// and otherwise waits beside the tab in use, marked (`Arrivals`). Before the drive is open the
+/// path waits for it. Returns why not, or an empty text; the window draws again either way.
 ///
 /// # Safety
 /// `path` must point to a NUL-terminated string.
@@ -1428,31 +1433,32 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
         *WAITING_PATH.relock() = Some(path);
         return lend(String::new());
     }
-    let opening = opening_asked();
+    let opening = ARRIVALS.relock().opening(&path, std::time::Instant::now());
     let refusal = file_operation(|columns| columns.open_from_outside(&path, opening));
     crate::notify_changed();
     refusal
 }
 
-/// Where a file another program asks to open goes among the tabs. Behind the tab in use while
-/// the person is saying something to a session: by voice, or in the message box of the one
-/// that has the keys, holding words not yet said. Showing the file then would take the box
-/// from them, and stop the microphone, mid-sentence. In front otherwise.
-fn opening_asked() -> Opening {
-    let speaking = crate::dictation::ffi::is_busy();
-    let draft = crate::sessions::conversation::ffi::conversation_draft(front_terminal());
-    if speaking || !draft.trim().is_empty() {
-        Opening::Behind
-    } else {
-        Opening::Front
-    }
+/// The window came forward: the person is in it from now on. A file another program opened
+/// just before, which is what brought it forward, shows now.
+#[no_mangle]
+pub extern "C" fn nr_window_came_forward() {
+    let Some(path) = ARRIVALS.relock().came_forward(std::time::Instant::now()) else {
+        return;
+    };
+    let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
+}
+
+/// The window went back: another app, or none, is in use.
+#[no_mangle]
+pub extern "C" fn nr_window_went_back() {
+    ARRIVALS.relock().went_back();
 }
 
 /// Opens the copy of another computer's file at `path` in the drive, now that it is whole
-/// (`remote::app::fetch_far`), as a path another program asks for opens.
+/// (`remote::app::fetch_far`). In front: the person asked for it with a press on its row.
 pub(crate) fn open_fetched(path: &std::path::Path) {
-    let opening = opening_asked();
-    let _ = file_operation(|columns| columns.open_from_outside(path, opening));
+    let _ = file_operation(|columns| columns.open_from_outside(path, Opening::Front));
     crate::notify_changed();
 }
 
@@ -2197,6 +2203,13 @@ pub extern "C" fn nr_tab_open() {
 #[no_mangle]
 pub extern "C" fn nr_tab_select(index: usize) {
     with_columns(|columns| columns.select_tab(index));
+}
+
+/// Whether the tab at `index` holds a file another program opened that the person has not gone
+/// to yet (`Columns::tab_unseen`): its tab shows a dot.
+#[no_mangle]
+pub extern "C" fn nr_tab_unseen(index: usize) -> bool {
+    with_columns(|columns| columns.tab_unseen(index)).unwrap_or(false)
 }
 
 /// Whether the tab at `index` can close: any but the last one open.

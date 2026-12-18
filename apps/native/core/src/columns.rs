@@ -11,6 +11,9 @@ use crate::workspace::{DriveError, DriveResult, Entry, EntryKind, Location, Tras
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod arrivals;
+pub use arrivals::Arrivals;
+
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListShown {
@@ -197,8 +200,8 @@ pub struct TabId(pub(crate) u64);
 pub enum Opening {
     /// Its tab is the one in use from then on.
     Front,
-    /// Its tab waits beside the one in use, which stays in use: the person is saying
-    /// something to a session there, and the window is not taken from them mid-sentence.
+    /// Its tab waits beside the one in use, which stays in use, and is marked until the person
+    /// goes to it (`tab_unseen`): what the window shows is theirs to change (`Arrivals`).
     Behind,
 }
 
@@ -213,6 +216,9 @@ struct Tab {
     /// The Settings tab: it shows Settings in the window's place. Showing a file or a session
     /// in it makes it that one's tab.
     settings: bool,
+    /// Another program opened a file in it while another tab was in use, and the person has not
+    /// been to it since (`Opening::Behind`).
+    unseen: bool,
 }
 
 impl Tab {
@@ -615,6 +621,7 @@ impl Columns {
             past: Vec::new(),
             future: Vec::new(),
             settings: false,
+            unseen: false,
         }
     }
 
@@ -987,12 +994,13 @@ impl Columns {
         if let Some(index) = self.tab_showing(path) {
             match opening {
                 Opening::Front => self.select_tab(index),
-                Opening::Behind => {}
+                Opening::Behind => self.mark_unseen(index),
             }
             return Ok(());
         }
         let before = self.active;
         self.open_tab();
+        let opened_at = self.active;
         let opened = self.go_to_path(path);
         // A file the window can't show is not handed on to its application: another program
         // sent it here, and when Northroom is that application it would come straight back and
@@ -1006,7 +1014,27 @@ impl Columns {
         if !shown || opening == Opening::Behind {
             self.select_tab(before);
         }
+        if shown && opening == Opening::Behind {
+            self.mark_unseen(opened_at);
+        }
         opened
+    }
+
+    /// Marks tab `index` as not yet seen, unless it is the one in use.
+    fn mark_unseen(&mut self, index: usize) {
+        if index == self.active {
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.unseen = true;
+            self.revision += 1;
+        }
+    }
+
+    /// Whether tab `index` holds a file another program opened that the person has not been to
+    /// yet. Its tab shows a dot until they go to it.
+    pub fn tab_unseen(&self, index: usize) -> bool {
+        self.tabs.get(index).is_some_and(|tab| tab.unseen)
     }
 
     /// The tab that shows the file at `path`.
@@ -1334,10 +1362,11 @@ impl Columns {
         self.choose_opened();
     }
 
-    /// Makes the tab at `index` the active one.
+    /// Makes the tab at `index` the active one, which the person has then seen.
     pub fn select_tab(&mut self, index: usize) {
         if index < self.tabs.len() && index != self.active {
             self.active = index;
+            self.tab_mut().unseen = false;
             self.revision += 1;
             self.choose_opened();
         }
@@ -1458,6 +1487,7 @@ impl Columns {
         if index < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
+        self.tab_mut().unseen = false;
         self.revision += 1;
         self.choose_opened();
     }
@@ -2775,12 +2805,26 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_tab_that_comes_into_use_as_its_neighbour_closes_is_seen() {
+        let (root, _metadata, mut columns) = columns();
+        columns.start_terminal("en").expect("started");
+        columns
+            .open_from_outside(&root.path().join("AGENTS.md"), Opening::Behind)
+            .expect("a file");
+        assert!(columns.tab_unseen(1));
+        columns.close_tab(0);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, 0));
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+        assert!(!columns.tab_unseen(0));
+    }
+
+    #[test]
     fn a_file_another_program_opens_behind_waits_beside_the_tab_in_use() {
         let (root, _metadata, mut columns) = columns();
         let session = columns.start_terminal("en").expect("started");
         let page = root.path().join("AGENTS.md");
-        // The person is saying something to the session: its tab stays in use, and the file's
-        // tab waits beside it.
+        // The person works in the session: its tab stays in use, and the file's tab waits
+        // beside it, marked.
         columns
             .open_from_outside(&page, Opening::Behind)
             .expect("a file");
@@ -2789,15 +2833,37 @@ mod tests {
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*session)
         );
+        assert!(!columns.tab_unseen(0));
+        assert!(columns.tab_unseen(1));
         columns.select_tab(1);
         assert_eq!(opened_title(&columns), Some("AGENTS"));
+        assert!(!columns.tab_unseen(1), "seen once gone to");
 
-        // Asked for again while its tab waits, nothing moves.
+        // Back in the session, the seen tab stays unmarked.
         columns.select_tab(0);
+        assert!(!columns.tab_unseen(1));
+
+        // Asked for again while its tab waits, nothing moves, and its tab is marked again: the
+        // agent has something new in it.
         columns
             .open_from_outside(&page, Opening::Behind)
             .expect("again");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert!(columns.tab_unseen(1));
+
+        // Asked for in front, it shows and is seen.
+        columns
+            .open_from_outside(&page, Opening::Front)
+            .expect("in front");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert!(!columns.tab_unseen(1));
+
+        // The tab in use asked for behind is not marked: the person is looking at it.
+        columns
+            .open_from_outside(&page, Opening::Behind)
+            .expect("in use");
+        assert!(!columns.tab_unseen(1));
+        columns.select_tab(0);
 
         // A refused path adds no tab and leaves the tab in use.
         assert!(columns

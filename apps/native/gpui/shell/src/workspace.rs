@@ -72,8 +72,23 @@ impl Workspace {
         };
         workspace.listen(&bar, window, cx);
         workspace.listen(&sidebar, window, cx);
+        workspace
+            .subscriptions
+            .push(cx.observe_window_activation(window, Self::activation_changed));
         workspace.sync(window, cx);
         workspace
+    }
+
+    /// Tells the core the window came forward or went back, which decides whether a file
+    /// another program opens shows at once or waits in its tab (`columns::Arrivals`). Coming
+    /// forward may show a file that brought it forward.
+    fn activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            nr_window_came_forward();
+            self.sync(window, cx);
+        } else {
+            nr_window_went_back();
+        }
     }
 
     /// Subscribes to `screen`'s asks.

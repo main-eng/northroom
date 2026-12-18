@@ -29,6 +29,7 @@ use kit::icons::{self, Glyph};
 use kit::nr::*;
 use kit::text::{draw_fading_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
+use northroom_core::terminal::activity::Sign;
 use northroom_core::window::title_bar::WindowButtons;
 use std::ffi::CStr;
 use std::rc::Rc;
@@ -43,6 +44,9 @@ struct Bar {
     glyphs: Vec<Option<Glyph>>,
     /// The agent each tab's terminal runs and its activity (`nr_tab_terminal`).
     terminals: Vec<TabTerminal>,
+    /// Whether each tab holds a file another program opened that the person has not gone to
+    /// (`nr_tab_unseen`).
+    unseen: Vec<bool>,
     active: usize,
     back: bool,
     forward: bool,
@@ -83,6 +87,7 @@ impl Bar {
                 .map(|index| icons::named(&text(&nr_tab_glyph(index))))
                 .collect(),
             terminals: (0..count).map(TabTerminal::read).collect(),
+            unseen: (0..count).map(|index| nr_tab_unseen(index)).collect(),
             active: nr_tabs_active(),
             back: nr_history_can_go_back(),
             forward: nr_history_can_go_forward(),
@@ -701,7 +706,8 @@ fn paint_tab(
 }
 
 /// Paints the icon at the start of tab `index` in `slot`: its terminal agent's logo, else its
-/// glyph, with the session activity dot in the corner, as on its card and row.
+/// glyph, with the session activity dot in the corner, as on its card and row. A tab another
+/// program opened a file in, not gone to yet, has a still dot there in the text colour.
 fn paint_tab_mark(
     window: &mut Window,
     cx: &mut App,
@@ -726,6 +732,8 @@ fn paint_tab_mark(
             &text(&look.sign),
             theme::faded(theme::named(&dot), look.dot_fade),
         );
+    } else if read.unseen[index] {
+        paint_corner_dot(window, cx, slot, Sign::Dot.name(), color(Token::StatusInfo));
     }
 }
 
