@@ -705,6 +705,12 @@ impl Menus {
         ) as f32;
         if moved != panel.offset {
             panel.offset = moved;
+            // The rows moved under a still pointer: light the one it is on now, so Return picks
+            // what a click would.
+            panel.lit = panel.index_at(event.position);
+            panel.over_end = panel
+                .lit
+                .is_some_and(|index| panel.on_end(index, event.position));
             cx.notify();
         }
     }
