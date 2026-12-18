@@ -4,7 +4,8 @@
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
 //! click opens a tab's menu (`menus::ffi::menu_tab`), and a horizontal scroll moves the tab row
-//! when the tabs overflow (`nr_title_bar_scroll`). Dragging a tab moves it along the row and
+//! when the tabs overflow (`nr_title_bar_scroll`). An end of the row past which tabs are hidden
+//! fades into the bar, so the row shows there is more. Dragging a tab moves it along the row and
 //! reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`, `nr_title_bar_let_go`).
 //!
 //! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, "+" and the update button
@@ -492,16 +493,19 @@ fn paint(
     let clip = bar.clipped.then(|| gpui::ContentMask {
         bounds: place.at(tabs_frame),
     });
-    // A dragged tab draws last, on the bar background, over the tabs it passes.
+    // A dragged tab draws last, on the bar background, over the tabs it passes and over the
+    // fades at the row's ends.
     let carried = usize::try_from(bar.carried).ok();
     window.with_content_mask(clip, |window| {
-        let others = (0..tabs.len()).filter(|&index| Some(index) != carried);
-        for index in others.chain(carried) {
+        for index in (0..tabs.len()).filter(|&index| Some(index) != carried) {
+            paint_tab(window, cx, read, &place, index, &tabs[index], tabs_frame);
+        }
+        paint_row_fade(window, place.at(rect(&bar.fade_before)), 270.0);
+        paint_row_fade(window, place.at(rect(&bar.fade_after)), 90.0);
+        if let Some(index) = carried {
             let tab = &tabs[index];
-            if Some(index) == carried {
-                let ground = place.at(rect(&tab.frame));
-                rounded(window, ground, color(Token::Frame), CONTROL_RADIUS);
-            }
+            let ground = place.at(rect(&tab.frame));
+            rounded(window, ground, color(Token::Frame), CONTROL_RADIUS);
             paint_tab(window, cx, read, &place, index, tab, tabs_frame);
         }
     });
@@ -517,6 +521,24 @@ fn paint(
     );
     paint_update(window, cx, read, rect(&bar.update), &place);
     Laid { bar, tabs }
+}
+
+/// Fades the tabs under `over` into the bar, fully at the side `angle` points to (90 is right,
+/// 270 left), so an end of the row that hides tabs shows there is more. An empty `over` paints
+/// nothing.
+fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle: f32) {
+    if kit::core::is_empty(&over) {
+        return;
+    }
+    let ground = color(Token::Frame);
+    window.paint_quad(gpui::fill(
+        over,
+        gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(theme::faded(ground, 0.0), 0.0),
+            gpui::linear_color_stop(ground, 1.0),
+        ),
+    ));
 }
 
 /// Paints the space switcher: a folder, the name of the space shown and a caret, lit under the

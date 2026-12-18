@@ -3,8 +3,8 @@
 //! comes first, since a space decides both the tabs beside it and the tree under it.
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
-//! hit testing, tooltips, tab scrolling, tab dragging, and when a tab shows its cross and where
-//! its name fades.
+//! hit testing, tooltips, tab scrolling and the fades over the row's ends that hide tabs, tab
+//! dragging, and when a tab shows its cross and where its name fades.
 
 use crate::board::Frame;
 use crate::columns::TabId;
@@ -16,6 +16,9 @@ const BACK_PAST_WINDOW_BUTTONS: f64 = 86.0;
 const TABS_PAST_BACK: f64 = BUTTON + BUTTON + 4.0;
 /// The gap between tabs, and between the last tab and "+".
 const TAB_GAP: f64 = 2.0;
+/// How far the fade over an end of the tab row reaches once tabs are scrolled out of sight past
+/// it.
+const ROW_FADE: f64 = 32.0;
 /// Tab width limits.
 const TAB_LEAST: f64 = 64.0;
 const TAB_MOST: f64 = 176.0;
@@ -163,6 +166,33 @@ pub struct Layout {
     /// How far the tabs are scrolled, and the row's length.
     pub offset: f64,
     pub length: f64,
+}
+
+impl Layout {
+    /// The fades over the start and the end of the tab row, where tabs are scrolled out of
+    /// sight, so the row shows there is more of it. Each reaches as far as tabs are hidden past
+    /// its end, up to `ROW_FADE`, so it grows in as the row starts to move instead of appearing
+    /// at once. Less than half a point hidden has none.
+    pub fn row_fades(&self) -> (Option<Frame>, Option<Frame>) {
+        let Some(view) = self.tabs_view else {
+            return (None, None);
+        };
+        let reach = |hidden: f64| hidden.min(ROW_FADE).min(view.width / 2.0);
+        let before = reach(self.offset);
+        let after = reach(self.length - view.width - self.offset);
+        let fade = |x: f64, width: f64| {
+            (width >= 0.5).then_some(Frame {
+                x,
+                y: view.y,
+                width,
+                height: view.height,
+            })
+        };
+        (
+            fade(view.x, before),
+            fade(view.x + view.width - after, after),
+        )
+    }
 }
 
 /// What a point on the bar is on.
@@ -1079,6 +1109,35 @@ mod tests {
         // A wheel's click with ⇧ held goes 40 points.
         assert!(bar.scroll(-1.0, WHEEL_CLICKS));
         assert_eq!(bar.layout().offset, 240.0);
+    }
+
+    #[test]
+    fn an_end_of_the_row_that_hides_tabs_fades_and_one_that_hides_none_does_not() {
+        let titles = [176.0; 20];
+        let closes = [false; 20];
+        let mut bar = TitleBar::default();
+        let fade = |x: f64, width: f64| {
+            Some(Frame {
+                x,
+                y: 0.0,
+                width,
+                height: crate::window::TITLE_BAR_HEIGHT,
+            })
+        };
+        // Tabs that fit hide nothing.
+        let fits = bar.lay_out(&shown(&titles[..3], &closes[..3], 0)).clone();
+        assert_eq!(fits.row_fades(), (None, None));
+        // Twenty tabs at the row's start hide 280 pt past its end, which fades its last 32.
+        let start = bar.lay_out(&shown(&titles, &closes, 0)).clone();
+        assert_eq!(start.row_fades(), (None, fade(142.0 + 1038.0 - 32.0, 32.0)));
+        // Moved 10 pt, the start fades by as much as it hides.
+        assert!(bar.scroll(10.0, WHEEL_POINTS));
+        let moved = bar.lay_out(&shown(&titles, &closes, 0)).clone();
+        assert_eq!(moved.row_fades(), (fade(142.0, 10.0), fade(1148.0, 32.0)));
+        // At the row's end only the start fades.
+        assert!(bar.scroll(1000.0, WHEEL_POINTS));
+        let end = bar.lay_out(&shown(&titles, &closes, 0)).clone();
+        assert_eq!(end.row_fades(), (fade(142.0, 32.0), None));
     }
 
     #[test]

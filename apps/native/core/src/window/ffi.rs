@@ -378,6 +378,10 @@ pub struct NrTitleBar {
     pub tabs: NrRect,
     /// The tabs overflow, so they are clipped and scroll.
     pub clipped: bool,
+    /// The fades over the start and the end of the tab row where tabs are scrolled out of
+    /// sight (`Layout::row_fades`); empty where none are.
+    pub fade_before: NrRect,
+    pub fade_after: NrRect,
     pub plus: NrRect,
     pub update: NrRect,
     /// How far the tabs are scrolled.
@@ -389,6 +393,7 @@ pub struct NrTitleBar {
 }
 
 fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> NrTitleBar {
+    let (fade_before, fade_after) = layout.row_fades();
     NrTitleBar {
         space: rect(layout.space.map(|space| space.frame)),
         space_glyph: rect(layout.space.map(|space| space.glyph)),
@@ -399,6 +404,8 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
         forward: rect(layout.forward),
         tabs: rect(layout.tabs_view),
         clipped: layout.clipped,
+        fade_before: rect(fade_before),
+        fade_after: rect(fade_after),
         plus: rect(layout.plus),
         update: rect(layout.update),
         offset: layout.offset,
