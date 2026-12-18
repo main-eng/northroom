@@ -685,10 +685,10 @@ pub fn message_box(
     }
 }
 
-/// What is drawn in the button that lists what the box takes; and in the one that says or
-/// stops, the disc, the arrow on it, and the square that stands for stopping.
+/// What is drawn in the button that lists what the box takes; and on the ground of the one
+/// that says or stops, which fills its square, the arrow and the square that stands for
+/// stopping.
 const LISTS_MARK: f64 = 16.0;
-const SAYS_DISC: f64 = 24.0;
 const SAYS_ARROW: f64 = 14.0;
 const STOPS_SQUARE: f64 = 10.0;
 
@@ -707,12 +707,8 @@ pub fn lists_mark(square: Frame) -> Frame {
     centred(square, LISTS_MARK)
 }
 
-/// The disc drawn in the square of the button that says or stops.
-pub fn says_disc(square: Frame) -> Frame {
-    centred(square, SAYS_DISC)
-}
-
-/// Where the arrow is drawn on that disc while the button says what is in the box.
+/// Where the arrow is drawn on the button that says or stops while it says what is in the
+/// box.
 pub fn says_arrow(square: Frame) -> Frame {
     centred(square, SAYS_ARROW)
 }

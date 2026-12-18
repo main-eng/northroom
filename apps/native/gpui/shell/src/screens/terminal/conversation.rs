@@ -43,7 +43,7 @@ use kit::lists::scroll::Scroller;
 use kit::microphone::{self, Leave, Recording};
 use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
-use kit::theme::{Face, Token, color};
+use kit::theme::{CONTROL_RADIUS, Face, Token, color};
 use northroom_core::dictation::ffi::{
     dictation_cancelled, dictation_ended, dictation_given, dictation_placed, dictation_pressed,
     dictation_refused, dictation_released,
@@ -540,7 +540,7 @@ impl Shown {
             let square = placed(&button.square, bounds);
             // A code block's words may run under its button.
             if button.copies.1.is_some() {
-                kit::draw::rounded(window, square, color(Token::Muted), 6.0);
+                kit::draw::rounded(window, square, color(Token::Muted), CONTROL_RADIUS);
             }
             let glyph = if ticked { Glyph::Check } else { Glyph::Copy };
             let lit = kit::core::contains(&square, at).then_some(square);
@@ -709,17 +709,17 @@ impl Shown {
         paint_quiet(Glyph::Plus, mark, square, window, cx);
     }
 
-    /// Draws the button that says what is in the box or stops the agent: a disc, with an
-    /// arrow on it or the square that stands for stopping; faint while it does nothing.
+    /// Draws the button that says what is in the box or stops the agent: its square filled
+    /// with the corners of every control, as the box's other buttons are lit, with an arrow on
+    /// it or the square that stands for stopping; faint while it does nothing.
     pub fn paint_sends(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let Some(buttons) = &self.buttons else {
             return;
         };
-        let (disc, mark) = (
-            placed(&buttons.disc, frame),
+        let (square, mark) = (
+            placed(&buttons.sends.square, frame),
             placed(&buttons.sends.mark, frame),
         );
-        let round = f32::from(disc.size.width) / 2.0;
         let (ground, ink) = match buttons.does {
             Sends::Says | Sends::Stops => (color(Token::Foreground), color(Token::Background)),
             Sends::Rests => (
@@ -727,7 +727,7 @@ impl Shown {
                 color(Token::MutedForeground),
             ),
         };
-        kit::draw::rounded(window, disc, ground, round);
+        kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
         match buttons.does {
             Sends::Says | Sends::Rests => kit::icons::draw(window, cx, Glyph::ArrowUp, mark, ink),
             Sends::Stops => kit::draw::rounded(window, mark, ink, 2.0),
@@ -1389,7 +1389,7 @@ fn paint_quiet(
     let ink = match lit {
         Some(square) => {
             let ground = kit::theme::mixed(Token::Foreground, 0.08);
-            kit::draw::rounded(window, square, ground, 6.0);
+            kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
             Token::Foreground
         }
         None => Token::MutedForeground,

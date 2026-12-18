@@ -249,10 +249,9 @@ pub enum Sends {
 pub struct Buttons {
     /// The one at the left that lists what the box takes (`commands`), marked with a plus.
     pub lists: Button,
-    /// The one at the right: what it does, its disc, and the mark on that, an arrow while it
-    /// says and a square while it stops.
+    /// The one at the right, whose ground fills its square: what it does, and the mark on
+    /// that ground, an arrow while it says and a square while it stops.
     pub sends: Button,
-    pub disc: NrRect,
     pub does: Sends,
 }
 
@@ -289,7 +288,6 @@ pub fn conversation_buttons(
             mark: rect(mark),
             hint: says(hint),
         },
-        disc: rect(layout::says_disc(message.says)),
         does,
     }
 }
