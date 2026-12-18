@@ -30,12 +30,7 @@ type Placed = (Mark, crate::board::Frame);
 /// What is at (`x`, `y`) of `part` laid out as `laid`, from the part's own corner. `None` on
 /// nothing a press acts on.
 pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
-    let on = |(_, bounds): &Placed| {
-        bounds.x <= x
-            && x < bounds.x + bounds.width
-            && bounds.y <= y
-            && y < bounds.y + bounds.height
-    };
+    let on = |placed: &Placed| pressed(placed, x, y);
     // The line under what the person said at length is the only line such a part has.
     let folds = |placed: &Placed| matches!(placed.0, Mark::Line { .. }) && on(placed);
     match part {
@@ -50,6 +45,14 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
             in_words(laid, words, x, y)
         }
     }
+}
+
+/// Whether a press at (`x`, `y`) is on `placed`: inside its bounds, or, across, inside what its
+/// clip shows. A code block scrolled across draws its words to its ground and nothing past it,
+/// while their bounds move with them, so the room the clip shows is what can be pressed.
+fn pressed((mark, bounds): &Placed, x: f64, y: f64) -> bool {
+    let across = super::select::clip_of(mark).unwrap_or(*bounds);
+    across.x <= x && x < across.x + across.width && bounds.y <= y && y < bounds.y + bounds.height
 }
 
 /// What a press on mark `mark` of what the agent did, `steps` steps in all, acts on.
@@ -115,6 +118,24 @@ mod tests {
 
     fn word(word: &str) -> Target {
         Target::Word(word.to_owned())
+    }
+
+    #[test]
+    fn a_press_on_a_code_block_scrolled_across_finds_what_shows_there_and_nothing_beside_it() {
+        let said = Part::Said {
+            text: format!("```\n{} tail.md\n```", "lead ".repeat(60)),
+        };
+        let mut laid = lay_out(&said, &Opened::plainly(false), 600.0, "en", &mut measure);
+        let code = laid.codes[0].clone();
+        assert!(code.over > 0.0, "the line reaches past the block");
+        let ground = code.ground;
+        let y = ground.y + 12.0 + 10.0;
+        crate::sessions::conversation::layout::scroll_code(&mut laid, 0, (0.0, code.over));
+        // Left of the block is the conversation's margin, not the words scrolled out of sight.
+        assert_eq!(target(&said, &laid, ground.x - 4.0, y), None);
+        // The block's right end shows the line's last word, scrolled in, and a press finds it.
+        let end = ground.x + ground.width - 16.0 - 4.0;
+        assert_eq!(target(&said, &laid, end, y), Some(word("tail.md")));
     }
 
     #[test]

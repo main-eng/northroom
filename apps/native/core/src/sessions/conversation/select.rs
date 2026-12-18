@@ -371,7 +371,7 @@ pub fn marked_with(part: usize, laid: &Laid, marked: &[(Selected, Ink)]) -> Vec<
 
 /// Where `mark`'s letters are drawn at all: letters scrolled out of a code block are marked no
 /// more than they are drawn.
-fn clip_of(mark: &Mark) -> Option<Frame> {
+pub(super) fn clip_of(mark: &Mark) -> Option<Frame> {
     match mark {
         Mark::Words(words) | Mark::PageWords(words) => words.clip,
         _ => None,
