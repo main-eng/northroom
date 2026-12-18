@@ -431,6 +431,16 @@ impl Shape {
     }
 }
 
+/// Whether `path` is listed as a folder: a folder, and not one Finder treats as a file (an
+/// `.app` or a document package), as `Shape::of` decides for the tree.
+fn lists_as_folder(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    fs::metadata(path).is_ok_and(|stat| Shape::of(&stat, path, &extension) == Shape::Folder)
+}
+
 /// The marker entry inside an application bundle.
 const APPLICATION_MARKER: &str = "Contents";
 
@@ -1007,7 +1017,7 @@ impl Workspace {
             return Ok(());
         };
         self.icons
-            .set(file, &self.root, &relative, path.is_dir(), change)
+            .set(file, &self.root, &relative, lists_as_folder(&path), change)
     }
 
     fn move_icons(&mut self, from: &Path, to: &Path) {

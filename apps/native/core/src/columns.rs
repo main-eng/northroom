@@ -3967,6 +3967,33 @@ mod tests {
         assert_eq!(again.list_rows()[row].icon, Some(Glyph::Gamepad));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_icon_for_all_apps_is_set_for_apps_and_not_for_every_folder() {
+        use crate::glyph::Glyph;
+        use crate::settings::icons::Change;
+        let (root, metadata, mut columns) = columns();
+        columns
+            .workspace
+            .load_icons(&metadata.path().join("settings.json"));
+        // An app is a folder on disk that the tree lists as a file, as Finder does.
+        fs::create_dir_all(root.path().join("Tool.app/Contents")).expect("app");
+        fs::create_dir(root.path().join("Plain")).expect("folder");
+        columns.refresh().expect("list");
+        let app = id_of(&mut columns, "Tool.app");
+        columns
+            .workspace
+            .set_icon(&app, Change::Default(Some(Glyph::Gamepad)), "en")
+            .expect("icon");
+        columns.refresh().expect("list again");
+        let icon = |columns: &mut Columns, name| {
+            let row = row_of(columns, name);
+            columns.list_rows()[row].icon
+        };
+        assert_eq!(icon(&mut columns, "Tool.app"), Some(Glyph::Gamepad));
+        assert_ne!(icon(&mut columns, "Plain"), Some(Glyph::Gamepad));
+    }
+
     #[test]
     fn every_tab_but_the_last_one_open_can_close() {
         use crate::list::Glyph;
