@@ -305,12 +305,13 @@ impl TitleBar {
             let before: f64 =
                 strip.widths.iter().take(shown.active).sum::<f64>() + TAB_GAP * shown.active as f64;
             let width = strip.widths.get(shown.active).copied().unwrap_or(0.0);
+            // A fade's room past the tab, so an end that hides more tabs does not fade over it.
             layout.offset = crate::scroll::route::reveal(
                 layout.offset,
                 view,
                 strip.length,
-                before,
-                before + width,
+                before - ROW_FADE,
+                before + width + ROW_FADE,
             );
         }
         layout.offset = crate::scroll::route::clamp(layout.offset, view, strip.length);
@@ -1098,6 +1099,21 @@ mod tests {
         // "+" ends 8 pt before it.
         let plus = with.plus.expect("plus");
         assert_eq!(plus.x + plus.width, WIDTH - 34.0 - 8.0);
+    }
+
+    #[test]
+    fn a_tab_just_chosen_stops_a_fade_short_of_the_end_that_hides_more() {
+        let titles = [176.0; 20];
+        let closes = [false; 20];
+        let mut bar = TitleBar::default();
+        bar.lay_out(&shown(&titles, &closes, 0));
+        // Tab 15 runs from 990 to 1054 in the row, past the 1038 shown: it is scrolled in until
+        // the end fade, over the tabs still hidden, lies past it and not over its close button.
+        let chosen = bar.lay_out(&shown(&titles, &closes, 15)).clone();
+        assert_eq!(chosen.offset, 1054.0 + ROW_FADE - 1038.0);
+        assert_eq!(chosen.tabs[15].frame.x + 64.0, 142.0 + 1038.0 - ROW_FADE);
+        // Back to the first tab, the fade's room before it is clamped away.
+        assert_eq!(bar.lay_out(&shown(&titles, &closes, 0)).offset, 0.0);
     }
 
     #[test]
