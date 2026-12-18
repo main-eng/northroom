@@ -19,6 +19,8 @@ const TAB_GAP: f64 = 2.0;
 /// How far the fade over an end of the tab row reaches once tabs are scrolled out of sight past
 /// it.
 const ROW_FADE: f64 = 32.0;
+/// Less than this hidden past an end of the tab row shows no fade there.
+const ROW_FADE_LEAST: f64 = 0.5;
 /// Tab width limits.
 const TAB_LEAST: f64 = 64.0;
 const TAB_MOST: f64 = 176.0;
@@ -172,7 +174,7 @@ impl Layout {
     /// The fades over the start and the end of the tab row, where tabs are scrolled out of
     /// sight, so the row shows there is more of it. Each reaches as far as tabs are hidden past
     /// its end, up to `ROW_FADE`, so it grows in as the row starts to move instead of appearing
-    /// at once. Less than half a point hidden has none.
+    /// at once. Less than `ROW_FADE_LEAST` hidden has none.
     pub fn row_fades(&self) -> (Option<Frame>, Option<Frame>) {
         let Some(view) = self.tabs_view else {
             return (None, None);
@@ -181,7 +183,7 @@ impl Layout {
         let before = reach(self.offset);
         let after = reach(self.length - view.width - self.offset);
         let fade = |x: f64, width: f64| {
-            (width >= 0.5).then_some(Frame {
+            (width >= ROW_FADE_LEAST).then_some(Frame {
                 x,
                 y: view.y,
                 width,
@@ -413,15 +415,16 @@ impl TitleBar {
         nearest_place(&others, view.x - self.layout.offset, TAB_GAP, left)
     }
 
-    /// Scrolls the tabs by sideways wheel travel `across` (positive is right) in `unit`
-    /// (`scroll::route::wheel_scrolled`), clamped to the row. Returns whether they moved.
-    pub fn scroll(&mut self, across: f64, unit: u32) -> bool {
+    /// Scrolls the tabs by wheel travel along the row `travel` (positive is right, `row_travel`)
+    /// in `unit` (`scroll::route::wheel_scrolled`), clamped to the row. Returns whether they
+    /// moved.
+    pub fn scroll(&mut self, travel: f64, unit: u32) -> bool {
         let Some(view) = self.layout.tabs_view else {
             return false;
         };
         let moved = crate::scroll::route::wheel_scrolled(
             self.layout.offset,
-            across,
+            travel,
             unit,
             view.width,
             self.layout.length,
@@ -494,6 +497,18 @@ impl TitleBar {
                 words.to_owned(),
             )
         })
+    }
+}
+
+/// The travel along the tab row for a wheel's `across` and `down` travel (positive is right and
+/// down) in `unit`. A mouse wheel's click goes by its larger axis, a tie counting as vertical
+/// as in `scroll::route`, so a wheel that turns only up and down moves the row too, down toward
+/// the later tabs, as browser and editor tab rows do. Trackpad travel moves it only sideways,
+/// so a swipe down the bar leaves it and a diagonal swipe cannot shake it back and forth.
+pub fn row_travel(across: f64, down: f64, unit: u32) -> f64 {
+    match unit {
+        crate::scroll::route::WHEEL_CLICKS if down.abs() >= across.abs() => down,
+        _ => across,
     }
 }
 
@@ -1109,6 +1124,19 @@ mod tests {
         // A wheel's click with ⇧ held goes 40 points.
         assert!(bar.scroll(-1.0, WHEEL_CLICKS));
         assert_eq!(bar.layout().offset, 240.0);
+    }
+
+    #[test]
+    fn a_mouse_wheel_turned_up_or_down_moves_the_row_and_a_trackpad_moves_it_only_sideways() {
+        // A wheel's click turned down goes toward the later tabs, up toward the first.
+        assert_eq!(row_travel(0.0, 3.0, WHEEL_CLICKS), 3.0);
+        assert_eq!(row_travel(0.0, -3.0, WHEEL_CLICKS), -3.0);
+        // A click goes by its larger axis; a tie counts as vertical.
+        assert_eq!(row_travel(-5.0, 2.0, WHEEL_CLICKS), -5.0);
+        assert_eq!(row_travel(2.0, -2.0, WHEEL_CLICKS), -2.0);
+        // A trackpad's swipe down the bar leaves the row; its sideways travel moves it.
+        assert_eq!(row_travel(0.0, 30.0, WHEEL_POINTS), 0.0);
+        assert_eq!(row_travel(-12.0, 30.0, WHEEL_POINTS), -12.0);
     }
 
     #[test]

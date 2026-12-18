@@ -524,7 +524,7 @@ pub unsafe extern "C" fn nr_title_bar_tab(index: usize, out: *mut NrTitleBarTab)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NrBarScroll {
-    /// Not over the tabs or not sideways, so it passes on.
+    /// Not over the tabs or no travel, so it passes on.
     PassOn,
     /// The tabs consume it without moving.
     Kept,
@@ -532,14 +532,22 @@ pub enum NrBarScroll {
     Moved,
 }
 
-/// Handles sideways wheel travel `across` (positive is right) in `unit` (0 points, 3 clicks) at
-/// (`x`, `y`) on the bar.
+/// Handles wheel travel `across` and `down` (positive is right and down) in `unit` (0 points,
+/// 3 clicks) at (`x`, `y`) on the bar. The tab row moves as `title_bar::row_travel` says: by a
+/// wheel click's larger axis, by a trackpad's sideways travel only.
 #[no_mangle]
-pub extern "C" fn nr_title_bar_scroll(x: f64, y: f64, across: f64, unit: u32) -> NrBarScroll {
+pub extern "C" fn nr_title_bar_scroll(
+    x: f64,
+    y: f64,
+    across: f64,
+    down: f64,
+    unit: u32,
+) -> NrBarScroll {
+    let travel = crate::window::title_bar::row_travel(across, down, unit);
     // Only a scroll over the tabs moves them.
-    with_title_bar(|bar| match bar.over_tabs(x, y) && across != 0.0 {
+    with_title_bar(|bar| match bar.over_tabs(x, y) && travel != 0.0 {
         false => NrBarScroll::PassOn,
-        true if bar.scroll(across, unit) => NrBarScroll::Moved,
+        true if bar.scroll(travel, unit) => NrBarScroll::Moved,
         true => NrBarScroll::Kept,
     })
 }

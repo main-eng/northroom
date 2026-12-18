@@ -3,10 +3,12 @@
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
-//! click opens a tab's menu (`menus::ffi::menu_tab`), and a horizontal scroll moves the tab row
-//! when the tabs overflow (`nr_title_bar_scroll`). An end of the row past which tabs are hidden
-//! fades into the bar, so the row shows there is more. Dragging a tab moves it along the row and
-//! reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`, `nr_title_bar_let_go`).
+//! click opens a tab's menu (`menus::ffi::menu_tab`), and a scroll moves the tab row when the
+//! tabs overflow (`nr_title_bar_scroll`): a trackpad's sideways, a mouse wheel's sideways or up
+//! and down. An end of the row past which tabs are hidden fades into the bar, so the row shows
+//! there is more, and a tab wholly outside the row is not painted. Dragging a tab moves it along
+//! the row and reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`,
+//! `nr_title_bar_let_go`).
 //!
 //! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, "+" and the update button
 //! fade their background on hover (`nr_hover_level`). A hovered tab shows its close button over
@@ -293,15 +295,19 @@ impl TitleBar {
         }
     }
 
-    /// Scrolls the tab row horizontally when the tabs overflow, using only the horizontal
-    /// travel.
+    /// Scrolls the tab row when the tabs overflow, by a trackpad's sideways travel or a mouse
+    /// wheel's sideways or up-and-down travel (`title_bar::row_travel`).
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let (across, unit) = match event.delta {
-            ScrollDelta::Pixels(delta) => (-f64::from(delta.x), NR_WHEEL_POINTS),
-            ScrollDelta::Lines(delta) => (-f64::from(delta.x), NR_WHEEL_CLICKS),
+        let (across, down, unit) = match event.delta {
+            ScrollDelta::Pixels(delta) => {
+                (-f64::from(delta.x), -f64::from(delta.y), NR_WHEEL_POINTS)
+            }
+            ScrollDelta::Lines(delta) => {
+                (-f64::from(delta.x), -f64::from(delta.y), NR_WHEEL_CLICKS)
+            }
         };
         let (x, y) = self.local(event.position);
-        match nr_title_bar_scroll(x, y, across, unit) {
+        match nr_title_bar_scroll(x, y, across, down, unit) {
             NrBarScroll::Moved => {
                 cx.stop_propagation();
                 cx.notify();
@@ -497,11 +503,22 @@ fn paint(
     // fades at the row's ends.
     let carried = usize::try_from(bar.carried).ok();
     window.with_content_mask(clip, |window| {
-        for index in (0..tabs.len()).filter(|&index| Some(index) != carried) {
+        // A tab wholly outside the row is not painted: at the least width most of a long row
+        // is out of sight, and each faded name costs a paint per glyph.
+        let seen = |index: usize| rect(&tabs[index].frame).intersects(&tabs_frame);
+        for index in (0..tabs.len()).filter(|&index| Some(index) != carried && seen(index)) {
             paint_tab(window, cx, read, &place, index, &tabs[index], tabs_frame);
         }
-        paint_row_fade(window, place.at(rect(&bar.fade_before)), 270.0);
-        paint_row_fade(window, place.at(rect(&bar.fade_after)), 90.0);
+        paint_row_fade(
+            window,
+            place.at(rect(&bar.fade_before)),
+            TOWARD_LEFT_DEGREES,
+        );
+        paint_row_fade(
+            window,
+            place.at(rect(&bar.fade_after)),
+            TOWARD_RIGHT_DEGREES,
+        );
         if let Some(index) = carried {
             let tab = &tabs[index];
             let ground = place.at(rect(&tab.frame));
@@ -523,10 +540,15 @@ fn paint(
     Laid { bar, tabs }
 }
 
-/// Fades the tabs under `over` into the bar, fully at the side `angle` points to (90 is right,
-/// 270 left), so an end of the row that hides tabs shows there is more. An empty `over` paints
-/// nothing.
-fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle: f32) {
+/// The angle that runs a linear gradient left to right.
+const TOWARD_RIGHT_DEGREES: f32 = 90.0;
+/// The angle that runs a linear gradient right to left.
+const TOWARD_LEFT_DEGREES: f32 = 270.0;
+
+/// Fades the tabs under `over` into the bar, fully at the side `angle_degrees` runs toward
+/// (`TOWARD_RIGHT_DEGREES` or `TOWARD_LEFT_DEGREES`), so an end of the row that hides tabs shows
+/// there is more. An empty `over` paints nothing.
+fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32) {
     if kit::core::is_empty(&over) {
         return;
     }
@@ -534,7 +556,7 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle: f32) {
     window.paint_quad(gpui::fill(
         over,
         gpui::linear_gradient(
-            angle,
+            angle_degrees,
             gpui::linear_color_stop(theme::faded(ground, 0.0), 0.0),
             gpui::linear_color_stop(ground, 1.0),
         ),
