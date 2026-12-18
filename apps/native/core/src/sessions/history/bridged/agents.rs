@@ -24,38 +24,54 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
     let again = held.again.is_some();
     let now = held.now.filter(|_| !again);
     if is_new(held, &id) {
-        // One an agent left started is left with it.
-        let left = session
-            .filter(|session| *session != id)
-            .and_then(|session| held.agents.get(session))
-            .is_some_and(|parent| parent.left);
-        let row = placed(held, &id);
-        // One first told of as an earlier conversation is taken up is not at work, whatever
-        // else is said of it: it went with the agent that ran it.
-        let state = match again {
-            true => SubState::Stopped,
-            false => SubState::Working,
-        };
-        let child = Child {
-            row,
-            title: String::new(),
-            about: String::new(),
-            state,
-            cancels: false,
-            left,
-            told: Vec::new(),
-            calls: Vec::new(),
-            last: String::new(),
-            described: false,
-            files: std::collections::BTreeSet::new(),
-            began: now,
-            ended: None,
-        };
-        held.agents.insert(id.clone(), child);
+        begins(held, (session, &id), (now, again));
     }
-    let Some(child) = held.agents.get_mut(&id) else {
-        return;
+    if let Some(child) = held.agents.get_mut(&id) {
+        patched(child, update, (now, again));
+    }
+    held.refresh(&id);
+}
+
+/// The agent `id` was started in the session `session`, at `now`: its row goes where it was
+/// started. One first told of `again`, as an earlier conversation is taken up, is not at work,
+/// whatever else is said of it: it went with the agent that ran it.
+fn begins(held: &mut Held, (session, id): (Option<&str>, &str), (now, again): Stood) {
+    // One an agent left started is left with it.
+    let left = session
+        .filter(|session| *session != id)
+        .and_then(|session| held.agents.get(session))
+        .is_some_and(|parent| parent.left);
+    let row = placed(held, id);
+    let child = Child {
+        row,
+        title: String::new(),
+        about: String::new(),
+        state: if again {
+            SubState::Stopped
+        } else {
+            SubState::Working
+        },
+        cancels: false,
+        left,
+        told: Vec::new(),
+        calls: Vec::new(),
+        last: String::new(),
+        described: false,
+        files: std::collections::BTreeSet::new(),
+        began: now,
+        ended: None,
     };
+    held.agents.insert(id.to_owned(), child);
+}
+
+/// When an update is of, as milliseconds since 1970 when known, and whether it is said `again`
+/// as an earlier conversation is taken up.
+type Stood = (Option<u64>, bool);
+
+/// Takes in what `update` says of `child` at `now`: its title, its kind, whether it can be
+/// stopped alone, and how it stands. One told of `again` was at work when the agent that ran it
+/// went, with it.
+fn patched(child: &mut Child, update: &Value, (now, again): Stood) {
     if let Some(title) = update.get("title") {
         child.title = step_of(title.as_str().unwrap_or(""));
     }
@@ -66,14 +82,12 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
         child.cancels = can.get("cancel").is_some_and(Value::is_object);
     }
     if let Some(state) = update.get("state") {
-        // One told of again was at work when the agent that ran it went, with it.
         let state = match state_of(state) {
             busy if again && busy.busy() => SubState::Stopped,
             state => state,
         };
         stands(child, state, now);
     }
-    held.refresh(&id);
 }
 
 /// `child` stands as `state` from `now`: one that goes to work again begins then, and one that
