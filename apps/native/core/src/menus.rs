@@ -408,6 +408,10 @@ pub const BACK_ENTRY: &str = "back";
 /// ⌘⇧T: Reopen Closed Tab, as in every browser.
 pub const REOPEN_CLOSED_TAB_KEYS: Shortcut = Shortcut::with('t', COMMAND | SHIFT);
 
+/// ⌘K: Search, the command palette (`commands`), as Linear, Notion and Slack open theirs. Its
+/// menu entry shows under View, and an empty tab names it, so the key can be found.
+pub const SEARCH_KEYS: Shortcut = Shortcut::command('k');
+
 /// Finder's shortcut for showing hidden files, also listed in the command palette.
 pub const HIDDEN_FILES_KEYS: Shortcut = Shortcut::with('.', COMMAND | SHIFT);
 
@@ -521,52 +525,53 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
         ),
         Menu::new(
             say(key::MENU_VIEW),
-            [sidebar]
-                .into_iter()
-                .chain([
-                    Entry::separator(),
-                    Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
-                    Entry::item("source", say(other_view_words(&state)))
-                        .keys(SOURCE_KEYS)
-                        .enabled(state.shown_as_text.is_some()),
-                    Entry::item("turn-left", say(key::MENU_TURN_LEFT))
-                        .keys(TURN_LEFT_KEYS)
-                        .enabled(state.turns),
-                    Entry::item("turn-right", say(key::MENU_TURN_RIGHT))
-                        .keys(TURN_RIGHT_KEYS)
-                        .enabled(state.turns),
-                    Entry::system(Role::FullScreen, say(key::MENU_TOGGLE_FULL_SCREEN))
-                        .keys(Shortcut::with('f', COMMAND | CONTROL)),
-                    Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
-                        .keys(HIDDEN_FILES_KEYS)
-                        .hidden(),
-                    Entry::item("palette", say(key::MENU_COMMAND_PALETTE))
-                        .keys(Shortcut::command('k'))
-                        .hidden(),
-                    Entry::item("new-tab", say(key::MENU_NEW_TAB))
-                        .keys(Shortcut::command('t'))
-                        .hidden(),
-                    Entry::item(START_TERMINAL_ENTRY, say(key::MENU_NEW_TERMINAL))
-                        .keys(START_TERMINAL_KEYS)
-                        .hidden(),
-                    Entry::item("close-tab", say(key::MENU_CLOSE_TAB))
-                        .keys(Shortcut::command('w'))
-                        .hidden(),
-                    Entry::item("reopen-closed-tab", say(key::MENU_REOPEN_CLOSED_TAB))
-                        .keys(REOPEN_CLOSED_TAB_KEYS)
-                        .hidden(),
-                    Entry::item(BACK_ENTRY, say(key::MENU_BACK))
-                        .keys(Shortcut::command('['))
-                        .hidden(),
-                    Entry::item("forward", say(key::MENU_FORWARD))
-                        .keys(Shortcut::command(']'))
-                        .hidden(),
-                    Entry::item("next-session", say(key::MENU_NEXT_SESSION))
-                        .keys(NEXT_SESSION_KEYS)
-                        .hidden(),
-                ])
-                .chain(space_keys())
-                .collect(),
+            [
+                Entry::item("palette", say(key::MENU_SEARCH)).keys(SEARCH_KEYS),
+                Entry::separator(),
+                sidebar,
+            ]
+            .into_iter()
+            .chain([
+                Entry::separator(),
+                Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
+                Entry::item("source", say(other_view_words(&state)))
+                    .keys(SOURCE_KEYS)
+                    .enabled(state.shown_as_text.is_some()),
+                Entry::item("turn-left", say(key::MENU_TURN_LEFT))
+                    .keys(TURN_LEFT_KEYS)
+                    .enabled(state.turns),
+                Entry::item("turn-right", say(key::MENU_TURN_RIGHT))
+                    .keys(TURN_RIGHT_KEYS)
+                    .enabled(state.turns),
+                Entry::system(Role::FullScreen, say(key::MENU_TOGGLE_FULL_SCREEN))
+                    .keys(Shortcut::with('f', COMMAND | CONTROL)),
+                Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
+                    .keys(HIDDEN_FILES_KEYS)
+                    .hidden(),
+                Entry::item("new-tab", say(key::MENU_NEW_TAB))
+                    .keys(Shortcut::command('t'))
+                    .hidden(),
+                Entry::item(START_TERMINAL_ENTRY, say(key::MENU_NEW_TERMINAL))
+                    .keys(START_TERMINAL_KEYS)
+                    .hidden(),
+                Entry::item("close-tab", say(key::MENU_CLOSE_TAB))
+                    .keys(Shortcut::command('w'))
+                    .hidden(),
+                Entry::item("reopen-closed-tab", say(key::MENU_REOPEN_CLOSED_TAB))
+                    .keys(REOPEN_CLOSED_TAB_KEYS)
+                    .hidden(),
+                Entry::item(BACK_ENTRY, say(key::MENU_BACK))
+                    .keys(Shortcut::command('['))
+                    .hidden(),
+                Entry::item("forward", say(key::MENU_FORWARD))
+                    .keys(Shortcut::command(']'))
+                    .hidden(),
+                Entry::item("next-session", say(key::MENU_NEXT_SESSION))
+                    .keys(NEXT_SESSION_KEYS)
+                    .hidden(),
+            ])
+            .chain(space_keys())
+            .collect(),
         ),
         window,
         help,
@@ -1682,7 +1687,7 @@ mod tests {
                 text_is_details,
                 ..STATE
             });
-            titles(&bar[2])[3].clone()
+            bar[2].find("source").expect("the entry").title.clone()
         };
         assert_eq!(named(Some(false), false), "Show Source");
         assert_eq!(named(Some(true), false), "Hide Source");
@@ -1702,7 +1707,7 @@ mod tests {
             [
                 "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
-                "View: Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen",
+                "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen",
                 "Window: Minimize | Zoom | - | Bring All to Front",
                 "Help: Open Diagnostic Logs | - | Northroom Help",
             ]
@@ -1863,6 +1868,7 @@ mod tests {
                 "Paste v 1",
                 "Paste and Match Style v 13",
                 "Select All a 1",
+                "Search… k 1",
                 "Hide Sidebar s 5",
                 "Reload r 1",
                 "Show Source u 5",
@@ -1870,7 +1876,6 @@ mod tests {
                 "Rotate Right l 5",
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
-                "Command Palette k 1",
                 "New Tab t 1",
                 "New session n 1",
                 "Close Tab w 1",

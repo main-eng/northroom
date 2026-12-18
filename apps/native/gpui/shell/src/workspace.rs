@@ -13,10 +13,12 @@ use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
 use crate::{effects, keys, news};
 use gpui::{
-    AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle, IntoElement,
-    KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, Render, Styled,
-    Subscription, Window, canvas, div, prelude::*,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity,
+    FocusHandle, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, canvas, div,
+    prelude::*,
 };
+use kit::controls::Frame;
 use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
 use kit::nr::*;
@@ -334,6 +336,49 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The empty tab's hint, "Search ⌘K" (`commands::hint`), while the tab shows nothing and no
+    /// first screen or settings is over it. A press on it opens the palette, as ⌘K does.
+    fn search_hint(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.opened.is_some()
+            || self.settings.is_some()
+            || self.onboarding.is_some()
+            || laid.opened_hidden
+        {
+            return None;
+        }
+        let tab = &laid.opened;
+        let hint = northroom_core::ffi::palette_hint(kit::controls::Rect::new(
+            tab.x, tab.y, tab.width, tab.height,
+        ));
+        let frame = hint.frame.bounds();
+        let workspace = cx.entity();
+        let hint = canvas(
+            move |_, window, _| window.insert_hitbox(frame, HitboxBehavior::Normal),
+            move |_, over, window, cx| {
+                let pointed = over.is_hovered(window);
+                if pointed {
+                    window.set_cursor_style(CursorStyle::PointingHand, &over);
+                }
+                kit::lists::palette::paint_hint(window, cx, &hint, pointed);
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && over.is_hovered(window)
+                    {
+                        // Once the press is handled, so its field keeps the keys it is given.
+                        let workspace = workspace.clone();
+                        window.defer(cx, move |window, cx| {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.overlay.toggle_palette(window, cx);
+                            });
+                        });
+                    }
+                });
+            },
+        );
+        Some(hint.absolute().size_full().into_any_element())
+    }
+
     /// The core's layout for the current window size and content.
     fn layout(&self, window: &Window) -> NrWindowLayout {
         let (view, shown) = (window.viewport_size(), nr_shell_view());
@@ -517,6 +562,7 @@ impl Render for Workspace {
             None => (shown, above),
         };
         let whole = self.picture_whole;
+        let hint = self.search_hint(&laid, cx);
         let workspace = cx.entity();
         div()
             .id("northroom")
@@ -545,6 +591,7 @@ impl Render for Workspace {
                 .size_full(),
             )
             .children(shown)
+            .children(hint)
             .children(above)
             .children(filling)
             .child(

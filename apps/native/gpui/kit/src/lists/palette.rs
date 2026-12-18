@@ -1,10 +1,13 @@
 //! The command palette (⌘K). A 50% ink scrim covers the window. The panel has the background
 //! colour, a 1 px border and 14 px corners; a search row (magnifier, field, "Esc" key) and a
-//! divider sit above the matching commands, grouped under small tracked headings, with the
-//! highlighted row shaded and shortcuts at row ends.
+//! divider sit above what matches: commands, sessions and the drive's files and folders,
+//! grouped under small tracked headings. Each row has its glyph, its title and the folder it is
+//! in, fainter; the highlighted row is shaded with a control's corners, as a tree row is, and
+//! shortcuts sit at row ends on key caps with small round corners.
 //!
-//! The core owns the commands, order, layout, highlight and keys (`nr_palette_*`): ↑ and ↓
-//! move, Return runs, Escape or a press outside closes, and hover highlights a row.
+//! The core owns the commands, order, layout, scroll, highlight and keys (`nr_palette_*`): ↑ and
+//! ↓ move, Return runs, Escape or a press outside closes, hover highlights a row and the wheel
+//! scrolls the list. Files arrive while it is open; it ranks them again before each draw.
 
 use crate::controls::input::{self, Changed, Command, Field, Ground, Keys, Placeholder};
 use crate::controls::{Drawn, Faced, Frame};
@@ -13,16 +16,17 @@ use crate::core::{c, contains, frame, text, zeroed};
 use crate::draw::{fill, rounded, stroke};
 use crate::icons::{self, Glyph};
 use crate::text::{draw_line, metrics, width};
-use crate::theme::{self, Face, Token, color};
+use crate::theme::{self, CONTROL_RADIUS, Face, Token, color};
 use gpui::{
     App, AppContext, Context, DispatchPhase, Entity, EventEmitter, Hitbox, HitboxBehavior,
-    IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Styled,
-    Subscription, Window, canvas, div, prelude::*, size,
+    IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
+    Styled, Subscription, Window, canvas, div, prelude::*, px, size,
 };
-use northroom_core::commands::{Heading, KeyCap, Parts, PartsRow};
+use northroom_core::commands::{Heading, Hint, KeyCap, Parts, PartsRow};
 use northroom_core::ffi::{
     NrKey, NrKeyPress, NrPaletteKey, NrText, nr_palette_close, nr_palette_key, nr_palette_open,
-    nr_palette_placeholder, nr_palette_point, nr_palette_search, palette_layout,
+    nr_palette_placeholder, nr_palette_point, nr_palette_refresh, nr_palette_scroll,
+    nr_palette_search, palette_layout,
 };
 
 /// What the palette asks of the window.
@@ -40,6 +44,11 @@ const FIELD_PADDING: f32 = 2.0;
 const TYPED_RAISE: f32 = 1.0;
 const PLACEHOLDER_RAISE: f32 = 2.25;
 
+/// A key cap's corners: round, and small enough to read as a key at its 18 pt height.
+const KEY_RADIUS: f32 = 4.0;
+
+/// How far one notch of a wheel that counts in lines scrolls the list: a row's height.
+const WHEEL_LINE: f32 = 28.0;
 pub struct Palette {
     pub field: Entity<Field>,
     /// Shown while the field is empty (`nr_palette_placeholder`).
@@ -158,11 +167,7 @@ impl Palette {
         if !contains(&parts.panel.bounds(), at) {
             return self.close(Event::Closed, cx);
         }
-        if let Some(row) = parts
-            .rows
-            .iter()
-            .find(|row| contains(&row.frame.bounds(), at))
-        {
+        if let Some(row) = row_at(parts, at) {
             let id = row.id.to_owned();
             self.close(Event::Run(id), cx);
         }
@@ -170,12 +175,22 @@ impl Palette {
 
     fn mouse_move(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(parts) = &self.parts else { return };
-        if let Some(index) = parts
-            .rows
-            .iter()
-            .position(|row| contains(&row.frame.bounds(), at))
-            && nr_palette_point(index)
+        if let Some(row) = row_at(parts, at)
+            && nr_palette_point(row.index)
         {
+            self.parts = None;
+            cx.notify();
+        }
+    }
+
+    /// The wheel over the panel scrolls the list (`nr_palette_scroll`).
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let Some(parts) = &self.parts else { return };
+        if !contains(&parts.panel.bounds(), event.position) {
+            return;
+        }
+        let down = -f32::from(event.delta.pixel_delta(px(WHEEL_LINE)).y);
+        if nr_palette_scroll(f64::from(down)) {
             self.parts = None;
             cx.notify();
         }
@@ -183,7 +198,8 @@ impl Palette {
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         let view = window.viewport_size();
-        if self.parts.is_none() || self.laid_for != view {
+        // Files found since the last draw are ranked in.
+        if nr_palette_refresh() || self.parts.is_none() || self.laid_for != view {
             self.lay_out(view, cx);
         }
         let Some(parts) = self.parts.clone() else {
@@ -248,10 +264,29 @@ impl Palette {
                 palette.update(cx, |palette, cx| palette.mouse_move(event.position, cx));
             }
         });
+        let palette = cx.entity();
+        window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                palette.update(cx, |palette, cx| palette.wheel(event, cx));
+            }
+        });
     }
 }
 
-/// Draws a palette row: its heading, highlight, shortcut key and title.
+/// The row under `at`, inside the list's part of the panel: a row scrolled under the search
+/// row is not pressed there.
+fn row_at(parts: &Parts, at: Point<Pixels>) -> Option<&PartsRow> {
+    if !contains(&parts.clip.bounds(), at) {
+        return None;
+    }
+    parts
+        .rows
+        .iter()
+        .find(|row| contains(&row.frame.bounds(), at))
+}
+
+/// Draws a palette row: its heading, highlight, shortcut key, glyph, title and detail. The
+/// highlight has a control's corners, as the tree's rows and the menus' do.
 fn paint_row(window: &mut Window, cx: &mut App, row: &PartsRow) {
     if let Some(heading) = &row.heading {
         paint_heading(window, cx, heading);
@@ -261,21 +296,35 @@ fn paint_row(window: &mut Window, cx: &mut App, row: &PartsRow) {
             window,
             row.frame.bounds(),
             color(Token::Foreground).alpha(0.08),
-            2.0,
+            CONTROL_RADIUS,
         );
     }
     if let Some(shortcut) = &row.key {
         key_cap(window, cx, shortcut);
     }
+    icons::draw(window, cx, row.glyph, row.icon.bounds(), row.title.ink());
     row.title.draw(window, cx, Point::default(), None);
+    if let Some(detail) = &row.detail {
+        detail.draw(window, cx, Point::default(), None);
+    }
 }
 
-/// Draws a key cap: a small fill of the text colour at 10% with the key's name.
+/// Draws the empty tab's hint (`commands::Hint`): "Search" and the palette's key cap, the words
+/// in the text colour while the pointer is `over` them, as a link lights.
+pub fn paint_hint(window: &mut Window, cx: &mut App, hint: &Hint, over: bool) {
+    let ink = over.then(|| color(Token::Foreground));
+    hint.words.draw(window, cx, Point::default(), ink);
+    key_cap(window, cx, &hint.key);
+}
+
+/// Draws a key cap: a small fill of the text colour at 10% with round corners, and the key's
+/// name.
 fn key_cap(window: &mut Window, cx: &mut App, key: &KeyCap) {
-    fill(
+    rounded(
         window,
         key.frame.bounds(),
         color(Token::Foreground).alpha(0.1),
+        KEY_RADIUS,
     );
     key.words.draw(window, cx, Point::default(), None);
 }

@@ -305,7 +305,7 @@ pub struct Placed {
 /// Whether `directory` lists `name`. Dot-names are hidden, as in Finder, unless hidden files are
 /// shown, and so are SQLite's companion files (`database::is_companion`), which belong to the
 /// database and come and go with every write.
-fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -> bool {
+pub(crate) fn is_name_listed(directory: &Path, name: &str, hidden_shown: bool) -> bool {
     name != NEVER_LISTED_NAME
         && (hidden_shown
             || !(name.starts_with('.') || crate::sheets::database::is_companion(directory, name)))
@@ -318,7 +318,7 @@ fn ends_with_ignoring_case(name: &str, extension: &str) -> bool {
 }
 
 /// The name without a Northroom kind extension.
-fn format_title(name: &str) -> &str {
+pub(crate) fn format_title(name: &str) -> &str {
     [PAGE_EXTENSION]
         .iter()
         .find(|extension| ends_with_ignoring_case(name, extension) && name.len() > extension.len())
@@ -439,6 +439,31 @@ fn lists_as_folder(path: &Path) -> bool {
         .map(|extension| extension.to_string_lossy().to_lowercase())
         .unwrap_or_default();
     fs::metadata(path).is_ok_and(|stat| Shape::of(&stat, path, &extension) == Shape::Folder)
+}
+
+/// Whether the folder at `path` is listed as one file (an `.app` or a document package), so
+/// what is inside it is not listed. Looks at the folder only when its name could be one.
+pub(crate) fn is_package_folder(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    is_package(path, &extension)
+}
+
+/// The glyph of the file at `path` as the tree draws it when it shows no picture
+/// (`list::file_glyph`), by its name: a page, by media, or by its family.
+pub(crate) fn glyph_of_file(path: &Path) -> crate::glyph::Glyph {
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let kind = file_kind(path, &extension);
+    let family = match kind {
+        EntryKind::File => FileFamily::of_extension(&extension),
+        _ => FileFamily::Other,
+    };
+    crate::list::file_glyph(kind, family)
 }
 
 /// The marker entry inside an application bundle.
@@ -989,6 +1014,11 @@ impl Workspace {
         } else {
             relative
         })
+    }
+
+    /// The person's icon choices for this drive's files (`settings::icons`).
+    pub(crate) fn icons(&self) -> &crate::settings::icons::Icons {
+        &self.icons
     }
 
     pub(crate) fn icon(&self, id: &str, folder: bool) -> Option<crate::glyph::Glyph> {

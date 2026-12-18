@@ -710,7 +710,8 @@ fn show_next_session() -> Effect {
 }
 
 /// Runs a command palette command (`nr_palette_key`'s `run`), with the same effect as its menu
-/// item. A running session's command shows that session, as its row in the sessions list does.
+/// item. A running session's command shows that session, as its row in the sessions list does,
+/// and a file's or folder's opens it (`open_found`).
 ///
 /// # Safety
 /// `id` must point to a NUL-terminated string.
@@ -718,10 +719,29 @@ fn show_next_session() -> Effect {
 pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
-    hand_over(match menus::session_entry(&id) {
-        Some(file) => show_session(file),
-        None => menus::palette_command(&id).map_or(Effect::Nothing, run_bar),
+    hand_over(if let Some(session) = menus::session_entry(&id) {
+        show_session(session)
+    } else if let Some(path) = crate::commands::file_of(&id) {
+        open_found(path)
+    } else {
+        menus::palette_command(&id).map_or(Effect::Nothing, run_bar)
     })
+}
+
+/// Opens a file or folder the palette found (`commands::Files`) as a path another program asks
+/// for (`Columns::open_from_outside`): a file in its tab, or a new one, and a folder open and
+/// selected in the tree. One the tree of the space shown does not list shows its own space, or
+/// the whole drive, first (`commands::space_to_show`). A file gone since the drive was walked
+/// says why it did not open.
+fn open_found(path: &std::path::Path) -> Effect {
+    let opened = with_columns(|columns| {
+        let holding = columns.space_at(path);
+        if let Some(space) = crate::commands::space_to_show(columns.space(), holding.as_deref()) {
+            columns.show_space(space)?;
+        }
+        columns.open_from_outside(path, crate::columns::Opening::Front)
+    });
+    changed(opened)
 }
 
 // MARK: A folder's menus

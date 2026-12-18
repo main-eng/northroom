@@ -2062,12 +2062,57 @@ fn with_palette<T: Default>(action: impl FnOnce(&mut crate::commands::Palette) -
     PALETTE.relock().as_mut().map(action).unwrap_or_default()
 }
 
-/// Opens the command palette (⌘K): every command offered now, the first lit. The commands stay
-/// as they are read here until it closes.
+/// The drive's files and folders for the palette to find, walked from now on a thread of its
+/// own (`commands::files`); none in Settings or with no drive open. The shown space's come
+/// first on a tie.
+fn palette_files() -> Option<crate::commands::Files> {
+    if nr_settings_tab() >= 0 {
+        return None;
+    }
+    with_columns(|columns| {
+        let space = columns.space().map(|id| crate::workspace::Location {
+            folder_id: Some(id.to_owned()),
+        });
+        let workspace = columns.workspace();
+        let drive = workspace.root().to_owned();
+        let space = space
+            .and_then(|space| workspace.require_directory(&space).ok())
+            .and_then(|folder| folder.strip_prefix(&drive).ok().map(Path::to_owned));
+        let walk = crate::commands::files::Walk::start(
+            drive.clone(),
+            crate::commands::files::DotNames::as_tree(workspace.hidden_shown()),
+            crate::notify_changed,
+        );
+        let group = crate::strings::text(
+            interface_language(),
+            crate::strings::key::PALETTE_GROUP_FILES,
+        );
+        crate::commands::Files::new(walk, drive, space, workspace.icons().clone(), group)
+    })
+}
+
+/// Opens the command palette (⌘K): every command offered now, the first lit, and the drive's
+/// files as they are walked. The commands stay as they are read here until it closes.
 #[no_mangle]
 pub extern "C" fn nr_palette_open() {
-    let offered = palette_commands();
-    *PALETTE.relock() = Some(crate::commands::Palette::open(offered));
+    let mut palette = crate::commands::Palette::open(palette_commands());
+    if let Some(files) = palette_files() {
+        palette.find_files(files);
+    }
+    *PALETTE.relock() = Some(palette);
+}
+
+/// Ranks the palette's rows again when more of the drive's files arrived since (`Palette::
+/// refresh`); the window asks before each draw. Returns whether the rows changed.
+#[no_mangle]
+pub extern "C" fn nr_palette_refresh() -> bool {
+    with_palette(crate::commands::Palette::refresh)
+}
+
+/// Scrolls the palette's list `by` points down, or up when negative. Returns whether it moved.
+#[no_mangle]
+pub extern "C" fn nr_palette_scroll(by: f64) -> bool {
+    with_palette(|palette| palette.scroll_by(by))
 }
 
 #[no_mangle]
@@ -2093,6 +2138,12 @@ pub fn palette_layout(width: f64, height: f64) -> Option<crate::commands::Parts>
         palette.layout(width, height);
         Some(palette.parts(interface_language(), &mut crate::text::typeset::width))
     })
+}
+
+/// What a tab that shows nothing says so the palette can be found (`commands::hint`), centred
+/// in `area`, the tab's frame in window points.
+pub fn palette_hint(area: crate::geometry::Rect) -> crate::commands::Hint {
+    crate::commands::hint(area, interface_language(), &mut crate::text::typeset::width)
 }
 
 /// What a key did in the palette.
