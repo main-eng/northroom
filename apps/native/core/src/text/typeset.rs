@@ -344,20 +344,26 @@ fn break_before(joined: &str, breaks: &[(usize, bool)], start: usize, at: usize)
     }
 }
 
+/// How far past a line's end its text is reshaped with it, in bytes (`line`): more than any
+/// contextual form or kerning reaches back from, and few enough that a paragraph of thousands
+/// of lines is not reshaped to its end for each of them.
+const FOLLOWING: usize = 64;
+
 /// The line from byte `start` to `end` of `placing`, set as Core Text sets it: text from the
-/// line's start to the end of its paragraph is reshaped, so earlier text no longer affects the
-/// glyphs while later text still does and the last glyph keeps its kerning. Includes the gaps
-/// that belong to the line.
+/// line's start to `FOLLOWING` bytes past its end, or its paragraph's end if sooner, is
+/// reshaped, so earlier text no longer affects the glyphs while later text still does and the
+/// last glyph keeps its kerning. Includes the gaps that belong to the line.
 fn line(stretches: &[Stretch], placing: &Placing, start: usize, end: usize, tabs: Tabs) -> Line {
     let joined = placing.joined.as_str();
-    let paragraph = joined[end..]
+    let ahead = joined.ceil_char_boundary((end + FOLLOWING).min(joined.len()));
+    let reach = joined[end..ahead]
         .find('\n')
-        .map_or(joined.len(), |at| end + at + 1);
+        .map_or(ahead, |at| end + at + 1);
     let parts: Vec<Part> = stretches
         .iter()
         .zip(&placing.starts)
         .enumerate()
-        .filter_map(|(index, (stretch, &at))| Part::of(index, stretch, at, start, paragraph))
+        .filter_map(|(index, (stretch, &at))| Part::of(index, stretch, at, start, reach))
         .collect();
     let own: Vec<Stretch> = parts.iter().map(|part| part.words).collect();
     let set = self::placing(&own, tabs);
@@ -376,7 +382,7 @@ fn line(stretches: &[Stretch], placing: &Placing, start: usize, end: usize, tabs
 }
 
 /// A stretch's share of a line, reshaped for it: the stretch, its text from the line's start to
-/// the paragraph's end, and the stretch byte where that text starts.
+/// the line's reach (`line`), and the stretch byte where that text starts.
 #[derive(Clone, Copy)]
 struct Part<'a> {
     stretch: usize,
@@ -386,25 +392,25 @@ struct Part<'a> {
 
 impl<'a> Part<'a> {
     /// Stretch `index`'s part (starting at byte `at` of the joined text) of the bytes from
-    /// `start` to `paragraph`, if any.
+    /// `start` to `reach`, if any.
     fn of(
         index: usize,
         stretch: &Stretch<'a>,
         at: usize,
         start: usize,
-        paragraph: usize,
+        reach: usize,
     ) -> Option<Self> {
         if stretch.space > 0.0 {
             // A gap belongs to the line whose last letter it follows, or to the first line when
             // nothing precedes it.
-            let goes = (at > start || start == 0) && at < paragraph;
+            let goes = (at > start || start == 0) && at < reach;
             return goes.then_some(Self {
                 stretch: index,
                 words: *stretch,
                 offset: 0,
             });
         }
-        let (from, to) = (start.max(at), paragraph.min(at + stretch.text.len()));
+        let (from, to) = (start.max(at), reach.min(at + stretch.text.len()));
         if from >= to {
             return None;
         }
