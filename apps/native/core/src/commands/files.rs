@@ -271,11 +271,12 @@ pub fn walk(drive: &Path, dot_names: DotNames, mut take: impl FnMut(Vec<Found>) 
 /// dataset's folder names its own data). Ignore files above the drive and git's global one are
 /// not read: only what is in the drive decides what is found in it. Git's own folder is not
 /// walked, the names the tree hides are hidden here too (`is_name_listed`), and what is inside
-/// an `.app` or a document package is not walked, since the tree lists it as one file.
+/// an `.app` or a document package is not walked, since the tree lists it as one file. The
+/// walk's own hiding is off: on Windows it would also hide what the tree lists.
 fn walker(drive: &Path, dot_names: DotNames) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(drive);
     builder
-        .hidden(!dot_names.shown())
+        .hidden(false)
         .parents(false)
         .git_global(false)
         .require_git(false)
@@ -333,7 +334,8 @@ mod tests {
         });
         let mut named: Vec<(String, Kind)> = found
             .into_iter()
-            .map(|found| (found.relative.clone(), found.kind))
+            // Written with `/` on every system, as the tests name them.
+            .map(|found| (found.relative.replace('\\', "/"), found.kind))
             .collect();
         named.sort_by(|left, right| left.0.cmp(&right.0));
         named

@@ -1310,9 +1310,10 @@ mod tests {
             Some(Path::new("/drive/Rust Short Film/Series Plan.md"))
         );
         assert_eq!(file_of("session:o"), None);
+        let picked = Path::new("/drive").join("Garage/Website Plans");
         assert_eq!(
             palette.key(PaletteKey::Return),
-            PaletteAnswer::Run("file:/drive/Garage/Website Plans".to_owned())
+            PaletteAnswer::Run(format!("file:{}", picked.display()))
         );
     }
 
