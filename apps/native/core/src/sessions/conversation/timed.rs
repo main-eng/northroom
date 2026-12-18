@@ -105,3 +105,55 @@ fn a_real_conversation_is_read_and_laid_out() {
          mean {mean:.3} ms; a frame with nothing moved {still:.4} ms; {laid} parts laid out"
     );
 }
+
+/// Sets every line of the words `marks` draw, as a shell sets them to draw them.
+fn set_all(marks: &[(crate::board::card::Mark, crate::board::Frame)]) -> usize {
+    use crate::board::card::Mark;
+    use crate::text::typeset::{set, stretches};
+    marks
+        .iter()
+        .filter_map(|(mark, _)| match mark {
+            Mark::Words(words) | Mark::PageWords(words) => Some(words),
+            _ => None,
+        })
+        .map(|words| set(&stretches(&words.runs), words.width, words.wraps, 0).len())
+        .sum()
+}
+
+#[test]
+#[ignore = "times a real log; run with NR_TIMED_LOG set to a log the bridge kept"]
+fn every_step_of_a_real_conversation_is_opened() {
+    let log = PathBuf::from(std::env::var_os("NR_TIMED_LOG").expect("NR_TIMED_LOG"));
+    let conversation = log.file_stem().expect("a name").to_string_lossy();
+    let keeps_in = log.parent().and_then(|folder| folder.parent());
+    let mut reading = Reading::bridged(keeps_in.expect("a folder"), &conversation).expect("it");
+    reading.catch_up();
+    // Each part as the person sees it once they open it and every step in it.
+    let mut times: Vec<(f64, f64, usize, String)> = Vec::new();
+    for (at, part) in reading.parts().iter().enumerate() {
+        let steps: std::collections::BTreeSet<usize> = reading.holding(at).collect();
+        let unfolded = Unfolded {
+            listed: true,
+            steps: &steps,
+        };
+        let opened = opened(&reading, at, unfolded, None);
+        let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
+        let (drawn_in, lines) = timed(|| set_all(&laid.marks));
+        times.push((
+            laid_in,
+            drawn_in,
+            lines,
+            format!("part {at}: {}", sized(part)),
+        ));
+    }
+    let laid: f64 = times.iter().map(|time| time.0).sum();
+    let drawn: f64 = times.iter().map(|time| time.1).sum();
+    times.sort_by(|one, other| (other.0 + other.1).total_cmp(&(one.0 + one.1)));
+    for (laid_in, drawn_in, lines, what) in times.iter().take(SLOWEST) {
+        println!("  {what} ({lines} lines): laid out in {laid_in:.2} ms, set to draw in {drawn_in:.2} ms");
+    }
+    println!(
+        "{} parts with every step open: laid out in {laid:.1} ms, set to draw in {drawn:.1} ms",
+        times.len()
+    );
+}

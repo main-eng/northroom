@@ -284,6 +284,20 @@ impl OnScreen {
             .unwrap_or_default()
     }
 
+    /// Scrolls the code block at (`x`, `y`) of the view last shown, `x` from the column's left
+    /// edge, `by` points across its lines (`View::scroll_code`). True when it moved: its part
+    /// is lent again.
+    pub fn scroll_code(&mut self, x: f64, y: f64, by: f64) -> bool {
+        let Some(code) = self.view.code_at(x, y) else {
+            return false;
+        };
+        let moved = self.view.scroll_code(code.part, code.code, by);
+        if moved {
+            self.lent.remove(&code.part);
+        }
+        moved
+    }
+
     /// What the button that copies code block `code` of part `part`, or the answer the part
     /// ends, copies (`View::copy_text`).
     pub fn copy_text(&self, part: usize, code: Option<usize>) -> Option<String> {

@@ -9,7 +9,7 @@
 use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
-use crate::page::inline::{Mark as InlineMark, Segment};
+use crate::page::inline::{self, Mark as InlineMark, Segment};
 use crate::page::media::{picture_drawn_size, ImageShows};
 use crate::page::{Block, BlockKind};
 use crate::theme::{Paint, Token};
@@ -124,13 +124,26 @@ pub struct Layout {
     pub media: Vec<(usize, Frame)>,
     /// Each player block's box.
     pub players: Vec<(usize, PlayerPlaced)>,
-    /// Each code block's ground, by its block: where a conversation puts the button that
-    /// copies it.
-    pub codes: Vec<(usize, Frame)>,
+    /// Each code block: where a conversation puts the button that copies it, and scrolls its
+    /// lines.
+    pub codes: Vec<CodePlaced>,
     /// The side margin.
     pub side: f64,
     /// The page's whole height.
     pub height: f64,
+}
+
+/// A code block as laid out: its block, its ground, the mark that draws its source (its place
+/// in `Layout::marks`), and how far its longest line reaches past the room for it. Only blocks
+/// shown and not edited keep their lines whole (`lay_out_shown`), so only theirs reach past it:
+/// a diagram drawn in text keeps its shape, and the lines scroll across instead. An edited
+/// page's lines wrap, and reach no further than the room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodePlaced {
+    pub block: usize,
+    pub ground: Frame,
+    pub words: usize,
+    pub over: f64,
 }
 
 /// A block kind's FFI number (`NrPagePlaced::kind`).
@@ -456,9 +469,10 @@ pub fn lay_out(
 }
 
 /// Lays `sheet`'s blocks out as they are read, not edited: down a column `width` wide from its
-/// top left corner, with no title, no margins, and no room kept by a table for changing it. Its
-/// height is the blocks' own. For Markdown that is no page's, such as what an agent said
-/// (`sessions::conversation`); every mark is drawn as a page draws it at rest.
+/// top left corner, with no title, no margins, and no room kept by a table for changing it. A
+/// code block's lines are kept whole and cut at its ground (`CodePlaced::over`), as a browser
+/// shows `<pre>`. Its height is the blocks' own. For Markdown that is no page's, such as what
+/// an agent said (`sessions::conversation`); every mark is drawn as a page draws it at rest.
 pub fn lay_out_shown(
     sheet: &Sheet,
     width: f64,
@@ -486,7 +500,8 @@ pub fn lay_out_shown_under(
         marks: Vec::new(),
         links: Vec::new(),
     };
-    let writer = PageWriter::at(setter, place_player, (side, width), top);
+    let mut writer = PageWriter::at(setter, place_player, (side, width), top);
+    writer.code_whole = true;
     let (layout, end) = writer.put_blocks(sheet);
     Layout {
         height: end,
@@ -552,8 +567,34 @@ fn cell_font(row: usize) -> Font {
     )
 }
 
-/// Cell `text` of row `row` set in the cell at `box_`.
-fn cell_words(grid: Grid, box_: Frame, row: usize, text: &str) -> Words {
+/// A cell's words as it shows them, `segments` of its source (`inline::parse`) styled as a
+/// paragraph's are: `**bold**` bold, `` `code` `` in the monospace, a link underlined, the
+/// marks themselves not shown. Row `row` 0 is the header, set semibold. With them, the links
+/// among them: which run each is, and where it leads.
+fn cell_runs(segments: &[Segment], row: usize) -> (Vec<Run>, Vec<(usize, String)>) {
+    let font = cell_font(row);
+    let mut runs = Vec::new();
+    let mut links = Vec::new();
+    for segment in segments {
+        links.extend(link_run(segment, runs.len()));
+        let one = std::slice::from_ref(segment);
+        runs.extend(styled(
+            one,
+            font.size,
+            font.weight,
+            Token::Foreground,
+            false,
+        ));
+    }
+    // Inline code's padding is room after the letter before it, so none leads a cell.
+    let led = usize::from(matches!(runs.first(), Some(Run::Space { .. })));
+    runs.drain(..led);
+    let links = links.into_iter().map(|(run, href)| (run - led, href));
+    (runs, links.collect())
+}
+
+/// Cell runs `runs` of row `row` set in the cell at `box_`.
+fn cell_words(grid: Grid, box_: Frame, runs: Vec<Run>) -> Words {
     Words {
         clip: Some(box_),
         ..set(
@@ -562,7 +603,7 @@ fn cell_words(grid: Grid, box_: Frame, row: usize, text: &str) -> Words {
             grid.cell_width - 2.0 * CELL_IN,
             CELL_LINE,
             Font::sans(14.0, Font::REGULAR),
-            plain(text, cell_font(row), Token::Foreground),
+            runs,
         )
     }
 }
@@ -579,6 +620,8 @@ struct PageWriter<'a, 'b, 'c, 'd> {
     y: f64,
     /// The room a table keeps for changing it: at its right, and under it.
     table_room: (f64, f64),
+    /// A code block's lines are kept whole, not wrapped (`lay_out_shown`).
+    code_whole: bool,
 }
 
 impl<'a, 'b, 'c, 'd> PageWriter<'a, 'b, 'c, 'd> {
@@ -610,6 +653,7 @@ impl<'a, 'b, 'c, 'd> PageWriter<'a, 'b, 'c, 'd> {
             width,
             y: top,
             table_room: (0.0, 0.0),
+            code_whole: false,
         }
     }
 
@@ -826,7 +870,9 @@ impl PageWriter<'_, '_, '_, '_> {
 
     /// The source in monospace, 12 pt inside its background above and below and 16 pt in, on as
     /// many 20.15 pt lines as it needs. A change to a file has its lines in the colours of
-    /// what they do (`change_runs`).
+    /// what they do (`change_runs`). Its lines wrap, unless they are kept whole
+    /// (`code_whole`): then they are cut at the ground, and how far the longest reaches past
+    /// the room for it is kept with the block.
     fn put_code(&mut self, index: usize, source: &str, language: Option<&str>) {
         let (side, column, y) = (self.side, self.column, self.y);
         let font = Font::mono(13.0);
@@ -835,12 +881,10 @@ impl PageWriter<'_, '_, '_, '_> {
         } else {
             plain(source, font, Token::Foreground)
         };
-        let words = set(side + 16.0, y + 12.0, column - 32.0, 20.15, font, runs);
-        let lines = if source.is_empty() {
-            0
-        } else {
-            self.setter.lines(&words)
-        };
+        let mut words = set(side + 16.0, y + 12.0, column - 32.0, 20.15, font, runs);
+        words.wraps = !self.code_whole;
+        let measured = (self.setter.measure)(&words);
+        let lines = if source.is_empty() { 0 } else { measured.lines };
         let height = ((lines as f64 * 20.15).ceil() / 20.15).floor().max(1.0) * 20.15;
         let ground = frame(side, y, column, height + 24.0);
         self.setter.mark(
@@ -848,7 +892,19 @@ impl PageWriter<'_, '_, '_, '_> {
             Shown::Always,
             ground,
         );
-        self.layout.codes.push((index, ground));
+        let over = match self.code_whole {
+            true => (measured.widest - words.width).max(0.0).ceil(),
+            false => 0.0,
+        };
+        if over > 0.0 {
+            words.clip = Some(ground);
+        }
+        self.layout.codes.push(CodePlaced {
+            block: index,
+            ground,
+            words: self.setter.marks.len(),
+            over,
+        });
         let bounds = frame(words.x, words.top, words.width, height);
         self.setter
             .mark(Mark::PageWords(words), Shown::Always, bounds);
@@ -886,23 +942,22 @@ impl PageWriter<'_, '_, '_, '_> {
         };
         self.y += 2.0;
         for (row, cells) in rows.iter().enumerate() {
+            let segments: Vec<Vec<Segment>> =
+                cells.iter().map(|cell| inline::parse(cell)).collect();
             // A row is as tall as its longest wrapped cell, so typing in a cell pushes the rows
             // below down instead of overlapping them.
-            let lines = cells
+            let lines = segments
                 .iter()
                 .map(|cell| {
-                    self.setter.lines(&cell_words(
-                        grid,
-                        frame(0.0, 0.0, grid.cell_width, 0.0),
-                        row,
-                        cell,
-                    ))
+                    let anywhere = frame(0.0, 0.0, grid.cell_width, 0.0);
+                    let (runs, _) = cell_runs(cell, row);
+                    self.setter.lines(&cell_words(grid, anywhere, runs))
                 })
                 .max()
                 .unwrap_or(1)
                 .max(1);
             let height = lines as f64 * CELL_LINE + CELL_ROOM;
-            for (place, cell) in cells.iter().enumerate() {
+            for (place, cell) in segments.iter().enumerate() {
                 self.put_table_cell(index, grid, (row, place), height, cell);
             }
             self.y += height;
@@ -911,15 +966,16 @@ impl PageWriter<'_, '_, '_, '_> {
         self.y += 1.0 + self.table_room.1 + 4.0 - 2.0;
     }
 
-    /// Cell (`row`, `place`) of table block `index`, in the `height`-tall row at `y`. The first row
-    /// is the header.
+    /// Cell (`row`, `place`) of table block `index`, in the `height`-tall row at `y`, which
+    /// shows `segments` of its source. The first row is the header. A link in it is pressed
+    /// as a paragraph's is.
     fn put_table_cell(
         &mut self,
         index: usize,
         grid: Grid,
         (row, place): (usize, usize),
         height: f64,
-        cell: &str,
+        segments: &[Segment],
     ) {
         let box_ = frame(
             self.side + place as f64 * grid.cell_width,
@@ -957,8 +1013,14 @@ impl PageWriter<'_, '_, '_, '_> {
             self.setter
                 .mark(fill(edge, 0.0, Token::Border, 1.0), Shown::Always, edge);
         }
+        let (runs, links) = cell_runs(segments, row);
+        let mark = self.setter.marks.len();
+        let links = links
+            .into_iter()
+            .map(|(run, href)| Linked { mark, run, href });
+        self.setter.links.extend(links);
         self.setter
-            .words(cell_words(grid, box_, row, cell), Shown::Resting(slot));
+            .words(cell_words(grid, box_, runs), Shown::Resting(slot));
     }
 
     /// Board media: 6 pt above and below, a frame on the muted background, then the caption field 4

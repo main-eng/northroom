@@ -846,7 +846,7 @@ impl Terminal {
 
     fn wheel(&mut self, event: &ScrollEvent, window: &Window, cx: &mut Context<Self>) {
         if self.conversation.shows() {
-            if self.conversation.wheel(event) {
+            if self.conversation.wheel(self.shown, event) {
                 cx.notify();
             }
             return;

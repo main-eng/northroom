@@ -13,7 +13,7 @@
 
 use super::find;
 use super::hit::{target, Target};
-use super::layout::{copy_button, ends_turn, Laid, LATEST_FAR};
+use super::layout::{copy_button, ends_turn, scroll_code, Laid, LATEST_FAR};
 use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
 use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
@@ -152,6 +152,9 @@ pub struct View {
     open: BTreeSet<usize>,
     /// The steps whose holdings show, by their part.
     shown_steps: BTreeMap<usize, BTreeSet<usize>>,
+    /// How far across its lines each code block scrolled is, by its part and its place among
+    /// the part's code blocks: kept while the part is laid out again.
+    code_across: BTreeMap<(usize, usize), f64>,
     place: Place,
     /// How many parts there were when last shown, and how much the last of them held: a part
     /// the agent is still adding steps to is laid out again when it has grown.
@@ -175,6 +178,7 @@ impl Default for View {
             laid: BTreeMap::new(),
             open: BTreeSet::new(),
             shown_steps: BTreeMap::new(),
+            code_across: BTreeMap::new(),
             place: Place::End,
             seen: (0, 0),
             shown: Shown::default(),
@@ -363,6 +367,26 @@ impl View {
         })
     }
 
+    /// Scrolls code block `code` of part `part` `by` points across its lines (back when
+    /// negative), no further than they reach. True when it moved, and the part's marks are
+    /// to be lent again.
+    pub fn scroll_code(&mut self, part: usize, code: usize, by: f64) -> bool {
+        let Some(laid) = self.laid.get_mut(&part) else {
+            return false;
+        };
+        let Some(over) = laid.codes.get(code).map(|found| found.over) else {
+            return false;
+        };
+        let was = self.code_across.get(&(part, code)).copied().unwrap_or(0.0);
+        let across = (was + by).clamp(0.0, over);
+        if across == was {
+            return false;
+        }
+        scroll_code(laid, code, (was, across));
+        self.code_across.insert((part, code), across);
+        true
+    }
+
     /// The source of code block `code` of part `part`, while the part is laid out.
     pub fn code_source(&self, part: usize, code: usize) -> Option<&str> {
         let code = self.laid.get(&part)?.codes.get(code)?;
@@ -424,6 +448,7 @@ impl View {
             self.open.insert(part);
         }
         self.selected = None;
+        self.unscroll(part);
         self.forget(part);
     }
 
@@ -435,6 +460,7 @@ impl View {
             shown.insert(step);
         }
         self.selected = None;
+        self.unscroll(part);
         self.forget(part);
     }
 
@@ -562,6 +588,12 @@ impl View {
         })
     }
 
+    /// Its code blocks are others once part `part`'s steps show otherwise: none is scrolled.
+    fn unscroll(&mut self, part: usize) {
+        self.code_across
+            .retain(|&(scrolled, _), _| scrolled != part);
+    }
+
     /// Has part `part` laid out again when it is next in view: it is another than it was.
     pub fn forget(&mut self, part: usize) {
         if let Some(height) = self.heights.get_mut(part).and_then(Option::take) {
@@ -581,6 +613,7 @@ impl View {
         if anew {
             self.open.clear();
             self.shown_steps.clear();
+            self.code_across.clear();
             self.selected = None;
             self.place = Place::End;
             if let Some(finding) = &mut self.finding {
@@ -608,7 +641,13 @@ impl View {
         if let (Some(height), true) = (self.heights[part], self.laid.contains_key(&part)) {
             return height;
         }
-        let laid = (showing.lay)(part, &showing.parts[part], self.unfolded(part));
+        let mut laid = (showing.lay)(part, &showing.parts[part], self.unfolded(part));
+        // Its code blocks are scrolled as they were, as far as their lines still reach.
+        for (&(_, code), across) in self.code_across.range_mut((part, 0)..=(part, usize::MAX)) {
+            let over = laid.codes.get(code).map_or(0.0, |found| found.over);
+            *across = across.min(over);
+            scroll_code(&mut laid, code, (0.0, *across));
+        }
         let height = laid.height + self.above(part);
         let group = &mut self.groups[part / GROUP];
         match self.heights[part].replace(height) {
@@ -1105,6 +1144,37 @@ mod tests {
             Some((1, Target::Steps))
         );
         assert_eq!(view.target(&said, 590.0, 14.0), None);
+    }
+
+    #[test]
+    fn a_code_block_scrolled_across_stays_so_when_it_is_laid_out_again() {
+        let wide = format!("```\n{}\n```", "x".repeat(200));
+        let parts = vec![Part::Said { text: wide }];
+        let mut lay = drawn(300.0);
+        let mut view = View::default();
+        view.show(&parts, (300.0, 400.0), 0.0, &mut lay);
+        let over = view.laid(0).expect("laid out").codes[0].over;
+        let x = |view: &View| match &view.laid(0).expect("laid out").marks
+            [view.laid(0).expect("laid out").codes[0].words]
+            .0
+        {
+            Mark::PageWords(words) => words.x,
+            _ => panic!("a code block's words"),
+        };
+        let at_rest = x(&view);
+        // Scrolled back from its start, it does not move; across, it does, no further than
+        // its lines reach.
+        assert!(!view.scroll_code(0, 0, -10.0));
+        assert!(view.scroll_code(0, 0, 40.0));
+        assert_eq!(x(&view), at_rest - 40.0);
+        assert!(view.scroll_code(0, 0, over * 2.0));
+        assert_eq!(x(&view), at_rest - over);
+        assert!(!view.scroll_code(0, 0, 1.0), "at its end");
+        assert!(!view.scroll_code(0, 1, 1.0), "no such block");
+        // Laid out again, it is where it was.
+        view.forget(0);
+        view.show(&parts, (300.0, 400.0), 0.0, &mut lay);
+        assert_eq!(x(&view), at_rest - over);
     }
 
     #[test]

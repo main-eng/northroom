@@ -5,7 +5,9 @@
 //! until it is stopped. `todo` has it keep a list of what it does, `think` has it think
 //! first, `full` has it say its context is nearly full, `title` has it name the
 //! conversation, and `code` has it say first an answer longer than a window, with a code
-//! block a step. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
+//! block a step. `render` has it first read a long log, a step that holds hundreds of lines,
+//! and say a table whose cells hold Markdown and a diagram drawn in text wider than a
+//! window's column. Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is
 //! signed in to, the one way it has.
 
 use serde_json::{json, Value};
@@ -263,6 +265,24 @@ fn said_first(said: &str) {
     if said.contains("full") {
         update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
     }
+    if said.contains("render") {
+        let log: String = (1..=400)
+            .map(|line| {
+                format!(
+                    "{line}\t12:{:02}:{:02} worker {line} took {} ms\n",
+                    line / 60,
+                    line % 60,
+                    line * 7 % 900
+                )
+            })
+            .collect();
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t9",
+            "title": "Read server.log", "kind": "read", "status": "completed",
+            "rawInput": { "file_path": "/work/server.log" },
+            "content": [{ "type": "content", "content": { "type": "text",
+                "text": format!("```\n{log}```") } }] }));
+        words(RENDERED);
+    }
     if said.contains("code") {
         // An answer longer than a window, with a code block a step: one to select across while
         // it scrolls, and blocks to copy.
@@ -274,6 +294,23 @@ fn said_first(said: &str) {
         }
     }
 }
+
+/// What `render` has the stand-in say: Markdown marks inside a table's cells, and a diagram
+/// in a code block whose lines are wider than a conversation's column.
+const RENDERED: &str = "Here is how the request travels.
+
+| Area | Rows | Status |
+|---|---|---|
+| **Total** | **1,585** | `done` |
+| Devices | 236 | *checked* on [the web](https://example.com) |
+
+```text
+┌────────────┐     ┌────────────┐     ┌────────────┐     ┌────────────┐     ┌────────────┐
+│  Browser   │ ──▶ │   Worker   │ ──▶ │  Database  │ ──▶ │   Queue    │ ──▶ │   Mailer   │
+└────────────┘     └────────────┘     └────────────┘     └────────────┘     └────────────┘
+```
+
+";
 
 /// Two questions as Claude's adapter asks them: one answered with one of its choices, one
 /// with any of them, and beside each a field for the person's own words.

@@ -44,6 +44,51 @@ struct Face {
     /// Ascent and descent in ems, rounded to 16.16 as Core Text reports them.
     ascent: f64,
     descent: f64,
+    /// The characters it has glyphs for.
+    covered: Covered,
+}
+
+/// The characters a face has glyphs for (`has`), read once from its `cmap`: those of the
+/// Basic Multilingual Plane a bit each, the others in order. It is asked of every letter that
+/// is set, where opening the face's tables again each time took half the time of setting it.
+struct Covered {
+    plane: Vec<u64>,
+    beyond: Vec<u32>,
+}
+
+impl Covered {
+    fn of(font: &FontRef) -> Self {
+        let cmap = font.cmap().expect("a face's cmap");
+        // Every character a subtable lists, and the first 256 for a table that lists none.
+        let mut listed: Vec<u32> = (0..=255).collect();
+        for record in cmap.encoding_records() {
+            if let Ok(subtable) = record.subtable(cmap.offset_data()) {
+                listed.extend(subtable.iter().map(|(character, _)| character));
+            }
+        }
+        listed.sort_unstable();
+        listed.dedup();
+        let mut plane = vec![0_u64; 0x10000 / 64];
+        let mut beyond = Vec::new();
+        for character in listed {
+            if cmap.map_codepoint(character).is_none() {
+                continue;
+            }
+            match plane.get_mut(character as usize / 64) {
+                Some(bits) => *bits |= 1 << (character % 64),
+                None => beyond.push(character),
+            }
+        }
+        Self { plane, beyond }
+    }
+
+    fn has(&self, character: char) -> bool {
+        let character = u32::from(character);
+        match self.plane.get(character as usize / 64) {
+            Some(bits) => bits >> (character % 64) & 1 == 1,
+            None => self.beyond.binary_search(&character).is_ok(),
+        }
+    }
 }
 
 impl Face {
@@ -59,6 +104,7 @@ impl Face {
             ems(-hhea.descender().to_i16()),
         );
         let data = ShaperData::new(&font);
+        let covered = Covered::of(&font);
         Self {
             file,
             data,
@@ -66,6 +112,7 @@ impl Face {
             fixed_pitch,
             ascent,
             descent,
+            covered,
         }
     }
 
@@ -355,11 +402,7 @@ fn shaped(text: &str, font: Font) -> (GlyphBuffer, f64) {
 
 /// Whether a face has a glyph for `character`.
 fn has(face: &Face, character: char) -> bool {
-    face.font()
-        .cmap()
-        .expect("a face's cmap")
-        .map_codepoint(character)
-        .is_some()
+    face.covered.has(character)
 }
 
 /// Sets `text` on one line in `font`, returning each glyph and its position from 0. Line ends
@@ -574,6 +617,24 @@ pub fn strike(font: Font, scale: f64) -> Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_face_covers_is_what_its_cmap_maps() {
+        for font in [Font::sans(13.0, Font::REGULAR), Font::mono(13.0)] {
+            let face = face(font);
+            let cmap = face.font().cmap().expect("a face's cmap");
+            let mut covered = 0;
+            for code in (0..0x3_0000).chain([0x10_FFFF]) {
+                let Some(character) = char::from_u32(code) else {
+                    continue;
+                };
+                let mapped = cmap.map_codepoint(character).is_some();
+                assert_eq!(has(face, character), mapped, "U+{code:04X}");
+                covered += usize::from(mapped);
+            }
+            assert!(covered > 200, "{covered} characters");
+        }
+    }
 
     /// Widths Core Text gives (`scripts/text-widths-check.sh` holds every case to it).
     #[test]

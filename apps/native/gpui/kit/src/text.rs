@@ -17,7 +17,10 @@ use northroom_core::text::typeface::{self, Placed, Rule};
 use northroom_core::text::typeset::{self, Stretch};
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 static TEXT_SYSTEM: OnceLock<Arc<TextSystem>> = OnceLock::new();
@@ -363,8 +366,20 @@ pub(crate) fn paint_glyphs(
     baseline: f32,
 ) {
     let font_id = window.text_system().resolve_font(&face.font());
+    // A glyph wholly outside what shows is not drawn: a line kept whole can run far past it.
+    let shows = window.content_mask().bounds;
+    let (from, to) = (
+        f32::from(shows.left()) - GLYPH_REACH,
+        f32::from(shows.right()) + GLYPH_REACH,
+    );
     for (index, placed) in glyphs.iter().enumerate() {
         let left = x + placed.x as f32;
+        if left > to {
+            break;
+        }
+        if left + (placed.advance as f32) < from {
+            continue;
+        }
         match placed.glyph {
             Some(glyph) => {
                 let origin = point(
@@ -572,6 +587,68 @@ pub fn set(runs: &[Run], width: f32, wraps: bool) -> Vec<SetLine> {
         .collect()
 }
 
+/// How many glyphs of set lines are kept from one frame to the next before the older half is let
+/// go (`kept_set`): many screens of text, and the longest a step holds many times over, in a few
+/// tens of megabytes at most.
+const KEPT_GLYPHS: usize = 1 << 18;
+
+/// Lines set to be drawn, kept from frame to frame: text is drawn every frame, mostly as it was,
+/// and setting a long answer or a tool's output again each time took longer than a frame has.
+/// Two generations, as GPUI keeps its line layouts: lines asked for again move to the newer, and
+/// once the newer holds `KEPT_GLYPHS` glyphs the older is let go and the newer takes its place.
+#[derive(Default)]
+struct KeptSet {
+    newer: HashMap<u64, Rc<Vec<SetLine>>>,
+    older: HashMap<u64, Rc<Vec<SetLine>>>,
+    glyphs: usize,
+}
+
+thread_local! {
+    static KEPT_SET: RefCell<KeptSet> = RefCell::new(KeptSet::default());
+}
+
+/// What decides how `runs` are set `width` wide (`set`): their words, faces, gaps and tracking.
+/// Their colours do not.
+fn setting(runs: &[Run], width: f32, wraps: bool) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (width.to_bits(), wraps, runs.len()).hash(&mut hasher);
+    for run in runs {
+        let face = run.face;
+        run.text.hash(&mut hasher);
+        (face.size.to_bits(), face.weight.to_bits()).hash(&mut hasher);
+        (face.mono, face.tabular, face.slanted).hash(&mut hasher);
+        (run.space.to_bits(), run.tracking.to_bits()).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// `runs` set into lines `width` wide (`set`), as they were set when they were last drawn so.
+pub fn kept_set(runs: &[Run], width: f32, wraps: bool) -> Rc<Vec<SetLine>> {
+    let key = setting(runs, width, wraps);
+    KEPT_SET.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if let Some(lines) = kept.newer.get(&key) {
+            return lines.clone();
+        }
+        let lines = kept
+            .older
+            .remove(&key)
+            .unwrap_or_else(|| Rc::new(set(runs, width, wraps)));
+        let glyphs: usize = lines
+            .iter()
+            .flat_map(|line| &line.pieces)
+            .map(|piece| piece.glyphs.len() + 1)
+            .sum();
+        if kept.glyphs + glyphs > KEPT_GLYPHS {
+            kept.older = std::mem::take(&mut kept.newer);
+            kept.glyphs = 0;
+        }
+        kept.glyphs += glyphs;
+        kept.newer.insert(key, lines.clone());
+        lines
+    })
+}
+
 /// The runs in a core text description, with tabs as the requested number of spaces or at Core
 /// Text's stops.
 pub fn runs_of(words: &NrCardWords, colors: bool) -> Vec<Run> {
@@ -637,7 +714,7 @@ pub fn draw_word_lines(
     setting: Setting,
     clip: Option<Bounds<Pixels>>,
 ) -> usize {
-    let lines = set(runs, width, wraps);
+    let lines = kept_set(runs, width, wraps);
     draw_set_lines(
         window,
         cx,
@@ -674,7 +751,20 @@ pub fn draw_set_lines(
             as f32;
     let clip = clip.map(|bounds| ContentMask { bounds });
     window.with_content_mask(clip, |window| {
-        for (index, line) in lines.iter().enumerate() {
+        // Only the lines that show are drawn, with one either side for ink past a line's room:
+        // a tool's output can be thousands of lines, of which a window shows a few dozen.
+        let shows = window.content_mask().bounds;
+        let (first, last) = if line_height > 0.0 {
+            let from = (f32::from(shows.top()) - top) / line_height;
+            let to = (f32::from(shows.bottom()) - top) / line_height;
+            (
+                (from.floor() - 1.0).max(0.0) as usize,
+                (to.ceil() + 1.0).max(0.0) as usize,
+            )
+        } else {
+            (0, lines.len())
+        };
+        for (index, line) in lines.iter().enumerate().take(last).skip(first) {
             let line_top = top + index as f32 * line_height;
             let baseline = match setting {
                 Setting::Browser => browser_baseline(line_top, line_height, ascent, descent, scale),

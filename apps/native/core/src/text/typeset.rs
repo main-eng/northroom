@@ -300,12 +300,15 @@ impl Placing {
         }
     }
 
-    /// Where the line from byte `start`, `limit` wide, ends among `breaks`.
+    /// Where the line from byte `start`, `limit` wide, ends among `breaks`, which are in order.
+    /// Only the breaks after `start` are looked at, so a text of many lines is set in time
+    /// that grows with its length and not with its length's square.
     fn line_end(&self, breaks: &[(usize, bool)], start: usize, limit: f64) -> usize {
         let joined = self.joined.as_str();
-        let must = breaks
+        let after = breaks.partition_point(|&(at, _)| at <= start);
+        let must = breaks[after..]
             .iter()
-            .find(|&&(at, must)| at > start && must)
+            .find(|&&(_, must)| must)
             .map_or(joined.len(), |&(at, _)| at);
         let base = self.line_base(start);
         // The first character that overruns the width.
@@ -327,13 +330,11 @@ impl Placing {
 }
 
 /// Where a line from byte `start` ends when the character at `at` overruns: the last allowed
-/// break up to it.
+/// break up to it, found by halving `breaks`, which are in order.
 fn break_before(joined: &str, breaks: &[(usize, bool)], start: usize, at: usize) -> usize {
-    if let Some(&(place, _)) = breaks
-        .iter()
-        .rev()
-        .find(|&&(place, _)| place > start && place <= at)
-    {
+    let up_to = breaks.partition_point(|&(place, _)| place <= at);
+    let last = up_to.checked_sub(1).map(|last| breaks[last].0);
+    if let Some(place) = last.filter(|&place| place > start) {
         return place;
     }
     // No word fits: take as many characters as fit, at least one.
@@ -527,6 +528,28 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_long_text_breaks_each_of_its_paragraphs_as_that_paragraph_alone() {
+        let font = Font::sans(15.0, Font::REGULAR);
+        let paragraph = "Words that wrap across a narrow column, a well-known \"quote\" and \
+                         $(cost) too, then a long unbroken_identifier_that_will_not_fit_whole.";
+        let alone = [words(paragraph, font)];
+        let one = texts(&set(&alone, 140.0, true, 0), &alone);
+        let long = vec![paragraph; 60].join("\n");
+        let all = [words(&long, font)];
+        let lines = texts(&set(&all, 140.0, true, 0), &all);
+        assert!(one.len() > 3, "{one:?}");
+        assert_eq!(lines.len(), one.len() * 60);
+        for (at, chunk) in lines.chunks(one.len()).enumerate() {
+            let line_end = usize::from(at + 1 < 60);
+            let mut expected = one.clone();
+            if line_end == 1 {
+                expected.last_mut().expect("a line").push('\n');
+            }
+            assert_eq!(chunk, expected.as_slice(), "paragraph {at}");
+        }
     }
 
     #[test]

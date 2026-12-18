@@ -36,7 +36,7 @@
 use crate::screens::page::marks;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
-    MouseDownEvent, Pixels, Point, ScrollEvent, Window, point, px, size,
+    MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
@@ -50,6 +50,7 @@ use northroom_core::dictation::ffi::{
 };
 use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
+use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, Latest, Listed, Message, PartShown,
     Pressed, Sends, conversation_answer, conversation_attach, conversation_attach_picture,
@@ -60,8 +61,8 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_find_next, conversation_keep_draft, conversation_latest, conversation_message,
     conversation_message_asks, conversation_picks_files, conversation_picks_files_with,
     conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
-    conversation_refer, conversation_released, conversation_say, conversation_select_all,
-    conversation_shown, conversation_stop, conversation_to_latest,
+    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
+    conversation_select_all, conversation_shown, conversation_stop, conversation_to_latest,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -545,8 +546,22 @@ impl Shown {
         }
     }
 
-    /// A wheel or trackpad event over the conversation. True when it scrolled.
-    pub fn wheel(&mut self, event: &ScrollEvent) -> bool {
+    /// A wheel or trackpad event over the conversation of terminal `number`. True when it
+    /// scrolled. A move more across than down, over a code block whose lines reach past it,
+    /// scrolls the block's lines across (`conversation_scroll_code`), as a browser scrolls a
+    /// `<pre>`; anything else scrolls the conversation.
+    pub fn wheel(&mut self, number: u64, event: &ScrollEvent) -> bool {
+        let (across, down) = match event.delta {
+            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
+            ScrollDelta::Lines(delta) => {
+                let click = WHEEL_CLICK_POINTS as f32;
+                (delta.x * click, delta.y * click)
+            }
+        };
+        if across.abs() > down.abs() {
+            let (x, y) = within(event.position, self.room);
+            return conversation_scroll_code(number, x, y, -f64::from(across));
+        }
         self.scroller.wheel(event, now())
     }
 

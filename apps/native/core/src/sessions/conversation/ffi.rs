@@ -662,6 +662,18 @@ pub fn conversation_edge_scroll(y: f64, height: f64, seconds: f64) -> f64 {
     super::view::edge_scroll(y, height, seconds)
 }
 
+/// A wheel or a trackpad moved `by` points across at (`x`, `y`) of the conversation terminal
+/// `number` shows, from the view's top left corner: the code block there scrolls across its
+/// lines, as far as they reach past it (`View::scroll_code`). True when it moved, and the
+/// conversation is drawn again; false leaves the move to the conversation.
+pub fn conversation_scroll_code(number: u64, x: f64, y: f64, by: f64) -> bool {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        shown.scroll_code(x - left, y, by)
+    })
+    .unwrap_or(false)
+}
+
 /// A button that copies, shown while the pointer is on what it copies: a code block's, in the
 /// block's corner, and an answer's, under the last the agent said in its turn.
 pub struct CopyButton {

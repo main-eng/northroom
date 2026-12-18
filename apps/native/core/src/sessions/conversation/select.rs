@@ -350,9 +350,11 @@ pub fn marked_with(part: usize, laid: &Laid, marked: &[(Selected, Ink)]) -> Vec<
     for (drawn, (mark, frame)) in laid.marks.iter().enumerate() {
         let words = read.iter().position(|at| *at == drawn);
         if let (Some(at), Some(set)) = (words, set_of(mark)) {
+            let clip = clip_of(mark);
             for (selected, ink) in marked {
                 let bytes = selected.of_mark(part, at, set.text.len());
-                for frame in set.frames(&bytes) {
+                let frames = set.frames(&bytes).into_iter();
+                for frame in frames.filter_map(|frame| clipped(frame, clip)) {
                     let fill = Mark::Fill {
                         frame,
                         radius: 0.0,
@@ -365,6 +367,32 @@ pub fn marked_with(part: usize, laid: &Laid, marked: &[(Selected, Ink)]) -> Vec<
         marks.push((mark.clone(), *frame));
     }
     marks
+}
+
+/// Where `mark`'s letters are drawn at all: letters scrolled out of a code block are marked no
+/// more than they are drawn.
+fn clip_of(mark: &Mark) -> Option<Frame> {
+    match mark {
+        Mark::Words(words) | Mark::PageWords(words) => words.clip,
+        _ => None,
+    }
+}
+
+/// The part of `frame` inside `clip`, or all of it with none; nothing when none of it is.
+fn clipped(frame: Frame, clip: Option<Frame>) -> Option<Frame> {
+    let Some(clip) = clip else {
+        return Some(frame);
+    };
+    let left = frame.x.max(clip.x);
+    let right = (frame.x + frame.width).min(clip.x + clip.width);
+    let top = frame.y.max(clip.y);
+    let bottom = (frame.y + frame.height).min(clip.y + clip.height);
+    (left < right && top < bottom).then_some(Frame {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    })
 }
 
 /// The words of each of `laid`'s marks of words, in the order they are read: a place's `mark`

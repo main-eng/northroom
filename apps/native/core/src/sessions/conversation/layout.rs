@@ -81,6 +81,13 @@ const OFF_PRESS: f64 = 26.0;
 const COPY: f64 = 24.0;
 const COPY_IN: f64 = 6.0;
 const COPY_MARK: f64 = 14.0;
+/// The bar along the bottom of a code block whose lines reach past it, which shows how far
+/// across them it is scrolled: how tall its knob is, how far that is from the block's bottom
+/// and either side, and the least it is wide.
+const KNOB: f64 = 4.0;
+const KNOB_UNDER: f64 = 4.0;
+const KNOB_SIDE: f64 = 8.0;
+const KNOB_LEAST: f64 = 24.0;
 /// Under what the agent said last in a turn, the row that holds the button copying the whole
 /// answer: the button is `COPY` square at the row's left, and this much room is under it.
 const ANSWER_UNDER: f64 = 8.0;
@@ -112,11 +119,61 @@ pub struct Laid {
 }
 
 /// A code block in a part: its ground, from the part's corner, and its source as written,
-/// which the button in the ground's corner copies (`copy_button`).
+/// which the button in the ground's corner copies (`copy_button`). Its lines are kept whole, as
+/// a diagram drawn in text needs them: `over` is how far the longest reaches past the block,
+/// which it scrolls across that far (`View::scroll_code`), with `words` the mark that draws them
+/// and `knob` the mark of the bar that shows how far it is (`code_knob`), by their places in
+/// `Laid::marks`. `over` is 0 and there is no knob when every line fits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     pub ground: Frame,
     pub source: String,
+    pub words: usize,
+    pub over: f64,
+    pub knob: Option<usize>,
+}
+
+/// Where the knob of the bar along the bottom of a code block on `ground` is, its lines
+/// reaching `over` past the block and scrolled `across` of that.
+pub fn code_knob(ground: Frame, over: f64, across: f64) -> Frame {
+    let track = ground.width - KNOB_SIDE * 2.0;
+    let wide = (track * ground.width / (ground.width + over)).clamp(KNOB_LEAST.min(track), track);
+    let along = if over > 0.0 { across / over } else { 0.0 };
+    frame(
+        ground.x + KNOB_SIDE + (track - wide) * along.clamp(0.0, 1.0),
+        ground.y + ground.height - KNOB_UNDER - KNOB,
+        wide,
+        KNOB,
+    )
+}
+
+/// The knob's mark at `knob`.
+fn knob_mark(knob: Frame) -> (Mark, Frame) {
+    let mark = Mark::Fill {
+        frame: knob,
+        radius: KNOB / 2.0,
+        ink: Ink {
+            paint: Token::MutedForeground.into(),
+            opacity: 0.5,
+        },
+    };
+    (mark, knob)
+}
+
+/// Scrolls code block `code` of `laid` from `was` to `across` along its lines: its words and
+/// its knob move, and nothing else is laid out again.
+pub fn scroll_code(laid: &mut Laid, code: usize, (was, across): (f64, f64)) {
+    let Some(found) = laid.codes.get(code) else {
+        return;
+    };
+    let (words, knob, ground, over) = (found.words, found.knob, found.ground, found.over);
+    if let Some((Mark::PageWords(set), bounds)) = laid.marks.get_mut(words) {
+        set.x -= across - was;
+        bounds.x -= across - was;
+    }
+    if let Some(slot) = knob.and_then(|knob| laid.marks.get_mut(knob)) {
+        *slot = knob_mark(code_knob(ground, over, across));
+    }
 }
 
 /// The square of the button that copies the code block on `ground`, in its top right corner.
@@ -296,9 +353,12 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
 /// What the agent said: its Markdown as blocks, across the column. The last it said in a turn
 /// has the row under it with the button that copies the `answer`.
 fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
-    let (layout, codes) = markdown(text, (0.0, 0.0), width, language, measure);
-    let words = layout.height;
-    let (marks, links) = at_rest(layout);
+    let Drawn {
+        marks,
+        links,
+        codes,
+        end: words,
+    } = markdown(text, (0.0, 0.0), width, language, measure);
     let (answer, height) = match answer {
         true => (
             Some(frame(0.0, words, COPY, COPY)),
@@ -316,15 +376,25 @@ fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut 
     }
 }
 
+/// Markdown laid out as it is drawn at rest: its marks, its links among them, its code blocks,
+/// and where its last block ends.
+struct Drawn {
+    marks: Vec<(Mark, Frame)>,
+    links: Vec<Linked>,
+    codes: Vec<Code>,
+    end: f64,
+}
+
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
-/// with `side` kept clear at either side of them; and its code blocks.
+/// with `side` kept clear at either side of them. A code block whose lines reach past it has
+/// the knob of the bar that scrolls them, drawn last.
 fn markdown(
     text: &str,
     (side, top): (f64, f64),
     width: f64,
     language: &str,
     measure: &mut Measure,
-) -> (Layout, Vec<Code>) {
+) -> Drawn {
     let mut blocks = 0_u32;
     let page = Page::shown(text, &mut || {
         blocks += 1;
@@ -352,21 +422,40 @@ fn markdown(
             drawn: false,
         },
     );
-    let codes = layout
-        .codes
-        .iter()
-        .filter_map(|(block, ground)| {
-            let source = match &page.blocks.get(*block)?.kind {
-                BlockKind::Code { text, .. } | BlockKind::Html { text } => text.clone(),
-                _ => return None,
-            };
-            Some(Code {
-                ground: *ground,
-                source,
-            })
-        })
-        .collect();
-    (layout, codes)
+    let placed = layout.codes.clone();
+    let end = layout.height;
+    let AtRest {
+        mut marks,
+        links,
+        places,
+    } = at_rest(layout);
+    let mut codes = Vec::with_capacity(placed.len());
+    for code in placed {
+        let source = match page.blocks.get(code.block).map(|block| &block.kind) {
+            Some(BlockKind::Code { text, .. } | BlockKind::Html { text }) => text.clone(),
+            _ => continue,
+        };
+        let Some(words) = places.get(code.words).copied().flatten() else {
+            continue;
+        };
+        let knob = (code.over > 0.0).then(|| {
+            marks.push(knob_mark(code_knob(code.ground, code.over, 0.0)));
+            marks.len() - 1
+        });
+        codes.push(Code {
+            ground: code.ground,
+            source,
+            words,
+            over: code.over,
+            knob,
+        });
+    }
+    Drawn {
+        marks,
+        links,
+        codes,
+        end,
+    }
 }
 
 /// What stands for the picture that is segment `segment` of `page`'s block `block`: its alt
@@ -383,9 +472,16 @@ fn image_words(page: &Page, block: usize, segment: usize) -> String {
     }
 }
 
-/// The marks of `layout` a page draws while nothing in it is typed in, with its links by their
-/// places among those.
-fn at_rest(layout: Layout) -> (Vec<(Mark, Frame)>, Vec<Linked>) {
+/// The marks a page draws while nothing in it is typed in (`at_rest`), its links by their places
+/// among those, and the place among those of each of the layout's marks that is one.
+struct AtRest {
+    marks: Vec<(Mark, Frame)>,
+    links: Vec<Linked>,
+    places: Vec<Option<usize>>,
+}
+
+/// The marks of `layout` a page draws while nothing in it is typed in.
+fn at_rest(layout: Layout) -> AtRest {
     let mut marks = Vec::with_capacity(layout.marks.len());
     let mut places = Vec::with_capacity(layout.marks.len());
     for (mark, shown, bounds) in layout.marks {
@@ -405,7 +501,11 @@ fn at_rest(layout: Layout) -> (Vec<(Mark, Frame)>, Vec<Linked>) {
             })
         })
         .collect();
-    (marks, links)
+    AtRest {
+        marks,
+        links,
+        places,
+    }
 }
 
 /// A step's line, its corner at (`x`, `top`). One too long for its `width` is cut.
@@ -458,10 +558,16 @@ fn did(
         top += line;
         if let Some(Some(held)) = holds {
             let under = (HELD_SIDE, top + HELD_OVER);
-            let (layout, held_codes) = markdown(held, under, width, language, measure);
-            top = layout.height + HELD_UNDER;
-            marks.extend(at_rest(layout).0);
-            codes.extend(held_codes);
+            let drawn = markdown(held, under, width, language, measure);
+            top = drawn.end + HELD_UNDER;
+            // Its marks follow those before them: a code block's places move on with them.
+            let before = marks.len();
+            codes.extend(drawn.codes.into_iter().map(|code| Code {
+                words: code.words + before,
+                knob: code.knob.map(|knob| knob + before),
+                ..code
+            }));
+            marks.extend(drawn.marks);
         }
     }
     Laid {
@@ -1027,6 +1133,78 @@ mod tests {
             text: "```\nnot code\n```".to_owned(),
         };
         assert!(laid(&asked, false).codes.is_empty());
+    }
+
+    #[test]
+    fn a_diagram_in_a_code_block_keeps_its_lines_whole_and_scrolls_across_them() {
+        let wide = format!("+{}+", "-".repeat(120));
+        let text = format!("```\n{wide}\n| a box |\n```\n\n```\nshort\n```");
+        let mut said = laid(&Part::Said { text }, false);
+        let (diagram, short) = (said.codes[0].clone(), said.codes[1].clone());
+        let words = |said: &Laid, code: &Code| match &said.marks[code.words].0 {
+            Mark::PageWords(words) => words.clone(),
+            _ => panic!("a code block's words"),
+        };
+        // Its two lines stay two lines, cut at its ground, the longest reaching past it.
+        let drawn = words(&said, &diagram);
+        assert!(!drawn.wraps);
+        assert_eq!(drawn.clip, Some(diagram.ground));
+        assert!((diagram.ground.height - (2.0 * 20.15 + 24.0)).abs() < 1e-9);
+        assert!(diagram.over > 0.0);
+        // The bar along its bottom starts at its left, under its last line.
+        let knob = |said: &Laid| match said.marks[diagram.knob.expect("a knob")].0 {
+            Mark::Fill { frame, .. } => frame,
+            _ => panic!("the knob is a fill"),
+        };
+        let ground = diagram.ground;
+        assert_eq!(knob(&said).x, ground.x + KNOB_SIDE);
+        assert!(knob(&said).y > drawn.top + 2.0 * 20.15);
+        assert!(knob(&said).y + KNOB <= ground.y + ground.height - KNOB_UNDER + 1e-9);
+        // One that fits is neither cut nor scrolled.
+        assert_eq!((short.over, short.knob), (0.0, None));
+        assert_eq!(words(&said, &short).clip, None);
+        // Scrolled to its end, its words move left by as far as they reach, and the knob
+        // ends at the bar's right.
+        scroll_code(&mut said, 0, (0.0, diagram.over));
+        assert_eq!(words(&said, &diagram).x, drawn.x - diagram.over);
+        let end = knob(&said);
+        assert!((end.x + end.width - (ground.x + ground.width - KNOB_SIDE)).abs() < 1e-9);
+        assert_eq!(words(&said, &short).x, drawn.x, "the other block stays");
+    }
+
+    #[test]
+    fn a_table_cell_shows_its_markdown_and_not_its_marks() {
+        let said = laid(
+            &Part::Said {
+                text: "| Name | Rows |\n|---|---|\n| **Total** | `1,585` and [more](https://x.example) |\n"
+                    .to_owned(),
+            },
+            false,
+        );
+        let runs: Vec<(&str, f64, bool)> = words_of(&said)
+            .into_iter()
+            .flat_map(|words| &words.runs)
+            .filter_map(|run| match run {
+                Run::Words { text, style } => {
+                    Some((text.as_str(), style.font.weight, style.font.mono))
+                }
+                Run::Space { .. } => None,
+            })
+            .collect();
+        assert!(runs.contains(&("Total", Font::SEMIBOLD, false)), "{runs:?}");
+        assert!(runs.iter().any(|(text, _, mono)| *text == "1,585" && *mono));
+        assert!(runs.iter().all(|(text, _, _)| !text.contains("**")));
+        assert!(runs.iter().all(|(text, _, _)| !text.contains('`')));
+        // Its link is pressed as a paragraph's is.
+        assert_eq!(said.links.len(), 1);
+        assert_eq!(said.links[0].href, "https://x.example");
+        let (Mark::PageWords(linked), _) = &said.marks[said.links[0].mark] else {
+            panic!("a link's mark is words")
+        };
+        let Run::Words { text, .. } = &linked.runs[said.links[0].run] else {
+            panic!("a link's run is words")
+        };
+        assert_eq!(text, "more");
     }
 
     #[test]
