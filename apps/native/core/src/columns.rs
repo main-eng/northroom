@@ -982,12 +982,24 @@ impl Columns {
     /// in the tree. A file shows in the tab that already shows it, else in a new tab beside the
     /// active one, so the tab in use is left as it was; that tab becomes the one in use, or
     /// waits beside it, as `opening` says. Refused, with no tab added, when `go_to_path`
-    /// refuses it.
+    /// refuses it. An open that waits leaves what is selected in the tree as the person left
+    /// it, so a key such as ⌘⌫ acts on what they chose and not on what another program opened.
     pub fn open_from_outside(
         &mut self,
         path: &std::path::Path,
         opening: Opening,
     ) -> DriveResult<()> {
+        let chosen = self.chosen.clone();
+        let opened = self.open_outside(path, opening);
+        if opening == Opening::Behind {
+            self.chosen = chosen;
+            self.revision += 1;
+        }
+        opened
+    }
+
+    /// Opens `path` as `open_from_outside` says, choosing in the tree what it opens.
+    fn open_outside(&mut self, path: &std::path::Path, opening: Opening) -> DriveResult<()> {
         if path.is_dir() {
             return self.go_to_path(path);
         }
@@ -2874,6 +2886,34 @@ mod tests {
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*session)
         );
+    }
+
+    #[test]
+    fn an_open_that_waits_leaves_what_the_person_selected_in_the_tree() {
+        let (root, _metadata, mut columns) = columns();
+        columns.start_terminal("en").expect("started");
+        listed(&mut columns);
+        press(&mut columns, "Films");
+        let films = vec![id_of(&mut columns, "Films")];
+        assert_eq!(columns.selected_ids(), films);
+        // A file and a folder another program opens behind leave the folder selected, so ⌘⌫
+        // would trash what the person chose.
+        columns
+            .open_from_outside(&root.path().join("AGENTS.md"), Opening::Behind)
+            .expect("a file");
+        listed(&mut columns);
+        assert_eq!(columns.selected_ids(), films);
+        columns
+            .open_from_outside(&root.path().join("Films/Shots"), Opening::Behind)
+            .expect("a folder");
+        listed(&mut columns);
+        assert_eq!(columns.selected_ids(), films);
+        // One in front is what the person asked for: its row is selected.
+        columns
+            .open_from_outside(&root.path().join("AGENTS.md"), Opening::Front)
+            .expect("in front");
+        listed(&mut columns);
+        assert_eq!(columns.selected_ids(), [id_of(&mut columns, "AGENTS")]);
     }
 
     #[test]

@@ -1456,9 +1456,20 @@ pub extern "C" fn nr_window_went_back() {
 }
 
 /// Opens the copy of another computer's file at `path` in the drive, now that it is whole
-/// (`remote::app::fetch_far`). In front: the person asked for it with a press on its row.
+/// (`remote::app::fetch_far`). In front, since the person asked for it with a press on its
+/// row, unless they have since begun saying something to a session: by voice, or in the
+/// message box of the one that has the keys, holding words not yet said. The fetch ends in its
+/// own time, and showing the file then would take the box from them, and stop the microphone,
+/// mid-sentence; it waits beside, marked.
 pub(crate) fn open_fetched(path: &std::path::Path) {
-    let _ = file_operation(|columns| columns.open_from_outside(path, Opening::Front));
+    let speaking = crate::dictation::ffi::is_busy();
+    let draft = crate::sessions::conversation::ffi::conversation_draft(front_terminal());
+    let opening = if speaking || !draft.trim().is_empty() {
+        Opening::Behind
+    } else {
+        Opening::Front
+    };
+    let _ = file_operation(|columns| columns.open_from_outside(path, opening));
     crate::notify_changed();
 }
 

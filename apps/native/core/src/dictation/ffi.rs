@@ -290,6 +290,12 @@ pub fn dictation_recorded(number: u64, recorded: &[f32], loud: f32) -> Recorded 
     recorded_in(&KEPT, number, (recorded, loud), now())
 }
 
+/// Whether a box is being dictated into now: the person is heard, or what they said is
+/// being written down.
+pub(crate) fn is_busy() -> bool {
+    KEPT.relock().rules.is_busy()
+}
+
 /// What the dictation does for terminal `number`'s box now.
 pub(crate) fn state(number: u64) -> State {
     KEPT.relock().rules.state(number)

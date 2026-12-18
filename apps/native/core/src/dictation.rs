@@ -166,7 +166,7 @@ impl Dictation {
     }
 
     /// Whether it is in the middle of something: listening, or writing down what it heard.
-    fn is_busy(&self) -> bool {
+    pub fn is_busy(&self) -> bool {
         matches!(self.state, State::Listening { .. } | State::Working { .. })
     }
 
