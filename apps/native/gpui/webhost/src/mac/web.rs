@@ -337,7 +337,9 @@ define_class!(
             _navigation: Option<&WKNavigation>,
             error: &NSError,
         ) {
-            self.tell(WebEvent::Failed(error.localizedDescription().to_string()));
+            if !replaced(error) {
+                self.tell(WebEvent::Failed(error.localizedDescription().to_string()));
+            }
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -347,7 +349,9 @@ define_class!(
             _navigation: Option<&WKNavigation>,
             error: &NSError,
         ) {
-            self.tell(WebEvent::Failed(error.localizedDescription().to_string()));
+            if !replaced(error) {
+                self.tell(WebEvent::Failed(error.localizedDescription().to_string()));
+            }
         }
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
@@ -395,6 +399,14 @@ impl WebEvents {
             }
         }
     }
+}
+
+/// Whether `error` is WebKit's for a load given up because another took its place (a reload
+/// while the page was still loading): no failure of the page, which the next load shows.
+fn replaced(error: &NSError) -> bool {
+    /// `NSURLErrorCancelled`.
+    const CANCELLED: isize = -999;
+    error.code() == CANCELLED && error.domain().to_string() == "NSURLErrorDomain"
 }
 
 /// A non-persistent web view configuration for `files`: the page host's scheme, autoplay and

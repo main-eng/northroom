@@ -129,10 +129,18 @@ impl Html {
         // SAFETY: a NUL-terminated list.
         unsafe { nr_html_page_loaded(self.id, served.as_ptr()) };
         self.opening = None;
-        self.failed = failure.map(|error| error.to_string());
-        if let Some(reason) = &self.failed {
+        let failure = failure.map(|error| error.to_string());
+        if let Some(reason) = &failure {
             eprintln!("html\tthe page did not load: {reason}");
-        } else if !self.scrolled.settled.get() {
+            // A link that could not be followed leaves the page that shows as it was, as a
+            // browser does: only a page that has not drawn says it did not load.
+            if self.scrolled.settled.get() {
+                cx.notify();
+                return;
+            }
+        }
+        self.failed = failure;
+        if self.failed.is_none() && !self.scrolled.settled.get() {
             // Only restore on open or reload. Followed links keep their own scroll position.
             let page = self.page.clone();
             let at = self.scrolled.at.get();
