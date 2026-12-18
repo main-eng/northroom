@@ -948,11 +948,8 @@ impl PageWriter<'_, '_, '_, '_> {
             // below down instead of overlapping them.
             let lines = segments
                 .iter()
-                .map(|cell| {
-                    let anywhere = frame(0.0, 0.0, grid.cell_width, 0.0);
-                    let (runs, _) = cell_runs(cell, row);
-                    self.setter.lines(&cell_words(grid, anywhere, runs))
-                })
+                .zip(cells)
+                .map(|(cell, source)| self.cell_lines(grid, row, cell, source))
                 .max()
                 .unwrap_or(1)
                 .max(1);
@@ -964,6 +961,21 @@ impl PageWriter<'_, '_, '_, '_> {
         }
         // The last row's bottom edge, the room under it, then 4 pt.
         self.y += 1.0 + self.table_room.1 + 4.0 - 2.0;
+    }
+
+    /// How many lines cell `source` of row `row`, read as `segments`, takes as it shows. On a
+    /// page being edited, as many as it takes as typed, its marks and all, if more: the field
+    /// that changes it holds its source, and the row is as tall as that field.
+    fn cell_lines(&mut self, grid: Grid, row: usize, segments: &[Segment], source: &str) -> usize {
+        let anywhere = frame(0.0, 0.0, grid.cell_width, 0.0);
+        let (runs, _) = cell_runs(segments, row);
+        let shown = self.setter.lines(&cell_words(grid, anywhere, runs));
+        // Lines kept whole mean a page shown and not edited (`lay_out_shown`).
+        if self.code_whole {
+            return shown;
+        }
+        let typed = plain(source, cell_font(row), Token::Foreground);
+        shown.max(self.setter.lines(&cell_words(grid, anywhere, typed)))
     }
 
     /// Cell (`row`, `place`) of table block `index`, in the `height`-tall row at `y`, which
@@ -1897,6 +1909,21 @@ mod tests {
             .iter()
             .any(|(mark, shown, _)| *shown == Shown::Resting(resting)
                 && matches!(mark, Mark::PageWords(words) if words.wraps && words.width == 412.0)));
+    }
+
+    #[test]
+    fn a_cell_being_edited_has_room_for_its_marks_as_typed() {
+        // Shown, the link is one letter; typed, its source is 135 characters, 3 lines of 59.
+        let link = format!("[d]({})", "x".repeat(130));
+        let laid = layout(&format!(
+            "# T\n\n| a | b |\n| --- | --- |\n| {link} | 2 |\n"
+        ));
+        let cell = laid
+            .slots
+            .iter()
+            .find(|slot| slot.cell == Some((1, 0)))
+            .expect("a cell");
+        assert_eq!(cell.frame.height, 63.0);
     }
 
     #[test]
