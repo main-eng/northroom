@@ -1707,6 +1707,11 @@ mod tests {
         back.input(b"echo clean-$((3+3))\r");
         let after = wait_until(&back, |text| has_line(text, "clean-6"));
         let new = &after[text.len().min(after.len())..];
+        // An answer would be typed in before the command. The prompt after its output names the
+        // machine, and a machine's name can hold "6c" itself (a runner's `…-6ccefe037e8c`).
+        let new = new
+            .find("clean-6")
+            .map_or(new, |at| &new[..at + "clean-6".len()]);
         assert!(!new.contains("6c"), "{new}");
         back.stop();
     }
