@@ -95,7 +95,7 @@ impl List {
         let mut list = Self {
             focus: cx.focus_handle(),
             rows: Vec::new(),
-            row_height: nr_list_row_layout(0).height as f32,
+            row_height: nr_list_row_layout(0, 0.0).height as f32,
             frame: Bounds::default(),
             table: Rows::default(),
             scroller: Scroller::default(),
@@ -129,7 +129,7 @@ impl List {
                 })
             })
             .collect();
-        self.row_height = nr_list_row_layout(0).height as f32;
+        self.row_height = nr_list_row_layout(0, 0.0).height as f32;
     }
 
     /// Places the tree at `frame`, the sidebar's files.
@@ -264,8 +264,8 @@ impl List {
     /// The rename field's rect over its row's name (the core's `rename` offset).
     fn rename_frame(&self, id: &str) -> Option<Bounds<Pixels>> {
         let row = self.rows.iter().position(|row| row.item.id == id)?;
-        let layout = nr_list_row_layout(self.rows[row].depth);
         let at = self.frame_of(row);
+        let layout = nr_list_row_layout(self.rows[row].depth, f64::from(at.size.width));
         let bar = bar_of(at, layout.gap as f32);
         let x = f32::from(at.origin.x) + layout.rename as f32;
         let end = f32::from(bar.origin.x) + f32::from(bar.size.width);
@@ -603,7 +603,7 @@ impl List {
     }
 
     fn paint_rows(&self, window: &mut Window, cx: &mut App) {
-        let (height, gap) = (self.row_height, nr_list_row_layout(0).gap as f32);
+        let (height, gap) = (self.row_height, nr_list_row_layout(0, 0.0).gap as f32);
         let scrolled = self.scroller.offset() - INSET;
         let selected = selected();
         // Visible rows only.
@@ -653,8 +653,8 @@ fn paint_row(
         color(Token::Foreground)
     };
     let font = Face::sans(12.0, 400.0);
-    // One step in for each open folder the row is inside.
-    let layout = nr_list_row_layout(row.depth);
+    // One step in for each open folder the row is inside, less once its name runs short.
+    let layout = nr_list_row_layout(row.depth, f64::from(at.size.width));
     let words = |window: &mut Window, cx: &mut App, said: &str, x: f32, ink: Hsla| {
         draw_line(
             window,

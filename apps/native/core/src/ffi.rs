@@ -1999,10 +1999,10 @@ impl From<crate::list::RowLayout> for NrRowLayout {
     }
 }
 
-/// A row of the tree `depth` open folders deep, from the sidebar's left.
+/// A row of the tree `depth` open folders deep in a tree `width` wide, from the sidebar's left.
 #[no_mangle]
-pub extern "C" fn nr_list_row_layout(depth: u32) -> NrRowLayout {
-    crate::list::list_row_layout(depth).into()
+pub extern "C" fn nr_list_row_layout(depth: u32, width: f64) -> NrRowLayout {
+    crate::list::list_row_layout(depth, width).into()
 }
 
 /// A row of the sessions list in a sidebar `width` wide, from the sidebar's left.
