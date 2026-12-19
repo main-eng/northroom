@@ -2400,7 +2400,8 @@ pub(crate) const PAGE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// Reads the page filling the window from its file. Returns how many blocks it has, or -1
 /// when no page is open or its file cannot be read. Text from `nr_page_*` is valid until the
-/// next `nr_page_load`.
+/// next `nr_page_load`. A page already shown follows its file instead (`follow_page_file`),
+/// so a change someone else made merges with any of its own not yet written.
 #[no_mangle]
 pub extern "C" fn nr_page_load() -> i64 {
     let opened = with_columns(opened_as_page).flatten();
@@ -2794,7 +2795,7 @@ pub(crate) fn opened_html_path() -> String {
     let path = opened_file().map(|(_, _, path)| path).filter(|path| {
         matches!(
             crate::workspace::read_file(path),
-            crate::workspace::FileRead::Html
+            crate::workspace::FileRead::Html(_)
         )
     });
     path.map(|path| path.to_string_lossy().into_owned())
