@@ -1,12 +1,14 @@
 //! The phone link while the app runs: one thread that takes what devices send, answers by the
 //! rules (`service`) against the app's own terminals, and a few times a second sends each device
-//! what changed. Devices come in two ways: dialled by key (`northroom_link::Host`), and through
-//! this computer's own socket (`northroom_link::local`), which is how another computer reaches
-//! it over SSH.
+//! what changed. A live page's requests are answered by a few threads of their own (`Fetchers`),
+//! so one that waits on a database holds up none of the rest. Devices come in two ways: dialled
+//! by key (`northroom_link::Host`), and through this computer's own socket
+//! (`northroom_link::local`), which is how another computer reaches it over SSH.
 
 use crate::deck::{Deck, Kind};
 use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
+use crate::remote::live::Fetch;
 use crate::remote::notice::Notice;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
@@ -24,7 +26,7 @@ use northroom_link::{Event, Host, Relays, Secret};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// How often connected devices are sent what changed.
@@ -40,6 +42,10 @@ const RELAY_WAIT: Duration = Duration::from_secs(2);
 const RELAY_ASKED_EVERY: Duration = Duration::from_millis(25);
 /// What Control-C sends.
 const INTERRUPT: &[u8] = &[3];
+/// How many live pages' requests are answered at once, each apart from the link's thread and its
+/// lock: a slow one (a query may wait up to its 10 s) holds up only the requests behind it once
+/// every fetcher is busy, never the link's other answers.
+const FETCHERS: usize = 4;
 
 /// A file's size and when it last changed, which say whether what was read of it still holds.
 type Version = (u64, Option<std::time::SystemTime>);
@@ -718,10 +724,72 @@ impl Carriers {
     }
 }
 
+/// The threads that answer live pages' requests (`live::Fetch`), and the line to them. They end
+/// once every holder of the line has let it go: the link and its serving thread.
+#[derive(Clone)]
+struct Fetchers {
+    /// `None` when no fetcher could start, and requests are answered where they are handed on.
+    line: Option<Sender<(u64, Fetch)>>,
+}
+
+impl Fetchers {
+    /// Starts the fetchers, which send each answer through `carriers` while the link lasts.
+    fn start(carriers: &Arc<Carriers>) -> Self {
+        let (line, waiting) = std::sync::mpsc::channel::<(u64, Fetch)>();
+        let waiting = Arc::new(Mutex::new(waiting));
+        let mut started = 0;
+        for _ in 0..FETCHERS {
+            let (waiting, carriers) = (Arc::clone(&waiting), Arc::downgrade(carriers));
+            let spawned = std::thread::Builder::new()
+                .name("northroom-live-fetch".to_owned())
+                .spawn(move || answer_fetches(&waiting, &carriers));
+            match spawned {
+                Ok(_) => started += 1,
+                Err(failed) => {
+                    eprintln!("phone link\ta fetcher of live pages did not start: {failed}")
+                }
+            }
+        }
+        Self {
+            line: (started > 0).then_some(line),
+        }
+    }
+
+    /// Hands `fetch`, asked on `link`, to the fetchers; with none to take it, it is answered
+    /// here.
+    fn hand(&self, carriers: &Carriers, link: u64, fetch: Fetch) {
+        let unsent = match &self.line {
+            Some(line) => line.send((link, fetch)).err().map(|failed| failed.0 .1),
+            None => Some(fetch),
+        };
+        if let Some(fetch) = unsent {
+            carriers.send(link, fetch.answer().encoded());
+        }
+    }
+}
+
+/// Answers the live pages' requests that come down `waiting`, one at a time, and sends each
+/// answer through `carriers` while the link lasts. Ends when the line is let go.
+fn answer_fetches(waiting: &Mutex<Receiver<(u64, Fetch)>>, carriers: &Weak<Carriers>) {
+    loop {
+        // Held only while waiting for the next: the other fetchers answer meanwhile.
+        let next = waiting.relock().recv();
+        let Ok((link, fetch)) = next else {
+            return;
+        };
+        let told = fetch.answer();
+        let Some(carriers) = carriers.upgrade() else {
+            return;
+        };
+        carriers.send(link, told.encoded());
+    }
+}
+
 /// A running link. Dropping it ends every device's link: the serving thread sees it is the
 /// carriers' last holder and lets them go.
 pub struct Link {
     carriers: Arc<Carriers>,
+    fetchers: Fetchers,
     service: Arc<Mutex<Service>>,
     /// Where a host started later reports what happens on its links.
     events: Sender<Event>,
@@ -780,14 +848,17 @@ impl Link {
             }
         }));
         let service = Arc::new(Mutex::new(service));
+        let fetchers = Fetchers::start(&carriers);
         let (serving, served) = (Arc::clone(&carriers), Arc::clone(&service));
+        let fetching = fetchers.clone();
         // The thread is left to itself: it ends within `CHANGES_EVERY` of this link's drop.
         std::thread::Builder::new()
             .name("northroom-phone-link".to_owned())
-            .spawn(move || serve(&serving, &served, &happened, &desk))
+            .spawn(move || serve(&serving, &fetching, &served, &happened, &desk))
             .map_err(|failed| northroom_link::Error(failed.to_string()))?;
         Ok(Self {
             carriers,
+            fetchers,
             service,
             events,
             secret,
@@ -902,7 +973,7 @@ impl Link {
     /// Forgets the device with `key` and ends its links.
     pub fn forget(&self, key: &Key, desk: &dyn Desk) -> std::io::Result<()> {
         let out = self.service.relock().forget(key, desk)?;
-        send(&self.carriers, out);
+        send(&self.carriers, &self.fetchers, out);
         Ok(())
     }
 }
@@ -920,10 +991,11 @@ fn listen_here(socket: &Path, events: &Sender<Event>) -> Option<northroom_link::
     }
 }
 
-fn send(carriers: &Carriers, out: Vec<Out>) {
+fn send(carriers: &Carriers, fetchers: &Fetchers, out: Vec<Out>) {
     for out in out {
         match out {
             Out::Tell(link, tell) => carriers.send(link, tell.encoded()),
+            Out::Fetch(link, fetch) => fetchers.hand(carriers, link, fetch),
             Out::Close(link) => carriers.close(link),
         }
     }
@@ -1010,6 +1082,7 @@ fn notices(service: &Mutex<Service>, desk: &dyn Desk) -> Vec<Notice> {
 /// none taking notices it only waits.
 fn serve(
     carriers: &Arc<Carriers>,
+    fetchers: &Fetchers,
     service: &Arc<Mutex<Service>>,
     happened: &Receiver<Event>,
     desk: &dyn Desk,
@@ -1020,11 +1093,11 @@ fn serve(
     // its one.
     while Arc::strong_count(carriers) > 1 {
         match happened.recv_timeout(CHANGES_EVERY) {
-            Ok(event) => send(carriers, answer(service, event, desk)),
+            Ok(event) => send(carriers, fetchers, answer(service, event, desk)),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        send(carriers, changes(service, desk));
+        send(carriers, fetchers, changes(service, desk));
         if looked.elapsed() < NOTICES_EVERY {
             continue;
         }

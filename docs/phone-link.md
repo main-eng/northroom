@@ -270,6 +270,9 @@ works on the device as it does on the computer, and the device reads no file and
   than one message comes a piece at a time: the device asks with `fetch-more` from where each
   piece ends until it has `size`. A page or request the computer no longer runs, after a
   `close-live` or a new link, is answered with status 410 and no body.
+- The computer answers a page's requests apart from its other messages, several at once, each
+  as soon as it is ready: a query that waits on its database holds up nothing else. So the
+  `fetched` come in no set order, and a device matches each to its request by `request`.
 - When `live-changed` comes with `reload` it loads the page again; without, it runs `told` in
   the page, which tells it that a database it asked changed.
 
@@ -489,9 +492,6 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - A live page's web view on a phone can't switch WebRTC off as the computer's can, so the
   computer's first script takes its constructors from each frame; a frame the page makes and
   reaches into before that script runs in it keeps them, and could reach the network.
-- A live page's requests are answered one at a time on the link's own thread, so a slow query
-  of one page (up to its 10 s limit) holds up the link's other answers and the computer's
-  devices menu until it ends.
 - A request is one message, so one longer than the link's longest (a database write of
   megabytes, a very long address) ends the link; the phone does not yet refuse it first.
 - A computer without the app's resources folder, such as the host copied to another machine

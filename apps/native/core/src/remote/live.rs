@@ -5,13 +5,18 @@
 //! machine. A page reads its folder's files, the pinned libraries and fonts, and asks its
 //! databases, exactly as here. The device holds none of the rules: the scripts it runs first, the
 //! block list it compiles, the navigations it allows and what may play come with the page.
+//!
+//! A request is answered apart from the link's thread and its lock (`Fetch`): reading a long
+//! file or waiting on a database, for up to its 10 s, holds up none of the link's other answers.
 
 use crate::page::host::{self, Body, Host, Kind, Line, Reply};
 use crate::page::watch::Reads;
 use crate::remote::protocol::{LiveRules, LiveWeb, Tell};
+use crate::Relock;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 /// The most live pages one device runs at once: opening one more closes the oldest.
 const PAGES_MOST: usize = 8;
@@ -36,13 +41,38 @@ pub struct Live {
     pages: VecDeque<Page>,
 }
 
-/// One live page: the host that answers its web view, and what it has read.
+/// One live page: what answers its web view, and what it has read.
 struct Page {
     live: String,
-    host: Host,
+    answering: Arc<Answering>,
     reads: Reads,
-    /// The bodies longer than one piece, by request, oldest first.
-    held: VecDeque<(u64, Body)>,
+}
+
+/// What a page's requests are answered from, shared with the threads that answer them: its
+/// host, and the bodies longer than one piece, by request, oldest first, kept for `fetch-more`.
+struct Answering {
+    host: Host,
+    held: Mutex<VecDeque<(u64, Arc<Body>)>>,
+}
+
+/// A request of a live page, to answer apart from the link's lock (`Fetch::answer`), with what
+/// it needs of its page.
+#[derive(Clone)]
+pub struct Fetch {
+    live: String,
+    request: u64,
+    asked: Asked,
+    /// What answers it: `None` when this computer no longer runs its page.
+    page: Option<Arc<Answering>>,
+}
+
+/// What a request asks of its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Asked {
+    /// The answer to `url`, with its `Range` header: its status, headers and first piece.
+    First { url: String, range: Option<String> },
+    /// The piece from byte `from` of the body the first piece began.
+    More { from: u64 },
 }
 
 impl Live {
@@ -61,9 +91,11 @@ impl Live {
         }
         self.pages.push_back(Page {
             live: live.clone(),
-            host,
+            answering: Arc::new(Answering {
+                host,
+                held: Mutex::new(VecDeque::new()),
+            }),
             reads: Reads::new(path),
-            held: VecDeque::new(),
         });
         Tell::Live {
             file,
@@ -85,21 +117,135 @@ impl Live {
         self.pages.retain(|page| page.live != live);
     }
 
-    fn page(&mut self, live: &str) -> Option<&mut Page> {
-        self.pages.iter_mut().find(|page| page.live == live)
+    fn page(&self, live: &str) -> Option<&Page> {
+        self.pages.iter().find(|page| page.live == live)
     }
 
-    /// Answers request `request` of live page `live`, for `url` with its `Range` header: the
-    /// status, headers and first piece of the body the host answers it with.
-    pub fn fetch(&mut self, live: &str, request: u64, url: &str, range: Option<&str>) -> Tell {
-        let Some(page) = self.page(live) else {
-            return gone(live, request, 0);
+    /// Request `request` of live page `live`, for `url` with its `Range` header, to answer with
+    /// the status, headers and first piece of the body the host answers it with.
+    pub fn fetch(&self, live: &str, request: u64, url: String, range: Option<String>) -> Fetch {
+        self.asking(live, request, Asked::First { url, range })
+    }
+
+    /// The ask for the piece from byte `from` of the body request `request` of live page `live`
+    /// was answered with.
+    pub fn more(&self, live: &str, request: u64, from: u64) -> Fetch {
+        self.asking(live, request, Asked::More { from })
+    }
+
+    fn asking(&self, live: &str, request: u64, asked: Asked) -> Fetch {
+        Fetch {
+            live: live.to_owned(),
+            request,
+            asked,
+            page: self.page(live).map(|page| Arc::clone(&page.answering)),
+        }
+    }
+
+    /// What changed for each page since the last look: a file it read, so it loads again, or
+    /// a database it asked. Each change is told once.
+    pub fn changes(&mut self) -> Vec<Tell> {
+        self.pages
+            .iter_mut()
+            .filter_map(|page| {
+                page.log();
+                let host = &page.answering.host;
+                page.reads.track(&host.served());
+                let reload = page.reads.changed();
+                // Looked at even when the page loads again, so the load is not told of it after.
+                let asked = host.data_changed();
+                (reload || asked).then(|| Tell::LiveChanged {
+                    live: page.live.clone(),
+                    reload,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Page {
+    /// Writes what the page's host logged since the last look to this computer's log, as its
+    /// own pages' logs are passed on, and lets the host's lines go past `LOG_KEPT`.
+    fn log(&self) {
+        let host = &self.answering.host;
+        while let Some((line, text)) = host.take_line() {
+            eprintln!(
+                "phone link\tlive page {}: {} {text}",
+                self.live,
+                line.name()
+            );
+        }
+        let kept: usize = Line::ALL.iter().map(|line| host.lines(*line).len()).sum();
+        if kept > LOG_KEPT {
+            host.clear_log();
+        }
+    }
+}
+
+impl Fetch {
+    /// The answer: a piece of the body, with the status and headers when it is the first, or
+    /// status 410 when the page or the request is no longer run. It reads files and may wait on
+    /// a database, so call it off the link's lock.
+    pub fn answer(self) -> Tell {
+        let Some(page) = &self.page else {
+            return gone(&self.live, self.request, self.asked.begins_at());
         };
+        match &self.asked {
+            Asked::First { url, range } => {
+                page.first(&self.live, self.request, url, range.as_deref())
+            }
+            Asked::More { from } => page.more(&self.live, self.request, *from),
+        }
+    }
+}
+
+impl Asked {
+    /// The byte of the body its answer begins at.
+    fn begins_at(&self) -> u64 {
+        match self {
+            Self::First { .. } => 0,
+            Self::More { from } => *from,
+        }
+    }
+}
+
+impl std::fmt::Debug for Fetch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Fetch")
+            .field("live", &self.live)
+            .field("request", &self.request)
+            .field("asked", &self.asked)
+            .field("runs", &self.page.is_some())
+            .finish()
+    }
+}
+
+/// Two asks are the same when they ask the same of the same page.
+impl PartialEq for Fetch {
+    fn eq(&self, other: &Self) -> bool {
+        let same_page = match (&self.page, &other.page) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            (Some(_), None) | (None, Some(_)) => false,
+        };
+        self.live == other.live
+            && self.request == other.request
+            && self.asked == other.asked
+            && same_page
+    }
+}
+
+impl Answering {
+    /// Answers request `request` of live page `live`, for `url` with its `Range` header: the
+    /// status, headers and first piece of the body the host answers it with. A longer body is
+    /// held for the rest before the first piece is sent, so a `fetch-more` always finds it.
+    fn first(&self, live: &str, request: u64, url: &str, range: Option<&str>) -> Tell {
         let Reply {
             status,
             headers,
             body,
-        } = page.host.answer(url, range);
+        } = self.host.answer(url, range);
         let size = body.length();
         let Some(first) = piece(&body, 0) else {
             // The file went between the host finding it and its bytes being read.
@@ -114,7 +260,7 @@ impl Live {
             };
         };
         if (first.len() as u64) < size {
-            page.hold(request, body);
+            self.hold(request, body);
         }
         Tell::Fetched {
             live: live.to_owned(),
@@ -129,21 +275,17 @@ impl Live {
 
     /// The piece from byte `from` of the body request `request` of live page `live` was
     /// answered with. The body is let go once its last piece is sent.
-    pub fn more(&mut self, live: &str, request: u64, from: u64) -> Tell {
-        let Some(page) = self.page(live) else {
+    fn more(&self, live: &str, request: u64, from: u64) -> Tell {
+        let Some(body) = self.held_body(request) else {
             return gone(live, request, from);
         };
-        let Some(index) = page.held.iter().position(|(held, _)| *held == request) else {
-            return gone(live, request, from);
-        };
-        let body = &page.held[index].1;
         let size = body.length();
-        let read = piece(body, from).filter(|bytes| !bytes.is_empty());
+        let read = piece(&body, from).filter(|bytes| !bytes.is_empty());
         let ends = read
             .as_ref()
             .is_none_or(|bytes| from + bytes.len() as u64 >= size);
         if ends {
-            page.held.remove(index);
+            self.held.relock().retain(|(held, _)| *held != request);
         }
         match read {
             Some(bytes) => Tell::Fetched {
@@ -159,60 +301,28 @@ impl Live {
         }
     }
 
-    /// What changed for each page since the last look: a file it read, so it loads again, or
-    /// a database it asked. Each change is told once.
-    pub fn changes(&mut self) -> Vec<Tell> {
-        self.pages
-            .iter_mut()
-            .filter_map(|page| {
-                page.log();
-                page.reads.track(&page.host.served());
-                let reload = page.reads.changed();
-                // Looked at even when the page loads again, so the load is not told of it after.
-                let asked = page.host.data_changed();
-                (reload || asked).then(|| Tell::LiveChanged {
-                    live: page.live.clone(),
-                    reload,
-                })
-            })
-            .collect()
+    /// The body held for request `request`, which is read with the hold let go.
+    fn held_body(&self, request: u64) -> Option<Arc<Body>> {
+        let held = self.held.relock();
+        let (_, body) = held.iter().find(|(held, _)| *held == request)?;
+        Some(Arc::clone(body))
     }
-}
 
-impl Page {
     /// Keeps `body` for the pieces after its first.
-    fn hold(&mut self, request: u64, body: Body) {
-        self.held.retain(|(held, _)| *held != request);
-        self.held.push_back((request, body));
-        keep_within(&mut self.held, HELD_MOST, HELD_BYTES_MOST);
-    }
-
-    /// Writes what the page's host logged since the last look to this computer's log, as its
-    /// own pages' logs are passed on, and lets the host's lines go past `LOG_KEPT`.
-    fn log(&mut self) {
-        while let Some((line, text)) = self.host.take_line() {
-            eprintln!(
-                "phone link\tlive page {}: {} {text}",
-                self.live,
-                line.name()
-            );
-        }
-        let kept: usize = Line::ALL
-            .iter()
-            .map(|line| self.host.lines(*line).len())
-            .sum();
-        if kept > LOG_KEPT {
-            self.host.clear_log();
-        }
+    fn hold(&self, request: u64, body: Body) {
+        let mut held = self.held.relock();
+        held.retain(|(held, _)| *held != request);
+        held.push_back((request, Arc::new(body)));
+        keep_within(&mut held, HELD_MOST, HELD_BYTES_MOST);
     }
 }
 
 /// Lets go of the oldest of `held` until there are no more than `most` and those in memory hold
 /// no more than `most_bytes`. The newest stays, whatever it holds: it is the one being sent.
-fn keep_within(held: &mut VecDeque<(u64, Body)>, most: usize, most_bytes: u64) {
-    let in_memory = |held: &VecDeque<(u64, Body)>| -> u64 {
+fn keep_within(held: &mut VecDeque<(u64, Arc<Body>)>, most: usize, most_bytes: u64) {
+    let in_memory = |held: &VecDeque<(u64, Arc<Body>)>| -> u64 {
         held.iter()
-            .map(|(_, body)| match body {
+            .map(|(_, body)| match body.as_ref() {
                 Body::Bytes(bytes) => bytes.len() as u64,
                 Body::File { .. } => 0,
             })

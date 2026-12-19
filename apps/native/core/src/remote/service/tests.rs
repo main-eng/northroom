@@ -391,9 +391,18 @@ fn pair_message(code: &str, name: &str) -> String {
 const WATCH_S1: &str = r#"{"type":"watch","session":"s1","columns":48,"lines":30}"#;
 
 impl Fixture {
+    /// What the service answers `message` from `link` with, a live page's request answered as
+    /// the link's fetchers answer it (`run`).
     fn ask(&mut self, link: u64, message: &str) -> Vec<Out> {
-        self.service
-            .message(link, message.as_bytes(), &self.desk, self.now)
+        let out = self
+            .service
+            .message(link, message.as_bytes(), &self.desk, self.now);
+        out.into_iter()
+            .map(|out| match out {
+                Out::Fetch(link, fetch) => Out::Tell(link, fetch.answer()),
+                other => other,
+            })
+            .collect()
     }
 
     /// Connects `PHONE` on `link` already paired and greeted.
@@ -1426,6 +1435,32 @@ fn an_html_file_runs_as_a_live_page_whose_requests_this_computer_answers() {
         ),
         "{out:?}"
     );
+}
+
+/// A request may wait seconds on a database, and the service is held while it answers: so it
+/// only says what to answer, and the page's file is read when the answer is made, after.
+#[test]
+fn a_live_page_s_request_is_answered_after_the_service_has_let_go() {
+    let (mut fixture, drive) = live_fixture();
+    let out = fixture.ask(1, r#"{"type":"live","file":"apps"}"#);
+    let [Out::Tell(1, Tell::Live { live, .. })] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let fetch = format!(
+        r#"{{"type":"fetch","live":"{live}","request":3,"url":"nr://files/Tasks/To%20do.html"}}"#
+    );
+    let out = fixture
+        .service
+        .message(1, fetch.as_bytes(), &fixture.desk, fixture.now);
+    let [Out::Fetch(1, fetch)] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    std::fs::write(drive.path().join("Tasks/To do.html"), "<p>Eggs</p>").unwrap();
+    let Tell::Fetched { data, .. } = fetch.clone().answer() else {
+        panic!("not an answer");
+    };
+    let page = String::from_utf8(crate::remote::bytes::read(&data).unwrap()).unwrap();
+    assert!(page.contains("<p>Eggs</p>"), "{page}");
 }
 
 #[test]

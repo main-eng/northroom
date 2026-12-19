@@ -5,7 +5,7 @@
 use crate::deck::Origin;
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
-use crate::remote::live::Live;
+use crate::remote::live::{Fetch, Live};
 use crate::remote::notice::{Notice, Taker, Told};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
@@ -158,6 +158,9 @@ pub struct Ends {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Out {
     Tell(u64, Tell),
+    /// A live page's request: its answer is sent once it is answered, apart from the link's
+    /// thread and its lock (`live::Fetch`).
+    Fetch(u64, Fetch),
     Close(u64),
 }
 
@@ -880,35 +883,39 @@ impl Service {
         }
     }
 
-    /// Does what `link`'s device asked of the live pages it runs.
+    /// Does what `link`'s device asked of the live pages it runs. A request is answered later,
+    /// apart from the link's lock, since it may wait on a database for seconds.
     fn answer_live(&mut self, link: u64, ask: Ask, desk: &dyn Desk) -> Vec<Out> {
         let Some(linked) = self.links.get_mut(&link) else {
             return Vec::new();
         };
         let pages = &mut linked.live;
-        let told = match ask {
-            Ask::Live { file } => match desk.live(&file) {
-                Some(path) => pages.open(file, &path),
-                None => Tell::NoLive { file },
-            },
+        let out = match ask {
+            Ask::Live { file } => Out::Tell(
+                link,
+                match desk.live(&file) {
+                    Some(path) => pages.open(file, &path),
+                    None => Tell::NoLive { file },
+                },
+            ),
             Ask::Fetch {
                 live,
                 request,
                 url,
                 range,
-            } => pages.fetch(&live, request, &url, range.as_deref()),
+            } => Out::Fetch(link, pages.fetch(&live, request, url, range)),
             Ask::FetchMore {
                 live,
                 request,
                 from,
-            } => pages.more(&live, request, from),
+            } => Out::Fetch(link, pages.more(&live, request, from)),
             Ask::CloseLive { live } => {
                 pages.close(&live);
                 return Vec::new();
             }
             _ => return Vec::new(),
         };
-        vec![Out::Tell(link, told)]
+        vec![out]
     }
 
     fn follows(&self, link: u64, session: &str) -> bool {

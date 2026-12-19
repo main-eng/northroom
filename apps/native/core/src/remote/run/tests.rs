@@ -22,6 +22,8 @@ pub(crate) struct OneTerminal {
     pub(crate) started_in: Arc<Mutex<Vec<String>>>,
     /// What its page holds once it was written, and how many times it was.
     pub(crate) page: Arc<Mutex<(Option<Vec<u8>>, u64)>>,
+    /// The HTML file its "index.html" (`h1`) runs as a live page, when it has one.
+    pub(crate) live_page: Arc<Mutex<Option<PathBuf>>>,
     following: Arc<Mutex<Vec<Sink>>>,
 }
 
@@ -192,6 +194,13 @@ impl Desk for OneTerminal {
     fn marks(&self, _file: &str, _page: usize, _width: f64) -> Option<Vec<Drawn>> {
         None
     }
+
+    fn live(&self, file: &str) -> Option<PathBuf> {
+        if file != "h1" {
+            return None;
+        }
+        self.live_page.relock().clone()
+    }
 }
 
 /// A phone that read `invite` off the screen, dialling this machine.
@@ -265,6 +274,73 @@ fn a_phone_pairs_from_the_link_then_watches_and_types_over_a_real_connection() {
     let again = phone(&invite, secret);
     ask(&again, r#"{"type":"hello"}"#);
     assert_eq!(told(&again)["type"], "welcome");
+}
+
+/// A phone that read `link`'s pairing link, paired and greeted, with what it was told on
+/// greeting read.
+fn paired_phone(link: &Link) -> Client {
+    let invite = Invite::parse(&link.invite().unwrap()).unwrap();
+    let client = phone(&invite, Secret::generate());
+    let pair = format!(
+        r#"{{"type":"pair","code":"{}","name":"Phone"}}"#,
+        invite.code
+    );
+    ask(&client, &pair);
+    assert_eq!(told(&client)["type"], "welcome");
+    ask(&client, r#"{"type":"hello"}"#);
+    assert_eq!(told(&client)["type"], "welcome");
+    assert_eq!(told(&client)["type"], "sessions");
+    client
+}
+
+/// A live page's query waits while another program writes its database, for seconds. The link
+/// answers its other messages meanwhile: before, the one thread that answers them all waited
+/// with the query, and so did the devices menu, which takes the same lock.
+#[test]
+fn a_live_page_s_request_that_waits_holds_up_none_of_the_link_s_other_answers() {
+    use crate::sheets::sqlite::{Access, Connection};
+    let folder = tempfile::tempdir().unwrap();
+    let drive = tempfile::tempdir().unwrap();
+    std::fs::write(drive.path().join("index.html"), "<p>Tasks</p>").unwrap();
+    let writer = Connection::open(
+        &drive.path().join("tasks.db"),
+        Access::Creates,
+        Duration::from_secs(60),
+    )
+    .unwrap();
+    writer.run("CREATE TABLE tasks (title TEXT)").unwrap();
+    writer.run("BEGIN EXCLUSIVE").unwrap();
+    let desk = OneTerminal::default();
+    *desk.live_page.relock() = Some(drive.path().join("index.html"));
+    let link = Link::start(folder.path(), Relays::None, "Mac".to_owned(), desk).unwrap();
+    let client = paired_phone(&link);
+    ask(&client, r#"{"type":"live","file":"h1"}"#);
+    let live = told(&client)["live"].as_str().unwrap().to_owned();
+    let query = r#"{"file":"tasks.db","run":[["SELECT title FROM tasks",[]]]}"#;
+    let url = format!(
+        "nr://files/__nr/sql?q={}",
+        query
+            .bytes()
+            .map(|byte| format!("%{byte:02X}"))
+            .collect::<String>()
+    );
+    ask(
+        &client,
+        &format!(r#"{{"type":"fetch","live":"{live}","request":1,"url":"{url}"}}"#),
+    );
+    ask(&client, r#"{"type":"list"}"#);
+    assert_eq!(
+        told(&client)["type"],
+        "folder",
+        "the listing is answered while the query waits"
+    );
+    assert_eq!(link.devices().len(), 1, "and the devices are listed");
+    let fetched = told(&client);
+    assert_eq!(
+        (fetched["type"].as_str(), fetched["request"].as_u64()),
+        (Some("fetched"), Some(1))
+    );
+    drop(writer);
 }
 
 #[test]
