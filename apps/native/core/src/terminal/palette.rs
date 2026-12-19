@@ -1,8 +1,15 @@
 //! The terminal's colours. Background and text come from the app theme, so the terminal reads
 //! as part of the window. The sixteen named colours are the skin's (`theme::Theme::terminal`),
 //! or xterm's, suited to the background's lightness.
+//!
+//! The sixteen are kept as they are given, for a cell's background and for a program that asks
+//! for one. Text drawn in one of them on the terminal's own ground is moved, by its lightness
+//! alone, until it reads there (`text_on_ground`, ADR-0027): the Design rules meet contrast by
+//! moving the colour. A program's own 24-bit colours, and the 240 indexed ones past the
+//! sixteen, are its choice and stay as it chose them.
 
 use super::cells::{rgb, Colour, Rgb};
+use crate::theme::{oklch_to_srgb8, raise_contrast, srgb8_to_oklch};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -11,7 +18,13 @@ pub struct Palette {
     /// Behind selected text: the app's accent surface.
     pub selection: Rgb,
     ansi: [Rgb; 16],
+    /// Each of the sixteen as text on `background` draws it (`readable`).
+    on_ground: [Rgb; 16],
 }
+
+/// Text in one of the sixteen reads on the terminal's own ground at this ratio at least: WCAG's
+/// floor for body text.
+const TEXT_MINIMUM_RATIO: f64 = 4.5;
 
 /// A colour a program asks the terminal for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,24 +85,31 @@ impl Palette {
             + 0.7152 * f32::from(background[1])
             + 0.0722 * f32::from(background[2]))
             / 255.0;
+        let ansi = if brightness >= LIGHT_GROUND_MIN_BRIGHTNESS {
+            LIGHT_GROUND_ANSI
+        } else {
+            DARK_GROUND_ANSI
+        };
+        let background = rgb(background[0], background[1], background[2]);
+        let selection = rgb(selection[0], selection[1], selection[2]);
         Self {
-            background: rgb(background[0], background[1], background[2]),
+            background,
             foreground: rgb(foreground[0], foreground[1], foreground[2]),
-            selection: rgb(selection[0], selection[1], selection[2]),
-            ansi: if brightness >= LIGHT_GROUND_MIN_BRIGHTNESS {
-                LIGHT_GROUND_ANSI
-            } else {
-                DARK_GROUND_ANSI
-            },
+            selection,
+            ansi,
+            on_ground: readable(ansi, background),
         }
     }
 
     /// The palette with the skin's sixteen named colours, when it names them.
     pub fn named(self, colours: Option<[[u8; 3]; 16]>) -> Self {
+        let Some(colours) = colours else {
+            return self;
+        };
+        let ansi = colours.map(|[red, green, blue]| rgb(red, green, blue));
         Self {
-            ansi: colours.map_or(self.ansi, |colours| {
-                colours.map(|[red, green, blue]| rgb(red, green, blue))
-            }),
+            ansi,
+            on_ground: readable(ansi, self.background),
             ..self
         }
     }
@@ -129,6 +149,36 @@ impl Palette {
             Colour::Rgb(rgb) => Some(rgb),
         }
     }
+
+    /// The colour of text in `colour` drawn on the terminal's own ground, or `None` for the
+    /// terminal's own text colour: one of the sixteen as it reads there, any other as `resolve`
+    /// gives it.
+    pub fn text_on_ground(self, colour: Colour, bold: bool) -> Option<Rgb> {
+        match colour {
+            Colour::Indexed(index) if index < 16 => {
+                Some(self.on_ground[usize::from(bright_when_bold(index, bold))])
+            }
+            Colour::Indexed(_) | Colour::Rgb(_) | Colour::Foreground | Colour::Background => {
+                self.resolve(colour, bold)
+            }
+        }
+    }
+}
+
+/// `ansi` as text on `ground`: each colour that reads there at `TEXT_MINIMUM_RATIO` as it is,
+/// and each that does not moved by its lightness alone, its hue kept, until it does.
+fn readable(ansi: [Rgb; 16], ground: Rgb) -> [Rgb; 16] {
+    let ground = srgb8_to_oklch([ground.r, ground.g, ground.b]);
+    ansi.map(|colour| {
+        let given = srgb8_to_oklch([colour.r, colour.g, colour.b]);
+        match raise_contrast(given, &[ground], TEXT_MINIMUM_RATIO) {
+            (_, false) => colour,
+            (moved, true) => {
+                let [red, green, blue] = oklch_to_srgb8(moved);
+                rgb(red, green, blue)
+            }
+        }
+    })
 }
 
 /// One of the eight plain colours, drawn in its bright one when the text is bold.
@@ -182,6 +232,96 @@ mod tests {
         );
         assert_eq!(skinned.background, palette.background);
         assert_eq!(palette.named(None), palette);
+    }
+
+    /// The WCAG contrast of `text` on `ground`.
+    fn contrast(text: Rgb, ground: Rgb) -> f64 {
+        let luminance =
+            |colour: Rgb| crate::theme::relative_luminance([colour.r, colour.g, colour.b]);
+        let (a, b) = (luminance(text), luminance(ground));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Every ground the app ships a terminal palette for, with that palette: xterm's on each
+    /// preset's ground, and each maker's own on its theme's.
+    fn shipped() -> Vec<Palette> {
+        use crate::settings::appearance::{PRESETS, PRESET_TERMINALS};
+        let bytes = |hex: &str| {
+            let colour = crate::theme::hex_to_oklch(hex).expect("a colour");
+            crate::theme::oklch_to_srgb8(colour)
+        };
+        let each = |(background, foreground, ..): (&str, &str, &str, f64),
+                    named: Option<&[&str]>| {
+            let palette = Palette::on(bytes(background), bytes(foreground), [0, 0, 0]);
+            let named = named.filter(|named| named.len() == 16).map(|named| {
+                let mut colours = [[0u8; 3]; 16];
+                for (slot, hex) in colours.iter_mut().zip(named) {
+                    *slot = bytes(hex);
+                }
+                colours
+            });
+            [palette, palette.named(named)]
+        };
+        PRESETS
+            .iter()
+            .zip(PRESET_TERMINALS)
+            .flat_map(|((_, _, light, dark), (light_named, dark_named))| {
+                [each(*light, light_named), each(*dark, dark_named)]
+            })
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn text_in_every_named_colour_reads_on_every_shipped_ground() {
+        for palette in shipped() {
+            for index in 0..16 {
+                let text = palette
+                    .text_on_ground(Colour::Indexed(index), false)
+                    .expect("a colour");
+                let ratio = contrast(text, palette.background);
+                assert!(
+                    ratio >= TEXT_MINIMUM_RATIO,
+                    "colour {index} on {:?} reads at {ratio:.2}",
+                    palette.background
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_named_colour_moves_only_as_text_and_only_as_far_as_it_must() {
+        let palette = Palette::on([0x11, 0x11, 0x11], [0xee, 0xee, 0xf0], [0x30, 0x30, 0x30]);
+        let grey = rgb(0x55, 0x57, 0x53);
+        // A cell's background, and what a program asks for, are the colour as given.
+        assert_eq!(palette.resolve(Colour::Indexed(8), false), Some(grey));
+        assert_eq!(palette.queried(Queried::Indexed(8)), grey);
+        let moved = palette
+            .text_on_ground(Colour::Indexed(8), false)
+            .expect("a colour");
+        assert!(contrast(moved, palette.background) >= TEXT_MINIMUM_RATIO);
+        assert!(contrast(moved, palette.background) < TEXT_MINIMUM_RATIO + 0.3);
+        // Its hue is kept: still a grey, a shade lighter.
+        assert!(moved.r > grey.r && moved.r.abs_diff(moved.b) <= grey.r.abs_diff(grey.b) + 2);
+        // A colour that already reads is not touched, and bold takes the bright one.
+        assert_eq!(
+            palette.text_on_ground(Colour::Indexed(15), false),
+            palette.resolve(Colour::Indexed(15), false)
+        );
+        assert_eq!(
+            palette.text_on_ground(Colour::Indexed(1), true),
+            palette.text_on_ground(Colour::Indexed(9), false)
+        );
+        // A program's own colours are its choice.
+        assert_eq!(palette.text_on_ground(Colour::Rgb(grey), false), Some(grey));
+        assert_eq!(
+            palette.text_on_ground(Colour::Indexed(240), false),
+            palette.resolve(Colour::Indexed(240), false)
+        );
+        assert_eq!(
+            palette.text_on_ground(Colour::Foreground, false),
+            Some(palette.foreground)
+        );
     }
 
     #[test]

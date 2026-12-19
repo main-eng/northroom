@@ -6,7 +6,7 @@
 //! Positions are the view's pixels from its top left, on a grid of whole-pixel cells measured
 //! from the shell's font (`CellMetrics`).
 
-use super::cells::{Cell, Cursor, CursorShape, Rgb, Underline};
+use super::cells::{Cell, Colour, Cursor, CursorShape, Rgb, Underline};
 use super::palette::Palette;
 use std::ops::Range;
 
@@ -295,12 +295,20 @@ impl<'a> Painter<'a> {
         self.paint_lines(cell, x, y, width, ink);
     }
 
-    /// A cell's text and background colours, `None` for the terminal's own. Inverse video swaps
-    /// them, the selection has its own background, and a block cursor inverts its cell.
+    /// A cell's text and background colours, `None` for the terminal's own. Text on the
+    /// terminal's own ground in one of the sixteen named colours is drawn as it reads there
+    /// (`Palette::text_on_ground`); over a ground the program chose, the two are its pair.
+    /// Inverse video swaps them, the selection has its own background, and a block cursor
+    /// inverts its cell.
     fn cell_colours(&self, cell: &Cell<'_>) -> (Option<Rgb>, Option<Rgb>) {
         let palette = self.view.palette;
+        let on_own_ground = cell.background == Colour::Background && !cell.style.inverse;
         let (mut foreground, mut background) = (
-            palette.resolve(cell.foreground, cell.style.bold),
+            if on_own_ground {
+                palette.text_on_ground(cell.foreground, cell.style.bold)
+            } else {
+                palette.resolve(cell.foreground, cell.style.bold)
+            },
             palette.resolve(cell.background, false),
         );
         if cell.style.inverse {
@@ -667,6 +675,37 @@ mod tests {
                 ([24.0, 0.0, 8.0, 15.0], palette().foreground),
             ]
         );
+    }
+
+    #[test]
+    fn a_named_colour_reads_on_the_terminal_s_ground_and_a_program_s_pair_stays_its_own() {
+        let grey = rgb(0x55, 0x57, 0x53);
+        let mut cells = cells_of(&["abcd"]);
+        cells[0].foreground = Colour::Indexed(8);
+        cells[1].foreground = Colour::Indexed(8);
+        cells[1].background = Colour::Indexed(0);
+        cells[2].foreground = Colour::Rgb(grey);
+        cells[3].foreground = Colour::Indexed(8);
+        cells[3].style.inverse = true;
+        let frame = build(&mut cells.into_iter(), hidden_cursor(), &view(true));
+        let inks: Vec<Rgb> = frame
+            .pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Text { ink, .. } => Some(ink.rgb),
+                Piece::Fill { .. } => None,
+            })
+            .collect();
+        let readable = palette()
+            .text_on_ground(Colour::Indexed(8), false)
+            .expect("a colour");
+        assert_ne!(
+            readable, grey,
+            "xterm's grey is moved where it is text on the ground"
+        );
+        // On a ground the program chose, and in its own 24-bit colour, it is as the program
+        // asked, so the two are one run; inverse video draws the terminal's ground in it.
+        assert_eq!(inks, [readable, grey, palette().background]);
     }
 
     #[test]
