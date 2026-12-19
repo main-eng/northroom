@@ -188,6 +188,44 @@ fn a_page_asks_a_database_of_its_folder_and_hears_of_changes_others_make() {
     assert!(drive.pages.changes().is_empty(), "told once");
 }
 
+/// The window watches the folders its own pages read and ask, which redraws it whenever one
+/// changes and lasts until the window's last page closes. A device's page looks at its files
+/// and databases itself (`changes`), so it adds none: one that did kept a folder watched long
+/// after the phone had gone.
+#[test]
+fn a_device_s_page_adds_no_folder_to_the_window_s_watch() {
+    let mut drive = drive();
+    let live = drive.live.clone();
+    let made = sql("/tasks.db", r#"[["create table tasks (title text)",[]]]"#);
+    let (status, _, _, _, _) = said(fetched(&drive.pages, &live, 1, &made, None));
+    assert_eq!(status, Some(200));
+    assert!(drive.top.join("tasks.db").is_file());
+    let watched = crate::page::watch::folders();
+    assert!(
+        !watched.iter().any(|folder| folder.starts_with(&drive.top)),
+        "{watched:?}"
+    );
+    // It still hears of a change another makes, by looking.
+    let insert = sql(
+        "/tasks.db",
+        r#"[["insert into tasks values (?)",["Milk"]]]"#,
+    );
+    let mut other = Live::default();
+    let Tell::Live { live: second, .. } =
+        other.open("apps".to_owned(), &drive.top.join("Apps.html"))
+    else {
+        panic!("not a live page");
+    };
+    said(fetched(&other, &second, 1, &insert, None));
+    assert_eq!(
+        drive.pages.changes(),
+        [Tell::LiveChanged {
+            live,
+            reload: false
+        }]
+    );
+}
+
 #[test]
 fn a_page_loads_again_when_it_or_a_file_it_read_changes() {
     let mut drive = drive();

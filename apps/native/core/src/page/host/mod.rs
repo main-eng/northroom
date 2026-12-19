@@ -1005,7 +1005,15 @@ pub struct Host {
     log: Mutex<Log>,
     /// A still host's current model; `None` for other hosts.
     model: Mutex<Option<StillModel>>,
+    /// Told of each database the page asks (`Host::telling_asked`).
+    database_asked: Option<DatabaseAsked>,
 }
+
+/// Told of a database a page asked, each time it asks it. This computer's own web views pass it
+/// on to the window's watch (`page::watch`), which then watches the database's folder; a
+/// device's page (`remote::live`) needs none, since it looks at its databases itself
+/// (`Host::data_changed`).
+pub type DatabaseAsked = Box<dyn Fn(&Path) + Send + Sync>;
 
 /// A still host's current model, and the folder its file may read from.
 struct StillModel {
@@ -1033,7 +1041,15 @@ impl Host {
             entry,
             log: Mutex::new(Log::default()),
             model: Mutex::new(None),
+            database_asked: None,
         }
+    }
+
+    /// The same host, telling `told` of each database its page asks from now on.
+    #[must_use]
+    pub fn telling_asked(mut self, told: DatabaseAsked) -> Self {
+        self.database_asked = Some(told);
+        self
     }
 
     /// A host running the HTML file `file` as a live page, serving its folder.
@@ -1411,8 +1427,8 @@ impl Host {
         }
         log.asked.insert(file.clone(), Version::of(&file));
         drop(log);
-        if self.kind == Kind::Page {
-            crate::page::watch::with(|pages| pages.asked(&file));
+        if let Some(told) = &self.database_asked {
+            told(&file);
         }
         answer
     }

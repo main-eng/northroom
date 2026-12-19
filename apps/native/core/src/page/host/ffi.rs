@@ -159,7 +159,8 @@ fn answer_box(reply: Reply) -> *mut NrHostAnswer {
     Box::into_raw(Box::new(out))
 }
 
-/// Opens a host that runs the drive's HTML file `file` as a live page, serving its folder.
+/// Opens a host that runs the drive's HTML file `file` as a live page, serving its folder. The
+/// folder of each database the page asks is watched with the window's pages (`page::watch`).
 ///
 /// # Safety
 /// `file` and `resources` must point to NUL-terminated strings.
@@ -170,7 +171,11 @@ pub unsafe extern "C" fn nr_host_open_page(
 ) -> *mut NrHost {
     // SAFETY: as documented.
     let (file, resources) = unsafe { (text_of(file), text_of(resources)) };
-    NrHost::opened(Host::page(Path::new(&file), Path::new(&resources)))
+    let host =
+        Host::page(Path::new(&file), Path::new(&resources)).telling_asked(Box::new(|database| {
+            crate::page::watch::with(|pages| pages.asked(database))
+        }));
+    NrHost::opened(host)
 }
 
 /// Opens a host for the page that renders 3D model stills one at a time (`Host::stills`). Each

@@ -1121,6 +1121,27 @@ fn a_page_is_told_once_when_something_else_changes_a_database_it_asked() {
     assert!(!page.data_changed());
 }
 
+/// The window's pages have the folder of a database they ask watched, and a device's page does
+/// not: who is told is the host's maker's to say, so the host reaches into no list of its own.
+#[test]
+fn a_host_tells_whom_it_was_given_of_each_database_its_page_asks() {
+    let fixture = fixture();
+    let heard: std::sync::Arc<Mutex<Vec<PathBuf>>> = std::sync::Arc::default();
+    let hearing = std::sync::Arc::clone(&heard);
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources).telling_asked(
+        Box::new(move |file| {
+            hearing.relock().push(file.to_owned());
+        }),
+    );
+    asked(&page, "live.sqlite", json!([["CREATE TABLE t (i)", []]]));
+    asked(&page, "live.sqlite", json!([["SELECT i FROM t", []]]));
+    let file = fixture.root.join("scenes/live.sqlite");
+    assert_eq!(*heard.relock(), [file.clone(), file]);
+    // Nothing is told of a call that names no database of the folder.
+    asked(&page, "../out.sqlite", json!([["SELECT 1", []]]));
+    assert_eq!(heard.relock().len(), 2);
+}
+
 #[test]
 fn every_page_is_given_the_database_call() {
     assert!(PAGE_SCRIPT.contains("nr.sql = function (file, sql, values)"));

@@ -2,9 +2,13 @@
 //! it read, changes on disk. Those folders are watched alongside the drive (`watch`), so any
 //! change redraws the window, and the page compares file times with the ones from its last
 //! load. A database a page queried (`page::host`) is different: its folder is watched too, but
-//! the page is told of the change instead of reloading.
+//! the page is told of the change instead of reloading. The pages listed here are this
+//! computer's window's only: a device's live page (`remote::live`) keeps its own `Reads` and
+//! looks at its files and databases a few times a second, so it adds no folder to the window's
+//! watch.
 
 use crate::Relock;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
@@ -20,28 +24,46 @@ struct Page {
 /// look: what says the page should load again. A phone's live page (`remote::live`) keeps one
 /// too.
 pub struct Reads {
-    file: WatchedFile,
-    read: Vec<WatchedFile>,
+    file: PathBuf,
+    /// Its file's version at the last look.
+    version: Version,
+    /// The files it read, by path, each with its version at the last look: each file once, found
+    /// by its path when the page reads it again, as a page that reads as it runs does.
+    read: BTreeMap<PathBuf, Version>,
+}
+
+/// A file's modified time and size, `None` while it is not there. Each file is looked at
+/// apart: a newer page must not hide the removal or replacement of an older stylesheet, image
+/// or script.
+type Version = Option<(SystemTime, u64)>;
+
+fn version_of(path: &Path) -> Version {
+    let stat = std::fs::metadata(path).ok()?;
+    Some((stat.modified().ok()?, stat.len()))
+}
+
+/// Whether the file at `path` is no longer at version `known`, which becomes its version now.
+fn moved_on(path: &Path, known: &mut Version) -> bool {
+    let now = version_of(path);
+    std::mem::replace(known, now) != now
 }
 
 impl Reads {
     /// A page of `file` that has read nothing yet.
     pub fn new(file: &Path) -> Self {
         Self {
-            file: WatchedFile::new(file.to_owned()),
-            read: Vec::new(),
+            file: file.to_owned(),
+            version: version_of(file),
+            read: BTreeMap::new(),
         }
     }
 
     /// The page loaded, having read `served` (paths in its folder): their times now are what
     /// later looks compare with.
     pub fn loaded(&mut self, served: &[String]) {
-        self.file.version = WatchedFile::version(&self.file.path);
-        let folder = self.folder().to_owned();
-        self.read = served
-            .iter()
-            .map(|name| WatchedFile::new(folder.join(name)))
-            .collect();
+        self.version = version_of(&self.file);
+        self.read.clear();
+        self.track(served);
     }
 
     /// Watches the files of `served` (paths in its folder) not watched yet, from their times
@@ -49,57 +71,32 @@ impl Reads {
     pub fn track(&mut self, served: &[String]) {
         let folder = self.folder().to_owned();
         for name in served {
-            let path = folder.join(name);
-            if !self.read.iter().any(|file| file.path == path) {
-                self.read.push(WatchedFile::new(path));
-            }
+            self.read
+                .entry(folder.join(name))
+                .or_insert_with_key(|path| version_of(path));
         }
     }
 
     /// Whether its file or a file it read changed since the last look. Each change is reported
     /// once; the new times become the baseline for the next look.
     pub fn changed(&mut self) -> bool {
-        let mut changed = self.file.changed();
+        let mut changed = moved_on(&self.file, &mut self.version);
         // Update every baseline even when several files changed together.
-        for file in &mut self.read {
-            changed |= file.changed();
+        for (path, version) in &mut self.read {
+            changed |= moved_on(path, version);
         }
         changed
     }
 
     fn folder(&self) -> &Path {
-        self.file.path.parent().unwrap_or(Path::new(""))
+        self.file.parent().unwrap_or(Path::new(""))
     }
 
     /// The folders of its file and of the files it read, duplicates included.
     fn folders(&self) -> impl Iterator<Item = &Path> {
         std::iter::once(&self.file)
-            .chain(&self.read)
-            .filter_map(|file| file.path.parent())
-    }
-}
-
-/// Track each file separately. A newer page must not hide the removal or
-/// replacement of an older stylesheet, image or script.
-struct WatchedFile {
-    path: PathBuf,
-    version: Option<(SystemTime, u64)>,
-}
-
-impl WatchedFile {
-    fn new(path: PathBuf) -> Self {
-        let version = Self::version(&path);
-        Self { path, version }
-    }
-
-    fn version(path: &Path) -> Option<(SystemTime, u64)> {
-        let stat = std::fs::metadata(path).ok()?;
-        Some((stat.modified().ok()?, stat.len()))
-    }
-
-    fn changed(&mut self) -> bool {
-        let now = Self::version(&self.path);
-        std::mem::replace(&mut self.version, now) != now
+            .chain(self.read.keys())
+            .filter_map(|path| path.parent())
     }
 }
 
