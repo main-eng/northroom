@@ -9,6 +9,8 @@ protocol LiveAnswering: AnyObject {
     func changed(reload: Bool)
     /// Request `request` could not be passed to the computer.
     func unsent(_ request: Int, why: Phone.Unsent)
+    /// The link ended, and no answer comes for the requests on their way.
+    func linkEnded()
 }
 
 /// A live page's web view, held without keeping it alive.
@@ -157,6 +159,10 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         requests.unsent(request, why: why)
     }
 
+    func linkEnded() {
+        requests.failAll(.networkConnectionLost)
+    }
+
     /// Something the page read changed on the computer: a file, so it loads again, or a
     /// database it asked, so it is told as the computer tells its own pages.
     func changed(reload: Bool) {
@@ -197,7 +203,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
 
 /// The requests of a live page's web view on their way to the computer, by the number each was
 /// passed with, and how much of each answer came. Each is answered once: finished, or failed
-/// when its answer can't be read or it could not be sent.
+/// when its answer can't be read, it could not be sent, or the link ended before it came.
 @MainActor
 struct LiveRequests {
     private var waiting: [Int: Waiting] = [:]
@@ -281,6 +287,11 @@ struct LiveRequests {
         case .tooLong: fail(number, .dataLengthExceedsMaximum)
         case .noLink: fail(number, .networkConnectionLost)
         }
+    }
+
+    /// Fails every request on its way with `why`: none of them will be answered.
+    mutating func failAll(_ why: URLError.Code) {
+        for number in waiting.keys.sorted() { fail(number, why) }
     }
 
     private mutating func failed(_ number: Int) -> Next {

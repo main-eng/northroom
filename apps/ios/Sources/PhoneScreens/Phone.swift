@@ -293,6 +293,8 @@ public final class Phone {
         let waiting = receipts
         receipts.removeAll()
         for reply in waiting.values { reply.finish(nil) }
+        // No answer comes on another link for what a live page asked on this one.
+        for hold in liveViews.values { hold.view?.linkEnded() }
         listening?.cancel()
         listening = nil
         let old = link

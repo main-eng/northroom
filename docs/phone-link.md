@@ -271,7 +271,8 @@ works on the device as it does on the computer, and the device reads no file and
 - It loads `entry`, and passes each request for the entry's scheme as a `fetch`. A body longer
   than one message comes a piece at a time: the device asks with `fetch-more` from where each
   piece ends until it has `size`. A page or request the computer no longer runs, after a
-  `close-live` or a new link, is answered with status 410 and no body.
+  `close-live` or a new link, is answered with status 410 and no body. A request on its way
+  when the link ends is answered on no other link, so the device fails it then.
 - The computer answers a page's requests apart from its other messages, several at once, each
   as soon as it is ready: a query that waits on its database holds up nothing else. So the
   `fetched` come in no set order, and a device matches each to its request by `request`.

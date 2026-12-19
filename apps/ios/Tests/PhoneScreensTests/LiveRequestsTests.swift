@@ -38,6 +38,24 @@ struct LiveRequestsTests {
         #expect(requests.count == 0)
     }
 
+    /// A page asks for everything at once. When the link ends, none of what it asked is answered
+    /// on the next: each request fails then, so the page is not left loading.
+    @Test func everyRequestOnItsWayFailsWhenTheLinkEnds() {
+        var requests = LiveRequests()
+        let waiting = (0..<3).map { _ in Asked() }
+        let numbers = waiting.map { requests.start($0) }
+        // One is half come.
+        _ = requests.take(Fetched(request: numbers[1], status: 200, from: 0, size: 10, data: Data("12345".utf8)))
+        requests.failAll(.networkConnectionLost)
+        #expect(waiting.allSatisfy { $0.failure == .networkConnectionLost && !$0.finished })
+        #expect(requests.count == 0)
+        // What comes for them after is let go.
+        #expect(
+            requests.take(Fetched(request: numbers[1], status: nil, from: 5, size: 10, data: Data("67890".utf8)))
+                == .nothing)
+        #expect(waiting[1].body == Data("12345".utf8))
+    }
+
     /// A request that can't be sent fails at once: one too long for the link, which would end
     /// it, or one asked while there is no link.
     @Test func aRequestThatCanNotBeSentFailsAtOnce() {
@@ -68,5 +86,7 @@ struct LiveRequestsTests {
         #expect(
             requests.take(Fetched(request: stoppedNumber, status: 200, from: 0, size: 2, data: Data("hi".utf8)))
                 == .nothing)
+        requests.failAll(.networkConnectionLost)
+        #expect(!stopped.ended)
     }
 }
