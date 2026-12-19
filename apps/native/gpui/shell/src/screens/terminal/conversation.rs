@@ -22,12 +22,6 @@
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
 //! terminal, which is how an agent is stopped.
 //!
-//! Under a receipt the agent handed in last, while it waits on the person, are its buttons,
-//! Approve and Send back, lit under the pointer (`conversation_verdict_at`). While they show and
-//! the box is empty, Return approves it (`conversation_approve`) and Escape sends it back:
-//! the box begins with "Sent back: " for the person to say why, and Escape again takes that
-//! out.
-//!
 //! The box has a button at each end (`conversation_buttons`). The one at its left lists what
 //! the box takes, as typing the mark that begins a command does, without touching what is
 //! typed. The one at its right says what is in the box, as Return does, or stops the agent
@@ -69,8 +63,7 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
     conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
     conversation_select_all, conversation_shown, conversation_stop, conversation_to_latest,
-    conversation_tray, conversation_tray_point, conversation_tray_press, conversation_approve,
-    conversation_awaits, conversation_sends_back, conversation_verdict_at,
+    conversation_tray, conversation_tray_point, conversation_tray_press,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -467,7 +460,6 @@ impl Shown {
             }
             paint_part(&shown.working, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
-            self.paint_verdict(number, bounds, window);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
         self.scroller.scroll_to_long(shown.offset);
@@ -555,75 +547,6 @@ impl Shown {
             let lit = kit::core::contains(&square, at).then_some(square);
             paint_quiet(glyph, placed(&button.mark, bounds), lit, window, cx);
         }
-    }
-
-    /// Lights the button that judges a receipt the pointer is on, in the conversation at
-    /// `bounds`, as the box's buttons light: the text colour at 8% over it.
-    fn paint_verdict(&self, number: u64, bounds: Bounds<Pixels>, window: &mut Window) {
-        if self.selecting || !kit::core::contains(&bounds, self.pointer) {
-            return;
-        }
-        let (x, y) = within(self.pointer, bounds);
-        if let Some(square) = conversation_verdict_at(number, x, y) {
-            let lit = kit::theme::mixed(Token::Foreground, 0.08);
-            kit::draw::rounded(window, placed(&square, bounds), lit, CONTROL_RADIUS);
-        }
-    }
-
-    /// Return in the message box: while a receipt waits on the person with its buttons in view,
-    /// and the box is empty with nothing attached and no list over it, it approves the receipt;
-    /// else it says what is typed (`say`). What "Sent back: " began, with nothing after it,
-    /// is not said.
-    pub fn returned(&mut self, number: u64, cx: &mut App) -> Said {
-        let typed = self.message.read(cx).editing.content.clone();
-        let listing = self.lists() || self.menu.is_some();
-        if !listing && typed.is_empty() && conversation_awaits(number) {
-            return match conversation_approve(number) {
-                true => Said::Changed,
-                false => Said::Nothing,
-            };
-        }
-        if !listing && typed.trim() == conversation_sends_back().trim() {
-            return Said::Nothing;
-        }
-        self.say(number, cx)
-    }
-
-    /// Escape in the message box: it puts the list over the box away; else, while a receipt
-    /// waits on the person and the box is empty, sends it back (`send_back`); else takes out
-    /// what sending back put in, while the box holds only that; else stops the agent. True when
-    /// what is drawn changed.
-    pub fn escaped(&mut self, number: u64, cx: &mut App) -> bool {
-        if self.put_list_away() {
-            return true;
-        }
-        let typed = self.message.read(cx).editing.content.clone();
-        let back = conversation_sends_back();
-        if typed.is_empty() && conversation_awaits(number) {
-            self.send_back(number, back, cx);
-            return true;
-        }
-        if typed == back {
-            self.put_typed(number, "", cx);
-            return true;
-        }
-        Self::stop(number);
-        false
-    }
-
-    /// Sends the receipt that waits on the person back: the message box begins with `back`,
-    /// "Sent back: ", before what it holds, with the caret at its end, for them to say why.
-    fn send_back(&mut self, number: u64, back: &str, cx: &mut App) {
-        let typed = self.message.read(cx).editing.content.clone();
-        if typed.starts_with(back) {
-            return;
-        }
-        self.put_typed(number, &format!("{back}{typed}"), cx);
-        self.message.update(cx, |field, cx| {
-            let end = field.editing.content.len();
-            field.editing.selected = end..end;
-            cx.notify();
-        });
     }
 
     /// A wheel or trackpad event over the conversation of terminal `number`. True when it
@@ -859,9 +782,8 @@ impl Shown {
     }
 
     /// The button came up at `at`: the scrollbar is let go, or a press on the conversation
-    /// that selected nothing does what a press there does. A receipt's Send back has the box
-    /// begin with what sends it back (`send_back`).
-    pub fn released(&mut self, number: u64, at: Point<Pixels>, cx: &mut App) -> Pressed {
+    /// that selected nothing does what a press there does.
+    pub fn released(&mut self, number: u64, at: Point<Pixels>) -> Pressed {
         if self.scroller.release(now()) {
             return Pressed::Changed;
         }
@@ -869,13 +791,7 @@ impl Shown {
             return Pressed::Nothing;
         }
         let (x, y) = within(at, self.room);
-        match conversation_released(number, x, y) {
-            Pressed::SendBack(back) => {
-                self.send_back(number, &back, cx);
-                Pressed::Changed
-            }
-            pressed => pressed,
-        }
+        conversation_released(number, x, y)
     }
 
     /// What is selected in the conversation of terminal `number`, as words to copy.
