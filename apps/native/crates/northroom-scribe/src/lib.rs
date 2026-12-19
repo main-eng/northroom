@@ -23,8 +23,11 @@
 //! The app orders one thing: `hear <count>` on a line, then that many samples, each four
 //! bytes (a 32-bit float, little-endian), of one channel at 16,000 a second. It may order
 //! before `ready`. The scribe ends when its input closes.
+//!
+//! Nothing said is put in a file, unless the person made a folder to keep it in (`said`).
 
 pub mod model;
+pub mod said;
 pub mod sound;
 pub mod twice;
 pub mod wire;

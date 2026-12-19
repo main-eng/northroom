@@ -3,9 +3,10 @@
 
 use crate::engine::Engine;
 use crate::wire::{self, Report};
-use crate::{fetch, model};
+use crate::{fetch, model, said};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The folder the scribe is told to keep its files in, when it is started as it must be.
 pub fn asked(arguments: &[String]) -> Option<PathBuf> {
@@ -62,19 +63,42 @@ pub fn run(keeps_in: &Path) -> i32 {
     };
     // This scribe's model is there and loaded: what an earlier one kept is of no more use.
     model::forget_earlier(keeps_in);
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
     let mut orders = std::io::stdin().lock();
     let mut told = report(&Report::Ready);
+    let mut piece = 0;
     while told {
         let Some(samples) = next_to_hear(&mut orders) else {
             break;
         };
+        piece += 1;
         let heard = match model.hears(&samples) {
-            Ok(words) => Report::Heard(words),
+            Ok(words) => {
+                keep_said(keeps_in, &said::name(started, piece), &samples, &words);
+                Report::Heard(words)
+            }
             Err(why) => Report::Failed(format!("hear {why}")),
         };
         told = report(&heard);
     }
     0
+}
+
+/// Keeps what was said, where the person made the folder for it (`said`). That it could
+/// not be kept is said where a person running the scribe by hand reads it, and loses none
+/// of the words.
+fn keep_said(keeps_in: &Path, name: &str, samples: &[f32], words: &str) {
+    let Some(folder) = said::folder(keeps_in) else {
+        return;
+    };
+    if let Err(why) = said::keep(&folder, name, samples, words) {
+        eprintln!(
+            "northroom-scribe: {name} was not kept in {}: {why}",
+            folder.display()
+        );
+    }
 }
 
 #[cfg(test)]
