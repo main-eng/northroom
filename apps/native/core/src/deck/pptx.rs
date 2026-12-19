@@ -102,9 +102,10 @@ impl Part {
 
 // --- Colours ---------------------------------------------------------------------------------
 
-/// A master's colours: its theme's scheme by name, and which scheme colour each role uses.
+/// A master's colours: its theme's scheme by name, and which scheme colour each role uses. A
+/// workbook's charts use it too (`sheets::chart`), with the roles a workbook gives its theme.
 #[derive(Default)]
-struct Palette {
+pub(crate) struct Palette {
     scheme: HashMap<String, Colour>,
     roles: HashMap<String, String>,
 }
@@ -113,7 +114,8 @@ struct Palette {
 const ROLES: [&str; 4] = ["bg1", "tx1", "bg2", "tx2"];
 
 impl Palette {
-    fn read(theme: Option<&XmlElement>, master: &XmlElement) -> Self {
+    /// The colours of `theme` by name, with no roles mapped yet.
+    fn of_scheme(theme: Option<&XmlElement>) -> Self {
         let mut palette = Palette::default();
         let scheme = theme
             .and_then(|theme| theme.child("themeElements"))
@@ -123,6 +125,21 @@ impl Palette {
                 palette.scheme.insert(entry.name.clone(), colour);
             }
         }
+        palette
+    }
+
+    /// A workbook's theme, whose roles are always its scheme's first colours: a workbook has no
+    /// master to map them.
+    pub(crate) fn of_workbook(theme: Option<&XmlElement>) -> Self {
+        let mut palette = Palette::of_scheme(theme);
+        for (role, scheme) in ROLES.into_iter().zip(["lt1", "dk1", "lt2", "dk2"]) {
+            palette.roles.insert(role.to_owned(), scheme.to_owned());
+        }
+        palette
+    }
+
+    fn read(theme: Option<&XmlElement>, master: &XmlElement) -> Self {
+        let mut palette = Palette::of_scheme(theme);
         let Some(map) = master.child("clrMap") else {
             return palette;
         };
@@ -231,7 +248,7 @@ fn read_colour(holder: &XmlElement, palette: &Palette) -> Option<Colour> {
 }
 
 /// What a fill or line says about its paint.
-enum Paint {
+pub(crate) enum Paint {
     /// It says nothing; a style or a parent decides.
     Unset,
     /// It says there is none.
@@ -257,7 +274,8 @@ fn paint_of(fill: &XmlElement, palette: &Palette) -> Option<Paint> {
     Some(colour.map_or(Paint::Unset, Paint::Solid))
 }
 
-fn read_paint(holder: &XmlElement, palette: &Palette) -> Paint {
+/// The paint the first fill among `holder`'s children gives (`paint_of`).
+pub(crate) fn read_paint(holder: &XmlElement, palette: &Palette) -> Paint {
     holder
         .children
         .iter()

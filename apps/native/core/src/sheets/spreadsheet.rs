@@ -41,6 +41,8 @@ pub struct Sheet {
     pub first_row: usize,
     /// How many rows the sheet has.
     pub row_count: usize,
+    /// The charts the sheet places over its cells, in the order they are drawn.
+    pub charts: Vec<super::chart::drawing::Placed>,
 }
 
 const CHARACTER_WIDTH: f64 = 8.5;
@@ -127,6 +129,7 @@ pub fn sheet(
         first_row: 0,
         row_count: rows.len(),
         rows,
+        charts: Vec::new(),
     }
 }
 

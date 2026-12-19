@@ -431,6 +431,7 @@ fn read(
             rows: Vec::new(),
             first_row: 0,
             row_count: count,
+            charts: Vec::new(),
         });
         shapes.push(shape);
     }

@@ -4,11 +4,14 @@
 //! numbers align to the end in tabular figures, and long text runs over the empty cells after
 //! it. A workbook with several sheets shows them as tabs in a bar under the grid. The data
 //! comes from `spreadsheet` and `workbook`; a shell draws backgrounds and each cell's bottom and
-//! right lines at these frames.
+//! right lines at these frames. A sheet's charts stand over its cells where it anchors them
+//! (`charts`), under the pinned headings, and their marks are placed by `chart::layout`.
 
 use crate::board::card::Font;
 use crate::dialog::layout::{Line, Measure, UNBOUNDED};
 use crate::geometry::Rect;
+use crate::sheets::chart::drawing::{Anchor, Corner, EXCEL_COLUMN_POINTS, EXCEL_ROW_POINTS};
+use crate::sheets::chart::layout::{self as chart_layout, Look, Mark};
 use crate::sheets::spreadsheet::{
     covering_start, span, Alignment, Cell as SheetCell, Sheet, Workbook, COLUMN_MAX_WIDTH,
     COLUMN_MIN_WIDTH, EMPTY_DATABASE, EMPTY_SHEET, UNREADABLE, UNREADABLE_DATABASE,
@@ -172,6 +175,84 @@ impl<'a> Across<'a> {
     fn reach(&self, columns: Range<usize>) -> (f64, f64) {
         (self.lefts[columns.start], self.widths[columns].iter().sum())
     }
+
+    /// Where `corner` of a cell stands in the grid: its cell's top-left, and its distance into
+    /// the cell as the same share of the cell here as of Excel's, within the cell. A column past
+    /// the sheet's last stands where it would at the narrowest width.
+    fn corner(&self, corner: &Corner, numbers: f64) -> (f64, f64) {
+        let (left, width) = match self.widths.get(corner.column) {
+            Some(width) => (self.lefts[corner.column], *width),
+            None => {
+                let end = numbers + self.widths.iter().sum::<f64>();
+                let past = (corner.column - self.count()) as f64;
+                (end + past * COLUMN_MIN_WIDTH, COLUMN_MIN_WIDTH)
+            }
+        };
+        // A distance into a cell is placed as the same share of the cell here as of Excel's.
+        let across = (corner.across / EXCEL_COLUMN_POINTS).min(1.0) * width;
+        let down = (corner.down / EXCEL_ROW_POINTS).min(1.0) * ROW;
+        (left + across, (corner.row + 1) as f64 * ROW + down)
+    }
+
+    /// Where a chart anchored at `anchor` stands in the grid.
+    fn chart_frame(&self, anchor: &Anchor, numbers: f64) -> Rect {
+        match anchor {
+            Anchor::Cells { from, to } => {
+                let (left, top) = self.corner(from, numbers);
+                let (right, bottom) = self.corner(to, numbers);
+                Rect::new(left, top, (right - left).max(0.0), (bottom - top).max(0.0))
+            }
+            Anchor::Sized {
+                from,
+                width,
+                height,
+            } => {
+                let (left, top) = self.corner(from, numbers);
+                Rect::new(left, top, *width, *height)
+            }
+            Anchor::Fixed {
+                x,
+                y,
+                width,
+                height,
+            } => Rect::new(numbers + x, ROW + y, *width, *height),
+        }
+    }
+}
+
+/// Where each of `sheet`'s charts stands in its grid, after row numbers `numbers` wide.
+fn chart_frames(sheet: &Sheet, across: &Across, numbers: f64) -> Vec<Rect> {
+    sheet
+        .charts
+        .iter()
+        .map(|placed| across.chart_frame(&placed.anchor, numbers))
+        .collect()
+}
+
+/// Whether `rect` and `other` share any point but an edge.
+fn meets(rect: &Rect, other: &Rect) -> bool {
+    rect.x < other.max_x()
+        && other.x < rect.max_x()
+        && rect.y < other.max_y()
+        && other.y < rect.max_y()
+}
+
+/// The marks of `sheet`'s charts that reach into `visible`, the shown part of the grid, in the
+/// order the sheet draws them, placed in the grid as cells are.
+pub fn charts(sheet: &Sheet, visible: Rect, look: &Look, measure: &mut Measure) -> Vec<Mark> {
+    if sheet.charts.is_empty() {
+        return Vec::new();
+    }
+    let numbers = numbers_width(sheet, measure);
+    let across = Across::of(sheet, numbers);
+    let frames = chart_frames(sheet, &across, numbers);
+    let mut marks = Vec::new();
+    for (placed, frame) in sheet.charts.iter().zip(frames) {
+        if meets(&frame, &visible) {
+            marks.extend(chart_layout::draw(&placed.chart, frame, look, measure));
+        }
+    }
+    marks
 }
 
 /// The row-number column's width: `NUMBERS`, or wider if the last row's number needs it (a
@@ -253,13 +334,7 @@ pub fn view(
     let open = sheets.get(sheet);
     let bar = if sheets.len() > 1 { TAB_BAR } else { 0.0 };
     let tabs = (bar > 0.0).then(|| sheet_tabs(sheets, sheet, hovered, (width, height), measure));
-    let (grid_width, grid_height) = open.map_or((NUMBERS, ROW), |open| {
-        (
-            numbers_width(open, measure)
-                + open.column_widths[..open.column_count].iter().sum::<f64>(),
-            (open.row_count + 1) as f64 * ROW,
-        )
-    });
+    let (grid_width, grid_height) = open.map_or((NUMBERS, ROW), |open| grid_size(open, measure));
     View {
         ground: if matches!(table, Table::Unreadable(_)) {
             Token::Panel
@@ -273,6 +348,21 @@ pub fn view(
         grid_height,
         tabs,
     }
+}
+
+/// The size of `sheet`'s whole grid: its rows and columns, and as far as its charts reach.
+fn grid_size(sheet: &Sheet, measure: &mut Measure) -> (f64, f64) {
+    let numbers = numbers_width(sheet, measure);
+    let across = Across::of(sheet, numbers);
+    let cells = (
+        numbers + across.widths.iter().sum::<f64>(),
+        (sheet.row_count + 1) as f64 * ROW,
+    );
+    chart_frames(sheet, &across, numbers)
+        .iter()
+        .fold(cells, |(width, height), frame| {
+            (width.max(frame.max_x()), height.max(frame.max_y()))
+        })
 }
 
 /// The message a `width`-wide view shows instead of a grid: the file is unreadable, the open
@@ -481,7 +571,8 @@ pub fn chosen(sheet: &Sheet, row: usize, column: usize, measure: &mut Measure) -
 }
 
 /// The row and column of the cell of `sheet` at (`x`, `y`) in the part of the grid shown from
-/// `visible`'s corner; `None` over the pinned headings or past the last row or column.
+/// `visible`'s corner; `None` over the pinned headings, over a chart, or past the last row or
+/// column.
 pub fn cell_at(
     sheet: &Sheet,
     visible: Rect,
@@ -493,8 +584,16 @@ pub fn cell_at(
     if x < numbers || y < ROW {
         return None;
     }
-    let row = ((visible.y + y) / ROW).trunc() as usize - 1;
-    let column = Across::of(sheet, numbers).at(visible.x + x)?;
+    let (across_x, down_y) = (visible.x + x, visible.y + y);
+    let across = Across::of(sheet, numbers);
+    let on_chart = chart_frames(sheet, &across, numbers)
+        .iter()
+        .any(|frame| holds(frame, across_x, down_y));
+    if on_chart {
+        return None;
+    }
+    let row = (down_y / ROW).trunc() as usize - 1;
+    let column = across.at(across_x)?;
     (row < sheet.row_count).then_some((row, column))
 }
 
@@ -620,6 +719,7 @@ mod tests {
             first_row: 0,
             row_count: rows.len(),
             rows,
+            charts: Vec::new(),
         }
     }
 
@@ -957,6 +1057,115 @@ mod tests {
             (across.at(51.0), across.at(52.0), across.at(1_052.0)),
             (None, Some(0), None)
         );
+    }
+
+    /// A sheet of three 100 pt columns and twenty rows with one chart, anchored from 30 pt into
+    /// B2 (a share of Excel's 48 pt column) to C5.
+    fn charted() -> Sheet {
+        use crate::sheets::chart::{
+            drawing::Placed, Axis, Blanks, Chart, Direction, Grouping, Kind, Series,
+        };
+        let corner = |column, row, across| Corner {
+            column,
+            row,
+            across,
+            down: 0.0,
+        };
+        let chart = Chart {
+            kind: Kind::Bar(Direction::Up, Grouping::Beside),
+            title: Some("Sales".into()),
+            categories: vec!["Jan".into()],
+            series: vec![Series {
+                name: None,
+                values: vec![Some(1.0)],
+                across: Vec::new(),
+                colour: None,
+                point_colours: Vec::new(),
+                line: false,
+                markers: false,
+                format: None,
+            }],
+            category_axis: Axis::default(),
+            value_axis: Axis::default(),
+            legend: None,
+            vary_colours: false,
+            gap: 1.5,
+            first_angle: 0.0,
+            blanks: Blanks::Gap,
+            system: crate::sheets::workbook::DateSystem::From1900,
+        };
+        Sheet {
+            column_widths: vec![100.0; 3],
+            charts: vec![Placed {
+                anchor: Anchor::Cells {
+                    from: corner(1, 1, 24.0),
+                    to: corner(2, 4, 0.0),
+                },
+                chart,
+            }],
+            ..sheet("Charted", vec![Vec::new(); 20])
+        }
+    }
+
+    #[test]
+    fn a_chart_stands_over_the_cells_its_sheet_anchors_it_to_and_hides_them_from_the_pointer() {
+        let sheet = charted();
+        let numbers = numbers_width(&sheet, &mut sevens);
+        let across = Across::of(&sheet, numbers);
+        // B starts at 152; 24 pt into Excel's 48 pt column is half of B here. C5's top-left is
+        // at 252 across and 5 rows down.
+        assert_eq!(
+            chart_frames(&sheet, &across, numbers),
+            [Rect::new(202.0, 52.0, 50.0, 78.0)]
+        );
+        let look = Look {
+            ground: crate::theme::Oklch {
+                l: 0.99,
+                c: 0.0,
+                h: 0.0,
+            },
+            mode: crate::theme::Mode::Light,
+            unnamed: "Series {number}",
+        };
+        let in_view = charts(
+            &sheet,
+            Rect::new(0.0, 0.0, 400.0, 300.0),
+            &look,
+            &mut sevens,
+        );
+        assert!(matches!(
+            in_view.first(),
+            Some(Mark::Fill { frame, .. }) if *frame == Rect::new(202.0, 52.0, 50.0, 78.0)
+        ));
+        // Scrolled below it, none of it is laid out.
+        let below = Rect::new(0.0, 200.0, 400.0, 300.0);
+        assert!(charts(&sheet, below, &look, &mut sevens).is_empty());
+        // A press on it chooses no cell; beside it, the cell there.
+        let top = Rect::new(0.0, 0.0, 400.0, 300.0);
+        assert_eq!(cell_at(&sheet, top, 210.0, 60.0, &mut sevens), None);
+        assert_eq!(cell_at(&sheet, top, 160.0, 60.0, &mut sevens), Some((1, 1)));
+    }
+
+    #[test]
+    fn a_grid_reaches_as_far_as_a_chart_placed_past_its_cells() {
+        let mut sheet = charted();
+        sheet.charts[0].anchor = Anchor::Fixed {
+            x: 500.0,
+            y: 700.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let shown = view(
+            &Table::Sheets(Workbook {
+                sheets: vec![sheet],
+            }),
+            0,
+            800.0,
+            600.0,
+            None,
+            &mut sevens,
+        );
+        assert_eq!((shown.grid_width, shown.grid_height), (852.0, 926.0));
     }
 
     #[test]

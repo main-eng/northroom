@@ -2,6 +2,7 @@
 //! contacts and calendar events.
 
 pub mod archive;
+pub mod chart;
 pub mod database;
 pub mod delimited;
 pub mod directory;

@@ -1,9 +1,10 @@
 //! Reads a workbook file for display. An OpenDocument spreadsheet (`.ods`) is read in
 //! `opendocument.rs`. An Excel workbook (`.xlsx`, `.xlsm`) is read here: a zip of XML parts
 //! (`package`) located through their relationship files. Each visible worksheet becomes a sheet
-//! of formatted cell text with the file's bold, alignment and column widths. Formulas show their
-//! saved result and are never calculated; fills, colours, charts, images, merged cells and
-//! conditional formatting are ignored.
+//! of formatted cell text with the file's bold, alignment and column widths, and the charts it
+//! places over its cells (`chart`), the sheet reaching as far as they do. Formulas show their
+//! saved result and are never calculated; fills, colours, images, merged cells and conditional
+//! formatting are ignored.
 //!
 //! Number formatting follows JavaScript's rules (number-to-string, `Number(text)`, tie rounding)
 //! because `tests/workbook_parity.rs` pins recorded output formatted that way. Strings are
@@ -14,7 +15,10 @@ use crate::package::{
     find_relationship, js_trim, read_part, read_relationships, require_part, PackageError,
     XmlElement, ZipArchive,
 };
+use crate::sheets::chart::{self, drawing::Placed};
+use crate::sheets::formula::Area;
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
+use std::collections::HashMap;
 
 /// The file cannot be shown: not a zip, damaged, or missing a part. The view only says the
 /// workbook could not be read; the message is for logs and tests.
@@ -1259,24 +1263,38 @@ fn read_row_index(sheet: &str, row: &XmlElement, next: usize) -> Result<usize> {
     Ok(index as usize)
 }
 
-/// A row's cells by column. A cell without a reference follows the previous one; empty cells
-/// are skipped.
-fn read_row_cells(sheet: &str, row: &XmlElement, context: &Context) -> Result<Vec<Option<Cell>>> {
+/// The style a cell element names, when the workbook has it.
+fn style_of<'a>(element: &XmlElement, context: &'a Context) -> Option<&'a CellFormat> {
+    at_index(
+        &context.cell_formats,
+        js_number(element.attribute("s").unwrap_or("0")),
+    )
+}
+
+/// A cell element as the grid shows it: its text in its style's format, alignment and weight.
+fn read_cell(element: &XmlElement, context: &Context) -> Result<Cell> {
     let general = CellFormat {
         code: GENERAL.to_owned(),
         bold: false,
         alignment: None,
     };
+    let format = style_of(element, context).unwrap_or(&general);
+    let (text, alignment) = read_cell_text(element, format, context)?;
+    Ok(Cell {
+        text,
+        alignment: format.alignment.unwrap_or(alignment),
+        bold: format.bold,
+    })
+}
+
+/// A row's cells by column. A cell without a reference follows the previous one; empty cells
+/// are skipped.
+fn read_row_cells(sheet: &str, row: &XmlElement, context: &Context) -> Result<Vec<Option<Cell>>> {
     let mut cells: Vec<Option<Cell>> = Vec::new();
     for element in row.children_named("c") {
         let column = column_index(element.attribute("r")).unwrap_or(cells.len() as f64);
-        let format = at_index(
-            &context.cell_formats,
-            js_number(element.attribute("s").unwrap_or("0")),
-        )
-        .unwrap_or(&general);
-        let (text, alignment) = read_cell_text(element, format, context)?;
-        if text.is_empty() {
+        let cell = read_cell(element, context)?;
+        if cell.text.is_empty() {
             continue;
         }
         if column >= COLUMN_LIMIT {
@@ -1284,11 +1302,6 @@ fn read_row_cells(sheet: &str, row: &XmlElement, context: &Context) -> Result<Ve
                 "Sheet \"{sheet}\" has a cell past the last column."
             ));
         }
-        let cell = Cell {
-            text,
-            alignment: format.alignment.unwrap_or(alignment),
-            bold: format.bold,
-        };
         place_at(&mut cells, column as usize, Some(cell));
     }
     Ok(cells)
@@ -1319,9 +1332,15 @@ fn apply_column_width(widths: &mut [f64], column: &XmlElement, column_count: usi
     }
 }
 
-fn read_sheet(name: &str, worksheet: &XmlElement, context: &Context) -> Result<Sheet> {
+/// A worksheet's sheet, reaching at least `reach` rows and columns: as far as its charts do.
+fn read_sheet(
+    name: &str,
+    worksheet: &XmlElement,
+    context: &Context,
+    reach: (usize, usize),
+) -> Result<Sheet> {
     let mut rows: Vec<Vec<Option<Cell>>> = Vec::new();
-    let mut column_count = 0;
+    let mut column_count = reach.1;
     let row_elements = worksheet
         .child("sheetData")
         .into_iter()
@@ -1331,6 +1350,9 @@ fn read_sheet(name: &str, worksheet: &XmlElement, context: &Context) -> Result<S
         let cells = read_row_cells(name, row, context)?;
         column_count = column_count.max(cells.len());
         place_at(&mut rows, index, cells);
+    }
+    if rows.len() < reach.0 {
+        rows.resize(reach.0, Vec::new());
     }
     let mut widths = spreadsheet::measure_column_widths(&rows, column_count);
     for column in worksheet
@@ -1414,14 +1436,167 @@ pub fn parse(bytes: &[u8]) -> Result<Workbook> {
             DateSystem::From1900
         },
     };
+    let theme = match find_relationship(&relationships, "/theme") {
+        Some(path) => read_part(&archive, path).ok().flatten(),
+        None => None,
+    };
+    let mut charted = Charted {
+        archive: &archive,
+        context: &context,
+        palette: crate::deck::pptx::Palette::of_workbook(theme.as_ref()),
+        parts: worksheets(&workbook, &relationships)
+            .map(|(name, path, _)| (name.to_owned(), path.to_owned()))
+            .collect(),
+        read: HashMap::new(),
+    };
     let mut sheets = Vec::new();
     for (name, path) in shown_worksheets(&workbook, &relationships) {
-        sheets.push(read_sheet(name, &require_part(&archive, path)?, &context)?);
+        sheets.push(charted.sheet(name, path)?);
     }
     if sheets.is_empty() {
         return fail("The workbook has no visible worksheet.");
     }
     Ok(Workbook { sheets })
+}
+
+/// A workbook's worksheets read with their charts, and the cells those charts read.
+struct Charted<'a> {
+    archive: &'a ZipArchive<'a>,
+    context: &'a Context,
+    palette: crate::deck::pptx::Palette,
+    /// Every worksheet, hidden ones too, by name and part: a chart may read any of them.
+    parts: Vec<(String, String)>,
+    /// The worksheets read so far for their charts, by part.
+    read: HashMap<String, Option<XmlElement>>,
+}
+
+impl Charted<'_> {
+    /// The worksheet named `name` at part `path`, with its charts.
+    fn sheet(&mut self, name: &str, path: &str) -> Result<Sheet> {
+        let worksheet = require_part(self.archive, path)?;
+        let drawing = worksheet
+            .child("drawing")
+            .and_then(|drawing| drawing.attribute("r:id"))
+            .map(str::to_owned);
+        let Some(drawing) = drawing else {
+            return read_sheet(name, &worksheet, self.context, (0, 0));
+        };
+        self.read.insert(path.to_owned(), Some(worksheet));
+        let mut cells = ChartCells {
+            archive: self.archive,
+            context: self.context,
+            parts: &self.parts,
+            read: &mut self.read,
+        };
+        let mut reading = chart::Reading {
+            palette: &self.palette,
+            system: self.context.system,
+            cells: &mut cells,
+        };
+        let charts = chart::drawing::read_charts(self.archive, path, &drawing, &mut reading);
+        let worksheet = self.read.get(path).and_then(Option::as_ref);
+        let worksheet = worksheet.ok_or_else(|| WorkbookError(format!("\"{path}\" was lost")))?;
+        let mut sheet = read_sheet(name, worksheet, self.context, reach_of(&charts))?;
+        sheet.charts = charts;
+        Ok(sheet)
+    }
+}
+
+/// The rows and columns a sheet reaches to hold `charts`: past the last cell each one reaches
+/// into.
+fn reach_of(charts: &[Placed]) -> (usize, usize) {
+    charts.iter().fold((0, 0), |(rows, columns), placed| {
+        let (row, column) = placed.anchor.last_cell();
+        (rows.max(row + 1), columns.max(column + 1))
+    })
+}
+
+/// The worksheets as a chart reads their cells, each read once.
+struct ChartCells<'a, 'b> {
+    archive: &'a ZipArchive<'a>,
+    context: &'a Context,
+    parts: &'b [(String, String)],
+    read: &'b mut HashMap<String, Option<XmlElement>>,
+}
+
+impl chart::Cells for ChartCells<'_, '_> {
+    fn read(&mut self, area: &Area) -> Option<Vec<Option<chart::Value>>> {
+        let sheet = area.sheet.as_deref()?;
+        // Excel's sheet names are the same in any case.
+        let (_, path) = self
+            .parts
+            .iter()
+            .find(|(name, _)| name.to_lowercase() == sheet.to_lowercase())?;
+        let archive = self.archive;
+        let worksheet = self
+            .read
+            .entry(path.clone())
+            .or_insert_with(|| read_part(archive, path).ok().flatten())
+            .as_ref()?;
+        Some(values_in(worksheet, area, self.context))
+    }
+}
+
+/// What each cell of `area` in `worksheet` holds, row by row, at most `chart::POINTS_MOST`.
+fn values_in(worksheet: &XmlElement, area: &Area, context: &Context) -> Vec<Option<chart::Value>> {
+    let (rows, columns) = (area.rows.clone(), area.columns.clone());
+    let width = columns.end() - columns.start() + 1;
+    let count = (rows.end() - rows.start() + 1)
+        .saturating_mul(width)
+        .min(chart::POINTS_MOST);
+    let mut values = vec![None; count];
+    let row_elements = worksheet
+        .child("sheetData")
+        .into_iter()
+        .flat_map(|data| data.children_named("row"));
+    let mut next = 0;
+    for row in row_elements {
+        let Ok(index) = read_row_index("", row, next) else {
+            continue;
+        };
+        next = index + 1;
+        if !rows.contains(&index) {
+            continue;
+        }
+        for (column, element) in placed_cells(row) {
+            let at = (index - rows.start()) * width + column.wrapping_sub(*columns.start());
+            if let (true, Some(slot)) = (columns.contains(&column), values.get_mut(at)) {
+                *slot = chart_value(element, context);
+            }
+        }
+    }
+    values
+}
+
+/// A row's cell elements, each with its column: its reference's, or the one after the cell
+/// before it.
+fn placed_cells(row: &XmlElement) -> impl Iterator<Item = (usize, &XmlElement)> {
+    row.children_named("c").scan(0usize, |next, element| {
+        let column = column_index(element.attribute("r")).map_or(*next, |column| column as usize);
+        *next = column + 1;
+        Some((column, element))
+    })
+}
+
+/// What a cell element holds as a chart reads it: the number it holds, if it holds one, its
+/// text as the grid shows it, and its number's format code. `None` for an empty cell.
+fn chart_value(element: &XmlElement, context: &Context) -> Option<chart::Value> {
+    let text = read_cell(element, context).ok()?.text;
+    let number = match element.attribute("t") {
+        None | Some("n") => element
+            .child("v")
+            .map(|value| js_number(&value.text))
+            .filter(|number| number.is_finite() && !text.is_empty()),
+        Some(_) => None,
+    };
+    let format = number.map(|_| {
+        style_of(element, context).map_or_else(|| GENERAL.to_owned(), |style| style.code.clone())
+    });
+    (number.is_some() || !text.is_empty()).then_some(chart::Value {
+        number,
+        text,
+        format,
+    })
 }
 
 /// Reads the workbook at `path` for display.

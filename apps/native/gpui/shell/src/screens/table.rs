@@ -3,6 +3,9 @@
 //! (rows read as they scroll into view). The grid keeps column headings and row numbers fixed
 //! while it scrolls, with a line below and right of every cell.
 //!
+//! A sheet's charts are drawn over its cells where it anchors them and under the pinned
+//! headings, from marks the core places (`table_charts`): boxes, dots, lines, shapes and words.
+//!
 //! A workbook with several sheets shows them as flat tabs in a bar under the grid, on the muted
 //! ground with a line to the right of each. The open tab sits on the background with no top line
 //! and a 2 px primary-colour line below; the others sit under a line and highlight on hover. The
@@ -21,21 +24,22 @@ use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
 use gpui::{
     App, AppContext, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Hitbox,
-    HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    Styled, Subscription, Window, canvas, point, px,
+    HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
+    Render, Rgba, ScrollDelta, ScrollEvent, Styled, Subscription, Window, canvas, point, px,
 };
 use kit::controls::input::{self, Command as FieldKey, Committed, Field, Ground, Keys};
 use kit::controls::{Drawn, Frame};
 use kit::controls::{at_window_frames, placed};
 use kit::core::{contains, frame};
-use kit::draw::{fill, stroke};
+use kit::draw::{fill, oval, stroke};
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::geometry::Rect;
+use northroom_core::sheets::chart::layout::{Ink, Mark};
 use northroom_core::sheets::ffi::table_refused_note;
 use northroom_core::sheets::layout::{self, Tabs, Toward, View};
 
@@ -580,31 +584,39 @@ impl Table {
         self.listen(hitbox, window, cx);
     }
 
-    /// The visible part of the grid, as the core places its cells. Positions are relative to the
+    /// The visible part of the grid, as the core places its cells: the rows' cells, then the
+    /// charts over them, then the pinned headings over both. Positions are relative to the
     /// view's top-left, so a row millions down draws as precisely as the first.
     fn paint_grid(&self, grid: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         fill(window, grid, color(Token::Sheet));
-        let cells = table_grid(
-            self.sheet,
-            self.across.long_offset(),
-            self.down.long_offset(),
-            f64::from(grid.size.width),
-            f64::from(grid.size.height),
-        );
+        let (across, down) = (self.across.long_offset(), self.down.long_offset());
+        let (width, height) = (f64::from(grid.size.width), f64::from(grid.size.height));
+        let cells = table_grid(self.sheet, across, down, width, height);
         let corner = grid.origin;
-        let line = color(Token::Border);
-        for cell in &cells {
-            let bounds = cell.frame.at(corner);
-            if cell.heading {
-                fill(window, bounds, color(Token::Muted));
-            }
-            let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            fill(window, frame(left, top + height - 1.0, width, 1.0), line);
-            fill(window, frame(left + width - 1.0, top, 1.0, height), line);
-            if let Some(words) = &cell.words {
-                words.draw(window, cx, corner, None);
-            }
+        // The rows' cells come first, then the headings, the corner last.
+        let headings = cells.partition_point(|cell| !cell.heading);
+        for cell in &cells[..headings] {
+            paint_cell(cell, corner, window, cx);
+        }
+        let marks = table_charts(self.sheet, across, down, width, height);
+        if !marks.is_empty() {
+            let pinned = cells
+                .last()
+                .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |corner| corner.frame);
+            let under = frame(
+                f32::from(corner.x) + pinned.width as f32,
+                f32::from(corner.y) + pinned.height as f32,
+                (f32::from(grid.size.width) - pinned.width as f32).max(0.0),
+                (f32::from(grid.size.height) - pinned.height as f32).max(0.0),
+            );
+            window.with_content_mask(Some(ContentMask { bounds: under }), |window| {
+                for mark in &marks {
+                    paint_mark(mark, corner, window, cx);
+                }
+            });
+        }
+        for cell in &cells[headings..] {
+            paint_cell(cell, corner, window, cx);
         }
     }
 
@@ -684,6 +696,69 @@ impl Table {
         on_bubble_over(window, hitbox, move |event: &ScrollEvent, window, cx| {
             table.update(cx, |table, cx| table.scroll(event, window, cx));
         });
+    }
+}
+
+/// A grid cell at its frame from `corner`: a heading's muted ground, the lines along its bottom
+/// and right, and its words.
+fn paint_cell(cell: &layout::Cell, corner: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let bounds = cell.frame.at(corner);
+    if cell.heading {
+        fill(window, bounds, color(Token::Muted));
+    }
+    let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+    let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+    let line = color(Token::Border);
+    fill(window, frame(left, top + height - 1.0, width, 1.0), line);
+    fill(window, frame(left + width - 1.0, top, 1.0, height), line);
+    if let Some(words) = &cell.words {
+        words.draw(window, cx, corner, None);
+    }
+}
+
+/// One mark of a chart, placed from `corner`.
+fn paint_mark(mark: &Mark, corner: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let at = |(x, y): (f64, f64)| point(corner.x + px(x as f32), corner.y + px(y as f32));
+    let traced = |mut path: PathBuilder, points: &[(f64, f64)]| {
+        let (first, rest) = points.split_first()?;
+        path.move_to(at(*first));
+        for point in rest {
+            path.line_to(at(*point));
+        }
+        Some(path)
+    };
+    match mark {
+        Mark::Fill { frame, ink } => fill(window, frame.at(corner), ink_colour(*ink)),
+        Mark::Dot { frame, ink } => oval(window, frame.at(corner), ink_colour(*ink)),
+        Mark::Stroke { points, width, ink } => {
+            let line = traced(PathBuilder::stroke(px(*width as f32)), points);
+            if let Some(line) = line.and_then(|line| line.build().ok()) {
+                window.paint_path(line, ink_colour(*ink));
+            }
+        }
+        Mark::Shape { points, ink } => {
+            let shape = traced(PathBuilder::fill(), points).and_then(|mut shape| {
+                shape.close();
+                shape.build().ok()
+            });
+            if let Some(shape) = shape {
+                window.paint_path(shape, ink_colour(*ink));
+            }
+        }
+        Mark::Words(words) => words.draw(window, cx, corner, None),
+    }
+}
+
+/// A chart's ink: a theme colour, or a data colour (sRGB) in the window's colour space.
+fn ink_colour(ink: Ink) -> Hsla {
+    match ink {
+        Ink::Theme(token) => color(token),
+        Ink::Data(colour) => kit::display::shown(Rgba {
+            r: f32::from(colour.red) / 255.0,
+            g: f32::from(colour.green) / 255.0,
+            b: f32::from(colour.blue) / 255.0,
+            a: colour.alpha as f32,
+        }),
     }
 }
 

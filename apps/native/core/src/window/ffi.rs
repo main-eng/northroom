@@ -343,6 +343,43 @@ pub fn table_grid(
     .unwrap_or_default()
 }
 
+/// The marks of the charts of `sheet` that reach into the grid region from (`x`, `y`),
+/// `width` × `height` (`sheets::layout::charts`), relative to the region as `table_grid`'s cells
+/// are, in the order they are drawn: over the cells and under the pinned headings. Their data
+/// colours stand out from the theme in effect. Empty with no table open.
+pub fn table_charts(
+    sheet: usize,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Vec<crate::sheets::chart::layout::Mark> {
+    use crate::sheets::chart::layout::Look;
+    let visible = crate::geometry::Rect::new(x, y, width, height);
+    let (ground, mode) = {
+        let theme = crate::app().theme.relock();
+        (theme.background, theme.mode)
+    };
+    let look = Look {
+        ground,
+        mode,
+        unnamed: crate::strings::text(
+            crate::ffi::interface_language(),
+            crate::strings::key::CHART_SERIES,
+        ),
+    };
+    let marks = crate::ffi::with_opened_table(|table| {
+        table.sheets().get(sheet).map_or_else(Vec::new, |shown| {
+            crate::sheets::layout::charts(shown, visible, &look, &mut crate::text::typeset::width)
+        })
+    })
+    .unwrap_or_default();
+    marks
+        .into_iter()
+        .map(|mark| mark.moved(-visible.x, -visible.y))
+        .collect()
+}
+
 /// The sheet tab at (`x`, `y`) in the open table's sheet bar, with `sheet` open; -1 for none.
 #[no_mangle]
 pub extern "C" fn nr_table_tab_at(sheet: usize, x: f64, y: f64) -> i64 {
