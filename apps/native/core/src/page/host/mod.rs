@@ -154,31 +154,35 @@ pub fn draw_model_call(address: &str, turn: u64) -> String {
 
 /// The folder of pinned libraries and fonts a host serves under `/__nr/` (`vendor/`, `fonts/`),
 /// for every shell's web views and for a device's (`remote::live`). Packaged builds find it
-/// next to the program: `Contents/Resources/SceneHost` in a Mac bundle (from `Contents/MacOS` or
-/// `Contents/Helpers`), `Resources/SceneHost` beside it on Windows and Linux. Otherwise it is
-/// the web host's `resources` folder in the source, which packaging copies.
+/// next to the program (`resources_beside`). Otherwise it is the web host's `resources` folder
+/// in the source, which packaging copies.
 pub fn resources() -> PathBuf {
-    let holds = |folder: &Path| folder.join("vendor").is_dir();
     if let Some(packaged) = std::env::current_exe()
         .ok()
         .and_then(|program| program.canonicalize().ok())
-        .and_then(|program| {
-            let folder = program.parent()?;
-            [
-                folder.join("../Resources/SceneHost"),
-                folder.join("Resources/SceneHost"),
-            ]
-            .into_iter()
-            .find(|folder| holds(folder))
-        })
+        .and_then(|program| resources_beside(program.parent()?))
     {
-        return packaged.canonicalize().unwrap_or(packaged);
+        return packaged;
     }
     let source = PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../gpui/webhost/resources"
     ));
     source.canonicalize().unwrap_or(source)
+}
+
+/// The pinned libraries and fonts of a packaged build whose programs are in `folder`:
+/// `Contents/Resources/SceneHost` in a Mac bundle (from `Contents/MacOS` or `Contents/Helpers`),
+/// `Resources/SceneHost` beside them on Windows and Linux and in the host copied to another
+/// computer (`remote::install`). `None` when they are in neither.
+pub fn resources_beside(folder: &Path) -> Option<PathBuf> {
+    let found = [
+        folder.join("../Resources/SceneHost"),
+        folder.join("Resources/SceneHost"),
+    ]
+    .into_iter()
+    .find(|resources| resources.join("vendor").is_dir())?;
+    Some(found.canonicalize().unwrap_or(found))
 }
 
 /// A file's scheme URL from its path in the served folder.

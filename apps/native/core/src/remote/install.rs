@@ -1,5 +1,5 @@
 //! Reaching another computer through SSH (ADR-0019): the command that joins this computer to
-//! the host there, and copying the host there when it has none.
+//! the host there, and copying the host there when it has none, with what its live pages read.
 //!
 //! SSH does the signing in, the encryption and the proof of who the other computer is; this
 //! module only runs it, with the person's own keys and settings, and never asks them anything:
@@ -13,6 +13,12 @@ use std::process::{Command, Stdio};
 
 /// The keeper's program, copied beside the host: the host starts each session under one.
 const KEEPER: &str = "northroom-keeper";
+/// Where the page host's pinned libraries and fonts go in the copies' folder: where a packaged
+/// build keeps them beside its programs, and so where the host there looks
+/// (`page::host::resources`). A device's live page reads them through the host (`remote::live`).
+const RESOURCES: &str = "Resources/SceneHost";
+/// The size of a block of a tar archive: each header, and what each file's bytes are padded to.
+const TAR_BLOCK: usize = 512;
 
 /// Where a host may be on another computer, the first that is there being run: the one in the
 /// app on a Mac, which the app there keeps current, then the copy this computer installs
@@ -196,6 +202,105 @@ fn put_line(name: &str) -> String {
     ))
 }
 
+/// The line that takes a tar archive on its input and unpacks it as `folder` in the copies'
+/// folder, in place of what was there only once it has all arrived.
+fn put_folder_line(folder: &str) -> String {
+    for_sh(&format!(
+        "d=\"$HOME/{COPY_FOLDER}/{folder}\" && rm -rf \"$d.new\" && mkdir -p \"$d.new\" && \
+         tar -xf - -C \"$d.new\" && rm -rf \"$d\" && mv \"$d.new\" \"$d\""
+    ))
+}
+
+/// The files under `folder`, as an archive `tar` takes on any system (POSIX ustar): each file a
+/// header block and its bytes, padded to a block, then two empty blocks. A folder is made where
+/// a file needs it.
+fn archive_of(folder: &Path) -> Result<Vec<u8>, String> {
+    let mut archive = Vec::new();
+    for (name, path) in files_under(folder, "")? {
+        let bytes = std::fs::read(&path)
+            .map_err(|failed| format!("{} could not be read: {failed}", path.display()))?;
+        let changed = std::fs::metadata(&path)
+            .and_then(|stat| stat.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_secs());
+        archive.extend(tar_header(&name, bytes.len() as u64, changed)?);
+        archive.extend(&bytes);
+        archive.resize(archive.len().next_multiple_of(TAR_BLOCK), 0);
+    }
+    archive.resize(archive.len() + 2 * TAR_BLOCK, 0);
+    Ok(archive)
+}
+
+/// Every file under `folder`, by name order, each with its path from the archive's top: what
+/// `above` names, then its own name.
+fn files_under(folder: &Path, above: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let unread =
+        |failed: std::io::Error| format!("{} could not be read: {failed}", folder.display());
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(folder)
+        .map_err(unread)?
+        .collect::<Result<_, _>>()
+        .map_err(unread)?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.path();
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| format!("{} is not named in text", path.display()))?;
+        let named = format!("{above}{name}");
+        if path.is_dir() {
+            files.extend(files_under(&path, &format!("{named}/"))?);
+        } else if path.is_file() {
+            files.push((named, path));
+        }
+    }
+    Ok(files)
+}
+
+/// A ustar header for the file `name`, `size` bytes long and last changed `changed` seconds
+/// after 1970, readable by everyone.
+fn tar_header(name: &str, size: u64, changed: u64) -> Result<[u8; TAR_BLOCK], String> {
+    let (prefix, rest) =
+        split_tar_name(name).ok_or_else(|| format!("{name} is too long a name for an archive"))?;
+    let mut header = [0u8; TAR_BLOCK];
+    let mut put = |at: usize, bytes: &[u8]| header[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, rest.as_bytes());
+    put(100, b"0000644\0");
+    put(108, b"0000000\0");
+    put(116, b"0000000\0");
+    put(124, format!("{size:011o}\0").as_bytes());
+    put(136, format!("{changed:011o}\0").as_bytes());
+    // The sum is taken with its own field as spaces.
+    put(148, b"        ");
+    put(156, b"0");
+    put(257, b"ustar\0");
+    put(263, b"00");
+    put(345, prefix.as_bytes());
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    Ok(header)
+}
+
+/// `name` as ustar keeps it: a prefix of at most 155 bytes before a `/`, and the rest of at most
+/// 100. `None` when it can't be split so.
+fn split_tar_name(name: &str) -> Option<(&str, &str)> {
+    if name.len() <= 100 {
+        return Some(("", name));
+    }
+    name.match_indices('/')
+        .map(|(at, _)| (&name[..at], &name[at + 1..]))
+        .find(|(prefix, rest)| prefix.len() <= 155 && rest.len() <= 100 && !rest.is_empty())
+}
+
+/// Copies the page host's libraries and fonts in `resources` to `target`, into the copies'
+/// folder beside the host, in place of any copied before.
+fn install_resources(ssh: &Ssh, target: &str, resources: &Path) -> Result<(), String> {
+    ssh.run(target, &put_folder_line(RESOURCES), &archive_of(resources)?)
+        .map(|_| ())
+}
+
 /// What `why` starts with when the host could not start for want of a library, before the
 /// library's name (`reason`).
 pub const NEEDS: &str = "needs:";
@@ -233,12 +338,15 @@ fn for_system(there: &str, places: &[PathBuf]) -> Option<PathBuf> {
 /// computer is of the same system and processor, else the ones kept for its system in
 /// `others` (`for_system`). With none for it, the error says which it needs and where they
 /// go. A host that runs there is not stopped: the next connection finds the copy newer, and
-/// the copy takes its place.
+/// the copy takes its place. The page host's libraries and fonts (`resources`, the same for
+/// every system) go beside it; a computer that can't take them still gets its sessions, its
+/// live pages without them, and the log says why.
 pub fn install_from(
     ssh: &Ssh,
     target: &str,
     from: Option<&Path>,
     others: &[PathBuf],
+    resources: &Path,
 ) -> Result<(), String> {
     let there = last_words(&ssh.run(target, &for_sh("uname -sm"), &[])?);
     let folder = if there == system_here()? {
@@ -260,6 +368,9 @@ pub fn install_from(
             .map_err(|failed| format!("{} could not be read: {failed}", program.display()))?;
         ssh.run(target, &put_line(name), &bytes)?;
     }
+    if let Err(failed) = install_resources(ssh, target, resources) {
+        eprintln!("ssh\t{target} has no copy of the live pages' libraries and fonts: {failed}");
+    }
     Ok(())
 }
 
@@ -270,7 +381,7 @@ pub fn install(ssh: &Ssh, target: &str, from: Option<&Path>) -> Result<(), Strin
         .into_iter()
         .chain([crate::paths::get().support])
         .collect();
-    install_from(ssh, target, from, &others)
+    install_from(ssh, target, from, &others, &crate::page::host::resources())
 }
 
 #[cfg(test)]
@@ -400,5 +511,73 @@ pub(crate) mod tests {
             .mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(!copies.join(format!("{PROGRAM}.new")).exists());
+    }
+
+    /// A device's live page reads the pinned libraries and fonts through the host it reaches.
+    /// The host copied to another computer had none beside it, so those pages went without.
+    #[cfg(unix)]
+    #[test]
+    fn the_live_pages_libraries_and_fonts_go_beside_the_host_where_it_looks_for_them() {
+        let folder = tempfile::tempdir().unwrap();
+        let (home, from) = (folder.path().join("home"), folder.path().join("from"));
+        let resources = folder.path().join("SceneHost");
+        let long = format!("vendor/{}/{}.js", "a".repeat(70), "b".repeat(60));
+        for file in [
+            "vendor/three-0.186.0/three.module.js",
+            "fonts/Inter-latin.woff2",
+            &long,
+        ] {
+            let path = resources.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, file.as_bytes()).unwrap();
+        }
+        let font: Vec<u8> = (0..=255).cycle().take(3 * TAR_BLOCK + 7).collect();
+        std::fs::write(resources.join("fonts/Inter-latin.woff2"), &font).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join(PROGRAM), b"host bytes").unwrap();
+        std::fs::write(from.join(KEEPER), b"keeper bytes").unwrap();
+        let ssh = local_ssh(folder.path(), &home);
+
+        install_from(&ssh, "far", Some(&from), &[], &resources).unwrap();
+        let copies = home.join(COPY_FOLDER);
+        let copied = copies.join(RESOURCES);
+        assert_eq!(
+            crate::page::host::resources_beside(&copies),
+            Some(copied.canonicalize().unwrap()),
+            "the host there finds them"
+        );
+        let read = |file: &str| std::fs::read(copied.join(file)).unwrap();
+        assert_eq!(
+            read("vendor/three-0.186.0/three.module.js"),
+            b"vendor/three-0.186.0/three.module.js"
+        );
+        assert_eq!(read("fonts/Inter-latin.woff2"), font);
+        assert_eq!(read(&long), long.as_bytes());
+
+        // The next copy takes the place of the one before, whole.
+        std::fs::remove_file(resources.join("fonts/Inter-latin.woff2")).unwrap();
+        std::fs::write(resources.join("vendor/gsap.min.js"), b"gsap").unwrap();
+        install_from(&ssh, "far", Some(&from), &[], &resources).unwrap();
+        assert!(!copied.join("fonts/Inter-latin.woff2").exists());
+        assert_eq!(read("vendor/gsap.min.js"), b"gsap");
+        assert!(!copies.join(format!("{RESOURCES}.new")).exists());
+    }
+
+    /// Every library and font the app keeps for live pages has a name an archive can hold, so
+    /// none is left behind when they are copied to another computer.
+    #[test]
+    fn every_file_the_app_keeps_for_live_pages_goes_into_an_archive() {
+        let archive = archive_of(&crate::page::host::resources()).expect("an archive");
+        assert_eq!(archive.len() % TAR_BLOCK, 0);
+        assert!(archive.len() > 2 * TAR_BLOCK);
+    }
+
+    #[test]
+    fn a_name_too_long_for_one_field_is_split_at_a_folder() {
+        assert_eq!(split_tar_name("fonts/a.woff2"), Some(("", "fonts/a.woff2")));
+        let long = format!("{}/{}", "a".repeat(120), "b".repeat(90));
+        assert_eq!(split_tar_name(&long), Some((&long[..120], &long[121..])));
+        assert_eq!(split_tar_name(&"c".repeat(101)), None);
     }
 }

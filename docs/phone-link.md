@@ -410,7 +410,9 @@ what carries them differs.
   older than `<version>`. The line a computer runs to find the host ends with status 127 and
   `northroom-host is not installed here` when there is none. Either way the computer that
   connects copies a host there (its own for the same system and processor, else the one kept for that system in the app's folder under `hosts/`) into
-  `~/.local/share/northroom/host/`, with the keeper beside it, and connects again.
+  `~/.local/share/northroom/host/`, with the keeper beside it and the libraries and fonts its
+  live pages read in `Resources/SceneHost`, and connects again. A computer that can't unpack
+  them (it has no `tar`) gets the host without them, and its live pages go without.
 - Northroom itself does this from Northroom > Connect Over SSH…, which takes what `ssh` takes:
   `user@host`, a Host from the SSH config, `user@host:2222` or `ssh://user@host:2222`. It
   runs `ssh` with `BatchMode=yes`, so a sign-in that needs a password or a code typed fails,
@@ -494,5 +496,3 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   reaches into before that script runs in it keeps them, and could reach the network.
 - A request is one message, so one longer than the link's longest (a database write of
   megabytes, a very long address) ends the link; the phone does not yet refuse it first.
-- A computer without the app's resources folder, such as the host copied to another machine
-  for its sessions, answers a live page with no pinned libraries or fonts.
