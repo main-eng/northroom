@@ -87,7 +87,10 @@ fn summed(agents: &[Sub], language: &str) -> String {
     let ended = agents.iter().map(|sub| sub.ended).min().flatten();
     let last = agents.iter().filter_map(|sub| sub.ended).max();
     match (began, ended, last) {
-        (Some(began), Some(_), Some(last)) => format!("{ran} · {}", took(last - began, language)),
+        (Some(began), Some(_), Some(last)) => {
+            // A wall clock set back may say one ended before the first began.
+            format!("{ran} · {}", took(last.saturating_sub(began), language))
+        }
         _ => ran,
     }
 }
@@ -211,13 +214,14 @@ pub fn tray_height(lines: usize) -> f64 {
 }
 
 /// The tray of `agents`, its top at `top` and `across` wide, `open` or not, at `now`
-/// (milliseconds since 1970), with the pointer on row `pointed` when it is on one: a row each,
+/// (milliseconds since 1970), with the pointer on the row of the agent `pointed`, by its id,
+/// when it is on one: a row each,
 /// which says how the agent stands, what it is doing, and how long it has been at it, where the
 /// pointer turns that to a cross that stops the agent while it can be; under them, the line
 /// that shows them all, or fewer again.
 pub fn tray(
     agents: &[Sub],
-    (open, pointed): (bool, Option<usize>),
+    (open, pointed): (bool, Option<&str>),
     (top, across): (f64, f64),
     (now, language): (u64, &str),
     measure: &mut Measure,
@@ -244,7 +248,7 @@ pub fn tray(
         marks.extend(row(sub.state, said, (IN, top), room, measure));
         let right = across - IN;
         let stops = sub.stops && sub.state.busy();
-        if pointed == Some(at) && stops {
+        if pointed == Some(sub.id.as_str()) && stops {
             let square = frame(right - STOP, top, STOP, ROW);
             let cross = centred(square, CROSS);
             let mark = Mark::Glyph {
@@ -292,12 +296,14 @@ pub fn tray(
     }
 }
 
-/// The row the point `y` down the tray of `agents`, `open` or not, is on, by its place among
-/// those that show.
-pub fn tray_row_at(agents: &[Sub], open: bool, y: f64) -> Option<usize> {
+/// The id of the agent whose row the point `y` down the tray of `agents`, `open` or not, is on.
+/// By id, not by its place among the rows: past a few, which agents have a row changes as they
+/// stand, and a cross kept by place would come to stop another under a pointer that did not move.
+pub fn tray_agent_at(agents: &[Sub], open: bool, y: f64) -> Option<&str> {
     let (rows, _) = tray_rows(agents, open);
     let at = (y - TRAY_IN) / ROW;
-    (at >= 0.0 && (at as usize) < rows.len()).then_some(at as usize)
+    let row = (at >= 0.0).then_some(at as usize);
+    row.and_then(|row| rows.get(row)).map(|sub| sub.id.as_str())
 }
 
 /// How long `millis` milliseconds are on a clock: minutes and seconds, with hours before them
@@ -549,6 +555,13 @@ mod tests {
             summed(std::slice::from_ref(&alone), "en"),
             "Started 1 agent"
         );
+        // A wall clock set back while it worked says it ended before it began: it took no
+        // time, not the most a clock can count.
+        (alone.state, alone.began, alone.ended) = (SubState::Finished, Some(9_000), Some(7_000));
+        assert_eq!(
+            summed(std::slice::from_ref(&alone), "en"),
+            "Ran 1 agent · 1 s"
+        );
     }
 
     #[test]
@@ -586,7 +599,7 @@ mod tests {
         // its clock; on one that ended, its clock still.
         let pointed = tray(
             &agents,
-            (false, Some(0)),
+            (false, Some("a")),
             (0.0, 600.0),
             (now, "en"),
             &mut measure,
@@ -601,11 +614,15 @@ mod tests {
         };
         assert_eq!(id, "a");
         assert_eq!(square.x + square.width, 600.0 - IN);
-        assert_eq!(tray_row_at(&agents, false, TRAY_IN + ROW * 2.5), Some(2));
-        assert_eq!(tray_row_at(&agents, false, TRAY_IN + ROW * 3.5), None);
+        assert_eq!(
+            tray_agent_at(&agents, false, TRAY_IN + ROW * 2.5),
+            Some("c")
+        );
+        assert_eq!(tray_agent_at(&agents, false, TRAY_IN + ROW * 3.5), None);
+        assert_eq!(tray_agent_at(&agents, false, TRAY_IN - 1.0), None);
         let ended = tray(
             &agents,
-            (false, Some(2)),
+            (false, Some("c")),
             (0.0, 600.0),
             (now, "en"),
             &mut measure,

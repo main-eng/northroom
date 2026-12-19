@@ -372,7 +372,9 @@ A successful message or decision confirms dispatch. The agent can still fail or 
   conversation changes, check the new session before sending again. Success returns an empty string.
 - A session can carry `review` with `token`, `title`, `detail` and `allow`. Show the operation
   and send `{"type":"decide","session":"…","token":"…","allow":true}` for a single grant
-  only if offered. Use false to reject. The computer checks the current request again.
+  only if offered. It is not offered when the details are cut short, or when an agent the
+  conversation's agent started asks, since its steps are not kept. Use false to reject. The
+  computer checks the current request again.
   The receipt has no value. A device cannot grant permanent access with this message.
 - `{"type":"upload","token":"…","name":"notes.md","from":0,"data":"…","last":true}`
   sends base64 data in order from byte zero. Send one file per connection at a time, up to

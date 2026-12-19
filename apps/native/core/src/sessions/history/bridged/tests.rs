@@ -548,6 +548,32 @@ fn agents_of_a_conversation_left_say_nothing_in_the_one_that_follows() {
     assert_eq!(reading.agents().len(), 1);
 }
 
+#[test]
+fn an_agent_started_by_one_of_a_conversation_left_has_no_row_in_the_one_that_follows() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&started("theirs", "a", "Research"));
+    log.note(&json!({ "fresh": true }));
+    log.sent(&json!({ "id": 4, "method": "session/new", "params": { "cwd": "/work" } }));
+    log.got(&json!({ "id": 4, "result": { "sessionId": "theirs-2" } }));
+    log.sent(&prompt(5, json!([{ "type": "text", "text": "Next" }])));
+    log.got(&started("theirs-2", "b", "Write"));
+    // The one left goes on, and starts one of its own: it is the left conversation's, and
+    // takes no row under the agents of the one that shows, where it would stand at work for
+    // good, since nothing it says after changes a row.
+    log.got(&started("a", "a1", "Dig deeper"));
+    log.got(&stands("b", json!({ "state": "completed" })));
+    let reading = reading(&folder);
+    assert_eq!(reading.parts().len(), 2, "{:?}", reading.parts());
+    let titles: Vec<String> = rows(&reading.parts()[1])
+        .into_iter()
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(titles, ["Write"]);
+    assert!(busy(&reading).is_empty());
+}
+
 /// The agents at work in the conversation that shows, by their ids, in the order they were
 /// started.
 fn busy(reading: &Reading) -> Vec<String> {

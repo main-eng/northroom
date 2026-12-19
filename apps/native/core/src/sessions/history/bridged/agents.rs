@@ -36,12 +36,17 @@ pub(super) fn announced(session: Option<&str>, update: &Value, held: &mut Held) 
 /// started. One first told of `again`, as an earlier conversation is taken up, is not at work,
 /// whatever else is said of it: it went with the agent that ran it.
 fn begins(held: &mut Held, (session, id): (Option<&str>, &str), (now, again): Stood) {
-    // One an agent left started is left with it.
+    // One an agent left started is left with it, and has no row in the conversation that
+    // shows: nothing it says after would change it.
     let left = session
         .filter(|session| *session != id)
         .and_then(|session| held.agents.get(session))
         .is_some_and(|parent| parent.left);
-    let row = placed(held, id);
+    let row = if left {
+        (usize::MAX, 0)
+    } else {
+        placed(held, id)
+    };
     let child = Child {
         row,
         title: String::new(),

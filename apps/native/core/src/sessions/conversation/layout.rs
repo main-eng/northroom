@@ -6,7 +6,7 @@
 
 mod agents;
 
-pub use agents::{titled, tray, tray_lines, tray_row_at, OnTray, Tray, TRAY_LINGERS};
+pub use agents::{titled, tray, tray_agent_at, tray_lines, OnTray, Tray, TRAY_LINGERS};
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;

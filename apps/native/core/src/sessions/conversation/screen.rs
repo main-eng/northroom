@@ -13,7 +13,9 @@
 
 use super::commands::{self, Listed, Lists};
 use super::find;
-use super::layout::{attached_row, column, latest_button, lay_out, tray, tray_lines, tray_row_at};
+use super::layout::{
+    attached_row, column, latest_button, lay_out, tray, tray_agent_at, tray_lines,
+};
 use super::layout::{working_line, Attached, OnTray, Opened, TRAY_LINGERS};
 use super::mentions;
 use super::questions::{Answering, Picked};
@@ -148,8 +150,8 @@ pub(super) struct OnScreen {
     tray: Vec<Sub>,
     /// The tray shows a row for each of them, not only the first few.
     tray_open: bool,
-    /// The row of the tray the pointer is on, by its place among those that show.
-    tray_pointed: Option<usize>,
+    /// The agent whose row of the tray the pointer is on, by its id.
+    tray_pointed: Option<String>,
     /// The tray as last laid out: where it is, from the view's top left corner; its marks,
     /// lent until it is next laid out; and where a press on it acts, from the column's left
     /// edge and the view's top.
@@ -701,7 +703,7 @@ impl OnScreen {
         let now = now();
         self.find_tray(now);
         let language = interface_language();
-        let state = (self.tray_open, self.tray_pointed);
+        let state = (self.tray_open, self.tray_pointed.as_deref());
         let top = (frame.y, frame.width);
         let laid = tray(
             &self.tray,
@@ -718,13 +720,14 @@ impl OnScreen {
         }
     }
 
-    /// The pointer is at (`x`, `y`) of the view, from its top left corner: on a row of the tray
-    /// as last laid out, or not. True when that is another row than it was, and the tray is to
-    /// be drawn again.
+    /// The pointer is at (`x`, `y`) of the view, from its top left corner: on an agent's row of
+    /// the tray as last laid out, or not. True when that is another agent's than it was, and the
+    /// tray is to be drawn again.
     pub fn tray_point(&mut self, x: f64, y: f64) -> bool {
-        let row = self.tray_frame.filter(|tray| inside(tray, x, y));
-        let row = row.and_then(|tray| tray_row_at(&self.tray, self.tray_open, y - tray.y));
-        std::mem::replace(&mut self.tray_pointed, row) != row
+        let tray = self.tray_frame.filter(|tray| inside(tray, x, y));
+        let on = tray.and_then(|tray| tray_agent_at(&self.tray, self.tray_open, y - tray.y));
+        let on = on.map(str::to_owned);
+        std::mem::replace(&mut self.tray_pointed, on.clone()) != on
     }
 
     /// What a press at (`x`, `y`) of the view, from its top left corner, is on of the tray as
@@ -1377,6 +1380,53 @@ mod tests {
                 files: Vec::new()
             }
         );
+    }
+
+    #[test]
+    fn the_cross_under_a_still_pointer_never_comes_to_stop_another_agent() {
+        use crate::sessions::history::SubState;
+        let sub = |id: &str| Sub {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            about: String::new(),
+            state: SubState::Working,
+            steps: 1,
+            last: String::new(),
+            files: 0,
+            stops: true,
+            began: Some(1_000),
+            ended: None,
+        };
+        // Six at work: the tray shows a, b and c over "+3 more". Rows are 24 pt from 4 pt down.
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        shown.tray = ["a", "b", "c", "d", "e", "f"].map(sub).into();
+        let frame = Frame {
+            x: 140.0,
+            y: 400.0,
+            width: 720.0,
+            height: 104.0,
+        };
+        let cross = 140.0 + 720.0 - 20.0;
+        let row = |at: f64| 400.0 + 4.0 + 24.0 * at + 12.0;
+        let stops = |id: &str| Some(OnTray::Stop(id.to_owned()));
+        shown.tray_at(frame);
+        assert!(shown.tray_point(cross, row(1.0)));
+        shown.tray_at(frame);
+        assert_eq!(shown.on_tray(cross, row(1.0)), stops("b"));
+        // a ends, so the rows are b, c and d, and c's row is under the pointer that did not
+        // move: a press there stops nothing, and b's cross went up with b.
+        shown.tray[0].state = SubState::Finished;
+        shown.tray_at(frame);
+        assert_eq!(shown.on_tray(cross, row(1.0)), None);
+        assert_eq!(shown.on_tray(cross, row(0.0)), stops("b"));
+        // On d's row, e comes to need the person: the rows are b, c and e, and the row under the
+        // pointer is e's, the very one that waits on an answer. Still nothing to press there.
+        assert!(shown.tray_point(cross, row(2.0)));
+        shown.tray_at(frame);
+        assert_eq!(shown.on_tray(cross, row(2.0)), stops("d"));
+        shown.tray[4].state = SubState::NeedsYou;
+        shown.tray_at(frame);
+        assert_eq!(shown.on_tray(cross, row(2.0)), None);
     }
 
     #[test]

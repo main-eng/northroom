@@ -38,8 +38,10 @@ impl Pending {
         ))
         .ok()?;
         let token = format!("{:x}", Sha256::digest(key));
-        // Never ask a person to approve a truncated operation.
-        let complete = detail.len() <= 32 * 1024
+        // Never ask a person to approve a truncated operation, nor one asked by an agent
+        // another started: its step is only counted on its row, so what it would do is unknown.
+        let complete = ask.by.is_none()
+            && detail.len() <= 32 * 1024
             && ask.title.len() <= 2048
             && !detail.contains("…")
             && !ask.title.ends_with("…");
@@ -185,5 +187,34 @@ mod tests {
         let offer = Pending::new("A", "log", 1, &permanent, String::new()).unwrap();
         let token = offer.shown.token.clone();
         assert!(offer.answer(&token, true).is_none());
+    }
+
+    #[test]
+    fn what_an_agent_another_started_asks_is_declined_from_the_phone_but_allowed_only_here() {
+        // Its step is counted on its row, not kept, so what it would do cannot be shown: the
+        // phone would ask the person to allow an edit they cannot see.
+        let ask = Ask {
+            request: json!(7),
+            title: "Edit src/main.rs".into(),
+            step: None,
+            by: Some(("a1".into(), "Fix the build".into())),
+            wants: Wants::Leave(vec![Choice {
+                id: "once".into(),
+                name: "Once".into(),
+                allows_once: true,
+            }]),
+        };
+        let offer = || Pending::new("A", "log", 1, &ask, String::new()).unwrap();
+        let shown = offer().shown;
+        assert!(!shown.allow);
+        assert_eq!(shown.detail, "Review this request on your computer.");
+        assert!(offer().answer(&shown.token, true).is_none());
+        assert_eq!(
+            offer().answer(&shown.token, false),
+            Some(Order::Answer {
+                request: json!(7),
+                option: None
+            })
+        );
     }
 }
