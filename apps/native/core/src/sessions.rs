@@ -162,32 +162,73 @@ pub fn next<'a>(running: &'a [Running], shown: Option<&str>) -> Option<&'a Runni
 }
 
 /// Each session's activity at the last check, kept to notify the person of sessions that have
-/// started waiting for them since.
+/// started waiting for them since, and the notices told that they have not seen yet.
 #[derive(Debug, Default)]
 pub struct Watch {
     seen: HashMap<String, Activity>,
+    /// The sessions told of, each by the activity told of, until the person has seen it.
+    told: HashMap<String, Activity>,
+}
+
+/// What a look at the sessions found for the person, each session by its terminal file id.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct News {
+    /// Those that just started needing the person, or finished, unseen: to tell of.
+    pub told: Vec<String>,
+    /// Those told of before whose notice is old news: the person looked at the session, or it
+    /// no longer waits as it was told of (answered from the phone, at work again, ended).
+    pub seen: Vec<String>,
 }
 
 impl Watch {
-    /// Takes every session's current activity, keyed by terminal file id, and returns the ids of
-    /// those that just started needing the person or finished. `watched` is the session on screen
-    /// in the window the person is at, if any, whose change they see for themselves.
-    pub fn take_news(
-        &mut self,
-        states: &[(String, Activity)],
-        watched: Option<&str>,
-    ) -> Vec<String> {
-        let news = states
+    /// Takes every session's current activity, keyed by terminal file id, and returns what is
+    /// news (`News`). `watched` is the session on screen in the window the person is at, if
+    /// any, whose change they see for themselves.
+    pub fn take_news(&mut self, states: &[(String, Activity)], watched: Option<&str>) -> News {
+        let told: Vec<(String, Activity)> = states
             .iter()
             .filter(|(id, activity)| {
                 matches!(activity, Activity::NeedsYou | Activity::Finished)
                     && self.seen.get(id) != Some(activity)
                     && Some(id.as_str()) != watched
             })
+            .cloned()
+            .collect();
+        let seen = self.seen_since(states, watched, &told);
+        self.told.extend(told.iter().cloned());
+        self.seen = states.iter().cloned().collect();
+        News {
+            told: told.into_iter().map(|(id, _)| id).collect(),
+            seen,
+        }
+    }
+
+    /// The sessions told of that the person has seen since, by `states` and the one `watched`,
+    /// no longer kept as told. One told of anew (`told`) is not among them: its new notice
+    /// takes the old one's place.
+    fn seen_since(
+        &mut self,
+        states: &[(String, Activity)],
+        watched: Option<&str>,
+        told: &[(String, Activity)],
+    ) -> Vec<String> {
+        let now: HashMap<&str, Activity> = states
+            .iter()
+            .map(|(id, activity)| (id.as_str(), *activity))
+            .collect();
+        let anew = |id: &str| told.iter().any(|(told, _)| told == id);
+        let mut seen: Vec<String> = self
+            .told
+            .iter()
+            .filter(|(id, was)| Some(id.as_str()) == watched || now.get(id.as_str()) != Some(was))
             .map(|(id, _)| id.clone())
             .collect();
-        self.seen = states.iter().cloned().collect();
-        news
+        seen.sort();
+        for id in &seen {
+            self.told.remove(id);
+        }
+        seen.retain(|id| !anew(id));
+        seen
     }
 }
 
@@ -356,31 +397,63 @@ mod tests {
         assert_eq!(next(&running[..1], None), None, "nothing waits");
     }
 
+    fn states(pairs: &[(&str, Activity)]) -> Vec<(String, Activity)> {
+        pairs
+            .iter()
+            .map(|(id, activity)| ((*id).to_owned(), *activity))
+            .collect()
+    }
+
     #[test]
     fn a_session_is_news_once_when_it_comes_to_wait_unseen() {
-        let states = |pairs: &[(&str, Activity)]| -> Vec<(String, Activity)> {
-            pairs
-                .iter()
-                .map(|(id, activity)| ((*id).to_owned(), *activity))
-                .collect()
-        };
         let mut watch = Watch::default();
+        let mut told =
+            |states: &[(String, Activity)], watched| watch.take_news(states, watched).told;
         let working = states(&[("a", Activity::Working), ("b", Activity::Working)]);
-        assert_eq!(watch.take_news(&working, None), Vec::<String>::new());
+        assert_eq!(told(&working, None), Vec::<String>::new());
         let asked = states(&[("a", Activity::NeedsYou), ("b", Activity::Working)]);
-        assert_eq!(watch.take_news(&asked, None), ["a"]);
-        assert_eq!(
-            watch.take_news(&asked, None),
-            Vec::<String>::new(),
-            "said once"
-        );
+        assert_eq!(told(&asked, None), ["a"]);
+        assert_eq!(told(&asked, None), Vec::<String>::new(), "said once");
         // Answered, at work again, and asking a second time: news again.
-        watch.take_news(&working, None);
-        assert_eq!(watch.take_news(&asked, None), ["a"]);
+        told(&working, None);
+        assert_eq!(told(&asked, None), ["a"]);
         // The session the person is looking at is not news; the other finishing is.
         let both = states(&[("a", Activity::Finished), ("b", Activity::Finished)]);
-        assert_eq!(watch.take_news(&both, Some("a")), ["b"]);
-        assert_eq!(watch.take_news(&[], None), Vec::<String>::new());
+        assert_eq!(told(&both, Some("a")), ["b"]);
+        assert_eq!(told(&[], None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_notice_is_taken_back_once_its_session_is_seen_or_waits_no_more() {
+        let mut watch = Watch::default();
+        let asked = states(&[("a", Activity::NeedsYou), ("b", Activity::Finished)]);
+        assert_eq!(watch.take_news(&asked, None).told, ["a", "b"]);
+        // Nothing seen while the person is elsewhere.
+        assert_eq!(watch.take_news(&asked, None), News::default());
+        // Looking at one is seeing it; the other, answered from the phone, waits no more.
+        let answered = states(&[("a", Activity::NeedsYou), ("b", Activity::Working)]);
+        let news = watch.take_news(&answered, Some("a"));
+        assert_eq!(
+            (news.told, news.seen),
+            (Vec::new(), vec!["a".to_owned(), "b".to_owned()])
+        );
+        // Each is taken back once.
+        assert_eq!(watch.take_news(&answered, None), News::default());
+        // One told of again in another way has its notice replaced, not taken back; one that
+        // ended has it taken back.
+        watch.take_news(
+            &states(&[("a", Activity::Working), ("b", Activity::Working)]),
+            None,
+        );
+        watch.take_news(
+            &states(&[("a", Activity::NeedsYou), ("b", Activity::NeedsYou)]),
+            None,
+        );
+        let news = watch.take_news(&states(&[("a", Activity::Finished)]), None);
+        assert_eq!(
+            (news.told, news.seen),
+            (vec!["a".to_owned()], vec!["b".to_owned()])
+        );
     }
 
     #[test]

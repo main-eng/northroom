@@ -310,15 +310,23 @@ pub struct SessionNotice {
     pub entry: String,
     /// The session's task, or the terminal's name when it reports none (`sessions::heading_of`).
     pub title: String,
-    /// What it asks the person when it said (`Running::question`), else what it waits for and
-    /// the folder it is in.
+    /// What happened (`notice_body`).
     pub body: String,
 }
 
-/// Sessions that started needing the person, or finished, since the last call
-/// (`sessions::Watch`). `at_window` says whether the person is at the app's window, in which
-/// case the session on screen is not news.
-pub fn session_news(at_window: bool) -> Vec<SessionNotice> {
+/// What the system's notification centre is to be told since the last look (`sessions::News`):
+/// a notice for each session that came to wait for the person unseen, and the notices to take
+/// back, by their entries, of sessions the person has seen since.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionNews {
+    pub notices: Vec<SessionNotice>,
+    pub withdrawn: Vec<String>,
+}
+
+/// What changed for the person since the last call (`sessions::Watch`). `at_window` says
+/// whether the person is at the app's window, in which case the session on screen is not news,
+/// and its notice is seen.
+pub fn session_news(at_window: bool) -> SessionNews {
     let app = crate::app();
     let states: Vec<(String, Activity)> = session_states(sessions::listed_activity)
         .into_iter()
@@ -334,29 +342,100 @@ pub fn session_news(at_window: bool) -> Vec<SessionNotice> {
         .session_watch
         .relock()
         .take_news(&states, on_screen.as_deref());
-    if news.is_empty() {
-        return Vec::new();
+    let withdrawn = news
+        .seen
+        .iter()
+        .map(|id| crate::menus::session_entry_of(id))
+        .collect();
+    if news.told.is_empty() {
+        return SessionNews {
+            notices: Vec::new(),
+            withdrawn,
+        };
     }
     let language = crate::ffi::interface_language();
-    running_now()
+    let notices = running_now()
         .into_iter()
-        .filter(|session| news.contains(&session.id))
+        .filter(|session| news.told.contains(&session.id))
         .map(|session| SessionNotice {
             entry: crate::menus::session_entry_of(&session.id),
-            body: notice_body(&session, language),
+            body: notice_body(&session, said_in(&session.id).as_deref(), language),
             title: sessions::heading_of(&session),
         })
-        .collect()
+        .collect();
+    SessionNews { notices, withdrawn }
 }
 
-/// What a notice of `session` says under its title: its question when it said one, else what
-/// it waits for and its folder.
-fn notice_body(session: &Running, language: &str) -> String {
-    if session.question.is_empty() {
-        format!("{} · {}", session.activity.label(language), session.folder)
-    } else {
-        session.question.clone()
+/// What the agent of session `id` said as its last turn ended, as it wrote it.
+fn said_in(id: &str) -> Option<String> {
+    crate::app().sessions.relock().get(id)?.said()
+}
+
+/// The most letters of what an agent said that a notice shows: about the four lines Notification
+/// Center shows of a notice opened.
+const NOTICE_SAID_CHARS: usize = 160;
+
+/// What a notice of `session` says under its title: its question when it said one; for one that
+/// finished, its folder and the end of what its agent `said` last, where what it came to and
+/// what it asks next are; else what it waits for and its folder.
+fn notice_body(session: &Running, said: Option<&str>, language: &str) -> String {
+    if !session.question.is_empty() {
+        return session.question.clone();
     }
+    let ending = said
+        .map(plain_words)
+        .and_then(|said| ending_of(&said, NOTICE_SAID_CHARS));
+    match ending {
+        Some(said) if session.activity == Activity::Finished => {
+            format!("{}: {said}", session.folder)
+        }
+        _ => format!("{} · {}", session.activity.label(language), session.folder),
+    }
+}
+
+/// The words of `markdown` as one line, without the marks that set them: a heading, a list's
+/// items and a block of code run on, as a notice shows text.
+fn plain_words(markdown: &str) -> String {
+    use pulldown_cmark::{Event, Parser, TagEnd};
+    let mut words = String::new();
+    for event in Parser::new(markdown) {
+        match event {
+            Event::Text(text) | Event::Code(text) => words.push_str(&text),
+            // The end of a run of words inside a line is no space; the end of a block is.
+            Event::End(
+                TagEnd::Emphasis
+                | TagEnd::Strong
+                | TagEnd::Strikethrough
+                | TagEnd::Superscript
+                | TagEnd::Subscript
+                | TagEnd::Link
+                | TagEnd::Image,
+            ) => {}
+            Event::SoftBreak | Event::HardBreak | Event::End(_) => words.push(' '),
+            _ => {}
+        }
+    }
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The last `most` letters of `words` at most, from the start of a word, after "…" when that is
+/// not all of them. `None` for no words.
+fn ending_of(words: &str, most: usize) -> Option<String> {
+    let count = words.chars().count();
+    if count <= most {
+        return (!words.is_empty()).then(|| words.to_owned());
+    }
+    let cut = words
+        .char_indices()
+        .nth(count - most)
+        .map_or(0, |(at, _)| at);
+    let rest = &words[cut..];
+    // Begun in the middle of a word, the ending begins at the next one.
+    let begins = match words[..cut].ends_with(' ') {
+        true => rest,
+        false => rest.find(' ').map_or(rest, |space| &rest[space + 1..]),
+    };
+    Some(format!("…{begins}"))
 }
 
 #[cfg(test)]
@@ -375,12 +454,64 @@ mod tests {
             question: String::new(),
             activity: Activity::NeedsYou,
         };
-        assert_eq!(notice_body(&session, "en"), "Needs you · Sales");
+        assert_eq!(notice_body(&session, None, "en"), "Needs you · Sales");
         session.question = "Allow Bash: rm -rf build/?".to_owned();
-        assert_eq!(notice_body(&session, "en"), "Allow Bash: rm -rf build/?");
+        assert_eq!(
+            notice_body(&session, Some("Done."), "en"),
+            "Allow Bash: rm -rf build/?"
+        );
         session.question.clear();
         session.activity = Activity::Finished;
-        assert_eq!(notice_body(&session, "en"), "Finished · Sales");
+        assert_eq!(notice_body(&session, None, "en"), "Finished · Sales");
+    }
+
+    #[test]
+    fn a_notice_of_a_finished_session_says_what_its_agent_came_to() {
+        let session = Running {
+            id: "a".to_owned(),
+            name: "Outreach".to_owned(),
+            folder: "Sales".to_owned(),
+            doing: String::new(),
+            agent: "Claude Code".to_owned(),
+            question: String::new(),
+            activity: Activity::Finished,
+        };
+        // Its folder, then what it said, as words without the marks that set them.
+        assert_eq!(
+            notice_body(
+                &session,
+                Some("## Done\nTests **pass**; pushed `3` commits.\n- See [the log](x.md)"),
+                "en"
+            ),
+            "Sales: Done Tests pass; pushed 3 commits. See the log"
+        );
+        // Of a long answer, its end, where it says what it came to and asks what next.
+        let long = format!(
+            "{} All 42 tests pass. Push it?",
+            "I read the files. ".repeat(20)
+        );
+        let body = notice_body(&session, Some(&long), "en");
+        assert!(body.starts_with("Sales: …"), "{body}");
+        assert!(body.ends_with("All 42 tests pass. Push it?"), "{body}");
+        assert!(body.chars().count() <= "Sales: …".chars().count() + NOTICE_SAID_CHARS);
+        // Nothing said, or only marks, says what it waits for.
+        assert_eq!(notice_body(&session, Some("---"), "en"), "Finished · Sales");
+    }
+
+    #[test]
+    fn the_ending_of_words_begins_at_a_word() {
+        assert_eq!(
+            ending_of("one two three", 20).as_deref(),
+            Some("one two three")
+        );
+        assert_eq!(ending_of("one two three", 7).as_deref(), Some("…three"));
+        assert_eq!(ending_of("one two three", 9).as_deref(), Some("…two three"));
+        assert_eq!(
+            ending_of("one two three", 10).as_deref(),
+            Some("…two three")
+        );
+        assert_eq!(ending_of("", 10), None);
+        assert_eq!(ending_of("ééé ééé", 3).as_deref(), Some("…ééé"));
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Session alerts outside the window: a system notification when an unseen session starts
-//! waiting for the user, and on a Mac the waiting count on the Dock icon. The core decides which
-//! sessions are news (`session_news`). Clicking a notification shows its session, like its row in
-//! the tray menu (`nr_menu_run`).
+//! waiting for the user, taken back once they have seen the session, and on a Mac the waiting
+//! count on the Dock icon. The core decides which sessions are news and which notices are seen
+//! (`session_news`). Clicking a notification shows its session, like its row in the tray menu
+//! (`nr_menu_run`).
 
 use crate::effects;
 use crate::workspace::Workspace;
@@ -22,13 +23,17 @@ pub fn install(handle: WindowHandle<Workspace>, cx: &mut App) {
     });
 }
 
-/// Notifies about sessions that just started waiting and updates the Dock count. Checks stay
-/// silent.
+/// Notifies about sessions that just started waiting, takes back the notices of those seen
+/// since, and updates the Dock count. Checks stay silent.
 pub fn tell(window: &Window, cx: &mut App) {
     if nr_launch().unattended {
         return;
     }
-    for notice in session_news(window.is_window_active()) {
+    let news = session_news(window.is_window_active());
+    for entry in &news.withdrawn {
+        cx.dismiss_system_notification(entry).detach();
+    }
+    for notice in news.notices {
         cx.show_system_notification(SystemNotification {
             tag: notice.entry.into(),
             title: notice.title.into(),
