@@ -226,7 +226,7 @@ fn fill(frame: Frame, radius: f64, token: Token, opacity: f64) -> Mark {
 /// The colour of one line of a change to a file: taken out, put in, or as it was.
 fn change_color(line: &str) -> Token {
     match line.as_bytes().first() {
-        Some(b'+') => Token::StatusSuccess,
+        Some(b'+') => Token::Added,
         Some(b'-') => Token::Destructive,
         _ => Token::Foreground,
     }
@@ -1822,7 +1822,7 @@ mod tests {
             [
                 (" same\n".to_owned(), Token::Foreground),
                 ("-old\n-older\n".to_owned(), Token::Destructive),
-                ("+new\n".to_owned(), Token::StatusSuccess),
+                ("+new\n".to_owned(), Token::Added),
                 (" same".to_owned(), Token::Foreground),
             ]
         );

@@ -4246,6 +4246,7 @@ pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
             accent_color: colours.accent.clone(),
             cta_color: colours.call_to_action.clone(),
             contrast: colours.contrast,
+            status: crate::theme::Status::default(),
         };
         let mode = mode_of(colours.dark);
         if let Some(theme) = derive(&appearance, mode) {

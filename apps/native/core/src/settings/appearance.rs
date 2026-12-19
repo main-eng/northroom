@@ -3,7 +3,7 @@
 
 use crate::settings::page::{Control, Page, Row, Section};
 use crate::strings::{self, key, Key};
-use crate::theme::{Appearance, Mode};
+use crate::theme::{oklch_to_srgb8, Appearance, Mode, Status};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,8 @@ pub enum Choice {
 pub const CUSTOM: &str = "custom";
 /// Id of the accent that uses the theme's text colour.
 pub const NEUTRAL: &str = "neutral";
+/// Id of the state colours the theme gives (`theme::Status`); the other choice is `CUSTOM`.
+pub const STATUS_THEME: &str = "theme";
 
 /// Accents in dropdown order: id, name key and colour. `neutral` has no fixed colour; it uses
 /// the theme's text colour.
@@ -106,6 +108,16 @@ pub struct ThemeChoice {
     pub background: String,
     pub foreground: String,
     pub contrast: f64,
+    /// A session's four state colours, each `#RRGGBB` or empty for the theme's own
+    /// (`theme::Status`). Empty ones are left out of the file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub needs_you: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub finished: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub working: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub idle: String,
 }
 
 impl ThemeChoice {
@@ -118,13 +130,17 @@ impl ThemeChoice {
             background: String::new(),
             foreground: String::new(),
             contrast: 50.0,
+            needs_you: String::new(),
+            finished: String::new(),
+            working: String::new(),
+            idle: String::new(),
         };
         theme.apply_preset("northroom", mode);
         theme
     }
 
     /// Applies a preset's colours and name. Every shipped preset uses a monochrome call to
-    /// action in its text colour.
+    /// action in its text colour, and the state colours its theme gives.
     pub fn apply_preset(&mut self, preset: &str, mode: Mode) -> bool {
         let Some((id, _, light, dark)) = PRESETS.iter().find(|(id, ..)| *id == preset) else {
             return false;
@@ -136,6 +152,7 @@ impl ThemeChoice {
         self.accent_color = accent.to_owned();
         self.cta_color = foreground.to_owned();
         self.contrast = contrast;
+        self.set_status(&Status::default());
         self.preset = (*id).to_owned();
         self.accent_preset = accent_for_color(accent, foreground).to_owned();
         true
@@ -198,6 +215,60 @@ impl ThemeChoice {
             accent_color: self.accent_color.clone(),
             cta_color: self.cta_color.clone(),
             contrast: self.contrast,
+            status: self.status(),
+        }
+    }
+
+    /// The four state colours as chosen, empty where the theme's own apply.
+    pub fn status(&self) -> Status {
+        Status {
+            needs_you: self.needs_you.clone(),
+            finished: self.finished.clone(),
+            working: self.working.clone(),
+            idle: self.idle.clone(),
+        }
+    }
+
+    fn set_status(&mut self, status: &Status) {
+        self.needs_you = status.needs_you.clone();
+        self.finished = status.finished.clone();
+        self.working = status.working.clone();
+        self.idle = status.idle.clone();
+    }
+
+    /// Whether any state colour is the person's own rather than the theme's.
+    pub fn status_is_custom(&self) -> bool {
+        self.status() != Status::default()
+    }
+
+    /// `custom` writes down the state colours the theme gives now, so choosing it changes
+    /// nothing until a colour is picked; `theme` hands them back to the theme.
+    fn choose_status(&mut self, choice: &str, mode: Mode) -> bool {
+        let status = match choice {
+            STATUS_THEME => Status::default(),
+            CUSTOM => self.derived_status(mode),
+            _ => return false,
+        };
+        self.set_status(&status);
+        self.mark_custom();
+        true
+    }
+
+    /// The state colours the theme gives for these choices, as `#RRGGBB`.
+    fn derived_status(&self, mode: Mode) -> Status {
+        let Some(theme) = crate::theme::derive(&self.appearance(), mode) else {
+            return Status::default();
+        };
+        let hex = |color| {
+            let [red, green, blue] = oklch_to_srgb8(color);
+            format!("#{red:02X}{green:02X}{blue:02X}")
+        };
+        let statuses = theme.statuses;
+        Status {
+            needs_you: hex(statuses.needs_you),
+            finished: hex(statuses.finished),
+            working: hex(statuses.working),
+            idle: hex(statuses.idle),
         }
     }
 }
@@ -435,6 +506,7 @@ impl Settings {
                 value: theme.contrast,
             }),
         ];
+        section.rows.extend(status_rows(theme, &action, language));
         section
     }
 
@@ -480,14 +552,61 @@ impl Settings {
     }
 }
 
+/// The state colours' rows: whether they are the theme's or the person's own, and when their
+/// own, a row for each state with its colour.
+fn status_rows(theme: &ThemeChoice, action: &dyn Fn(&str) -> String, language: &str) -> Vec<Row> {
+    let say = |key: Key| strings::text(language, key);
+    let custom = theme.status_is_custom();
+    let choice = |id: &str, key: Key| crate::settings::page::Choice {
+        id: id.to_owned(),
+        name: say(key).to_owned(),
+        swatch: None,
+    };
+    let mut rows = vec![Row::new(say(key::APPEARANCE_STATUS)).with(Control::select(
+        &action("status"),
+        true,
+        vec![
+            choice(STATUS_THEME, key::APPEARANCE_STATUS_THEME),
+            choice(CUSTOM, key::APPEARANCE_STATUS_CUSTOM),
+        ],
+        if custom { CUSTOM } else { STATUS_THEME },
+        PRESET_SELECT_WIDTH,
+    ))];
+    if custom {
+        let states = [
+            (
+                key::TERMINAL_ACTIVITY_NEEDS_YOU,
+                "needs-you",
+                &theme.needs_you,
+            ),
+            (key::TERMINAL_ACTIVITY_FINISHED, "finished", &theme.finished),
+            (key::TERMINAL_ACTIVITY_WORKING, "working", &theme.working),
+            (key::TERMINAL_ACTIVITY_IDLE, "idle", &theme.idle),
+        ];
+        rows.extend(states.into_iter().map(|(name, field, hex)| {
+            Row::new(say(name)).with(Control::Color {
+                action: action(field),
+                hex: hex.clone(),
+            })
+        }));
+    }
+    rows
+}
+
 impl ThemeChoice {
-    /// Sets the theme's `field` (a preset, an accent, a colour or the contrast) to `value`,
-    /// for `mode`. Whether it changed: a malformed colour or an unknown id changes nothing.
+    /// Sets the theme's `field` (a preset, an accent, a colour, the contrast, whose state colours
+    /// apply or one of them) to `value`, for `mode`. Whether it changed: a malformed colour or an
+    /// unknown id changes nothing.
     fn set_field(&mut self, field: &str, value: &str, mode: Mode) -> bool {
         let colour = well_formed(value);
         match field {
             "preset" => self.apply_preset(value, mode),
             "accent" => self.set_accent(value),
+            "status" => self.choose_status(value, mode),
+            "needs-you" | "finished" | "working" | "idle" if colour => {
+                self.set_state_color(field, value);
+                true
+            }
             "accent-color" if colour => {
                 self.set_accent_color(value);
                 true
@@ -513,6 +632,20 @@ impl ThemeChoice {
             },
             _ => false,
         }
+    }
+}
+
+impl ThemeChoice {
+    /// Sets one state's colour (`needs-you`, `finished`, `working` or `idle`).
+    fn set_state_color(&mut self, field: &str, color: &str) {
+        let slot = match field {
+            "needs-you" => &mut self.needs_you,
+            "finished" => &mut self.finished,
+            "working" => &mut self.working,
+            _ => &mut self.idle,
+        };
+        *slot = color.to_owned();
+        self.mark_custom();
     }
 }
 
@@ -994,6 +1127,48 @@ mod tests {
         let kept = crate::settings::file::read(&file).expect("settings");
         assert_eq!(kept["drive"], "/a", "the other keys are left as they were");
         assert_eq!(kept["appearance"]["theme"], "light");
+    }
+
+    #[test]
+    fn state_colours_are_the_theme_s_until_the_person_makes_them_their_own() {
+        let mut settings = Settings::default();
+        let dark_rows = |settings: &Settings| settings.page("en").sections[2].rows.len();
+        let before = dark_rows(&settings);
+        let derived = settings.dark.derived_status(Mode::Dark);
+        assert!(settings.act("appearance.dark.status", CUSTOM));
+        // Written down as the theme gives them, so nothing looks different until one is picked.
+        assert_eq!(settings.dark.status(), derived);
+        assert_eq!(dark_rows(&settings), before + 4);
+        assert!(settings.act("appearance.dark.needs-you", "#FF8FB1"));
+        assert_eq!(settings.dark.appearance().status.needs_you, "#FF8FB1");
+        assert!(!settings.act("appearance.dark.needs-you", "pink"));
+        assert!(
+            settings.light.status().needs_you.is_empty(),
+            "each theme has its own"
+        );
+        assert!(settings.act("appearance.dark.status", STATUS_THEME));
+        assert!(!settings.dark.status_is_custom());
+        assert_eq!(dark_rows(&settings), before);
+        assert!(!settings.act("appearance.dark.status", "loud"));
+        assert!(settings.act("appearance.dark.status", CUSTOM));
+        assert!(settings.act("appearance.dark.preset", "nord"));
+        assert!(
+            !settings.dark.status_is_custom(),
+            "a preset brings its theme's"
+        );
+    }
+
+    #[test]
+    fn state_colours_the_theme_gives_are_left_out_of_the_file() {
+        let written = serde_json::to_value(ThemeChoice::shipped(Mode::Dark)).expect("json");
+        assert!(written.get("needsYou").is_none());
+        let mut own = ThemeChoice::shipped(Mode::Dark);
+        own.set_state_color("idle", "#777777");
+        let written = serde_json::to_value(&own).expect("json");
+        assert_eq!(written["idle"], "#777777");
+        let read: ThemeChoice = serde_json::from_value(written).expect("read back");
+        assert_eq!(read.idle, "#777777");
+        assert!(read.needs_you.is_empty());
     }
 
     #[test]

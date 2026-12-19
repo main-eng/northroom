@@ -160,6 +160,17 @@ pub struct Appearance {
     pub accent_color: String,
     pub cta_color: String,
     pub contrast: f64,
+    pub status: Status,
+}
+
+/// The colours of a session's four states, each `#RRGGBB`, or empty to take the one the theme
+/// gives (`derive`). Whichever it is, it is moved until it stands out from the ground.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Status {
+    pub needs_you: String,
+    pub finished: String,
+    pub working: String,
+    pub idle: String,
 }
 
 impl Appearance {
@@ -175,6 +186,7 @@ impl Appearance {
             accent_color: foreground.to_owned(),
             cta_color: foreground.to_owned(),
             contrast: CONTRAST_NEUTRAL,
+            status: Status::default(),
         }
     }
 }
@@ -344,6 +356,8 @@ pub struct Theme {
     pub cta_foreground: Oklch,
     /// The colour for warnings and irreversible actions; fixed per mode.
     pub destructive: Oklch,
+    /// The colours of a session's states (`Statuses`).
+    pub statuses: Statuses,
     /// True when a contrast floor moved a value away from the request.
     pub clamped: bool,
     /// The mode it was derived for, which decides whether views draw in the dark theme.
@@ -388,11 +402,15 @@ pub enum Token {
     StatusWarning,
     /// Text on a `StatusWarning` ground.
     StatusWarningForeground,
+    /// A session with nothing to do.
+    StatusIdle,
+    /// A line a change adds, as `Destructive` marks one it takes away.
+    Added,
     Border,
 }
 
 impl Token {
-    pub const ALL: [Token; 32] = [
+    pub const ALL: [Token; 34] = [
         Token::Paper,
         Token::Ink,
         Token::OnAccent,
@@ -424,6 +442,8 @@ impl Token {
         Token::StatusSuccess,
         Token::StatusWarning,
         Token::StatusWarningForeground,
+        Token::StatusIdle,
+        Token::Added,
         Token::Border,
     ];
 
@@ -460,6 +480,8 @@ impl Token {
             Token::StatusSuccess => "status-success",
             Token::StatusWarning => "status-warning",
             Token::StatusWarningForeground => "status-warning-foreground",
+            Token::StatusIdle => "status-idle",
+            Token::Added => "added",
             Token::Border => "border",
         }
     }
@@ -594,6 +616,18 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
     let primary_foreground = label_on(primary, paper, ink, ACCENT_LABEL_MINIMUM_RATIO);
     let cta = hex_to_oklch(&appearance.cta_color)?;
     let cta_foreground = label_on(cta, paper, ink, CTA_PAPER_LABEL_MINIMUM_RATIO);
+    let statuses = Statuses::derive(
+        &appearance.status,
+        &Given {
+            accent: primary,
+            foreground,
+            muted_foreground,
+            paper,
+            ink,
+            grounds: [background, surface, panel_header],
+            mode,
+        },
+    );
 
     Some(Theme {
         paper,
@@ -615,6 +649,7 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         cta,
         cta_foreground,
         destructive: destructive(mode),
+        statuses,
         clamped: background.l != requested_background.l
             || direction != 1.0
             || surface_scale != scale
@@ -624,12 +659,95 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
     })
 }
 
-/// Amber for a turn that needs the person, in every theme.
+/// Amber for a turn that needs the person when the accent cannot say it (`signal`).
 const STATUS_WARNING: Oklch = Oklch {
     l: 0.769,
     c: 0.188,
     h: 70.08,
 };
+/// Green for a line a change adds, in every theme: the colour every diff gives it.
+const ADDED: Oklch = Oklch {
+    l: 0.696,
+    c: 0.17,
+    h: 162.48,
+};
+/// A state's colour stands out from every ground its mark is drawn on by at least this ratio.
+const STATUS_MINIMUM_RATIO: f64 = 3.0;
+/// Below this chroma an accent has no hue of its own.
+const NEUTRAL_ACCENT_CHROMA: f64 = 0.04;
+/// An accent this many degrees or fewer from the destructive red would read as a loss.
+const LOSS_HUE_DEGREES: f64 = 20.0;
+/// Finished sits this share of the way from needs-you toward muted text…
+const FINISHED_TOWARD_MUTED: f64 = 0.4;
+/// …at this share of its chroma: the same colour, calmer.
+const FINISHED_CHROMA: f64 = 0.42;
+
+/// The colours of a session's states. Each is the skin's own when it names one; otherwise
+/// needs-you is the accent (or amber, `signal`), finished a calmer shade of it, working the
+/// text and idle the muted text. Every one is then moved until it stands out from the grounds
+/// its mark is drawn on, as text is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Statuses {
+    pub needs_you: Oklch,
+    /// Words on a `needs_you` ground.
+    pub needs_you_foreground: Oklch,
+    pub finished: Oklch,
+    pub working: Oklch,
+    pub idle: Oklch,
+}
+
+/// What the theme has already derived that the statuses follow.
+struct Given {
+    accent: Oklch,
+    foreground: Oklch,
+    muted_foreground: Oklch,
+    paper: Oklch,
+    ink: Oklch,
+    /// The page, the sidebar and the title bar, where a session's mark is drawn.
+    grounds: [Oklch; 3],
+    mode: Mode,
+}
+
+impl Statuses {
+    fn derive(chosen: &Status, given: &Given) -> Self {
+        let standing_out = |hex: &str, otherwise: Oklch| {
+            let requested = hex_to_oklch(hex).unwrap_or(otherwise);
+            raise_contrast(requested, &given.grounds, STATUS_MINIMUM_RATIO).0
+        };
+        let needs_you = standing_out(&chosen.needs_you, signal(given.accent, given.mode));
+        let calmer = Oklch {
+            l: needs_you.l + (given.muted_foreground.l - needs_you.l) * FINISHED_TOWARD_MUTED,
+            c: needs_you.c * FINISHED_CHROMA,
+            h: needs_you.h,
+        };
+        Self {
+            needs_you,
+            needs_you_foreground: label_on(
+                needs_you,
+                given.paper,
+                given.ink,
+                CTA_PAPER_LABEL_MINIMUM_RATIO,
+            ),
+            finished: standing_out(&chosen.finished, calmer),
+            working: standing_out(&chosen.working, given.foreground),
+            idle: standing_out(&chosen.idle, given.muted_foreground),
+        }
+    }
+}
+
+/// The colour a session that needs the person takes when the skin names none: the accent, so it
+/// is of the skin, unless the accent has no hue of its own (Northroom's monochrome) or would read
+/// as a loss, which red means. Then amber.
+fn signal(accent: Oklch, mode: Mode) -> Oklch {
+    let plain = accent.c < NEUTRAL_ACCENT_CHROMA;
+    let gap = (accent.h - destructive(mode).h).rem_euclid(360.0);
+    let lossy = gap.min(360.0 - gap) <= LOSS_HUE_DEGREES;
+    if plain || lossy {
+        STATUS_WARNING
+    } else {
+        accent
+    }
+}
 
 /// Label colour on `fill`: paper when it reaches `minimum_ratio`, else ink.
 fn label_on(fill: Oklch, paper: Oklch, ink: Oklch, minimum_ratio: f64) -> Oklch {
@@ -681,25 +799,16 @@ impl Theme {
             }
             Token::MutedForeground => opaque(self.muted_foreground),
             Token::Primary | Token::Ring => opaque(self.primary),
-            // A working session keeps the text colour whatever the accent, as other statuses
-            // keep theirs. A green accent would read as finished.
-            Token::StatusInfo => opaque(self.foreground),
+            Token::StatusInfo => opaque(self.statuses.working),
             Token::PrimaryForeground => opaque(self.primary_foreground),
             Token::Cta => opaque(self.cta),
             Token::CtaForeground => opaque(self.cta_foreground),
             Token::Destructive => opaque(self.destructive),
-            Token::StatusSuccess => opaque(Oklch {
-                l: 0.696,
-                c: 0.17,
-                h: 162.48,
-            }),
-            Token::StatusWarning => opaque(STATUS_WARNING),
-            Token::StatusWarningForeground => opaque(label_on(
-                STATUS_WARNING,
-                self.paper,
-                self.ink,
-                CTA_PAPER_LABEL_MINIMUM_RATIO,
-            )),
+            Token::StatusSuccess => opaque(self.statuses.finished),
+            Token::StatusWarning => opaque(self.statuses.needs_you),
+            Token::StatusWarningForeground => opaque(self.statuses.needs_you_foreground),
+            Token::StatusIdle => opaque(self.statuses.idle),
+            Token::Added => opaque(ADDED),
             Token::Border => (self.foreground, BORDER_ALPHA),
         }
     }
@@ -734,6 +843,153 @@ mod token_tests {
             assert_eq!(
                 green.token(Token::StatusInfo),
                 green.token(Token::Foreground)
+            );
+        }
+    }
+
+    use super::{contrast_ratio, hex_to_oklch, Oklch, Status, STATUS_MINIMUM_RATIO};
+
+    fn hue_gap(a: f64, b: f64) -> f64 {
+        let gap = (a - b).rem_euclid(360.0);
+        gap.min(360.0 - gap)
+    }
+
+    fn with_accent(accent: &str, mode: Mode) -> super::Theme {
+        derive(
+            &Appearance {
+                accent_color: accent.to_owned(),
+                ..Appearance::shipped(mode)
+            },
+            mode,
+        )
+        .expect("a valid accent")
+    }
+
+    #[test]
+    fn the_monochrome_look_keeps_amber_for_a_session_that_needs_the_person() {
+        let dark = derive(&Appearance::shipped(Mode::Dark), Mode::Dark).expect("shipped");
+        // Unchanged on the dark ground, where amber already stands out.
+        assert_eq!(dark.token(Token::StatusWarning).0, super::STATUS_WARNING);
+        for mode in [Mode::Light, Mode::Dark] {
+            let shipped = derive(&Appearance::shipped(mode), mode).expect("shipped");
+            let needs_you = shipped.token(Token::StatusWarning).0;
+            assert!(
+                hue_gap(needs_you.h, super::STATUS_WARNING.h) < 1.0,
+                "{mode:?}"
+            );
+            // Finished is a calmer amber, no longer green.
+            let finished = shipped.token(Token::StatusSuccess).0;
+            assert!(hue_gap(finished.h, needs_you.h) < 1.0, "{mode:?}");
+            assert!(finished.c < needs_you.c * 0.5, "{mode:?}");
+            assert_eq!(
+                shipped.token(Token::StatusIdle),
+                shipped.token(Token::MutedForeground)
+            );
+        }
+    }
+
+    #[test]
+    fn a_coloured_accent_is_the_colour_of_a_session_that_needs_the_person() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for accent in [
+                "#4382F2", "#0090D4", "#009B9B", "#30A054", "#CC6900", "#D64B97",
+            ] {
+                let theme = with_accent(accent, mode);
+                let wanted = hex_to_oklch(accent).expect("hex");
+                let needs_you = theme.token(Token::StatusWarning).0;
+                assert!(hue_gap(needs_you.h, wanted.h) < 1.0, "{accent} {mode:?}");
+                let finished = theme.token(Token::StatusSuccess).0;
+                assert!(hue_gap(finished.h, wanted.h) < 1.0, "{accent} {mode:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_accent_that_reads_as_a_loss_leaves_needs_you_amber() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let red = with_accent("#E34A49", mode);
+            let needs_you = red.token(Token::StatusWarning).0;
+            assert!(
+                hue_gap(needs_you.h, super::STATUS_WARNING.h) < 1.0,
+                "{mode:?}"
+            );
+        }
+    }
+
+    /// The theme a preset gives in `mode`, with its idle colour asked for as the ground itself.
+    fn preset_theme(colors: (&str, &str, &str, f64), mode: Mode) -> super::Theme {
+        let (background, foreground, accent, contrast) = colors;
+        derive(
+            &Appearance {
+                background: background.to_owned(),
+                foreground: foreground.to_owned(),
+                accent_color: accent.to_owned(),
+                cta_color: foreground.to_owned(),
+                contrast,
+                // A colour chosen too close to the ground is moved as well.
+                status: Status {
+                    idle: background.to_owned(),
+                    ..Status::default()
+                },
+            },
+            mode,
+        )
+        .expect("a preset")
+    }
+
+    fn assert_states_stand_out(theme: &super::Theme, label: &str) {
+        let grounds = [theme.background, theme.surface, theme.panel_header];
+        let states = [
+            Token::StatusWarning,
+            Token::StatusSuccess,
+            Token::StatusInfo,
+            Token::StatusIdle,
+        ];
+        for (token, ground) in states
+            .into_iter()
+            .flat_map(|token| grounds.map(|ground| (token, ground)))
+        {
+            let color: Oklch = theme.token(token).0;
+            assert!(
+                contrast_ratio(color, ground) >= STATUS_MINIMUM_RATIO - 0.01,
+                "{label} {token:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_state_stands_out_from_the_grounds_its_mark_is_drawn_on() {
+        for (id, _, light, dark) in crate::settings::appearance::PRESETS {
+            assert_states_stand_out(&preset_theme(light, Mode::Light), id);
+            assert_states_stand_out(&preset_theme(dark, Mode::Dark), id);
+        }
+    }
+
+    #[test]
+    fn a_state_colour_the_skin_names_is_kept() {
+        let theme = derive(
+            &Appearance {
+                status: Status {
+                    needs_you: "#FF8FB1".to_owned(),
+                    ..Status::default()
+                },
+                ..Appearance::shipped(Mode::Dark)
+            },
+            Mode::Dark,
+        )
+        .expect("a named colour");
+        assert_eq!(
+            theme.token(Token::StatusWarning).0,
+            hex_to_oklch("#FF8FB1").expect("hex")
+        );
+    }
+
+    #[test]
+    fn an_added_line_stays_green_whatever_the_skin() {
+        for mode in [Mode::Light, Mode::Dark] {
+            assert_eq!(
+                with_accent("#D64B97", mode).token(Token::Added),
+                with_accent("#30A054", mode).token(Token::Added)
             );
         }
     }

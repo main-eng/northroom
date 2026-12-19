@@ -1,7 +1,7 @@
 //! Checks the theme kernel against recorded colours (`fixtures/theme.json`) for the same
 //! choices.
 
-use northroom_core::theme::{derive, oklch_to_srgb8, Appearance, Mode, Token};
+use northroom_core::theme::{derive, oklch_to_srgb8, Appearance, Mode, Status, Token};
 use serde_json::Value;
 
 /// The fixture rounds lightness and chroma to four places and hue to three.
@@ -21,6 +21,7 @@ fn derives_the_recorded_colours() {
             accent_color: text("accentColor"),
             cta_color: text("ctaColor"),
             contrast: case["contrast"].as_f64().expect("contrast"),
+            status: Status::default(),
         };
         let mode = if text("mode") == "dark" {
             Mode::Dark

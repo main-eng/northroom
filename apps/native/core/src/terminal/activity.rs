@@ -163,7 +163,7 @@ pub fn look(activity: Option<Activity>) -> Look {
     };
     match activity {
         None => quiet(None, 1.0, Sign::Dot),
-        Some(Activity::Idle) => quiet(Some(Token::MutedForeground), 1.0, Sign::Ring),
+        Some(Activity::Idle) => quiet(Some(Token::StatusIdle), 1.0, Sign::Ring),
         Some(Activity::Starting) => quiet(Some(Token::MutedForeground), 1.0, Sign::Dot),
         Some(Activity::Ended) => quiet(Some(Token::MutedForeground), 0.6, Sign::Dot),
         Some(Activity::Working) => status(Token::StatusInfo, Token::Foreground, Sign::Comet),
@@ -1136,7 +1136,7 @@ mod tests {
         );
         assert_eq!(look(Some(Activity::Ended)).dot_fade, 0.6);
         assert_eq!(look(None).dot, None, "no session, no dot");
-        assert_eq!(look(Some(Activity::Idle)).dot, Some(Token::MutedForeground));
+        assert_eq!(look(Some(Activity::Idle)).dot, Some(Token::StatusIdle));
     }
 
     #[test]
