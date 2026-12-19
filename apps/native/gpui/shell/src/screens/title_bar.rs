@@ -459,7 +459,7 @@ fn paint(
     pointer: Option<Point<Pixels>>,
 ) -> Laid {
     let place = Placed { frame, pointer };
-    fill(window, frame, color(Token::Frame));
+    fill(window, frame, color(Token::TitleBar));
     let measured = &read.measured;
     // The pointer in the core's bar coordinates; the tab under it shows its close button.
     let pointed = pointer.map(|at| NrPoint {
@@ -557,7 +557,7 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
     if kit::core::is_empty(&over) {
         return;
     }
-    let ground = color(Token::Frame);
+    let ground = color(Token::TitleBar);
     window.paint_quad(gpui::fill(
         over,
         gpui::linear_gradient(

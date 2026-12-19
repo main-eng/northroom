@@ -11,6 +11,7 @@ pub mod heard;
 pub mod input;
 pub mod picker;
 pub mod select;
+pub mod skins;
 pub mod slider;
 pub mod spinner;
 pub mod theme_choice;

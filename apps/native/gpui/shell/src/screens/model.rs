@@ -40,7 +40,7 @@ impl Model {
     }
 
     fn paint(&self, window: &mut Window, cx: &App) {
-        fill(window, self.frame, color(Token::Panel));
+        fill(window, self.frame, color(Token::PanelSheet));
         // Where the core puts the still, or the glyph while it renders (`nr_model_view`).
         let view = nr_model_view(
             f64::from(self.frame.size.width),

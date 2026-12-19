@@ -41,6 +41,7 @@ pub mod scroll;
 pub mod sessions;
 pub mod settings;
 pub mod sheets;
+pub mod skin;
 pub mod source;
 pub mod splice;
 pub mod strings;

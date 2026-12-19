@@ -578,7 +578,7 @@ impl Table {
     /// The visible part of the grid, as the core places its cells. Positions are relative to the
     /// view's top-left, so a row millions down draws as precisely as the first.
     fn paint_grid(&self, grid: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        fill(window, grid, color(Token::Background));
+        fill(window, grid, color(Token::Sheet));
         let cells = table_grid(
             self.sheet,
             self.across.long_offset(),

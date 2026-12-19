@@ -79,7 +79,20 @@ fn is_displayable(color: LinearRgb) -> bool {
 }
 
 pub fn hex_to_oklch(hex: &str) -> Option<Oklch> {
-    let LinearRgb { r, g, b } = hex_to_linear(hex)?;
+    Some(linear_to_oklch(hex_to_linear(hex)?))
+}
+
+/// The colour of gamma-encoded sRGB bytes.
+pub fn srgb8_to_oklch(rgb: [u8; 3]) -> Oklch {
+    let channel = |byte: u8| srgb_to_linear(f64::from(byte) / 255.0);
+    linear_to_oklch(LinearRgb {
+        r: channel(rgb[0]),
+        g: channel(rgb[1]),
+        b: channel(rgb[2]),
+    })
+}
+
+fn linear_to_oklch(LinearRgb { r, g, b }: LinearRgb) -> Oklch {
     let long = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
     let medium = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
     let short = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
@@ -94,11 +107,11 @@ pub fn hex_to_oklch(hex: &str) -> Option<Oklch> {
     } else {
         b.atan2(a).to_degrees()
     };
-    Some(Oklch {
+    Oklch {
         l: clamp01(l),
         c: chroma,
         h: (hue + 360.0) % 360.0,
-    })
+    }
 }
 
 /// The colour as gamma-encoded sRGB bytes, reducing chroma until it fits in sRGB. Lightness
@@ -132,13 +145,13 @@ pub fn oklch_to_srgb8(color: Oklch) -> [u8; 3] {
     ]
 }
 
-fn relative_luminance(rgb: [u8; 3]) -> f64 {
+pub(crate) fn relative_luminance(rgb: [u8; 3]) -> f64 {
     let linear = |byte: u8| clamp01(srgb_to_linear(f64::from(byte) / 255.0));
     0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
 }
 
 /// WCAG 2.x contrast ratio, 1–21, between two colours as they display.
-fn contrast_ratio(color: Oklch, against: Oklch) -> f64 {
+pub fn contrast_ratio(color: Oklch, against: Oklch) -> f64 {
     let a = relative_luminance(oklch_to_srgb8(color));
     let b = relative_luminance(oklch_to_srgb8(against));
     let (lighter, darker) = if a > b { (a, b) } else { (b, a) };
@@ -161,6 +174,17 @@ pub struct Appearance {
     pub cta_color: String,
     pub contrast: f64,
     pub status: Status,
+    /// The skin's picture behind the window, once the shell has read it (`skin::picture`).
+    pub picture: Option<Backdrop>,
+}
+
+/// A picture behind the window as the theme needs it: the colour of the spot text is worst
+/// over once the picture is blurred, and how much of the picture the person asks to show,
+/// 0 to 100.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backdrop {
+    pub worst: [u8; 3],
+    pub strength: f64,
 }
 
 /// The colours of a session's four states, each `#RRGGBB`, or empty to take the one the theme
@@ -187,6 +211,7 @@ impl Appearance {
             cta_color: foreground.to_owned(),
             contrast: CONTRAST_NEUTRAL,
             status: Status::default(),
+            picture: None,
         }
     }
 }
@@ -305,7 +330,7 @@ fn surface_direction(background: Oklch, offset: f64) -> f64 {
 
 /// Moves `color` toward whichever extreme reads better until it clears `minimum` on every
 /// surface. Returns whether it moved.
-fn raise_contrast(color: Oklch, surfaces: &[Oklch], minimum: f64) -> (Oklch, bool) {
+pub(crate) fn raise_contrast(color: Oklch, surfaces: &[Oklch], minimum: f64) -> (Oklch, bool) {
     if minimum_contrast(color, surfaces) >= minimum {
         return (color, false);
     }
@@ -358,6 +383,8 @@ pub struct Theme {
     pub destructive: Oklch,
     /// The colours of a session's states (`Statuses`).
     pub statuses: Statuses,
+    /// How the ground lies over the skin's picture, when there is one.
+    pub veil: Option<Veil>,
     /// True when a contrast floor moved a value away from the request.
     pub clamped: bool,
     /// The mode it was derived for, which decides whether views draw in the dark theme.
@@ -406,11 +433,21 @@ pub enum Token {
     StatusIdle,
     /// A line a change adds, as `Destructive` marks one it takes away.
     Added,
+    /// The window's ground under everything: the page colour, or a veil of it over the skin's
+    /// picture.
+    Ground,
+    /// The ground an open file or a session lays over the window's in the page colour: the page
+    /// colour, or nothing over a picture, whose veil the window's ground already is.
+    Sheet,
+    /// The same in the panel colour.
+    PanelSheet,
+    /// The title bar's ground: the frame colour, or a light veil of it over a picture.
+    TitleBar,
     Border,
 }
 
 impl Token {
-    pub const ALL: [Token; 34] = [
+    pub const ALL: [Token; 38] = [
         Token::Paper,
         Token::Ink,
         Token::OnAccent,
@@ -444,6 +481,10 @@ impl Token {
         Token::StatusWarningForeground,
         Token::StatusIdle,
         Token::Added,
+        Token::Ground,
+        Token::Sheet,
+        Token::PanelSheet,
+        Token::TitleBar,
         Token::Border,
     ];
 
@@ -482,6 +523,10 @@ impl Token {
             Token::StatusWarningForeground => "status-warning-foreground",
             Token::StatusIdle => "status-idle",
             Token::Added => "added",
+            Token::Ground => "ground",
+            Token::Sheet => "sheet",
+            Token::PanelSheet => "panel-sheet",
+            Token::TitleBar => "title-bar",
             Token::Border => "border",
         }
     }
@@ -561,6 +606,22 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
     let field = surface_at(ladder.field);
     let accent = surface_at(ladder.accent);
     let popover = surface_at(ladder.popover);
+    let paper = Oklch {
+        l: ladder.paper_lightness,
+        c: 0.002,
+        h: background.h,
+    };
+    let ink = Oklch {
+        l: ladder.ink_lightness,
+        c: 0.003,
+        h: background.h,
+    };
+    let text_extreme = if mode == Mode::Dark { paper } else { ink };
+    let veil = appearance
+        .picture
+        .map(|picture| Veil::over(picture, background, text_extreme));
+    // Text over the picture is held to the same floors as on any surface.
+    let over_picture = veil.map_or(background, |veil| veil.ground);
     let surfaces = [
         background,
         surface,
@@ -570,6 +631,7 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         field,
         accent,
         popover,
+        over_picture,
     ];
 
     let (foreground, foreground_moved) =
@@ -602,16 +664,6 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         c: 0.002,
         h: background.h,
     };
-    let paper = Oklch {
-        l: ladder.paper_lightness,
-        c: 0.002,
-        h: background.h,
-    };
-    let ink = Oklch {
-        l: ladder.ink_lightness,
-        c: 0.003,
-        h: background.h,
-    };
     let primary = hex_to_oklch(&appearance.accent_color)?;
     let primary_foreground = label_on(primary, paper, ink, ACCENT_LABEL_MINIMUM_RATIO);
     let cta = hex_to_oklch(&appearance.cta_color)?;
@@ -624,7 +676,7 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
             muted_foreground,
             paper,
             ink,
-            grounds: [background, surface, panel_header],
+            grounds: [background, surface, panel_header, over_picture],
             mode,
         },
     );
@@ -650,6 +702,7 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         cta_foreground,
         destructive: destructive(mode),
         statuses,
+        veil,
         clamped: background.l != requested_background.l
             || direction != 1.0
             || surface_scale != scale
@@ -682,6 +735,54 @@ const FINISHED_TOWARD_MUTED: f64 = 0.4;
 /// …at this share of its chroma: the same colour, calmer.
 const FINISHED_CHROMA: f64 = 0.42;
 
+/// How many steps the veil takes from the ground the person asks for to an opaque one.
+const VEIL_STEPS: u32 = 100;
+/// The title bar's own ground over the veil, so the tabs read a shade apart from what they show.
+const TITLE_BAR_VEIL: f64 = 0.35;
+
+/// The ground over a skin's picture: how opaque it is, and the colour it makes where the
+/// picture is worst for text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Veil {
+    pub alpha: f64,
+    pub ground: Oklch,
+}
+
+impl Veil {
+    /// As little ground as the person asks for, and more where text could not otherwise reach
+    /// its floor by going the way it already goes: lighter in the dark theme, darker in the light
+    /// one (`text_extreme`).
+    fn over(picture: Backdrop, background: Oklch, text_extreme: Oklch) -> Self {
+        let shown = if picture.strength.is_finite() {
+            (picture.strength / 100.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let wanted = 1.0 - shown;
+        (0..=VEIL_STEPS)
+            .map(|step| wanted + shown * f64::from(step) / f64::from(VEIL_STEPS))
+            .map(|alpha| Self {
+                alpha,
+                ground: veiled(background, picture.worst, alpha),
+            })
+            .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
+            .unwrap_or(Self {
+                alpha: 1.0,
+                ground: background,
+            })
+    }
+}
+
+/// `background` at `alpha` over `under`, as the screen mixes them.
+fn veiled(background: Oklch, under: [u8; 3], alpha: f64) -> Oklch {
+    let over = oklch_to_srgb8(background);
+    let channel = |index: usize| {
+        let mixed = alpha * f64::from(over[index]) + (1.0 - alpha) * f64::from(under[index]);
+        mixed.round().clamp(0.0, 255.0) as u8
+    };
+    srgb8_to_oklch([channel(0), channel(1), channel(2)])
+}
+
 /// The colours of a session's states. Each is the skin's own when it names one; otherwise
 /// needs-you is the accent (or amber, `signal`), finished a calmer shade of it, working the
 /// text and idle the muted text. Every one is then moved until it stands out from the grounds
@@ -703,8 +804,9 @@ struct Given {
     muted_foreground: Oklch,
     paper: Oklch,
     ink: Oklch,
-    /// The page, the sidebar and the title bar, where a session's mark is drawn.
-    grounds: [Oklch; 3],
+    /// The page, the sidebar, the title bar and the picture under its veil, where a session's
+    /// mark is drawn.
+    grounds: [Oklch; 4],
     mode: Mode,
 }
 
@@ -775,6 +877,11 @@ fn destructive(mode: Mode) -> Oklch {
 }
 
 impl Theme {
+    /// `color`, opaque, or at the opacity `alpha` gives over the skin's picture.
+    fn over_picture(&self, color: Oklch, alpha: impl Fn(&Veil) -> f64) -> (Oklch, f64) {
+        (color, self.veil.as_ref().map_or(1.0, alpha))
+    }
+
     /// A token's colour and its opacity.
     pub fn token(&self, token: Token) -> (Oklch, f64) {
         let opaque = |color: Oklch| (color, 1.0);
@@ -809,6 +916,10 @@ impl Theme {
             Token::StatusWarningForeground => opaque(self.statuses.needs_you_foreground),
             Token::StatusIdle => opaque(self.statuses.idle),
             Token::Added => opaque(ADDED),
+            Token::Ground => self.over_picture(self.background, |veil| veil.alpha),
+            Token::Sheet => self.over_picture(self.background, |_| 0.0),
+            Token::PanelSheet => self.over_picture(self.surface, |_| 0.0),
+            Token::TitleBar => self.over_picture(self.surface_raised, |_| TITLE_BAR_VEIL),
             Token::Border => (self.foreground, BORDER_ALPHA),
         }
     }
@@ -931,6 +1042,7 @@ mod token_tests {
                     idle: background.to_owned(),
                     ..Status::default()
                 },
+                picture: None,
             },
             mode,
         )
@@ -982,6 +1094,74 @@ mod token_tests {
             theme.token(Token::StatusWarning).0,
             hex_to_oklch("#FF8FB1").expect("hex")
         );
+    }
+
+    fn over(worst: [u8; 3], strength: f64, mode: Mode) -> super::Theme {
+        derive(
+            &Appearance {
+                picture: Some(super::Backdrop { worst, strength }),
+                ..Appearance::shipped(mode)
+            },
+            mode,
+        )
+        .expect("a picture")
+    }
+
+    #[test]
+    fn without_a_picture_every_ground_is_the_colour_it_was() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let shipped = derive(&Appearance::shipped(mode), mode).expect("shipped");
+            assert_eq!(shipped.veil, None);
+            assert_eq!(
+                shipped.token(Token::Ground),
+                shipped.token(Token::Background)
+            );
+            assert_eq!(
+                shipped.token(Token::Sheet),
+                shipped.token(Token::Background)
+            );
+            assert_eq!(
+                shipped.token(Token::PanelSheet),
+                shipped.token(Token::Panel)
+            );
+            assert_eq!(shipped.token(Token::TitleBar), shipped.token(Token::Frame));
+        }
+    }
+
+    #[test]
+    fn over_a_picture_one_veil_shows_as_much_of_it_as_text_allows() {
+        // A dim picture: the veil is as thin as asked.
+        let dim = over([40, 30, 60], 45.0, Mode::Dark);
+        let veil = dim.veil.expect("a veil");
+        assert!((veil.alpha - 0.55).abs() < 1e-9);
+        assert_eq!(dim.token(Token::Ground).1, veil.alpha);
+        assert_eq!(
+            dim.token(Token::Sheet).1,
+            0.0,
+            "the window's veil is the only one"
+        );
+        assert_eq!(dim.token(Token::PanelSheet).1, 0.0);
+        assert!(dim.token(Token::TitleBar).1 > 0.0);
+        // A bright sun behind dark-theme text: the veil thickens until text reads.
+        let bright = over([255, 230, 160], 45.0, Mode::Dark);
+        let held = bright.veil.expect("a veil");
+        assert!(held.alpha > 0.55);
+        for theme in [&dim, &bright] {
+            let ground = theme.veil.expect("a veil").ground;
+            assert!(contrast_ratio(theme.foreground, ground) >= 7.0 - 0.01);
+            assert!(contrast_ratio(theme.muted_foreground, ground) >= 4.5 - 0.01);
+        }
+        // The light theme's text darkens: a dark spot is what holds its veil.
+        let light = over([20, 20, 20], 45.0, Mode::Light);
+        assert!(light.veil.expect("a veil").alpha > 0.55);
+    }
+
+    #[test]
+    fn a_picture_asked_not_to_show_is_under_an_opaque_ground() {
+        for strength in [0.0, f64::NAN, -10.0] {
+            let theme = over([128, 128, 128], strength, Mode::Dark);
+            assert_eq!(theme.veil.expect("a veil").alpha, 1.0);
+        }
     }
 
     #[test]

@@ -157,7 +157,7 @@ impl Fields {
     }
 
     fn paint(&self, window: &mut Window, cx: &mut App) {
-        fill(window, self.frame, color(Token::Panel));
+        fill(window, self.frame, color(Token::PanelSheet));
         let face = Face::sans(SIZE, LABEL_WEIGHT);
         let view_width = f64::from(self.frame.size.width);
         let placed = rows(view_width, self.rows.len());

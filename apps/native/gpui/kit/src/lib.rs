@@ -2,6 +2,7 @@
 //! it does; a component draws that and forwards input. Positions come from the core's layouts,
 //! so components are placed at a frame rather than laid out by GPUI.
 
+pub mod backdrop;
 pub mod core;
 pub mod display;
 pub mod draw;

@@ -1,9 +1,10 @@
 //! Appearance settings: whether the light or dark theme applies, and each theme's colours and
 //! contrast, edited independently. Saved in the settings file and fed to the theme kernel.
 
-use crate::settings::page::{Control, Page, Row, Section};
+use crate::settings::page::{Control, Page, Row, Section, SkinTile};
+use crate::skin::{self, picture::Palette, Skin};
 use crate::strings::{self, key, Key};
-use crate::theme::{oklch_to_srgb8, Appearance, Mode, Status};
+use crate::theme::{oklch_to_srgb8, Appearance, Backdrop, Mode, Oklch, Status};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -216,6 +217,7 @@ impl ThemeChoice {
             cta_color: self.cta_color.clone(),
             contrast: self.contrast,
             status: self.status(),
+            picture: None,
         }
     }
 
@@ -254,6 +256,39 @@ impl ThemeChoice {
         true
     }
 
+    /// Takes `chosen`'s colours for `mode`: each the skin names, else its picture's (`palette`),
+    /// else Northroom's own.
+    fn apply_skin(&mut self, chosen: &Skin, mode: Mode, palette: Option<&Palette>) {
+        let colors = chosen.colors(mode);
+        let shipped = Self::shipped(mode);
+        let own = |named: &str| well_formed(named).then(|| named.to_owned());
+        let from_picture = |take: fn(&Palette) -> &String| palette.map(|p| take(p).clone());
+        self.background = own(&colors.background)
+            .or_else(|| from_picture(|p| &p.background))
+            .unwrap_or(shipped.background);
+        self.foreground = own(&colors.foreground)
+            .or_else(|| from_picture(|p| &p.foreground))
+            .unwrap_or(shipped.foreground);
+        self.accent_color = own(&colors.accent)
+            .or_else(|| from_picture(|p| &p.accent))
+            .unwrap_or_else(|| self.foreground.clone());
+        self.cta_color = own(&colors.cta).unwrap_or_else(|| self.foreground.clone());
+        self.contrast = colors
+            .contrast
+            .filter(|contrast| contrast.is_finite())
+            .unwrap_or(50.0)
+            .clamp(0.0, 100.0);
+        let state = |named: &str| own(named).unwrap_or_default();
+        self.set_status(&Status {
+            needs_you: state(&colors.needs_you),
+            finished: state(&colors.finished),
+            working: state(&colors.working),
+            idle: state(&colors.idle),
+        });
+        self.preset = chosen.id.clone();
+        self.accent_preset = accent_for_color(&self.accent_color, &self.foreground).to_owned();
+    }
+
     /// The state colours the theme gives for these choices, as `#RRGGBB`.
     fn derived_status(&self, mode: Mode) -> Status {
         let Some(theme) = crate::theme::derive(&self.appearance(), mode) else {
@@ -281,6 +316,19 @@ pub struct Settings {
     pub theme: Choice,
     pub light: ThemeChoice,
     pub dark: ThemeChoice,
+    /// The skin in use (`skin::Skin::id`); empty before one is chosen.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub skin: String,
+    /// How much of the skin's picture shows, 0 to 100, once the person has moved it; until
+    /// then the skin's own (`Skin::strength`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<f64>,
+    /// The skin was chosen before its picture was read, so its colours follow the reading.
+    #[serde(skip)]
+    awaiting_picture: bool,
+    /// Whether the theme shown is the dark one, for the tiles' colours.
+    #[serde(skip)]
+    pub showing_dark: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
     /// A check's `NR_THEME`, shown as selected in Settings until the user picks a theme, so
@@ -295,6 +343,10 @@ impl Default for Settings {
             theme: Choice::System,
             light: ThemeChoice::shipped(Mode::Light),
             dark: ThemeChoice::shipped(Mode::Dark),
+            skin: String::new(),
+            picture: None,
+            awaiting_picture: false,
+            showing_dark: false,
             path: None,
             check_choice: None,
         }
@@ -317,10 +369,37 @@ impl Settings {
         let kept = crate::settings::file::read(file)?
             .remove(crate::settings::file::APPEARANCE)
             .and_then(|kept| serde_json::from_value::<Self>(kept).ok());
-        Ok(Self {
+        let mut settings = Self {
             path: Some(file.to_path_buf()),
             ..kept.unwrap_or_default()
-        })
+        };
+        settings.settle_skin();
+        Ok(settings)
+    }
+
+    /// Puts on a skin the file names but that is not yet on, as when the person or their agent
+    /// writes its id into the file: each theme takes its colours unless the person made that
+    /// theme's colours their own. A skin with a picture takes the picture's colours again once
+    /// it is read.
+    fn settle_skin(&mut self) {
+        if self.skin.is_empty() {
+            return;
+        }
+        let id = self.skin.clone();
+        let unsettled = |theme: &ThemeChoice| theme.preset != id && theme.preset != CUSTOM;
+        if skin::is_shipped(&id) {
+            for mode in [Mode::Light, Mode::Dark] {
+                if unsettled(self.theme_of(mode)) {
+                    self.theme_mut(mode).apply_preset(&id, mode);
+                }
+            }
+            return;
+        }
+        let Some(chosen) = self.folder_skin() else {
+            return;
+        };
+        self.apply_skin(&chosen, unsettled);
+        self.awaiting_picture = chosen.picture().is_some();
     }
 
     /// Shows a check's theme (`dark` or light) as selected; `None` shows the saved one.
@@ -373,11 +452,85 @@ impl Settings {
         let value = serde_json::to_value(self).map_err(std::io::Error::other)?;
         crate::settings::file::write(path, crate::settings::file::APPEARANCE, value)
     }
+
+    /// The skins folder beside the settings file.
+    pub fn skins_folder(&self) -> Option<PathBuf> {
+        self.path.as_deref().and_then(skin::folder_beside)
+    }
+
+    /// The skin in use when it is a folder; a preset has nothing but its colours.
+    pub fn folder_skin(&self) -> Option<Skin> {
+        if self.skin.is_empty() || skin::is_shipped(&self.skin) {
+            return None;
+        }
+        skin::read(&self.skins_folder()?.join(&self.skin))
+    }
+
+    /// Puts the skin `id` on: its colours for both themes, its picture behind the window.
+    /// Whether it is one.
+    pub fn choose_skin(&mut self, id: &str) -> bool {
+        if skin::is_shipped(id) {
+            self.light.apply_preset(id, Mode::Light);
+            self.dark.apply_preset(id, Mode::Dark);
+        } else {
+            let Some(chosen) = self
+                .skins_folder()
+                .and_then(|folder| skin::read(&folder.join(id)))
+            else {
+                return false;
+            };
+            self.awaiting_picture = self.apply_skin(&chosen, |_| true);
+        }
+        self.skin = id.to_owned();
+        self.picture = None;
+        true
+    }
+
+    /// Gives `chosen`'s colours to each theme `takes` says. Whether its picture is still to be
+    /// read, so its colours may change once it is.
+    fn apply_skin(&mut self, chosen: &Skin, takes: impl Fn(&ThemeChoice) -> bool) -> bool {
+        let reading = chosen.picture().and_then(|path| skin::reading(&path));
+        for mode in [Mode::Light, Mode::Dark] {
+            if takes(self.theme_of(mode)) {
+                let palette = reading.as_ref().map(|reading| reading.palette(mode));
+                self.theme_mut(mode).apply_skin(chosen, mode, palette);
+            }
+        }
+        chosen.picture().is_some() && reading.is_none()
+    }
+
+    /// The picture at `path` has been read: the skin waiting for it takes its colours. Whether
+    /// the choices changed.
+    pub fn picture_read(&mut self, path: &std::path::Path) -> bool {
+        let Some(chosen) = self.folder_skin().filter(|_| self.awaiting_picture) else {
+            return false;
+        };
+        if chosen.picture().as_deref() != Some(path) {
+            return false;
+        }
+        // A theme whose colours the person made their own keeps them.
+        self.awaiting_picture = self.apply_skin(&chosen, |theme| theme.preset == chosen.id);
+        true
+    }
+
+    /// The picture behind the window and how much of it shows, once it has been read.
+    pub fn backdrop(&self, mode: Mode) -> Option<Backdrop> {
+        let chosen = self.folder_skin()?;
+        let reading = skin::reading(&chosen.picture()?)?;
+        Some(Backdrop {
+            worst: reading.worst(mode),
+            strength: self.picture.unwrap_or_else(|| chosen.strength()),
+        })
+    }
 }
 
 /// Action ids for the Appearance page's controls (`Settings::act`). Per-mode controls are
 /// `appearance.<light|dark>.<preset|accent|accent-color|cta|background|foreground|contrast>`.
 pub const THEME_ACTION: &str = "appearance.theme";
+/// The skins' tiles: a skin's id (`Settings::choose_skin`).
+pub const SKIN_ACTION: &str = "appearance.skin";
+/// How much of the skin's picture shows, 0 to 100.
+pub const PICTURE_ACTION: &str = "appearance.picture";
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
 const ACCENT_SELECT_WIDTH: f64 = 128.0;
@@ -415,6 +568,20 @@ impl Settings {
                     .expect("every choice is offered"),
             }),
         );
+        theme
+            .rows
+            .push(Row::new("").with(self.skins_control(language)));
+        if let Some(chosen) = self
+            .folder_skin()
+            .filter(|chosen| chosen.picture().is_some())
+        {
+            theme.rows.push(
+                Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
+                    action: PICTURE_ACTION.to_owned(),
+                    value: self.picture.unwrap_or_else(|| chosen.strength()),
+                }),
+            );
+        }
         page.sections.push(theme);
         page.sections.push(self.mode_section(
             Mode::Light,
@@ -460,7 +627,15 @@ impl Settings {
                 swatch: None,
             })
             .collect();
-        let named_preset = PRESETS.iter().any(|(id, ..)| *id == theme.preset);
+        // A theme a skin of the person's coloured lists that skin, by its name.
+        if let Some(own) = self.folder_skin().filter(|own| own.id == theme.preset) {
+            presets.push(crate::settings::page::Choice {
+                id: own.id,
+                name: own.name,
+                swatch: None,
+            });
+        }
+        let named_preset = presets.iter().any(|choice| choice.id == theme.preset);
         if !named_preset {
             presets.push(custom(key::APPEARANCE_PRESET_CUSTOM));
         }
@@ -510,6 +685,26 @@ impl Settings {
         section
     }
 
+    /// Every skin as a tile in the colours it gives the theme shown, the one in use ringed.
+    fn skins_control(&self, language: &str) -> Control {
+        let mode = if self.showing_dark {
+            Mode::Dark
+        } else {
+            Mode::Light
+        };
+        let skins = skin::list(self.skins_folder().as_deref(), language);
+        let in_use = match self.skin.as_str() {
+            "" => self.theme_of(mode).preset.as_str(),
+            chosen => chosen,
+        };
+        Control::Skins {
+            action: SKIN_ACTION.to_owned(),
+            selected: skins.iter().position(|each| each.id == in_use),
+            tiles: skins.iter().map(|each| tile(each, mode)).collect(),
+            add: strings::text(language, key::APPEARANCE_SKIN_FROM_PICTURE).to_owned(),
+        }
+    }
+
     /// A person used a control of the Appearance page: `action` is the control's
     /// (`THEME_ACTION` or a mode's own), `value` what it now holds: the
     /// theme's index as `CHOICES` lists them, a preset's or an accent's id, a `#rrggbb`
@@ -518,7 +713,20 @@ impl Settings {
     pub fn act(&mut self, action: &str, value: &str) -> bool {
         match action {
             THEME_ACTION => self.choose_listed(value),
+            SKIN_ACTION => self.choose_skin(value),
+            PICTURE_ACTION => self.show_picture(value),
             _ => self.set_theme_field(action, value),
+        }
+    }
+
+    /// Sets how much of the skin's picture shows, from the slider's 0 to 100.
+    fn show_picture(&mut self, value: &str) -> bool {
+        match value.parse::<f64>() {
+            Ok(strength) if strength.is_finite() => {
+                self.picture = Some(strength.clamp(0.0, 100.0).round());
+                true
+            }
+            _ => false,
         }
     }
 
@@ -549,6 +757,42 @@ impl Settings {
             _ => return false,
         };
         self.theme_mut(mode).set_field(field, value, mode)
+    }
+}
+
+/// `each` as its tile shows it in `mode`: the colours its theme derives, over its picture.
+fn tile(each: &Skin, mode: Mode) -> SkinTile {
+    let mut theme = ThemeChoice::shipped(mode);
+    if each.folder.is_none() {
+        theme.apply_preset(&each.id, mode);
+    } else {
+        let reading = each.picture().and_then(|path| skin::reading(&path));
+        theme.apply_skin(
+            each,
+            mode,
+            reading.as_ref().map(|reading| reading.palette(mode)),
+        );
+    }
+    let derived = crate::theme::derive(&theme.appearance(), mode);
+    let hex = |pick: fn(&crate::theme::Theme) -> Oklch, otherwise: &str| {
+        derived.as_ref().map_or_else(
+            || otherwise.to_owned(),
+            |derived| {
+                let [red, green, blue] = oklch_to_srgb8(pick(derived));
+                format!("#{red:02x}{green:02x}{blue:02x}")
+            },
+        )
+    };
+    SkinTile {
+        id: each.id.clone(),
+        name: each.name.clone(),
+        background: hex(|t| t.background, &theme.background),
+        foreground: hex(|t| t.foreground, &theme.foreground),
+        accent: hex(|t| t.primary, &theme.accent_color),
+        needs_you: hex(|t| t.statuses.needs_you, &theme.foreground),
+        picture: each
+            .picture()
+            .map(|path| path.to_string_lossy().into_owned()),
     }
 }
 
@@ -1155,6 +1399,200 @@ mod tests {
         assert!(
             !settings.dark.status_is_custom(),
             "a preset brings its theme's"
+        );
+    }
+
+    /// Settings kept in `folder`, with a skins folder beside them holding `skins` (folder name,
+    /// `skin.json`).
+    fn with_skins(folder: &std::path::Path, skins: &[(&str, &str)]) -> Settings {
+        for (name, json) in skins {
+            let skin = folder.join(crate::skin::FOLDER).join(name);
+            std::fs::create_dir_all(&skin).expect("a skin folder");
+            std::fs::write(skin.join(crate::skin::FILE), json).expect("skin.json");
+        }
+        Settings::open(&folder.join("settings.json"))
+    }
+
+    fn skins_of(page: &Page) -> (Vec<SkinTile>, Option<usize>) {
+        page.sections[0]
+            .rows
+            .iter()
+            .flat_map(|row| &row.controls)
+            .find_map(|control| match control {
+                Control::Skins {
+                    tiles, selected, ..
+                } => Some((tiles.clone(), *selected)),
+                _ => None,
+            })
+            .expect("the skins' tiles")
+    }
+
+    #[test]
+    fn a_skin_puts_its_colours_on_both_themes_and_northroom_s_where_it_names_none() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(
+            folder.path(),
+            &[(
+                "Ink.nrskin",
+                r##"{ "name": "Ink", "dark": { "background": "#101820", "accent": "#5E81AC",
+                     "needsYou": "#FFB347", "contrast": 70 } }"##,
+            )],
+        );
+        assert!(settings.act(SKIN_ACTION, "Ink.nrskin"));
+        assert_eq!(settings.skin, "Ink.nrskin");
+        assert_eq!(settings.dark.background, "#101820");
+        assert_eq!(settings.dark.accent_color, "#5E81AC");
+        assert_eq!(settings.dark.needs_you, "#FFB347");
+        assert_eq!(settings.dark.contrast, 70.0);
+        assert_eq!(settings.dark.preset, "Ink.nrskin");
+        // What it leaves out is Northroom's.
+        let shipped = ThemeChoice::shipped(Mode::Dark);
+        assert_eq!(settings.dark.foreground, shipped.foreground);
+        assert_eq!(settings.dark.cta_color, shipped.foreground);
+        assert_eq!(
+            settings.light.background,
+            ThemeChoice::shipped(Mode::Light).background
+        );
+        assert!(!settings.act(SKIN_ACTION, "Gone.nrskin"));
+        // A preset is a skin too, and its colours are the preset's.
+        assert!(settings.act(SKIN_ACTION, "nord"));
+        assert_eq!(settings.dark.preset, "nord");
+        assert_eq!(settings.skin, "nord");
+        assert_eq!(settings.backdrop(Mode::Dark), None);
+    }
+
+    #[test]
+    fn a_picture_skin_takes_its_colours_once_its_picture_is_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(
+            folder.path(),
+            &[("Dusk.nrskin", r#"{ "picture": "sky.png", "strength": 60 }"#)],
+        );
+        let picture = folder
+            .path()
+            .join(crate::skin::FOLDER)
+            .join("Dusk.nrskin")
+            .join("sky.png");
+        assert!(settings.choose_skin("Dusk.nrskin"));
+        // Until it is read: Northroom's colours and no picture behind the window.
+        assert_eq!(
+            settings.dark.background,
+            ThemeChoice::shipped(Mode::Dark).background
+        );
+        assert_eq!(settings.backdrop(Mode::Dark), None);
+        let pink: Vec<u8> = (0..64).flat_map(|_| [170, 120, 255, 255]).collect();
+        let reading = crate::skin::picture::read(&crate::skin::picture::Pixels {
+            width: 8,
+            height: 8,
+            bgra: &pink,
+        })
+        .expect("a reading");
+        crate::skin::keep_reading(&picture, reading.clone());
+        assert!(!settings.picture_read(&folder.path().join("other.png")));
+        assert!(settings.picture_read(&picture));
+        assert_eq!(settings.dark.background, reading.dark.background);
+        assert_eq!(settings.dark.accent_color, reading.dark.accent);
+        assert!(!settings.picture_read(&picture), "read once is enough");
+        let backdrop = settings.backdrop(Mode::Dark).expect("a picture");
+        assert_eq!(backdrop.strength, 60.0);
+        assert_eq!(backdrop.worst, reading.worst_dark);
+        // The person's own amount outlasts the skin's.
+        assert!(settings.act(PICTURE_ACTION, "25.4"));
+        assert_eq!(
+            settings.backdrop(Mode::Dark).expect("a picture").strength,
+            25.0
+        );
+        assert!(!settings.act(PICTURE_ACTION, "lots"));
+    }
+
+    #[test]
+    fn the_tiles_list_every_skin_in_the_colours_it_gives_with_the_one_in_use_ringed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(
+            folder.path(),
+            &[(
+                "Ink.nrskin",
+                r##"{ "name": "Ink", "picture": "p.png", "dark": { "background": "#101820" } }"##,
+            )],
+        );
+        settings.showing_dark = true;
+        let (tiles, selected) = skins_of(&settings.page("en"));
+        assert_eq!(tiles.len(), PRESETS.len() + 1);
+        assert_eq!(selected, Some(0), "Northroom's own until another is chosen");
+        let ink = tiles.last().expect("the person's skin");
+        assert_eq!(ink.name, "Ink");
+        assert_eq!(ink.background, "#101820");
+        assert!(ink
+            .picture
+            .as_deref()
+            .is_some_and(|path| path.ends_with("p.png")));
+        assert!(tiles[0].picture.is_none());
+        assert!(settings.choose_skin("Ink.nrskin"));
+        let page = settings.page("en");
+        assert_eq!(skins_of(&page).1, Some(PRESETS.len()));
+        // Each theme's dropdown names the skin that coloured it.
+        let Some(Control::Select {
+            choices, selected, ..
+        }) = &page.sections[2].action
+        else {
+            panic!("the dark theme's dropdown");
+        };
+        assert_eq!(choices[*selected].name, "Ink");
+        // A skin with a picture has a row for how much of it shows.
+        assert!(page.sections[0]
+            .rows
+            .iter()
+            .any(|row| row.label == "Picture"));
+        assert!(settings.choose_skin("solarized"));
+        let page = settings.page("en");
+        assert!(!page.sections[0]
+            .rows
+            .iter()
+            .any(|row| row.label == "Picture"));
+    }
+
+    #[test]
+    fn a_skin_written_into_the_file_is_put_on_except_where_the_person_made_colours_their_own() {
+        let folder = tempfile::tempdir().expect("folder");
+        with_skins(
+            folder.path(),
+            &[(
+                "Ink.nrskin",
+                r##"{ "dark": { "background": "#101820" }, "light": { "background": "#F0F4F8" } }"##,
+            )],
+        );
+        let file = folder.path().join("settings.json");
+        let mut light = serde_json::to_value(ThemeChoice::shipped(Mode::Light)).expect("json");
+        light["preset"] = serde_json::json!(CUSTOM);
+        light["background"] = serde_json::json!("#FFFFFF");
+        let written = serde_json::json!({ "appearance": { "skin": "Ink.nrskin", "light": light } });
+        std::fs::write(&file, written.to_string()).expect("written");
+        let settings = Settings::open(&file);
+        assert_eq!(settings.dark.background, "#101820");
+        assert_eq!(settings.dark.preset, "Ink.nrskin");
+        assert_eq!(
+            settings.light.background, "#FFFFFF",
+            "the person's own colours stay"
+        );
+        // A preset named so is put on too.
+        std::fs::write(&file, r#"{ "appearance": { "skin": "nord" } }"#).expect("written");
+        assert_eq!(Settings::open(&file).dark.preset, "nord");
+    }
+
+    #[test]
+    fn the_skin_in_use_is_kept_and_read_back() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[("Ink.nrskin", "{}")]);
+        assert!(settings.choose_skin("Ink.nrskin"));
+        assert!(settings.act(PICTURE_ACTION, "30"));
+        settings.save().expect("save");
+        let again = Settings::open(&folder.path().join("settings.json"));
+        assert_eq!(again.skin, "Ink.nrskin");
+        assert_eq!(again.picture, Some(30.0));
+        let written = serde_json::to_value(Settings::default()).expect("json");
+        assert!(
+            written.get("skin").is_none(),
+            "nothing chosen, nothing written"
         );
     }
 

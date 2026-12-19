@@ -229,6 +229,82 @@ pub unsafe extern "C" fn nr_settings_act(
     NrSettingsActed::Nothing
 }
 
+/// The picture of the skin in use, which the shell reads (`nr_skin_picture_read`) and draws
+/// blurred behind the window; empty for none.
+#[no_mangle]
+pub extern "C" fn nr_skin_picture() -> crate::ffi::NrText {
+    crate::ffi::lend(
+        crate::skin::shown_picture()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+/// The shell read the picture at `path`: `width` × `height` pixels of blue, green, red and alpha
+/// at `bgra`. The core takes its colours and the spot text is worst over (`skin::picture`), and
+/// applies the theme again. Returns whether the theme changed, in which case every view redraws.
+///
+/// # Safety
+/// `path` is NUL-terminated and `bgra` points to `length` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_picture_read(
+    path: *const c_char,
+    width: u32,
+    height: u32,
+    bgra: *const u8,
+    length: usize,
+) -> bool {
+    // SAFETY: the caller passes a NUL-terminated string and `length` readable bytes.
+    let (path, bgra) = unsafe {
+        (
+            std::path::PathBuf::from(text_of(path)),
+            std::slice::from_raw_parts(bgra, length),
+        )
+    };
+    let pixels = crate::skin::picture::Pixels {
+        width: width as usize,
+        height: height as usize,
+        bgra,
+    };
+    let Some(reading) = crate::skin::picture::read(&pixels) else {
+        return false;
+    };
+    crate::skin::keep_reading(&path, reading);
+    crate::ffi::with_appearance(|settings| {
+        if settings.picture_read(&path) {
+            if let Err(error) = settings.save() {
+                eprintln!("the skin's colours were not kept: {error}");
+            }
+        }
+    });
+    // The picture's worst spot now sets the veil, whether or not the choices changed.
+    crate::ffi::apply_appearance();
+    true
+}
+
+/// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).
+/// Returns whether it did, in which case every view redraws.
+///
+/// # Safety
+/// `path` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_from_picture(path: *const c_char) -> bool {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let picture = std::path::PathBuf::from(unsafe { text_of(path) });
+    crate::ffi::change_appearance(|settings| {
+        let Some(folder) = settings.skins_folder() else {
+            return false;
+        };
+        match crate::skin::from_picture(&folder, &picture) {
+            Ok(id) => settings.choose_skin(&id),
+            Err(error) => {
+                eprintln!("the picture did not become a skin: {error}");
+                false
+            }
+        }
+    })
+}
+
 /// Called when the system switches between light and dark. Users who follow the system get its
 /// theme; a check's `NR_THEME` ignores it. Returns whether the active theme changed, in which
 /// case every view redraws.

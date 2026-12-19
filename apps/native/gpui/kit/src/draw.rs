@@ -38,22 +38,29 @@ pub fn cover(
     frame: Bounds<Pixels>,
     radii: Corners<Pixels>,
 ) {
+    if let Some(image_bounds) = covering(image, frame) {
+        let _ = window.paint_image(frame, image_bounds, radii, image.clone(), 0, false);
+    }
+}
+
+/// Where `image` is drawn to fill `frame` cropped about its centre (`object-cover`); `None` for
+/// an image with no pixels.
+pub fn covering(image: &Arc<RenderImage>, frame: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
     let size = image.size(0);
     let (width, height) = (size.width.0 as f32, size.height.0 as f32);
     if width <= 0.0 || height <= 0.0 {
-        return;
+        return None;
     }
     let (frame_width, frame_height) = (f32::from(frame.size.width), f32::from(frame.size.height));
     let scale = (frame_width / width).max(frame_height / height);
     let (shown_width, shown_height) = (width * scale, height * scale);
-    let image_bounds = Bounds {
+    Some(Bounds {
         origin: gpui::point(
             frame.origin.x + px((frame_width - shown_width) / 2.0),
             frame.origin.y + px((frame_height - shown_height) / 2.0),
         ),
         size: gpui::size(px(shown_width), px(shown_height)),
-    };
-    let _ = window.paint_image(frame, image_bounds, radii, image.clone(), 0, false);
+    })
 }
 
 /// Draws `image` whole and centred in `frame`, as large as fits (`object-contain`), its corners

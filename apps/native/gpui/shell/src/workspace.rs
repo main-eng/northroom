@@ -571,8 +571,9 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 keys::window_key(workspace, event, window, cx)
             }))
-            // Background, leaving holes for native hosted views (`kit::hosted`).
-            .child(kit::hosted::ground(Token::Background))
+            // The ground, over the skin's picture if it has one, leaving holes for native hosted
+            // views (`kit::hosted`).
+            .child(kit::hosted::ground(Token::Ground))
             // Added first so it hears a release last and can end a drag no view took.
             .child(
                 canvas(

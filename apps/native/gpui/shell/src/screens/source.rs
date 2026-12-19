@@ -1059,7 +1059,7 @@ impl Source {
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         let now = now();
         let view = self.frame;
-        fill(window, view, color(Token::Panel));
+        fill(window, view, color(Token::PanelSheet));
         self.set_extents();
         if !self.lines.is_empty() {
             self.kept.follow(&mut self.down);

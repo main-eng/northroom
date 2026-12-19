@@ -403,8 +403,14 @@ impl PageWriter<'_, '_> {
             LABEL_FONT,
             Token::Foreground,
         ));
+        // A row with no label centres its controls: the skins' tiles.
+        let x = if row.label.is_empty() {
+            ((self.width - size.width) / 2.0).round()
+        } else {
+            self.width - INSET - size.width
+        };
         controls.put(
-            self.width - INSET - size.width,
+            x,
             self.y + (row_height - size.height) / 2.0,
             &mut self.placed.controls,
         );

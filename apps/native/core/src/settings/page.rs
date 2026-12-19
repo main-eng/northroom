@@ -109,6 +109,31 @@ pub enum Control {
     Color { action: String, hex: String },
     /// 0 to 100; `act` is handed each value as it is dragged.
     Slider { action: String, value: f64 },
+    /// The skins as tiles, the one in use ringed, then a tile that makes a skin of a picture
+    /// (`add` names it); `act` is handed a skin's id, or `MAKE_SKIN` for the last tile.
+    Skins {
+        action: String,
+        tiles: Vec<SkinTile>,
+        selected: Option<usize>,
+        add: String,
+    },
+}
+
+/// The value `Control::Skins` hands back for its last tile: the shell asks for a picture and
+/// hands it to `app_ffi::nr_skin_from_picture`.
+pub const MAKE_SKIN: &str = "picture";
+
+/// One skin as its tile shows it: its name, and the colours it gives the mode in use, each
+/// `#rrggbb`, over its picture when it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinTile {
+    pub id: String,
+    pub name: String,
+    pub background: String,
+    pub foreground: String,
+    pub accent: String,
+    pub needs_you: String,
+    pub picture: Option<String>,
 }
 
 impl Control {
@@ -150,7 +175,8 @@ impl Control {
             Self::Select { action, .. }
             | Self::Theme { action, .. }
             | Self::Color { action, .. }
-            | Self::Slider { action, .. } => action,
+            | Self::Slider { action, .. }
+            | Self::Skins { action, .. } => action,
         }
     }
 }

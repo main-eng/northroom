@@ -234,6 +234,16 @@ fn build(control: &Control, cx: &mut Context<Stage>) -> ((f32, f32), Option<AnyV
                 kit::controls::slider::SIZE,
                 Some(cx.new(|_| Slider::new(*value)).into()),
             ),
+            Control::Skins {
+                tiles,
+                selected,
+                add,
+                ..
+            } => {
+                let skins = kit::controls::skins::Skins::new(tiles.clone(), *selected, add.clone());
+                let size = skins.size();
+                (size, Some(cx.new(|_| skins).into()))
+            }
         }
     }
 }

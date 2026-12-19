@@ -1098,7 +1098,7 @@ impl Deck {
     }
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
-        fill(window, self.frame, color(Token::Panel));
+        fill(window, self.frame, color(Token::PanelSheet));
         let Some(page) = self.page.clone() else {
             return;
         };

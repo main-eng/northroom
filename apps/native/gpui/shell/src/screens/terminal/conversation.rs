@@ -450,7 +450,7 @@ impl Shown {
         };
         self.take_draft(number, cx);
         self.room = bounds;
-        kit::draw::fill(window, screen, color(Token::Background));
+        kit::draw::fill(window, screen, color(Token::Sheet));
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for part in &shown.parts {

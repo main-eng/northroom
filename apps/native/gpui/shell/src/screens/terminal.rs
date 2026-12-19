@@ -222,11 +222,7 @@ impl Terminal {
         // SAFETY: storage for one frame.
         let drawn = self.attached.is_some() && unsafe { nr_terminal_frame(self.shown, &mut lent) };
         if !drawn {
-            kit::draw::fill(
-                window,
-                bounds,
-                kit::theme::color(kit::theme::Token::Background),
-            );
+            kit::draw::fill(window, bounds, kit::theme::color(kit::theme::Token::Sheet));
             return;
         }
         kit::draw::fill(window, bounds, kit::theme::shown(&lent.background));

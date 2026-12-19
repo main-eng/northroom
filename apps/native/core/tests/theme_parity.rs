@@ -22,6 +22,7 @@ fn derives_the_recorded_colours() {
             cta_color: text("ctaColor"),
             contrast: case["contrast"].as_f64().expect("contrast"),
             status: Status::default(),
+            picture: None,
         };
         let mode = if text("mode") == "dark" {
             Mode::Dark

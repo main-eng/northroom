@@ -16,6 +16,7 @@ use gpui::{
 };
 use kit::controls::picker::{self, ColourChanged, OpenPicker, Popover, Swatch};
 use kit::controls::select::{self, Choice, Opened, Select, Swatch as Dot};
+use kit::controls::skins::{self, Skins};
 use kit::controls::slider::{self, Moved, Slider};
 use kit::controls::theme_choice::{Picked, ThemeChoice};
 use kit::controls::{Drawn, Frame};
@@ -42,6 +43,7 @@ enum View {
     Theme(Entity<ThemeChoice>),
     Swatch(Entity<Swatch>),
     Slider(Entity<Slider>),
+    Skins(Entity<Skins>),
 }
 
 impl View {
@@ -52,6 +54,7 @@ impl View {
             Self::Theme(view) => view.clone().into(),
             Self::Swatch(view) => view.clone().into(),
             Self::Slider(view) => view.clone().into(),
+            Self::Skins(view) => view.clone().into(),
         })
     }
 
@@ -63,6 +66,7 @@ impl View {
             Self::Theme(view) => view.update(cx, |choice, cx| choice.place(at, cx)),
             Self::Swatch(view) => view.update(cx, |swatch, cx| swatch.place(at, cx)),
             Self::Slider(view) => view.update(cx, |slider, cx| slider.place(at, cx)),
+            Self::Skins(view) => view.update(cx, |skins, cx| skins.place(at, cx)),
         }
     }
 }
@@ -140,6 +144,36 @@ impl Settings {
             self.page = settings_page();
         }
         cx.emit(Ask::Changed);
+    }
+
+    /// Asks the person for a picture with the system's file picker and puts on a skin made of
+    /// it (`nr_skin_from_picture`).
+    fn skin_from_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |settings, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.first() else {
+                return;
+            };
+            let named = c(&path.to_string_lossy());
+            // SAFETY: a NUL-terminated path.
+            if !unsafe { nr_skin_from_picture(named.as_ptr()) } {
+                return;
+            }
+            let _ = settings.update_in(cx, |settings, window, cx| {
+                cx.emit(Ask::ThemeChanged);
+                settings.reload(window, cx);
+                cx.emit(Ask::Changed);
+            });
+        })
+        .detach();
     }
 
     /// Builds the view for `control`, wired to the core, and returns its size.
@@ -238,6 +272,30 @@ impl Settings {
                     },
                 ));
                 (View::Slider(slider), slider::SIZE)
+            }
+            Control::Skins {
+                action,
+                tiles,
+                selected,
+                add,
+            } => {
+                let ids: Vec<String> = tiles.iter().map(|tile| tile.id.clone()).collect();
+                let skins = Skins::new(tiles, selected, add);
+                let size = skins.size();
+                let skins = cx.new(|_| skins);
+                self.events.push(cx.subscribe_in(
+                    &skins,
+                    window,
+                    move |settings, _, picked: &skins::Picked, window, cx| match picked {
+                        skins::Picked::Skin(index) => {
+                            if let Some(id) = ids.get(*index) {
+                                settings.act(&action, id, true, window, cx);
+                            }
+                        }
+                        skins::Picked::FromPicture => settings.skin_from_picture(window, cx),
+                    },
+                ));
+                (View::Skins(skins), size)
             }
         }
     }

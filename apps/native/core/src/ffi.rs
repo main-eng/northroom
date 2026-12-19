@@ -958,7 +958,7 @@ pub extern "C" fn nr_terminal_look(activity: u32) -> NrTerminalLook {
 }
 
 /// Lends a text the core just made, valid until the next call that lends one.
-fn lend(text: String) -> NrText {
+pub(crate) fn lend(text: String) -> NrText {
     static LENT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     NrText::lend_into(&LENT, text)
 }
@@ -4174,9 +4174,14 @@ pub extern "C" fn nr_theme_revision() -> u64 {
 /// redraw on. Running terminals take its colours too.
 pub(crate) fn apply_appearance() {
     let theme = {
-        let appearance = app().appearance.relock();
+        let mut appearance = app().appearance.relock();
         let mode = appearance.0.mode(appearance.1);
-        derive(&appearance.0.theme_of(mode).appearance(), mode)
+        let settings = &mut appearance.0;
+        settings.showing_dark = mode == Mode::Dark;
+        crate::skin::show_picture(settings.folder_skin().and_then(|chosen| chosen.picture()));
+        let mut look = settings.theme_of(mode).appearance();
+        look.picture = settings.backdrop(mode);
+        derive(&look, mode)
     };
     if let Some(theme) = theme {
         *app().theme.relock() = theme;
@@ -4247,6 +4252,7 @@ pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
             cta_color: colours.call_to_action.clone(),
             contrast: colours.contrast,
             status: crate::theme::Status::default(),
+            picture: None,
         };
         let mode = mode_of(colours.dark);
         if let Some(theme) = derive(&appearance, mode) {
@@ -4295,12 +4301,17 @@ fn settings_file_changed(file: &Path) {
         }
     };
     let changed = with_appearance(|current| {
-        let differs =
-            current.theme != read.theme || current.light != read.light || current.dark != read.dark;
+        let differs = current.theme != read.theme
+            || current.light != read.light
+            || current.dark != read.dark
+            || current.skin != read.skin
+            || current.picture != read.picture;
         if differs {
             current.theme = read.theme;
             current.light = read.light.clone();
             current.dark = read.dark.clone();
+            current.skin = read.skin.clone();
+            current.picture = read.picture;
         }
         differs
     });
@@ -4752,12 +4763,14 @@ pub unsafe extern "C" fn nr_terminal_frame(number: u64, out: *mut NrTerminalFram
     let redraw_after_ms = turn.map_or(0, |turn| {
         u32::try_from(turn.as_millis()).unwrap_or(u32::MAX).max(1)
     });
+    // Over a skin's picture the terminal lays no ground of its own: the window's veil is it.
+    let sheet = app().theme.relock().token(Token::Sheet).1 as f32;
     // SAFETY: the caller passes storage for one frame.
     unsafe {
         out.write(NrTerminalFrame {
             background: ink_color(crate::terminal::frame::Ink {
                 rgb: frame.background,
-                alpha: 1.0,
+                alpha: sheet,
             }),
             pieces: lent.pieces.as_ptr(),
             count: lent.pieces.len(),

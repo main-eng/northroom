@@ -11,6 +11,7 @@
 use gpui::{Bounds, Hsla, IntoElement, Pixels, Styled, Window, canvas};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// What a hosted view shows, as row-major RGB pixels.
 pub struct Picture {
@@ -109,10 +110,10 @@ pub fn paint_around(window: &mut Window, area: Bounds<Pixels>, color: Hsla) {
     }
 }
 
-/// The window background in `token`, drawn first. During prepaint it clears last frame's holes
-/// and releases retired views whose frames are off screen (`mac::let_go_retired`). It keeps the
-/// window's backing the same colour (`mac::colour_backing`) and paints everywhere outside the
-/// holes.
+/// The window background in `token`, drawn first, over the skin's picture when it has one
+/// (`backdrop`). During prepaint it clears last frame's holes and releases retired views whose
+/// frames are off screen (`mac::let_go_retired`). It keeps the window's backing the same colour,
+/// opaque (`mac::colour_backing`), and paints everywhere outside the holes.
 pub fn ground(token: crate::theme::Token) -> impl IntoElement {
     canvas(
         move |_, _window, _| {
@@ -120,13 +121,32 @@ pub fn ground(token: crate::theme::Token) -> impl IntoElement {
             #[cfg(target_os = "macos")]
             {
                 mac::let_go_retired(_window);
-                mac::colour_backing(_window, crate::theme::stated(token));
+                let backing = gpui::Rgba {
+                    a: 1.0,
+                    ..crate::theme::stated(token)
+                };
+                mac::colour_backing(_window, backing);
             }
         },
-        move |bounds, _, window, _| paint_around(window, bounds, crate::theme::color(token)),
+        move |bounds, _, window, _| {
+            if let Some(picture) = crate::backdrop::picture(window) {
+                paint_picture(window, bounds, &picture);
+            }
+            paint_around(window, bounds, crate::theme::color(token));
+        },
     )
     .absolute()
     .size_full()
+}
+
+/// `picture` covering `area`, except where a hole was cut this frame.
+fn paint_picture(window: &mut Window, area: Bounds<Pixels>, picture: &Arc<gpui::RenderImage>) {
+    let Some(covered) = crate::draw::covering(picture, area) else {
+        return;
+    };
+    for part in around(area) {
+        let _ = window.paint_image(part, covered, Default::default(), picture.clone(), 0, false);
+    }
 }
 
 /// Whether every hole with a `Shows` can supply its picture now. A view drawn on its own thread,

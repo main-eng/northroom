@@ -1496,7 +1496,7 @@ impl Page {
         }
         let frame = self.frame;
         // A page sits on the panel colour, a shade off the folder background.
-        window.paint_quad(gpui::fill(frame, color(Token::Panel)));
+        window.paint_quad(gpui::fill(frame, color(Token::PanelSheet)));
         let state = nr_page_editor();
         let key = self.key(cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
