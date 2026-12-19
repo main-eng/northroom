@@ -176,6 +176,20 @@ pub struct Appearance {
     pub status: Status,
     /// The skin's picture behind the window, once the shell has read it (`skin::picture`).
     pub picture: Option<Backdrop>,
+    /// The terminal's sixteen named colours.
+    pub terminal: TerminalColors,
+}
+
+/// Where the terminal's sixteen named colours come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum TerminalColors {
+    /// xterm's, suited to the ground's lightness (`terminal::palette`), as before skins.
+    #[default]
+    Xterm,
+    /// The skin's own, in the ANSI order, as sRGB bytes.
+    Named([[u8; 3]; 16]),
+    /// Derived from the theme's own colours (`derived_terminal`).
+    Theme,
 }
 
 /// A picture behind the window as the theme needs it: the colour of the spot text is worst
@@ -212,6 +226,7 @@ impl Appearance {
             contrast: CONTRAST_NEUTRAL,
             status: Status::default(),
             picture: None,
+            terminal: TerminalColors::Xterm,
         }
     }
 }
@@ -385,6 +400,8 @@ pub struct Theme {
     pub statuses: Statuses,
     /// How the ground lies over the skin's picture, when there is one.
     pub veil: Option<Veil>,
+    /// The terminal's sixteen named colours as sRGB bytes; `None` for xterm's.
+    pub terminal: Option<[[u8; 3]; 16]>,
     /// True when a contrast floor moved a value away from the request.
     pub clamped: bool,
     /// The mode it was derived for, which decides whether views draw in the dark theme.
@@ -703,6 +720,17 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         destructive: destructive(mode),
         statuses,
         veil,
+        terminal: match appearance.terminal {
+            TerminalColors::Xterm => None,
+            TerminalColors::Named(colours) => Some(colours),
+            TerminalColors::Theme => Some(derived_terminal(
+                background,
+                foreground,
+                muted_foreground,
+                primary,
+                mode,
+            )),
+        },
         clamped: background.l != requested_background.l
             || direction != 1.0
             || surface_scale != scale
@@ -771,6 +799,55 @@ impl Veil {
                 ground: background,
             })
     }
+}
+
+/// The six ANSI hues in OKLCH degrees: red, green, yellow, blue, magenta, cyan.
+const ANSI_HUES: [f64; 6] = [29.0, 142.0, 100.0, 264.0, 328.0, 195.0];
+/// A named colour stands out from the terminal's ground by this ratio at least, as a state's does.
+const ANSI_MINIMUM_RATIO: f64 = 3.0;
+
+/// The terminal's sixteen named colours from a theme's own: its ground a shade off for black,
+/// its muted text for bright black, its text for white, and the six hues in the accent's
+/// vividness, each moved until it stands out from the ground. Red stays red and green green, so
+/// a program's errors and passes still read so.
+fn derived_terminal(
+    background: Oklch,
+    foreground: Oklch,
+    muted: Oklch,
+    accent: Oklch,
+    mode: Mode,
+) -> [[u8; 3]; 16] {
+    let chroma = if accent.c < NEUTRAL_ACCENT_CHROMA {
+        0.13
+    } else {
+        accent.c.clamp(0.09, 0.17)
+    };
+    let (plain, bright, shade) = match mode {
+        Mode::Dark => (0.70, 0.80, 0.08),
+        Mode::Light => (0.52, 0.45, -0.08),
+    };
+    let hue = |h: f64, l: f64| {
+        let wanted = Oklch { l, c: chroma, h };
+        oklch_to_srgb8(raise_contrast(wanted, &[background], ANSI_MINIMUM_RATIO).0)
+    };
+    let black = Oklch {
+        l: (background.l + shade).clamp(0.0, 1.0),
+        ..background
+    };
+    let white = Oklch {
+        l: foreground.l + (background.l - foreground.l) * 0.2,
+        ..foreground
+    };
+    let mut colours = [[0u8; 3]; 16];
+    colours[0] = oklch_to_srgb8(black);
+    colours[7] = oklch_to_srgb8(white);
+    colours[8] = oklch_to_srgb8(raise_contrast(muted, &[background], ANSI_MINIMUM_RATIO).0);
+    colours[15] = oklch_to_srgb8(foreground);
+    for (index, h) in ANSI_HUES.into_iter().enumerate() {
+        colours[1 + index] = hue(h, plain);
+        colours[9 + index] = hue(h, bright);
+    }
+    colours
 }
 
 /// `background` at `alpha` over `under`, as the screen mixes them.
@@ -1043,6 +1120,7 @@ mod token_tests {
                     ..Status::default()
                 },
                 picture: None,
+                terminal: super::TerminalColors::Theme,
             },
             mode,
         )
@@ -1162,6 +1240,29 @@ mod token_tests {
             let theme = over([128, 128, 128], strength, Mode::Dark);
             assert_eq!(theme.veil.expect("a veil").alpha, 1.0);
         }
+    }
+
+    #[test]
+    fn colours_derived_for_the_terminal_keep_their_hues_and_stand_out_from_the_ground() {
+        for (id, _, light, dark) in crate::settings::appearance::PRESETS {
+            for (colors, mode) in [(light, Mode::Light), (dark, Mode::Dark)] {
+                let theme = preset_theme(colors, mode);
+                let named = theme.terminal.expect("derived");
+                let ground = theme.background;
+                for index in (1..=6).chain(9..=14) {
+                    let colour = super::srgb8_to_oklch(named[index]);
+                    assert!(
+                        contrast_ratio(colour, ground) >= 3.0 - 0.01,
+                        "{id} {mode:?} {index}"
+                    );
+                    let wanted = super::ANSI_HUES[(index - 1) % 8];
+                    assert!(hue_gap(colour.h, wanted) < 12.0, "{id} {mode:?} {index}");
+                }
+                assert_eq!(named[15], super::oklch_to_srgb8(theme.foreground));
+            }
+        }
+        let xterm = derive(&Appearance::shipped(Mode::Dark), Mode::Dark).expect("shipped");
+        assert_eq!(xterm.terminal, None);
     }
 
     #[test]

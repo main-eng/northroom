@@ -23,6 +23,7 @@ fn derives_the_recorded_colours() {
             contrast: case["contrast"].as_f64().expect("contrast"),
             status: Status::default(),
             picture: None,
+            terminal: northroom_core::theme::TerminalColors::Xterm,
         };
         let mode = if text("mode") == "dark" {
             Mode::Dark

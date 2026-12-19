@@ -4,7 +4,9 @@
 use crate::settings::page::{Control, Page, Row, Section, SkinTile};
 use crate::skin::{self, picture::Palette, Skin};
 use crate::strings::{self, key, Key};
-use crate::theme::{oklch_to_srgb8, Appearance, Backdrop, Mode, Oklch, Status};
+use crate::theme::{
+    hex_to_oklch, oklch_to_srgb8, Appearance, Backdrop, Mode, Oklch, Status, TerminalColors,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -82,6 +84,69 @@ pub const PRESETS: [(&str, Key, PresetColors, PresetColors); 6] = [
     ),
 ];
 
+/// The sixteen named terminal colours of a theme: xterm's, `#RRGGBB` each in the ANSI order.
+type AnsiColors = [&'static str; 16];
+
+/// The terminal's colours each preset's makers publish for it, for its light and dark themes, in
+/// the presets' order: `None` keeps xterm's (Northroom and Terminal) and `Some(&[])` derives them
+/// from the theme (Nord, which publishes no light theme). From Nord's and Rosé Pine's Alacritty
+/// themes, Solarized's README and Gruvbox's Vim colours.
+pub const PRESET_TERMINALS: [(PresetTerminal, PresetTerminal); 6] = [
+    (None, None),
+    (None, None),
+    (Some(&[]), Some(&NORD)),
+    (Some(&ROSE_PINE_DAWN), Some(&ROSE_PINE)),
+    (Some(&GRUVBOX_LIGHT), Some(&GRUVBOX_DARK)),
+    (Some(&SOLARIZED), Some(&SOLARIZED)),
+];
+const NORD: AnsiColors = [
+    "#3B4252", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#88C0D0", "#E5E9F0",
+    "#4C566A", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#8FBCBB", "#ECEFF4",
+];
+const ROSE_PINE: AnsiColors = [
+    "#26233A", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
+    "#6E6A86", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
+];
+const ROSE_PINE_DAWN: AnsiColors = [
+    "#F2E9E1", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
+    "#9893A5", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
+];
+const GRUVBOX_DARK: AnsiColors = [
+    "#282828", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984",
+    "#928374", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2",
+];
+const GRUVBOX_LIGHT: AnsiColors = [
+    "#FBF1C7", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#7C6F64",
+    "#928374", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#3C3836",
+];
+const SOLARIZED: AnsiColors = [
+    "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
+    "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
+];
+/// One theme's entry in `PRESET_TERMINALS`.
+pub type PresetTerminal = Option<&'static [&'static str]>;
+/// A theme's `terminal` that derives its colours from the theme's own.
+pub const THEME_TERMINAL: &str = "theme";
+
+/// The terminal colours `terminal` names: none (xterm's), the word `theme`, or sixteen colours.
+/// Anything else is xterm's.
+fn terminal_colors(terminal: &[String]) -> TerminalColors {
+    match terminal {
+        [word] if word == THEME_TERMINAL => TerminalColors::Theme,
+        named if named.len() == 16 => {
+            let mut colours = [[0u8; 3]; 16];
+            for (slot, hex) in colours.iter_mut().zip(named) {
+                let Some(colour) = hex_to_oklch(hex).filter(|_| well_formed(hex)) else {
+                    return TerminalColors::Xterm;
+                };
+                *slot = oklch_to_srgb8(colour);
+            }
+            TerminalColors::Named(colours)
+        }
+        _ => TerminalColors::Xterm,
+    }
+}
+
 /// An accent's colour in a theme whose text colour is `foreground`.
 pub fn accent_color(accent: &str, foreground: &str) -> Option<String> {
     ACCENTS
@@ -119,6 +184,10 @@ pub struct ThemeChoice {
     pub working: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub idle: String,
+    /// The terminal's sixteen named colours: none for xterm's, `["theme"]` to derive them from
+    /// the theme's own, or sixteen `#RRGGBB` in the ANSI order (`terminal_colors`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal: Vec<String>,
 }
 
 impl ThemeChoice {
@@ -135,6 +204,7 @@ impl ThemeChoice {
             finished: String::new(),
             working: String::new(),
             idle: String::new(),
+            terminal: Vec::new(),
         };
         theme.apply_preset("northroom", mode);
         theme
@@ -143,18 +213,28 @@ impl ThemeChoice {
     /// Applies a preset's colours and name. Every shipped preset uses a monochrome call to
     /// action in its text colour, and the state colours its theme gives.
     pub fn apply_preset(&mut self, preset: &str, mode: Mode) -> bool {
-        let Some((id, _, light, dark)) = PRESETS.iter().find(|(id, ..)| *id == preset) else {
+        let Some(index) = PRESETS.iter().position(|(id, ..)| *id == preset) else {
             return false;
         };
+        let (id, _, light, dark) = PRESETS[index];
+        let terminal = match mode {
+            Mode::Light => PRESET_TERMINALS[index].0,
+            Mode::Dark => PRESET_TERMINALS[index].1,
+        };
+        self.terminal = match terminal {
+            None => Vec::new(),
+            Some([]) => vec![THEME_TERMINAL.to_owned()],
+            Some(named) => named.iter().map(|hex| (*hex).to_owned()).collect(),
+        };
         let (background, foreground, accent, contrast) =
-            if mode == Mode::Light { *light } else { *dark };
+            if mode == Mode::Light { light } else { dark };
         self.background = background.to_owned();
         self.foreground = foreground.to_owned();
         self.accent_color = accent.to_owned();
         self.cta_color = foreground.to_owned();
         self.contrast = contrast;
         self.set_status(&Status::default());
-        self.preset = (*id).to_owned();
+        self.preset = id.to_owned();
         self.accent_preset = accent_for_color(accent, foreground).to_owned();
         true
     }
@@ -218,6 +298,7 @@ impl ThemeChoice {
             contrast: self.contrast,
             status: self.status(),
             picture: None,
+            terminal: terminal_colors(&self.terminal),
         }
     }
 
@@ -285,6 +366,13 @@ impl ThemeChoice {
             working: state(&colors.working),
             idle: state(&colors.idle),
         });
+        // The skin's own sixteen, or the theme's.
+        let named = &colors.terminal;
+        self.terminal = if matches!(terminal_colors(named), TerminalColors::Named(_)) {
+            named.clone()
+        } else {
+            vec![THEME_TERMINAL.to_owned()]
+        };
         self.preset = chosen.id.clone();
         self.accent_preset = accent_for_color(&self.accent_color, &self.foreground).to_owned();
     }
@@ -1577,6 +1665,48 @@ mod tests {
         // A preset named so is put on too.
         std::fs::write(&file, r#"{ "appearance": { "skin": "nord" } }"#).expect("written");
         assert_eq!(Settings::open(&file).dark.preset, "nord");
+    }
+
+    #[test]
+    fn a_preset_brings_its_makers_terminal_colours_and_a_skin_its_own_or_the_theme_s() {
+        let mut settings = Settings::default();
+        let named = |theme: &ThemeChoice| match theme.appearance().terminal {
+            TerminalColors::Named(colours) => Some(colours[1]),
+            _ => None,
+        };
+        assert!(settings.choose_skin("gruvbox"));
+        assert_eq!(named(&settings.dark), Some([0xCC, 0x24, 0x1D]));
+        assert_eq!(named(&settings.light), Some([0xCC, 0x24, 0x1D]));
+        assert!(settings.choose_skin("nord"));
+        assert_eq!(named(&settings.dark), Some([0xBF, 0x61, 0x6A]));
+        assert_eq!(settings.light.appearance().terminal, TerminalColors::Theme);
+        // Northroom keeps xterm's, as before skins, and writes nothing for it.
+        assert!(settings.choose_skin("northroom"));
+        assert_eq!(settings.dark.appearance().terminal, TerminalColors::Xterm);
+        assert!(serde_json::to_value(&settings.dark)
+            .expect("json")
+            .get("terminal")
+            .is_none());
+        let folder = tempfile::tempdir().expect("folder");
+        let sixteen: Vec<String> = (0..16).map(|n| format!("#{n:02X}{n:02X}{n:02X}")).collect();
+        let json = serde_json::json!({ "dark": { "terminal": sixteen } }).to_string();
+        let mut settings = with_skins(
+            folder.path(),
+            &[("Own.nrskin", &json), ("Bare.nrskin", "{}")],
+        );
+        assert!(settings.choose_skin("Own.nrskin"));
+        assert_eq!(named(&settings.dark), Some([1, 1, 1]));
+        assert_eq!(settings.light.appearance().terminal, TerminalColors::Theme);
+        assert!(settings.choose_skin("Bare.nrskin"));
+        assert_eq!(settings.dark.appearance().terminal, TerminalColors::Theme);
+        // A list that is not sixteen colours is xterm's.
+        assert_eq!(
+            terminal_colors(&["#FFFFFF".to_owned()]),
+            TerminalColors::Xterm
+        );
+        let mut broken = sixteen.clone();
+        broken[3] = "red".to_owned();
+        assert_eq!(terminal_colors(&broken), TerminalColors::Xterm);
     }
 
     #[test]

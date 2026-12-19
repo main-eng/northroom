@@ -53,6 +53,10 @@ pub struct Colors {
     pub working: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub idle: String,
+    /// The terminal's sixteen named colours in the ANSI order; without them the theme's own
+    /// give them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub terminal: Vec<String>,
 }
 
 impl Colors {

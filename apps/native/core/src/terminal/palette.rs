@@ -1,5 +1,6 @@
 //! The terminal's colours. Background and text come from the app theme, so the terminal reads
-//! as part of the window; the sixteen named colours suit that background.
+//! as part of the window. The sixteen named colours are the skin's (`theme::Theme::terminal`),
+//! or xterm's, suited to the background's lightness.
 
 use super::cells::{rgb, Colour, Rgb};
 
@@ -9,7 +10,7 @@ pub struct Palette {
     pub foreground: Rgb,
     /// Behind selected text: the app's accent surface.
     pub selection: Rgb,
-    ansi: &'static [Rgb; 16],
+    ansi: [Rgb; 16],
 }
 
 /// A colour a program asks the terminal for.
@@ -76,10 +77,20 @@ impl Palette {
             foreground: rgb(foreground[0], foreground[1], foreground[2]),
             selection: rgb(selection[0], selection[1], selection[2]),
             ansi: if brightness >= LIGHT_GROUND_MIN_BRIGHTNESS {
-                &LIGHT_GROUND_ANSI
+                LIGHT_GROUND_ANSI
             } else {
-                &DARK_GROUND_ANSI
+                DARK_GROUND_ANSI
             },
+        }
+    }
+
+    /// The palette with the skin's sixteen named colours, when it names them.
+    pub fn named(self, colours: Option<[[u8; 3]; 16]>) -> Self {
+        Self {
+            ansi: colours.map_or(self.ansi, |colours| {
+                colours.map(|[red, green, blue]| rgb(red, green, blue))
+            }),
+            ..self
         }
     }
 
@@ -157,6 +168,20 @@ mod tests {
         assert_eq!(palette.queried(Queried::Background), rgb(0x0b, 0x11, 0x0d));
         assert_eq!(palette.queried(Queried::Foreground), rgb(0xdf, 0xec, 0xe1));
         assert_eq!(palette.queried(Queried::Indexed(232)), rgb(8, 8, 8));
+    }
+
+    #[test]
+    fn a_skin_s_named_colours_replace_xterm_s() {
+        let mut named = [[0u8; 3]; 16];
+        named[1] = [0xbf, 0x61, 0x6a];
+        let palette = Palette::on([0x2e, 0x34, 0x40], [0xd8, 0xde, 0xe9], [0x40, 0x48, 0x58]);
+        let skinned = palette.named(Some(named));
+        assert_eq!(
+            skinned.resolve(Colour::Indexed(1), false),
+            Some(rgb(0xbf, 0x61, 0x6a))
+        );
+        assert_eq!(skinned.background, palette.background);
+        assert_eq!(palette.named(None), palette);
     }
 
     #[test]

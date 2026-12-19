@@ -549,6 +549,7 @@ fn terminal_palette() -> Palette {
         oklch_to_srgb8(theme.foreground),
         oklch_to_srgb8(theme.accent),
     )
+    .named(theme.terminal)
 }
 
 /// Shows `session` in `view`, starting its shell in its folder when none runs, and returns the
@@ -4253,6 +4254,7 @@ pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
             contrast: colours.contrast,
             status: crate::theme::Status::default(),
             picture: None,
+            terminal: crate::theme::TerminalColors::Xterm,
         };
         let mode = mode_of(colours.dark);
         if let Some(theme) = derive(&appearance, mode) {
