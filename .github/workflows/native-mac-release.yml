@@ -36,7 +36,12 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid release version." >&2; exit 1; }
           case "$RELEASE_REF" in
-            "refs/tags/v$version" | "refs/tags/v$version-rc."[0-9]*) ;;
+            "refs/tags/v$version" | "refs/tags/v$version-rc."[0-9]*)
+              # A release is the commit the release review read (ADR-0010). The checkout may hold
+              # the tag without its message, so fetch the tag itself.
+              git fetch --no-tags --depth=1 origin "+$RELEASE_REF:$RELEASE_REF"
+              scripts/review-record.sh verify "${RELEASE_REF#refs/tags/}" "$GITHUB_SHA"
+              ;;
             refs/tags/*)
               echo "Run on a tag, this must be v$version or a candidate of it (core/Cargo.toml)." >&2
               exit 1

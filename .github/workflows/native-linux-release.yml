@@ -75,6 +75,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PACKAGE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "A Native packages run ID is required." >&2; exit 1; }
+          # A release tag is the commit the release review read (ADR-0010).
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            git fetch --no-tags --depth=1 origin "+$GITHUB_REF:$GITHUB_REF"
+            apps/native/scripts/review-record.sh verify "${GITHUB_REF#refs/tags/}" "$GITHUB_SHA"
+          fi
           source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN_ID" --jq .head_sha)
           workflow=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN_ID" --jq .path)
           [ "$source" = "$GITHUB_SHA" ] && [ "$workflow" = .github/workflows/native-packages.yml ] \

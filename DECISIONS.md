@@ -132,18 +132,20 @@ reason it was rejected.
 
 - Install only if three checks pass: the SHA-512 matches the feed, the signing key matches the running app's (the key, not the certificate name), and the signed version equals the offered version.
 - Publishing is the owner's manual step. Scripts never upload.
+- A release is the commit the release review read. `/release-review` (`.claude/workflows/release-review.js`) has four Claude reviewers (logic, security, Windows and Linux, these decisions) and Codex read every commit since the last release tag, reports only the findings another agent reproduces, and records the commit. `apps/native/scripts/review-record.sh tag` makes the release tag only on that commit, and the Mac and Linux release workflows refuse a tag that doesn't name its own commit as reviewed. A fix made after the review is reviewed in turn, its commits alone.
 - The app takes only the newest `v<version>` release, so a release holds every platform's files. Each version must be higher than the last.
 - Never open a release build from its output folder: it has the installed app's bundle id.
 - Mac: always sign with the same Apple team. A notarytool 403 "required agreement is missing" means accepting the Developer Program agreement, not replacing the certificate.
 - Windows: a renewed certificate needs a dual-signed release before the old one expires. An unsigned release needs the owner's explicit request, passing CI install and SHA checks, a download labelled "unsigned, manual updates", and no published channel file.
 - Linux: keep an offline backup of the minisign key, or installed apps can never update in place.
-- **Why:** each check closes a gap. A certificate with the same name and a new key is a different signer. The version check stops older builds being replayed. A manual publish prevents accidental releases.
+- **Why:** each check closes a gap. A certificate with the same name and a new key is a different signer. The version check stops older builds being replayed. A manual publish prevents accidental releases. The reviews of 1.6.1, 1.8.0, 1.10.0 and 1.13.0 each found bugs every gate had passed, and a commit made after a review was never read.
 - **Rejected:**
   - MSIX: needs a trusted certificate, and its virtual filesystem breaks terminals.
   - Per-user MSI: can't update in place.
   - NSIS: Inno has a per-user mode and signing built in.
   - A `.deb` with no repository: can't update itself.
   - Publishing from CI: one wrong tag reaches everyone.
+  - Keeping the review's record in a commit: the record would be a commit after the review. It lives in the checkout's git folder and travels in the tag.
 
 ## ADR-0011: Our own code, typed at the edges, held by gates without exceptions
 
