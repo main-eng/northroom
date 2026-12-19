@@ -15,7 +15,8 @@
 //! - `fetching <got> <of>` while it downloads the model's file into the folder, in bytes,
 //!   the first time it is started (`fetch`);
 //! - `ready` once the model is loaded;
-//! - `heard <words>` for each thing it was given to hear, in the order given;
+//! - `heard <words>` for each thing it was given to hear, in the order given, each heard
+//!   whole and in halves so that words the model left out one way are not lost (`twice`);
 //! - `failed <why>` when the model could not be fetched or loaded, after which it ends, or
 //!   when something given could not be heard.
 //!
@@ -24,6 +25,8 @@
 //! before `ready`. The scribe ends when its input closes.
 
 pub mod model;
+pub mod sound;
+pub mod twice;
 pub mod wire;
 
 #[cfg(feature = "program")]

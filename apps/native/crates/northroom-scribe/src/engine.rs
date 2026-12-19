@@ -6,7 +6,7 @@
 //! runs the model's encoder over them, and then goes along what the encoder made saying the
 //! likeliest piece of a word at each step, as NVIDIA's own decoding of this model does.
 
-use crate::model;
+use crate::{model, twice};
 use std::path::Path;
 use transcribe_cpp::{Model, RunOptions, Session, SessionOptions, TimestampKind};
 
@@ -47,8 +47,13 @@ impl Engine {
     }
 
     /// The words said in `samples`, one channel at `wire::RATE` a second. Empty when nothing
-    /// was.
+    /// was. They are heard whole and in halves, and the fuller is kept (`twice`).
     pub fn hears(&mut self, samples: &[f32]) -> Result<String, String> {
+        twice::heard(samples, &mut |piece| self.writes(piece))
+    }
+
+    /// The words of `samples` as the model writes them, given once.
+    fn writes(&mut self, samples: &[f32]) -> Result<String, String> {
         if samples.is_empty() {
             return Ok(String::new());
         }

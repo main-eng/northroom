@@ -14,7 +14,8 @@ mod fillers;
 mod scribe;
 
 use crate::board::Frame;
-use northroom_scribe::wire::{Report, RATE};
+use northroom_scribe::sound::{power, samples_in, PAUSE, PAUSE_SHARE};
+use northroom_scribe::wire::Report;
 
 /// A press held this long, in seconds, is held to talk: letting go ends it. A shorter one is
 /// a tap, and listening goes on until the next.
@@ -36,11 +37,9 @@ pub const VOICED: f32 = 0.1;
 /// What is said is written down a piece at a time while the person goes on, since the
 /// model's memory grows with what it is given at once. A piece is cut where they pause once
 /// it is `PIECE` seconds long, and where they were quietest lately once it is `PIECE_MOST`.
+/// A pause is the scribe's (`sound::PAUSE`), which halves a piece in one to hear it twice.
 const PIECE: f64 = 20.0;
 const PIECE_MOST: f64 = 60.0;
-/// A pause: a stretch this long, in seconds, at most this share as loud as the piece it ends.
-const PAUSE: f64 = 0.4;
-const PAUSE_SHARE: f64 = 0.25;
 /// How far back from the end of a piece that has to be cut the quietest place is looked
 /// for, in seconds.
 const LATELY: f64 = 10.0;
@@ -426,23 +425,6 @@ pub fn placed(before: Option<char>, words: &str) -> String {
         Some(before) if !before.is_whitespace() => format!(" {words}"),
         _ => words.to_owned(),
     }
-}
-
-/// How many samples `seconds` of sound are.
-fn samples_in(seconds: f64) -> usize {
-    (seconds * f64::from(RATE)).round() as usize
-}
-
-/// The mean of the squares of `samples`: how much sound is in them.
-fn power(samples: &[f32]) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let squares: f64 = samples
-        .iter()
-        .map(|sample| f64::from(*sample) * f64::from(*sample))
-        .sum();
-    squares / samples.len() as f64
 }
 
 /// Where a piece of what is `recorded`, and not given to the scribe yet, ends when one is
