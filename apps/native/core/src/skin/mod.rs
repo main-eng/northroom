@@ -14,6 +14,7 @@
 pub mod art;
 pub mod fonts;
 pub mod picture;
+pub mod shipped;
 
 use crate::settings::appearance::PRESETS;
 use crate::theme::Mode;
@@ -150,9 +151,13 @@ pub fn folder_beside(settings_file: &Path) -> Option<PathBuf> {
     settings_file.parent().map(|parent| parent.join(FOLDER))
 }
 
-/// Every skin: the presets in their order, then the folders in `folder`, by name.
+/// Every skin: the presets in their order, the skins the app ships with pictures (written out in
+/// `folder`, `shipped`), then the folders in `folder`, by name.
 pub fn list(folder: Option<&Path>, language: &str) -> Vec<Skin> {
     let mut skins = shipped(language);
+    if let Some(folder) = folder {
+        skins.extend(shipped::ids().filter_map(|id| shipped::skin(folder, id)));
+    }
     let mut own: Vec<Skin> = folder
         .and_then(|folder| std::fs::read_dir(folder).ok())
         .into_iter()
@@ -309,9 +314,14 @@ mod tests {
         std::fs::create_dir(folder.path().join("not a skin")).expect("folder");
         let skins = list(Some(folder.path()), "en");
         let names: Vec<&str> = skins.iter().map(|skin| skin.name.as_str()).collect();
-        assert_eq!(names.len(), PRESETS.len() + 2);
+        let shipped = shipped::ids().count();
+        assert_eq!(names.len(), PRESETS.len() + shipped + 2);
         assert_eq!(names[0], "Northroom");
-        assert_eq!(&names[PRESETS.len()..], ["Aurora", "Zen"]);
+        assert_eq!(
+            &names[PRESETS.len()..PRESETS.len() + shipped],
+            ["Sakura Dusk", "Neon Rain", "Matcha Morning"]
+        );
+        assert_eq!(&names[PRESETS.len() + shipped..], ["Aurora", "Zen"]);
         assert!(skins[..PRESETS.len()]
             .iter()
             .all(|skin| skin.folder.is_none()));

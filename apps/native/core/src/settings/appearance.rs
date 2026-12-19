@@ -548,10 +548,20 @@ impl Settings {
 
     /// The skin in use when it is a folder; a preset has nothing but its colours.
     pub fn folder_skin(&self) -> Option<Skin> {
-        if self.skin.is_empty() || skin::is_shipped(&self.skin) {
+        self.folder_skin_of(&self.skin)
+    }
+
+    /// The skin `id` when it is a folder: one the app ships with a picture (`skin::shipped`), or
+    /// the person's own.
+    fn folder_skin_of(&self, id: &str) -> Option<Skin> {
+        if id.is_empty() || skin::is_shipped(id) {
             return None;
         }
-        skin::read(&self.skins_folder()?.join(&self.skin))
+        let folder = self.skins_folder()?;
+        if skin::shipped::is_shipped(id) {
+            return skin::shipped::skin(&folder, id);
+        }
+        skin::read(&folder.join(id))
     }
 
     /// Puts the skin `id` on: its colours for both themes, its picture behind the window.
@@ -561,10 +571,7 @@ impl Settings {
             self.light.apply_preset(id, Mode::Light);
             self.dark.apply_preset(id, Mode::Dark);
         } else {
-            let Some(chosen) = self
-                .skins_folder()
-                .and_then(|folder| skin::read(&folder.join(id)))
-            else {
+            let Some(chosen) = self.folder_skin_of(id) else {
                 return false;
             };
             self.awaiting_picture = self.apply_skin(&chosen, |_| true);
@@ -1615,7 +1622,8 @@ mod tests {
         );
         settings.showing_dark = true;
         let (tiles, selected) = skins_of(&settings.page("en"));
-        assert_eq!(tiles.len(), PRESETS.len() + 1);
+        let shipped = crate::skin::shipped::ids().count();
+        assert_eq!(tiles.len(), PRESETS.len() + shipped + 1);
         assert_eq!(selected, Some(0), "Northroom's own until another is chosen");
         let ink = tiles.last().expect("the person's skin");
         assert_eq!(ink.name, "Ink");
@@ -1627,7 +1635,7 @@ mod tests {
         assert!(tiles[0].picture.is_none());
         assert!(settings.choose_skin("Ink.nrskin"));
         let page = settings.page("en");
-        assert_eq!(skins_of(&page).1, Some(PRESETS.len()));
+        assert_eq!(skins_of(&page).1, Some(PRESETS.len() + shipped));
         // Each theme's dropdown names the skin that coloured it.
         let Some(Control::Select {
             choices, selected, ..
@@ -1717,6 +1725,24 @@ mod tests {
         let mut broken = sixteen.clone();
         broken[3] = "red".to_owned();
         assert_eq!(terminal_colors(&broken), TerminalColors::Xterm);
+    }
+
+    #[test]
+    fn a_skin_the_app_ships_with_a_picture_is_put_on_as_any_folder_is() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        assert!(settings.choose_skin("neon-rain"));
+        assert_eq!(settings.skin, "neon-rain");
+        assert_eq!(settings.dark.background, "#0B1024");
+        assert_eq!(settings.dark.accent_color, "#3EE6FF");
+        assert_eq!(settings.dark.preset, "neon-rain");
+        let chosen = settings.folder_skin().expect("its folder");
+        assert!(chosen.picture().is_some_and(|path| path.exists()));
+        assert_eq!(
+            Settings::open(&folder.path().join("settings.json")).skin,
+            "",
+            "nothing is kept until saved"
+        );
     }
 
     #[test]

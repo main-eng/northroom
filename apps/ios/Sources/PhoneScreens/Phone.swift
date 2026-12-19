@@ -89,6 +89,8 @@ public final class Phone {
     public private(set) var computer: Computer?
     public private(set) var state = State.connecting
     public private(set) var sessions: [Session] = []
+    /// The computer's skin for the phone's light and dark looks, once it has said (`Skin`).
+    public private(set) var looks: (light: Look, dark: Look)?
     /// The watched terminal's screen, once the computer has sent it.
     public private(set) var screen: Screen?
     /// Set when the watched session ended.
@@ -378,6 +380,7 @@ public final class Phone {
         case .sessions(let running):
             sessions = running
             noteChanges(in: running)
+        case .look(let light, let dark): looks = (light, dark)
         case .screen(let session, let shown) where session == watching?.session: screen = shown
         case .gone(let session) where session == watching?.session: gone = true
         case .started(let session):

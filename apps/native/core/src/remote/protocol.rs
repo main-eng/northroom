@@ -302,6 +302,42 @@ pub enum Refusal {
     NotUnderstood,
 }
 
+/// The colours a device draws a session's states and its accent in, each `#rrggbb`: the skin's
+/// (ADR-0027), so the phone's sessions look as the computer's do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Look {
+    pub accent: String,
+    pub needs_you: String,
+    pub finished: String,
+    pub working: String,
+    pub idle: String,
+}
+
+impl Look {
+    pub fn of(theme: &crate::theme::Theme) -> Self {
+        let hex = |color| {
+            let [red, green, blue] = crate::theme::oklch_to_srgb8(color);
+            format!("#{red:02x}{green:02x}{blue:02x}")
+        };
+        let statuses = &theme.statuses;
+        Self {
+            accent: hex(theme.primary),
+            needs_you: hex(statuses.needs_you),
+            finished: hex(statuses.finished),
+            working: hex(statuses.working),
+            idle: hex(statuses.idle),
+        }
+    }
+}
+
+/// The skin's look for each of a device's own two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Looks {
+    pub light: Look,
+    pub dark: Look,
+}
+
 /// One running session, as `sessions::Running` lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Session {
@@ -460,6 +496,10 @@ pub enum Tell {
     /// Every running session, in the order the sessions list shows them. Sent after `hello` and
     /// again whenever it changes.
     Sessions { sessions: Vec<Session> },
+    /// The skin's colours for the device's light and dark looks. Sent before the first
+    /// `sessions` and again whenever the skin changes. A device that does not know it passes it
+    /// by.
+    Look { light: Box<Look>, dark: Box<Look> },
     /// The watched session's screen. Sent after `watch` and again whenever it changes.
     Screen { session: String, screen: Screen },
     /// The watched session has ended or its terminal is gone.

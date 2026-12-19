@@ -93,6 +93,19 @@ struct PhoneLinkTests {
                 == #"{"code":"c0de","name":"My phone","type":"pair"}"#)
     }
 
+    @Test func theComputersSkinIsReadForBothLooks() throws {
+        let message = ##"{"type":"look","light":{"accent":"#c2457a","needsYou":"#c2457a","finished":"#9a6d80","working":"#2a1624","idle":"#76626e"},"dark":{"accent":"#ff8fb1","needsYou":"#ff8fb1","finished":"#c9a0b0","working":"#f6e9f0","idle":"#a8909c"}}"##
+        guard case .look(let light, let dark) = Tell(Data(message.utf8)) else {
+            Issue.record("the look is read")
+            return
+        }
+        #expect(light.accent == "#c2457a")
+        #expect(dark.needsYou == "#ff8fb1")
+        #expect(dark.idle == "#a8909c")
+        // Half a look is no look.
+        #expect(Tell(Data(##"{"type":"look","dark":{"accent":"#000000","needsYou":"#000000","finished":"#000000","working":"#000000","idle":"#000000"}}"##.utf8)) == nil)
+    }
+
     @Test func theSessionsTheComputerListsAreRead() throws {
         let message = ##"""
             {"type":"sessions","sessions":[{"id":"s1","name":"Build","folder":"Work","doing":"",

@@ -197,6 +197,7 @@ struct PartView: View {
 /// agent's to say.
 private struct Agents: View {
     let agents: [Sub]
+    @Environment(\.skin) private var skin
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -206,7 +207,7 @@ private struct Agents: View {
                     sign(agent.state)
                     Text(titled(agent)).lineLimit(1)
                     Text(doing(agent))
-                        .foregroundStyle(agent.state == "needs-you" ? .orange : .secondary)
+                        .foregroundStyle(agent.state == "needs-you" ? skin.needsYou : .secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                 }
@@ -262,8 +263,9 @@ private struct Agents: View {
     @ViewBuilder private func sign(_ state: String) -> some View {
         switch state {
         case "working": ProgressView().controlSize(.mini)
-        case "needs-you": Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-        case "finished": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case "needs-you":
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(skin.needsYou)
+        case "finished": Image(systemName: "checkmark.circle.fill").foregroundStyle(skin.finished)
         case "failed": Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
         case "stopped": Image(systemName: "stop.circle").foregroundStyle(.secondary)
         default: Image(systemName: "circle").foregroundStyle(.secondary)

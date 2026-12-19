@@ -220,6 +220,24 @@ public struct Review: Codable, Equatable, Sendable, Identifiable {
     public var id: String { token }
 }
 
+/// The colours the computer's skin draws a session's states and its accent in, each `#rrggbb`
+/// (ADR-0027), for one of the phone's looks.
+public struct Look: Codable, Equatable, Sendable {
+    public var accent: String
+    public var needsYou: String
+    public var finished: String
+    public var working: String
+    public var idle: String
+
+    public init(accent: String, needsYou: String, finished: String, working: String, idle: String) {
+        self.accent = accent
+        self.needsYou = needsYou
+        self.finished = finished
+        self.working = working
+        self.idle = idle
+    }
+}
+
 /// One running session.
 public struct Session: Codable, Equatable, Identifiable, Sendable {
     public var id: String
@@ -529,6 +547,8 @@ public enum Tell: Equatable, Sendable {
     /// `why` is `not-paired`, `wrong-code` or `not-understood`.
     case refused(why: String)
     case sessions([Session])
+    /// The computer's skin, for the phone's light and dark looks.
+    case look(light: Look, dark: Look)
     case receipt(token: String, ok: Bool, value: String?)
     case screen(session: String, Screen)
     case gone(session: String)
@@ -628,6 +648,8 @@ public enum Tell: Equatable, Sendable {
         var status: Int?
         var headers: [String: String]?
         var reload: Bool?
+        var light: Look?
+        var dark: Look?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
@@ -640,6 +662,9 @@ public enum Tell: Equatable, Sendable {
             guard let token = wire.token, let ok = wire.ok else { return nil }
             self = .receipt(token: token, ok: ok, value: wire.value)
         case ("sessions", _, _): self = .sessions(wire.sessions ?? [])
+        case ("look", _, _):
+            guard let light = wire.light, let dark = wire.dark else { return nil }
+            self = .look(light: light, dark: dark)
         case ("screen", let session?, let screen?): self = .screen(session: session, screen)
         case ("gone", let session?, _): self = .gone(session: session)
         case ("started", let session?, _): self = .started(session: session)

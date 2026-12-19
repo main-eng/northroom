@@ -4197,6 +4197,20 @@ pub(crate) fn apply_appearance() {
     }
 }
 
+/// The skin's look a paired device draws in, for its light and dark looks: each theme's accent
+/// and state colours as the appearance gives them (`remote::protocol::Look`).
+pub(crate) fn looks_for_devices() -> Option<crate::remote::protocol::Looks> {
+    let appearance = app().appearance.relock();
+    let look = |mode: Mode| {
+        derive(&appearance.0.theme_of(mode).appearance(), mode)
+            .map(|theme| crate::remote::protocol::Look::of(&theme))
+    };
+    Some(crate::remote::protocol::Looks {
+        light: look(Mode::Light)?,
+        dark: look(Mode::Dark)?,
+    })
+}
+
 pub(crate) fn with_appearance<T>(
     action: impl FnOnce(&mut crate::settings::appearance::Settings) -> T,
 ) -> T {

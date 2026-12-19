@@ -296,6 +296,7 @@ private struct ChatRow: View {
 /// One row: a dot while it is unopened or needs the person, what it is called and when, and
 /// what it came to with its first words.
 private struct InboxRow: View {
+    @Environment(\.skin) private var skin
     let note: Note
     /// The session the row is for, while it runs.
     let running: Session?
@@ -317,7 +318,7 @@ private struct InboxRow: View {
     }
 
     private var dot: Color {
-        if running?.activity == .needsYou { return .orange }
+        if running?.activity == .needsYou { return skin.needsYou }
         return note.read ? .clear : .accentColor
     }
 

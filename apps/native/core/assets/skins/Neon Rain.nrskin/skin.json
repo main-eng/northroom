@@ -1,0 +1,15 @@
+{
+  "name": "Neon Rain",
+  "picture": "picture.jpg",
+  "strength": 50,
+  "light": {
+    "background": "#EEF3FB",
+    "foreground": "#0B1024",
+    "accent": "#007C99"
+  },
+  "dark": {
+    "background": "#0B1024",
+    "foreground": "#E6F1FF",
+    "accent": "#3EE6FF"
+  }
+}

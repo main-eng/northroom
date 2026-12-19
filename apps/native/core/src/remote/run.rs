@@ -214,6 +214,10 @@ fn piece_of(bytes: &[u8], from: u64, length: usize) -> Piece {
 }
 
 impl Desk for AppDesk {
+    fn look(&self) -> Option<crate::remote::protocol::Looks> {
+        crate::ffi::looks_for_devices()
+    }
+
     fn resolve(&self, session: Option<&str>, path: &str) -> Option<String> {
         let (root, folder) = crate::ffi::with_columns(|columns| {
             let folder = session

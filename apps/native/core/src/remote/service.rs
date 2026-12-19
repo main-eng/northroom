@@ -55,6 +55,10 @@ pub trait Desk {
     }
 
     fn describe(&self, _session: &mut Session) {}
+    /// The skin's look for a device's light and dark looks (`Tell::Look`); `None` sends none.
+    fn look(&self) -> Option<super::protocol::Looks> {
+        None
+    }
     fn decide(&self, _session: &str, _token: &str, _allow: bool) -> bool {
         false
     }
@@ -236,6 +240,8 @@ struct Linked {
     following: BTreeSet<String>,
     /// What it was last told, so only changes are sent.
     sessions_told: Option<Vec<Session>>,
+    /// The skin's look the device was last told (`Tell::Look`).
+    look_told: Option<super::protocol::Looks>,
     upload: Upload,
     screen_told: Option<Screen>,
     /// The HTML files it runs as live pages.
@@ -566,6 +572,7 @@ impl Service {
                 watching: None,
                 following: BTreeSet::new(),
                 sessions_told: None,
+                look_told: None,
                 upload: Upload::default(),
                 screen_told: None,
                 live: Live::default(),
@@ -584,6 +591,7 @@ impl Service {
                 watching: None,
                 following: BTreeSet::new(),
                 sessions_told: None,
+                look_told: None,
                 upload: Upload::default(),
                 screen_told: None,
                 live: Live::default(),
@@ -991,20 +999,40 @@ impl Service {
         }
     }
 
-    /// The sessions, when they differ from what `link`'s device was last told.
+    /// The skin's look and the sessions, each when it differs from what `link`'s device was last
+    /// told.
     fn tell_sessions(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let mut out = self.tell_look(link, desk);
         let mut now = listed(&desk.sessions());
         for row in &mut now {
             desk.describe(row);
         }
         let Some(linked) = self.links.get_mut(&link) else {
+            return out;
+        };
+        if linked.sessions_told.as_ref() != Some(&now) {
+            linked.sessions_told = Some(now.clone());
+            out.push(Out::Tell(link, Tell::Sessions { sessions: now }));
+        }
+        out
+    }
+
+    /// The skin's look, when it differs from what `link`'s device was last told.
+    fn tell_look(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let (Some(looks), Some(linked)) = (desk.look(), self.links.get_mut(&link)) else {
             return Vec::new();
         };
-        if linked.sessions_told.as_ref() == Some(&now) {
+        if linked.look_told.as_ref() == Some(&looks) {
             return Vec::new();
         }
-        linked.sessions_told = Some(now.clone());
-        vec![Out::Tell(link, Tell::Sessions { sessions: now })]
+        linked.look_told = Some(looks.clone());
+        vec![Out::Tell(
+            link,
+            Tell::Look {
+                light: Box::new(looks.light),
+                dark: Box::new(looks.dark),
+            },
+        )]
     }
 
     /// The watched screen, when it differs from what `link`'s device was last told, or that the

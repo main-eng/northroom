@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SessionRow: View {
     let session: Session
+    @Environment(\.skin) private var skin
 
     var body: some View {
         HStack(spacing: 12) {
@@ -22,12 +23,13 @@ struct SessionRow: View {
         }
     }
 
+    /// The state's colour in the computer's skin (`Skin`).
     private var colour: Color {
         switch session.activity {
-        case .needsYou: .orange
-        case .finished: .green
-        case .working: .blue
-        case .idle: .gray.opacity(0.4)
+        case .needsYou: skin.needsYou
+        case .finished: skin.finished
+        case .working: skin.working
+        case .idle: skin.idle.opacity(0.4)
         }
     }
 }

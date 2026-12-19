@@ -25,6 +25,8 @@ struct FakeDesk {
     followed: RefCell<Vec<(String, u64, Sink)>>,
     /// The HTML files a device may run as live pages, by id.
     pages: RefCell<HashMap<String, PathBuf>>,
+    /// The skin's look, when the desk has one to tell.
+    look: RefCell<Option<crate::remote::protocol::Looks>>,
 }
 
 impl FakeDesk {
@@ -91,6 +93,10 @@ fn said_parts() -> Vec<Part> {
 }
 
 impl Desk for FakeDesk {
+    fn look(&self) -> Option<crate::remote::protocol::Looks> {
+        self.look.borrow().clone()
+    }
+
     fn live(&self, file: &str) -> Option<PathBuf> {
         self.pages.borrow().get(file).cloned()
     }
@@ -578,6 +584,62 @@ fn a_wrong_old_or_withdrawn_code_pairs_nobody() {
     let withdrawn = pair_message(&code, "x");
     assert_eq!(fixture.ask(1, &withdrawn), refused(1, Refusal::WrongCode));
     assert!(fixture.service.devices().list().is_empty());
+}
+
+fn looks(accent: &str) -> crate::remote::protocol::Looks {
+    let look = crate::remote::protocol::Look {
+        accent: accent.to_owned(),
+        needs_you: accent.to_owned(),
+        finished: "#c9a0b0".to_owned(),
+        working: "#eeeef0".to_owned(),
+        idle: "#9e9ea0".to_owned(),
+    };
+    crate::remote::protocol::Looks {
+        light: look.clone(),
+        dark: look,
+    }
+}
+
+#[test]
+fn a_paired_phone_is_told_the_skin_s_look_with_its_sessions_and_again_when_it_changes() {
+    let mut fixture = fixture(&[("idle", Activity::Idle)]);
+    *fixture.desk.look.borrow_mut() = Some(looks("#ff8fb1"));
+    let code = fixture.service.offer(fixture.now);
+    fixture.service.opened(1, PHONE);
+    fixture.ask(1, &pair_message(&code, "Phone"));
+    let out = fixture.ask(1, r#"{"type":"hello"}"#);
+    let told = |out: &[Out]| {
+        out.iter()
+            .filter_map(|out| match out {
+                Out::Tell(1, Tell::Look { dark, .. }) => Some(dark.accent.clone()),
+                _ => None,
+            })
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(told(&out), ["#ff8fb1"]);
+    let look_at = out
+        .iter()
+        .position(|out| matches!(out, Out::Tell(1, Tell::Look { .. })));
+    let sessions_at = out
+        .iter()
+        .position(|out| matches!(out, Out::Tell(1, Tell::Sessions { .. })));
+    assert!(
+        look_at < sessions_at,
+        "the look comes before the sessions it colours"
+    );
+    assert!(
+        told(&fixture.service.changes(&fixture.desk)).is_empty(),
+        "told once"
+    );
+    *fixture.desk.look.borrow_mut() = Some(looks("#3ee6ff"));
+    assert_eq!(told(&fixture.service.changes(&fixture.desk)), ["#3ee6ff"]);
+    let json = serde_json::to_value(Tell::Look {
+        light: Box::new(looks("#000000").light),
+        dark: Box::new(looks("#ffffff").dark),
+    })
+    .expect("json");
+    assert_eq!(json["type"], "look");
+    assert_eq!(json["dark"]["needsYou"], "#ffffff");
 }
 
 #[test]

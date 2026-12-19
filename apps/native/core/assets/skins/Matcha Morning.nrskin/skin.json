@@ -1,0 +1,15 @@
+{
+  "name": "Matcha Morning",
+  "picture": "picture.jpg",
+  "strength": 45,
+  "light": {
+    "background": "#F4F2E8",
+    "foreground": "#20261C",
+    "accent": "#4F7F33"
+  },
+  "dark": {
+    "background": "#121710",
+    "foreground": "#E7ECDD",
+    "accent": "#8DBE6A"
+  }
+}

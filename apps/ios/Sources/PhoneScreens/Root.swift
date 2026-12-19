@@ -24,6 +24,7 @@ public struct Root: View {
                 }
             }
         }
+        .modifier(Skinned(looks: phone.looks))
         .environment(phone)
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
             if session != nil { tab = 0 }
