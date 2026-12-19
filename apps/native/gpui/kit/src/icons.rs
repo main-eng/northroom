@@ -1,13 +1,23 @@
-//! The core's glyphs (`glyph::Glyph`), drawn from their SVG (`Glyph::svg`) as masks in one colour.
+//! The core's glyphs (`glyph::Glyph`), drawn from their SVG (`Glyph::svg`) as masks in one colour,
+//! or from the skin's own SVG for that glyph when it has one (`skin::art`, ADR-0027).
 
+use crate::core::{c, text};
+use crate::nr::{nr_skin_art_revision, nr_skin_icon, nr_skin_mark, nr_skin_mark_frames};
 use gpui::{App, Bounds, Hsla, Pixels, SharedString, TransformationMatrix, Window};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub use northroom_core::glyph::Glyph;
 
+/// An SVG and the key GPUI keeps its drawing under.
+pub type Drawing = (SharedString, Vec<u8>);
+
 thread_local! {
-    static DRAWINGS: RefCell<HashMap<Glyph, (SharedString, Vec<u8>)>> = RefCell::new(HashMap::new());
+    /// Each glyph's drawing, and the skin's art revision they were made at.
+    static DRAWINGS: RefCell<(u64, HashMap<Glyph, Drawing>)> = RefCell::new((0, HashMap::new()));
+    /// The skin's own SVGs asked for so far by name (glyphs, media glyphs and marks), and the
+    /// revision they were asked at.
+    static OWN: RefCell<(u64, HashMap<String, Option<Drawing>>)> = RefCell::new((0, HashMap::new()));
 }
 
 /// The glyph the core names in a view; `None` for `""`.
@@ -16,31 +26,93 @@ pub fn named(name: &str) -> Option<Glyph> {
         .then(|| Glyph::named(name).unwrap_or_else(|| panic!("the core named no glyph {name}")))
 }
 
-/// The glyph's SVG and its cache key, made once.
-pub fn drawing(glyph: Glyph) -> (SharedString, Vec<u8>) {
-    if let Some(kept) = DRAWINGS.with(|drawings| drawings.borrow().get(&glyph).cloned()) {
+/// The glyph's SVG and its cache key, made once: the skin's own when it has one.
+pub fn drawing(glyph: Glyph) -> Drawing {
+    let revision = nr_skin_art_revision();
+    let kept = DRAWINGS.with(|drawings| {
+        let mut drawings = drawings.borrow_mut();
+        if drawings.0 != revision {
+            *drawings = (revision, HashMap::new());
+        }
+        drawings.1.get(&glyph).cloned()
+    });
+    if let Some(kept) = kept {
         return kept;
     }
-    let kept = (
-        SharedString::from(format!("glyph/{}.svg", glyph.name())),
-        glyph.svg().into_bytes(),
-    );
-    DRAWINGS.with(|drawings| drawings.borrow_mut().insert(glyph, kept.clone()));
-    kept
+    let made = skin_icon(glyph.name()).unwrap_or_else(|| shipped(glyph));
+    DRAWINGS.with(|drawings| drawings.borrow_mut().1.insert(glyph, made.clone()));
+    made
 }
 
-/// Draws `glyph` filling `bounds` in `color`.
+/// The app's own drawing of `glyph`.
+fn shipped(glyph: Glyph) -> Drawing {
+    (
+        SharedString::from(format!("glyph/{}.svg", glyph.name())),
+        glyph.svg().into_bytes(),
+    )
+}
+
+/// The skin's own SVG for the glyph (or media glyph) `name`, if it has one.
+pub fn skin_icon(name: &str) -> Option<Drawing> {
+    own(format!("icon/{name}"), || {
+        let named = c(name);
+        // SAFETY: a NUL-terminated name.
+        text(&unsafe { nr_skin_icon(named.as_ptr()) })
+    })
+}
+
+/// The skin's own frames of the mark for `state` (`skin::art::STATES`); none when it has none.
+pub fn skin_mark(state: &str) -> Vec<Drawing> {
+    let named = c(state);
+    // SAFETY: a NUL-terminated name.
+    let count = unsafe { nr_skin_mark_frames(named.as_ptr()) };
+    (0..count)
+        .filter_map(|frame| {
+            own(format!("mark/{state}-{frame}"), || {
+                // SAFETY: a NUL-terminated name.
+                text(&unsafe { nr_skin_mark(named.as_ptr(), frame) })
+            })
+        })
+        .collect()
+}
+
+/// The skin's SVG kept as `name`, asked of the core with `ask` the first time at this revision.
+fn own(name: String, ask: impl FnOnce() -> String) -> Option<Drawing> {
+    let revision = nr_skin_art_revision();
+    let kept = OWN.with(|own| {
+        let mut own = own.borrow_mut();
+        if own.0 != revision {
+            *own = (revision, HashMap::new());
+        }
+        own.1.get(&name).cloned()
+    });
+    if let Some(kept) = kept {
+        return kept;
+    }
+    let svg = ask();
+    let made = (!svg.is_empty()).then(|| {
+        (
+            SharedString::from(format!("skin/{revision}/{name}.svg")),
+            svg.into_bytes(),
+        )
+    });
+    OWN.with(|own| own.borrow_mut().1.insert(name, made.clone()));
+    made
+}
+
+/// Draws `glyph` filling `bounds` in `color`. A skin's SVG that will not draw gives way to the
+/// app's own.
 pub fn draw(window: &mut Window, cx: &App, glyph: Glyph, bounds: Bounds<Pixels>, color: Hsla) {
     if crate::core::is_empty(&bounds) {
         return;
     }
     let (key, svg) = drawing(glyph);
-    let _ = window.paint_svg(
-        bounds,
-        key,
-        Some(&svg),
-        TransformationMatrix::unit(),
-        color,
-        cx,
-    );
+    let unit = TransformationMatrix::unit();
+    if window
+        .paint_svg(bounds, key, Some(&svg), unit, color, cx)
+        .is_err()
+    {
+        let (key, svg) = shipped(glyph);
+        let _ = window.paint_svg(bounds, key, Some(&svg), unit, color, cx);
+    }
 }

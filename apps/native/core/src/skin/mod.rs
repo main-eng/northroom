@@ -11,6 +11,7 @@
 //! Every key is optional. A colour a skin leaves out is taken from its picture
 //! (`picture::read`), then from Northroom's own look.
 
+pub mod art;
 pub mod picture;
 
 use crate::settings::appearance::PRESETS;

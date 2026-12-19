@@ -282,6 +282,56 @@ pub unsafe extern "C" fn nr_skin_picture_read(
     true
 }
 
+/// How many times the skin's glyphs and marks have changed (`skin::art`): a shell drops the ones
+/// it kept when this differs from the count it kept them at.
+#[no_mangle]
+pub extern "C" fn nr_skin_art_revision() -> u64 {
+    crate::skin::art::revision()
+}
+
+/// The skin's own SVG for the glyph `name`; empty when it has none.
+///
+/// # Safety
+/// `name` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_icon(name: *const c_char) -> crate::ffi::NrText {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let name = unsafe { text_of(name) };
+    crate::ffi::lend(
+        crate::skin::art::icon(&name)
+            .map(|svg| svg.to_string())
+            .unwrap_or_default(),
+    )
+}
+
+/// How many frames the skin's own mark for `state` (`skin::art::STATES`) has; 0 for none.
+///
+/// # Safety
+/// `state` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_mark_frames(state: *const c_char) -> u32 {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let state = unsafe { text_of(state) };
+    crate::skin::art::frames(&state).len() as u32
+}
+
+/// Frame `frame` of the skin's own mark for `state`; empty past its last.
+///
+/// # Safety
+/// `state` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_mark(state: *const c_char, frame: u32) -> crate::ffi::NrText {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let state = unsafe { text_of(state) };
+    let frames = crate::skin::art::frames(&state);
+    crate::ffi::lend(
+        frames
+            .get(frame as usize)
+            .map(|svg| svg.to_string())
+            .unwrap_or_default(),
+    )
+}
+
 /// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).
 /// Returns whether it did, in which case every view redraws.
 ///

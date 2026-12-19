@@ -4179,7 +4179,9 @@ pub(crate) fn apply_appearance() {
         let mode = appearance.0.mode(appearance.1);
         let settings = &mut appearance.0;
         settings.showing_dark = mode == Mode::Dark;
-        crate::skin::show_picture(settings.folder_skin().and_then(|chosen| chosen.picture()));
+        let chosen = settings.folder_skin();
+        crate::skin::show_picture(chosen.as_ref().and_then(crate::skin::Skin::picture));
+        crate::skin::art::show(chosen.as_ref().and_then(|chosen| chosen.folder.as_deref()));
         let mut look = settings.theme_of(mode).appearance();
         look.picture = settings.backdrop(mode);
         derive(&look, mode)

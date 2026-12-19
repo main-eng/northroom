@@ -1,0 +1,203 @@
+//! A skin's own glyphs and marks (ADR-0027): SVG files in its `icons` folder, each named for the
+//! glyph it replaces (`folder.svg`, any of `glyph::Glyph` and `glyph::MediaGlyph`), and in its
+//! `marks` folder, named for the state whose mark it replaces (`working.svg`, `needs-you.svg`,
+//! `finished.svg`, `idle.svg`) or numbered frames of a short animation (`working-1.svg`,
+//! `working-2.svg`, …). They are drawn in one colour, as the app's own are, and a mark keeps its
+//! motion, so what a session is doing still reads whatever the art. A file too large, or not an
+//! SVG, is left out, and the app's own is drawn in its place.
+
+use crate::glyph::{Glyph, MediaGlyph};
+use crate::Relock;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The folders of a skin that hold its glyphs and its marks.
+pub const ICONS: &str = "icons";
+pub const MARKS: &str = "marks";
+/// The states whose marks a skin may replace, as its files are named.
+pub const STATES: [&str; 4] = ["working", "needs-you", "finished", "idle"];
+/// A file larger than this is left out: a glyph needs a few hundred bytes.
+const MOST_BYTES: u64 = 256 * 1024;
+/// An animation longer than this many frames keeps its first ones.
+const MOST_FRAMES: usize = 24;
+/// An SVG says so within its first this many bytes.
+const SVG_WITHIN: usize = 2048;
+
+#[derive(Default)]
+struct Art {
+    /// The skin folder these were read from; `None` before one is.
+    folder: Option<PathBuf>,
+    icons: HashMap<String, Arc<str>>,
+    marks: HashMap<&'static str, Vec<Arc<str>>>,
+}
+
+static ART: Mutex<Option<Art>> = Mutex::new(None);
+/// Goes up each time the art changes, so a shell drops what it kept of the last.
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// Reads the glyphs and marks of the skin in `folder`, or none for a preset, when it is not the
+/// folder read before. Returns whether they changed.
+pub fn show(folder: Option<&Path>) -> bool {
+    let mut art = ART.relock();
+    let kept = art.get_or_insert_with(Art::default);
+    if kept.folder.as_deref() == folder {
+        return false;
+    }
+    *kept = Art {
+        folder: folder.map(Path::to_path_buf),
+        icons: folder.map(read_icons).unwrap_or_default(),
+        marks: folder.map(read_marks).unwrap_or_default(),
+    };
+    REVISION.fetch_add(1, Ordering::AcqRel);
+    true
+}
+
+/// How many times the art has changed.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Acquire)
+}
+
+/// The skin's own SVG for the glyph `name`.
+pub fn icon(name: &str) -> Option<Arc<str>> {
+    ART.relock().as_ref()?.icons.get(name).cloned()
+}
+
+/// The skin's own frames for the mark of `state` (`STATES`); none when it has none.
+pub fn frames(state: &str) -> Vec<Arc<str>> {
+    ART.relock()
+        .as_ref()
+        .and_then(|art| art.marks.get(state).cloned())
+        .unwrap_or_default()
+}
+
+fn read_icons(folder: &Path) -> HashMap<String, Arc<str>> {
+    svg_files(&folder.join(ICONS))
+        .filter(|(stem, _)| Glyph::named(stem).is_some() || MediaGlyph::named(stem).is_some())
+        .filter_map(|(stem, path)| Some((stem, svg_text(&path)?)))
+        .collect()
+}
+
+fn read_marks(folder: &Path) -> HashMap<&'static str, Vec<Arc<str>>> {
+    let files: Vec<(String, PathBuf)> = svg_files(&folder.join(MARKS)).collect();
+    STATES
+        .into_iter()
+        .filter_map(|state| {
+            let frames = frames_of(state, &files);
+            (!frames.is_empty()).then_some((state, frames))
+        })
+        .collect()
+}
+
+/// `state`'s frames among `files`: its numbered ones in order, else the one named for it.
+fn frames_of(state: &str, files: &[(String, PathBuf)]) -> Vec<Arc<str>> {
+    let mut numbered: Vec<(u32, &PathBuf)> = files
+        .iter()
+        .filter_map(|(stem, path)| {
+            let number = stem.strip_prefix(state)?.strip_prefix('-')?.parse().ok()?;
+            Some((number, path))
+        })
+        .collect();
+    numbered.sort_by_key(|(number, _)| *number);
+    let paths: Vec<&PathBuf> = if numbered.is_empty() {
+        files
+            .iter()
+            .filter(|(stem, _)| stem == state)
+            .map(|(_, path)| path)
+            .collect()
+    } else {
+        numbered.into_iter().map(|(_, path)| path).collect()
+    };
+    paths
+        .into_iter()
+        .take(MOST_FRAMES)
+        .filter_map(|path| svg_text(path))
+        .collect()
+}
+
+/// The `.svg` files in `folder`, each with its name without the ending.
+fn svg_files(folder: &Path) -> impl Iterator<Item = (String, PathBuf)> {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ending| ending.eq_ignore_ascii_case("svg"))
+        })
+        .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
+}
+
+/// The SVG at `path`, when it is small enough and says it is one.
+fn svg_text(path: &Path) -> Option<Arc<str>> {
+    if std::fs::metadata(path).ok()?.len() > MOST_BYTES {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let head = &text[..text.floor_char_boundary(SVG_WITHIN)];
+    head.contains("<svg").then(|| Arc::from(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"/>";
+
+    fn write(folder: &Path, part: &str, name: &str, text: &str) {
+        std::fs::create_dir_all(folder.join(part)).expect("folder");
+        std::fs::write(folder.join(part).join(name), text).expect("file");
+    }
+
+    /// The folder glyph, the working frames and the finished frames read.
+    type Shown = (Option<Arc<str>>, Vec<Arc<str>>, Vec<Arc<str>>);
+
+    /// The art read from `folder`. The caller holds `ALONE`, since the art is the app's one.
+    fn shown(folder: &Path) -> Shown {
+        let before = revision();
+        assert!(show(Some(folder)));
+        assert!(!show(Some(folder)), "the same folder is read once");
+        assert!(revision() > before);
+        (icon("folder"), frames("working"), frames("finished"))
+    }
+
+    static ALONE: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_skin_s_svg_files_replace_the_glyphs_and_marks_they_are_named_for() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        write(folder.path(), ICONS, "folder.svg", SVG);
+        write(folder.path(), ICONS, "not-a-glyph.svg", SVG);
+        write(folder.path(), MARKS, "working-2.svg", "<svg id=\"b\"/>");
+        write(folder.path(), MARKS, "working-10.svg", "<svg id=\"c\"/>");
+        write(folder.path(), MARKS, "working-1.svg", "<svg id=\"a\"/>");
+        write(folder.path(), MARKS, "working.svg", "<svg id=\"single\"/>");
+        write(folder.path(), MARKS, "finished.svg", SVG);
+        let (folder_icon, working, finished) = shown(folder.path());
+        assert_eq!(folder_icon.as_deref(), Some(SVG));
+        let ids: Vec<&str> = working.iter().map(|frame| &frame[9..10]).collect();
+        assert_eq!(ids, ["a", "b", "c"], "numbered frames in order win");
+        assert_eq!(finished.len(), 1);
+        assert!(icon("not-a-glyph").is_none());
+        assert!(frames("idle").is_empty());
+        assert!(show(None));
+        assert!(icon("folder").is_none(), "a preset has none");
+    }
+
+    #[test]
+    fn a_file_too_large_or_not_an_svg_is_left_out() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        write(folder.path(), ICONS, "folder.svg", "not a picture");
+        let large = format!("{SVG}{}", " ".repeat(MOST_BYTES as usize));
+        write(folder.path(), MARKS, "working.svg", &large);
+        write(folder.path(), MARKS, "finished.svg", SVG);
+        let (folder_icon, working, finished) = shown(folder.path());
+        assert!(folder_icon.is_none());
+        assert!(working.is_empty());
+        assert_eq!(finished.len(), 1);
+    }
+}

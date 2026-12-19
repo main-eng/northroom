@@ -27,13 +27,48 @@ pub fn reach(sign: &str, dot: Bounds<Pixels>) -> Bounds<Pixels> {
     inset(dot, -grown, -grown)
 }
 
-/// Draws `sign` (a `Sign::name`) for a dot in `dot`, in `color`.
+/// Draws `sign` (a `Sign::name`) for a dot in `dot`, in `color`: the skin's own mark for that
+/// state when it has one, with the sign's motion (`own_mark`).
 pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, color: Hsla) {
     let bounds = reach(sign, dot);
     let reduced = crate::platform::reduce_motion();
     let moving = nr_motion_spins(reduced);
-    let scale = window.scale_factor();
-    let (key, svg, pose) = match sign {
+    let Some((key, svg, pose)) = shape(sign, bounds, window.scale_factor(), moving, reduced) else {
+        oval(window, dot, color);
+        return;
+    };
+    let posed = pose.unwrap_or_else(TransformationMatrix::unit);
+    let own = own_mark(sign, moving);
+    let drawn = own.as_ref().is_some_and(|((key, svg), _)| {
+        window
+            .paint_svg(bounds, key.clone(), Some(svg), posed, color, cx)
+            .is_ok()
+    });
+    if !drawn {
+        let _ = window.paint_svg(
+            bounds,
+            SharedString::from(key),
+            Some(svg.as_bytes()),
+            posed,
+            color,
+            cx,
+        );
+    }
+    let animated = own.is_some_and(|(_, animated)| animated);
+    if moving && (pose.is_some() || animated) {
+        window.request_animation_frame();
+    }
+}
+
+/// The app's own drawing of `sign` and where its motion puts it now; `None` for a plain dot.
+fn shape(
+    sign: &str,
+    bounds: Bounds<Pixels>,
+    scale: f32,
+    moving: bool,
+    reduced: bool,
+) -> Option<(&'static str, &'static str, Option<TransformationMatrix>)> {
+    Some(match sign {
         // One turn per second, as the spinner turns.
         "comet" => (
             "sign/comet.svg",
@@ -48,26 +83,36 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
         "nudge" => (
             "sign/dot.svg",
             DOT,
-            moving.then(|| hopped(f32::from(dot.size.width) * scale, clock())),
+            moving.then(|| hopped(f32::from(bounds.size.width) * scale, clock())),
         ),
         "check" => ("sign/check.svg", CHECK, None),
         "ring" => ("sign/ring.svg", RING, None),
-        _ => {
-            oval(window, dot, color);
-            return;
-        }
+        _ => return None,
+    })
+}
+
+/// A skin's mark changes frame this many times a second.
+const MARK_FRAMES_PER_SECOND: f64 = 8.0;
+
+/// The skin's own mark for `sign`'s state, at the frame the clock is on (the first, while
+/// nothing moves), and whether it has more than one frame.
+fn own_mark(sign: &str, moving: bool) -> Option<(crate::icons::Drawing, bool)> {
+    let state = match sign {
+        "comet" => "working",
+        "nudge" => "needs-you",
+        "check" => "finished",
+        "ring" => "idle",
+        _ => return None,
     };
-    let _ = window.paint_svg(
-        bounds,
-        SharedString::from(key),
-        Some(svg.as_bytes()),
-        pose.unwrap_or_else(TransformationMatrix::unit),
-        color,
-        cx,
-    );
-    if moving && pose.is_some() {
-        window.request_animation_frame();
-    }
+    let frames = crate::icons::skin_mark(state);
+    let count = frames.len();
+    let at = if moving {
+        (clock() * MARK_FRAMES_PER_SECOND) as usize % count.max(1)
+    } else {
+        0
+    };
+    let frame = frames.into_iter().nth(at)?;
+    Some((frame, count > 1))
 }
 
 /// `turns` of a turn clockwise about the middle of `bounds`, in device pixels.

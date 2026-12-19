@@ -425,9 +425,18 @@ thread_local! {
     static SHAPES: RefCell<HashMap<String, (SharedString, Vec<u8>)>> = RefCell::new(HashMap::new());
 }
 
-/// Draws the media glyph `name` (`nr_media_glyph_shapes`) in `bounds`; nothing for no name.
+/// Draws the media glyph `name` (`nr_media_glyph_shapes`) in `bounds`, or the skin's own for it
+/// (`kit::icons::skin_icon`); nothing for no name.
 pub fn glyph(window: &mut Window, cx: &App, name: &str, bounds: Bounds<Pixels>, color: Hsla) {
     if name.is_empty() || kit::core::is_empty(&bounds) {
+        return;
+    }
+    let unit = TransformationMatrix::unit();
+    if let Some((key, svg)) = kit::icons::skin_icon(name)
+        && window
+            .paint_svg(bounds, key, Some(&svg), unit, color, cx)
+            .is_ok()
+    {
         return;
     }
     let (key, svg) = SHAPES.with(|shapes| {
