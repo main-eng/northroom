@@ -26,7 +26,8 @@ use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::{Live, Log, Part, Reading, Sub, Wants};
+use crate::sessions::history::SWITCHED_ON;
+use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wants};
 use crate::strings;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
@@ -528,11 +529,7 @@ impl OnScreen {
             return Order::Earlier(earlier.to_owned());
         }
         match commands::sets(&self.live, text) {
-            Some((setting, value)) if setting.mode => Order::Mode(value.to_owned()),
-            Some((setting, value)) => Order::Set {
-                option: setting.id.clone(),
-                value: value.into(),
-            },
+            Some((setting, value)) => set_to(setting, value),
             None => Order::Say {
                 text: text.to_owned(),
                 files: self.attached.clone(),
@@ -787,6 +784,23 @@ impl OnScreen {
             length: shown.length,
             offset: shown.offset,
         }
+    }
+}
+
+/// The order that sets the agent's option `setting` to the value `value`: its mode, a value it
+/// lists, or on or off, which the agent is told as true or false.
+fn set_to(setting: &Setting, value: &str) -> Order {
+    let option = setting.id.clone();
+    match setting.kind {
+        Kind::Mode => Order::Mode(value.to_owned()),
+        Kind::Choice => Order::Set {
+            option,
+            value: value.into(),
+        },
+        Kind::Switch => Order::Set {
+            option,
+            value: (value == SWITCHED_ON).into(),
+        },
     }
 }
 
@@ -1519,6 +1533,39 @@ mod tests {
             files: Vec::new(),
         };
         assert_eq!(shown.order("/clear the table"), said);
+    }
+
+    #[test]
+    fn an_option_is_ordered_as_its_kind_is_set() {
+        use crate::sessions::history::{Value, SWITCHED_OFF};
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        let option = |id: &str, kind: Kind, values: &[&str]| Setting {
+            id: id.to_owned(),
+            name: String::new(),
+            current: values[0].to_owned(),
+            values: values
+                .iter()
+                .map(|value| Value {
+                    id: (*value).to_owned(),
+                    name: (*value).to_owned(),
+                    about: String::new(),
+                })
+                .collect(),
+            kind,
+        };
+        shown.live.settings = vec![
+            option("fast", Kind::Switch, &[SWITCHED_ON, SWITCHED_OFF]),
+            option("model", Kind::Choice, &["opus", "sonnet"]),
+            option("mode", Kind::Mode, &["plan", "build"]),
+        ];
+        let set = |option: &str, value: serde_json::Value| Order::Set {
+            option: option.to_owned(),
+            value,
+        };
+        assert_eq!(shown.order("/fast off"), set("fast", false.into()));
+        assert_eq!(shown.order("/fast on"), set("fast", true.into()));
+        assert_eq!(shown.order("/model sonnet"), set("model", "sonnet".into()));
+        assert_eq!(shown.order("/mode plan"), Order::Mode("plan".to_owned()));
     }
 
     #[test]

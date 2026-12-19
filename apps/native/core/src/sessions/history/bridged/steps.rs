@@ -1,6 +1,8 @@
 //! What an agent does between its words, read from its updates: each thing it begins is a
 //! step, by what the agent calls it, which holds what the agent gave the tool and what came
-//! of it. Its thinking is a step too, which holds what it thought.
+//! of it. Its thinking is a step too, which holds what it thought; so is a notice it gives the
+//! person, which holds what more it says, and each time it compacts its context, which holds
+//! the summary it kept.
 
 use super::{list_at, step_of, text_at};
 use crate::sessions::history::{did, HeldStep, Log, Part};
@@ -56,6 +58,109 @@ pub(super) fn thinks(more: Option<&str>, log: &mut Log) {
     let holds = log.holds.entry(at).or_default();
     if holds.came.len() < CAME_MOST_CHARS {
         holds.came.push_str(more);
+    }
+    log.changed(at.0);
+}
+
+/// A notice the agent gives the person (an MCP server that failed to start, a warning): a step
+/// by its title, which holds what more it says. One with no title is passed over.
+pub(super) fn noticed(update: &Value, log: &mut Log) {
+    let Some(title) = text_at(update, "/title").map(step_of) else {
+        return;
+    };
+    if title.is_empty() {
+        return;
+    }
+    log.thinks = None;
+    let at = step(log, title);
+    let about = text_at(update, "/description").map(str::trim);
+    if let Some(about) = about.filter(|about| !about.is_empty()) {
+        let came = shortened(about, CAME_MOST_CHARS);
+        log.holds.insert(at, HeldStep::holding(came));
+        log.changed(at.0);
+    }
+}
+
+/// The agent compacts its context, or says how a compaction stands: its step says so, and
+/// holds the summary the agent kept (each `summary` it gives is all of it, and an empty one
+/// none), or why it failed.
+pub(super) fn compacted(update: &Value, log: &mut Log) {
+    let Some(at) = text_at(update, "/compactionId").map(|id| compaction(id, log)) else {
+        return;
+    };
+    if let Some(title) = text_at(update, "/status").and_then(compaction_called) {
+        call(log, at, title);
+    }
+    let summary = update
+        .get("summary")
+        .map(|blocks| texts_of(blocks).join("\n\n"));
+    if let Some(came) = text_at(update, "/error").map(str::to_owned).or(summary) {
+        hold(log, at, shortened(came.trim(), CAME_MOST_CHARS));
+    }
+}
+
+/// More of the summary a compaction keeps, as it comes. A compaction first told of this way
+/// is under way.
+pub(super) fn summed_up(update: &Value, log: &mut Log) {
+    let Some(at) = text_at(update, "/compactionId").map(|id| compaction(id, log)) else {
+        return;
+    };
+    let Some(more) = text_at(update, "/content/text").filter(|more| !more.is_empty()) else {
+        return;
+    };
+    let mut came = log
+        .holds
+        .get(&at)
+        .map(|held| held.came.clone())
+        .unwrap_or_default();
+    if came.len() < CAME_MOST_CHARS {
+        came.push_str(more);
+    }
+    hold(log, at, came);
+}
+
+/// The step of the compaction the agent calls `id`: the one there is, else a new one, under way.
+fn compaction(id: &str, log: &mut Log) -> Place {
+    if let Some(at) = log.compactions.get(id) {
+        return *at;
+    }
+    log.thinks = None;
+    let language = crate::ffi::interface_language();
+    let under_way = strings::text(language, strings::key::SESSIONS_AGENT_COMPACTING);
+    let at = step(log, under_way.to_owned());
+    log.compactions.insert(id.to_owned(), at);
+    at
+}
+
+/// What a compaction's step says as it stands `status`. `None` for a status the protocol may
+/// add later, which leaves the step as it was.
+fn compaction_called(status: &str) -> Option<String> {
+    let key = match status {
+        "in_progress" => strings::key::SESSIONS_AGENT_COMPACTING,
+        "completed" => strings::key::SESSIONS_AGENT_COMPACTED,
+        "failed" => strings::key::SESSIONS_AGENT_COMPACTING_FAILED,
+        "cancelled" => strings::key::SESSIONS_AGENT_COMPACTING_STOPPED,
+        _ => return None,
+    };
+    Some(strings::text(crate::ffi::interface_language(), key).to_owned())
+}
+
+/// The words of the content blocks `blocks` holds.
+fn texts_of(blocks: &Value) -> Vec<&str> {
+    let texts = list_at(blocks, "").filter_map(|block| text_at(block, "/text"));
+    texts.filter(|text| !text.trim().is_empty()).collect()
+}
+
+/// The step at `at` holds `came`, all of it; nothing, when it is empty.
+fn hold(log: &mut Log, at: Place, came: String) {
+    let was = log.holds.get(&at).map(|held| held.came.as_str());
+    if was.unwrap_or("") == came {
+        return;
+    }
+    if came.is_empty() {
+        log.holds.remove(&at);
+    } else {
+        log.holds.insert(at, HeldStep::holding(came));
     }
     log.changed(at.0);
 }

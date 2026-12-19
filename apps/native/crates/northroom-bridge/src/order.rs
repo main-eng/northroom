@@ -8,7 +8,7 @@
 //!   questions the agent asked in its request 8, each by the name the agent gave its field;
 //!   `"content":null` when they answered none.
 //! - `{"set":{"option":"model","value":"opus"}}`: the person changed one of the agent's
-//!   options.
+//!   options; `"value":true` or `false` for one the agent turns on and off.
 //! - `{"mode":"plan"}`: the person changed the agent's mode.
 //! - `{"stop":true}`: the agent is to stop what it is doing, and so is every agent it started
 //!   that is still at work.

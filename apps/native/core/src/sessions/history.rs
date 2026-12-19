@@ -183,7 +183,7 @@ pub struct Value {
 }
 
 /// An option of the agent's that the person sets to one of its values: its model, how hard it
-/// thinks, the mode it works in.
+/// thinks, the mode it works in, whether it is fast.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setting {
     pub id: String,
@@ -191,9 +191,25 @@ pub struct Setting {
     /// The value it has now.
     pub current: String,
     pub values: Vec<Value>,
-    /// It is the agent's mode as the protocol first had modes, which is set another way.
-    pub mode: bool,
+    pub kind: Kind,
 }
+
+/// How an option of the agent's is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// To one of the values the agent lists.
+    Choice,
+    /// On or off: its values are `SWITCHED_ON` and `SWITCHED_OFF`, which the agent is told as
+    /// true and false.
+    Switch,
+    /// It is the agent's mode as the protocol first had modes, which is set another way.
+    Mode,
+}
+
+/// The values of an option the agent turns on and off (`Kind::Switch`), as the person types
+/// them: what Claude's adapter calls them in the list it gives an app that takes no switches.
+pub const SWITCHED_ON: &str = "on";
+pub const SWITCHED_OFF: &str = "off";
 
 /// One choice the agent gives with something it asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,8 +347,14 @@ pub struct Log {
     changes: u64,
     /// The step that is the agent thinking, while it still is.
     thinks: Option<(usize, usize)>,
-    /// The part that lists what the agent is to do in this turn.
-    plans: Option<usize>,
+    /// The parts that show what the agent plans in this turn, by the agent's id for each: what
+    /// it lists as to do, or a plan it wrote out.
+    plans: BTreeMap<String, usize>,
+    /// Where the step of each compaction of its context is, by the agent's id for it.
+    compactions: BTreeMap<String, (usize, usize)>,
+    /// The agent's turn ended since it last said anything: what it says next is a part of its
+    /// own, whether or not what the person said next is between.
+    parted: bool,
     /// How full the agent's context was last said to be, of `bridged::FULL_TOLD`.
     full: u64,
     /// The id the agent gave what it is saying in its last part, when it gave one: words with
@@ -652,6 +674,14 @@ impl Reading {
 }
 
 impl HeldStep {
+    /// A step that holds what came of it alone: what the agent told the person.
+    fn holding(came: String) -> Self {
+        Self {
+            given: String::new(),
+            came,
+        }
+    }
+
     fn shown(&self) -> String {
         let between = if self.given.is_empty() || self.came.is_empty() {
             ""

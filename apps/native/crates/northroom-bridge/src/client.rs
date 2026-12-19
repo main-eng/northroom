@@ -7,6 +7,11 @@
 //! in its own program. What it wants of the person it asks through the protocol: leave for
 //! something, by the choices it gives, and answers to questions, as a form filled in.
 //!
+//! It says the app shows what agents send only to an app that says so, all of which the log
+//! keeps for the app to read: its plans (a list of what it is to do, or a plan written out),
+//! its notices (an MCP server that failed, a warning), its context compacted with the summary
+//! it kept, and options it turns on and off.
+//!
 //! The bridge says the app shows the agents an agent starts (the protocol's subagents): the
 //! agent then runs each in a session of its own, announced first, and what each says and does
 //! is of that session. What the session as a whole is doing counts them: it works while its
@@ -179,7 +184,16 @@ impl Client {
             "protocolVersion": VERSION,
             // Questions are taken as a form; an address to go to is not. The agents an agent
             // starts are shown, each in a session of its own.
-            "clientCapabilities": { "elicitation": { "form": {} }, "subagents": {} },
+            "clientCapabilities": {
+                "elicitation": { "form": {} },
+                "subagents": {},
+                "plan": {},
+                "session": {
+                    "notices": {},
+                    "compaction": {},
+                    "configOptions": { "boolean": {} },
+                },
+            },
             "clientInfo": {
                 "name": "northroom",
                 "title": "Northroom",
@@ -261,10 +275,9 @@ impl Client {
             Order::Reply { request, content } => {
                 self.answer(request, Wants::Answers, filled(content.as_ref()))
             }
-            Order::Set { option, value } => self.set(
-                "session/set_config_option",
-                json!({ "configId": option, "value": value }),
-            ),
+            Order::Set { option, value } => {
+                self.set("session/set_config_option", set_to(option, value))
+            }
             Order::Mode(mode) => self.set("session/set_mode", json!({ "modeId": mode })),
             Order::Stop => self.stop(),
             Order::StopAgent(session) => self.stop_agent(session),
@@ -813,6 +826,15 @@ fn unanswered(wants: Wants) -> Value {
     match wants {
         Wants::Leave => outcome(None),
         Wants::Answers => json!({ "action": "cancel" }),
+    }
+}
+
+/// What sets the agent's option `option` to `value`: one of the values it lists, or on or off,
+/// which the protocol names as such.
+fn set_to(option: &str, value: &Value) -> Value {
+    match value {
+        Value::Bool(_) => json!({ "configId": option, "type": "boolean", "value": value }),
+        _ => json!({ "configId": option, "value": value }),
     }
 }
 

@@ -1,4 +1,4 @@
-use super::super::{Live, Part, Reading, Takes, Wants};
+use super::super::{Kind, Live, Part, Reading, Takes, Wants};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -137,8 +137,9 @@ fn what_the_agent_offers_is_what_it_said_last() {
                     { "value": "read-only", "name": "Read only" },
                 ] },
               ] },
-            // Neither a switch nor an empty selection gives a value to pick.
-            { "id": "fast-mode", "category": "speed", "type": "boolean", "currentValue": true },
+            // A switch is turned on or off; an empty selection gives no value to pick.
+            { "id": "fast", "name": "Fast mode", "category": "speed", "type": "boolean",
+              "currentValue": true },
             { "id": "agent", "type": "select", "currentValue": "a", "options": [] },
         ])
     };
@@ -168,13 +169,21 @@ fn what_the_agent_offers_is_what_it_said_last() {
         .iter()
         .map(|setting| setting.id.as_str())
         .collect();
-    assert_eq!(ids, ["model", "mode"]);
+    assert_eq!(ids, ["model", "mode", "fast"]);
     assert_eq!(live.settings[0].current, "smart");
     assert_eq!(live.settings[0].values[0].about, "Quick answers");
     assert_eq!(live.settings[0].values[1].name, "Smart");
     // Values listed in groups are the values all the same.
     assert_eq!(live.settings[1].values.len(), 2);
-    assert!(!live.settings[1].mode);
+    assert_eq!(live.settings[1].kind, Kind::Choice);
+    let fast = &live.settings[2];
+    assert_eq!((fast.kind, fast.current.as_str()), (Kind::Switch, "on"));
+    let values: Vec<(&str, &str)> = fast
+        .values
+        .iter()
+        .map(|value| (value.id.as_str(), value.name.as_str()))
+        .collect();
+    assert_eq!(values, [("on", "On"), ("off", "Off")]);
 
     // One set: the agent gives them all again, and each change is another revision.
     log.got(&json!({ "id": 5, "result": { "configOptions": options("fast") } }));
@@ -203,7 +212,7 @@ fn modes_and_config_options_can_be_offered_together() {
     let settings = &read.live().settings;
     assert_eq!(settings.len(), 2);
     assert_eq!(settings[0].id, "model");
-    assert!(settings[1].mode);
+    assert_eq!(settings[1].kind, Kind::Mode);
     assert_eq!(settings[1].current, "build");
 }
 
@@ -224,7 +233,7 @@ fn an_agent_with_modes_alone_has_them_as_its_one_option() {
     let [modes] = reading.live().settings.as_slice() else {
         panic!("{:?}", reading.live().settings);
     };
-    assert!(modes.mode);
+    assert_eq!(modes.kind, Kind::Mode);
     assert_eq!(
         (modes.id.as_str(), modes.current.as_str()),
         ("mode", "code")
@@ -908,6 +917,161 @@ fn what_the_agent_lists_as_to_do_is_one_part_ticked_off_as_it_goes() {
     log.got(&list("pending", "pending"));
     reading.catch_up();
     assert_eq!(reading.parts().len(), 5);
+}
+
+#[test]
+fn a_plan_the_agent_names_is_a_part_it_changes_in_place() {
+    let (folder, mut log) = kept();
+    let planned = |plan: Value| update(json!({ "sessionUpdate": "plan_update", "plan": plan }));
+    let list = |first: &str| {
+        planned(json!({ "type": "items", "planId": "plan", "entries": [
+            { "content": "Pick the paint", "priority": "high", "status": first },
+            { "content": "Paint the wall", "priority": "low", "status": "pending" },
+        ] }))
+    };
+    let written = |content: &str| {
+        planned(json!({ "type": "markdown", "planId": "plan-mode", "content": content }))
+    };
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Paint it" }])));
+    log.got(&list("in_progress"));
+    log.got(&written("# Paint the hall\n\n1. Pick"));
+    log.got(&written("# Paint the hall\n\n1. Pick\n2. Paint\n"));
+    log.got(&chunk("Starting."));
+    log.got(&list("completed"));
+    let mut reading = reading(&folder);
+    let said = |text: &str| Part::Said {
+        text: text.to_owned(),
+    };
+    // Each plan is a part of its own, written out as it stands now; what is said after is not
+    // added to it.
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Paint it"),
+            said("- [x] Pick the paint\n- [ ] Paint the wall"),
+            said("# Paint the hall\n\n1. Pick\n2. Paint"),
+            said("Starting."),
+        ]
+    );
+    // Taken back, a plan stays where it was said, and one named so again is another part.
+    log.got(&update(
+        json!({ "sessionUpdate": "plan_removed", "planId": "plan" }),
+    ));
+    log.got(&update(
+        json!({ "sessionUpdate": "plan_removed", "planId": "unknown" }),
+    ));
+    log.got(&list("pending"));
+    reading.catch_up();
+    assert_eq!(reading.parts().len(), 5);
+    assert_eq!(
+        reading.parts()[4],
+        said("- [ ] Pick the paint\n- [ ] Paint the wall")
+    );
+}
+
+#[test]
+fn a_notice_is_a_step_that_holds_what_more_it_says() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&update(
+        json!({ "sessionUpdate": "notice", "severity": "warning",
+        "title": "MCP server \"github\" failed to start",
+        "description": "Its tools are unavailable in this session." }),
+    ));
+    log.got(&update(
+        json!({ "sessionUpdate": "notice", "severity": "info",
+        "title": "Switched to Sonnet" }),
+    ));
+    log.got(&update(
+        json!({ "sessionUpdate": "notice", "severity": "info", "title": " " }),
+    ));
+    let reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [
+            you("Go"),
+            did(&[
+                "MCP server \"github\" failed to start",
+                "Switched to Sonnet"
+            ]),
+        ]
+    );
+    assert_eq!(reading.holding(1).collect::<Vec<_>>(), [0]);
+    assert_eq!(
+        reading.held_by(1, 0).as_deref(),
+        Some("Its tools are unavailable in this session.")
+    );
+}
+
+#[test]
+fn a_compaction_is_a_step_that_says_how_it_stands_and_holds_the_summary_kept() {
+    let (folder, mut log) = kept();
+    let compaction = |mut fields: Value| {
+        fields["sessionUpdate"] = json!("compaction_update");
+        fields["compactionId"] = json!("c1");
+        update(fields)
+    };
+    let summed = |text: &str| {
+        update(
+            json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1",
+            "content": { "type": "text", "text": text } }),
+        )
+    };
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go on" }])));
+    log.got(&compaction(json!({ "status": "in_progress" })));
+    let mut reading = reading(&folder);
+    assert_eq!(
+        reading.parts(),
+        [you("Go on"), did(&["Compacting the conversation…"])]
+    );
+    log.got(&summed("We painted "));
+    log.got(&summed("the hall."));
+    log.got(&compaction(json!({ "status": "completed" })));
+    reading.catch_up();
+    assert_eq!(reading.parts()[1], did(&["Conversation compacted"]));
+    assert_eq!(
+        reading.held_by(1, 0).as_deref(),
+        Some("We painted the hall.")
+    );
+    // A summary given whole takes the place of what came; an empty one leaves none.
+    log.got(&compaction(json!({ "status": "completed",
+        "summary": [{ "type": "text", "text": "The hall is ochre." }] })));
+    reading.catch_up();
+    assert_eq!(reading.held_by(1, 0).as_deref(), Some("The hall is ochre."));
+    log.got(&compaction(json!({ "status": "completed", "summary": [] })));
+    reading.catch_up();
+    assert_eq!(reading.held_by(1, 0), None);
+    // One that fails says why; a status the protocol may add later changes nothing.
+    log.got(&compaction(
+        json!({ "status": "failed", "error": "Context too large" }),
+    ));
+    log.got(&compaction(json!({ "status": "_paused" })));
+    reading.catch_up();
+    assert_eq!(reading.parts()[1], did(&["Compacting failed"]));
+    assert_eq!(reading.held_by(1, 0).as_deref(), Some("Context too large"));
+}
+
+#[test]
+fn what_the_agent_says_after_its_turn_ended_is_a_part_of_its_own() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go" }])));
+    log.got(&chunk("First turn."));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    // Said as the turn after, which the bridge gave from what it held (`Out::Deliver`), so
+    // nothing of the person's is between.
+    log.got(&chunk("Second turn."));
+    assert_eq!(
+        reading(&folder).parts(),
+        [
+            you("Go"),
+            Part::Said {
+                text: "First turn.".to_owned()
+            },
+            Part::Said {
+                text: "Second turn.".to_owned()
+            },
+        ]
+    );
 }
 
 #[test]

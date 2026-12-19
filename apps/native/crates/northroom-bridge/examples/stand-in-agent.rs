@@ -17,6 +17,10 @@
 //! `steer` has it take a step a second for eight seconds; what is said meanwhile it takes into
 //! that turn at its next step (`_session/steering`, as Claude's and Codex's adapters do), says
 //! so, and ends the turn a step later.
+//! What an app that says it shows them gets, as Claude's adapter sends it (and something else
+//! to an app that does not): `plan` has it write a plan out (`plan_update` as Markdown), `notice`
+//! has it tell of an MCP server that failed to start, and `compact` has it say its context is
+//! 92% full and compact it, keeping a summary. Its fast mode is an option turned on and off.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
@@ -29,6 +33,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 struct Agent {
     model: String,
     effort: String,
+    fast: bool,
+    /// What the app said it shows, of what an agent sends only to an app that does.
+    shows: Shows,
     /// The prompt it waits to end: its id, and what it waits for.
     waits: Option<(Value, Waits)>,
     /// It opens no conversation: the person is to sign in first.
@@ -48,6 +55,30 @@ struct Long {
     steered: Vec<String>,
     /// It was told to stop.
     stopped: bool,
+}
+
+/// What the app said it shows (`clientCapabilities`), of what an agent sends only to an app that
+/// does.
+#[derive(Clone, Copy, Default)]
+struct Shows {
+    plans: bool,
+    notices: bool,
+    compactions: bool,
+    switches: bool,
+}
+
+impl Shows {
+    /// What the app says it shows in what it asked first, `params`.
+    fn of(params: &Value) -> Self {
+        let can = &params["clientCapabilities"];
+        let has = |at: &str| can.pointer(at).is_some_and(Value::is_object);
+        Self {
+            plans: has("/plan"),
+            notices: has("/session/notices"),
+            compactions: has("/session/compaction"),
+            switches: has("/session/configOptions/boolean"),
+        }
+    }
 }
 
 /// How many steps `steer`'s turn takes when nothing is said into it.
@@ -73,6 +104,8 @@ fn main() {
     let mut agent = Agent {
         model: "smart".to_owned(),
         effort: "medium".to_owned(),
+        fast: false,
+        shows: Shows::default(),
         waits: None,
         signed_out: std::env::var_os(SIGNS_IN).is_some(),
         opened: 0,
@@ -299,7 +332,10 @@ impl Agent {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let params = &message["params"];
         match message.get("method").and_then(Value::as_str) {
-            Some("initialize") => answer(&id, hello(self.signed_out)),
+            Some("initialize") => {
+                self.shows = Shows::of(params);
+                answer(&id, hello(self.signed_out));
+            }
             Some("authenticate") => {
                 self.signed_out = params["methodId"] != "stand-in.example";
                 answer(&id, json!({}));
@@ -357,7 +393,26 @@ impl Agent {
                 { "value": "medium", "name": "Medium" },
                 { "value": "high", "name": "High" },
               ] },
+            self.fast_option(),
         ])
+    }
+
+    /// Its fast mode, as Claude's adapter offers it: on or off to an app that takes switches,
+    /// else as a choice of two.
+    fn fast_option(&self) -> Value {
+        let named = json!({ "id": "fast", "name": "Fast mode", "category": "speed",
+            "description": "Faster responses" });
+        let mut option = named;
+        if self.shows.switches {
+            option["type"] = json!("boolean");
+            option["currentValue"] = json!(self.fast);
+        } else {
+            option["type"] = json!("select");
+            option["currentValue"] = json!(if self.fast { "on" } else { "off" });
+            option["options"] =
+                json!([{ "value": "off", "name": "Off" }, { "value": "on", "name": "On" }]);
+        }
+        option
     }
 
     fn set(&mut self, id: &Value, params: &Value) {
@@ -365,6 +420,7 @@ impl Agent {
         match params["configId"].as_str() {
             Some("model") => self.model = value,
             Some("effort") => self.effort = value,
+            Some("fast") => self.fast = params["value"] == json!(true) || value == "on",
             _ => {}
         }
         answer(id, json!({ "configOptions": self.options() }));
@@ -385,7 +441,7 @@ impl Agent {
             .iter()
             .filter(|block| kind(block).as_deref() == Some("resource_link"))
             .count();
-        said_first(&text);
+        said_first(&text, self.shows);
         if text.contains("question") {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t2",
                 "title": "Ask about the wall", "kind": "other", "status": "pending" }));
@@ -509,7 +565,7 @@ impl Agent {
 }
 
 /// What some words in what was `said` have the stand-in do before it answers.
-fn said_first(said: &str) {
+fn said_first(said: &str, shows: Shows) {
     if said.contains("title") {
         update(
             json!({ "sessionUpdate": "session_info_update", "title": "Painting the wall",
@@ -523,11 +579,17 @@ fn said_first(said: &str) {
         }
     }
     if said.contains("todo") {
+        // To an app that shows plans, as a plan of its own, as Claude's adapter sends its list.
         let list = |first: &str, second: &str| {
-            json!({ "sessionUpdate": "plan", "entries": [
+            let entries = json!([
                 { "content": "Pick the paint", "priority": "high", "status": first },
                 { "content": "Paint the wall", "priority": "medium", "status": second },
-            ] })
+            ]);
+            match shows.plans {
+                true => json!({ "sessionUpdate": "plan_update",
+                    "plan": { "type": "items", "planId": "plan", "entries": entries } }),
+                false => json!({ "sessionUpdate": "plan", "entries": entries }),
+            }
         };
         update(list("in_progress", "pending"));
         update(list("completed", "in_progress"));
@@ -535,8 +597,66 @@ fn said_first(said: &str) {
     if said.contains("full") {
         update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
     }
+    told_first(said, shows);
     said_at_length_first(said);
 }
+
+/// What some words in what was `said` have the stand-in tell first of what an agent sends only
+/// to an app that `shows` it, as Claude's adapter sends it: a plan written out (`plan`), a
+/// notice (`notice`) and a compaction of its context (`compact`). To an app that does not, as
+/// the adapter does then: the notice as its words, the compaction as a step.
+fn told_first(said: &str, shows: Shows) {
+    if said.contains("plan") && shows.plans {
+        update(json!({ "sessionUpdate": "plan_update",
+            "plan": { "type": "markdown", "planId": "plan-mode", "content": PLANNED } }));
+    }
+    if said.contains("notice") {
+        let (title, about) = (
+            "MCP server \"github\" failed to start",
+            "Its tools are unavailable in this session. Run /mcp for the error.",
+        );
+        match shows.notices {
+            true => update(json!({ "sessionUpdate": "notice", "severity": "warning",
+                "title": title, "description": about })),
+            false => words(&format!("\n> **{title}:** {about}\n\n")),
+        }
+    }
+    if said.contains("compact") {
+        update(json!({ "sessionUpdate": "usage_update", "used": 920_000, "size": 1_000_000 }));
+        compact(shows.compactions);
+    }
+}
+
+/// Compacts the stand-in's context, as Claude's adapter tells of it: with the summary kept to an
+/// app that shows compactions, else as a step.
+fn compact(shown: bool) {
+    if !shown {
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1",
+            "title": "Compact conversation", "kind": "think", "status": "completed" }));
+        return;
+    }
+    let compaction = |status: &str| json!({ "sessionUpdate": "compaction_update", "compactionId": "c1", "status": status });
+    update(compaction("in_progress"));
+    for summary in [
+        "The person is painting the hall. ",
+        "Ochre was picked for the north wall; the door stays green.",
+    ] {
+        update(
+            json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1",
+            "content": { "type": "text", "text": summary } }),
+        );
+    }
+    update(compaction("completed"));
+}
+
+/// The plan `plan` has the stand-in write out, as Claude's plan mode writes one.
+const PLANNED: &str = "# Paint the hall
+
+1. **Prepare** the north wall: fill the cracks and sand them.
+2. **Prime** it, one coat, and let it dry overnight.
+3. **Paint** two coats of ochre, four hours apart.
+
+The door to the kitchen stays green.";
 
 /// What some words in what was `said` have the stand-in say at length before it answers: a
 /// log read and a table (`render`), a finished change with its pictures (`receipt`), and an

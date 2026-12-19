@@ -7,10 +7,12 @@
 
 mod agents;
 mod asked;
+mod plans;
 mod steps;
 
-use super::{did, Command, Earlier, Held, Leaving, Log, Part, Setting, Value as Offered};
+use super::{did, Command, Earlier, Held, Kind, Leaving, Log, Part, Setting, Value as Offered};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
+use super::{SWITCHED_OFF, SWITCHED_ON};
 use crate::sessions::shortened;
 use crate::strings;
 use northroom_bridge::log::{AT, GOT, NOTE, SENT};
@@ -188,10 +190,12 @@ fn answered(result: &Value, held: &mut Held) {
     }
 }
 
-/// The agent's turn ended: what it listed as to do, and thought, was that turn's, and what it
-/// asked went with it. An agent it started may work on, and what that asks waits.
+/// The agent's turn ended: what it planned, and thought, was that turn's, what it says next is
+/// a part of its own, and what it asked went with it. An agent it started may work on, and what
+/// that asks waits.
 fn turn_ended(held: &mut Held) {
-    (held.log.plans, held.log.thinks) = (None, None);
+    held.log.plans.clear();
+    (held.log.thinks, held.log.parted) = (None, true);
     if held.live.asks.iter().any(|ask| ask.by.is_none()) {
         held.live.asks.retain(|ask| ask.by.is_some());
         held.live.revision += 1;
@@ -231,8 +235,8 @@ fn updated_here(update: &Value, held: &mut Held) {
     }
 }
 
-/// Takes in an update that says what an agent said and did, in its `log`. False for an update
-/// that says something else.
+/// Takes in an update that says what an agent said, did and planned, in its `log`. False for
+/// an update that says something else.
 fn of_log(update: &Value, log: &mut Log) -> bool {
     match text_at(update, "/sessionUpdate") {
         Some("agent_message_chunk") => {
@@ -242,7 +246,12 @@ fn of_log(update: &Value, log: &mut Log) -> bool {
         Some("agent_thought_chunk") => steps::thinks(text_at(update, "/content/text"), log),
         Some("tool_call") => steps::does(update, log),
         Some("tool_call_update") => steps::does_more(update, log),
-        Some("plan") => plans(update, log),
+        Some("notice") => steps::noticed(update, log),
+        Some("compaction_update") => steps::compacted(update, log),
+        Some("compaction_summary_chunk") => steps::summed_up(update, log),
+        Some("plan") => plans::listed(update, log),
+        Some("plan_update") => plans::updated(&update["plan"], log),
+        Some("plan_removed") => plans::removed(text_at(update, "/planId"), log),
         _ => return false,
     }
     true
@@ -255,13 +264,17 @@ fn says(more: Option<&str>, message: Option<&str>, log: &mut Log) {
         return;
     };
     log.thinks = None;
-    // What it lists as to do is its own part, not words to add to; nor is another message.
-    let listed = log.plans.is_some_and(|plans| plans + 1 == log.parts.len());
+    // What it plans is its own part, not words to add to; nor is another message, nor words
+    // after the turn ended.
+    let planned = log.plans.values().any(|plan| plan + 1 == log.parts.len());
     let another = matches!((message, log.saying.as_deref()), (Some(new), Some(was)) if new != was);
     if message.is_some() {
         log.saying = message.map(str::to_owned);
     }
-    if let (false, false, Some(Part::Said { text })) = (listed, another, log.parts.last_mut()) {
+    let parted = std::mem::take(&mut log.parted);
+    if let (false, false, false, Some(Part::Said { text })) =
+        (planned, another, parted, log.parts.last_mut())
+    {
         if text.len() < TEXT_MOST_CHARS {
             text.push_str(more);
         }
@@ -310,39 +323,6 @@ fn set_earlier(result: &Value, held: &mut Held) {
     held.live.revision += 1;
 }
 
-/// What the agent is to do in this turn, as it lists it: a part of its own, each thing a
-/// box that is ticked once done, the one it is at in bold. A list it sends again is the same
-/// part, as it stands now.
-fn plans(update: &Value, log: &mut Log) {
-    let lines: Vec<String> = list_at(update, "/entries")
-        .filter_map(|entry| {
-            let what = one_line(text_at(entry, "/content")?);
-            Some(match text_at(entry, "/status") {
-                Some("completed") => format!("- [x] {what}"),
-                Some("in_progress") => format!("- [ ] **{what}**"),
-                _ => format!("- [ ] {what}"),
-            })
-        })
-        .collect();
-    if lines.is_empty() {
-        return;
-    }
-    let text = lines.join("\n");
-    match log
-        .plans
-        .and_then(|part| Some((part, log.parts.get_mut(part)?)))
-    {
-        Some((part, listed)) => {
-            *listed = Part::Said { text };
-            log.changed(part);
-        }
-        None => {
-            log.plans = Some(log.parts.len());
-            log.parts.push(Part::Said { text });
-        }
-    }
-}
-
 /// `words` as one line.
 fn one_line(words: &str) -> String {
     words.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -389,7 +369,8 @@ fn set_options(from: &Value, held: &mut Held) {
         .collect();
     // A provider can offer the model as a config option and modes separately.
     if !settings.iter().any(|setting| setting.id == "mode") {
-        settings.extend(held.live.settings.drain(..).filter(|setting| setting.mode));
+        let modes = held.live.settings.drain(..);
+        settings.extend(modes.filter(|setting| setting.kind == Kind::Mode));
     }
     held.live.settings = settings;
     held.live.revision += 1;
@@ -399,31 +380,61 @@ fn setting(option: &Value) -> Option<Setting> {
     // Categories are optional. Claude's agent picker has none, and Codex
     // supplies its own for collaboration mode. The id is what the bridge sends.
     let id = text_at(option, "/id")?;
-    if text_at(option, "/type") != Some("select")
-        || id.is_empty()
-        || id.contains(['/', '\0'])
-        || id.contains(char::is_whitespace)
-    {
+    if id.is_empty() || id.contains(['/', '\0']) || id.contains(char::is_whitespace) {
         return None;
     }
-    // Values are listed plainly, or in groups of them.
-    let values: Vec<_> = list_at(option, "/options")
-        .flat_map(|value| match value.get("options") {
-            Some(_) => list_at(value, "/options").collect::<Vec<_>>(),
-            None => vec![value],
-        })
-        .filter_map(|value| offered(value, "/value"))
-        .collect();
+    let (kind, values, current) = match text_at(option, "/type") {
+        Some("select") => (
+            Kind::Choice,
+            chosen(option),
+            text_at(option, "/currentValue"),
+        ),
+        Some("boolean") => (Kind::Switch, switched(), switched_to(option)),
+        _ => return None,
+    };
     if values.is_empty() {
         return None;
     }
     Some(Setting {
         id: id.to_owned(),
         name: text_at(option, "/name").unwrap_or("").to_owned(),
-        current: text_at(option, "/currentValue").unwrap_or("").to_owned(),
+        current: current.unwrap_or("").to_owned(),
         values,
-        mode: false,
+        kind,
     })
+}
+
+/// The values an option set to one of them lists: plainly, or in groups of them.
+fn chosen(option: &Value) -> Vec<Offered> {
+    list_at(option, "/options")
+        .flat_map(|value| match value.get("options") {
+            Some(_) => list_at(value, "/options").collect::<Vec<_>>(),
+            None => vec![value],
+        })
+        .filter_map(|value| offered(value, "/value"))
+        .collect()
+}
+
+/// The two values of an option the agent turns on and off, in the words of the interface.
+fn switched() -> Vec<Offered> {
+    let language = crate::ffi::interface_language();
+    [
+        (SWITCHED_ON, strings::key::SESSIONS_AGENT_ON),
+        (SWITCHED_OFF, strings::key::SESSIONS_AGENT_OFF),
+    ]
+    .into_iter()
+    .map(|(id, name)| Offered {
+        id: id.to_owned(),
+        name: strings::text(language, name).to_owned(),
+        about: String::new(),
+    })
+    .collect()
+}
+
+/// Which of those values an option the agent turns on and off has now.
+fn switched_to(option: &Value) -> Option<&'static str> {
+    let on = option.get("currentValue")?.as_bool()?;
+    Some(if on { SWITCHED_ON } else { SWITCHED_OFF })
 }
 
 fn offered(value: &Value, id_at: &str) -> Option<Offered> {
@@ -441,11 +452,13 @@ fn set_modes(modes: &Value, held: &mut Held) {
         .live
         .settings
         .iter()
-        .any(|setting| setting.id == "mode" && !setting.mode)
+        .any(|setting| setting.id == "mode" && setting.kind != Kind::Mode)
     {
         return;
     }
-    held.live.settings.retain(|setting| !setting.mode);
+    held.live
+        .settings
+        .retain(|setting| setting.kind != Kind::Mode);
     held.live.revision += 1;
     let values: Vec<Offered> = list_at(modes, "/availableModes")
         .filter_map(|mode| offered(mode, "/id"))
@@ -458,12 +471,16 @@ fn set_modes(modes: &Value, held: &mut Held) {
         name: String::new(),
         current: text_at(modes, "/currentModeId").unwrap_or("").to_owned(),
         values,
-        mode: true,
+        kind: Kind::Mode,
     });
 }
 
 fn in_mode(mode: Option<&str>, held: &mut Held) {
-    let modes = held.live.settings.iter_mut().find(|setting| setting.mode);
+    let modes = held
+        .live
+        .settings
+        .iter_mut()
+        .find(|setting| setting.kind == Kind::Mode);
     if let (Some(mode), Some(modes)) = (mode, modes) {
         mode.clone_into(&mut modes.current);
         held.live.revision += 1;
@@ -524,7 +541,8 @@ fn begun(held: &mut Held) {
         held.live.revision += 1;
     }
     stay(held);
-    (held.again, held.log.thinks, held.log.plans) = (None, None, None);
+    (held.again, held.log.thinks) = (None, None);
+    held.log.plans.clear();
     agents::gone(held);
 }
 

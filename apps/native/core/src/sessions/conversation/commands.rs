@@ -581,7 +581,7 @@ fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::history::{Command, Value};
+    use crate::sessions::history::{Command, Kind, Value};
     use crate::text::typeset::measure;
 
     fn value(id: &str, name: &str, about: &str) -> Value {
@@ -615,14 +615,14 @@ mod tests {
                         value("fast", "Fast", "Quick answers"),
                         value("smart", "Smart", ""),
                     ],
-                    mode: false,
+                    kind: Kind::Choice,
                 },
                 Setting {
                     id: "effort".to_owned(),
                     name: String::new(),
                     current: "high".to_owned(),
                     values: vec![value("low", "Low", ""), value("high", "High", "")],
-                    mode: false,
+                    kind: Kind::Choice,
                 },
             ],
             asks: Vec::new(),

@@ -57,10 +57,16 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
     // None of the protocol's services that act for the agent is offered: only questions,
-    // as a form, and the agents it starts shown each in a session of its own.
+    // as a form, the agents it starts shown each in a session of its own, and what it would
+    // send only to an app that shows it.
     assert_eq!(
         hello["params"]["clientCapabilities"],
-        json!({ "elicitation": { "form": {} }, "subagents": {} })
+        json!({
+            "elicitation": { "form": {} },
+            "subagents": {},
+            "plan": {},
+            "session": { "notices": {}, "compaction": {}, "configOptions": { "boolean": {} } },
+        })
     );
     assert!(!client.takes_pictures());
     assert!(open().takes_pictures());
@@ -384,6 +390,15 @@ fn an_option_and_a_mode_are_changed_in_the_open_conversation() {
     let outs = client.told(&Order::Mode("plan".to_owned()));
     assert_eq!(sent(&outs)["method"], "session/set_mode");
     assert_eq!(sent(&outs)["params"]["modeId"], "plan");
+    // An option turned on or off is set as the protocol names one.
+    let outs = client.told(&Order::Set {
+        option: "fast".to_owned(),
+        value: json!(true),
+    });
+    assert_eq!(
+        sent(&outs)["params"],
+        json!({ "sessionId": "theirs", "configId": "fast", "type": "boolean", "value": true })
+    );
 }
 
 #[test]
