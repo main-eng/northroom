@@ -1,0 +1,77 @@
+# Review
+
+What every review of a Northroom change checks, besides [DECISIONS.md](DECISIONS.md) and the
+[code standards](.claude/skills/code-standards/SKILL.md). Each line is a bug a review found after
+every gate had passed. When a review finds another kind, its fix comes with a test that fails
+without it, and the kind gets a line here.
+
+## Always check
+
+### Text and input
+
+- A string cut at a byte offset. After a letter of more than one byte (é, a dash, any CJK letter)
+  the cut falls inside the letter and the app ends (1.6.1: a quote typed after `café`).
+- A place kept from an earlier layout, such as a selection, used after the words changed (1.6.1).
+- A line typed into a terminal or a shell command built from a file name or a person's words.
+  Every letter a shell acts on is escaped or written by its number (1.6.1: backticks and `$` ran).
+- A file a person writes by hand: commas, a byte order mark or one letter that isn't UTF-8 lose
+  only their own word, not the file (1.13.0: `words.txt`).
+
+### Files from anyone
+
+Skins, SVGs, fonts, pictures, documents and every path an agent names are untrusted.
+
+- Read on the thread that draws. A pipe, `/dev/zero`, a link or a huge file hangs the app, and
+  hangs it at every start when a setting names it (1.13.0: an SVG `<image href="/dev/zero">`, a
+  pipe named as a picture). Open only plain files, and read no more than a limit.
+- A size taken from what a file says (its metadata, a header, a link's target) instead of what is
+  read, and compressed data inflated to its end (1.13.0: a WOFF2 Brotli bomb).
+- A link where the app writes a file: replace it, never write through it (1.13.0).
+- A file for the person alone, such as a log, is mode 0600 (1.6.1).
+- A folder the tree lists as a file, such as an `.app` package (1.8.0).
+
+### Windows and Linux
+
+The Mac a review runs on never runs this code.
+
+- A path written or compared as text with `/`. Windows writes `\` and roots at `C:/`: compare
+  paths part by part (1.6.1, 1.10.0).
+- A Windows path written into Markdown, a URL or JSON, where `\` before punctuation is an escape
+  (1.13.0: `…\Temp\.tmp…`).
+- A file name with a quote, a colon or a trailing dot, which Windows can't have. Make one in a
+  test only where it can exist (1.6.1).
+- Windows' hidden mark and dot-names are different rules (1.10.0: AppData).
+- `cfg(target_os = …)` code the Mac never compiles, and features CI never builds
+  (`northroom-scribe --features program`: run its Clippy and tests locally).
+- A test that fails early on one platform hides its later asserts there. Before tagging, read
+  every new test for file names, path separators and clocks (1.6.1).
+
+### Time
+
+- A test that waits a fixed time. A slow runner keeps it waiting: count against the time the test
+  really waited, and inject the clock (1.6.1).
+- A download or read with no limit of its own. Give up once nothing has come for a minute (1.6.1).
+- A machine's name, a user's name or a path in a test's expected output (1.8.0: a runner's
+  hostname held "6c").
+
+### What the person sees and does
+
+- Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
+  Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
+  selection).
+- A double press, whose second press meets the control the first one left (1.6.1: send became
+  stop).
+- A request answered after its owner ended goes to nobody, or to another with the same number
+  (1.6.1).
+- A failure that hides what was showing. A link that fails keeps the page (1.8.0).
+- A press lands where the thing shows, after scrolling and clipping (1.8.0).
+- A choice made in one place, undone when the settings file is next read (1.13.0).
+
+### Disk and processes
+
+- Two sessions writing one file or folder at once. Write in a folder of its own and rename it
+  into place (1.6.1).
+- A nearly full disk. Delete what is being replaced before fetching its successor, when nothing
+  reads it any more (1.13.0).
+- One failed run that leaves a shared engine broken for every run after it (1.13.0: ggml's Metal
+  backend).

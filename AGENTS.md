@@ -18,12 +18,26 @@ apps/native/gpui/target/release/northroom-gpui
 
 ## Check your change
 
-- App: `cargo test` for the core and the shell.
-- Repository scripts: `bun run test:repo`.
+While you edit, run the smallest check that covers the edit: `cargo check`, or one test by name.
+When you're done, run what CI runs for the workspaces you touched (`apps/native/core`,
+`apps/native/gpui`, a crate), fastest first, and stop at the first failure:
+
+1. Format: `cargo fmt --check`, and `bun run quality` for the other files you changed.
+2. Complexity: `cargo run --release --locked --manifest-path tools/cognitive-complexity/Cargo.toml`.
+3. Lint: `cargo clippy --locked --all-targets -- -D warnings` (`--workspace` in `gpui`).
+4. Tests: `cargo test --release --locked --lib` in the core, `-p kit --lib` and `-p shell` in
+   `gpui`, a crate's own tests, and `bun run test:repo` for repository scripts.
+5. Dependencies, after a change to a `Cargo.toml` or `Cargo.lock`: from `apps/native`,
+   `cargo deny --manifest-path <workspace>/Cargo.toml --locked check`.
+
+Every workspace on every platform is a full gate: run it only when asked.
 
 Run every `cargo` command through `apps/native/scripts/with-build-lock.sh`. Several agents share
 one 16 GB machine: run one Rust build at a time, and check `df -h /` before
 a full gate.
+
+A review checks the change against [REVIEW.md](REVIEW.md). When one finds a bug, its fix comes with
+a test that fails without it, and a kind of bug, not a one-off, gets a line in REVIEW.md.
 
 Performance runs are opt-in: `cargo bench`, timing workloads, and stress fixtures. Run them only when asked in the current task. Don't add them
 to ordinary checks, and don't delete them unless the owner asks.
@@ -31,7 +45,8 @@ to ordinary checks, and don't delete them unless the owner asks.
 ## Don't run these unless asked in the current task
 
 - Deploys and releases: the
-  native `release-*.sh` scripts.
+  native `release-*.sh` scripts, and `review-record.sh tag`, which makes a release tag.
+- The release review, `/release-review`: it starts five reviewers.
 - Repo-wide rewrites such as `bun run format` or any `--fix`/`--write` over the whole repo. Format
   the files you touched, by name.
 - Anything that writes a lint baseline or allowlist. Fix the code instead.
