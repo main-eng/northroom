@@ -52,6 +52,8 @@ private struct SheetGrid: View {
     @Environment(Phone.self) private var phone
     /// Each column's width, which only grows as more rows come, so nothing moves under a finger.
     @State private var widths: [Double] = []
+    /// What the widths were measured from, so a row that came before is not measured again.
+    @State private var measure: ColumnWidths.Measure?
     /// The row open whole, if one is.
     @State private var opened: Int?
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -89,6 +91,7 @@ private struct SheetGrid: View {
             // Another reading size measures every column anew.
             .onChange(of: typeSize) {
                 widths = []
+                measure = nil
                 fit(rows, within: space.size.width)
             }
         }
@@ -97,12 +100,21 @@ private struct SheetGrid: View {
         }
     }
 
-    /// Widens each column to what its name and `rows` need, within `within` the screen's width.
+    /// Widens each column to what its name and the rows of `rows` not measured yet need,
+    /// within `within` the screen's width.
     private func fit(_ rows: [Int: [TableCell?]], within: Double) {
-        let fitted = ColumnWidths.of(head, rows: Array(rows.values), screen: within)
-        widths = fitted.enumerated().map { column, width in
+        let measured: ColumnWidths.Measure
+        if let measure, measure.screen == within {
+            measured = measure
+        } else {
+            measured = ColumnWidths.Measure(head, screen: within)
+            measure = measured
+        }
+        measured.take(rows)
+        let fitted = measured.widths.enumerated().map { column, width in
             max(width, widths.indices.contains(column) ? widths[column] : 0)
         }
+        if fitted != widths { widths = fitted }
     }
 
     /// One row: a cell a column. A touch on a cell of row `row` opens the row whole; the column
@@ -249,26 +261,84 @@ enum ColumnWidths {
     /// The most width of a column, and the most share of the screen it takes.
     static let most = 320.0
     static let mostShare = 0.7
-    /// The most share of the screen a column of single words takes: ids and codes, which are
-    /// cut in their middle, so the columns beside them show.
+    /// The most share of the screen a single word takes: an id or a code, which is cut in its
+    /// middle, so the columns beside it show.
     static let wordShare = 0.45
 
-    /// Each column's width: its name or its widest value of `rows`, whichever is wider, with room
-    /// on each side, and no less than `least` nor more than `most` or `mostShare` of `screen`
-    /// (`wordShare` for the values of a column of single words).
-    static func of(_ head: SheetHead, rows: [[TableCell?]], screen: Double) -> [Double] {
-        let widest = min(most, max(least, screen * mostShare))
-        return head.columns.indices.map { column in
-            let name = textWidth(head.columns[column], bold: true, name: true)
-            let cells = rows.compactMap { row -> TableCell? in
-                row.indices.contains(column) ? row[column] : nil
-            }
-            let longest = cells.map { textWidth($0.text, bold: $0.bold == true, name: false) }.max() ?? 0
-            let words = !cells.isEmpty && cells.allSatisfy { isOneWord($0.text) }
-            let shown = words ? min(longest, screen * wordShare - inset * 2) : longest
-            let needed = max(name, shown) + inset * 2
-            return min(widest, max(least, needed.rounded(.up)))
+    /// The faces text is measured in, at the reading size of when they were made.
+    struct Faces {
+        let cell: PlatformFont
+        let boldCell: PlatformFont
+        let name: PlatformFont
+
+        init() {
+            let cellSize = PlatformFont.preferredFont(forTextStyle: .subheadline).pointSize
+            let nameSize = PlatformFont.preferredFont(forTextStyle: .footnote).pointSize
+            cell = PlatformFont.systemFont(ofSize: cellSize, weight: .regular)
+            boldCell = PlatformFont.systemFont(ofSize: cellSize, weight: .semibold)
+            name = PlatformFont.systemFont(ofSize: nameSize, weight: .semibold)
         }
+    }
+
+    /// A sheet's columns' widths as its rows come, for a screen `screen` points wide: each row is
+    /// measured once, and again only when it says something else, in faces made once. A width
+    /// only grows. A class, so what it has measured is kept as it is, not copied, as rows come.
+    @MainActor
+    final class Measure {
+        let screen: Double
+        private let faces: Faces
+        /// Each column's width: what its name or its widest value measured so far needs.
+        private(set) var widths: [Double]
+        /// The rows measured, as they were then.
+        private var measured: [Int: [TableCell?]] = [:]
+        /// How many rows have been measured, a row measured again counted again.
+        private(set) var rowsMeasured = 0
+
+        init(_ head: SheetHead, screen: Double) {
+            let faces = Faces()
+            self.screen = screen
+            self.faces = faces
+            widths = head.columns.map { name in
+                ColumnWidths.width(
+                    ColumnWidths.textWidth(name, in: faces.name), oneWord: false, screen: screen)
+            }
+        }
+
+        /// Widens each column to what the rows of `rows` not measured yet, or since changed, need.
+        func take(_ rows: [Int: [TableCell?]]) {
+            for (row, cells) in rows where measured[row] != cells {
+                measured[row] = cells
+                rowsMeasured += 1
+                for (column, cell) in cells.enumerated() where widths.indices.contains(column) {
+                    guard let cell else { continue }
+                    widths[column] = max(widths[column], width(of: cell))
+                }
+            }
+        }
+
+        private func width(of cell: TableCell) -> Double {
+            let face = cell.bold == true ? faces.boldCell : faces.cell
+            return ColumnWidths.width(
+                ColumnWidths.textWidth(cell.text, in: face), oneWord: ColumnWidths.isOneWord(cell.text),
+                screen: screen)
+        }
+    }
+
+    /// Each column's width for `rows` all at once (`Measure`).
+    @MainActor
+    static func of(_ head: SheetHead, rows: [[TableCell?]], screen: Double) -> [Double] {
+        let measure = Measure(head, screen: screen)
+        measure.take(Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.offset, $0.element) }))
+        return measure.widths
+    }
+
+    /// The width a column needs for text `textWidth` wide on a screen `screen` points wide: with
+    /// room on each side, and no less than `least` nor more than `most` or `mostShare` of the
+    /// screen (`wordShare` for a single word, which is cut in its middle).
+    static func width(_ textWidth: Double, oneWord: Bool, screen: Double) -> Double {
+        let widest = min(most, max(least, screen * mostShare))
+        let shown = oneWord ? min(textWidth, screen * wordShare - inset * 2) : textWidth
+        return min(widest, max(least, (shown + inset * 2).rounded(.up)))
     }
 
     /// Whether `text` is one word: no space or line in it.
@@ -276,13 +346,10 @@ enum ColumnWidths {
         !text.contains(where: \.isWhitespace)
     }
 
-    /// The width `text` is set in, its longest line where it has several.
-    static func textWidth(_ text: String, bold: Bool, name: Bool) -> Double {
-        let style: PlatformFont.TextStyle = name ? .footnote : .subheadline
-        let size = PlatformFont.preferredFont(forTextStyle: style).pointSize
-        let font = PlatformFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
-        return text.split(separator: "\n", omittingEmptySubsequences: false).map {
-            Double((String($0) as NSString).size(withAttributes: [.font: font]).width)
+    /// The width `text` is set in `face`, its longest line where it has several.
+    static func textWidth(_ text: String, in face: PlatformFont) -> Double {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map {
+            Double((String($0) as NSString).size(withAttributes: [.font: face]).width)
         }.max() ?? 0
     }
 }
