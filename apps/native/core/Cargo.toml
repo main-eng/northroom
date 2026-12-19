@@ -79,6 +79,11 @@ harfrust = "0.12"
 # Where a line may break (`typeset`): ICU4X's rules, the Unicode rules Core Text breaks lines
 # by (Unicode-3.0; in the GPUI shell's tree).
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# The order of names in the tree (`workspace::compare_names`): ICU4X's collator, the Unicode
+# Collation Algorithm that Finder's sort is built on, with a run of digits read as its number
+# (Unicode-3.0; the same family and version as `icu_segmenter`). Its tables are a
+# specification's worth of data; a hand-written order gets accents and scripts wrong.
+icu_collator = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # The drive's files and folders the command palette finds by name (`commands::files`), walked
 # by the rules of the .gitignore and .ignore files in it, as ripgrep, fd and Zed walk a folder
 # (MIT or Unlicense, by ripgrep's author). Those rules are a specification of their own

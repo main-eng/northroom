@@ -87,14 +87,18 @@ pub fn group_of(activity: Activity) -> Option<Activity> {
     }
 }
 
-/// The sessions of `running` listed in `group`, by folder and then name.
+/// The sessions of `running` listed in `group`, by folder and then name, in the tree's order
+/// of names (`workspace::compare_names`).
 fn listed_in(running: &[Running], group: Activity) -> Vec<&Running> {
+    use crate::workspace::compare_names;
     let mut listed: Vec<&Running> = running
         .iter()
         .filter(|session| group_of(session.activity) == Some(group))
         .collect();
     listed.sort_by(|left, right| {
-        (&left.folder, &left.name, &left.id).cmp(&(&right.folder, &right.name, &right.id))
+        compare_names(&left.folder, &right.folder)
+            .then_with(|| compare_names(&left.name, &right.name))
+            .then_with(|| left.id.cmp(&right.id))
     });
     listed
 }
@@ -291,6 +295,17 @@ mod tests {
             "a starting session is listed with the working, an ended one not at all"
         );
         assert_eq!(grouped(&running[5..6]), [], "only an ended session");
+    }
+
+    #[test]
+    fn sessions_are_ordered_as_the_tree_orders_names() {
+        let running = [
+            session("ten", "Space 10", "Terminal", Activity::Idle),
+            session("upper", "Space 2", "Zed", Activity::Idle),
+            session("lower", "Space 2", "notes", Activity::Idle),
+        ];
+        let listed = grouped(&running);
+        assert_eq!(ids(&listed[0].1), ["lower", "upper", "ten"]);
     }
 
     #[test]

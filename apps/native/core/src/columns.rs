@@ -2328,7 +2328,7 @@ mod tests {
         assert_eq!(opened_title(&again), Some("cut.mp4"));
         assert_eq!(
             listed(&mut again),
-            ["AGENTS", "Claude Code", "Films", "Shots", "cut.mp4"],
+            ["AGENTS", "Claude Code", "Films", "cut.mp4", "Shots"],
             "the folder the shown file is in is open"
         );
         assert_eq!(chosen_titles(&again), ["cut.mp4"]);
@@ -2401,7 +2401,7 @@ mod tests {
         columns.open_in(&Location::ROOT, &films).expect("opened");
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS", "Claude Code", "Films", "Shots", "cut.mp4"]
+            ["AGENTS", "Claude Code", "Films", "cut.mp4", "Shots"]
         );
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         assert!(!columns.can_go_back(), "a folder is nothing a tab shows");
@@ -2667,8 +2667,8 @@ mod tests {
                 ("AGENTS".into(), 0),
                 ("Claude Code".into(), 0),
                 ("Films".into(), 0),
-                ("Shots".into(), 1),
-                ("cut.mp4".into(), 1)
+                ("cut.mp4".into(), 1),
+                ("Shots".into(), 1)
             ]
         );
         assert!(columns.list_rows()[2].expanded);
@@ -2677,7 +2677,7 @@ mod tests {
         toggle(&mut columns, "Shots");
         let rows = columns.list_rows();
         assert_eq!(
-            (rows[4].placeholder, rows[4].depth),
+            (rows[5].placeholder, rows[5].depth),
             (Some(Placeholder::Empty), 2)
         );
         assert_eq!(Placeholder::Empty.words("en"), "Empty folder");
@@ -2687,8 +2687,8 @@ mod tests {
         );
 
         // A nested file is renamed in the folder it is in.
-        let clip = rows[5].entry.id.clone();
-        assert_eq!(rows[5].parent.folder_id.as_deref(), Some(films.as_str()));
+        let clip = rows[3].entry.id.clone();
+        assert_eq!(rows[3].parent.folder_id.as_deref(), Some(films.as_str()));
         columns.rename_id(&clip, "final.mp4").expect("rename");
         assert!(root.path().join("Films").join("final.mp4").exists());
 
@@ -2801,9 +2801,9 @@ mod tests {
                 "AGENTS",
                 "Claude Code",
                 "Films",
+                "cut.mp4",
                 "Shots",
-                "Empty folder",
-                "cut.mp4"
+                "Empty folder"
             ]
         );
         assert_eq!(chosen_titles(&columns), ["Shots"]);
@@ -3107,7 +3107,7 @@ mod tests {
         assert_eq!(columns.tab_count(), 1);
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS", "Claude Code", "Films", "Shots", "cut.mp4"]
+            ["AGENTS", "Claude Code", "Films", "cut.mp4", "Shots"]
         );
         assert!(!columns.opened_fills_tab());
         // A relisting keeps it open, and showing it again changes nothing.
@@ -3237,12 +3237,12 @@ mod tests {
         let shown_in_drive = columns.opened().map(|opened| opened.title.clone());
         // In a space the tree lists that folder alone, and the tabs start afresh.
         columns.show_space(Some(&films)).expect("shown");
-        assert_eq!(listed(&mut columns), ["Shots", "cut.mp4"]);
+        assert_eq!(listed(&mut columns), ["cut.mp4", "Shots"]);
         assert_eq!((columns.tab_count(), columns.opened()), (1, None));
         assert_eq!(columns.tab_title(0), "Films");
         assert_eq!(columns.command_folder().folder_id, Some(films.clone()));
         assert!(columns.spaces()[0].shown);
-        let clip = columns.top()[1].id.clone();
+        let clip = columns.top()[0].id.clone();
         columns.open_in_folder(&clip).expect("opened");
         // A new session starts in the space's folder.
         let session = columns
@@ -3270,7 +3270,7 @@ mod tests {
         columns.keep_tabs();
         drop(columns);
         let mut again = reopened(&root, &metadata);
-        assert_eq!(listed(&mut again), ["Shots", "cut.mp4"]);
+        assert_eq!(listed(&mut again), ["cut.mp4", "Shots"]);
         let shown = again.opened().map(|opened| opened.title.clone());
         assert_eq!(shown.as_deref(), Some("cut.mp4"));
         again.show_space(None).expect("shown");
@@ -3625,9 +3625,9 @@ mod tests {
                 "AGENTS",
                 "Claude Code",
                 "Films",
+                "cut.mp4",
                 "Shots",
-                "Codex",
-                "cut.mp4"
+                "Codex"
             ]
         );
         assert_eq!(chosen_titles(&columns), ["Codex"]);
@@ -3665,7 +3665,7 @@ mod tests {
             .expect("dropped");
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS", "Claude Code", "Films", "cut.mp4"]
+            ["AGENTS", "Claude Code", "cut.mp4", "Films"]
         );
         assert!(root.path().join("Films").join("cut.mp4").exists());
         assert!(!root.path().join("AGENTS 2.md").exists());
@@ -3693,7 +3693,7 @@ mod tests {
         // Listed by file name: "AGENTS 2.md" sorts before "AGENTS.md".
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS 2", "AGENTS", "Claude Code", "Films", "cut.mp4"]
+            ["AGENTS 2", "AGENTS", "Claude Code", "cut.mp4", "Films"]
         );
 
         let (page, clip, films) = (
@@ -3961,7 +3961,7 @@ mod tests {
         assert!(root.path().join("cut.mp4").exists());
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS", "Claude Code", "Films", "Shots", "cut.mp4"],
+            ["AGENTS", "Claude Code", "cut.mp4", "Films", "Shots"],
             "Films stays open"
         );
         columns
@@ -4002,20 +4002,20 @@ mod tests {
             "a row inside: its folder's row"
         );
         assert_eq!(list_collapse_step(&rows, 2), ListStep::Toggle(films));
-        let shots = rows[3].entry.id.clone();
+        let shots = rows[4].entry.id.clone();
         columns.toggle_expanded(&shots);
         let rows = columns.list_rows();
         assert_eq!(
-            list_expand_step(&rows, 3),
+            list_expand_step(&rows, 4),
             ListStep::Stay,
             "an empty open folder has no first row"
         );
         assert_eq!(
-            list_expand_step(&rows, 4),
+            list_expand_step(&rows, 5),
             ListStep::Stay,
             "its placeholder is no folder"
         );
-        assert_eq!(list_collapse_step(&rows, 4), ListStep::Focus(3));
+        assert_eq!(list_collapse_step(&rows, 5), ListStep::Focus(4));
         assert_eq!(list_expand_step(&rows, 99), ListStep::Stay);
     }
 
@@ -4179,8 +4179,8 @@ mod tests {
                 "AGENTS",
                 "Claude Code",
                 "Films",
-                "Shots",
-                "cut.mp4"
+                "cut.mp4",
+                "Shots"
             ]
         );
         assert_eq!(chosen_titles(&columns), ["cut.mp4"]);
@@ -4293,9 +4293,9 @@ mod tests {
                 "AGENTS",
                 "Claude Code",
                 "Films",
+                "cut.mp4",
                 "Shots",
-                "Empty folder",
-                "cut.mp4"
+                "Empty folder"
             ]
         );
         let start = Instant::now();
@@ -4305,7 +4305,7 @@ mod tests {
             columns
                 .type_ahead('U', start + Duration::from_millis(300))
                 .expect("cu"),
-            Some(5)
+            Some(3)
         );
         assert_eq!(chosen_titles(&columns), ["cut.mp4"]);
         assert_eq!(opened_title(&columns), Some("cut.mp4"));
@@ -4316,13 +4316,13 @@ mod tests {
                 .expect("e"),
             None
         );
-        assert_eq!(columns.selection().rows, [5]);
+        assert_eq!(columns.selection().rows, [3]);
         // A second later the letters start a name of their own.
         assert_eq!(
             columns
                 .type_ahead('s', start + Duration::from_secs(4))
                 .expect("s"),
-            Some(3)
+            Some(4)
         );
     }
 
@@ -4348,14 +4348,14 @@ mod tests {
         columns.toggle_expanded(&films);
         assert_eq!(
             listed(&mut columns),
-            ["AGENTS", "Claude Code", "Films", "Shots", "cut.mp4"]
+            ["AGENTS", "Claude Code", "Films", "cut.mp4", "Shots"]
         );
         let inside = Location {
             folder_id: Some(films.clone()),
         };
         columns.press_row(Some(0), Mode::Replace).expect("AGENTS");
-        columns.press_row(Some(3), Mode::Toggle).expect("Shots");
-        columns.press_row(Some(4), Mode::Toggle).expect("cut");
+        columns.press_row(Some(3), Mode::Toggle).expect("cut");
+        columns.press_row(Some(4), Mode::Toggle).expect("Shots");
         // A row inside Films: the menu acts in Films, on the files selected there.
         assert_eq!(columns.context_rows(Some(4)), [3, 4]);
         assert_eq!(columns.command_folder(), inside);
@@ -4392,33 +4392,33 @@ mod tests {
                 "AGENTS",
                 "Claude Code",
                 "Films",
+                "cut.mp4",
                 "Shots",
-                "Empty folder",
-                "cut.mp4"
+                "Empty folder"
             ]
         );
-        // ↓ walks through the row standing in for Shots' files, as through any row.
-        columns.focus_row(3).expect("Shots");
+        // ↓ walks onto the row standing in for Shots' files, as onto any row.
+        columns.focus_row(4).expect("Shots");
         assert_eq!(
             columns.step_rows(Direction::Next, false).expect("down"),
-            Some(4)
-        );
-        assert_eq!(
-            columns.step_rows(Direction::Next, true).expect("down"),
             Some(5)
         );
-        assert_eq!(columns.rename_row(), Some(5), "the one file among them");
-        assert!(columns.pick_up_rows(4).is_empty(), "no file to carry");
+        assert_eq!(
+            columns.step_rows(Direction::Previous, true).expect("up"),
+            Some(4)
+        );
+        assert_eq!(columns.rename_row(), Some(4), "the one folder among them");
+        assert!(columns.pick_up_rows(5).is_empty(), "no file to carry");
         assert_eq!(
             columns.selected_ids(),
-            [id_of(&mut columns, "cut.mp4")],
+            [id_of(&mut columns, "Shots")],
             "a placeholder is no file"
         );
         // A re-listing keeps the files selected, by id, and lets the placeholder go.
         fs::write(root.path().join("0 first.txt"), b"x").expect("new file");
         columns.refresh().expect("refresh");
         assert_eq!(listed(&mut columns)[0], "0 first.txt");
-        assert_eq!(columns.selection().rows, [6]);
+        assert_eq!(columns.selection().rows, [5]);
         // A folder closed lets go of the files selected inside it.
         toggle(&mut columns, "Films");
         listed(&mut columns);
