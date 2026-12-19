@@ -106,7 +106,8 @@ fn a_live_page_comes_with_the_rules_its_web_view_follows() {
     else {
         panic!("not a live page");
     };
-    assert_eq!((file.as_str(), live.as_str()), ("f1", "l1"));
+    assert_eq!(file, "f1");
+    assert!(live.starts_with('l') && live.len() > 1, "named {live}");
     assert_eq!(entry, "nr://files/index.html");
     assert_eq!(scripts, [host::NO_PEERS, host::PAGE_SCRIPT]);
     assert_eq!(rules.list, host::BLOCK_RULES);
@@ -245,6 +246,56 @@ fn a_page_or_request_it_no_longer_runs_is_answered_as_gone() {
     drive.pages.close(&live);
     let (status, _, _, _, _) = said(drive.pages.fetch(&live, 1, "nr://files/Apps.html", None));
     assert_eq!(status, Some(GONE));
+}
+
+/// A device keys a page's web view by its name, and closes the page it ran before when the same
+/// file comes back after the link did: a name used again would close the new page with the old
+/// and leave its view answered by nothing.
+#[test]
+fn a_page_run_anew_on_a_new_link_is_never_named_as_one_before() {
+    let mut drive = drive();
+    let before = drive.live.clone();
+    let page = drive.top.join("Apps.html");
+    let mut next_link = Live::default();
+    let Tell::Live { live: anew, .. } = next_link.open("apps".to_owned(), &page) else {
+        panic!("not a live page");
+    };
+    assert_ne!(anew, before);
+    let (status, _, _, _, _) = said(next_link.fetch(&before, 1, "nr://files/Apps.html", None));
+    assert_eq!(
+        status,
+        Some(GONE),
+        "the page of the link before is gone on this one"
+    );
+    let Tell::Live { live: again, .. } = drive.pages.open("apps".to_owned(), &page) else {
+        panic!("not a live page");
+    };
+    assert!(again != before && again != anew);
+}
+
+/// WebKit asks for a page's files all at once, so a page with many long ones has each first
+/// piece answered before it asks for any second.
+#[test]
+fn a_page_asking_for_many_long_bodies_at_once_gets_the_rest_of_each() {
+    let mut drive = drive();
+    let live = drive.live.clone();
+    let film = std::fs::read(drive.top.join("film.mp4")).unwrap();
+    for request in 1..=40 {
+        let (status, _, _, _, _) = said(drive.pages.fetch(
+            &live,
+            request,
+            "nr://files/film.mp4",
+            None,
+        ));
+        assert_eq!(status, Some(200));
+    }
+    let (status, _, from, _, more) = said(drive.pages.more(&live, 1, PIECE_BYTES));
+    assert_eq!(
+        (status, from),
+        (None, PIECE_BYTES),
+        "the first is still held"
+    );
+    assert_eq!(more, film[PIECE_BYTES as usize..(PIECE_BYTES * 2) as usize]);
 }
 
 #[test]

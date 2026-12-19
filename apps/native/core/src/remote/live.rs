@@ -20,7 +20,9 @@ const PAGES_MOST: usize = 8;
 pub const PIECE_BYTES: u64 = 1024 * 1024;
 /// The most answers of one page whose rest is kept for `fetch-more`, and the most bytes the
 /// ones held in memory hold: past either the oldest are let go, though never the newest.
-const HELD_MOST: usize = 16;
+/// WebKit asks for every file of a page at once, each second piece after every first, so the
+/// count is set well past what one page loads: a file's answer held costs only its path.
+const HELD_MOST: usize = 256;
 const HELD_BYTES_MOST: u64 = 64 * 1024 * 1024;
 /// The most lines a page's host keeps to tell a repeated line from a new one; past it they are
 /// let go, so a page that keeps asking for new files that are not there never grows them.
@@ -32,8 +34,6 @@ pub const GONE: u16 = 410;
 #[derive(Default)]
 pub struct Live {
     pages: VecDeque<Page>,
-    /// How many pages it has opened, which names the next.
-    opened: u64,
 }
 
 /// One live page: the host that answers its web view, and what it has read.
@@ -48,9 +48,12 @@ struct Page {
 impl Live {
     /// Runs the HTML file at `path`, the drive's file `file`, as a new live page, and says how
     /// the device's web view runs it.
+    ///
+    /// Each page's name is new to every link and to every run of this computer: the device keys
+    /// the page's web view by it and closes the one it replaces, so a name used again would close
+    /// the new page after the link came back.
     pub fn open(&mut self, file: String, path: &Path) -> Tell {
-        self.opened += 1;
-        let live = format!("l{}", self.opened);
+        let live = format!("l{}", uuid::Uuid::new_v4().simple());
         let host = Host::page(path, &host::resources());
         let entry = host.entry().to_owned();
         if self.pages.len() == PAGES_MOST {
