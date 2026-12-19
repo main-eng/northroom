@@ -78,6 +78,54 @@ jobs:
       - name: Hold every Rust function to cognitive complexity 10
         run: cargo run --release --locked --manifest-path tools/cognitive-complexity/Cargo.toml
 
+  # Licences, security advisories, yanked versions, git sources and duplicate crates in every
+  # Cargo workspace the app is built from (apps/native/deny.toml, ADR-0011). It reads the lockfiles
+  # and builds nothing.
+  dependency-gate:
+    name: Dependency Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup show active-toolchain
+
+      - name: Install cargo-deny
+        run: |
+          set -euo pipefail
+          version="0.22.3"
+          sha256="f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
+          name="cargo-deny-${version}-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${name}.tar.gz"
+          echo "$sha256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Check every Cargo workspace
+        run: |
+          set -uo pipefail
+          failed=()
+          for manifest in core/Cargo.toml gpui/Cargo.toml crates/*/Cargo.toml; do
+            echo "::group::cargo deny $manifest"
+            cargo deny --manifest-path "$manifest" --locked check || failed+=("$manifest")
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::cargo deny failed for ${failed[*]}"
+            exit 1
+          fi
+
   native-rust-quality:
     name: Native Rust Quality (${{ matrix.workspace }})
     runs-on: ubuntu-latest

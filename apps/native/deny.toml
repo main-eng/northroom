@@ -1,0 +1,94 @@
+# The dependency gate (ADR-0011): every crate the app is built from has a licence that lets
+# Northroom ship under Apache-2.0, no known security advisory, no yanked version, and comes from
+# crates.io or a git source named here. Run from apps/native, once for each Cargo workspace:
+#
+#   scripts/with-build-lock.sh cargo deny --manifest-path core/Cargo.toml --locked check
+#
+# App CI runs it over every workspace (`.github/workflows/app-ci.yml`, Dependency Gate). When it
+# fails, update the crate (`cargo update -p <crate>`) or replace it. A licence, a git source or a
+# duplicate allowed here is a decision with its reason beside it, never a way to make the gate
+# pass.
+
+[graph]
+# The platforms Northroom is built for. A crate only another platform pulls in is not checked.
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"]
+# Every feature, so the scribe's program (`northroom-scribe --features program`) is checked too.
+all-features = true
+
+[advisories]
+# RustSec's database. Unmaintained, unsound and vulnerable crates fail by default.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Licences that let a crate be compiled into an Apache-2.0 app and shipped as a binary with its
+# notice. Copyleft (GPL, AGPL, LGPL) is not here: a crate under one needs the owner's decision
+# and an entry in `exceptions` with its reason.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
+# One file serves every workspace, so an entry only another workspace needs is not reported.
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
+exceptions = [
+    # MPL-2.0 is copyleft per file: the files stay MPL and their source stays available
+    # (crates.io holds it), and the app around them may be Apache-2.0.
+    { crate = "cbindgen", allow = ["MPL-2.0"] },   # runs in GPUI's Mac build script; not shipped
+    { crate = "dwrote", allow = ["MPL-2.0"] },     # font-kit's Windows fonts, through GPUI
+    { crate = "option-ext", allow = ["MPL-2.0"] }, # font-kit's `dirs`, through GPUI
+    # CDLA-Permissive-2.0 is a data licence for Mozilla's list of root certificates; it asks only
+    # that its text goes with the data.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[licenses.private]
+# Northroom's own crates are `publish = false` and under the repository's LICENSE.
+ignore = true
+
+[bans]
+# Two versions of one crate are reported on every run. A split that compiles a second copy of a
+# large or security-critical crate fails: one TLS stack, one async runtime, one set of image
+# decoders, one GPUI.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { crate = "aws-lc-rs", deny-multiple-versions = true, reason = "one TLS crypto library to patch" },
+    { crate = "gpui", deny-multiple-versions = true, reason = "one UI framework" },
+    { crate = "image", deny-multiple-versions = true, reason = "one set of image decoders to patch" },
+    { crate = "rustls", deny-multiple-versions = true, reason = "one TLS stack to patch" },
+    { crate = "tokio", deny-multiple-versions = true, reason = "one async runtime" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+unused-allowed-source = "allow"
+# GPUI is pinned to a Zed commit, and these are the forks and revisions Zed's own Cargo.toml
+# names at that commit (`gpui/Cargo.toml`).
+allow-git = [
+    "https://github.com/gfx-rs/wgpu",
+    "https://github.com/smol-rs/async-task",
+    "https://github.com/zed-industries/async-process.git",
+    "https://github.com/zed-industries/calloop",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/khronos-egl",
+    "https://github.com/zed-industries/oo7",
+    "https://github.com/zed-industries/wasm_thread",
+    "https://github.com/zed-industries/xim-rs.git",
+    "https://github.com/zed-industries/zed",
+]

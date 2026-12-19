@@ -150,6 +150,7 @@ reason it was rejected.
 - One path: delete a replaced part in the same change. No readers for old formats. Old saved work may break; preferences fall back field by field.
 - Outside contracts aren't legacy.
 - Every dependency states its reason. Crypto and codecs stay dependencies.
+- `cargo deny` holds every Cargo workspace (`apps/native/deny.toml`, run by App CI): a licence that lets the app ship under Apache-2.0, no known advisory or yanked version, crates.io or a git source named there, and one copy each of the TLS stack, the async runtime, the image decoders and GPUI. A licence or source allowed by name says why. An advisory is fixed by updating or replacing the crate, never ignored.
 - Every Rust function stays at cognitive complexity 10 or below (`tools/cognitive-complexity`).
 - No lint baseline. A new lint rule means fixing every finding first.
 - **Why:** a dependency is code nobody here chose. Two paths drift apart. Baselines only grow. Timing tests are noise.

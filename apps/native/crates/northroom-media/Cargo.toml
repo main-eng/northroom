@@ -2,6 +2,7 @@
 name = "northroom-media"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "Northroom native media: what a stream's colour tags mean, pixel buffers, and frames shared with wgpu without a copy"
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "northroom-link"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "Northroom's link to a paired phone: encrypted messages between two devices that know each other by key, wherever they are"
 
 [dependencies]

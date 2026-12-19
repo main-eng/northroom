@@ -2,6 +2,7 @@
 name = "northroom-keeper"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "Northroom's keeper: a small program that holds a session's shell open while the app quits, updates or crashes, and the app's side of talking to it"
 
 [[bin]]
