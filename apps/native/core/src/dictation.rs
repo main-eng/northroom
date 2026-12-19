@@ -769,7 +769,7 @@ mod tests {
             dictation.state(3),
             State::Fetching {
                 got: 0,
-                of: 670_619_706
+                of: 666_664_971
             }
         );
         assert_eq!(dictation.hears(3), Hears::Nothing);
@@ -993,6 +993,6 @@ mod tests {
         assert_eq!(fetched(frame, 0, 10).width, 0.0);
         assert_eq!(fetched(frame, 20, 10).width, 692.0);
         assert_eq!(fetched(frame, 0, 0).width, 0.0);
-        assert_eq!((megabytes(212_400_000), megabytes(670_619_706)), (212, 671));
+        assert_eq!((megabytes(212_400_000), megabytes(666_664_971)), (212, 667));
     }
 }

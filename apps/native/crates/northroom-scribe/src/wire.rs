@@ -82,7 +82,7 @@ mod tests {
         let reports = [
             Report::Fetching {
                 got: 212,
-                of: 670_619_706,
+                of: 666_664_971,
             },
             Report::Ready,
             Report::Heard("Yes, make it remember which folders were open.".to_owned()),

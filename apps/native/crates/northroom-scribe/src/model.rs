@@ -2,9 +2,13 @@
 //!
 //! The model is NVIDIA's Parakeet TDT 0.6B v3 (CC-BY-4.0), which hears 25 European languages
 //! and tells them apart itself, in the ONNX form istupakov publishes with 8-bit weights. Its
-//! four files, about 670 MB, are too large to ship in the app, so the scribe downloads them
+//! four files, about 667 MB, are too large to ship in the app, so the scribe downloads them
 //! the first time it is started (`fetch`). A file that is there under its own name was
 //! checked against its sum here: it is downloaded beside it and renamed only then.
+//!
+//! The files are the export of 2026-12-17, which leaves out fewer words than the one the
+//! scribe first shipped with (ADR-0022). They keep their names and their folder, so a copy of
+//! the earlier export is found not whole, by its sizes, and is replaced a file at a time.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,18 +38,18 @@ pub const FILES: [File; 4] = [
     },
     File {
         name: FEATURES,
-        bytes: 139_764,
-        sum: "a9fde1486ebfcc08f328d75ad4610c67835fea58c73ba57e3209a6f6cf019e9f",
+        bytes: 138_778,
+        sum: "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07",
     },
     File {
         name: DECODER,
-        bytes: 18_202_004,
-        sum: "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+        bytes: 30_045_854,
+        sum: "f47653b884df8e3ff8fb8153140398c2e3cbc76ef90d1265e2051041e6822c2c",
     },
     File {
         name: ENCODER,
-        bytes: 652_183_999,
-        sum: "6139d2fa7e1b086097b277c7149725edbab89cc7c7ae64b23c741be4055aff09",
+        bytes: 636_386_400,
+        sum: "e8d4ad9e39f32d3fa75d7b688bd125fb9e4e471f84ef633254d8407982c80642",
     },
 ];
 
@@ -75,7 +79,7 @@ mod tests {
 
     #[test]
     fn the_model_is_four_files() {
-        assert_eq!(bytes(), 670_619_706);
+        assert_eq!(bytes(), 666_664_971);
         for file in &FILES {
             assert_eq!(file.sum.len(), 64, "{}", file.name);
         }
