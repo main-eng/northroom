@@ -246,6 +246,68 @@ fn truncated(text: &str, face: Face, max_width: f32) -> (Cow<'_, str>, Vec<Place
     (Cow::Owned(shown), placed)
 }
 
+/// `text` cut in the middle to `max_width`, as Finder cuts a long name: as much of its start as
+/// fits, "…", then its end from byte `kept_from`, the part that tells it from names starting
+/// the same ("root…059"). Where even "…" and that end do not fit, as much of the end as does
+/// follows "…" ("…59"). Text that fits is borrowed unchanged; a `kept_from` inside a letter
+/// cuts the text at its end instead.
+pub fn cut_keeping(text: &str, face: Face, max_width: f32, kept_from: usize) -> Cow<'_, str> {
+    let Some(end) = text.get(kept_from..) else {
+        return truncated(text, face, max_width).0;
+    };
+    if width(text, face) <= max_width {
+        return Cow::Borrowed(text);
+    }
+    let room = max_width - width("…", face);
+    let end_width = width(end, face);
+    if end_width > room {
+        let from = end.len() - fitting_end(end, face, room);
+        return Cow::Owned(format!("…{}", &end[from..]));
+    }
+    let start = &text[..kept_from];
+    let kept = fitting_start(start, face, room - end_width);
+    Cow::Owned(format!("{}…{end}", start[..kept].trim_end()))
+}
+
+/// How many bytes of `text`'s start fit in `room`, ending between letters.
+fn fitting_start(text: &str, face: Face, room: f32) -> usize {
+    let placed = typeface::place(text, font(face));
+    let (mut before, mut glyph, mut fits) = (0.0, 0, 0);
+    for index in text
+        .char_indices()
+        .map(|(at, _)| at)
+        .skip(1)
+        .chain([text.len()])
+    {
+        while glyph < placed.len() && placed[glyph].start < index {
+            before += placed[glyph].advance;
+            glyph += 1;
+        }
+        if before > f64::from(room) {
+            break;
+        }
+        fits = index;
+    }
+    fits
+}
+
+/// How many bytes of `text`'s end fit in `room`, starting between letters.
+fn fitting_end(text: &str, face: Face, room: f32) -> usize {
+    let placed = typeface::place(text, font(face));
+    let (mut after, mut glyph, mut fits) = (0.0, placed.len(), 0);
+    for (index, _) in text.char_indices().rev() {
+        while glyph > 0 && placed[glyph - 1].start >= index {
+            glyph -= 1;
+            after += placed[glyph].advance;
+        }
+        if after > f64::from(room) {
+            break;
+        }
+        fits = text.len() - index;
+    }
+    fits
+}
+
 /// Draws one line of `text` as a browser lays it out: the face's height (or `line_face`'s, for
 /// text sharing a baseline with other text) centred in a line box `line_height` tall at `top`,
 /// truncated with an ellipsis past `max_width`.
@@ -852,7 +914,39 @@ fn paint_line_pieces(
 
 #[cfg(test)]
 mod tests {
-    use super::fade_strips;
+    use super::{cut_keeping, fade_strips, width};
+    use crate::theme::Face;
+
+    #[test]
+    fn a_name_cut_in_the_middle_keeps_its_own_end_and_as_much_of_its_start_as_fits() {
+        let face = Face::sans(12.0, 500.0);
+        let wide = |parts: &[&str]| parts.iter().map(|part| width(part, face)).sum::<f32>() + 0.5;
+        let name = "root file 059";
+        let kept = name.len() - 3;
+        assert_eq!(cut_keeping(name, face, 200.0, kept), name, "it fits");
+        let roomy = wide(&["root", "…", "059"]);
+        assert_eq!(cut_keeping(name, face, roomy, kept), "root…059");
+        assert_eq!(cut_keeping(name, face, wide(&["…", "059"]), kept), "…059");
+        assert_eq!(cut_keeping(name, face, wide(&["…", "59"]), kept), "…59");
+        // A space before the cut is left out.
+        let long = "root file number 059";
+        let spaced = wide(&["root file ", "…", "059"]);
+        assert_eq!(
+            cut_keeping(long, face, spaced, long.len() - 3),
+            "root file…059"
+        );
+        // Letters of two bytes are kept or cut whole.
+        let crème = "café crème brûlée";
+        let from = crème.find("brûlée").expect("its end");
+        let cut = cut_keeping(crème, face, wide(&["café", "…", "brûlée"]), from);
+        assert_eq!(cut, "café…brûlée");
+        let inside = cut_keeping(crème, face, 30.0, 4);
+        assert_eq!(
+            inside.chars().last(),
+            Some('…'),
+            "a cut inside é cuts the end"
+        );
+    }
 
     #[test]
     fn a_glyph_before_a_fade_is_whole_and_one_past_it_is_not_drawn() {

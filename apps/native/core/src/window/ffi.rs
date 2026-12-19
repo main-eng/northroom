@@ -428,25 +428,32 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
 }
 
 /// Lays out the title bar for a window `width` wide. `titles` holds `count` tab name widths in
-/// the tab font. `update` shows the update button. `pointer` is the pointer position, or null
+/// the tab font, and `shared` as many widths of the start each name shares with another tab's
+/// (`title_bar::own_parts`), negative for a name that shares none. `update` shows the update
+/// button. `pointer` is the pointer position, or null
 /// when off the bar. `window_buttons` says whether the window buttons sit at the bar's left end
 /// (they are hidden in full screen).
 ///
 /// # Safety
-/// `titles` must point to `count` values, or be null when `count` is 0. `pointer` must point
-/// to one point, or be null.
+/// `titles` and `shared` must each point to `count` values, or be null when `count` is 0.
+/// `pointer` must point to one point, or be null.
 #[no_mangle]
 pub unsafe extern "C" fn nr_title_bar_lay_out(
     width: f64,
     titles: *const f64,
+    shared: *const f64,
     count: usize,
     update: bool,
     pointer: *const crate::board::ffi::NrPoint,
     window_buttons: crate::window::title_bar::WindowButtons,
     space: f64,
 ) -> NrTitleBar {
-    // SAFETY: the caller passes `count` values.
-    let titles = unsafe { widths_of(titles, count) };
+    // SAFETY: the caller passes `count` values in each.
+    let (titles, shared) = unsafe { (widths_of(titles, count), widths_of(shared, count)) };
+    let shared: Vec<Option<f64>> = shared
+        .iter()
+        .map(|&width| (width >= 0.0).then_some(width))
+        .collect();
     let (closes, active, active_id) = with_columns(|columns| {
         (
             (0..count)
@@ -463,6 +470,7 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
         bar.lay_out(&crate::window::title_bar::Shown {
             width,
             titles,
+            shared: &shared,
             closes: &closes,
             pointer,
             active,
@@ -475,6 +483,18 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     })
 }
 
+/// How a tab's name shows (`title_bar::Short`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NrShort {
+    /// All of it fits.
+    Whole,
+    /// It fades out over its end.
+    Faded,
+    /// It is cut in the middle, keeping its own part (`title_bar::own_parts`).
+    Cut,
+}
+
 /// One tab from the last title bar layout.
 #[repr(C)]
 pub struct NrTitleBarTab {
@@ -483,10 +503,11 @@ pub struct NrTitleBarTab {
     pub glyph: NrRect,
     /// Where its name starts.
     pub label_x: f64,
-    /// The name does not fit: it is opaque up to `fade_start` and fully faded at `fade_end`.
-    pub fades: bool,
+    /// How the name is shortened (`title_bar::Short`). Faded, it is opaque up to `fade_start`
+    /// and gone at `name_end`; cut, it ends by `name_end`.
+    pub short: NrShort,
     pub fade_start: f64,
-    pub fade_end: f64,
+    pub name_end: f64,
     /// Its cross, drawn over the end of the name on hover (`close_shown`).
     pub close: NrRect,
     pub close_shown: bool,
@@ -500,17 +521,19 @@ pub unsafe extern "C" fn nr_title_bar_tab(index: usize, out: *mut NrTitleBarTab)
         let Some(tab) = bar.layout().tabs.get(index) else {
             return false;
         };
-        let fade = tab.fade.unwrap_or(crate::window::title_bar::Fade {
-            start: 0.0,
-            end: 0.0,
-        });
+        use crate::window::title_bar::{Fade, Short};
+        let (short, fade_start, name_end) = match tab.short {
+            None => (NrShort::Whole, 0.0, 0.0),
+            Some(Short::Faded(Fade { start, end })) => (NrShort::Faded, start, end),
+            Some(Short::Cut { end }) => (NrShort::Cut, 0.0, end),
+        };
         let placed = NrTitleBarTab {
             frame: rect(Some(tab.frame)),
             glyph: rect(Some(tab.glyph)),
             label_x: tab.label_x,
-            fades: tab.fade.is_some(),
-            fade_start: fade.start,
-            fade_end: fade.end,
+            short,
+            fade_start,
+            name_end,
             close: rect(tab.close.map(|close| close.frame)),
             close_shown: tab.close.is_some_and(|close| close.shown),
         };

@@ -13,7 +13,9 @@
 //! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, "+" and the update button
 //! fade their background on hover (`nr_hover_level`). A hovered tab shows its close button over
 //! the end of its title, which fades out before it the way an overlong title fades at the tab's
-//! edge; the core says when and where (`nr_title_bar_tab`).
+//! edge; the core says when and where (`nr_title_bar_tab`). A title that starts as another
+//! tab's does is cut in the middle instead, keeping the part that tells it apart
+//! (`title_bar::own_parts`, `kit::text::cut_keeping`).
 
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
@@ -27,10 +29,11 @@ use kit::core::{c, contains, frame, inset, offset, rect, text, zeroed};
 use kit::draw::{fill, oval, rounded};
 use kit::icons::{self, Glyph};
 use kit::nr::*;
-use kit::text::{draw_fading_line, width};
+use kit::text::{cut_keeping, draw_fading_line, draw_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
 use northroom_core::terminal::activity::Sign;
-use northroom_core::window::title_bar::WindowButtons;
+use northroom_core::window::ffi::NrShort;
+use northroom_core::window::title_bar::{WindowButtons, own_parts};
 use std::ffi::CStr;
 use std::rc::Rc;
 
@@ -41,6 +44,10 @@ struct Bar {
     titles: Vec<String>,
     /// Each title's width in the tab face, measured once the titles are read.
     measured: Vec<f64>,
+    /// Where each title's own part begins, after the start it shares with another tab's
+    /// (`own_parts`), and that start's width in the tab face, -1 for a title that shares none.
+    kept: Vec<Option<usize>>,
+    shared: Vec<f64>,
     glyphs: Vec<Option<Glyph>>,
     /// The agent each tab's terminal runs and its activity (`nr_tab_terminal`).
     terminals: Vec<TabTerminal>,
@@ -68,6 +75,7 @@ impl Bar {
         // With no drive chosen the bar has no tabs but still shows its controls.
         let count = if nr_drive_ready() { nr_tabs_count() } else { 0 };
         let titles: Vec<String> = (0..count).map(|index| text(&nr_tab_title(index))).collect();
+        let kept = own_parts(&titles.iter().map(String::as_str).collect::<Vec<_>>());
         let space = if nr_drive_ready() {
             space_shown()
         } else {
@@ -82,6 +90,14 @@ impl Bar {
                 .iter()
                 .map(|title| f64::from(width(title, title_face())))
                 .collect(),
+            shared: titles
+                .iter()
+                .zip(&kept)
+                .map(|(title, kept)| {
+                    kept.map_or(-1.0, |from| f64::from(width(&title[..from], title_face())))
+                })
+                .collect(),
+            kept,
             titles,
             glyphs: (0..count)
                 .map(|index| icons::named(&text(&nr_tab_glyph(index))))
@@ -471,11 +487,12 @@ fn paint(
         true => WindowButtons::Hidden,
         false => WindowButtons::Shown,
     };
-    // SAFETY: `measured` holds one width per tab, and `pointed` one point or none.
+    // SAFETY: `measured` and `shared` hold one width per tab, and `pointed` one point or none.
     let bar = unsafe {
         nr_title_bar_lay_out(
             f64::from(frame.size.width),
             measured.as_ptr(),
+            read.shared.as_ptr(),
             measured.len(),
             !read.update.is_empty(),
             pointed
@@ -652,8 +669,8 @@ fn paint_ways(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, p
 }
 
 /// Paints tab `index` where the core placed it in `tabs_frame`: its background when active or
-/// hovered, its glyph, its title faded where the core says it doesn't fit, and its close button
-/// over the end of the title when the core shows it.
+/// hovered, its glyph, its title shortened where the core says it doesn't fit, and its close
+/// button over the end of the title when the core shows it.
 fn paint_tab(
     window: &mut Window,
     cx: &mut App,
@@ -685,23 +702,76 @@ fn paint_tab(
         place.at(rect(&placed.glyph)),
         shade,
     );
-    let left = f32::from(place.frame.origin.x);
-    let fade = placed
-        .fades
-        .then_some((left + placed.fade_start as f32)..(left + placed.fade_end as f32));
-    draw_fading_line(
-        window,
-        cx,
-        &read.titles[index],
-        title_face(),
-        shade,
-        left + placed.label_x as f32,
-        f32::from(place.frame.origin.y) + 13.0,
-        16.0,
-        fade,
-    );
+    paint_tab_title(window, cx, read, index, placed, place, shade);
     if placed.close_shown {
         paint_tab_close(window, cx, place, rect(&placed.close));
+    }
+}
+
+/// Paints tab `index`'s title where the core placed it: whole, faded out over its end, or cut
+/// in the middle keeping its own part (`NrShort`).
+fn paint_tab_title(
+    window: &mut Window,
+    cx: &mut App,
+    read: &Bar,
+    index: usize,
+    placed: &NrTitleBarTab,
+    place: &Placed,
+    shade: Hsla,
+) {
+    let left = f32::from(place.frame.origin.x);
+    let x = left + placed.label_x as f32;
+    let top = f32::from(place.frame.origin.y) + 13.0;
+    let title = &read.titles[index];
+    let room = (placed.name_end - placed.label_x) as f32;
+    let fade = (left + placed.fade_start as f32)..(left + placed.name_end as f32);
+    match (placed.short, read.kept[index]) {
+        // The core cuts only a title with an own part (`Bar::shared`).
+        (NrShort::Cut, Some(kept)) => {
+            let cut = cut_keeping(title, title_face(), room, kept);
+            draw_line(
+                window,
+                cx,
+                &cut,
+                title_face(),
+                shade,
+                x,
+                top,
+                16.0,
+                room,
+                None,
+            );
+        }
+        (NrShort::Cut, None) => {
+            draw_line(
+                window,
+                cx,
+                title,
+                title_face(),
+                shade,
+                x,
+                top,
+                16.0,
+                room,
+                None,
+            );
+        }
+        (NrShort::Faded, _) => {
+            draw_fading_line(
+                window,
+                cx,
+                title,
+                title_face(),
+                shade,
+                x,
+                top,
+                16.0,
+                Some(fade),
+            );
+        }
+        (NrShort::Whole, _) => {
+            draw_fading_line(window, cx, title, title_face(), shade, x, top, 16.0, None);
+        }
     }
 }
 

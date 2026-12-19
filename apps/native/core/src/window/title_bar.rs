@@ -67,6 +67,9 @@ pub struct Shown<'a> {
     pub width: f64,
     /// Each tab's name width in the tab font.
     pub titles: &'a [f64],
+    /// How wide, in the tab font, the start is that each tab's name shares with another's, up
+    /// to where its own part begins (`own_parts`); `None` for a name that shares none.
+    pub shared: &'a [Option<f64>],
     /// Whether each tab can close (`Columns::can_close_tab`); its cross shows on hover.
     pub closes: &'a [bool],
     /// The pointer position, while it is over the bar.
@@ -118,10 +121,22 @@ pub struct Tab {
     pub glyph: Frame,
     /// Where its name starts.
     pub label_x: f64,
-    /// Where its name fades when it does not fit; `None` when it all shows.
-    pub fade: Option<Fade>,
+    /// How its name is shortened when it does not fit; `None` when it all shows.
+    pub short: Option<Short>,
     /// Its cross, when it can close.
     pub close: Option<Close>,
+}
+
+/// How a name too long for its tab is shortened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Short {
+    /// It fades out over its end, as a browser fades a long title.
+    Faded(Fade),
+    /// It is cut in the middle so that it ends by `end`, as Finder cuts a long name: as much
+    /// of its start as fits, "…", then its own part (`own_parts`), so "root file 059" reads
+    /// "root…059". A name is cut where the start it shares with another tab's would fill the
+    /// room up to its fade, which would leave every such tab reading the same.
+    Cut { end: f64 },
 }
 
 /// Where a name fades: opaque up to `start`, gone at `end`.
@@ -338,9 +353,11 @@ impl TitleBar {
                 frame: close_frame(frame),
                 shown: pointed,
             });
-            layout
-                .tabs
-                .push(place_tab(frame, shown.titles[index], close));
+            let name = Name {
+                width: shown.titles[index],
+                shared: shown.shared[index],
+            };
+            layout.tabs.push(place_tab(frame, name, close));
             x += width + TAB_GAP;
         }
         layout.plus = Some(button(origin + view + TAB_GAP));
@@ -581,9 +598,18 @@ fn close_frame(tab: Frame) -> Frame {
     }
 }
 
-/// The tab at `frame` with a name `title` wide. The name runs from the glyph to the padding, or
-/// to just before a drawn cross, and fades where it does not fit.
-fn place_tab(frame: Frame, title: f64, close: Option<Close>) -> Tab {
+/// A tab's name as the layout weighs it: its width, and the width of the start it shares with
+/// another tab's name (`Shown::shared`).
+#[derive(Clone, Copy)]
+struct Name {
+    width: f64,
+    shared: Option<f64>,
+}
+
+/// The tab at `frame` with `name`. The name runs from the glyph to the padding, or to just
+/// before a drawn cross, and fades where it does not fit, or is cut in the middle where a fade
+/// would show only the start it shares with another tab's name (`Short`).
+fn place_tab(frame: Frame, name: Name, close: Option<Close>) -> Tab {
     let label_x = frame.x + TAB_LABEL;
     let limit = match close {
         Some(Close {
@@ -601,9 +627,18 @@ fn place_tab(frame: Frame, title: f64, close: Option<Close>) -> Tab {
             height: TAB_GLYPH,
         },
         label_x,
-        fade: fade(label_x, title, limit),
+        short: shortened(label_x, name, limit),
         close,
     }
+}
+
+/// How `name`, starting at `start`, is shortened to end by `limit`; `None` when it fits.
+fn shortened(start: f64, name: Name, limit: f64) -> Option<Short> {
+    let fade = fade(start, name.width, limit)?;
+    Some(match name.shared {
+        Some(shared) if start + shared >= fade.start => Short::Cut { end: limit },
+        Some(_) | None => Short::Faded(fade),
+    })
 }
 
 /// The fade for a name `title` wide from `start` so it is gone at `limit`; `None` when it ends
@@ -617,6 +652,72 @@ fn fade(start: f64, title: f64, limit: f64) -> Option<Fade> {
         start: limit - TITLE_FADE.min(room / 2.0),
         end: limit,
     })
+}
+
+/// Where each of `names` begins to be its own (a byte offset), for a name cut in the middle
+/// (`Short::Cut`): the start of the word it first differs in from the name it shares the
+/// longest start with, a word being a run of letters or of digits, so "root file 051" keeps
+/// "051" and "IMG_0042" keeps "0042". `None` for a name that differs from every other in its
+/// first word, or whose whole is another's start, since its own start then shows what it is.
+pub fn own_parts(names: &[&str]) -> Vec<Option<usize>> {
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by(|&left, &right| names[left].cmp(names[right]));
+    // In that order a name shares its longest start with one beside it.
+    let mut shared = vec![0; names.len()];
+    for pair in order.windows(2) {
+        let alike = shared_start(names[pair[0]], names[pair[1]]);
+        for &name in pair {
+            shared[name] = alike.max(shared[name]);
+        }
+    }
+    names
+        .iter()
+        .zip(shared)
+        .map(|(name, shared)| own_part(name, shared))
+        .collect()
+}
+
+/// How many bytes `left` and `right` start with alike, ending between characters.
+fn shared_start(left: &str, right: &str) -> usize {
+    left.char_indices()
+        .zip(right.chars())
+        .take_while(|((_, one), other)| one == other)
+        .last()
+        .map_or(0, |((at, character), _)| at + character.len_utf8())
+}
+
+/// Where `name`'s own part begins when its first `shared` bytes are another name's too: the
+/// start of the word the first byte after them is in.
+fn own_part(name: &str, shared: usize) -> Option<usize> {
+    let differs = name.get(shared..)?.chars().next()?;
+    let word = WordKind::of(differs);
+    let start = name[..shared]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, character)| word.is_some() && WordKind::of(character) == word)
+        .last()
+        .map_or(shared, |(at, _)| at);
+    (shared > 0 && start > 0).then_some(start)
+}
+
+/// What a word of a name is made of: a word is a run of one kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordKind {
+    Letters,
+    Digits,
+}
+
+impl WordKind {
+    /// The kind of word `character` belongs to; `None` for what stands between words.
+    fn of(character: char) -> Option<Self> {
+        if character.is_numeric() {
+            Some(Self::Digits)
+        } else if character.is_alphabetic() {
+            Some(Self::Letters)
+        } else {
+            None
+        }
+    }
 }
 
 /// Title bar tabs laid out in `available` points with `gap` between them.
@@ -732,10 +833,14 @@ mod tests {
     /// its gap and the 142 before the first tab.
     const WIDTH: f64 = 1216.0;
 
+    /// No name shares its start with another's, for up to 64 tabs.
+    const NONE_SHARED: [Option<f64>; 64] = [None; 64];
+
     fn shown<'a>(titles: &'a [f64], closes: &'a [bool], active: usize) -> Shown<'a> {
         Shown {
             width: WIDTH,
             titles,
+            shared: &NONE_SHARED[..titles.len()],
             closes,
             pointer: None,
             active,
@@ -865,7 +970,7 @@ mod tests {
         assert_eq!(layout.tabs[1].frame.x, 142.0 + 76.0 + 2.0);
         assert_eq!(layout.tabs[1].frame.width, 96.0);
         assert_eq!(layout.tabs[1].label_x, 220.0 + 28.0);
-        assert_eq!(layout.tabs[1].fade, None, "a name that fits shows whole");
+        assert_eq!(layout.tabs[1].short, None, "a name that fits shows whole");
         // The cross sits inside the tab's right edge, over the end of the name, and is not
         // drawn with the pointer elsewhere.
         assert_eq!(
@@ -918,15 +1023,15 @@ mod tests {
         // The name runs from 248 to 308; the cross starts at 293. Nothing of the name is
         // left 2 before it, after a fade of 16.
         assert_eq!(
-            pointed.tabs[1].fade,
-            Some(Fade {
+            pointed.tabs[1].short,
+            Some(Short::Faded(Fade {
                 start: 275.0,
                 end: 291.0
-            })
+            }))
         );
         // The other tab, selected or not, shows no cross and its whole name.
         assert_eq!(pointed.tabs[0].close.map(|close| close.shown), Some(false));
-        assert_eq!(pointed.tabs[0].fade, None);
+        assert_eq!(pointed.tabs[0].short, None);
         let other = bar
             .lay_out(&Shown {
                 pointer: Some((150.0, 20.0)),
@@ -952,7 +1057,7 @@ mod tests {
                 ..shown(&[40.0], &[false], 0)
             })
             .clone();
-        assert_eq!((layout.tabs[0].close, layout.tabs[0].fade), (None, None));
+        assert_eq!((layout.tabs[0].close, layout.tabs[0].short), (None, None));
         assert_eq!(bar.hit(204.0, 20.0), Control::Tab(0));
     }
 
@@ -965,11 +1070,11 @@ mod tests {
             .clone();
         assert_eq!(rested.tabs[0].frame.width, 176.0);
         assert_eq!(
-            rested.tabs[0].fade,
-            Some(Fade {
+            rested.tabs[0].short,
+            Some(Short::Faded(Fade {
                 start: 294.0,
                 end: 310.0
-            })
+            }))
         );
         // On hover it is gone 2 before the cross, which starts at 295.
         let pointed = bar
@@ -979,11 +1084,11 @@ mod tests {
             })
             .clone();
         assert_eq!(
-            pointed.tabs[0].fade,
-            Some(Fade {
+            pointed.tabs[0].short,
+            Some(Short::Faded(Fade {
                 start: 277.0,
                 end: 293.0
-            })
+            }))
         );
     }
 
@@ -995,11 +1100,11 @@ mod tests {
         let mut bar = TitleBar::default();
         let rested = bar.lay_out(&shown(&titles, &closes, 0)).clone();
         assert_eq!(
-            rested.tabs[0].fade,
-            Some(Fade {
+            rested.tabs[0].short,
+            Some(Short::Faded(Fade {
                 start: 184.0,
                 end: 198.0
-            })
+            }))
         );
         let pointed = bar
             .lay_out(&Shown {
@@ -1009,14 +1114,87 @@ mod tests {
             .clone();
         assert_eq!(pointed.tabs[0].frame.width, 64.0);
         assert_eq!(
-            pointed.tabs[0].fade,
-            Some(Fade {
+            pointed.tabs[0].short,
+            Some(Short::Faded(Fade {
                 start: 175.5,
                 end: 181.0
-            })
+            }))
         );
         assert_eq!(bar.hit(190.0, 20.0), Control::Close(0));
         assert_eq!(bar.hit(180.0, 20.0), Control::Tab(0));
+    }
+
+    #[test]
+    fn a_crowded_tab_whose_shared_start_fills_its_room_is_cut_in_the_middle() {
+        // Twenty tabs at their least: a name has 28 from 170, fading from 184.
+        let titles = [176.0; 20];
+        let closes = [true; 20];
+        let mut shared = [Some(60.0); 20];
+        // A start of 10 ends before the fade, which shows what follows it.
+        shared[1] = Some(10.0);
+        shared[2] = None;
+        let mut bar = TitleBar::default();
+        let rested = bar
+            .lay_out(&Shown {
+                shared: &shared,
+                ..shown(&titles, &closes, 0)
+            })
+            .clone();
+        assert_eq!(rested.tabs[0].short, Some(Short::Cut { end: 198.0 }));
+        assert!(matches!(rested.tabs[1].short, Some(Short::Faded(_))));
+        assert!(matches!(rested.tabs[2].short, Some(Short::Faded(_))));
+        // Under the pointer it ends before the cross instead.
+        let pointed = bar
+            .lay_out(&Shown {
+                shared: &shared,
+                pointer: Some((150.0, 20.0)),
+                ..shown(&titles, &closes, 0)
+            })
+            .clone();
+        assert_eq!(pointed.tabs[0].short, Some(Short::Cut { end: 181.0 }));
+        // A name that fits shows whole, whatever it shares.
+        let roomy = bar
+            .lay_out(&Shown {
+                shared: &[Some(30.0), Some(30.0)],
+                ..shown(&[40.0, 40.0], &[true, true], 0)
+            })
+            .clone();
+        assert_eq!(roomy.tabs[0].short, None);
+    }
+
+    #[test]
+    fn a_name_keeps_the_word_it_first_differs_in_from_names_that_start_alike() {
+        let files: Vec<String> = (0..60).map(|n| format!("root file {n:03}")).collect();
+        let mut names: Vec<&str> = files.iter().map(String::as_str).collect();
+        names.extend([
+            "IMG_0042",
+            "IMG_0043",
+            "Notes on cats",
+            "Notes on dogs",
+            "Northroom plan",
+            "file10",
+            "file11",
+            "Terminal",
+            "Terminal",
+            "Space 0",
+            "Space 01",
+            "café crème",
+            "café noir",
+        ]);
+        let kept = own_parts(&names);
+        let own = |at: usize| kept[at].map(|from| &names[at][from..]);
+        assert_eq!(own(0), Some("000"));
+        assert_eq!(own(59), Some("059"));
+        assert_eq!((own(60), own(61)), (Some("0042"), Some("0043")));
+        assert_eq!((own(62), own(63)), (Some("cats"), Some("dogs")));
+        assert_eq!(own(64), None, "differs within its first word");
+        assert_eq!((own(65), own(66)), (Some("10"), Some("11")));
+        assert_eq!((own(67), own(68)), (None, None), "the same name");
+        assert_eq!(own(69), None, "the whole of another's start");
+        assert_eq!(own(70), Some("01"));
+        assert_eq!((own(71), own(72)), (Some("crème"), Some("noir")));
+        assert_eq!(own_parts(&["alone"]), [None]);
+        assert!(own_parts(&[]).is_empty());
     }
 
     #[test]
