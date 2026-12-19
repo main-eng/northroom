@@ -174,8 +174,6 @@ pub fn read(name: &str, text: &str) -> Workbook {
     }
 }
 
-/// The most columns a sheet draws.
-pub const SHOWN_COLUMNS: usize = 200;
 /// Shown in place of a workbook that cannot be read.
 pub const UNREADABLE: &str = "Couldn’t read this workbook. It may be damaged or not an Excel file.";
 /// Shown for a sheet with no rows.
@@ -186,41 +184,41 @@ pub const UNREADABLE_DATABASE: &str =
 pub const EMPTY_DATABASE: &str = "This database has no tables.";
 pub const EMPTY_TABLE: &str = "This table is empty.";
 
-/// A cell as drawn in its row, with the number of columns it spans.
-#[derive(Debug, PartialEq)]
-pub struct ShownCell<'a> {
-    pub cell: &'a Cell,
-    /// How many columns the cell spans. Start-aligned text runs over the empty cells after it;
-    /// anything else takes one.
-    pub span: usize,
+/// The column where the cell that covers `column` of `row` starts. Text at the start of its
+/// column runs over the empty cells after it, so an empty cell is covered by the last text
+/// before it that does; every other cell covers only its own column.
+pub fn covering_start(row: &[Option<Cell>], column: usize) -> usize {
+    let held = &row[..(column + 1).min(row.len())];
+    let Some(at) = held.iter().rposition(Option::is_some) else {
+        return column;
+    };
+    let runs_on = held[at]
+        .as_ref()
+        .is_some_and(|cell| cell.alignment == Alignment::Start);
+    if at == column || runs_on {
+        at
+    } else {
+        column
+    }
 }
 
-/// One row's cells as shown across `columns` columns.
-pub fn shown_row(row: &[Option<Cell>], columns: usize) -> Vec<Option<ShownCell<'_>>> {
-    let at = |column: usize| row.get(column).and_then(Option::as_ref);
-    let mut shown = Vec::with_capacity(columns.min(row.len()));
-    let mut column = 0;
-    while column < columns.min(row.len()) {
-        let Some(cell) = at(column) else {
-            shown.push(None);
-            column += 1;
-            continue;
-        };
-        let mut span = 1;
-        if cell.alignment == Alignment::Start {
-            while column + span < columns && at(column + span).is_none() {
-                span += 1;
-            }
-        }
-        shown.push(Some(ShownCell { cell, span }));
-        shown.extend(
-            (1..span)
-                .map(|_| None)
-                .take(row.len().saturating_sub(column + 1)),
-        );
-        column += span;
+/// How many of a sheet's `columns` the cell at `column` of `row` spans: text at the start of
+/// its column runs over the empty cells after it, to the next cell with something in it or the
+/// sheet's last column, past the row's own end; anything else, an empty cell too, takes one.
+pub fn span(row: &[Option<Cell>], column: usize, columns: usize) -> usize {
+    let runs_on = row
+        .get(column)
+        .and_then(Option::as_ref)
+        .is_some_and(|cell| cell.alignment == Alignment::Start);
+    if !runs_on {
+        return 1;
     }
-    shown
+    let after = row.get(column + 1..).unwrap_or(&[]);
+    let next = after
+        .iter()
+        .position(Option::is_some)
+        .map_or(columns, |empty| column + 1 + empty);
+    next.min(columns).saturating_sub(column).max(1)
 }
 
 /// A column's name: 0 is `A`, 25 is `Z`, 26 is `AA`.
@@ -258,22 +256,20 @@ mod tests {
             text("x", Alignment::Center),
             None,
         ];
-        let spans: Vec<Option<usize>> = shown_row(&row, 7)
-            .iter()
-            .map(|cell| cell.as_ref().map(|cell| cell.span))
-            .collect();
-        assert_eq!(spans, [Some(3), None, None, Some(1), None, Some(1), None]);
-        // A text at the row's end runs on to the last column shown, past the row's own end.
+        let spans: Vec<usize> = (0..7).map(|column| span(&row, column, 7)).collect();
+        assert_eq!(spans, [3, 1, 1, 1, 1, 1, 1]);
+        // A text at the row's end runs on to the sheet's last column, past the row's own end.
         let ending = [None, text("note", Alignment::Start)];
-        let last = shown_row(&ending, 5);
-        assert_eq!(last.len(), 2);
-        assert_eq!(last[1].as_ref().map(|cell| cell.span), Some(4));
-        // Only the columns shown count.
-        assert_eq!(shown_row(&row, 2).len(), 2);
-        assert_eq!(
-            shown_row(&row, 2)[0].as_ref().map(|cell| cell.span),
-            Some(2)
-        );
+        assert_eq!(span(&ending, 1, 5), 4);
+        assert_eq!(span(&ending, 1, 1_000), 999);
+        // The sheet's columns end every run.
+        assert_eq!(span(&row, 0, 2), 2);
+        // The empty cells a text runs over are covered from where it starts; the empty cells
+        // after a number or a centred text, and a filled cell, start their own.
+        let starts: Vec<usize> = (0..9).map(|column| covering_start(&row, column)).collect();
+        assert_eq!(starts, [0, 0, 0, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(covering_start(&ending, 600), 1);
+        assert_eq!(covering_start(&[], 3), 3);
     }
 
     /// Delimited text, with JavaScript's number parsing deciding alignment.

@@ -111,14 +111,6 @@ impl Scroller {
     /// Draws a horizontal scroller's bar along the bottom of `view`. The core places it as a
     /// vertical bar on `view` transposed across its diagonal.
     pub fn paint_bar_across(&self, window: &mut Window, view: Bounds<Pixels>, now: f64) {
-        fn turned(rect: &NrRect) -> NrRect {
-            NrRect {
-                x: rect.y,
-                y: rect.x,
-                width: rect.height,
-                height: rect.width,
-            }
-        }
         // SAFETY: the scroller lives as long as this.
         let mut bar = unsafe { nr_scroller_bar(self.0, turned(&nr_rect(view)), now) };
         bar.track = turned(&bar.track);
@@ -165,6 +157,21 @@ impl Scroller {
         unsafe { nr_scroller_press(self.0, f64::from(at.y), nr_rect(view), now) }
     }
 
+    /// `pointer` for a horizontal scroller, whose bar runs along the bottom of `view`
+    /// (`paint_bar_across`): the core places it as a vertical bar on `view` turned across its
+    /// diagonal, so the point is turned with it.
+    pub fn pointer_across(&mut self, at: Point<Pixels>, view: Bounds<Pixels>, now: f64) -> bool {
+        let (x, y) = (f64::from(at.y), f64::from(at.x));
+        // SAFETY: the scroller lives as long as this.
+        unsafe { nr_scroller_pointer(self.0, x, y, turned(&nr_rect(view)), now) }
+    }
+
+    /// `press` for a horizontal scroller (`pointer_across`).
+    pub fn press_across(&mut self, at: Point<Pixels>, view: Bounds<Pixels>, now: f64) -> bool {
+        // SAFETY: the scroller lives as long as this.
+        unsafe { nr_scroller_press(self.0, f64::from(at.x), turned(&nr_rect(view)), now) }
+    }
+
     /// Releases the knob.
     pub fn release(&mut self, now: f64) -> bool {
         // SAFETY: the scroller lives as long as this.
@@ -174,6 +181,17 @@ impl Scroller {
     pub fn is_held(&self) -> bool {
         // SAFETY: the scroller lives as long as this.
         unsafe { nr_scroller_held(self.0) }
+    }
+}
+
+/// `rect` turned across its diagonal: a horizontal scroller's view as the core places a vertical
+/// one.
+fn turned(rect: &NrRect) -> NrRect {
+    NrRect {
+        x: rect.y,
+        y: rect.x,
+        width: rect.height,
+        height: rect.width,
     }
 }
 

@@ -471,7 +471,8 @@ impl Table {
         }
         self.close_cell(None, window, cx);
         if let Some(grid) = self.grid_frame()
-            && self.down.press(event.position, grid, now())
+            && (self.down.press(event.position, grid, now())
+                || self.across.press_across(event.position, grid, now()))
         {
             cx.notify();
             return;
@@ -488,12 +489,16 @@ impl Table {
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         let now = now();
         if let Some(grid) = self.grid_frame() {
-            if self.down.is_held() {
+            if self.down.is_held() || self.across.is_held() {
                 self.down.pointer(event.position, grid, now);
+                self.across.pointer_across(event.position, grid, now);
                 cx.notify();
                 return;
             }
-            if self.down.pointer(event.position, grid, now) {
+            // Both bars hear the pointer, so each shows its track while the pointer is on it.
+            if self.down.pointer(event.position, grid, now)
+                | self.across.pointer_across(event.position, grid, now)
+            {
                 cx.notify();
             }
         }
@@ -506,7 +511,7 @@ impl Table {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        if self.down.release(now()) {
+        if self.down.release(now()) | self.across.release(now()) {
             cx.notify();
             return;
         }
@@ -554,10 +559,10 @@ impl Table {
             self.down
                 .set_long_extent(shown, placed.grid_height.max(shown));
             self.kept.follow(&mut self.down);
-            self.across.set_extent(
-                f32::from(grid.size.width),
-                (placed.grid_width as f32).max(f32::from(grid.size.width)),
-            );
+            // A sheet of thousands of columns is millions of points wide.
+            let across = f64::from(f32::from(grid.size.width));
+            self.across
+                .set_long_extent(across, placed.grid_width.max(across));
             window.with_content_mask(Some(gpui::ContentMask { bounds: grid }), |window| {
                 self.paint_grid(grid, window, cx);
                 self.paint_chosen(window);
@@ -667,7 +672,10 @@ impl Table {
         let (table, over) = (entity.clone(), hitbox.clone());
         on_bubble(window, move |event: &MouseUpEvent, window, cx| {
             if event.button == MouseButton::Left
-                && (over.is_hovered(window) || table.read(cx).down.is_held())
+                && (over.is_hovered(window) || {
+                    let table = table.read(cx);
+                    table.down.is_held() || table.across.is_held()
+                })
             {
                 table.update(cx, |table, cx| table.mouse_up(event, cx));
             }

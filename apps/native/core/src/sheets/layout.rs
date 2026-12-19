@@ -10,10 +10,11 @@ use crate::board::card::Font;
 use crate::dialog::layout::{Line, Measure, UNBOUNDED};
 use crate::geometry::Rect;
 use crate::sheets::spreadsheet::{
-    shown_row, Alignment, Cell as SheetCell, Sheet, Workbook, COLUMN_MAX_WIDTH, COLUMN_MIN_WIDTH,
-    EMPTY_DATABASE, EMPTY_SHEET, SHOWN_COLUMNS, UNREADABLE, UNREADABLE_DATABASE,
+    covering_start, span, Alignment, Cell as SheetCell, Sheet, Workbook, COLUMN_MAX_WIDTH,
+    COLUMN_MIN_WIDTH, EMPTY_DATABASE, EMPTY_SHEET, UNREADABLE, UNREADABLE_DATABASE,
 };
 use crate::theme::Token;
+use std::ops::Range;
 
 const ROW: f64 = 26.0;
 const NUMBERS: f64 = 52.0;
@@ -103,7 +104,7 @@ pub fn fitting_widths(
 }
 
 /// The rows of a `row_count`-row sheet that the `visible` part of the grid shows.
-pub fn rows_in_view(visible: Rect, row_count: usize) -> std::ops::Range<usize> {
+pub fn rows_in_view(visible: Rect, row_count: usize) -> Range<usize> {
     let first = ((visible.y - ROW) / ROW).trunc().max(0.0) as usize;
     let last = row_count.min((visible.max_y() / ROW).ceil() as usize);
     first..last.max(first)
@@ -118,8 +119,59 @@ pub fn windowed(sheet: &Sheet, first: usize, rows: Vec<Vec<Option<SheetCell>>>) 
     }
 }
 
-fn columns(sheet: &Sheet) -> usize {
-    sheet.column_count.min(SHOWN_COLUMNS)
+/// A sheet's columns placed across its grid: where each one starts, after the row numbers, and
+/// how wide it is. Every column is placed, however many the sheet has; only those in view are
+/// drawn (`in_view`).
+struct Across<'a> {
+    lefts: Vec<f64>,
+    widths: &'a [f64],
+}
+
+impl<'a> Across<'a> {
+    /// The columns of `sheet`, after row numbers `numbers` wide.
+    fn of(sheet: &'a Sheet, numbers: f64) -> Self {
+        let widths = &sheet.column_widths[..sheet.column_count];
+        let lefts = widths
+            .iter()
+            .scan(numbers, |x, width| {
+                let left = *x;
+                *x += width;
+                Some(left)
+            })
+            .collect();
+        Self { lefts, widths }
+    }
+
+    fn count(&self) -> usize {
+        self.widths.len()
+    }
+
+    /// The columns a view from `visible` shows, clear of the row numbers `numbers` wide that
+    /// are pinned at its left.
+    fn in_view(&self, visible: Rect, numbers: f64) -> Range<usize> {
+        let start = visible.x + numbers;
+        let after = self.lefts.partition_point(|left| *left <= start);
+        let first = match after.checked_sub(1) {
+            Some(at) if self.lefts[at] + self.widths[at] > start => at,
+            _ => after,
+        };
+        let end = self.lefts.partition_point(|left| *left < visible.max_x());
+        first..end.max(first)
+    }
+
+    /// The column across `x` in the grid; `None` before the first or past the last.
+    fn at(&self, x: f64) -> Option<usize> {
+        let column = self
+            .lefts
+            .partition_point(|left| *left <= x)
+            .checked_sub(1)?;
+        (x < self.lefts[column] + self.widths[column]).then_some(column)
+    }
+
+    /// Where `columns` reach across the grid: the first one's left and their width together.
+    fn reach(&self, columns: Range<usize>) -> (f64, f64) {
+        (self.lefts[columns.start], self.widths[columns].iter().sum())
+    }
 }
 
 /// The row-number column's width: `NUMBERS`, or wider if the last row's number needs it (a
@@ -203,7 +255,8 @@ pub fn view(
     let tabs = (bar > 0.0).then(|| sheet_tabs(sheets, sheet, hovered, (width, height), measure));
     let (grid_width, grid_height) = open.map_or((NUMBERS, ROW), |open| {
         (
-            numbers_width(open, measure) + open.column_widths[..columns(open)].iter().sum::<f64>(),
+            numbers_width(open, measure)
+                + open.column_widths[..open.column_count].iter().sum::<f64>(),
             (open.row_count + 1) as f64 * ROW,
         )
     });
@@ -350,12 +403,12 @@ fn heading_cell(words: &str, frame: Rect, font: Font, measure: &mut Measure) -> 
 
 /// The cells of `sheet` within `visible` (the shown part of the grid, from its top-left), in
 /// draw order: row cells, then row numbers pinned at the left, then column letters pinned at
-/// the top over them, then the corner.
+/// the top over them, then the corner. Only the rows and columns in view are laid out, so a
+/// sheet of thousands of columns costs what its view shows.
 pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
-    let columns = columns(sheet);
-    let widths = &sheet.column_widths[..columns];
     let numbers = numbers_width(sheet, measure);
-    let lefts = column_lefts(widths, numbers);
+    let across = Across::of(sheet, numbers);
+    let columns = across.in_view(visible, numbers);
     let shown = rows_in_view(visible, sheet.row_count);
     let mut cells = Vec::new();
     for index in shown.clone() {
@@ -366,7 +419,7 @@ pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
             .checked_sub(sheet.first_row)
             .and_then(|held| sheet.rows.get(held))
             .map_or(&[][..], Vec::as_slice);
-        row_cells(row, top, (&lefts, widths), measure, &mut cells);
+        row_cells(row, top, (&across, columns.clone()), measure, &mut cells);
     }
     for index in shown {
         let frame = Rect::new(visible.x, (index + 1) as f64 * ROW, numbers, ROW);
@@ -377,11 +430,12 @@ pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
             measure,
         ));
     }
-    for (column, left) in lefts.iter().enumerate() {
+    for column in columns {
         let name = sheet.column_names.get(column).map_or("", String::as_str);
+        let (left, width) = across.reach(column..column + 1);
         cells.push(heading_cell(
             name,
-            Rect::new(*left, visible.y, widths[column], ROW),
+            Rect::new(left, visible.y, width, ROW),
             HEADING_FONT,
             measure,
         ));
@@ -393,18 +447,6 @@ pub fn grid(sheet: &Sheet, visible: Rect, measure: &mut Measure) -> Vec<Cell> {
         measure,
     ));
     cells
-}
-
-/// Each shown column's left edge in the grid, after the row numbers `numbers` wide.
-fn column_lefts(widths: &[f64], numbers: f64) -> Vec<f64> {
-    widths
-        .iter()
-        .scan(numbers, |x, width| {
-            let left = *x;
-            *x += width;
-            Some(left)
-        })
-        .collect()
 }
 
 /// A cell a person has chosen, placed in the whole grid: its frame, where its text is typed,
@@ -419,14 +461,12 @@ pub struct Chosen {
 
 /// Where the cell at `row`, `column` of `sheet` is; `None` when the sheet shows no such cell.
 pub fn chosen(sheet: &Sheet, row: usize, column: usize, measure: &mut Measure) -> Option<Chosen> {
-    let columns = columns(sheet);
-    if row >= sheet.row_count || column >= columns {
+    if row >= sheet.row_count || column >= sheet.column_count {
         return None;
     }
-    let widths = &sheet.column_widths[..columns];
     let numbers = numbers_width(sheet, measure);
-    let left = column_lefts(widths, numbers)[column];
-    let frame = Rect::new(left, (row + 1) as f64 * ROW, widths[column], ROW);
+    let (left, width) = Across::of(sheet, numbers).reach(column..column + 1);
+    let frame = Rect::new(left, (row + 1) as f64 * ROW, width, ROW);
     Some(Chosen {
         frame,
         words: Rect::new(
@@ -449,18 +489,12 @@ pub fn cell_at(
     y: f64,
     measure: &mut Measure,
 ) -> Option<(usize, usize)> {
-    let columns = columns(sheet);
-    let widths = &sheet.column_widths[..columns];
     let numbers = numbers_width(sheet, measure);
     if x < numbers || y < ROW {
         return None;
     }
     let row = ((visible.y + y) / ROW).trunc() as usize - 1;
-    let across = visible.x + x;
-    let column = column_lefts(widths, numbers)
-        .iter()
-        .zip(widths)
-        .position(|(left, width)| across >= *left && across < left + width)?;
+    let column = Across::of(sheet, numbers).at(visible.x + x)?;
     (row < sheet.row_count).then_some((row, column))
 }
 
@@ -476,7 +510,7 @@ pub enum Toward {
 /// The cell one step `toward` from `row`, `column` in `sheet`, stopping at its edges.
 pub fn stepped(sheet: &Sheet, row: usize, column: usize, toward: Toward) -> (usize, usize) {
     let last_row = sheet.row_count.saturating_sub(1);
-    let last_column = columns(sheet).saturating_sub(1);
+    let last_column = sheet.column_count.saturating_sub(1);
     match toward {
         Toward::Left => (row, column.saturating_sub(1)),
         Toward::Right => (row, (column + 1).min(last_column)),
@@ -501,33 +535,34 @@ pub fn from_view(mut cells: Vec<Cell>, visible: Rect) -> Vec<Cell> {
     cells
 }
 
-/// One row's cells, with its top at `top`, across `columns` (their lefts and widths). A cell
-/// whose text runs over the empty cells after it becomes one cell spanning them.
+/// One row's cells in `shown` of the sheet's columns (`across`), with its top at `top`. A cell
+/// whose text runs over the empty cells after it becomes one cell spanning them, drawn from
+/// where it starts when that is before the first column shown.
 fn row_cells(
     row: &[Option<SheetCell>],
     top: f64,
-    columns: (&[f64], &[f64]),
+    columns: (&Across, Range<usize>),
     measure: &mut Measure,
     cells: &mut Vec<Cell>,
 ) {
-    let (lefts, widths) = columns;
-    let row = shown_row(row, widths.len());
-    let mut column = 0;
-    while column < widths.len() {
-        let cell = row.get(column).and_then(Option::as_ref);
-        let span = cell.map_or(1, |cell| cell.span);
-        let frame = Rect::new(
-            lefts[column],
-            top,
-            widths[column..column + span].iter().sum(),
-            ROW,
-        );
+    let (across, shown) = columns;
+    if shown.is_empty() {
+        return;
+    }
+    let mut column = covering_start(row, shown.start);
+    while column < shown.end {
+        let spanned = span(row, column, across.count());
+        let (left, width) = across.reach(column..column + spanned);
+        let frame = Rect::new(left, top, width, ROW);
         cells.push(Cell {
             frame,
             heading: false,
-            words: cell.map(|shown| cell_words(shown.cell, frame, measure)),
+            words: row
+                .get(column)
+                .and_then(Option::as_ref)
+                .map(|cell| cell_words(cell, frame, measure)),
         });
-        column += span;
+        column += spanned;
     }
 }
 
@@ -823,6 +858,104 @@ mod tests {
         assert_eq!(
             cells.last().map(|cell| cell.frame),
             Some(Rect::new(30.0, 40.0, 52.0, 26.0))
+        );
+    }
+
+    /// A sheet `columns` wide, every column 100 pt, with a row of each column's number and a
+    /// row whose one text runs over every column after its first.
+    fn wide(columns: usize) -> Sheet {
+        let numbered = (0..columns)
+            .map(|column| field(&column.to_string(), Alignment::End))
+            .collect();
+        Sheet {
+            column_count: columns,
+            column_widths: vec![100.0; columns],
+            column_names: (0..columns)
+                .map(crate::sheets::spreadsheet::column_name)
+                .collect(),
+            ..sheet(
+                "Wide",
+                vec![numbered, vec![field("runs on", Alignment::Start)]],
+            )
+        }
+    }
+
+    #[test]
+    fn every_column_of_a_wide_sheet_is_drawn_once_it_scrolls_into_view() {
+        let sheet = wide(1_000);
+        let shown = view(
+            &Table::Sheets(Workbook {
+                sheets: vec![sheet.clone()],
+            }),
+            0,
+            800.0,
+            600.0,
+            None,
+            &mut sevens,
+        );
+        assert_eq!(shown.grid_width, 52.0 + 100_000.0);
+        // Scrolled to column 450 (52 + 45,000 across): the columns in the 400 pt view clear of
+        // the row numbers are 450 to 453, and only theirs are laid out.
+        let visible = Rect::new(45_000.0, 0.0, 452.0, 78.0);
+        let cells = grid(&sheet, visible, &mut sevens);
+        let texts: Vec<String> = cells
+            .iter()
+            .filter(|cell| !cell.heading)
+            .filter_map(|cell| cell.words.clone().map(|line| line.text))
+            .collect();
+        assert_eq!(texts, ["450", "451", "452", "453", "runs on"]);
+        let letters: Vec<String> = cells
+            .iter()
+            .filter(|cell| cell.heading && cell.frame.y == visible.y && cell.frame.x > 45_000.0)
+            .filter_map(|cell| cell.words.clone().map(|line| line.text))
+            .collect();
+        assert_eq!(letters, ["QI", "QJ", "QK", "QL"]);
+        // The text that starts in column A runs on under the view as one cell, drawn from
+        // where it starts.
+        let running = cells
+            .iter()
+            .find(|cell| {
+                cell.words
+                    .as_ref()
+                    .is_some_and(|line| line.text == "runs on")
+            })
+            .expect("the running text");
+        assert_eq!(running.frame, Rect::new(52.0, 52.0, 100_000.0, 26.0));
+        // The last column is reached, chosen, stepped to and found under the pointer.
+        assert_eq!(stepped(&sheet, 0, 998, Toward::Right), (0, 999));
+        assert_eq!(stepped(&sheet, 0, 999, Toward::Right), (0, 999));
+        let last = chosen(&sheet, 0, 999, &mut sevens).expect("the last column");
+        assert_eq!(last.frame, Rect::new(99_952.0, 26.0, 100.0, 26.0));
+        let at_end = Rect::new(99_600.0, 0.0, 452.0, 300.0);
+        assert_eq!(
+            cell_at(&sheet, at_end, 400.0, 30.0, &mut sevens),
+            Some((0, 999))
+        );
+        assert_eq!(cell_at(&sheet, at_end, 460.0, 30.0, &mut sevens), None);
+        assert_eq!(chosen(&sheet, 0, 1_000, &mut sevens), None);
+    }
+
+    #[test]
+    fn a_column_half_under_the_row_numbers_is_drawn_and_one_wholly_under_them_is_not() {
+        let sheet = wide(10);
+        let across = Across::of(&sheet, 52.0);
+        // Scrolled 150 across, the row numbers cover columns A (52–152) and half of B.
+        assert_eq!(
+            across.in_view(Rect::new(150.0, 0.0, 300.0, 50.0), 52.0),
+            1..4
+        );
+        assert_eq!(
+            across.in_view(Rect::new(100.0, 0.0, 250.0, 50.0), 52.0),
+            1..3
+        );
+        assert_eq!(across.in_view(Rect::new(0.0, 0.0, 30.0, 50.0), 52.0), 0..0);
+        assert_eq!(
+            across.in_view(Rect::new(5_000.0, 0.0, 300.0, 50.0), 52.0),
+            10..10
+        );
+        assert_eq!(
+            (across.at(51.0), across.at(52.0), across.at(1_052.0)),
+            (None, Some(0), None)
         );
     }
 
