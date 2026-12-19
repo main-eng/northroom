@@ -3,8 +3,9 @@
 //! `marks` folder, named for the state whose mark it replaces (`working.svg`, `needs-you.svg`,
 //! `finished.svg`, `idle.svg`) or numbered frames of a short animation (`working-1.svg`,
 //! `working-2.svg`, …). They are drawn in one colour, as the app's own are, and a mark keeps its
-//! motion, so what a session is doing still reads whatever the art. A file too large, or not an
-//! SVG, is left out, and the app's own is drawn in its place.
+//! motion, so what a session is doing still reads whatever the art. A file too large, not a plain
+//! file, not an SVG, or one that would draw a picture from another file, is left out, and the
+//! app's own is drawn in its place.
 
 use crate::glyph::{Glyph, MediaGlyph};
 use crate::Relock;
@@ -130,14 +131,40 @@ fn svg_files(folder: &Path) -> impl Iterator<Item = (String, PathBuf)> {
         .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
 }
 
-/// The SVG at `path`, when it is small enough and says it is one.
+/// The SVG at `path`, when it is a plain file, small enough, says it is one, and draws from
+/// nothing but itself.
 fn svg_text(path: &Path) -> Option<Arc<str>> {
-    if std::fs::metadata(path).ok()?.len() > MOST_BYTES {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = String::from_utf8(super::file_at_most(path, MOST_BYTES)?).ok()?;
     let head = &text[..text.floor_char_boundary(SVG_WITHIN)];
-    head.contains("<svg").then(|| Arc::from(text))
+    (head.contains("<svg") && !reaches_outside(&text)).then(|| Arc::from(text))
+}
+
+/// The elements of an SVG that draw a picture from the address they name. The renderer reads the
+/// file at any path named so (usvg's own resolver, which GPUI keeps), however large and wherever
+/// it is, on the thread that draws.
+const PICTURE_ELEMENTS: [&str; 2] = ["image", "feImage"];
+
+/// Whether the SVG `text` would have its renderer read something besides itself: an element that
+/// draws a picture, or an entity, which could make one where no tag shows it. A glyph is drawn in
+/// one colour, so a picture in it is nothing it needs.
+fn reaches_outside(text: &str) -> bool {
+    let declares_entity = text.split("<!").skip(1).any(|declaration| {
+        declaration
+            .get(..6)
+            .is_some_and(|word| word.eq_ignore_ascii_case("ENTITY"))
+    });
+    declares_entity
+        || text.split('<').skip(1).any(|tag| {
+            let name = tag
+                .split(|letter: char| letter.is_whitespace() || letter == '/' || letter == '>')
+                .next()
+                .unwrap_or_default();
+            // A prefix (`svg:image`) names the same element.
+            let element = name.rsplit(':').next().unwrap_or_default();
+            PICTURE_ELEMENTS
+                .iter()
+                .any(|picture| picture.eq_ignore_ascii_case(element))
+        })
 }
 
 #[cfg(test)]
@@ -199,5 +226,72 @@ mod tests {
         assert!(folder_icon.is_none());
         assert!(working.is_empty());
         assert_eq!(finished.len(), 1);
+    }
+
+    #[test]
+    fn an_svg_that_would_read_another_file_is_left_out() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        let open = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:svg=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">";
+        write(
+            folder.path(),
+            ICONS,
+            "folder.svg",
+            &format!("{open}<image href=\"/dev/zero\" width=\"24\" height=\"24\"/></svg>"),
+        );
+        write(
+            folder.path(),
+            MARKS,
+            "working.svg",
+            &format!("{open}<filter id=\"f\"><feImage href=\"/etc/hosts\"/></filter></svg>"),
+        );
+        write(
+            folder.path(),
+            MARKS,
+            "needs-you.svg",
+            &format!("{open}<svg:image\nhref=\"~/big.png\"/></svg>"),
+        );
+        write(
+            folder.path(),
+            MARKS,
+            "idle.svg",
+            &format!(
+                "<!DOCTYPE svg [<!ENTITY i \"&#60;image href='/dev/zero'/&#62;\">]>{open}&i;</svg>"
+            ),
+        );
+        // A word that only begins like one, and a doctype without entities, are fine.
+        write(
+            folder.path(),
+            MARKS,
+            "finished.svg",
+            &format!("<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"svg11.dtd\">{open}<path id=\"imagery\" d=\"M0 0h24\"/></svg>"),
+        );
+        let (folder_icon, working, finished) = shown(folder.path());
+        assert!(folder_icon.is_none(), "an image");
+        assert!(working.is_empty(), "a filter's image");
+        assert!(frames("needs-you").is_empty(), "a prefixed image");
+        assert!(frames("idle").is_empty(), "an entity");
+        assert_eq!(finished.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_what_is_not_a_plain_file_is_not_read() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        write(folder.path(), MARKS, "finished.svg", SVG);
+        std::fs::create_dir_all(folder.path().join(ICONS)).expect("folder");
+        // Its size is nothing, and reading it never ends.
+        std::os::unix::fs::symlink("/dev/zero", folder.path().join(ICONS).join("folder.svg"))
+            .expect("link");
+        std::os::unix::fs::symlink(
+            folder.path().join(MARKS).join("finished.svg"),
+            folder.path().join(MARKS).join("idle.svg"),
+        )
+        .expect("link");
+        let (folder_icon, _, finished) = shown(folder.path());
+        assert!(folder_icon.is_none());
+        assert_eq!(finished.len(), 1);
+        assert_eq!(frames("idle").len(), 1, "a link to a plain file is read");
     }
 }

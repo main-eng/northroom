@@ -861,7 +861,35 @@ impl Settings {
             "dark" => Mode::Dark,
             _ => return false,
         };
-        self.theme_mut(mode).set_field(field, value, mode)
+        let changed = self.theme_mut(mode).set_field(field, value, mode);
+        if changed && field == "preset" && value != self.skin {
+            // A theme picked by name is the person's choice over the skin's: the skin comes off,
+            // or it would be put on again as the file is next read (`settle_skin`).
+            self.skin.clear();
+            self.picture = None;
+            self.awaiting_picture = false;
+        }
+        changed
+    }
+
+    /// Takes the appearance of `read`, the settings file as it is now on disk, where it differs
+    /// from this one. Whether it did.
+    pub fn adopt(&mut self, read: Self) -> bool {
+        let differs = self.theme != read.theme
+            || self.light != read.light
+            || self.dark != read.dark
+            || self.skin != read.skin
+            || self.picture != read.picture;
+        if differs {
+            self.theme = read.theme;
+            self.light = read.light;
+            self.dark = read.dark;
+            self.skin = read.skin;
+            self.picture = read.picture;
+            // A skin put on as the file was read may still wait for its picture's colours.
+            self.awaiting_picture = read.awaiting_picture;
+        }
+        differs
     }
 }
 
@@ -1760,6 +1788,54 @@ mod tests {
             written.get("skin").is_none(),
             "nothing chosen, nothing written"
         );
+    }
+
+    #[test]
+    fn a_theme_picked_by_name_takes_the_skin_off_and_stays_picked_as_the_file_is_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        let mut settings = with_skins(folder.path(), &[("Ink.nrskin", "{}")]);
+        for skin in ["nord", "Ink.nrskin"] {
+            assert!(settings.choose_skin(skin));
+            assert!(settings.act("appearance.dark.preset", "gruvbox"));
+            settings.save().expect("save");
+            let again = Settings::open(&file);
+            assert_eq!(again.dark.preset, "gruvbox", "{skin}");
+            assert_eq!(again.skin, "", "{skin}");
+            assert_eq!(settings.backdrop(Mode::Dark), None, "{skin}");
+        }
+        // Picking the skin's own theme by name leaves it on.
+        assert!(settings.choose_skin("nord"));
+        assert!(settings.act("appearance.dark.preset", "nord"));
+        assert_eq!(settings.skin, "nord");
+    }
+
+    #[test]
+    fn a_picture_skin_an_agent_writes_into_the_file_takes_its_colours_once_its_picture_is_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut current = with_skins(
+            folder.path(),
+            &[("Glow.nrskin", r#"{ "picture": "glow.png" }"#)],
+        );
+        let file = folder.path().join("settings.json");
+        std::fs::write(&file, r#"{ "appearance": { "skin": "Glow.nrskin" } }"#).expect("written");
+        assert!(current.adopt(Settings::read(&file).expect("read")));
+        assert!(!current.adopt(Settings::read(&file).expect("read")), "once");
+        let picture = folder
+            .path()
+            .join(crate::skin::FOLDER)
+            .join("Glow.nrskin")
+            .join("glow.png");
+        let green: Vec<u8> = (0..64).flat_map(|_| [90, 220, 60, 255]).collect();
+        let reading = crate::skin::picture::read(&crate::skin::picture::Pixels {
+            width: 8,
+            height: 8,
+            bgra: &green,
+        })
+        .expect("a reading");
+        crate::skin::keep_reading(&picture, reading.clone());
+        assert!(current.picture_read(&picture));
+        assert_eq!(current.dark.background, reading.dark.background);
     }
 
     #[test]

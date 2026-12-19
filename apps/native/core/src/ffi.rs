@@ -4318,21 +4318,7 @@ fn settings_file_changed(file: &Path) {
             return;
         }
     };
-    let changed = with_appearance(|current| {
-        let differs = current.theme != read.theme
-            || current.light != read.light
-            || current.dark != read.dark
-            || current.skin != read.skin
-            || current.picture != read.picture;
-        if differs {
-            current.theme = read.theme;
-            current.light = read.light.clone();
-            current.dark = read.dark.clone();
-            current.skin = read.skin.clone();
-            current.picture = read.picture;
-        }
-        differs
-    });
+    let changed = with_appearance(|current| current.adopt(read));
     let icons_changed =
         with_columns(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {

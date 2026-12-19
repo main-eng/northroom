@@ -22,6 +22,11 @@ const KNOWN_TAGS: [&[u8; 4]; 63] = [
 const TAG_FOLLOWS: u8 = 63;
 /// WOFF2 header length: signature, counts and lengths, 48 bytes.
 const HEADER_LENGTH: usize = 48;
+/// The most a font's tables may come to once decompressed. A whole family is a few megabytes; a
+/// font from anyone (a skin's, ADR-0027) that says it holds more is refused before its stream is
+/// read, as a stream is read only as far as its tables reach, since a few kilobytes of Brotli
+/// can say gigabytes.
+const MOST_TABLES: usize = 128 * 1024 * 1024;
 
 fn u16_at(data: &[u8], at: usize) -> u16 {
     u16::from_be_bytes([data[at], data[at + 1]])
@@ -88,8 +93,16 @@ pub fn tables(file: &[u8]) -> BTreeMap<[u8; 4], Vec<u8>> {
     let compressed = u32_at(file, 20) as usize;
     let mut at = HEADER_LENGTH;
     let entries: Vec<TableEntry> = (0..count).map(|_| table_entry(file, &mut at)).collect();
+    let holds = entries
+        .iter()
+        .fold(0usize, |sum, entry| sum.saturating_add(entry.length));
+    assert!(
+        holds <= MOST_TABLES,
+        "a WOFF2 font's tables come to at most {MOST_TABLES} bytes"
+    );
     let mut stream = Vec::new();
     brotli_decompressor::Decompressor::new(&file[at..at + compressed], 4096)
+        .take(holds as u64)
         .read_to_end(&mut stream)
         .expect("a WOFF2 font's tables decompress");
     let mut tables = BTreeMap::new();
@@ -165,6 +178,42 @@ mod tests {
         }
         let file = open_type(&tables);
         assert_eq!(u16_at(&file, 4) as usize, tables.len());
+    }
+
+    /// A WOFF2 file of one table, `post`, whose directory says it is `length` bytes, over the
+    /// Brotli `stream`.
+    fn one_table(length: &[u8], stream: &[u8]) -> Vec<u8> {
+        let mut file = vec![0u8; HEADER_LENGTH];
+        file[0..4].copy_from_slice(b"wOF2");
+        file[12..14].copy_from_slice(&1u16.to_be_bytes());
+        file[20..24].copy_from_slice(&(stream.len() as u32).to_be_bytes());
+        // `post` by its index, untransformed.
+        file.push(7);
+        file.extend_from_slice(length);
+        file.extend_from_slice(stream);
+        file
+    }
+
+    /// A thousand zeros in Brotli, and more to come that never does: a stream cut short.
+    const THOUSAND_ZEROS_THEN_CUT: [u8; 12] = [
+        0x8b, 0xf3, 0x01, 0xf8, 0x27, 0x00, 0xa2, 0xb1, 0x40, 0x20, 0xb4, 0x01,
+    ];
+
+    #[test]
+    fn a_stream_is_read_only_as_far_as_its_tables_reach() {
+        // 1000 as a UIntBase128.
+        let read = tables(&one_table(&[0x87, 0x68], &THOUSAND_ZEROS_THEN_CUT));
+        assert_eq!(read[b"post"], vec![0u8; 1000]);
+    }
+
+    #[test]
+    #[should_panic(expected = "tables come to at most")]
+    fn a_font_that_says_its_tables_are_too_large_is_refused_unread() {
+        // 2^32 - 1 as a UIntBase128.
+        tables(&one_table(
+            &[0x8f, 0xff, 0xff, 0xff, 0x7f],
+            &THOUSAND_ZEROS_THEN_CUT,
+        ));
     }
 
     /// Summary sums of a face's outlines, read back from its rebuilt `glyf` and `loca`.

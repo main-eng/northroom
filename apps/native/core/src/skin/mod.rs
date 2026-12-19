@@ -32,6 +32,27 @@ pub const EXTENSION: &str = "nrskin";
 pub const FILE: &str = "skin.json";
 /// How much of a skin's picture shows when neither the skin nor the person says, 0 to 100.
 pub const STRENGTH: f64 = 45.0;
+/// A `skin.json` larger than this is left out: its colours and names take a few hundred bytes.
+const MOST_DESCRIBED: u64 = 1024 * 1024;
+
+/// The bytes of the file at `path`, when it is a plain file of at most `most` bytes. A skin is a
+/// folder from anyone, and an archive keeps links: one in it to a device, a pipe or a file still
+/// growing is not read, since reading it would never end, or would fill the memory, on the thread
+/// that asked.
+pub(crate) fn file_at_most(path: &Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let found = std::fs::metadata(path).ok()?;
+    if !found.is_file() || found.len() > most {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(most + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
+}
 
 /// One mode's colours as a skin names them, each `#RRGGBB`; empty ones are left to the picture
 /// and to Northroom.
@@ -209,8 +230,7 @@ pub fn read(path: &Path) -> Option<Skin> {
     if path.extension()? != EXTENSION || !path.is_dir() {
         return None;
     }
-    let described: Described = std::fs::read(path.join(FILE))
-        .ok()
+    let described: Described = file_at_most(&path.join(FILE), MOST_DESCRIBED)
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default();
     let name = match described.name.trim() {

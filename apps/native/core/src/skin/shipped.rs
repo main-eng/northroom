@@ -96,6 +96,11 @@ pub fn skin(skins: &Path, id: &str) -> Option<Skin> {
 const COMPARED: usize = 64 * 1024;
 
 fn write_if_changed(at: &PathBuf, bytes: &[u8]) -> Option<()> {
+    // A link where a shipped file goes is taken away, not written through: writing through it
+    // would change whatever file it points at.
+    if std::fs::symlink_metadata(at).is_ok_and(|found| found.file_type().is_symlink()) {
+        std::fs::remove_file(at).ok()?;
+    }
     let kept = if bytes.len() <= COMPARED {
         std::fs::read(at).is_ok_and(|kept| kept == bytes)
     } else {
@@ -137,5 +142,25 @@ mod tests {
             assert!(each.picture().is_some_and(|path| path.exists()), "{id}");
             assert!(!super::super::art::STATES.is_empty());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_a_shipped_file_goes_is_replaced_and_what_it_points_at_left_alone() {
+        let skins = tempfile::tempdir().expect("folder");
+        let elsewhere = skins.path().join("notes.txt");
+        std::fs::write(&elsewhere, "the person's own").expect("written");
+        let folder = skins.path().join(FOLDER).join("Sakura Dusk.nrskin");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let described = folder.join(super::super::FILE);
+        std::os::unix::fs::symlink(&elsewhere, &described).expect("link");
+        let dusk = skin(skins.path(), "sakura-dusk").expect("Sakura Dusk");
+        assert_eq!(dusk.name, "Sakura Dusk");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).expect("kept"),
+            "the person's own"
+        );
+        let found = std::fs::symlink_metadata(&described).expect("written");
+        assert!(found.file_type().is_file());
     }
 }

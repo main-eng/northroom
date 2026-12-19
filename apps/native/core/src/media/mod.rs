@@ -139,9 +139,14 @@ impl<T: Clone> PerFile<T> {
         }
     }
 
-    /// `read` applied to `path`, once per version of the file; `None` if it can't be read.
+    /// `read` applied to `path`, once per version of the file; `None` if it can't be read, or is
+    /// not a plain file. A path in what an agent wrote is probed as the conversation is laid out
+    /// (`picture_size_once`), and opening a pipe waits for a writer that may never come.
     fn get(&self, path: &std::path::Path, read: impl FnOnce() -> T) -> Option<T> {
         let stat = std::fs::metadata(path).ok()?;
+        if !stat.is_file() {
+            return None;
+        }
         let stamp = (stat.len(), stat.modified().ok()?);
         let lock = || self.known.relock();
         if let Some((length, modified, value)) = lock().get(path) {
@@ -403,6 +408,22 @@ mod picture_tests {
         std::fs::write(path("not.png"), b"x").expect("file");
         assert_eq!(picture_dimensions(&path("not.png")), None);
         assert_eq!(picture_dimensions(&path("gone.png")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_a_folder_named_as_a_picture_is_not_opened() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = tempfile::tempdir().expect("folder");
+        let pipe = folder.path().join("waits.png");
+        let named = std::ffi::CString::new(pipe.as_os_str().as_bytes()).expect("a path");
+        // SAFETY: `named` is a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+        // On Linux, opening it waits for a writer that never comes.
+        assert_eq!(picture_size_once(&pipe), None);
+        let inside = folder.path().join("folder.png");
+        std::fs::create_dir(&inside).expect("folder");
+        assert_eq!(picture_size_once(&inside), None);
     }
 
     #[test]

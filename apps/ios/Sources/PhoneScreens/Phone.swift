@@ -284,6 +284,8 @@ public final class Phone {
         screen = nil
         conversations = [:]
         unread = []
+        // The next computer says its own skin, or the phone keeps the system's colours.
+        looks = nil
     }
 
     private func drop() async {

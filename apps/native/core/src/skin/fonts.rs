@@ -34,9 +34,7 @@ pub fn at_start() -> AtStart {
     };
     let read = |path: Option<PathBuf>| {
         let path = path?;
-        let bytes = (std::fs::metadata(&path).ok()?.len() <= MOST_BYTES)
-            .then(|| std::fs::read(&path).ok())
-            .flatten()?;
+        let bytes = super::file_at_most(&path, MOST_BYTES)?;
         Some(Named { path, bytes })
     };
     AtStart {
