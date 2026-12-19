@@ -28,9 +28,9 @@ pub struct Session {
     /// The session on another computer it shows, in place of a shell of this one's.
     #[serde(default)]
     pub far: Option<Elsewhere>,
-    /// What it is called until it reports a task or an agent runs in it (`sessions::name_of`):
-    /// the terminal word for a session of this computer, and for one of another computer its
-    /// name there with that computer's.
+    /// What it is called until it reports a task, an agent runs in it or, for a plain shell,
+    /// its program or folder names it (`sessions::name_of`): the terminal word for a session of
+    /// this computer, and for one of another computer its name there with that computer's.
     pub title: String,
 }
 

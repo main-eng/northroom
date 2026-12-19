@@ -163,6 +163,8 @@ struct Shared {
     followers: Mutex<engine::Followers>,
     /// What the program reports about itself, read from its output as it comes.
     signals: Mutex<crate::terminal::activity::Signals>,
+    /// The program the person started in the foreground, by its name (`Terminal::program`).
+    program: Mutex<crate::terminal::agent::Program>,
     /// The folders the session's programs work in now, the foreground one's first: where a
     /// path in its output is looked for (`Terminal::path_at`).
     folders: Mutex<Vec<std::path::PathBuf>>,
@@ -222,6 +224,7 @@ impl Shared {
             runs,
             followers: Mutex::new(engine::Followers::default()),
             signals: Mutex::new(crate::terminal::activity::Signals::default()),
+            program: Mutex::new(crate::terminal::agent::Program::default()),
             folders: Mutex::new(Vec::new()),
         }
     }
@@ -360,6 +363,8 @@ impl Shared {
 
     /// Records what holds the terminal's foreground: `agent` when the agent changed (`Some(None)`
     /// Notes the folders the program in the `foreground` and the `shell` work in now.
+    /// And the program, by its name: a plain shell is named by it, else by its own folder
+    /// (`sessions::name_of`), so a change to either redraws its row and tab.
     #[cfg(unix)]
     fn works_in(&self, foreground: Option<i32>, shell: i32) {
         let folders: Vec<std::path::PathBuf> = foreground
@@ -368,7 +373,18 @@ impl Shared {
             .filter_map(crate::terminal::agent::folder_of)
             .map(Into::into)
             .collect();
+        // The shell's own folder is the last.
+        let moved = self.folders.relock().last() != folders.last();
         *self.folders.relock() = folders;
+        let program = foreground.filter(|group| *group != shell);
+        let ran = self.program.relock().look(
+            program,
+            Instant::now(),
+            crate::terminal::agent::arguments_of,
+        );
+        if moved || ran {
+            crate::notify_changed();
+        }
     }
 
     /// for none now), how it was `launched`, and whether something the person started holds it
@@ -718,6 +734,23 @@ impl Terminal {
     /// The program's last title, for the sessions list; empty until it sets one.
     pub fn title(&self) -> String {
         self.shared.state.relock().session.title.clone()
+    }
+
+    /// The program the person started in the foreground, by the name it was started under
+    /// (`agent::Program`). `None` at the shell's prompt, and on Windows, where ConPTY exposes
+    /// no foreground program.
+    pub fn program(&self) -> Option<String> {
+        self.shared.program.relock().name().map(str::to_owned)
+    }
+
+    /// The folder the session's shell works in now, else the one it started in. `None` for a
+    /// session on another computer.
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        let now = self.shared.folders.relock().last().cloned();
+        now.or_else(|| match &self.shared.runs {
+            Runs::Here(launch, _) => Some(launch.cwd.clone()),
+            Runs::There(_) => None,
+        })
     }
 
     /// What the program asks the person, in `language` (`activity::Asked::words`). `None`
@@ -1131,6 +1164,36 @@ mod tests {
         baseline: 22.0,
         stroke: 2.0,
     };
+
+    /// A shell is named by the program the person started in it, else by its own folder
+    /// (`sessions::name_of`): both are noted as the foreground is looked at.
+    #[cfg(unix)]
+    #[test]
+    fn the_foreground_program_and_the_shells_folder_are_noted() {
+        use std::os::unix::process::CommandExt;
+        let shared = Shared::for_tests();
+        let shell = i32::try_from(std::process::id()).expect("a process id");
+        let here = std::env::current_dir().expect("the tests' folder");
+        shared.works_in(Some(shell), shell);
+        assert_eq!(shared.program.relock().name(), None, "at the prompt");
+        assert_eq!(shared.folders.relock().last(), Some(&here));
+        let mut sleeping = std::process::Command::new("sleep")
+            .arg("30")
+            .process_group(0)
+            .spawn()
+            .expect("sleep");
+        let group = i32::try_from(sleeping.id()).expect("a process id");
+        shared.works_in(Some(group), shell);
+        let named = shared.program.relock().name().map(str::to_owned);
+        sleeping.kill().expect("stopped");
+        sleeping.wait().expect("ended");
+        assert_eq!(named.as_deref(), Some("sleep"));
+        assert_eq!(
+            shared.folders.relock().last(),
+            Some(&here),
+            "the shell's own"
+        );
+    }
 
     #[test]
     fn the_grid_fills_the_view_in_whole_cells() {

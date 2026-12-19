@@ -23,7 +23,8 @@ pub struct Running {
     /// The terminal file's id in the drive.
     pub id: String,
     /// What the session is called until it reports a task (`name_of`): its terminal file's
-    /// name when the person gave it one, else its agent's, else the terminal word.
+    /// name when the person gave it one, else its agent's, else for a plain shell the program
+    /// running in it or the folder it works in.
     pub name: String,
     /// The file's folder path joined with " / ", or the drive's name for a file at the top of the
     /// drive.
@@ -126,15 +127,35 @@ pub fn is_new_name(name: &str, label: &str) -> bool {
             })
 }
 
+/// What a plain shell shows of itself, for its name (`name_of`): the program the person
+/// started in it (`Terminal::program`), and the name of the folder it works in
+/// (`Terminal::folder`, `folder_name`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Shell<'a> {
+    pub program: Option<&'a str>,
+    pub folder: Option<&'a str>,
+}
+
 /// What a session is called until it reports a task (`Running::name`): the name the person
 /// gave its terminal file `title`; under the name a new session gave it (`is_new_name` of
-/// `label`), its `agent`'s name, or that name for a shell with no agent.
-pub fn name_of(title: &str, agent: &str, label: &str) -> String {
-    if !agent.is_empty() && is_new_name(title, label) {
-        agent.to_owned()
-    } else {
-        title.to_owned()
+/// `label`), its `agent`'s name, or for a plain shell the program running in it, else the
+/// folder it works in, as a terminal's tab names its shell, else that name. Forty shells
+/// called "Terminal" could not be told apart (`Northroom/Plans/2026-12-17-many-items.html`).
+pub fn name_of(title: &str, agent: &str, label: &str, shell: Shell<'_>) -> String {
+    if !is_new_name(title, label) {
+        return title.to_owned();
     }
+    let plain = shell.program.or(shell.folder).unwrap_or(title);
+    if agent.is_empty() { plain } else { agent }.to_owned()
+}
+
+/// The name a folder is shown by: its own, or its whole path where it has none ("/").
+pub fn folder_name(folder: &std::path::Path) -> String {
+    folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// What joins the folder names of `Running::folder`.
@@ -470,13 +491,42 @@ mod tests {
     fn a_session_no_one_named_is_called_by_its_agent() {
         assert!(is_new_name("Terminal", "Terminal") && is_new_name("Terminal 12", "Terminal"));
         assert!(!is_new_name("Terminal two", "Terminal") && !is_new_name("Terminals", "Terminal"));
+        let shell = Shell {
+            program: Some("npm"),
+            folder: Some("Space 02"),
+        };
         assert_eq!(
-            name_of("Terminal 2", "Claude Code", "Terminal"),
+            name_of("Terminal 2", "Claude Code", "Terminal", shell),
             "Claude Code"
         );
-        // A shell with no agent keeps the terminal word, and a name a person gave is kept.
-        assert_eq!(name_of("Terminal 2", "", "Terminal"), "Terminal 2");
-        assert_eq!(name_of("Outreach", "Claude Code", "Terminal"), "Outreach");
+        // A name a person gave is kept, whatever runs there.
+        assert_eq!(
+            name_of("Outreach", "Claude Code", "Terminal", shell),
+            "Outreach"
+        );
+        assert_eq!(name_of("Outreach", "", "Terminal", shell), "Outreach");
+    }
+
+    #[test]
+    fn a_plain_shell_is_called_by_its_program_else_its_folder() {
+        let at_prompt = Shell {
+            program: None,
+            folder: Some("Space 02"),
+        };
+        assert_eq!(name_of("Terminal", "", "Terminal", at_prompt), "Space 02");
+        let running = Shell {
+            program: Some("npm"),
+            ..at_prompt
+        };
+        assert_eq!(name_of("Terminal 3", "", "Terminal", running), "npm");
+        // Knowing neither, as for a session of another computer, it keeps the terminal word.
+        let unknown = Shell::default();
+        assert_eq!(name_of("Terminal 2", "", "Terminal", unknown), "Terminal 2");
+        assert_eq!(
+            folder_name(std::path::Path::new("/drive/Space 02")),
+            "Space 02"
+        );
+        assert_eq!(folder_name(std::path::Path::new("/")), "/");
     }
 
     #[test]

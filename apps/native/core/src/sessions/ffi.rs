@@ -25,6 +25,20 @@ struct State {
     agent: &'static str,
     /// What it asks the person (`Terminal::question`), or empty.
     question: String,
+    /// The program the person started in it (`Terminal::program`), and the name of the folder
+    /// its shell works in (`Terminal::folder`): what a plain shell is called by.
+    program: Option<String>,
+    folder: Option<String>,
+}
+
+impl State {
+    /// What it shows of itself as a plain shell (`sessions::name_of`).
+    fn shell(&self) -> sessions::Shell<'_> {
+        sessions::Shell {
+            program: self.program.as_deref(),
+            folder: self.folder.as_deref(),
+        }
+    }
 }
 
 /// Every session `listed` keeps.
@@ -46,6 +60,8 @@ fn session_states(listed: Listed) -> Vec<State> {
                 title: session.title(),
                 agent: session.agent().map_or("", |agent| agent.label()),
                 question: session.question(language).unwrap_or_default(),
+                program: session.program(),
+                folder: session.folder().as_deref().map(sessions::folder_name),
             })
         })
         .collect()
@@ -83,9 +99,10 @@ fn placed_session(columns: &mut Columns, state: State) -> Option<Running> {
         .location_at(&open.folder)
         .unwrap_or(crate::workspace::Location::ROOT);
     let folders = workspace.path(&inside).ok()?;
+    let name = sessions::name_of(&open.title, state.agent, new_session_name(), state.shell());
     Some(Running {
         id: state.id,
-        name: sessions::name_of(&open.title, state.agent, new_session_name()),
+        name,
         folder: folder_words(&folders),
         doing: sessions::doing_of(&state.title),
         agent: state.agent.to_owned(),
@@ -270,17 +287,23 @@ const TAB_TASK_CHARACTERS: usize = 32;
 /// What the session of terminal file `id` is called (`sessions::heading_of`), shortened for a
 /// tab, or `None` when nothing runs there. `title` is the terminal file's own name.
 pub fn tab_name(id: &str, title: &str) -> Option<String> {
-    let (doing, agent) = {
+    let (doing, agent, program, folder) = {
         let running = crate::app().sessions.relock();
         let session = running.get(id)?;
         (
             session.title(),
             session.agent().map_or("", |agent| agent.label()),
+            session.program(),
+            session.folder().as_deref().map(sessions::folder_name),
         )
+    };
+    let shell = sessions::Shell {
+        program: program.as_deref(),
+        folder: folder.as_deref(),
     };
     let session = Running {
         id: id.to_owned(),
-        name: sessions::name_of(title, agent, new_session_name()),
+        name: sessions::name_of(title, agent, new_session_name(), shell),
         folder: String::new(),
         doing: sessions::doing_of(&doing),
         agent: agent.to_owned(),

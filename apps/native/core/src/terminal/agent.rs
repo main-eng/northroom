@@ -218,6 +218,53 @@ impl Watch {
     }
 }
 
+/// The program the person started in a terminal, by the name it was started under, while it
+/// holds the foreground: what a plain shell is named by meanwhile (`sessions::name_of`).
+#[derive(Debug, Default)]
+pub struct Program {
+    /// The process group in the foreground, and when it took it.
+    seen: Option<(i32, Instant)>,
+    name: Option<String>,
+}
+
+impl Program {
+    /// Takes the process group in the foreground at `now`, `None` while the shell has it. A
+    /// program's arguments (`arguments_of`) are read as it takes the foreground, and again until
+    /// it has had `SETTLE` to exec, since a fork shows its shell's arguments until then. Returns
+    /// whether its name changed.
+    pub fn look(
+        &mut self,
+        group: Option<i32>,
+        now: Instant,
+        arguments_of: impl Fn(i32) -> Option<Vec<String>>,
+    ) -> bool {
+        let Some(group) = group else {
+            self.seen = None;
+            return self.name.take().is_some();
+        };
+        let since = match self.seen {
+            Some((seen, since)) if seen == group => since,
+            Some(_) | None => now,
+        };
+        self.seen = Some((group, since));
+        if self.name.is_some() && now.duration_since(since) > SETTLE {
+            return false;
+        }
+        let name = arguments_of(group)
+            .as_deref()
+            .and_then(started_name)
+            .map(str::to_owned);
+        let changed = name != self.name;
+        self.name = name;
+        changed
+    }
+
+    /// The program's name, `None` while the shell has the foreground or none could be read.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
 /// The process group in the foreground of the terminal whose app side is `terminal`.
 #[cfg(unix)]
 pub fn foreground_group(terminal: std::os::fd::RawFd) -> Option<i32> {
@@ -344,6 +391,35 @@ mod tests {
 
     fn words(arguments: &[&str]) -> Vec<String> {
         arguments.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_program_is_named_once_it_has_execed_and_forgotten_at_the_prompt() {
+        let start = Instant::now();
+        let later = |millis| start + Duration::from_millis(millis);
+        let mut program = Program::default();
+        // Just forked, it still shows its shell's arguments; once it has exec'd, its own.
+        let fork = |_| Some(words(&["-zsh"]));
+        assert!(program.look(Some(7), start, fork));
+        assert_eq!(program.name(), Some("-zsh"));
+        let execed = |_| Some(words(&["/usr/bin/vim", "notes.md"]));
+        assert!(program.look(Some(7), later(100), execed));
+        assert_eq!(program.name(), Some("vim"));
+        // Settled, its arguments are no longer read.
+        let unread = |_| -> Option<Vec<String>> { panic!("read after it settled") };
+        assert!(!program.look(Some(7), later(2_500), unread));
+        // A script is named by the script an interpreter runs.
+        let npm = |_| Some(words(&["node", "/opt/homebrew/bin/npm", "run", "dev"]));
+        assert!(program.look(Some(9), later(3_000), npm));
+        assert_eq!(program.name(), Some("npm"));
+        // Back at the prompt there is none.
+        assert!(program.look(None, later(4_000), unread));
+        assert_eq!(program.name(), None);
+        assert!(!program.look(None, later(5_000), unread));
+        // One whose arguments can't be read is asked again.
+        let hidden = |_| None;
+        assert!(!program.look(Some(11), later(6_000), hidden));
+        assert!(program.look(Some(11), later(9_000), execed));
     }
 
     #[test]
