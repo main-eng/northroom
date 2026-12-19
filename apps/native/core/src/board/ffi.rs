@@ -139,6 +139,10 @@ pub enum NrMarkKind {
     /// A picture the core keeps (not a drive file) at path `text`, at most `pixels` on a side,
     /// covering `frame` about its middle.
     PictureAt,
+    /// A film at path `text` (not a drive file), played muted and over again, each frame at
+    /// most `pixels` on a side, covering `frame` about its middle, corners rounded `radius`; its
+    /// first frame until it plays (`board::card::Mark::FilmAt`).
+    FilmAt,
     /// The logo of the terminal program named `text` in `frame`, in its own colours.
     Logo,
     /// The outline of `frame` in `color` at `opacity`, `stroke` wide about its edge, corners
@@ -435,6 +439,19 @@ fn nr_mark(mark: &Mark, runs: &[NrCardRun]) -> NrCardMark {
             radius,
         } => NrCardMark {
             kind: NrMarkKind::PictureAt,
+            frame: rect(*frame),
+            text: NrText::borrowing(path),
+            pixels: *pixels,
+            radius: *radius,
+            ..blank
+        },
+        Mark::FilmAt {
+            frame,
+            path,
+            pixels,
+            radius,
+        } => NrCardMark {
+            kind: NrMarkKind::FilmAt,
             frame: rect(*frame),
             text: NrText::borrowing(path),
             pixels: *pixels,

@@ -16,7 +16,7 @@ use super::find;
 use super::layout::{
     attached_row, column, latest_button, lay_out, tray, tray_agent_at, tray_lines,
 };
-use super::layout::{working_line, Attached, OnTray, Opened, TRAY_LINGERS};
+use super::layout::{working_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
 use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
@@ -159,6 +159,12 @@ pub(super) struct OnScreen {
     tray_frame: Option<Frame>,
     tray_lent: Option<Lent>,
     tray_presses: Vec<(Frame, OnTray)>,
+    /// The part that would wait on the person as a receipt, as last shown: the last, while
+    /// it is what the agent said, its turn is over and it asks nothing (`waiting`).
+    waits: Option<usize>,
+    /// How many parts the conversation had when the person approved the receipt that ended
+    /// it: its buttons are gone until the approval is read back.
+    judged: Option<usize>,
 }
 
 /// The tray over a message box as it shows: its marks, drawn from the column's left edge and
@@ -204,6 +210,8 @@ impl OnScreen {
             tray_frame: None,
             tray_lent: None,
             tray_presses: Vec::new(),
+            waits: None,
+            judged: None,
         }
     }
 
@@ -240,11 +248,11 @@ impl OnScreen {
     /// moment.
     pub fn copied(&self) -> Option<String> {
         let language = interface_language();
-        let (across, asked) = (self.across, self.asked_step());
+        let (across, asked, waits) = (self.across, self.asked_step(), self.waits);
         let reading = unless_read(self.reading.as_ref()?)?;
         let log = reading.log();
         let copied = self.view.copied(log.parts(), &mut |at, part, unfolded| {
-            let opened = opened(log, at, unfolded, asked);
+            let opened = opened(log, at, unfolded, (asked, waits));
             lay_out(part, &opened, across, language, &mut typeset::measure)
         });
         (!copied.is_empty()).then_some(copied)
@@ -289,7 +297,7 @@ impl OnScreen {
             return false;
         };
         let language = interface_language();
-        let (across, asked) = (self.across, self.asked_step());
+        let (across, asked, waits) = (self.across, self.asked_step(), self.waits);
         let reading = self.reading.clone();
         let Some(reading) = reading.as_ref().and_then(unless_read) else {
             return false;
@@ -298,7 +306,7 @@ impl OnScreen {
         let parts = log.parts();
         let view = &self.view;
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
-            let opened = opened(log, at, unfolded, asked);
+            let opened = opened(log, at, unfolded, (asked, waits));
             lay_out(part, &opened, across, language, &mut typeset::measure)
         };
         let found = find::next(parts, &query, (from, older), &mut |at| {
@@ -506,6 +514,7 @@ impl OnScreen {
         self.view = View::led(LEAD);
         self.unplaced = true;
         self.lent.clear();
+        (self.waits, self.judged) = (None, None);
     }
 
     /// Takes in that the parts at `changed` are other than when they were laid out, which
@@ -661,6 +670,7 @@ impl OnScreen {
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.scrolls_in = height - under;
         if let Some(reading) = &reading {
+            self.wait_on(reading.log().parts(), working);
             if !reading.log().parts().is_empty() {
                 self.lay_out(reading, (across, self.scrolls_in), wanted);
             }
@@ -746,16 +756,81 @@ impl OnScreen {
         self.tray_open = !self.tray_open;
     }
 
+    // MARK: A receipt that waits on the person
+
+    /// Takes in which part of `parts` waits on the person as a receipt would (`waiting`) while
+    /// the agent is `working` or not. The part that did and the one that does are laid out
+    /// again: the buttons that judge a receipt come and go with it.
+    fn wait_on(&mut self, parts: &[Part], working: bool) {
+        let waits = self.waiting(parts, working);
+        if waits != self.waits {
+            for part in [self.waits, waits].into_iter().flatten() {
+                self.view.forget(part);
+            }
+            self.waits = waits;
+        }
+    }
+
+    /// The part of `parts` that waits on the person as a receipt would: the last, while it is
+    /// what the agent said, its turn is over (it is not `working`), it asks nothing, and the
+    /// person has not approved it. What it said is a receipt when it holds pictures or films
+    /// (`layout::pieces`), which the layout finds.
+    fn waiting(&self, parts: &[Part], working: bool) -> Option<usize> {
+        let last = parts.len().checked_sub(1)?;
+        let said = matches!(parts[last], Part::Said { .. });
+        let judged = self.judged == Some(parts.len());
+        (said && !working && self.live.asks.is_empty() && !judged).then_some(last)
+    }
+
+    /// The buttons under the receipt that waits on the person, from the column's left edge and
+    /// the view's top, while all of them are in view as last shown.
+    fn verdict_in_view(&self) -> Option<Verdict> {
+        let part = self.waits?;
+        let verdict = self.view.laid(part)?.verdict?;
+        let at = self.view.shown().parts.iter().find(|at| at.part == part)?;
+        let down = |square: Frame| Frame {
+            y: square.y + at.top,
+            ..square
+        };
+        let (approve, send_back) = (down(verdict.approve), down(verdict.send_back));
+        let shows = approve.y >= 0.0 && approve.y + approve.height <= self.scrolls_in;
+        shows.then_some(Verdict { approve, send_back })
+    }
+
+    /// Whether a receipt waits on the person with its buttons in view and nothing attached to
+    /// the next thing said: Return in an empty box approves it and Escape sends it back.
+    pub fn awaits(&self) -> bool {
+        self.verdict_in_view().is_some() && !self.has_files()
+    }
+
+    /// The button that judges a receipt at (`x`, `y`) of the view last shown, `x` from the
+    /// column's left edge and `y` from the view's top: which, and its square there.
+    pub fn verdict_at(&self, x: f64, y: f64) -> Option<(Judgement, Frame)> {
+        self.verdict_in_view()?.at(x, y)
+    }
+
+    /// The person approved the receipt that waits on them, and the agent was told: its buttons
+    /// go until what they said is read back, so a second press tells it nothing twice, and the
+    /// view goes to the end, where what they said will show.
+    pub fn approved(&mut self) {
+        self.judged = self.with_parts(<[Part]>::len);
+        if let Some(part) = self.waits.take() {
+            self.view.forget(part);
+        }
+        self.view.go_to_end();
+        self.lively_until = Instant::now() + LINGER;
+    }
+
     /// Has the view show the parts of `reading`, and lends the marks of the parts that are
     /// in it.
     fn lay_out(&mut self, reading: &Reading, room: Room, wanted: f64) {
         let language = interface_language();
-        let asked = self.asked_step();
+        let (asked, waits) = (self.asked_step(), self.waits);
         let mut laid_again = Vec::new();
         let log = reading.log();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
-            let opened = opened(log, at, unfolded, asked);
+            let opened = opened(log, at, unfolded, (asked, waits));
             lay_out(part, &opened, room.0, language, &mut typeset::measure)
         };
         self.view.show(log.parts(), room, wanted, lay);
@@ -805,12 +880,13 @@ fn set_to(setting: &Setting, value: &str) -> Order {
 }
 
 /// How the steps of part `at` of `log` show: as the person has them `unfolded`, and with what
-/// the step `asked` leave for holds, while it is one of them.
+/// the step `asked` leave for holds, while it is one of them; and whether it is the part that
+/// `waits` on the person, as a receipt would (`OnScreen::waiting`).
 pub(super) fn opened(
     log: &Log,
     at: usize,
     unfolded: Unfolded,
-    asked: Option<(usize, usize)>,
+    (asked, waits): (Option<(usize, usize)>, Option<usize>),
 ) -> Opened {
     let asked = asked.filter(|(part, _)| *part == at).map(|(_, step)| step);
     let shows = |step: usize| asked == Some(step) || unfolded.steps.contains(&step);
@@ -822,6 +898,7 @@ pub(super) fn opened(
         listed: unfolded.listed || asked.is_some(),
         holds: holds.collect(),
         answer: super::layout::ends_turn(log.parts(), at),
+        awaits: waits == Some(at),
     }
 }
 
@@ -1264,6 +1341,57 @@ mod tests {
         assert!(shown.detach(1));
         assert!(shown.detach(0));
         assert!(shown.tiles().is_empty());
+    }
+
+    #[test]
+    fn only_the_last_words_of_a_finished_turn_wait_on_the_person_until_they_approve() {
+        use crate::sessions::history::{Ask, Choice};
+        let said = |text: &str| Part::Said {
+            text: text.to_owned(),
+        };
+        let mut parts = vec![
+            Part::You {
+                text: "Fade the tabs".to_owned(),
+            },
+            said("Done."),
+        ];
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        assert_eq!(shown.waiting(&parts, false), Some(1));
+        // Not while the agent works, nor while it asks something.
+        assert_eq!(shown.waiting(&parts, true), None);
+        shown.live.asks.push(Ask {
+            request: 7.into(),
+            title: "Run ls?".into(),
+            wants: Wants::Leave(vec![Choice {
+                id: "once".into(),
+                name: "Allow".into(),
+                allows_once: true,
+            }]),
+            step: None,
+            by: None,
+        });
+        assert_eq!(shown.waiting(&parts, false), None);
+        shown.live.asks.clear();
+        // Nor when the turn ended on a step, or on what the person said.
+        parts.push(Part::Did {
+            steps: vec!["Read notes.md".to_owned()],
+        });
+        assert_eq!(shown.waiting(&parts, false), None);
+        parts.pop();
+        // Taken in, the part that waits is laid out again; approved, it waits no more until
+        // the conversation has moved on.
+        shown.wait_on(&parts, false);
+        assert_eq!(shown.waits, Some(1));
+        shown.judged = Some(parts.len());
+        assert_eq!(shown.waiting(&parts, false), None);
+        parts.push(Part::You {
+            text: "Approved. Commit it.".to_owned(),
+        });
+        parts.push(said("Committed."));
+        assert_eq!(shown.waiting(&parts, false), Some(3));
+        // With nothing laid out yet, no buttons are in view, so no key judges anything.
+        assert!(!shown.awaits());
+        assert_eq!(shown.verdict_at(10.0, 10.0), None);
     }
 
     #[test]

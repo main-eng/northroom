@@ -9,6 +9,7 @@
 
 pub mod events;
 pub mod probe;
+pub mod record;
 
 use crate::workspace::Workspace;
 use gpui::{App, AppContext, AsyncApp, Modifiers, Pixels, Point, Window, WindowHandle, point, px};
@@ -135,6 +136,7 @@ impl Table {
 fn table() -> Table {
     let mut table = Table::default();
     events::register(&mut table);
+    record::register(&mut table);
     crate::screens::html::register(&mut table);
     crate::screens::title_bar::register(&mut table);
     crate::menu_bar::register(&mut table);

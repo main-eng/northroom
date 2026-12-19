@@ -495,7 +495,7 @@ unsafe fn text_of(string: *const AnyObject) -> String {
 ///
 /// # Safety
 /// `error` must be null or a live `NSError`.
-unsafe fn error_text(error: *const AnyObject) -> String {
+pub(super) unsafe fn error_text(error: *const AnyObject) -> String {
     if error.is_null() {
         return "no reason given".into();
     }

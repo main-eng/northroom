@@ -4,7 +4,7 @@
 //! session's terminal (`Terminal::order`).
 
 use super::hit::Target;
-use super::layout::{self, message_box, OnTray};
+use super::layout::{self, message_box, Judgement, OnTray};
 use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
@@ -13,6 +13,11 @@ use crate::ffi::{paths_of, with_shown, NrRect};
 use crate::glyph::Glyph;
 use crate::page::inline::is_safe_link;
 use northroom_bridge::order::Order;
+
+/// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
+/// thread of the shell's own, as many at once as are drawn; on a Mac.
+#[cfg(target_os = "macos")]
+pub use crate::media::Pictures;
 
 /// One part of a conversation in view: its marks, drawn in order from the part's top left
 /// corner, which is `top` under the view's top (above it when negative), and for each mark the
@@ -673,6 +678,9 @@ pub enum Pressed {
     Opened,
     /// A link: the shell opens the address in the browser.
     Address(String),
+    /// A receipt's Send back: the shell puts these words at the start of the message box, which
+    /// keeps the keys, for the person to say or type why.
+    SendBack(String),
 }
 
 /// What is at (`x`, `y`) of the conversation terminal `number` shows, from the view's top
@@ -854,6 +862,70 @@ pub fn conversation_to_latest(number: u64) {
     screen::shown(number, |shown| shown.view.go_to_end());
 }
 
+// MARK: A receipt that waits on the person
+
+/// Whether a receipt waits on the person in the conversation terminal `number` shows, with
+/// its buttons in view and nothing attached (`OnScreen::awaits`): Return in an empty message
+/// box approves it (`conversation_approve`), and Escape there sends it back
+/// (`conversation_sends_back`).
+pub fn conversation_awaits(number: u64) -> bool {
+    screen::shown(number, |shown| shown.awaits()) == Some(true)
+}
+
+/// Approves the receipt that waits on the person in the conversation terminal `number` shows:
+/// the agent is told so in fixed words, "Approved. Commit it.", which show as what the person
+/// said. Nothing attached goes with them, and what is typed stays in the box. True when the
+/// agent was told.
+pub fn conversation_approve(number: u64) -> bool {
+    let language = crate::ffi::interface_language();
+    let approved = crate::strings::text(language, crate::strings::key::SESSIONS_RECEIPT_APPROVED);
+    let order = Order::Say {
+        text: approved.to_owned(),
+        files: Vec::new(),
+    };
+    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+        return false;
+    }
+    screen::shown(number, screen::OnScreen::approved);
+    screen::stir();
+    true
+}
+
+/// What the message box begins with once the person sends a receipt back, before they say
+/// why: "Sent back: ". What they say then goes to the agent after it, as any words do.
+pub fn conversation_sends_back() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::SESSIONS_RECEIPT_SENT_BACK,
+    )
+}
+
+/// The button that judges a receipt at (`x`, `y`) of the conversation terminal `number` shows,
+/// from the view's top left corner, which the pointer on it lights: its square there, and
+/// whether it is filled (Approve, filled with the call to action) or outlined (Send back).
+pub fn conversation_verdict_at(number: u64, x: f64, y: f64) -> Option<(NrRect, bool)> {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        let (judgement, square) = shown.verdict_at(x - left, y)?;
+        let square = rect(crate::board::Frame {
+            x: square.x + left,
+            ..square
+        });
+        Some((square, judgement == Judgement::Approve))
+    })
+    .flatten()
+}
+
+/// Whether the file at `path`, a picture or film drawn in a conversation, opens in a tab of
+/// its own: it is one of the drive's (`Workspace::id_at` refuses any other).
+fn opens_in_tab(path: &str) -> bool {
+    let Ok(path) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    crate::ffi::with_columns(|columns| path.starts_with(columns.workspace().root()))
+        .unwrap_or(false)
+}
+
 /// What the person said in the conversation terminal `number` shows, `back` times before the
 /// last thing they said: with 0, that last thing. For Up in an empty message box.
 pub fn conversation_recalled(number: u64, back: usize) -> Option<String> {
@@ -882,11 +954,29 @@ pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
         Some((_, Target::Address(address))) if is_safe_link(&address) => {
             return Pressed::Address(address)
         }
+        Some((_, Target::Judged(judgement))) => return judged(number, judgement),
+        Some((_, Target::Opens(path))) => return opened_at(std::path::Path::new(&path)),
         // A link an agent writes to a file is the file's name.
         Some((_, Target::Address(word) | Target::Word(word))) => word,
         None => return Pressed::Nothing,
     };
-    let opened = named(number, &word).is_some_and(|path| crate::ffi::open_in_tab(&path));
+    let path = named(number, &word);
+    path.map_or(Pressed::Nothing, |path| opened_at(&path))
+}
+
+/// What a press on a receipt's button for `judgement` did, in the conversation terminal
+/// `number` shows.
+fn judged(number: u64, judgement: Judgement) -> Pressed {
+    match judgement {
+        Judgement::Approve if conversation_approve(number) => Pressed::Changed,
+        Judgement::Approve => Pressed::Nothing,
+        Judgement::SendBack => Pressed::SendBack(conversation_sends_back().to_owned()),
+    }
+}
+
+/// Opens the file at `path` in a tab of its own, for a press on its name or on it drawn.
+fn opened_at(path: &std::path::Path) -> Pressed {
+    let opened = crate::ffi::open_in_tab(path);
     if opened {
         Pressed::Opened
     } else {
@@ -901,17 +991,21 @@ pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
     if copy_at(number, x, y).is_some() {
         return true;
     }
-    let word = match target_at(number, x, y) {
-        Some((_, Target::Steps | Target::Step(_))) => return true,
+    let (word, drawn) = match target_at(number, x, y) {
+        Some((_, Target::Steps | Target::Step(_) | Target::Judged(_))) => return true,
         Some((_, Target::Address(address))) if is_safe_link(&address) => return true,
-        Some((_, Target::Address(word) | Target::Word(word))) => word,
+        Some((_, Target::Address(word) | Target::Word(word))) => (word, false),
+        Some((_, Target::Opens(path))) => (path, true),
         None => return false,
     };
     let known = screen::shown(number, |shown| shown.named.clone()).flatten();
     if let Some((_, names)) = known.filter(|(asked, _)| *asked == word) {
         return names;
     }
-    let names = named(number, &word).is_some();
+    let names = match drawn {
+        true => opens_in_tab(&word),
+        false => named(number, &word).is_some(),
+    };
     screen::shown(number, |shown| shown.named = Some((word, names)));
     names
 }

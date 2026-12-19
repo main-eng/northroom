@@ -221,6 +221,16 @@ pub enum Mark {
         pixels: u32,
         radius: f64,
     },
+    /// A film at `path` (a clip an agent names in a conversation), played where it is drawn
+    /// without its sound and from its start again at its end, each frame at most `pixels` on a
+    /// side, covering `frame` about its middle, its corners rounded by `radius`. Its first frame
+    /// stands for it until it plays, and where it can't.
+    FilmAt {
+        frame: Frame,
+        path: String,
+        pixels: u32,
+        radius: f64,
+    },
     /// The system thumbnail of the card's file (`FileRead::shows_system_thumbnail`), at most
     /// `pixels` on a side, covering `frame` from its top edge so a document shows its first
     /// lines. The card gets an inner border so a white page keeps its edge. When a thumbnail

@@ -1,7 +1,8 @@
-//! The places in a laid out part that a press acts on: a link, a word that may name a file, and
-//! the line that stands for the steps an agent took, or for the agents it started.
+//! The places in a laid out part that a press acts on: a link, a word that may name a file, the
+//! line that stands for the steps an agent took, or for the agents it started, a picture or film
+//! drawn where it was said, and the buttons that judge a receipt.
 
-use super::layout::Laid;
+use super::layout::{Judgement, Laid};
 use crate::board::card::{Mark, Run};
 use crate::page::layout::letter_at;
 use crate::sessions::history::Part;
@@ -23,6 +24,11 @@ pub enum Target {
     /// The line of a step that holds more than it, by the step's place: a press shows what
     /// it holds under it, or puts that away.
     Step(usize),
+    /// A picture or a film drawn where it was said, by its file: a press opens the file in a tab
+    /// of its own, as a press on its name does.
+    Opens(String),
+    /// A button under a receipt that waits on the person.
+    Judged(Judgement),
 }
 
 /// A mark and where it is drawn.
@@ -43,15 +49,30 @@ pub fn target(part: &Part, laid: &Laid, x: f64, y: f64) -> Option<Target> {
             .filter(|line| on(line))
             .map(|_| Target::Steps),
         Part::You { .. } if laid.marks.iter().any(folds) => Some(Target::Steps),
-        Part::You { .. } | Part::Said { .. } => {
+        // A picture, a film or a receipt's button is pressed as itself, before any words.
+        Part::You { .. } | Part::Said { .. } => drawn_at(laid, x, y).or_else(|| {
             let words = laid
                 .marks
                 .iter()
                 .enumerate()
                 .filter(|(_, placed)| on(placed));
             in_words(laid, words, x, y)
-        }
+        }),
     }
+}
+
+/// A button that judges a receipt at (`x`, `y`), else a picture or a film there.
+fn drawn_at(laid: &Laid, x: f64, y: f64) -> Option<Target> {
+    let judged = laid.verdict.and_then(|verdict| verdict.at(x, y));
+    if let Some((judgement, _)) = judged {
+        return Some(Target::Judged(judgement));
+    }
+    let inside = |frame: &crate::board::Frame| {
+        (frame.x..frame.x + frame.width).contains(&x)
+            && (frame.y..frame.y + frame.height).contains(&y)
+    };
+    let file = laid.files.iter().find(|(frame, _)| inside(frame));
+    file.map(|(_, path)| Target::Opens(path.clone()))
 }
 
 /// Whether a press at (`x`, `y`) is on `placed`: inside its bounds, or, across, inside what its
@@ -215,6 +236,7 @@ mod tests {
             listed: true,
             holds: [(1, shown.then(|| "```\nsum 41\n```".to_owned()))].into(),
             answer: false,
+            awaits: false,
         };
         // The first step holds nothing: a press on it folds the steps, as before.
         assert_eq!(
@@ -239,6 +261,7 @@ mod tests {
             listed: false,
             holds: [(0, None)].into(),
             answer: false,
+            awaits: false,
         };
         assert_eq!(across_opened(&alone, &held, 10.0), [Target::Step(0)]);
     }

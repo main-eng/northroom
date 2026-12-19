@@ -69,6 +69,10 @@ filesystem. The test has no clock-based pass threshold.
 - `NR_DO=<steps>` runs check steps in order (`core/src/script.rs`), for example
   `at:click:Notes,sidebar,ev:observe`: a click on the tree's row, the sidebar put away, and
   what the window shows as one line of JSON.
+  `ev:record:<name>:<seconds>` records the window as a film, `<name>.mp4` in
+  `NR_SNAPSHOT_DIR`, for at most 10 seconds while the steps after it run, through the system's
+  encoder (macOS for now). Keep the run going past its end: a run that ends first leaves no
+  film.
 - Run `scripts/terminal-check.sh` on macOS or Linux to open a local terminal and
   verify that its first paste runs. It uses a scratch drive and leaves the system
   clipboard alone. Both this check and `scripts/html-check.sh` take an optional

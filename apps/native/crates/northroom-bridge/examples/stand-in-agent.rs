@@ -13,7 +13,9 @@
 //! does, the third for two seconds and the tenth for nine, and then send back what they found.
 //! `receipt` has it first say what a finished change came to, with a picture from before the
 //! change beside one from after it: `before.png` and `after.png` in the system's temporary
-//! folder's `nr-receipt`, which the check puts there.
+//! folder's `nr-receipt`, which the check puts there, or a film, `before.mp4` or `after.mp4`,
+//! where the check recorded one; and it ends its turn there, as an agent ends one with its
+//! receipt.
 //! `steer` has it take a step a second for eight seconds; what is said meanwhile it takes into
 //! that turn at its next step (`_session/steering`, as Claude's and Codex's adapters do), says
 //! so, and ends the turn a step later.
@@ -481,6 +483,9 @@ impl Agent {
         } else if text.contains("slow") {
             words("Thinking it over");
             self.waits = Some((id, Waits::Stop));
+        } else if asks_receipt(&text) {
+            // A receipt is the last an agent says in its turn (the `receipt` skill).
+            answer(&id, json!({ "stopReason": "end_turn" }));
         } else {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t0",
                 "title": "Read notes.md", "kind": "read", "status": "completed",
@@ -688,7 +693,7 @@ fn said_at_length_first(said: &str) {
                 "text": format!("```\n{log}```") } }] }));
         words(RENDERED);
     }
-    if said.contains("receipt") {
+    if asks_receipt(said) {
         words(&receipt(&std::env::temp_dir().join("nr-receipt")));
     }
     if said.contains("code") {
@@ -703,16 +708,30 @@ fn said_at_length_first(said: &str) {
     }
 }
 
-/// What `receipt` has the stand-in say: a change it finished, the pictures before and after
-/// it in `folder`, what it checked, and what it did not.
+/// Whether what was `said` asks for a receipt: it holds the word `receipt` itself, so "Sort the
+/// receipts" is answered as anything else is.
+fn asks_receipt(said: &str) -> bool {
+    said.split_whitespace().any(|word| word == "receipt")
+}
+
+/// What `receipt` has the stand-in say: a change it finished, how it looked before and after
+/// it in `folder` (each a film, `.mp4`, when the check recorded one there, else a picture), what
+/// it checked, and what it did not.
 fn receipt(folder: &std::path::Path) -> String {
+    let shown = |name: &str| {
+        let film = folder.join(format!("{name}.mp4"));
+        match film.exists() {
+            true => film,
+            false => folder.join(format!("{name}.png")),
+        }
+    };
     format!(
         "The tab row now fades at an end where tabs are hidden, instead of cutting a tab off.\n\n\
          ![Before](<{}>) ![After](<{}>)\n\n\
          **Checked:** it builds, 9 tests, and a test that failed before the change passes \
          after it.\n\n**Not checked:** 40 tabs at once, and Windows.\n\n",
-        folder.join("before.png").display(),
-        folder.join("after.png").display()
+        shown("before").display(),
+        shown("after").display()
     )
 }
 

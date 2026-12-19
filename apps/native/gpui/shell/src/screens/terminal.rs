@@ -298,7 +298,8 @@ impl Terminal {
     }
 
     /// Return in the message box says what is typed there to the agent; Escape goes to the
-    /// agent, which stops what it does.
+    /// agent, which stops what it does. While a receipt waits on the person and the box is
+    /// empty, Return approves it and Escape sends it back (`Shown::returned`, `Shown::escaped`).
     fn message_key(
         &mut self,
         _: &gpui::Entity<Field>,
@@ -312,17 +313,12 @@ impl Terminal {
             FieldKey::Return if conversation::Shown::end_dictation(self.shown) => true,
             FieldKey::Escape if conversation::Shown::cancel_dictation(self.shown) => true,
             FieldKey::Return => {
-                let said = self.conversation.say(self.shown, cx);
+                let said = self.conversation.returned(self.shown, cx);
                 self.follow(said, window, cx)
             }
-            // Escape puts the list of commands away, and with none goes to the agent.
-            FieldKey::Escape => {
-                let listed = self.conversation.put_list_away();
-                if !listed {
-                    conversation::Shown::stop(self.shown);
-                }
-                listed
-            }
+            // Escape puts the list of commands away, sends back a receipt that waits on the
+            // person, and with neither goes to the agent.
+            FieldKey::Escape => self.conversation.escaped(self.shown, cx),
             FieldKey::Tab => self.conversation.complete(self.shown, cx),
             FieldKey::BackTab => false,
         };
@@ -845,15 +841,16 @@ impl Terminal {
     }
 
     /// The left button came up: a press on the conversation that selected nothing opens the
-    /// link, the file's name or the agent's steps it was on.
+    /// link, the file's name, the picture or film, or the agent's steps it was on, or presses
+    /// the receipt's button.
     fn release_conversation(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         use northroom_core::sessions::conversation::ffi::Pressed;
         if event.button != MouseButton::Left {
             return;
         }
-        match self.conversation.released(self.shown, event.position) {
+        match self.conversation.released(self.shown, event.position, cx) {
             Pressed::Nothing => {}
-            Pressed::Changed => cx.notify(),
+            Pressed::Changed | Pressed::SendBack(_) => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
             Pressed::Address(address) => kit::platform::open_address(&address, cx),
         }

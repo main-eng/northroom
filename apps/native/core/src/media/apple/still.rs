@@ -90,6 +90,46 @@ pub fn still(path: &str, seconds: f64, max_pixels: u32) -> MediaResult<Still> {
         Some(turn) => turn.apply(&frame.buffer)?,
         None => frame.buffer,
     };
+    picture_of(&picture)
+}
+
+/// A video's frames in order, each a still as `still` makes one, with the time it is shown at:
+/// a film played as pictures where it is drawn (a clip in a conversation), as many at once as
+/// are drawn. The decoder that makes them is the one a still and a film use (ADR-0004).
+pub struct Pictures {
+    reader: VideoReader,
+    turn: Option<Turn>,
+}
+
+impl Pictures {
+    /// The frames of the video at `path`, each no larger than `max_pixels` on either side.
+    /// Errors if the file has no decodable video.
+    pub fn open(path: &str, max_pixels: u32) -> MediaResult<Self> {
+        let reader = VideoReader::open_picture(path, max_pixels.max(1))?;
+        let turn = Turn::of(reader.transform())?;
+        Ok(Self { reader, turn })
+    }
+
+    /// The next frame and the seconds into the film it is shown at; `None` at the end.
+    pub fn next_picture(&mut self) -> MediaResult<Option<(Still, f64)>> {
+        let Some(frame) = self.reader.next_frame()? else {
+            return Ok(None);
+        };
+        let picture = match &self.turn {
+            Some(turn) => turn.apply(&frame.buffer)?,
+            None => frame.buffer,
+        };
+        Ok(Some((picture_of(&picture)?, frame.seconds)))
+    }
+
+    /// Goes back to the film's start: the next frame is its first.
+    pub fn rewind(&mut self) -> MediaResult<()> {
+        self.reader.seek(0.0)
+    }
+}
+
+/// `picture` as a still.
+fn picture_of(picture: &PixelBuffer) -> MediaResult<Still> {
     let mut image: CFTypeRef = ptr::null();
     // SAFETY: the pixel buffer is live; the image comes back +1 and keeps what it needs of it.
     let status = unsafe {

@@ -250,6 +250,19 @@ pub fn picture_file(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
     )
 }
 
+/// The first frame of the film at `path` outside the drive (a clip a conversation draws,
+/// `clips`), at most `pixels`. `None` while loading or when unreadable. Counts as drawn in the
+/// current frame.
+pub fn film_file(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
+    let source = Source::VideoFrame { at_millis: 0 };
+    read_into_slot(
+        format!("{path}:{pixels}:{}", source.tag()),
+        || Some(path.to_owned()),
+        pixels,
+        source,
+    )
+}
+
 /// The system thumbnail Finder or Explorer shows for file `id`, at most `pixels`. `None` while
 /// loading, when the core draws the file itself (`FileRead::shows_system_thumbnail`), or when
 /// the system has only an icon. Counts as drawn in the current frame.

@@ -79,7 +79,7 @@ fn a_real_conversation_is_read_and_laid_out() {
     let mut slowest: Vec<(f64, String)> = Vec::new();
     let mut lay = |at: usize, part: &Part, unfolded: Unfolded| {
         laid += 1;
-        let opened = opened(reading.log(), at, unfolded, None);
+        let opened = opened(reading.log(), at, unfolded, (None, None));
         let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         slowest.push((took, format!("part {at}: {}", sized(part))));
         laid
@@ -137,7 +137,7 @@ fn every_step_of_a_real_conversation_is_opened() {
             listed: true,
             steps: &steps,
         };
-        let opened = opened(reading.log(), at, unfolded, None);
+        let opened = opened(reading.log(), at, unfolded, (None, None));
         let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         let (drawn_in, lines) = timed(|| set_all(&laid.marks));
         times.push((

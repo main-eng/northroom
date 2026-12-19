@@ -857,6 +857,8 @@ mod tests {
             steps: Vec::new(),
             codes: Vec::new(),
             answer: None,
+            files: Vec::new(),
+            verdict: None,
             height,
         }
     }

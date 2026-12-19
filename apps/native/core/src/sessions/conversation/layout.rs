@@ -1,9 +1,11 @@
 //! What a conversation's parts draw (ADR-0001): each part as marks from its own top left
 //! corner, in a column as wide as it is given. What the person asked is in a bubble at the
 //! right, what the agent said is its Markdown laid out as a page lays out blocks
-//! (`page::layout::lay_out_shown`), a paragraph of pictures it names by a path on this computer
-//! drawn as those pictures (`pieces`), and what it did between is a line, or a line a step once
-//! opened. Under them, where the next thing is said: the message box (`message_box`).
+//! (`page::layout::lay_out_shown`), a paragraph of pictures and films it names by a path on this
+//! computer drawn as those pictures and films (`pieces`), with the buttons that judge it under
+//! the receipt the agent hands in last (`Verdict`), and what it did between is a line, or a line
+//! a step once opened. Under them, where the next thing is said: the message box
+//! (`message_box`).
 
 mod agents;
 
@@ -18,6 +20,7 @@ use crate::page::{BlockKind, Page};
 use crate::sessions::history::Part;
 use crate::strings;
 use crate::theme::Token;
+use crate::workspace::{media_of_extension, Media};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -109,6 +112,23 @@ const PICTURES_APART: f64 = 12.0;
 const PICTURE_RADIUS: f64 = 10.0;
 const PICTURE_PIXELS: u32 = 2048;
 const CAPTION_OVER: f64 = 6.0;
+/// A film among them is played as pictures at most this many pixels a side: it is drawn no
+/// wider than half a column, and a frame read larger is only scaled down again.
+const FILM_PIXELS: u32 = 1440;
+/// Under a receipt the agent handed in last, while it waits on the person (`Verdict`): its two
+/// buttons in a row this far under its words, each as tall as a control in the message box,
+/// with corners as round, this much room inside either side of its words and between its
+/// words and the key that presses it, and this far from the next button.
+const VERDICT_OVER: f64 = 6.0;
+const VERDICT: f64 = 28.0;
+const VERDICT_RADIUS: f64 = 6.0;
+const VERDICT_IN: f64 = 10.0;
+const VERDICT_KEY_BESIDE: f64 = 6.0;
+const VERDICTS_APART: f64 = 8.0;
+/// The keys that press them while they show (`Verdict`): Return approves and Escape sends back,
+/// as Return and Escape press a dialog's default button and its Cancel.
+const APPROVE_KEY: &str = "↩";
+const SEND_BACK_KEY: &str = "esc";
 /// The button that goes to a conversation's end, over its bottom while the view is far from
 /// there: its disc, the room under it, the mark on it, and how far the end must be under the
 /// view's bottom for it to show.
@@ -132,8 +152,47 @@ pub struct Laid {
     /// Where what the agent said last in a turn has the button that copies the whole answer
     /// (`select::answer`): its square, under the words. None for any other part.
     pub answer: Option<Frame>,
+    /// The pictures and films drawn in it (`pieces`), each by where it is drawn and its file:
+    /// a press on one opens the file in a tab of its own (`hit::Target::Opens`).
+    pub files: Vec<(Frame, String)>,
+    /// Under a receipt the agent handed in last, while it waits on the person, the buttons
+    /// that judge it. None for any other part.
+    pub verdict: Option<Verdict>,
     /// Its height, the room under it before the next part included.
     pub height: f64,
+}
+
+/// How the person judges a receipt the agent hands in for a finished change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judgement {
+    /// It is what they wanted: the agent is told so in fixed words, and commits it.
+    Approve,
+    /// It is not: what they say next goes back to the agent as why.
+    SendBack,
+}
+
+/// The buttons under a receipt the agent handed in last, while it waits on the person: their
+/// squares from the part's corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Verdict {
+    pub approve: Frame,
+    pub send_back: Frame,
+}
+
+impl Verdict {
+    /// The button at (`x`, `y`) from the part's corner, and its square.
+    pub fn at(&self, x: f64, y: f64) -> Option<(Judgement, Frame)> {
+        let on = |square: &Frame| {
+            (square.x..square.x + square.width).contains(&x)
+                && (square.y..square.y + square.height).contains(&y)
+        };
+        [
+            (Judgement::Approve, self.approve),
+            (Judgement::SendBack, self.send_back),
+        ]
+        .into_iter()
+        .find(|(_, square)| on(square))
+    }
 }
 
 /// A code block in a part: its ground, from the part's corner, and its source as written,
@@ -255,6 +314,10 @@ pub struct Opened {
     /// For what the agent said: it is the last it said in its turn (`ends_turn`), and has the
     /// row under it with the button that copies the answer.
     pub answer: bool,
+    /// For what the agent said: it is the conversation's last part, the agent's turn is over
+    /// and it asks nothing. A receipt in it waits on the person, with the buttons that judge
+    /// it under it (`Verdict`).
+    pub awaits: bool,
 }
 
 impl Opened {
@@ -264,6 +327,7 @@ impl Opened {
             listed,
             holds: BTreeMap::new(),
             answer: false,
+            awaits: false,
         }
     }
 }
@@ -278,7 +342,7 @@ pub fn lay_out(
 ) -> Laid {
     match part {
         Part::You { text } => asked(text, opened.listed, (width, language), measure),
-        Part::Said { text } => said(text, opened.answer, (width, language), measure),
+        Part::Said { text } => said(text, opened, (width, language), measure),
         Part::Did { steps } => did(steps, opened, width, language, measure),
         // Listed, the agents each have a line under the one that stands for them.
         Part::Agents { agents } => agents::agents(agents, opened.listed, width, language, measure),
@@ -366,20 +430,30 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
         steps: Vec::new(),
         codes: Vec::new(),
         answer: None,
+        files: Vec::new(),
+        verdict: None,
         height: height + UNDER,
     }
 }
 
 /// What the agent said: its Markdown as blocks, across the column, with each paragraph that
-/// holds only pictures on this computer drawn as those pictures, where it was said (`pieces`).
-/// The last it said in a turn has the row under it with the button that copies the `answer`.
-fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
+/// holds only pictures and films on this computer drawn as those, where it was said
+/// (`pieces`). Such a paragraph makes what was said a receipt, which has the buttons that judge
+/// it under it while it `awaits` the person (`Verdict`). The last it said in a turn has the
+/// button that copies the `answer` under it, beside those buttons when they show.
+fn said(
+    text: &str,
+    opened: &Opened,
+    (width, language): (f64, &str),
+    measure: &mut Measure,
+) -> Laid {
     let mut drawn = Drawn {
         marks: Vec::new(),
         links: Vec::new(),
         codes: Vec::new(),
         end: 0.0,
     };
+    let mut files = Vec::new();
     for piece in pieces(text) {
         let top = match drawn.marks.is_empty() {
             true => 0.0,
@@ -387,46 +461,173 @@ fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut 
         };
         let next = match piece {
             Piece::Words(words) => markdown(words, (0.0, top), width, language, measure),
-            Piece::Pictures(pictures) => {
-                let (marks, end) = pictures_marks(&pictures, top, width);
-                Drawn {
-                    marks,
-                    links: Vec::new(),
-                    codes: Vec::new(),
-                    end,
-                }
-            }
+            Piece::Pictures(pictures) => pictures_drawn(&pictures, top, width, &mut files),
         };
         drawn.follow(next);
     }
-    let Drawn {
-        marks,
-        links,
-        codes,
-        end: words,
-    } = drawn;
-    let (answer, height) = match answer {
-        true => (
+    let words = drawn.end;
+    let verdict = (opened.awaits && !files.is_empty())
+        .then(|| verdict_row(words + VERDICT_OVER, language, measure, &mut drawn.marks));
+    let (answer, height) = answer_row(opened.answer, words, verdict);
+    Laid {
+        marks: drawn.marks,
+        links: drawn.links,
+        steps: Vec::new(),
+        codes: drawn.codes,
+        answer,
+        files,
+        verdict,
+        height,
+    }
+}
+
+/// Where the button that copies the answer goes under words that end at `words`, when what was
+/// said has one (`answer`): at the column's left, or right of the buttons that judge a receipt
+/// in their row, when they show. And the height of what was said with the rows under it.
+fn answer_row(answer: bool, words: f64, verdict: Option<Verdict>) -> (Option<Frame>, f64) {
+    match verdict {
+        Some(verdict) => {
+            let row = verdict.approve.y;
+            let left = verdict.send_back.x + verdict.send_back.width + VERDICTS_APART;
+            let square = frame(left, row + (VERDICT - COPY) / 2.0, COPY, COPY);
+            (answer.then_some(square), row + VERDICT + ANSWER_UNDER)
+        }
+        None if answer => (
             Some(frame(0.0, words, COPY, COPY)),
             words + COPY + ANSWER_UNDER,
         ),
-        false => (None, words + UNDER),
-    };
-    Laid {
-        marks,
-        links,
-        steps: Vec::new(),
-        codes,
-        answer,
-        height,
+        None => (None, words + UNDER),
     }
+}
+
+/// Pushes onto `marks` the buttons that judge a receipt, in a row `top` down from the column's
+/// left: Approve, filled with the theme's call to action as the button that sends is, then Send
+/// back, outlined; each with its words and the key that presses it.
+fn verdict_row(
+    top: f64,
+    language: &str,
+    measure: &mut Measure,
+    marks: &mut Vec<(Mark, Frame)>,
+) -> Verdict {
+    let approve = verdict_button(Judgement::Approve, (0.0, top), (language, measure), marks);
+    let after = approve.x + approve.width + VERDICTS_APART;
+    let send_back = verdict_button(
+        Judgement::SendBack,
+        (after, top),
+        (language, measure),
+        marks,
+    );
+    Verdict { approve, send_back }
+}
+
+/// Pushes onto `marks` the button for `judgement` with its corner at (`x`, `top`), as wide as
+/// its words and key need, and returns its square.
+fn verdict_button(
+    judgement: Judgement,
+    (x, top): (f64, f64),
+    (language, measure): (&str, &mut Measure),
+    marks: &mut Vec<(Mark, Frame)>,
+) -> Frame {
+    let (key, pressed_by, filled, ink, faint) = match judgement {
+        Judgement::Approve => (
+            strings::key::SESSIONS_RECEIPT_APPROVE,
+            APPROVE_KEY,
+            Some(Token::Cta),
+            Token::CtaForeground,
+            Token::CtaForeground,
+        ),
+        Judgement::SendBack => (
+            strings::key::SESSIONS_RECEIPT_SEND_BACK,
+            SEND_BACK_KEY,
+            None,
+            Token::Foreground,
+            Token::MutedForeground,
+        ),
+    };
+    let words = strings::text(language, key);
+    let font = Font::sans(STEP.0, Font::MEDIUM);
+    let quiet = Font::sans(STEP.0, Font::REGULAR);
+    let wide = width_of(words, font, measure);
+    let key_wide = width_of(pressed_by, quiet, measure);
+    let square = frame(
+        x,
+        top,
+        VERDICT_IN * 2.0 + wide + VERDICT_KEY_BESIDE + key_wide,
+        VERDICT,
+    );
+    let ground = match filled {
+        Some(token) => Mark::Fill {
+            frame: square,
+            radius: VERDICT_RADIUS,
+            ink: Ink::of(token),
+        },
+        None => Mark::Stroke {
+            frame: square,
+            radius: VERDICT_RADIUS,
+            ink: Ink {
+                paint: Token::Foreground.into(),
+                opacity: 0.1,
+            },
+            width: 1.0,
+        },
+    };
+    marks.push((ground, square));
+    let line = top + (VERDICT - STEP.1) / 2.0;
+    let (words_at, key_at) = (x + VERDICT_IN, x + VERDICT_IN + wide + VERDICT_KEY_BESIDE);
+    marks.push(button_line(words, font, ink, (words_at, line), wide));
+    marks.push(button_line(
+        pressed_by,
+        quiet,
+        faint,
+        (key_at, line),
+        key_wide,
+    ));
+    square
+}
+
+/// One line of a button's words, `width` wide, its corner at (`x`, `top`).
+fn button_line(
+    text: &str,
+    font: Font,
+    ink: Token,
+    (x, top): (f64, f64),
+    width: f64,
+) -> (Mark, Frame) {
+    // A little room past the width measured, so the line is never cut for a rounding.
+    let room = width.ceil() + 1.0;
+    let mark = Mark::Line {
+        text: text.to_owned(),
+        font,
+        color: ink.into(),
+        x,
+        top,
+        line_height: STEP.1,
+        max_width: room,
+    };
+    (mark, frame(x, top, room, STEP.1))
+}
+
+/// How wide `text` is set in `font` on one line.
+fn width_of(text: &str, font: Font, measure: &mut Measure) -> f64 {
+    let words = Words {
+        x: 0.0,
+        top: 0.0,
+        width: 10_000.0,
+        wraps: false,
+        line_height: STEP.1,
+        line_font: font,
+        tab_spaces: 0,
+        clip: None,
+        runs: plain(text, font, Token::Foreground),
+    };
+    measure(&words).widest
 }
 
 /// A piece of what the agent said, in the order said.
 enum Piece<'a> {
     /// Markdown, laid out as blocks.
     Words(&'a str),
-    /// A paragraph that held only pictures on this computer.
+    /// A paragraph that held only pictures and films on this computer.
     Pictures(Vec<Pictured>),
 }
 
@@ -455,21 +656,22 @@ fn push_words<'a>(pieces: &mut Vec<Piece<'a>>, words: &'a str) {
     }
 }
 
-/// A picture the agent named by a path on this computer that the platform reads as a
-/// picture: the file, the words it was given, and its size in pixels.
+/// A picture or a film the agent named by a path on this computer that the platform reads as
+/// one: the file, the words it was given, its size in pixels, and whether it is a film.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pictured {
     path: String,
     caption: String,
     size: (u32, u32),
+    film: bool,
 }
 
 /// The paragraphs at the top level of the Markdown `text` that hold only pictures, each a file
-/// on this computer the platform reads as a picture: where each paragraph is written, and its
-/// pictures in order. As a board takes a paragraph that is only a picture for a picture
-/// (`page::Importer::media_of`). A picture with words beside it, in a list or a table, at an
-/// address on the web or at a path to no picture stays in the words, where its words stand for
-/// it: nothing is fetched for a conversation.
+/// on this computer the platform reads as a picture or plays as a film: where each paragraph is
+/// written, and its pictures in order. As a board takes a paragraph that is only a picture for
+/// a picture (`page::Importer::media_of`). A picture with words beside it, in a list or a
+/// table, at an address on the web or at a path to no picture stays in the words, where its
+/// words stand for it: nothing is fetched for a conversation.
 fn picture_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<Pictured>)> {
     let mut found = Vec::new();
     let mut depth = 0_usize;
@@ -544,11 +746,12 @@ impl Gathering {
             .images
             .into_iter()
             .map(|(source, caption)| {
-                let (path, size) = picture_here(&source)?;
+                let (path, size, film) = media_here(&source)?;
                 Some(Pictured {
                     path,
                     caption,
                     size,
+                    film,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
@@ -556,10 +759,10 @@ impl Gathering {
     }
 }
 
-/// The picture file `source` names, if it is a path on this computer (`/…`, `~/…`, or a
-/// `file://` address, escaped or not) that the platform reads as a picture; with its size in
-/// pixels.
-fn picture_here(source: &str) -> Option<(String, (u32, u32))> {
+/// The picture or film `source` names, if it is a path on this computer (`/…`, `~/…`, or a
+/// `file://` address, escaped or not) that the platform reads as a picture, or plays as a film
+/// by its name and its stream; with its size in pixels, and whether it is a film.
+fn media_here(source: &str) -> Option<(String, (u32, u32), bool)> {
     let source = source.strip_prefix("file://").unwrap_or(source);
     let source = decode_uri_component(source).unwrap_or_else(|| source.to_owned());
     let path = match source.strip_prefix("~/") {
@@ -569,13 +772,41 @@ fn picture_here(source: &str) -> Option<(String, (u32, u32))> {
     if !path.is_absolute() {
         return None;
     }
-    let size = crate::media::picture_size_once(&path)?;
-    Some((path.to_string_lossy().into_owned(), size))
+    let ending = path.extension()?.to_string_lossy().to_lowercase();
+    let film = media_of_extension(&ending) == Some(Media::Video);
+    let size = match film {
+        true => crate::media::probe_once(&path).dimensions?,
+        false => crate::media::picture_size_once(&path)?,
+    };
+    Some((path.to_string_lossy().into_owned(), size, film))
+}
+
+/// What `pictures` draw in a column `width` wide, the first row `top` down
+/// (`pictures_marks`), with each one's frame and file pushed onto `files`.
+fn pictures_drawn(
+    pictures: &[Pictured],
+    top: f64,
+    width: f64,
+    files: &mut Vec<(Frame, String)>,
+) -> Drawn {
+    let (marks, end) = pictures_marks(pictures, top, width);
+    files.extend(marks.iter().filter_map(|(mark, _)| match mark {
+        Mark::PictureAt { frame, path, .. } | Mark::FilmAt { frame, path, .. } => {
+            Some((*frame, path.clone()))
+        }
+        _ => None,
+    }));
+    Drawn {
+        marks,
+        links: Vec::new(),
+        codes: Vec::new(),
+        end,
+    }
 }
 
 /// What `pictures` draw in a column `width` wide, the first row `top` down: two to a row, so
-/// a picture before a change stands beside the one after it, or one alone across the column;
-/// each on a ground, with its words under it. And where the last row ends.
+/// a picture or film before a change stands beside the one after it, or one alone across the
+/// column; each on a ground, with its words under it. And where the last row ends.
 fn pictures_marks(pictures: &[Pictured], top: f64, width: f64) -> (Vec<(Mark, Frame)>, f64) {
     let across = PICTURES_ACROSS.min(pictures.len()).max(1);
     let gaps = PICTURES_APART * (across - 1) as f64;
@@ -593,7 +824,8 @@ fn pictures_marks(pictures: &[Pictured], top: f64, width: f64) -> (Vec<(Mark, Fr
 }
 
 /// Pushes onto `marks` what `picture` draws from `corner`, at most `cell` wide and at its own
-/// shape, and returns where it ends: its words, under it, or the picture where it has none.
+/// shape, and returns where it ends: its words, under it, or the picture where it has none. A
+/// film plays there, without its sound and over again (`Mark::FilmAt`).
 fn picture_marks(
     picture: &Pictured,
     (x, top): (f64, f64),
@@ -607,11 +839,20 @@ fn picture_marks(
         radius: PICTURE_RADIUS,
         ink: Ink::of(Token::Muted),
     };
-    let drawn = Mark::PictureAt {
-        frame: shown,
-        path: picture.path.clone(),
-        pixels: PICTURE_PIXELS,
-        radius: PICTURE_RADIUS,
+    let path = picture.path.clone();
+    let drawn = match picture.film {
+        true => Mark::FilmAt {
+            frame: shown,
+            path,
+            pixels: FILM_PIXELS,
+            radius: PICTURE_RADIUS,
+        },
+        false => Mark::PictureAt {
+            frame: shown,
+            path,
+            pixels: PICTURE_PIXELS,
+            radius: PICTURE_RADIUS,
+        },
     };
     marks.push((ground, shown));
     marks.push((drawn, shown));
@@ -808,6 +1049,8 @@ fn did(
             steps: Vec::new(),
             codes: Vec::new(),
             answer: None,
+            files: Vec::new(),
+            verdict: None,
             height: line + UNDER_STEPS,
         };
     }
@@ -843,6 +1086,8 @@ fn did(
         steps: stepped,
         codes,
         answer: None,
+        files: Vec::new(),
+        verdict: None,
         height: top + UNDER_STEPS,
     }
 }
@@ -1754,6 +1999,162 @@ mod tests {
             texts.contains("the shot") && texts.contains("the notes"),
             "{texts}"
         );
+    }
+
+    /// What the agent said: a sentence, then the pictures before and after a change at `before`
+    /// and `after`, then what it checked.
+    fn receipt(before: &std::path::Path, after: &std::path::Path) -> Part {
+        Part::Said {
+            text: format!(
+                "The tabs fade now.\n\n![Before](<{}>) ![After](<{}>)\n\n**Checked:** 9 tests.",
+                before.display(),
+                after.display()
+            ),
+        }
+    }
+
+    /// Laid out as the conversation's last part, the turn over, as it would wait on the person.
+    fn awaiting(part: &Part) -> Laid {
+        let opened = Opened {
+            answer: true,
+            awaits: true,
+            ..Opened::plainly(false)
+        };
+        lay_out(part, &opened, 600.0, "en", &mut measure)
+    }
+
+    #[test]
+    fn a_receipt_that_waits_on_the_person_has_approve_and_send_back_under_it() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (before, after) = (folder.path().join("a.png"), folder.path().join("b.png"));
+        std::fs::write(&before, WIDE_PNG).expect("before");
+        std::fs::write(&after, TALL_PNG).expect("after");
+        let part = receipt(&before, &after);
+        let waits = awaiting(&part);
+        let verdict = waits.verdict.expect("its buttons");
+        let words = top_of(&waits, "tests.");
+        // In a row under its last words, Approve first, each as tall as a control, with its key.
+        assert!(verdict.approve.y > words, "{verdict:?}");
+        assert_eq!(verdict.approve.y, verdict.send_back.y);
+        assert_eq!((verdict.approve.x, verdict.approve.height), (0.0, VERDICT));
+        assert_eq!(
+            verdict.send_back.x,
+            verdict.approve.x + verdict.approve.width + VERDICTS_APART
+        );
+        let lines = lines_in(&waits);
+        for words in ["Approve", APPROVE_KEY, "Send back", SEND_BACK_KEY] {
+            assert!(lines.contains(&words), "{lines:?}");
+        }
+        // Approve is filled with the call to action; Send back is outlined.
+        assert!(waits.marks.iter().any(|(mark, frame)| matches!(mark,
+            Mark::Fill { ink, .. } if *frame == verdict.approve && *ink == Ink::of(Token::Cta))));
+        assert!(waits.marks.iter().any(|(mark, frame)| matches!(mark,
+            Mark::Stroke { .. } if *frame == verdict.send_back)));
+        // The button that copies the answer is right of them, in their row, and the part ends
+        // under the row.
+        let copy = waits.answer.expect("the answer's button");
+        assert!(copy.x > verdict.send_back.x + verdict.send_back.width);
+        assert!(copy.y > verdict.approve.y && copy.y + copy.height < verdict.approve.y + VERDICT);
+        assert_eq!(waits.height, verdict.approve.y + VERDICT + ANSWER_UNDER);
+        // Each button is pressed where it is drawn.
+        let middle = |square: Frame| (square.x + square.width / 2.0, square.y + 4.0);
+        let (x, y) = middle(verdict.approve);
+        assert_eq!(
+            verdict.at(x, y).map(|(judged, _)| judged),
+            Some(Judgement::Approve)
+        );
+        let (x, y) = middle(verdict.send_back);
+        assert_eq!(
+            verdict.at(x, y).map(|(judged, _)| judged),
+            Some(Judgement::SendBack)
+        );
+        assert_eq!(verdict.at(x, verdict.approve.y + VERDICT + 1.0), None);
+        // A press finds them, and the pictures, before any words.
+        use crate::sessions::conversation::hit::{target, Target};
+        assert_eq!(
+            target(&part, &waits, x, y),
+            Some(Target::Judged(Judgement::SendBack))
+        );
+        let (shown, path) = waits.files[1].clone();
+        let (x, y) = (shown.x + 2.0, shown.y + 2.0);
+        assert_eq!(path, after.to_string_lossy());
+        assert_eq!(target(&part, &waits, x, y), Some(Target::Opens(path)));
+        // Not waiting, it is a receipt with no buttons, as part 1 drew it.
+        let done = laid(&part, false);
+        assert_eq!(done.verdict, None);
+        assert_eq!(done.files.len(), 2);
+    }
+
+    #[test]
+    fn words_with_no_picture_have_no_buttons_even_as_the_last_part() {
+        let words = Part::Said {
+            text: "All done: 9 tests pass.".to_owned(),
+        };
+        let waits = awaiting(&words);
+        assert_eq!(waits.verdict, None);
+        assert!(waits.files.is_empty());
+        // As the last of a turn they are: the button that copies the answer at the left.
+        assert_eq!(waits.answer.map(|square| square.x), Some(0.0));
+    }
+
+    #[test]
+    fn a_picture_drawn_is_found_by_its_file_where_it_is_drawn() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (before, after) = (folder.path().join("a.png"), folder.path().join("b.png"));
+        std::fs::write(&before, WIDE_PNG).expect("before");
+        std::fs::write(&after, TALL_PNG).expect("after");
+        let said = laid(&receipt(&before, &after), false);
+        let drawn = pictures_in(&said);
+        let files: Vec<(String, Frame)> = said
+            .files
+            .iter()
+            .map(|(frame, path)| (path.clone(), *frame))
+            .collect();
+        assert_eq!(files, drawn);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_film_named_among_pictures_plays_where_it_was_said_at_its_own_shape() {
+        let folder = tempfile::tempdir().expect("folder");
+        let (before, after) = (folder.path().join("a.png"), folder.path().join("after.mp4"));
+        std::fs::write(&before, WIDE_PNG).expect("before");
+        let mut film = crate::media::Recording::create(&after, (60, 40)).expect("a film");
+        for frame in 0..4 {
+            film.picture(&[90; 60 * 40 * 4], f64::from(frame) / 4.0)
+                .expect("a picture");
+        }
+        film.finish(1.0).expect("the film");
+        let said = laid(&receipt(&before, &after), false);
+        let films: Vec<(&str, Frame, u32)> = said
+            .marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::FilmAt {
+                    path,
+                    frame,
+                    pixels,
+                    ..
+                } => Some((path.as_str(), *frame, *pixels)),
+                _ => None,
+            })
+            .collect();
+        let after_path = after.to_string_lossy();
+        assert_eq!(films.len(), 1, "{films:?}");
+        let (path, shown, pixels) = films[0];
+        assert_eq!((path, pixels), (after_path.as_ref(), FILM_PIXELS));
+        // Beside the picture from before, at its own shape, its words under it.
+        assert_eq!((shown.width, shown.height), (60.0, 40.0));
+        assert_eq!(shown.x, (600.0 - PICTURES_APART) / 2.0 + PICTURES_APART);
+        assert_eq!(lines_in(&said), ["Before", "After"]);
+        assert_eq!(said.files.len(), 2);
+        // A film's name with nothing playable in it stays its words.
+        let broken = folder.path().join("broken.mp4");
+        std::fs::write(&broken, b"not a film").expect("broken");
+        let text = format!("![After](<{}>)", broken.display());
+        let said = laid(&Part::Said { text }, false);
+        assert!(said.files.is_empty());
+        assert!(texts_in(&said).join(" ").contains("After"));
     }
 
     #[test]

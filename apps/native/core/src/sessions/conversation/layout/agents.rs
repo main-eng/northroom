@@ -64,6 +64,8 @@ pub fn agents(
         steps: Vec::new(),
         codes: Vec::new(),
         answer: None,
+        files: Vec::new(),
+        verdict: None,
         height: top + UNDER_STEPS,
     }
 }

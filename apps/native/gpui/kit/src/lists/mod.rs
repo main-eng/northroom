@@ -10,6 +10,7 @@
 //! the same arithmetic. A followed press is heard through the window's mouse listeners.
 
 pub mod chip;
+pub mod clips;
 pub mod list;
 pub mod palette;
 pub mod rename;

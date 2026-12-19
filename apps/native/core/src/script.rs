@@ -82,6 +82,9 @@ pub enum Wheel {
     Swipe,
 }
 
+/// The longest film a check records of the window (`ev:record`): a receipt's clip is a short one.
+pub const RECORDED_MOST: f64 = 10.0;
+
 /// A synthetic event a step makes (`ev:`), or a state report the shell produces for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -127,6 +130,12 @@ pub enum Event {
     Shot {
         name: String,
         alone: bool,
+    },
+    /// `name.mp4`: the window as a film of `seconds` (at most `RECORDED_MOST`), recorded while
+    /// the steps after this one run.
+    Record {
+        name: String,
+        seconds: f64,
     },
     /// Simulates a system drag from the row at `from` to `to` without involving the system.
     DragCheck {
@@ -204,6 +213,10 @@ impl Event {
             "shot" => Self::Shot {
                 name: (*parts.get(1)?).to_owned(),
                 alone: parts.get(2) == Some(&"window"),
+            },
+            "record" => Self::Record {
+                name: (*parts.get(1)?).to_owned(),
+                seconds: number(2).unwrap_or(RECORDED_MOST).clamp(0.1, RECORDED_MOST),
             },
             "dragcheck" => Self::DragCheck {
                 from: point()?,
@@ -1281,6 +1294,27 @@ mod tests {
                 Step::Event(Event::Shot {
                     name: "board-click".into(),
                     alone: false,
+                }),
+            ),
+            (
+                "ev:record:after:6",
+                Step::Event(Event::Record {
+                    name: "after".into(),
+                    seconds: 6.0,
+                }),
+            ),
+            (
+                "ev:record:after",
+                Step::Event(Event::Record {
+                    name: "after".into(),
+                    seconds: RECORDED_MOST,
+                }),
+            ),
+            (
+                "ev:record:long:90",
+                Step::Event(Event::Record {
+                    name: "long".into(),
+                    seconds: RECORDED_MOST,
                 }),
             ),
             (

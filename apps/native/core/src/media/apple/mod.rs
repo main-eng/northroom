@@ -2,11 +2,13 @@
 //! CAF, Ogg) and decodes sound; VideoToolbox decodes video (H.264, HEVC, ProRes, and VP9 and
 //! AV1 where the Mac has a decoder). Matroska and WebM go through the core's demuxer
 //! (`media::matroska`), with video decoded by VideoToolbox and sound by Core Audio converters.
-//! A still is the same decoder's frame, scaled and converted on output.
+//! A still is the same decoder's frame, scaled and converted on output, and a film played as
+//! pictures is its frames one after another. A film is written by AVFoundation's writer.
 
 mod audio;
 mod av;
 mod converter;
+mod film;
 mod format;
 mod matroska;
 #[cfg(test)]
@@ -18,8 +20,9 @@ mod still_tests;
 mod video;
 
 pub use audio::AudioDecoder;
+pub use film::Recording;
 pub use picture::picture_dimensions;
-pub use still::still;
+pub use still::{still, Pictures};
 pub use video::VideoReader;
 
 use super::Probe;

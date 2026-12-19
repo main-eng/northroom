@@ -1,16 +1,16 @@
 //! Draws the open page's marks (`NrCardMark`, from `page::layout` and `nr_page_overlay`) the way
 //! card marks draw, without a card: glyphs, lines, text in the browser setting or the page's own
-//! (`Setting::Page`), fills, to-do boxes, outlines, picture files of the drive and pictures at a
-//! path (a conversation's attached files). Marks are in page points;
-//! `origin` is the page's top-left in the window. A session's conversation is drawn with the
-//! same marks (`terminal::conversation`).
+//! (`Setting::Page`), fills, to-do boxes, outlines, picture files of the drive, and pictures and
+//! films at a path (a conversation's attached files, and what an agent shows it did). Marks are
+//! in page points; `origin` is the page's top-left in the window. A session's conversation is
+//! drawn with the same marks (`terminal::conversation`).
 
 use gpui::{App, Bounds, Hsla, Pixels, Point, Window, px};
 use kit::controls::spinner;
 use kit::core::{inset, offset, rect, text};
 use kit::draw::{cover, rounded, stroke};
 use kit::icons;
-use kit::lists::thumbs;
+use kit::lists::{clips, thumbs};
 use kit::nr::*;
 use kit::text::{Setting, browser_baseline, draw_line, draw_word_lines, metrics, runs_of};
 use kit::theme::{Face, Token, color, faded, named};
@@ -128,8 +128,19 @@ pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point
                 cover(window, &image, frame, gpui::Corners::all(px(radius)));
             }
         }
+        NrMarkKind::FilmAt => film(window, &text(&mark.text), mark.pixels, frame, radius),
         NrMarkKind::Oval => kit::draw::oval(window, frame, mark_color(mark)),
         other => panic!("the page lays out no {other:?} mark"),
+    }
+}
+
+/// Draws the film at `path` as it plays, muted and over again (`clips`), at most `pixels` on a
+/// side, covering `frame` with corners rounded by `radius`: its first frame until it plays, and
+/// where it can't.
+fn film(window: &mut Window, path: &str, pixels: u32, frame: Bounds<Pixels>, radius: f32) {
+    let playing = clips::frame(path, pixels);
+    if let Some(image) = playing.or_else(|| thumbs::film_file(path, pixels)) {
+        cover(window, &image, frame, gpui::Corners::all(px(radius)));
     }
 }
 

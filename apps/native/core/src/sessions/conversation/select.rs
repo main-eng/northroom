@@ -611,6 +611,8 @@ mod tests {
             steps: Vec::new(),
             codes: Vec::new(),
             answer: None,
+            files: Vec::new(),
+            verdict: None,
             height: 0.0,
         };
         assert_eq!(place_at(0, &none, 0.0, 0.0), None);

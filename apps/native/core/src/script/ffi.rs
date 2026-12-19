@@ -98,6 +98,11 @@ enum Shell {
         path: String,
         alone: bool,
     },
+    /// A film of the window, begun now.
+    Record {
+        path: String,
+        seconds: f64,
+    },
     /// Report how far the scroller under the last point is scrolled (`nr_script_looked`).
     LookUnder,
     /// Locate the row with that name (`nr_script_at`).
@@ -247,7 +252,14 @@ pub enum NrScriptEvent {
     Say,
     /// Report the scroll of the scroller under the last point (`nr_script_looked`).
     LookUnder,
+    /// Record the window as a film of `dx` seconds into the file `text` (`.mp4`), while the
+    /// steps after this one run (`Recording`).
+    Record,
 }
+
+/// The writer a check's film of the window is written with (`NrScriptEvent::Record`), on a Mac.
+#[cfg(target_os = "macos")]
+pub use crate::media::Recording;
 
 /// A step for the shell. Modifiers are `NR_HELD_*`.
 #[repr(C)]
@@ -338,6 +350,11 @@ fn handed(shell: Shell) -> Handed {
             alone,
             text: path,
             ..H::made(NrScriptEvent::Shot)
+        },
+        Shell::Record { path, seconds } => H {
+            dx: seconds,
+            text: path,
+            ..H::made(NrScriptEvent::Record)
         },
         Shell::LookUnder => H::made(NrScriptEvent::LookUnder),
         Shell::At(name) => H {
@@ -464,7 +481,9 @@ fn handed_event(event: Event) -> Handed {
         },
         Event::Say => H::made(NrScriptEvent::Say),
         // Each defers work or does nothing; none reaches the shell.
-        Event::Shot { .. } | Event::Scrolled | Event::Wait => H::kind(NrScriptKind::Nothing),
+        Event::Shot { .. } | Event::Record { .. } | Event::Scrolled | Event::Wait => {
+            H::kind(NrScriptKind::Nothing)
+        }
     }
 }
 
@@ -768,6 +787,9 @@ fn event_step(runner: &mut Runner, event: Event) -> Shell {
             }
             Shell::Nothing
         }
+        Event::Record { name, seconds } => script::get()
+            .picture_path(&format!("{name}.mp4"))
+            .map_or(Shell::Nothing, |path| Shell::Record { path, seconds }),
         Event::Scrolled => look_under(runner),
         Event::Wait => Shell::Nothing,
         event => Shell::Event(event),

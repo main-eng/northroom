@@ -5,7 +5,9 @@
 //! file's details and a thumbnail frame sized by `picture_size`.
 //!
 //! - `apple`: AVFoundation reads containers and decodes sound, VideoToolbox decodes video.
-//!   Frames stay `CVPixelBuffer`s on their IOSurfaces and reach the GPU without a copy.
+//!   Frames stay `CVPixelBuffer`s on their IOSurfaces and reach the GPU without a copy. A film
+//!   is also read as pictures in order (`Pictures`, a clip a conversation plays), and written
+//!   from pictures (`Recording`, a check's film of the window). Neither is on the others yet.
 //! - `windows`: Media Foundation's Source Reader.
 //! - `linux`: GStreamer.
 //!
@@ -42,7 +44,7 @@ use apple::picture_dimensions;
 #[cfg(target_os = "macos")]
 use apple::AudioDecoder as PlatformAudio;
 #[cfg(target_os = "macos")]
-pub use apple::{probe, still, Frame, VideoReader};
+pub use apple::{probe, still, Frame, Pictures, Recording, VideoReader};
 
 #[cfg(target_os = "windows")]
 mod windows;
