@@ -17,6 +17,9 @@ pub struct Palette {
     pub foreground: Rgb,
     /// Behind selected text: the app's accent surface.
     pub selection: Rgb,
+    /// Under what a find matched: the colour of a session that needs the person, as a
+    /// conversation marks what it finds (`marking_found`); the selection's until it is told.
+    pub found: Rgb,
     ansi: [Rgb; 16],
     /// Each of the sixteen as text on `background` draws it (`readable`).
     on_ground: [Rgb; 16],
@@ -96,8 +99,17 @@ impl Palette {
             background,
             foreground: rgb(foreground[0], foreground[1], foreground[2]),
             selection,
+            found: selection,
             ansi,
             on_ground: readable(ansi, background),
+        }
+    }
+
+    /// The palette with what a find matched marked in `found`.
+    pub fn marking_found(self, [red, green, blue]: [u8; 3]) -> Self {
+        Self {
+            found: rgb(red, green, blue),
+            ..self
         }
     }
 

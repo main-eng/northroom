@@ -102,8 +102,11 @@ fn come_to(at: Point<Pixels>, pointer: &mut Pointer, window: &mut Window, cx: &m
     dispatch(mouse_move(at, pressed, Modifiers::default()), window, cx);
 }
 
+/// Moves the pointer to the step's point with its keys held.
 fn moved(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
-    come_to(step.at(), pointer, window, cx);
+    pointer.at = step.at();
+    let pressed = pointer.down.then_some(MouseButton::Left);
+    dispatch(mouse_move(step.at(), pressed, step.held()), window, cx);
     Answer::Done
 }
 

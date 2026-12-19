@@ -10,8 +10,12 @@
 //!
 //! A session whose agent's conversation the core can read may show as that conversation in
 //! place of the grid (`conversation`). The terminal stays attached under it and takes the keys.
+//!
+//! With ⌘ held (Control elsewhere) the link, address or path under the pointer is underlined
+//! and a press opens it (`terminal::links`); ⌘F finds in the grid's text (`find`).
 
 mod conversation;
+mod find;
 
 use super::{Ask, Screen};
 use crate::script::probe::Probe;
@@ -21,10 +25,10 @@ use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
     HitboxBehavior, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
-    Point, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Task, TextAlign, TextRun, UTF16Selection, Window, canvas, point, prelude::FluentBuilder, px,
-    size,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, SharedString,
+    StatefulInteractiveElement, Styled, Task, TextAlign, TextRun, UTF16Selection, Window, canvas,
+    point, prelude::FluentBuilder, px, size,
 };
 use kit::controls::input::{
     Changed as FieldTyped, Command as FieldKey, Copy as FieldCopy, Down as FieldDown, Field,
@@ -33,6 +37,7 @@ use kit::controls::input::{
 use kit::lists::chip;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
+use northroom_core::terminal::ffi::{Opened, terminal_open_link, terminal_point};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -70,7 +75,13 @@ pub struct Terminal {
     blink: Option<Task<()>>,
     /// The session's conversation, when it shows in place of the grid.
     conversation: conversation::Shown,
-    _message: [gpui::Subscription; 4],
+    /// The find field over the grid (⌘F).
+    finder: find::Finder,
+    /// A press opened a link, so its release is not the terminal's either.
+    opened_link: bool,
+    /// A press where the pointer is opens a link, so it shows a pointing hand.
+    over_link: bool,
+    _message: [gpui::Subscription; 6],
 }
 
 impl Terminal {
@@ -96,12 +107,16 @@ impl Terminal {
         // Redraw when a terminal has something new to show (the core keeps only the first
         // watcher).
         nr_terminal_watch_frames(frame_changed);
-        let conversation = conversation::Shown::new(!nr_script_run().scripted, window, cx);
+        let blinks = !nr_script_run().scripted;
+        let conversation = conversation::Shown::new(blinks, window, cx);
+        let finder = find::Finder::new(blinks, window, cx);
         let message = [
             cx.subscribe_in(conversation.message(), window, Self::message_key),
             cx.subscribe_in(conversation.message(), window, Self::message_typed),
             cx.subscribe_in(conversation.finder(), window, Self::find_key),
             cx.subscribe_in(conversation.finder(), window, Self::find_typed),
+            cx.subscribe_in(finder.field(), window, Self::grid_find_key),
+            cx.subscribe_in(finder.field(), window, Self::grid_find_typed),
         ];
         Self {
             focus,
@@ -116,6 +131,9 @@ impl Terminal {
             held: None,
             blink: None,
             conversation,
+            finder,
+            opened_link: false,
+            over_link: false,
             _message: message,
         }
     }
@@ -140,7 +158,7 @@ impl Terminal {
             Some("TerminalView")
         } else if self.conversation.typing().is_focused(window) {
             Some("MessageBox")
-        } else if self.conversation.finds(window) {
+        } else if self.conversation.finds(window) || self.finder.has_keys(window) {
             Some("FindField")
         } else {
             None
@@ -217,7 +235,7 @@ impl Terminal {
             self.blink = None;
             return;
         }
-        window.set_cursor_style(CursorStyle::IBeam, hitbox);
+        window.set_cursor_style(self.pointer_style(), hitbox);
         let mut lent: NrTerminalFrame = kit::core::zeroed();
         // SAFETY: storage for one frame.
         let drawn = self.attached.is_some() && unsafe { nr_terminal_frame(self.shown, &mut lent) };
@@ -242,6 +260,15 @@ impl Terminal {
             }
         }
         self.blink_after(lent.redraw_after_ms, cx);
+    }
+
+    /// The pointer over the grid: a hand where a press opens a link, else the text beam.
+    fn pointer_style(&self) -> CursorStyle {
+        if self.over_link {
+            CursorStyle::PointingHand
+        } else {
+            CursorStyle::IBeam
+        }
     }
 
     /// Draws again in `milliseconds` for the cursor's blink; 0 for no redraw.
@@ -271,7 +298,8 @@ impl Terminal {
     }
 
     /// Return in the message box says what is typed there to the agent; Escape goes to the
-    /// agent, which stops what it does.
+    /// agent, which stops what it does. While a receipt waits on the person and the box is
+    /// empty, Return approves it and Escape sends it back (`Shown::returned`, `Shown::escaped`).
     fn message_key(
         &mut self,
         _: &gpui::Entity<Field>,
@@ -285,17 +313,12 @@ impl Terminal {
             FieldKey::Return if conversation::Shown::end_dictation(self.shown) => true,
             FieldKey::Escape if conversation::Shown::cancel_dictation(self.shown) => true,
             FieldKey::Return => {
-                let said = self.conversation.say(self.shown, cx);
+                let said = self.conversation.returned(self.shown, cx);
                 self.follow(said, window, cx)
             }
-            // Escape puts the list of commands away, and with none goes to the agent.
-            FieldKey::Escape => {
-                let listed = self.conversation.put_list_away();
-                if !listed {
-                    conversation::Shown::stop(self.shown);
-                }
-                listed
-            }
+            // Escape puts the list of commands away, sends back a receipt that waits on the
+            // person, and with neither goes to the agent.
+            FieldKey::Escape => self.conversation.escaped(self.shown, cx),
             FieldKey::Tab => self.conversation.complete(self.shown, cx),
             FieldKey::BackTab => false,
         };
@@ -476,10 +499,69 @@ impl Terminal {
         cx.stop_propagation();
     }
 
-    /// ⌘F while the conversation shows: the find field opens, or takes the keys again.
+    /// ⌘F: the find field over the conversation, or over the grid, opens or takes the keys
+    /// again.
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.open_find(window, cx);
+        if self.conversation.shows() {
+            self.conversation.open_find(window, cx);
+        } else {
+            self.finder.open(self.shown, window, cx);
+        }
         cx.notify();
+    }
+
+    /// What is typed in the grid's find field changed: it is found.
+    fn grid_find_typed(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        typed: &FieldTyped,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finder.find(self.shown, &typed.0, cx);
+    }
+
+    /// Return in the grid's find field shows the match before the one shown; Escape closes
+    /// it and gives the keys back to the terminal.
+    fn grid_find_key(
+        &mut self,
+        _: &gpui::Entity<Field>,
+        key: &FieldKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match key {
+            FieldKey::Return => self.finder.find_next(self.shown, true, cx),
+            FieldKey::Escape => {
+                self.finder.close(self.shown);
+                window.focus(&self.focus, cx);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// ⇧Return or Down in the grid's find field shows the match after the one shown, Up the one
+    /// before. Anywhere else the key is the next listener's.
+    fn grid_find_step(&mut self, older: bool, window: &Window, cx: &mut Context<Self>) {
+        if !self.finder.has_keys(window) {
+            cx.propagate();
+            return;
+        }
+        self.finder.find_next(self.shown, older, cx);
+        cx.notify();
+    }
+
+    fn grid_find_newer(&mut self, _: &FieldNewLine, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid_find_step(false, window, cx);
+    }
+
+    fn grid_find_up(&mut self, _: &FieldUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid_find_step(true, window, cx);
+    }
+
+    fn grid_find_down(&mut self, _: &FieldDown, window: &mut Window, cx: &mut Context<Self>) {
+        self.grid_find_step(false, window, cx);
     }
 
     /// What is typed in the find field changed: it is found.
@@ -559,14 +641,19 @@ impl Terminal {
 
     // MARK: Keys
 
+    /// Whether a key goes to the terminal's program: one the message box or a find field
+    /// leaves is not the terminal's.
+    fn takes_keys(&self, window: &Window) -> bool {
+        !self.conversation.shows() && self.focus.is_focused(window)
+    }
+
     fn send(&self, text: &str) {
         // SAFETY: `text`'s bytes.
         unsafe { nr_terminal_input(self.shown, text.as_ptr(), text.len()) };
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        // A key the message box leaves is not the terminal's while the conversation shows.
-        if self.conversation.shows() {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.takes_keys(window) {
             return;
         }
         let keystroke = &event.keystroke;
@@ -754,15 +841,16 @@ impl Terminal {
     }
 
     /// The left button came up: a press on the conversation that selected nothing opens the
-    /// link, the file's name or the agent's steps it was on.
+    /// link, the file's name, the picture or film, or the agent's steps it was on, or presses
+    /// the receipt's button.
     fn release_conversation(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         use northroom_core::sessions::conversation::ffi::Pressed;
         if event.button != MouseButton::Left {
             return;
         }
-        match self.conversation.released(self.shown, event.position) {
+        match self.conversation.released(self.shown, event.position, cx) {
             Pressed::Nothing => {}
-            Pressed::Changed => cx.notify(),
+            Pressed::Changed | Pressed::SendBack(_) => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
             Pressed::Address(address) => kit::platform::open_address(&address, cx),
         }
@@ -794,7 +882,14 @@ impl Terminal {
             self.press_conversation(event, window, cx);
             return;
         }
+        // A press on the find field is the field's.
+        if self.finder.over(event.position) {
+            return;
+        }
         window.focus(&self.focus, cx);
+        if self.open_link(event, window, cx) {
+            return;
+        }
         self.held = Some(event.button);
         self.mouse(
             NrMouseAction::Pressed,
@@ -806,12 +901,75 @@ impl Terminal {
         );
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+    /// A single left press with ⌘ held (Control elsewhere) on a link, an address or a path
+    /// that exists opens it: a file in a tab, an address on the web. True when it opened
+    /// something, so neither the press nor its release is the terminal's.
+    fn open_link(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.button != MouseButton::Left || event.click_count != 1 {
+            return false;
+        }
+        let held = kit::keys::held(&event.modifiers);
+        match terminal_open_link(self.shown, self.pixel(event.position, window), held) {
+            Opened::Nothing => return false,
+            Opened::File => cx.emit(Ask::Changed),
+            Opened::Address(address) => kit::platform::open_address(&address, cx),
+        }
+        self.opened_link = true;
+        true
+    }
+
+    /// Tells the core where the pointer is over the grid (`None` off it) and which keys are
+    /// held, so the link under it is underlined while ⌘ is; the pointer is a hand over one.
+    fn point(
+        &mut self,
+        at: Option<Point<Pixels>>,
+        held: &Modifiers,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = at.map(|at| self.pixel(at, window));
+        let over_link = terminal_point(self.shown, at, kit::keys::held(held));
+        if std::mem::replace(&mut self.over_link, over_link) != over_link {
+            cx.notify();
+        }
+    }
+
+    /// ⌘ went down or up: the link under a pointer that has not moved is underlined, or not.
+    fn modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        over: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conversation.shows() || self.attached.is_none() {
+            return;
+        }
+        let at = over.then(|| window.mouse_position());
+        self.point(at, &event.modifiers, window, cx);
+    }
+
+    fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        over: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.conversation.shows() {
             if self.conversation.moved(self.shown, event.position) {
                 cx.notify();
             }
             return;
+        }
+        if self.attached.is_some() && self.held.is_none() {
+            let at = over.then_some(event.position);
+            self.point(at, &event.modifiers, window, cx);
         }
         if let (Some(button), Some(pressed)) = (self.held, event.pressed_button)
             && button == pressed
@@ -828,6 +986,9 @@ impl Terminal {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &Window) {
+        if std::mem::take(&mut self.opened_link) {
+            return;
+        }
         if self.held.take() == Some(event.button) {
             self.mouse(
                 NrMouseAction::Released,
@@ -889,11 +1050,21 @@ impl Terminal {
                 terminal.update(cx, |terminal, cx| terminal.mouse_down(event, window, cx));
             }
         });
-        let terminal = cx.entity();
+        let (terminal, over) = (cx.entity(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
-                terminal.update(cx, |terminal, cx| terminal.mouse_move(event, window, cx));
+                let over = over.is_hovered(window);
+                terminal.update(cx, |terminal, cx| {
+                    terminal.mouse_move(event, over, window, cx)
+                });
             }
+        });
+        let (terminal, over) = (cx.entity(), hitbox.clone());
+        window.on_modifiers_changed(move |event: &ModifiersChangedEvent, window, cx| {
+            let over = over.is_hovered(window);
+            terminal.update(cx, |terminal, cx| {
+                terminal.modifiers_changed(event, over, window, cx)
+            });
         });
         let (terminal, over) = (cx.entity(), hitbox.clone());
         window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
@@ -918,6 +1089,9 @@ impl Drop for Terminal {
     /// the same file) has taken it over.
     fn drop(&mut self) {
         conversation::Shown::put_away(self.shown);
+        if self.finder.is_open() {
+            self.finder.close(self.shown);
+        }
         nr_terminal_detach(self.shown);
     }
 }
@@ -1351,9 +1525,10 @@ impl Render for Terminal {
                 );
             [lists, sends]
         });
-        let finder = message
-            .as_ref()
-            .and_then(|_| self.conversation.place_find(frame, cx));
+        let finder = match message {
+            Some(_) => self.conversation.place_find(frame, cx),
+            None => self.finder.place(frame, cx),
+        };
         // Over the conversation's bottom while the view is far from its end.
         let latest = message
             .as_ref()
@@ -1379,12 +1554,19 @@ impl Render for Terminal {
             .key_context(KEYS)
             .on_key_down(cx.listener(Self::key_down))
             .on_drop(cx.listener(Self::drop_files))
+            .on_action(cx.listener(Self::find))
+            .when(message.is_none() && self.finder.is_open(), |screen| {
+                screen
+                    // Before the find field takes them as its own.
+                    .capture_action(cx.listener(Self::grid_find_up))
+                    .capture_action(cx.listener(Self::grid_find_down))
+                    .capture_action(cx.listener(Self::grid_find_newer))
+            })
             .when(message.is_some(), |screen| {
                 screen
                     .on_action(cx.listener(Self::copy_said))
                     .on_action(cx.listener(Self::select_said))
                     // Before the message box takes them as its own.
-                    .on_action(cx.listener(Self::find))
                     .capture_action(cx.listener(Self::list_up))
                     .capture_action(cx.listener(Self::list_down))
                     .capture_action(cx.listener(Self::find_newer))

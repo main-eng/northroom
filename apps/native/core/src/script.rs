@@ -85,8 +85,8 @@ pub enum Wheel {
 /// A synthetic event a step makes (`ev:`), or a state report the shell produces for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
-    /// Moves the pointer there, dragging while the button is down.
-    Move(Point),
+    /// Moves the pointer there with the keys held, dragging while the button is down.
+    Move(Point, u32),
     Down(Point, u32),
     Up(Point),
     Click(Point, u32),
@@ -158,7 +158,7 @@ impl Event {
         };
         let held = |index: usize| modifiers(parts.get(index).copied());
         Some(match parts[0] {
-            "move" => Self::Move(point()?),
+            "move" => Self::Move(point()?, held(3)),
             "down" => Self::Down(point()?, held(3)),
             "up" => Self::Up(point()?),
             "click" => Self::Click(point()?, held(3)),
@@ -1122,7 +1122,11 @@ mod tests {
             ),
             (
                 "ev:move:640:795",
-                Step::Event(Event::Move(point(640.0, 795.0))),
+                Step::Event(Event::Move(point(640.0, 795.0), 0)),
+            ),
+            (
+                "ev:move:64:79:cmd",
+                Step::Event(Event::Move(point(64.0, 79.0), COMMAND)),
             ),
             (
                 "ev:down:63:180",

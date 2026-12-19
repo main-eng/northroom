@@ -401,7 +401,10 @@ fn handed(shell: Shell) -> Handed {
 fn handed_event(event: Event) -> Handed {
     use Handed as H;
     match event {
-        Event::Move(at) => H::event(NrScriptEvent::Move, at),
+        Event::Move(at, held) => H {
+            modifiers: held,
+            ..H::event(NrScriptEvent::Move, at)
+        },
         Event::Down(at, held) => H {
             modifiers: held,
             ..H::event(NrScriptEvent::Down, at)

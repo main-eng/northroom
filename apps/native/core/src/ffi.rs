@@ -541,7 +541,8 @@ pub unsafe extern "C" fn nr_terminal_attach_file(id: *const c_char, view: NrTerm
     show_session(&session, view.size())
 }
 
-/// The terminal colours of the theme in effect: its ground, text and accent surface.
+/// The terminal colours of the theme in effect: its ground, text and accent surface, the
+/// colour of a session that needs the person to mark what a find matched, and its sixteen.
 fn terminal_palette() -> Palette {
     let theme = app().theme.relock();
     Palette::on(
@@ -549,6 +550,7 @@ fn terminal_palette() -> Palette {
         oklch_to_srgb8(theme.foreground),
         oklch_to_srgb8(theme.accent),
     )
+    .marking_found(oklch_to_srgb8(theme.statuses.needs_you))
     .named(theme.terminal)
 }
 
@@ -2402,6 +2404,16 @@ pub(crate) const PAGE_MAX_BYTES: u64 = 1024 * 1024;
 #[no_mangle]
 pub extern "C" fn nr_page_load() -> i64 {
     let opened = with_columns(opened_as_page).flatten();
+    if let Some(PageRead::Editable { id, path, .. }) = &opened {
+        if page_shows(id) && read_page_file(path).is_some() {
+            follow_page_file();
+            return app()
+                .page
+                .relock()
+                .as_ref()
+                .map_or(-1, |page| page.blocks.len() as i64);
+        }
+    }
     let mut page = app().page.relock();
     let mut file = app().page_file.relock();
     match opened {
@@ -2474,9 +2486,7 @@ fn read_page_file(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-/// Shows the page read from the file `id` named `title`, its text `markdown`. The page is kept
-/// while its file still says what was last read or written, so blocks keep their ids across the
-/// page's own saves.
+/// Shows the page read from the file `id` named `title`, its text `markdown`.
 fn keep_page(
     page: &mut Option<crate::page::Page>,
     file: &mut Option<(String, String)>,
@@ -2484,13 +2494,6 @@ fn keep_page(
     title: &str,
     markdown: String,
 ) {
-    let unchanged = page.is_some()
-        && file
-            .as_ref()
-            .is_some_and(|(open, text)| *open == id && *text == markdown);
-    if unchanged {
-        return;
-    }
     *page = Some(crate::page::Page::from_file(
         title,
         &markdown,
@@ -2512,6 +2515,113 @@ fn show_read_only(
     *page = shown;
     *file = None;
     app().page_history.relock().clear();
+}
+
+/// Whether the page shown is file `id`'s, which it can write.
+fn page_shows(id: &str) -> bool {
+    let shown = app().page.relock().is_some();
+    shown
+        && app()
+            .page_file
+            .relock()
+            .as_ref()
+            .is_some_and(|(open, _)| open == id)
+}
+
+/// Brings the open page up to its file when someone else changed the file since the page last
+/// read or wrote it: their change and the page's own not yet written are both kept
+/// (`page::merge`), and the result is written back when it holds something of the page's the
+/// file lacks. The undo steps are forgotten, as when a file changes under a page. Returns where
+/// each of the page's blocks went; `None` when the file had not changed, or cannot be read as a
+/// page, which leaves the page as it is.
+pub(crate) fn follow_page_file() -> Option<Vec<Option<usize>>> {
+    let app = app();
+    let (id, base) = app.page_file.relock().clone()?;
+    // A file without a title line is titled by its name, which is the page's title.
+    let title = app.page.relock().as_ref()?.title.clone();
+    let path = with_columns(|columns| columns.workspace().path_of(&id).ok()).flatten()?;
+    let disk = read_page_file(&path)?;
+    if disk == base {
+        return None;
+    }
+    let read = |text: &str| {
+        crate::page::Page::from_file(
+            &title,
+            text,
+            interface_language(),
+            &mut crate::page::create_block_id,
+        )
+    };
+    let (moved, merged) = {
+        let mut page = app.page.relock();
+        let mut file = app.page_file.relock();
+        // Followed meanwhile by another call.
+        if file.as_ref() != Some(&(id.clone(), base.clone())) {
+            return None;
+        }
+        let merged = crate::page::merge::merge(&read(&base), page.as_ref()?, read(&disk));
+        let text = merged.page.to_file();
+        *page = Some(merged.page);
+        *file = Some((id.clone(), disk.clone()));
+        app.page_history.relock().clear();
+        (merged.moved, text)
+    };
+    if merged != disk {
+        write_page_file(&id, merged);
+    }
+    Some(moved)
+}
+
+/// Writes `text` as the open page's file `id`, only while the file still holds what the page
+/// last read or wrote: what someone else wrote meanwhile is never written over, and the page
+/// merges it in when it next follows its file (`follow_page_file`). Returns whether it was
+/// written.
+fn write_page_file(id: &str, text: String) -> bool {
+    let app = app();
+    let base = app
+        .page_file
+        .relock()
+        .as_ref()
+        .filter(|(open, _)| open == id)
+        .map(|(_, base)| base.clone());
+    let Some(base) = base else {
+        return false;
+    };
+    let written = with_columns(|columns| {
+        let path = columns.workspace().path_of(id).ok()?;
+        file_holds(&path, &base).then(|| columns.workspace().write_text(id, &text))
+    })
+    .flatten();
+    match written {
+        Some(Ok(())) => {
+            *app.page_file.relock() = Some((id.to_owned(), text));
+            true
+        }
+        Some(Err(error)) => {
+            eprintln!("the page was not saved: {error}");
+            false
+        }
+        None => false,
+    }
+}
+
+/// Whether someone else changed the open page's file since the page last read or wrote it.
+fn page_file_changed() -> bool {
+    let Some((id, base)) = app().page_file.relock().clone() else {
+        return false;
+    };
+    with_columns(|columns| {
+        let path = columns.workspace().path_of(&id).ok()?;
+        Some(!file_holds(&path, &base))
+    })
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// Whether the file at `path` holds exactly `text`.
+fn file_holds(path: &Path, text: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|stat| stat.len() == text.len() as u64)
+        && std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
 }
 
 /// Whether the open page cannot be typed in: a plain-text file read as a page.
@@ -2684,7 +2794,7 @@ pub(crate) fn opened_html_path() -> String {
     let path = opened_file().map(|(_, _, path)| path).filter(|path| {
         matches!(
             crate::workspace::read_file(path),
-            crate::workspace::FileRead::Html(_)
+            crate::workspace::FileRead::Html
         )
     });
     path.map(|path| path.to_string_lossy().into_owned())
@@ -3183,7 +3293,9 @@ fn with_opened_text<T>(action: impl FnOnce(crate::workspace::TextForm, &str) -> 
     read.as_ref().map(|(form, text)| action(*form, text))
 }
 
-/// Runs an edit on the open page and, when it changed anything, writes the page to its file.
+/// Runs an edit on the open page and, when it changed anything, writes the page to its file
+/// (`write_page_file`), unless someone else changed the file meanwhile: the edit then waits in
+/// the page until it follows its file.
 pub(crate) fn edit_page<T>(edit: impl FnOnce(&mut crate::page::Page) -> (bool, T)) -> Option<T> {
     let app = app();
     let (changed, result, text, id) = {
@@ -3201,13 +3313,7 @@ pub(crate) fn edit_page<T>(edit: impl FnOnce(&mut crate::page::Page) -> (bool, T
         (changed, result, page.to_file(), id)
     };
     if changed {
-        match with_columns(|columns| columns.workspace().write_text(&id, &text)) {
-            Some(Ok(())) => {
-                *app.page_file.relock() = Some((id, text));
-            }
-            Some(Err(error)) => eprintln!("the page was not saved: {error}"),
-            None => {}
-        }
+        write_page_file(&id, text);
     }
     Some(result)
 }
@@ -3284,6 +3390,14 @@ impl crate::page::editor::Pages for OpenPage {
 
     fn read_only(&self) -> bool {
         page_read_only()
+    }
+
+    fn follow_file(&mut self) -> Option<Vec<Option<usize>>> {
+        follow_page_file()
+    }
+
+    fn file_changed(&self) -> bool {
+        page_file_changed()
     }
 }
 
@@ -3562,6 +3676,20 @@ pub fn page_end_typing(typing: &crate::page::editor::Typing) -> crate::page::edi
     with_page_editor(|editor, pages| editor.end_typing(pages, typing))
 }
 
+/// What the field holds is saved and it stays open (`Editor::save_typing`): typing paused, the
+/// view is going away or the app quits.
+pub fn page_save_typing(typing: &crate::page::editor::Typing) -> crate::page::editor::Answer {
+    with_page_editor(|editor, pages| editor.save_typing(pages, typing))
+}
+
+/// Something in the drive changed while the field holds `typing` (`Editor::file_changed`):
+/// `taken` when it was the page's own file, which the page then followed.
+pub fn page_file_changed_under(
+    typing: &crate::page::editor::Typing,
+) -> crate::page::editor::Answer {
+    with_page_editor(|editor, pages| editor.file_changed(pages, typing))
+}
+
 /// The `/` menu while it is open: the block it hangs under and its layout
 /// (`menus::slash::Layout`). `None` while it is closed.
 pub fn page_slash() -> Option<(usize, crate::menus::slash::Layout)> {
@@ -3735,11 +3863,7 @@ fn undo_page(redo: bool) -> bool {
         };
         (page.to_file(), id)
     };
-    match with_columns(|columns| columns.workspace().write_text(&id, &text)) {
-        Some(Ok(())) => *app.page_file.relock() = Some((id, text)),
-        Some(Err(error)) => eprintln!("the page was not saved: {error}"),
-        None => {}
-    }
+    write_page_file(&id, text);
     true
 }
 
@@ -4413,47 +4537,6 @@ pub enum NrMouseButton {
     Right,
 }
 
-/// The keys that make a click on a path in a terminal open it: Command on a Mac, Control
-/// elsewhere.
-const PATH_KEYS: u32 = if cfg!(target_os = "macos") {
-    NR_HELD_COMMAND
-} else {
-    NR_HELD_COMMAND | NR_HELD_CONTROL
-};
-
-/// Opens the file or folder named under a click made with `PATH_KEYS` held, in a tab of its
-/// own as a path another program asks for (`Columns::open_from_outside`). True when the event
-/// was that click or its release, so the terminal's program and the selection get neither.
-/// A word that names nothing in the drive is clicked as any other.
-fn opens_path(
-    number: u64,
-    action: &NrMouseAction,
-    button: &NrMouseButton,
-    at: (f32, f32),
-    clicks: u32,
-    held: u32,
-) -> bool {
-    static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    use std::sync::atomic::Ordering;
-    if !matches!(button, NrMouseButton::Left) {
-        return false;
-    }
-    if !matches!(action, NrMouseAction::Pressed) {
-        return matches!(action, NrMouseAction::Released) && OPENED.swap(false, Ordering::AcqRel);
-    }
-    if clicks != 1 || held & PATH_KEYS == 0 {
-        return false;
-    }
-    let Some(path) = with_shown(number, |terminal| terminal.path_at(at.0, at.1)).flatten() else {
-        return false;
-    };
-    if !open_in_tab(&path) {
-        return false;
-    }
-    OPENED.store(true, Ordering::Release);
-    true
-}
-
 /// Opens `path` in a tab of its own, as a path another program asks for
 /// (`Columns::open_from_outside`): a file a session names, pressed in its terminal or in its
 /// conversation. The person pressed it, so its tab is the one in use. False when it cannot be
@@ -4480,9 +4563,6 @@ pub extern "C" fn nr_terminal_mouse(
     clicks: u32,
     modifiers: u32,
 ) {
-    if opens_path(number, &action, &button, (x, y), clicks, modifiers) {
-        return;
-    }
     use crate::terminal::input::MouseAction;
     let action = match action {
         NrMouseAction::Pressed => MouseAction::Press,

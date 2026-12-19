@@ -1,12 +1,12 @@
-//! What the shell draws for a terminal, in the order it draws it: cell backgrounds, runs of
-//! text, underlines and strikethroughs, the input method's composing text, then the cursor
-//! (ADR-0001). The shell sets the text in the terminal font with its own text system, one run
+//! What the shell draws for a terminal, in the order it draws it: cell backgrounds, the marks
+//! under what a find matched, runs of text, underlines and strikethroughs, the input method's
+//! composing text, then the cursor (ADR-0001). The shell sets the text in the terminal font with its own text system, one run
 //! per piece with every glyph on its cell; everything else here is a filled rectangle.
 //!
 //! Positions are the view's pixels from its top left, on a grid of whole-pixel cells measured
 //! from the shell's font (`CellMetrics`).
 
-use super::cells::{Cell, Colour, Cursor, CursorShape, Rgb, Underline};
+use super::cells::{Cell, Colour, Cursor, CursorShape, Found, Rgb, Span, Underline};
 use super::palette::Palette;
 use std::ops::Range;
 
@@ -18,6 +18,10 @@ const LINE_HEIGHT_RATIO: f32 = 15.0 / 13.0;
 const DIM_ALPHA: f32 = 0.6;
 /// How far above the baseline a strikethrough sits, as a share of the line.
 const STRIKEOUT_RAISE: f32 = 0.3;
+/// How strong the marks under what a find matched are, in the colour of a session that needs
+/// the person, as a conversation marks them: every match, and the one shown.
+const FOUND_ALPHA: f32 = 0.3;
+const FOUND_SHOWN_ALPHA: f32 = 0.65;
 
 /// The terminal font's metrics at `FONT_POINTS`, in pixels, as the shell's text system measures
 /// them.
@@ -135,6 +139,10 @@ pub struct View<'a> {
     pub blink_on: bool,
     /// Text an input method is still composing, drawn at the cursor.
     pub composing: &'a str,
+    /// The link under the pointer while the keys that open it are held, underlined.
+    pub link: Option<Span>,
+    /// What a find matched in view, marked under its letters.
+    pub found: &'a [Found],
 }
 
 /// How the cursor is drawn over its cell.
@@ -182,6 +190,7 @@ pub fn build(cells: &mut dyn Iterator<Item = Cell<'_>>, cursor: Cursor, view: &V
     }
     painter.flush();
     let mut pieces = painter.grounds;
+    pieces.append(&mut painter.marks);
     pieces.append(&mut painter.texts);
     pieces.append(&mut painter.lines);
     let mut over = Overlay {
@@ -250,11 +259,12 @@ impl Run {
     }
 }
 
-/// Gathers the grid's backgrounds, text runs and lines.
+/// Gathers the grid's backgrounds, the marks under what a find matched, text runs and lines.
 struct Painter<'a> {
     view: &'a View<'a>,
     block_at: Option<(i32, usize)>,
     grounds: Vec<Piece>,
+    marks: Vec<Piece>,
     texts: Vec<Piece>,
     lines: Vec<Piece>,
     text: String,
@@ -267,6 +277,7 @@ impl<'a> Painter<'a> {
             view,
             block_at,
             grounds: Vec::new(),
+            marks: Vec::new(),
             texts: Vec::new(),
             lines: Vec::new(),
             text: String::new(),
@@ -279,8 +290,12 @@ impl<'a> Painter<'a> {
         let (x, y) = origin(self.view.cell, cell.line as i32, cell.column);
         let width = span(self.view.cell, cell.wide);
         let (foreground, background) = self.cell_colours(cell);
+        let rect = [x, y, width, self.view.cell.height];
         if let Some(background) = background {
-            self.paint_ground([x, y, width, self.view.cell.height], background);
+            join(&mut self.grounds, rect, Ink::solid(background));
+        }
+        if let Some(found) = self.found_at(cell) {
+            join(&mut self.marks, rect, found);
         }
         if cell.style.hidden {
             self.flush();
@@ -329,20 +344,21 @@ impl<'a> Painter<'a> {
         (foreground, background)
     }
 
-    /// A background, joined to the one before when it continues it in the same colour.
-    fn paint_ground(&mut self, rect: [f32; 4], rgb: Rgb) {
-        let ink = Ink::solid(rgb);
-        if let Some(Piece::Fill {
-            rect: last,
-            ink: last_ink,
-        }) = self.grounds.last_mut()
-        {
-            if *last_ink == ink && last[1] == rect[1] && last[0] + last[2] == rect[0] {
-                last[2] += rect[2];
-                return;
-            }
-        }
-        self.grounds.push(Piece::Fill { rect, ink });
+    /// The mark under `cell` when a find matched it: stronger for the match shown.
+    fn found_at(&self, cell: &Cell<'_>) -> Option<Ink> {
+        let found = self
+            .view
+            .found
+            .iter()
+            .find(|found| found.span.contains(cell.line as i32, cell.column))?;
+        Some(Ink {
+            rgb: self.view.palette.found,
+            alpha: if found.shown {
+                FOUND_SHOWN_ALPHA
+            } else {
+                FOUND_ALPHA
+            },
+        })
     }
 
     /// Adds a cell's character to the run it continues, or starts a run. A wide character is a
@@ -399,11 +415,15 @@ impl<'a> Painter<'a> {
     }
 
     /// A cell's underlines and strikethrough, `width` wide from origin `x`, `y`, at the alpha of
-    /// its text `ink`.
+    /// its text `ink`. A cell of the link under the pointer is underlined.
     fn paint_lines(&mut self, cell: &Cell<'_>, x: f32, y: f32, width: f32, ink: Ink) {
         let metrics = self.view.cell;
         let stroke = metrics.stroke;
-        if cell.style.underline != Underline::None {
+        let linked = self
+            .view
+            .link
+            .is_some_and(|link| link.contains(cell.line as i32, cell.column));
+        if cell.style.underline != Underline::None || linked {
             let underline_ink = cell
                 .underline_colour
                 .and_then(|colour| self.view.palette.resolve(colour, false))
@@ -423,20 +443,25 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// A line, joined to the one before when it continues it in the same colour.
     fn paint_line(&mut self, rect: [f32; 4], ink: Ink) {
-        if let Some(Piece::Fill {
-            rect: last,
-            ink: last_ink,
-        }) = self.lines.last_mut()
-        {
-            if *last_ink == ink && last[1] == rect[1] && last[0] + last[2] == rect[0] {
-                last[2] += rect[2];
-                return;
-            }
-        }
-        self.lines.push(Piece::Fill { rect, ink });
+        join(&mut self.lines, rect, ink);
     }
+}
+
+/// Adds a rectangle in `ink` to `pieces`, joined to the last one when it continues it on the
+/// same row in the same colour.
+fn join(pieces: &mut Vec<Piece>, rect: [f32; 4], ink: Ink) {
+    if let Some(Piece::Fill {
+        rect: last,
+        ink: last_ink,
+    }) = pieces.last_mut()
+    {
+        if *last_ink == ink && last[1] == rect[1] && last[0] + last[2] == rect[0] {
+            last[2] += rect[2];
+            return;
+        }
+    }
+    pieces.push(Piece::Fill { rect, ink });
 }
 
 /// What is drawn over the grid: composing text and the cursor.
@@ -558,6 +583,8 @@ mod tests {
             focused,
             blink_on: true,
             composing: "",
+            link: None,
+            found: &[],
         }
     }
 
@@ -706,6 +733,60 @@ mod tests {
         // On a ground the program chose, and in its own 24-bit colour, it is as the program
         // asked, so the two are one run; inverse video draws the terminal's ground in it.
         assert_eq!(inks, [readable, grey, palette().background]);
+    }
+
+    #[test]
+    fn what_a_find_matched_is_marked_and_the_link_under_the_pointer_underlined() {
+        use crate::terminal::cells::{Found, Span};
+        let found = [
+            Found {
+                span: Span {
+                    from: (0, 0),
+                    to: (0, 1),
+                },
+                shown: false,
+            },
+            Found {
+                span: Span {
+                    from: (0, 3),
+                    to: (1, 0),
+                },
+                shown: true,
+            },
+        ];
+        let view = View {
+            link: Some(Span {
+                from: (1, 1),
+                to: (1, 2),
+            }),
+            found: &found,
+            ..view(true)
+        };
+        let frame = build(
+            &mut cells_of(&["abcd", "efg"]).into_iter(),
+            hidden_cursor(),
+            &view,
+        );
+        let fills: Vec<([f32; 4], f32)> = frame
+            .pieces
+            .iter()
+            .filter_map(|piece| match piece {
+                Piece::Fill { rect, ink } => Some((*rect, ink.alpha)),
+                Piece::Text { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            fills,
+            [
+                // Under the matches, before the text: the one shown runs onto the next row.
+                ([0.0, 0.0, 16.0, 15.0], FOUND_ALPHA),
+                ([24.0, 0.0, 8.0, 15.0], FOUND_SHOWN_ALPHA),
+                ([0.0, 15.0, 8.0, 15.0], FOUND_SHOWN_ALPHA),
+                // Under the link's two letters, after the text.
+                ([8.0, 27.0, 16.0, 1.0], 1.0),
+            ]
+        );
+        assert!(matches!(frame.pieces[3], Piece::Text { .. }));
     }
 
     #[test]

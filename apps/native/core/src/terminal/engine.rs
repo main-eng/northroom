@@ -6,8 +6,8 @@
 //! frame (`frame`) and the boundary never see the library's types.
 
 use super::cells::{
-    Cell, Colour, Cursor, CursorShape, GridSize, Modes, MouseTracking, Rgb as Rgb8, Scroll,
-    SelectionKind, Side as CellSide, Style, Underline,
+    Cell, Colour, Cursor, CursorShape, Found, GridSize, Modes, MouseTracking, Rgb as Rgb8, Scroll,
+    SelectionKind, Side as CellSide, Span, Style, Underline, Word,
 };
 use super::input::{CellAt, Modifiers, MouseAction};
 use super::launch::Launch;
@@ -16,10 +16,11 @@ use crate::Relock;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::grid::{Dimensions, Indexed, Scroll as GridScroll};
-use alacritty_terminal::index::{Column, Point, Side};
+use alacritty_terminal::index::{Boundary, Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionRange, SelectionType};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
+use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 use alacritty_terminal::term::{viewport_to_point, Config, Term, TermMode};
 use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{
@@ -36,6 +37,10 @@ mod replay;
 use std::time::{Duration, Instant};
 
 const SCROLLBACK_LINES: usize = 10_000;
+
+/// The characters a find's pattern escapes, so what is typed is found as it is typed: every
+/// character the pattern language gives a meaning.
+const PATTERN_MEANINGS: &str = "\\.+*?()|[]{}^$#&-~";
 
 /// The grid size as the emulator measures it.
 #[derive(Clone, Copy)]
@@ -79,6 +84,15 @@ pub(super) struct Engine {
     /// What is said to the keeper that holds the session's shell, while one does.
     #[cfg(unix)]
     side: Mutex<Option<Arc<kept::Side>>>,
+    /// What a find (⌘F) looks for, and the match shown, while one is open. Locked only with
+    /// the emulator already held.
+    finding: Mutex<Option<Finding>>,
+}
+
+/// A find in a session's text.
+struct Finding {
+    pattern: RegexSearch,
+    shown: Option<Match>,
 }
 
 /// Takes each piece of a session's output as it is read.
@@ -122,6 +136,7 @@ impl Engine {
             parser: Mutex::new(Processor::new()),
             #[cfg(unix)]
             side: Mutex::new(None),
+            finding: Mutex::new(None),
         }
     }
 
@@ -391,18 +406,120 @@ impl Engine {
         }
     }
 
-    /// The whole line its program wrote that shows at `column` of visible `line`, over every
-    /// row it wraps across, and how many of its bytes end with that cell. `None` on a blank.
-    pub(super) fn line_around(&self, line: usize, column: usize) -> Option<(String, usize)> {
+    /// The word that shows at `column` of visible `line`, as `terminal::paths` reads one
+    /// (everything between two blanks), over every row it wraps across. `None` on a blank.
+    pub(super) fn word_at(&self, line: usize, column: usize) -> Option<Word> {
         let term = self.term.lock();
-        let offset = term.grid().display_offset();
-        let point = viewport_to_point(offset, Point::new(line, Column(column)));
-        if term.grid()[point].c.is_whitespace() {
+        let point = point_in_view(&term, line, column)?;
+        let in_word = |cell: &GridCell| !cell.c.is_whitespace();
+        if !in_word(&term.grid()[point]) {
             return None;
         }
-        let (start, end) = (term.line_search_left(point), term.line_search_right(point));
-        let upto = term.bounds_to_string(start, point).len();
-        Some((term.bounds_to_string(start, end), upto))
+        let start = edge_of(&term, point, before, &in_word);
+        let end = edge_of(&term, point, after, &in_word);
+        Some(word_between(&term, start, end))
+    }
+
+    /// The link its program wrote around the text at `column` of visible `line` (OSC 8): its
+    /// address, and the cells it covers there.
+    pub(super) fn hyperlink_at(&self, line: usize, column: usize) -> Option<(String, Span)> {
+        let term = self.term.lock();
+        let point = point_in_view(&term, line, column)?;
+        let link = term.grid()[point].hyperlink()?;
+        let on_link = |cell: &GridCell| cell.hyperlink().as_ref() == Some(&link);
+        let offset = term.grid().display_offset();
+        let span = Span {
+            from: visible(edge_of(&term, point, before, &on_link), offset),
+            to: visible(edge_of(&term, point, after, &on_link), offset),
+        };
+        Some((link.uri().to_owned(), span))
+    }
+
+    /// Finds `query` in the session's text, the scrollback included, whatever the case of its
+    /// letters, and shows the match nearest the end, brought into view. False when it is
+    /// nowhere; an empty `query` finds nothing and stops finding.
+    pub(super) fn find(&self, query: &str) -> bool {
+        let mut term = self.term.lock();
+        let mut finding = self.finding.relock();
+        *finding = None;
+        if query.is_empty() {
+            return false;
+        }
+        let pattern = match RegexSearch::new(&pattern_of(query)) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                eprintln!(
+                    "terminal\tcan't look for {} characters: {error}",
+                    query.len()
+                );
+                return false;
+            }
+        };
+        let finding = finding.insert(Finding {
+            pattern,
+            shown: None,
+        });
+        let end = Point::new(term.grid().bottommost_line(), term.grid().last_column());
+        show_found(&mut term, finding, end, Direction::Left)
+    }
+
+    /// Shows the match before the one shown (`older`, up the scrollback) or after it, going
+    /// round at the ends. False when there is none, or no find is open.
+    pub(super) fn find_next(&self, older: bool) -> bool {
+        let mut term = self.term.lock();
+        let mut finding = self.finding.relock();
+        let Some(finding) = finding.as_mut() else {
+            return false;
+        };
+        let end = Point::new(term.grid().bottommost_line(), term.grid().last_column());
+        let (origin, direction) = match (finding.shown.as_ref(), older) {
+            (None, _) => (end, Direction::Left),
+            (Some(shown), true) => (
+                shown.start().sub(&*term, Boundary::None, 1),
+                Direction::Left,
+            ),
+            (Some(shown), false) => (
+                shown.start().add(&*term, Boundary::None, 1),
+                Direction::Right,
+            ),
+        };
+        let origin = origin.grid_clamp(&*term, Boundary::Grid);
+        show_found(&mut term, finding, origin, direction)
+    }
+
+    /// Stops finding: nothing is marked any more.
+    pub(super) fn find_end(&self) {
+        let _term = self.term.lock();
+        *self.finding.relock() = None;
+    }
+
+    /// The places in view the find matches, the one shown marked so; none while no find is
+    /// open.
+    pub(super) fn found_in_view(&self) -> Vec<Found> {
+        let term = self.term.lock();
+        let mut finding = self.finding.relock();
+        let Some(finding) = finding.as_mut() else {
+            return Vec::new();
+        };
+        let offset = term.grid().display_offset();
+        let top = Line(-(offset as i32));
+        let bottom = top + (term.screen_lines() as i32 - 1);
+        let shown = finding.shown.clone();
+        RegexIter::new(
+            Point::new(top, Column(0)),
+            Point::new(bottom, term.grid().last_column()),
+            Direction::Right,
+            &term,
+            &mut finding.pattern,
+        )
+        .map(|found| Found {
+            span: Span {
+                from: visible(*found.start(), offset),
+                to: visible(*found.end(), offset),
+            },
+            shown: shown.as_ref() == Some(&found),
+        })
+        .collect()
     }
 
     /// The selected text, or an empty string.
@@ -463,6 +580,126 @@ fn is_spacer(flags: Flags) -> bool {
     flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
 }
 
+/// The grid point of the cell at `column` of visible `line`, its wide character's when it is
+/// the second half of one. `None` past the grid.
+fn point_in_view(term: &Term<Listener>, line: usize, column: usize) -> Option<Point> {
+    if line >= term.screen_lines() || column >= term.columns() {
+        return None;
+    }
+    let point = viewport_to_point(
+        term.grid().display_offset(),
+        Point::new(line, Column(column)),
+    );
+    let second_half = term.grid()[point].flags.contains(Flags::WIDE_CHAR_SPACER);
+    Some(match second_half {
+        true => Point::new(point.line, point.column - 1),
+        false => point,
+    })
+}
+
+/// `point` as a visible line and a column, the view scrolled back `offset` lines.
+fn visible(point: Point, offset: usize) -> (i32, usize) {
+    (point.line.0 + offset as i32, point.column.0)
+}
+
+/// The cell before `point` in the line its program wrote: to its left, or the last of the row
+/// above when that row runs on into this one.
+fn before(term: &Term<Listener>, point: Point) -> Option<Point> {
+    if point.column.0 > 0 {
+        return Some(Point::new(point.line, point.column - 1));
+    }
+    let (above, last) = (point.line - 1i32, term.grid().last_column());
+    let runs_on = above >= term.grid().topmost_line()
+        && term.grid()[above][last].flags.contains(Flags::WRAPLINE);
+    runs_on.then(|| Point::new(above, last))
+}
+
+/// The cell after `point` in the line its program wrote: to its right, or the first of the row
+/// below when this row runs on into it.
+fn after(term: &Term<Listener>, point: Point) -> Option<Point> {
+    let last = term.grid().last_column();
+    if point.column < last {
+        return Some(Point::new(point.line, point.column + 1));
+    }
+    let runs_on = point.line < term.grid().bottommost_line()
+        && term.grid()[point.line][last]
+            .flags
+            .contains(Flags::WRAPLINE);
+    runs_on.then(|| Point::new(point.line + 1, Column(0)))
+}
+
+/// The last cell from `point` one way (`step`) that is still `within` what `point` is in.
+fn edge_of(
+    term: &Term<Listener>,
+    point: Point,
+    step: fn(&Term<Listener>, Point) -> Option<Point>,
+    within: &dyn Fn(&GridCell) -> bool,
+) -> Point {
+    let (mut edge, mut at) = (point, point);
+    while let Some(next) = step(term, at) {
+        at = next;
+        let cell = &term.grid()[next];
+        if is_spacer(cell.flags) {
+            continue;
+        }
+        if !within(cell) {
+            break;
+        }
+        edge = next;
+    }
+    edge
+}
+
+/// The text from `start` to `end`, both included, and the visible cell of each character.
+fn word_between(term: &Term<Listener>, start: Point, end: Point) -> Word {
+    let offset = term.grid().display_offset();
+    let mut word = Word {
+        text: String::new(),
+        cells: Vec::new(),
+    };
+    let mut at = Some(start);
+    while let Some(point) = at {
+        let cell = &term.grid()[point];
+        if !is_spacer(cell.flags) {
+            let marks = cell.zerowidth().unwrap_or(&[]);
+            for character in std::iter::once(&cell.c).chain(marks) {
+                word.cells.push((word.text.len(), visible(point, offset)));
+                word.text.push(*character);
+            }
+        }
+        at = (point != end).then(|| after(term, point)).flatten();
+    }
+    word
+}
+
+/// The pattern that finds `query` as it is typed, whatever the case of its letters.
+fn pattern_of(query: &str) -> String {
+    let mut pattern = String::from("(?i)");
+    for character in query.chars() {
+        if PATTERN_MEANINGS.contains(character) {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
+}
+
+/// Shows the match of `finding` nearest `origin` going `direction`, round past the ends,
+/// brought into view. False when there is none.
+fn show_found(
+    term: &mut Term<Listener>,
+    finding: &mut Finding,
+    origin: Point,
+    direction: Direction,
+) -> bool {
+    let found = term.search_next(&mut finding.pattern, origin, direction, Side::Left, None);
+    if let Some(found) = &found {
+        term.scroll_to_point(*found.start());
+    }
+    finding.shown = found;
+    finding.shown.is_some()
+}
+
 fn cell_of<'a>(
     indexed: &Indexed<&'a GridCell>,
     offset: i32,
@@ -473,7 +710,7 @@ fn cell_of<'a>(
     Cell {
         line: (indexed.point.line.0 + offset).max(0) as usize,
         column: indexed.point.column.0,
-        character: indexed.c,
+        character: shown_character(indexed.c),
         marks: indexed.cell.zerowidth().unwrap_or(&[]),
         wide,
         foreground: colour_of(indexed.fg),
@@ -481,6 +718,16 @@ fn cell_of<'a>(
         underline_colour: indexed.cell.underline_color().map(colour_of),
         style: style_of(flags),
         selected: is_selected(selection, indexed.point, wide),
+    }
+}
+
+/// What a cell's character shows as. The emulator keeps a tab in the cell it started at, for
+/// copying, and that cell is as blank as the rest of the cells the tab spans: drawn as a
+/// character, it took a cell of the run and drew what followed it a cell to the left.
+fn shown_character(character: char) -> char {
+    match character {
+        '\t' => ' ',
+        other => other,
     }
 }
 
@@ -1062,18 +1309,126 @@ mod tests {
         assert!(!asks_for_a_password(0));
     }
 
+    /// `$ claude`, then an agent's screen drawn after `enter` and drawn again after each of
+    /// six resizes, cleared first as a program laying itself out again does
+    /// (`ESC[H ESC[2J`): how many copies of it the session's text holds, and how many lines
+    /// are in the scrollback.
+    fn redrawn_on_every_resize(enter: &str) -> (usize, usize) {
+        let engine = showing("$ claude\r\n");
+        engine.feed(enter.as_bytes());
+        let screen = "\x1b[H\x1b[2J> agent box\r\n  status line";
+        engine.feed(screen.as_bytes());
+        for (columns, lines) in [(20, 3), (20, 4), (16, 4), (20, 4), (20, 6), (20, 4)] {
+            engine.resize(TextArea {
+                grid: GridSize { columns, lines },
+                cell: (8.0, 15.0),
+            });
+            engine.feed(screen.as_bytes());
+        }
+        let copies = engine.everything_shown().matches("agent box").count();
+        let history = engine.term.lock().grid().history_size();
+        (copies, history)
+    }
+
+    /// A window, a sidebar or a phone resizes a session, and its program draws its screen
+    /// again. On the alternate screen, where full-screen programs and Claude Code's fullscreen
+    /// renderer draw, the copies it replaced are gone. On the main screen a full clear keeps
+    /// what it cleared in the scrollback, as a shell's `clear` should, so a program that
+    /// redrew there this way would leave a copy for each resize (DECISIONS, Open).
     #[test]
-    fn the_line_around_a_cell_is_whole_across_the_rows_it_wraps_over() {
+    fn a_screen_drawn_again_on_every_resize_leaves_no_copies_on_the_alternate_screen() {
+        assert_eq!(redrawn_on_every_resize("\x1b[?1049h"), (1, 0));
+        assert_eq!(redrawn_on_every_resize(""), (7, 13));
+    }
+
+    #[test]
+    fn the_word_at_a_cell_is_whole_across_the_rows_it_wraps_over() {
         // 20 columns: the path runs from the first row onto the second.
         let engine = showing("see src/terminal/engine.rs:12 now\r\nnext");
-        let (text, upto) = engine.line_around(1, 2).expect("a word");
-        assert_eq!(text.trim_end(), "see src/terminal/engine.rs:12 now");
+        let word = engine.word_at(1, 2).expect("a word");
+        assert_eq!(word.text, "src/terminal/engine.rs:12");
+        assert_eq!(word.cells.first(), Some(&(0, (0, 4))));
+        assert_eq!(word.cells.last(), Some(&(24, (1, 8))));
         assert_eq!(
-            crate::terminal::paths::word_at(&text, upto),
-            Some("src/terminal/engine.rs:12")
+            word.span_of(0..word.text.len()),
+            Some(Span {
+                from: (0, 4),
+                to: (1, 8)
+            })
         );
-        assert_eq!(engine.line_around(0, 3), None, "the space after `see`");
-        assert_eq!(engine.line_around(3, 5), None, "an empty row");
+        assert_eq!(engine.word_at(0, 3), None, "the space after `see`");
+        assert_eq!(engine.word_at(3, 5), None, "an empty row");
+        assert_eq!(engine.word_at(9, 0), None, "past the grid");
+        // A wide character is one character of the word, at its first cell.
+        let wide = showing("a 日本.md b");
+        let word = wide.word_at(0, 3).expect("a word");
+        assert_eq!(word.text, "日本.md");
+        assert_eq!(
+            word.cells
+                .iter()
+                .map(|(_, cell)| cell.1)
+                .collect::<Vec<_>>(),
+            [2, 4, 6, 7, 8]
+        );
+    }
+
+    #[test]
+    fn a_link_its_program_wrote_covers_the_cells_it_was_written_over() {
+        let engine = showing("go \x1b]8;;https://example.com\x1b\\the site\x1b]8;;\x1b\\ now");
+        assert_eq!(
+            engine.hyperlink_at(0, 5),
+            Some((
+                "https://example.com".to_owned(),
+                Span {
+                    from: (0, 3),
+                    to: (0, 10)
+                }
+            ))
+        );
+        assert_eq!(engine.hyperlink_at(0, 0), None);
+        assert_eq!(engine.hyperlink_at(0, 12), None);
+    }
+
+    #[test]
+    fn a_find_shows_the_newest_match_first_and_goes_round_both_ways() {
+        // Four rows: the first two matches are in the scrollback.
+        let engine = showing("Error one\r\nfine\r\nerror two\r\nfine\r\nERROR three\r\nlast");
+        assert!(engine.find("error"));
+        // The start of the match shown, by its line in the grid (the scrollback's are
+        // negative), and how many show.
+        let shown = |engine: &Engine| {
+            let offset = engine.term.lock().grid().display_offset() as i32;
+            let found = engine.found_in_view();
+            let shown: Vec<(i32, usize)> = found
+                .iter()
+                .filter(|found| found.shown)
+                .map(|found| (found.span.from.0 - offset, found.span.from.1))
+                .collect();
+            (found.len(), shown)
+        };
+        // The newest is shown, in view, with the one above it.
+        assert_eq!(shown(&engine), (2, vec![(2, 0)]));
+        assert!(engine.find_next(true));
+        assert_eq!(shown(&engine).1, [(0, 0)]);
+        assert!(engine.find_next(true));
+        assert_eq!(shown(&engine).1, [(-2, 0)]);
+        assert!(
+            engine.term.lock().grid().display_offset() > 0,
+            "scrolled back to it"
+        );
+        // Up past the first, round to the newest; down past the newest, round to the first.
+        assert!(engine.find_next(true));
+        assert_eq!(shown(&engine).1, [(2, 0)]);
+        assert!(engine.find_next(false));
+        assert_eq!(shown(&engine).1, [(-2, 0)]);
+        // What is typed is found as it is typed, its pattern characters too.
+        assert!(!engine.find("err.r"));
+        assert!(engine.found_in_view().is_empty());
+        assert!(!engine.find(""));
+        engine.find("fine");
+        engine.find_end();
+        assert!(engine.found_in_view().is_empty());
+        assert!(!engine.find_next(true));
     }
 
     fn select(
@@ -1087,6 +1442,22 @@ mod tests {
         selection.update(Point::new(Line(to.0), Column(to.1)), Side::Right);
         engine.term.lock().selection = Some(selection);
         engine.selected_text()
+    }
+
+    #[test]
+    fn a_tab_shows_as_blanks_and_what_follows_it_keeps_its_cell() {
+        let engine = showing("a\tbc");
+        let line: Vec<(usize, char)> = engine.read(|cells, _| {
+            cells
+                .take_while(|cell| cell.line == 0)
+                .filter(|cell| cell.column < 10)
+                .map(|cell| (cell.column, cell.character))
+                .collect()
+        });
+        assert_eq!(line[1], (1, ' '));
+        assert_eq!(line[8], (8, 'b'));
+        // Copied, it is still a tab.
+        assert!(engine.everything_shown().starts_with("a\tbc"));
     }
 
     #[test]

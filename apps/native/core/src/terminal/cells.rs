@@ -102,6 +102,52 @@ pub struct Cursor {
     pub wide: bool,
 }
 
+/// Visible cells from `from` to `to`, both included, read left to right and top to bottom: each
+/// a visible line from the top of the view (negative above it, past the last line below it)
+/// and a column. A link under the pointer and a match of a find are spans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub from: (i32, usize),
+    pub to: (i32, usize),
+}
+
+impl Span {
+    pub fn contains(&self, line: i32, column: usize) -> bool {
+        (self.from..=self.to).contains(&(line, column))
+    }
+}
+
+/// A word of the terminal's text, as `terminal::paths` reads one: what it says and, for each of
+/// its characters, where it starts in that text and the visible cell it is in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    pub cells: Vec<(usize, (i32, usize))>,
+}
+
+impl Word {
+    /// The cells of the characters in `bytes` of the text; `None` when there are none.
+    pub fn span_of(&self, bytes: std::ops::Range<usize>) -> Option<Span> {
+        let mut inside = self
+            .cells
+            .iter()
+            .filter(|(start, _)| bytes.contains(start))
+            .map(|(_, cell)| *cell);
+        let from = inside.next()?;
+        Some(Span {
+            from,
+            to: inside.next_back().unwrap_or(from),
+        })
+    }
+}
+
+/// A place a find matched in view: the one shown, which Return moves from, or another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub span: Span,
+    pub shown: bool,
+}
+
 /// Which half of a cell a point is in, for where a selection starts and ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {

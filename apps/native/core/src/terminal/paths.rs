@@ -3,6 +3,7 @@
 //! a diff); the word is tried as each of them against the folders its program works in, and the
 //! first that exists is the file. A path with a space in it is not found.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 /// What may wrap a path in a sentence, before it and after it.
@@ -25,6 +26,14 @@ pub fn word_at(line: &str, upto: usize) -> Option<&str> {
     Some(&line[from..to])
 }
 
+/// The bytes of `word` that are the path, without what wraps it in a sentence: what a link to
+/// it underlines (`terminal::links`).
+pub fn bare(word: &str) -> Range<usize> {
+    let start = word.len() - word.trim_start_matches(BEFORE).len();
+    let end = word.trim_end_matches(AFTER).len().max(start);
+    start..end
+}
+
 /// `path` without the line and column after it (`:12`, `:12:5`).
 fn without_place(path: &str) -> &str {
     let mut path = path;
@@ -40,7 +49,7 @@ fn without_place(path: &str) -> &str {
 
 /// The paths `word` may name, likeliest first.
 fn readings(word: &str) -> Vec<&str> {
-    let bare = word.trim_start_matches(BEFORE).trim_end_matches(AFTER);
+    let bare = &word[bare(word)];
     let bare = bare.strip_prefix("file://").unwrap_or(bare);
     let placed = without_place(bare);
     let mut readings = vec![bare, placed];
@@ -91,6 +100,16 @@ mod tests {
         assert_eq!(word_at(line, 0), None);
         assert_eq!(word_at(line, 99), None, "past the end");
         assert_eq!(word_at("é/ü.txt", 2), Some("é/ü.txt"));
+    }
+
+    #[test]
+    fn a_path_is_what_the_word_holds_inside_what_wraps_it() {
+        let bare_of = |word: &'static str| &word[bare(word)];
+        assert_eq!(bare_of("'src/a.rs:3',"), "src/a.rs:3");
+        assert_eq!(bare_of("(file:///x/y.txt)"), "file:///x/y.txt");
+        assert_eq!(bare_of("src/a.rs"), "src/a.rs");
+        assert_eq!(bare_of("..."), "");
+        assert_eq!(bare_of("\"(\""), "");
     }
 
     #[test]

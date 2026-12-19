@@ -11,10 +11,12 @@ pub mod agent;
 pub mod cells;
 mod engine;
 pub mod exit;
+pub mod ffi;
 pub mod frame;
 pub mod harness;
 pub mod input;
 pub mod launch;
+pub mod links;
 pub mod palette;
 pub mod paths;
 pub mod resume;
@@ -118,6 +120,9 @@ struct State {
     fitted: bool,
     /// Where the cursor was last drawn, in the view's pixels from its top left.
     cursor_rect: [f32; 4],
+    /// Where the pointer rests over the view, in its pixels from the top left, while the keys
+    /// that open a link are held: the link there is underlined (`terminal::links`).
+    pointed: Option<(f32, f32)>,
     /// The theme's colours, which change while the session runs.
     palette: Palette,
     /// The shell was told there is something new to draw and has not taken a frame since.
@@ -166,8 +171,11 @@ struct Shared {
     /// The program the person started in the foreground, by its name (`Terminal::program`).
     program: Mutex<crate::terminal::agent::Program>,
     /// The folders the session's programs work in now, the foreground one's first: where a
-    /// path in its output is looked for (`Terminal::path_at`).
+    /// path in its output is looked for (`Terminal::link_at`).
     folders: Mutex<Vec<std::path::PathBuf>>,
+    /// The word a link was last looked for in and the file it named, so a pointer resting on
+    /// a word looks on disk once (`Terminal::link_at`).
+    named_last: Mutex<Option<(String, Option<std::path::PathBuf>)>>,
 }
 
 /// What a session shows: a shell on this computer, or a session on another one.
@@ -214,6 +222,7 @@ impl Shared {
                 held_grid: None,
                 fitted: true,
                 cursor_rect: [0.0; 4],
+                pointed: None,
                 palette,
                 told: false,
                 #[cfg(unix)]
@@ -226,6 +235,7 @@ impl Shared {
             signals: Mutex::new(crate::terminal::activity::Signals::default()),
             program: Mutex::new(crate::terminal::agent::Program::default()),
             folders: Mutex::new(Vec::new()),
+            named_last: Mutex::new(None),
         }
     }
 
@@ -690,7 +700,7 @@ impl Terminal {
     /// `watch_frames` call again on the next change.
     pub fn frame(&self) -> Option<(Frame, Option<Duration>)> {
         let engine = self.shared.engine()?;
-        let (palette, cell, focused, blink_from, composing) = {
+        let (palette, cell, focused, blink_from, composing, pointed) = {
             let mut state = self.shared.state.relock();
             state.told = false;
             (
@@ -699,16 +709,22 @@ impl Terminal {
                 state.focused,
                 state.blink_from,
                 state.composing.clone(),
+                state.pointed,
             )
         };
         let into_blink = blink_from.elapsed();
         let half = BLINK_HALF_PERIOD.as_millis();
+        let found = engine.found_in_view();
         let view = crate::terminal::frame::View {
             palette,
             cell,
             focused,
             blink_on: (into_blink.as_millis() / half).is_multiple_of(2),
             composing: &composing,
+            link: pointed
+                .and_then(|(x, y)| self.link_at(x, y))
+                .map(|link| link.span),
+            found: &found,
         };
         let frame =
             engine.read(|cells, cursor| crate::terminal::frame::build(cells, cursor, &view));
@@ -853,21 +869,93 @@ impl Terminal {
         self.input(&encode_key(key, modifiers, modes));
     }
 
-    /// The file or folder named by the word at `x`, `y` in view pixels from the top-left, if
-    /// it names one that exists: a path as programs print them (`terminal::paths`), looked for
-    /// in the folders the session's programs work in, then the one it started in.
-    pub fn path_at(&self, x: f32, y: f32) -> Option<std::path::PathBuf> {
+    /// What opens from `x`, `y` in view pixels from the top-left, if anything does
+    /// (`terminal::links`): the link its program wrote there, else a web address in the word
+    /// there, else the file or folder the word names, looked for in the folders the session's
+    /// programs work in, then the one it started in.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<links::Link> {
         let engine = self.shared.engine()?;
         let (cell, grid) = {
             let state = self.shared.state.relock();
             (state.cell, state.grid)
         };
         let at = cell_at(x, y, (cell.width, cell.height), grid.columns);
-        let line = usize::try_from(at.line)
-            .ok()
-            .filter(|line| *line < grid.lines)?;
-        let (text, upto) = engine.line_around(line, at.column)?;
-        self.named(paths::word_at(&text, upto)?)
+        let line = usize::try_from(at.line).ok()?;
+        if let Some((uri, span)) = engine.hyperlink_at(line, at.column) {
+            let target = links::of_hyperlink(&uri, std::path::Path::exists)?;
+            return Some(links::Link { target, span });
+        }
+        let word = engine.word_at(line, at.column)?;
+        if let Some(bytes) = links::address_in(&word.text) {
+            let target = links::Target::Address(word.text[bytes.clone()].to_owned());
+            let span = word.span_of(bytes)?;
+            return Some(links::Link { target, span });
+        }
+        let path = self.named_once(&word.text)?;
+        let span = word.span_of(paths::bare(&word.text))?;
+        Some(links::Link {
+            target: links::Target::File(path),
+            span,
+        })
+    }
+
+    /// The file or folder `word` names (`named`), looked for on disk only when it is another
+    /// word than the one looked for last.
+    fn named_once(&self, word: &str) -> Option<std::path::PathBuf> {
+        if let Some((last, named)) = self.shared.named_last.relock().as_ref() {
+            if last == word {
+                return named.clone();
+            }
+        }
+        let named = self.named(word);
+        *self.shared.named_last.relock() = Some((word.to_owned(), named.clone()));
+        named
+    }
+
+    /// The pointer is at `at` over the view, in its pixels from the top-left, or has left it
+    /// (`None`), and `opens` says whether the keys that open a link are held. While they are,
+    /// the link under the pointer is underlined. Returns whether a press there opens one.
+    pub fn point(&self, at: Option<(f32, f32)>, opens: bool) -> bool {
+        let pointed = at.filter(|_| opens);
+        let moved = {
+            let mut state = self.shared.state.relock();
+            std::mem::replace(&mut state.pointed, pointed) != pointed
+        };
+        if moved {
+            self.shared.changed();
+        }
+        pointed.is_some_and(|(x, y)| self.link_at(x, y).is_some())
+    }
+
+    /// Finds `query` in the session's text, the scrollback included, whatever the case of its
+    /// letters (⌘F): every match in view is marked, and the newest is shown, brought into view.
+    /// False when it is nowhere; an empty `query` stops finding.
+    pub fn find(&self, query: &str) -> bool {
+        let found = self
+            .shared
+            .engine()
+            .is_some_and(|engine| engine.find(query));
+        self.shared.changed();
+        found
+    }
+
+    /// Shows the match before the one shown (`older`, up the scrollback) or after it, going
+    /// round at the ends. False when there is none.
+    pub fn find_next(&self, older: bool) -> bool {
+        let found = self
+            .shared
+            .engine()
+            .is_some_and(|engine| engine.find_next(older));
+        self.shared.changed();
+        found
+    }
+
+    /// Stops finding: nothing is marked any more.
+    pub fn find_end(&self) {
+        if let Some(engine) = self.shared.engine() {
+            engine.find_end();
+        }
+        self.shared.changed();
     }
 
     /// The folder the session was started in, when it runs on this computer.
@@ -878,7 +966,7 @@ impl Terminal {
         }
     }
 
-    /// The file or folder `word` names, if it names one that exists (`path_at`).
+    /// The file or folder `word` names, if it names one that exists (`link_at`).
     pub fn named(&self, word: &str) -> Option<std::path::PathBuf> {
         let mut folders = self.shared.folders.relock().clone();
         if let Runs::Here(launch, _) = &self.shared.runs {
@@ -1378,6 +1466,49 @@ mod tests {
         );
         assert_eq!(terminal.question("en"), None);
         terminal.stop();
+    }
+
+    /// With the keys that open links held, the pointer over a path to a file that exists, a web
+    /// address or a link its program wrote finds what opens, underlined; over any other word,
+    /// or without the keys, nothing.
+    #[test]
+    fn the_pointer_with_the_link_keys_finds_a_file_an_address_or_a_written_link() {
+        use crate::terminal::links::Target;
+        let scratch = std::env::temp_dir().join(format!("nr-links-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).expect("folder");
+        std::fs::write(scratch.join("notes.md"), "").expect("file");
+        let shared = Shared::for_tests();
+        *shared.folders.relock() = vec![scratch.clone()];
+        let engine = Arc::new(Engine::new(&shared, shared.text_area().grid));
+        engine.feed(b"a notes.md:3 nope\r\nhttps://a.io/x).\r\n\x1b]8;;https://b.io\x1b\\site\x1b]8;;\x1b\\");
+        *shared.engine.relock() = Some(engine);
+        let terminal = Terminal { shared };
+        // The tests' cells are 8 by 15 pixels; a cell's middle.
+        let at = |line: usize, column: usize| (column as f32 * 8.0 + 4.0, line as f32 * 15.0 + 7.0);
+        let link = |line, column| {
+            let (x, y) = at(line, column);
+            terminal.link_at(x, y)
+        };
+        let file = link(0, 5).expect("the file");
+        assert_eq!(file.target, Target::File(scratch.join("notes.md")));
+        assert_eq!((file.span.from, file.span.to), ((0, 2), (0, 11)));
+        let address = link(1, 3).expect("the address");
+        assert_eq!(address.target, Target::Address("https://a.io/x".to_owned()));
+        assert_eq!(address.span.to, (1, 13));
+        let written = link(2, 1).expect("the written link");
+        assert_eq!(written.target, Target::Address("https://b.io".to_owned()));
+        assert_eq!(link(0, 14), None, "a word that names nothing");
+        assert_eq!(link(0, 1), None, "a blank");
+        // Held over the file, it is underlined: one line ten cells long under its row.
+        assert!(!terminal.point(Some(at(0, 5)), false));
+        assert!(terminal.point(Some(at(0, 5)), true));
+        let (frame, _) = terminal.frame().expect("a frame");
+        assert!(frame.pieces.iter().any(|piece| matches!(
+            piece,
+            frame::Piece::Fill { rect, .. } if rect[0] == 16.0 && rect[2] == 80.0 && rect[3] == 1.0
+        )));
+        assert!(!terminal.point(None, true));
+        std::fs::remove_dir_all(&scratch).expect("removed");
     }
 
     /// An emulator the size of the tests' session that has read `output`.
