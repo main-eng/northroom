@@ -47,8 +47,12 @@ impl Engine {
     }
 
     /// The words said in `samples`, one channel at `wire::RATE` a second. Empty when nothing
-    /// was. They are heard whole and in halves, and the fuller is kept (`twice`).
-    pub fn hears(&mut self, samples: &[f32]) -> Result<String, String> {
+    /// was. They are heard whole and in halves, and the fuller is kept (`twice`). The model
+    /// leans towards `own`, the person's own words (`terms`).
+    pub fn hears(&mut self, samples: &[f32], own: &[String]) -> Result<String, String> {
+        if self.asked.vocabulary != own {
+            self.asked.vocabulary = own.to_vec();
+        }
         twice::heard(samples, &mut |piece| self.writes(piece))
     }
 

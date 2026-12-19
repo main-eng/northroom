@@ -3,7 +3,7 @@
 
 use crate::engine::Engine;
 use crate::wire::{self, Report};
-use crate::{fetch, model, said};
+use crate::{fetch, model, said, terms};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,7 +74,7 @@ pub fn run(keeps_in: &Path) -> i32 {
             break;
         };
         piece += 1;
-        let heard = match model.hears(&samples) {
+        let heard = match model.hears(&samples, &terms::read(keeps_in)) {
             Ok(words) => {
                 keep_said(keeps_in, &said::name(started, piece), &samples, &words);
                 Report::Heard(words)

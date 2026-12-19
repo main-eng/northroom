@@ -25,10 +25,12 @@
 //! before `ready`. The scribe ends when its input closes.
 //!
 //! Nothing said is put in a file, unless the person made a folder to keep it in (`said`).
+//! The model leans towards the words a person wrote in a file beside its folder (`terms`).
 
 pub mod model;
 pub mod said;
 pub mod sound;
+pub mod terms;
 pub mod twice;
 pub mod wire;
 
