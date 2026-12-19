@@ -1,11 +1,14 @@
 import Foundation
 import IrohLib
 
-/// Why a link could not be made or ended.
+/// Why a link could not be made or ended, or a message was not sent.
 public enum LinkError: Error, Equatable {
     case badAddress
     case refused(why: String)
     case closed
+    /// The message is longer than the computer takes (`Link.mostMessageBytes`), which would end
+    /// the link: it was not sent, and the link stays.
+    case tooLong
 }
 
 /// One open link to a computer: messages each way, each sent as its length (four bytes,
@@ -52,10 +55,19 @@ public actor Link {
         SecretKey.generate().toBytes()
     }
 
+    /// Sends `ask`. Throws `LinkError.tooLong`, sending nothing, when it is longer than the
+    /// computer takes.
     public func ask(_ ask: Ask) async throws {
-        let bytes = ask.encoded()
+        try await send.writeAll(buf: try Link.framed(ask.encoded()))
+    }
+
+    /// `bytes` as one message on the stream: its length as four bytes, big-endian, then itself.
+    /// Throws `LinkError.tooLong` for one longer than either side takes: the computer ends a link
+    /// that sends one.
+    static func framed(_ bytes: Data) throws -> Data {
+        guard bytes.count <= Int(Link.mostMessageBytes) else { throw LinkError.tooLong }
         var length = UInt32(bytes.count).bigEndian
-        try await send.writeAll(buf: Data(bytes: &length, count: 4) + bytes)
+        return Data(bytes: &length, count: 4) + bytes
     }
 
     /// The computer's next message this version knows. Throws `LinkError.closed` when the link

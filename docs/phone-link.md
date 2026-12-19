@@ -22,7 +22,9 @@ a message type or a field does not.
   during the connection could forge; none can yet.
 - The ALPN is `northroom/1`.
 - The device opens one bidirectional stream. Each message on it, either way, is its length as
-  four bytes, big-endian, then that many bytes of UTF-8 JSON. The longest is 4 MiB.
+  four bytes, big-endian, then that many bytes of UTF-8 JSON. The longest is 4 MiB, and a side
+  sent a longer one ends the link, so neither sends one: Northroom's phone refuses it before it
+  goes, and what it asked fails there.
 - No address is published or looked up anywhere. A device dials the address its pairing link
   gave it.
 
@@ -496,5 +498,3 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   page can reach it. Code the page runs inside the very call that makes a frame with an
   address, a script or a custom element put in with it, still finds that frame's first window
   with them: a page written to do so could reach the network.
-- A request is one message, so one longer than the link's longest (a database write of
-  megabytes, a very long address) ends the link; the phone does not yet refuse it first.

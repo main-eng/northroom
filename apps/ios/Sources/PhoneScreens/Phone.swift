@@ -731,12 +731,32 @@ public final class Phone {
         send(.press(session: session, key: .backspace))
     }
 
+    /// Why an ask was not sent.
+    enum Unsent: Equatable {
+        /// It is longer than one message carries (`LinkError.tooLong`), which is refused here
+        /// rather than end the link.
+        case tooLong
+        /// There is no link, or it ended.
+        case noLink
+    }
+
     /// Sends `ask` after everything sent before it: keys must arrive in the order typed.
-    func send(_ ask: Ask) {
+    /// `unsent` is told when it could not go.
+    func send(_ ask: Ask, unsent: ((Unsent) -> Void)? = nil) {
         let before = sending
         sending = Task { [link] in
             await before?.value
-            try? await link?.ask(ask)
+            guard let link else {
+                unsent?(.noLink)
+                return
+            }
+            do {
+                try await link.ask(ask)
+            } catch LinkError.tooLong {
+                unsent?(.tooLong)
+            } catch {
+                unsent?(.noLink)
+            }
         }
     }
 
@@ -1201,14 +1221,19 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
         liveViews[live] = LiveViewHold(view: view)
     }
 
-    /// Passes a request of live page `live`'s web view to the computer.
+    /// Passes a request of live page `live`'s web view to the computer. One that can't go fails
+    /// at once: no answer would come.
     func fetch(_ live: String, request: Int, url: String, range: String?) {
-        send(.fetch(live: live, request: request, url: url, range: range))
+        send(.fetch(live: live, request: request, url: url, range: range)) { [weak self] why in
+            self?.liveViews[live]?.view?.unsent(request, why: why)
+        }
     }
 
     /// Asks for the rest of an answer's body from byte `from`.
     func fetchMore(_ live: String, request: Int, from: Int) {
-        send(.fetchMore(live: live, request: request, from: from))
+        send(.fetchMore(live: live, request: request, from: from)) { [weak self] why in
+            self?.liveViews[live]?.view?.unsent(request, why: why)
+        }
     }
 
     /// Asks again for each live page that was open or asked for when the link ended: the

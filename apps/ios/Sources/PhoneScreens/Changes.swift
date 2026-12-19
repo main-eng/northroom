@@ -74,6 +74,7 @@ extension Phone {
         case "formula-cell": "A formula works this cell out, so it can't be typed over."
         case "same-length": "This file keeps text the same length. Type the same number of characters."
         case "no-room": "The file has room only for a title as long as the one it had."
+        case Phone.tooLong: "This is too long to send to the computer at once."
         default: "The file can't hold this here."
         }
     }
@@ -109,8 +110,16 @@ extension Phone {
         typed.refused = nil
         typing = typed
         pending[typed.file] = .typed(typed.target, before: before, after: text)
-        send(Phone.ask(typed.target, in: typed.file, saying: text))
+        let file = typed.file
+        send(Phone.ask(typed.target, in: file, saying: text)) { [weak self] why in
+            // Without a link, `resumeChanges` lets it go once there is one, to be sent again.
+            if why == .tooLong { self?.unchanged(file, why: Phone.tooLong) }
+        }
     }
+
+    /// Why a change was not made when it is too long to send: said here, as the computer says
+    /// its own (`unchanged`).
+    static let tooLong = "too-long"
 
     private static func ask(_ target: Typing.Target, in file: String, saying text: String) -> Ask {
         switch target {

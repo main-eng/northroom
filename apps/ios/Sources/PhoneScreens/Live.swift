@@ -7,6 +7,8 @@ import WebKit
 protocol LiveAnswering: AnyObject {
     func take(_ piece: Fetched)
     func changed(reload: Bool)
+    /// Request `request` could not be passed to the computer.
+    func unsent(_ request: Int, why: Phone.Unsent)
 }
 
 /// A live page's web view, held without keeping it alive.
@@ -42,19 +44,10 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     private weak var phone: Phone?
     /// Takes WebKit's calls for this, which WebKit holds on to, without keeping this alive.
     private let forwarder: Forwarder
-    /// The requests on their way, by the number they were passed to the computer with.
-    private var requests: [Int: Request] = [:]
-    private var numbered = 0
+    /// The requests on their way to the computer.
+    private var requests = LiveRequests()
     /// Whether the block list is in place, before which nothing loads.
     private var guarded = false
-
-    private struct Request {
-        let task: any WKURLSchemeTask
-        /// Whether the answer's status and headers came.
-        var answered = false
-        /// How much of the body came.
-        var received = 0
-    }
 
     init(page: LivePage, phone: Phone) {
         self.page = page
@@ -132,7 +125,7 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     /// ended: WebKit stops them with the web view, and a task it stopped takes no more.
     func close() {
         forwarder.web = nil
-        requests.removeAll()
+        requests.forgetAll()
         webView.stopLoading()
         webView.configuration.userContentController.removeScriptMessageHandler(forName: LiveWeb.bridge)
     }
@@ -141,53 +134,27 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
 
     /// Passes a request of the web view to the computer.
     fileprivate func start(_ task: any WKURLSchemeTask) {
-        numbered += 1
-        requests[numbered] = Request(task: task)
+        let number = requests.start(task)
         phone?.fetch(
-            page.live, request: numbered, url: task.request.url?.absoluteString ?? "",
+            page.live, request: number, url: task.request.url?.absoluteString ?? "",
             range: task.request.value(forHTTPHeaderField: "Range"))
     }
 
     /// The web view no longer wants `task`: what comes for it is dropped, as WebKit takes
     /// nothing more for a task it stopped.
     fileprivate func stop(_ task: any WKURLSchemeTask) {
-        let stopped = ObjectIdentifier(task as AnyObject)
-        requests = requests.filter { ObjectIdentifier($0.value.task as AnyObject) != stopped }
+        requests.stop(task)
     }
 
-    /// A piece of an answer came: its status and headers when it is the first, then bytes of its
-    /// body. The next piece is asked for, or the answer is whole.
+    /// A piece of an answer came. The next piece is asked for, or the answer is whole.
     func take(_ piece: Fetched) {
-        guard var request = requests[piece.request] else { return }
-        let task = request.task
-        if !request.answered {
-            guard let status = piece.status, status != LiveWeb.gone, let url = task.request.url,
-                let response = HTTPURLResponse(
-                    url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: piece.headers)
-            else { return fail(piece.request) }
-            task.didReceive(response)
-            request.answered = true
-        } else if piece.status != nil || piece.from != request.received {
-            return fail(piece.request)
-        }
-        if !piece.data.isEmpty { task.didReceive(piece.data) }
-        request.received += piece.data.count
-        if request.received >= piece.size {
-            requests[piece.request] = nil
-            task.didFinish()
-        } else if piece.data.isEmpty {
-            fail(piece.request)
-        } else {
-            requests[piece.request] = request
-            phone?.fetchMore(page.live, request: piece.request, from: request.received)
+        if case .more(let from) = requests.take(piece) {
+            phone?.fetchMore(page.live, request: piece.request, from: from)
         }
     }
 
-    /// The status of an answer to a page or a request the computer no longer runs.
-    private static let gone = 410
-
-    private func fail(_ number: Int) {
-        requests.removeValue(forKey: number)?.task.didFailWithError(URLError(.resourceUnavailable))
+    func unsent(_ request: Int, why: Phone.Unsent) {
+        requests.unsent(request, why: why)
     }
 
     /// Something the page read changed on the computer: a file, so it loads again, or a
@@ -225,6 +192,100 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     /// web views log. No one reads a log here, so they go to the console.
     fileprivate func said(_ message: Any) {
         print("live page \(page.live): \(message)")
+    }
+}
+
+/// The requests of a live page's web view on their way to the computer, by the number each was
+/// passed with, and how much of each answer came. Each is answered once: finished, or failed
+/// when its answer can't be read or it could not be sent.
+@MainActor
+struct LiveRequests {
+    private var waiting: [Int: Waiting] = [:]
+    private var numbered = 0
+
+    private struct Waiting {
+        let task: any WKURLSchemeTask
+        /// Whether the answer's status and headers came.
+        var answered = false
+        /// How much of the body came.
+        var received = 0
+    }
+
+    /// What is asked for after a piece of an answer.
+    enum Next: Equatable {
+        /// The rest of the body, from byte `from`.
+        case more(from: Int)
+        /// Nothing: the answer is whole, failed, or for a request no longer waited for.
+        case nothing
+    }
+
+    /// The status of an answer to a page or a request the computer no longer runs.
+    static let gone = 410
+
+    /// How many requests wait for their answers.
+    var count: Int { waiting.count }
+
+    /// Keeps `task`, returning the number it is passed to the computer with.
+    mutating func start(_ task: any WKURLSchemeTask) -> Int {
+        numbered += 1
+        waiting[numbered] = Waiting(task: task)
+        return numbered
+    }
+
+    /// Forgets `task`, which WebKit stopped and which takes nothing more.
+    mutating func stop(_ task: any WKURLSchemeTask) {
+        let stopped = ObjectIdentifier(task as AnyObject)
+        waiting = waiting.filter { ObjectIdentifier($0.value.task as AnyObject) != stopped }
+    }
+
+    /// Forgets every request, with the web view that made them.
+    mutating func forgetAll() {
+        waiting.removeAll()
+    }
+
+    /// Hands a piece of an answer to its request: its status and headers when it is the first,
+    /// then bytes of its body.
+    mutating func take(_ piece: Fetched) -> Next {
+        guard var request = waiting[piece.request] else { return .nothing }
+        let task = request.task
+        if !request.answered {
+            guard let status = piece.status, status != LiveRequests.gone, let url = task.request.url,
+                let response = HTTPURLResponse(
+                    url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: piece.headers)
+            else { return failed(piece.request) }
+            task.didReceive(response)
+            request.answered = true
+        } else if piece.status != nil || piece.from != request.received {
+            return failed(piece.request)
+        }
+        if !piece.data.isEmpty { task.didReceive(piece.data) }
+        request.received += piece.data.count
+        if request.received >= piece.size {
+            waiting[piece.request] = nil
+            task.didFinish()
+            return .nothing
+        }
+        if piece.data.isEmpty { return failed(piece.request) }
+        waiting[piece.request] = request
+        return .more(from: request.received)
+    }
+
+    /// Fails request `number` with `why`.
+    mutating func fail(_ number: Int, _ why: URLError.Code) {
+        waiting.removeValue(forKey: number)?.task.didFailWithError(URLError(why))
+    }
+
+    /// Fails request `number`, which could not be passed to the computer for `why`.
+    mutating func unsent(_ number: Int, why: Phone.Unsent) {
+        switch why {
+        case .tooLong: fail(number, .dataLengthExceedsMaximum)
+        case .noLink: fail(number, .networkConnectionLost)
+        }
+    }
+
+    private mutating func failed(_ number: Int) -> Next {
+        fail(number, .resourceUnavailable)
+        return .nothing
     }
 }
 

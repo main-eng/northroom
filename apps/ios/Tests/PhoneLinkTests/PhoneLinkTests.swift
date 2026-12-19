@@ -351,4 +351,16 @@ struct PhoneLinkTests {
         said.take(conversation: "c1", from: 0, total: 2, parts: parts(0...1))
         #expect((said.from, said.parts.count, said.total) == (0, 2, 2))
     }
+
+    /// The computer ends a link that sends a message longer than it takes, so a request that big
+    /// (a database write of megabytes, a very long address) is refused here and the link stays.
+    @Test func aMessageLongerThanTheComputerTakesIsNotSent() throws {
+        let most = Int(Link.mostMessageBytes)
+        let framed = try Link.framed(Data(repeating: 7, count: most))
+        #expect(framed.count == most + 4)
+        #expect(Array(framed.prefix(4)) == [0x00, 0x40, 0x00, 0x00])
+        #expect(throws: LinkError.tooLong) { try Link.framed(Data(count: most + 1)) }
+        let hello = try Link.framed(Ask.hello.encoded())
+        #expect(Array(hello.prefix(4)) == [0, 0, 0, UInt8(Ask.hello.encoded().count)])
+    }
 }
