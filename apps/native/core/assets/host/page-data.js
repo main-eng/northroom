@@ -4,8 +4,8 @@
 // order. window.__nr.sql(file, [[sql, values], …]) runs several statements as one transaction
 // and resolves to one answer each. `file` is a path from the page, as a link's is. A live page
 // reads and writes, and its first write makes a database that is not there; a film's scene page
-// only reads. A failure rejects with SQLite's own words. The window hears "nr:change" when a
-// database the page asked is changed by anything else.
+// only reads. A failure rejects with SQLite's own words. Every window of the page, a frame's
+// too, hears "nr:change" when a database the page asked is changed by anything else.
 (function () {
   var nr = window.__nr || (window.__nr = {});
   nr.sql = function (file, sql, values) {

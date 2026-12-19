@@ -6,7 +6,8 @@
 //! model stills.
 //!
 //! The web view scripts live in `core/assets/host`: `page-errors.js` (for live pages),
-//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder) and
+//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder),
+//! `data-changed.js` (telling every window of the page that a database it asked changed) and
 //! `model-still.html` with `model-still.js` (3D model stills). Each shell defines one bridge,
 //! `window.__nrPost(message)`, that passes a message object to the host as JSON
 //! (`page_message`).
@@ -64,9 +65,10 @@ pub const PAGE_SCRIPT: &str = concat!(
     "\n",
     include_str!("../../../assets/host/page-data.js")
 );
-/// What a shell evaluates in a live page when something else changed a database it queried
-/// (`Host::data_changed`). It dispatches `nr:change` on the window.
-pub const DATA_CHANGED_CALL: &str = "window.dispatchEvent(new Event('nr:change')); undefined";
+/// What a shell evaluates in a live page's top window when something else changed a database it
+/// queried (`Host::data_changed`). It dispatches `nr:change` on every window of the page, the
+/// top's and each frame's of its own origin, so a page in a frame hears it too.
+pub const DATA_CHANGED_CALL: &str = include_str!("../../../assets/host/data-changed.js");
 /// The script a device's web view injects first in every frame of a live page, as it can't
 /// switch WebRTC off the way this computer's web views do (`remote::live`).
 pub const NO_PEERS: &str = include_str!("../../../assets/host/no-peers.js");

@@ -277,7 +277,9 @@ works on the device as it does on the computer, and the device reads no file and
   as soon as it is ready: a query that waits on its database holds up nothing else. So the
   `fetched` come in no set order, and a device matches each to its request by `request`.
 - When `live-changed` comes with `reload` it loads the page again; without, it runs `told` in
-  the page, which tells it that a database it asked changed.
+  the page's top window, which tells every window of the page, each frame's at any depth too,
+  that a database it asked changed: a page shown in a frame (a tab of a page that frames its
+  others) asks again as the top does. Before 2026-12-19 `told` reached the top window alone.
 
 The computer runs a device's live pages only while its link lasts, and at most eight at once:
 one more closes the oldest. A device asks again with `live` after it connects again.

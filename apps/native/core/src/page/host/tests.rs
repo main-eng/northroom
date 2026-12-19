@@ -1147,8 +1147,9 @@ fn every_page_is_given_the_database_call() {
     assert!(PAGE_SCRIPT.contains("nr.sql = function (file, sql, values)"));
     assert!(PAGE_SCRIPT.contains("\"/__nr/sql?q=\""));
     assert!(PAGE_SCRIPT.starts_with(PAGE_ERRORS));
-    assert_eq!(
-        DATA_CHANGED_CALL,
-        "window.dispatchEvent(new Event('nr:change')); undefined"
-    );
+    // Every window of the page hears the change, its frames' too (run in a web view by the
+    // phone's `DataChangedTests`), and the call leaves nothing a shell can't take back.
+    assert!(DATA_CHANGED_CALL.contains("new win.Event(\"nr:change\")"));
+    assert!(DATA_CHANGED_CALL.contains("tell(frame(win, index))"));
+    assert!(DATA_CHANGED_CALL.trim_end().ends_with("undefined;"));
 }
