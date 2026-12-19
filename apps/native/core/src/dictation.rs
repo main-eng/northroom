@@ -10,6 +10,7 @@
 //! dictation the app has, which the shell calls.
 
 pub mod ffi;
+mod fillers;
 mod scribe;
 
 use crate::board::Frame;
@@ -327,6 +328,12 @@ impl Dictation {
         samples != 0
     }
 
+    /// What was said, of what the scribe has written down so far: its pieces in order,
+    /// without the sounds a person makes while they think (`fillers`).
+    fn said(&mut self) -> String {
+        fillers::left_out(&std::mem::take(&mut self.written).join(" "))
+    }
+
     /// Once the scribe has written down every piece of what was said, the words are the
     /// box's. With Return they are, even when there are none: what else is in the box is
     /// said.
@@ -335,7 +342,7 @@ impl Dictation {
             return;
         }
         self.state = State::Idle;
-        let words = std::mem::take(&mut self.written).join(" ");
+        let words = self.said();
         let then = std::mem::replace(&mut self.then, Then::Wait);
         self.heard = (!words.is_empty() || then == Then::AreSaid).then_some(Heard { words, then });
     }
@@ -363,7 +370,7 @@ impl Dictation {
         if self.is_at_rest() {
             return;
         }
-        let words = std::mem::take(&mut self.written).join(" ");
+        let words = self.said();
         self.heard = (!words.is_empty()).then_some(Heard {
             words,
             then: Then::Wait,
@@ -733,6 +740,26 @@ mod tests {
         dictation.reported(None);
         assert_eq!(dictation.state(3), State::Failed);
         assert_eq!(dictation.take_heard(3), Some(waits("First this.")));
+    }
+
+    #[test]
+    fn the_sounds_of_thinking_are_left_out_of_what_is_put_in_the_box() {
+        let mut dictation = listening(3, 10.0);
+        dictation.pieced();
+        dictation.reported(Some(&Report::Heard("Can you, uh, check the".to_owned())));
+        dictation.pressed(3, 40.0, true);
+        assert!(dictation.given(48_000));
+        dictation.reported(Some(&Report::Heard("Um. And then the tests?".to_owned())));
+        assert_eq!(
+            dictation.take_heard(3),
+            Some(waits("Can you check the. And then the tests?"))
+        );
+        // Nothing but such a sound is nothing said.
+        let mut dictation = listening(3, 10.0);
+        dictation.pressed(3, 40.0, true);
+        assert!(dictation.given(48_000));
+        dictation.reported(Some(&Report::Heard("Uh.".to_owned())));
+        assert_eq!(dictation.take_heard(3), None);
     }
 
     #[test]
