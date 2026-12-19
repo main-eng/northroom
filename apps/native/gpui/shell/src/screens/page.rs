@@ -37,7 +37,7 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::theme::{Token, color};
-use northroom_core::page::editor::{Answer, Effect, Typing};
+use northroom_core::page::editor::{Answer, Effect, TYPING_SAVED_AFTER, Typing};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -213,6 +213,10 @@ pub struct Page {
     tracing: bool,
     /// The pointer is over a link that a press would open.
     over_link: bool,
+    /// What the field held when a save was last asked for, and that ask's number: a save
+    /// waits for typing to pause (`TYPING_SAVED_AFTER`), and a later ask replaces it.
+    typed: Option<String>,
+    save_asked: usize,
 }
 
 impl Page {
@@ -280,6 +284,8 @@ impl Page {
             blink_epoch: 0,
             tracing: nr_page_tracing(),
             over_link: false,
+            typed: None,
+            save_asked: 0,
         }
     }
 
@@ -391,6 +397,11 @@ impl Page {
         for effect in answer.effects {
             match effect {
                 Effect::EndEdit => self.end_edit(window, cx),
+                Effect::Moved { block } => {
+                    if let Some(field) = &mut self.field {
+                        field.slot.block = block;
+                    }
+                }
                 Effect::Relayout => {
                     self.stale = true;
                     self.lay_out(window, cx);
@@ -438,8 +449,47 @@ impl Page {
             }
         }
         self.blink_from_now(cx);
+        self.save_when_paused(window, cx);
         cx.notify();
         outcome
+    }
+
+    /// Asks for what the field holds to be saved once typing pauses (`TYPING_SAVED_AFTER`),
+    /// when it changed since the last ask. A closed field, or a later ask, cancels it.
+    fn save_when_paused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = self.field.as_ref().map(|field| field.text.as_str());
+        if words == self.typed.as_deref() {
+            return;
+        }
+        self.typed = words.map(str::to_owned);
+        self.save_asked += 1;
+        if self.typed.is_none() {
+            return;
+        }
+        let asked = self.save_asked;
+        cx.spawn_in(window, async move |page, cx| {
+            cx.background_executor().timer(TYPING_SAVED_AFTER).await;
+            let _ = page.update_in(cx, |page, window, cx| page.save_paused(asked, window, cx));
+        })
+        .detach();
+    }
+
+    /// Saves what the field holds (`page_save_typing`) if nothing changed since ask `asked`. An
+    /// input method's words still being composed are asked for again a pause later.
+    fn save_paused(&mut self, asked: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.field else {
+            return;
+        };
+        if asked != self.save_asked {
+            return;
+        }
+        if field.marked.is_some() {
+            self.typed = None;
+            self.save_when_paused(window, cx);
+            return;
+        }
+        let said = page_save_typing(&field.typing());
+        self.run(said, window, cx);
     }
 
     /// Closes the field and releases focus if it had it.
@@ -514,6 +564,8 @@ impl Page {
             return;
         };
         let formatted = nr_page_editor().formatted;
+        // Nothing is typed yet, so nothing waits to be saved.
+        self.typed = Some(text.clone());
         self.field = Some(Field::new(slot, text, caret, formatted));
         window.focus(&self.field_focus, cx);
         self.trace("begin");
@@ -1695,14 +1747,24 @@ pub fn menu_chosen(window: &mut Window, cx: &mut App) {
 impl EventEmitter<Ask> for Page {}
 
 impl Screen for Page {
-    fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        // Reload after the file changed, unless a block is being edited.
-        if self.field.is_some() {
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With a field open, a change to the page's file is merged under it as what it holds
+        // is saved, and the field moves with its block (`page_file_changed_under`); words an
+        // input method is still composing wait for their pause.
+        if let Some(field) = &self.field {
+            if field.marked.is_none() {
+                let said = page_file_changed_under(&field.typing());
+                self.run(said, window, cx);
+            }
             return;
         }
         nr_page_load();
         self.stale = true;
         cx.notify();
+    }
+
+    fn leave(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.save_before_going();
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
@@ -1985,6 +2047,26 @@ pub fn register(table: &mut Table) {
 }
 
 /// The open page, if the window shows one.
+/// Saves what the page's field holds as the app quits, so a quit before typing pauses loses
+/// none of it (`Page::save_before_going`).
+pub fn save_before_quit(cx: &mut App) {
+    if let Some(page) = open_page(cx) {
+        page.update(cx, |page, _| page.save_before_going());
+    }
+}
+
+impl Page {
+    /// Saves what the field holds (`page_save_typing`) while the core still holds this page:
+    /// another file takes the window, or the app quits. The view is going, so nothing is drawn
+    /// of the answer, and a save waiting for a pause is let go.
+    fn save_before_going(&mut self) {
+        self.save_asked += 1;
+        if let Some(field) = &self.field {
+            page_save_typing(&field.typing());
+        }
+    }
+}
+
 fn open_page(cx: &App) -> Option<gpui::Entity<Page>> {
     LIVE.with(|live| live.borrow().as_ref().and_then(WeakEntity::upgrade))
         .filter(|page| page.read(cx).frame.size.width > px(0.0))

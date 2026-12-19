@@ -13,6 +13,7 @@ pub mod inline_edit;
 pub mod keys;
 pub mod layout;
 pub mod media;
+pub mod merge;
 pub mod players;
 pub mod watch;
 

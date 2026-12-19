@@ -109,6 +109,8 @@ pub trait Screen: Render + EventEmitter<Ask> + Sized {
     fn scrolled_at(&self, _at: Point<Pixels>, _cx: &App) -> Option<(f32, f32, f32)> {
         None
     }
+    /// Another file is about to take the screen's place: keep what it has not saved yet.
+    fn leave(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// A screen the window holds, whatever its type.
@@ -120,6 +122,7 @@ pub trait Hosted {
     fn probe(&self, probe: &mut Probe, window: &Window, cx: &App);
     fn point_of(&self, title: &str, cx: &App) -> Option<Point<Pixels>>;
     fn scrolled_at(&self, at: Point<Pixels>, cx: &App) -> Option<(f32, f32, f32)>;
+    fn leave(&self, window: &mut Window, cx: &mut App);
     /// Sends the screen's `Ask`s to `hear` for as long as the subscription is kept.
     fn heard(&self, window: &mut Window, cx: &mut Context<Workspace>, hear: Hear) -> Subscription;
 }
@@ -134,6 +137,10 @@ impl<T: Screen> Hosted for Entity<T> {
 
     fn reload(&self, window: &mut Window, cx: &mut App) {
         self.update(cx, |screen, cx| screen.reload(window, cx));
+    }
+
+    fn leave(&self, window: &mut Window, cx: &mut App) {
+        self.update(cx, |screen, cx| screen.leave(window, cx));
     }
 
     fn place(&self, frame: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut App) {

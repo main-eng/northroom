@@ -236,6 +236,10 @@ impl Workspace {
             return;
         }
         self.opened_key = key;
+        // The view going keeps what it has not saved yet, while the core still holds its file.
+        if let Some(opened) = &self.opened {
+            opened.screen.leave(window, cx);
+        }
         let previous = self
             .opened
             .take()

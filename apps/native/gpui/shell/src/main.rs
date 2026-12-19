@@ -209,7 +209,9 @@ fn start(attendance: Attendance, cx: &mut App) {
     updates::start(cx);
     // A paired phone can reconnect from now on (ADR-0016).
     northroom_core::remote::app::nr_phone_link_start();
-    cx.on_app_quit(|_| {
+    cx.on_app_quit(|cx| {
+        // What a page's field holds, before typing paused.
+        screens::page::save_before_quit(cx);
         updates::install_on_quit();
         // Keep the open tabs for the next launch, then end every session, keeping its output,
         // and trash throwaway terminals, however the app quits.

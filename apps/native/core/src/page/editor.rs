@@ -8,7 +8,8 @@
 //! selection with every call (`Typing`, UTF-16 offsets). Each call returns the shell's actions
 //! in order (`Answer`): relayout, open a field over a slot, set the field's text or caret, take
 //! focus, copy, beep, open a menu. Every page change is its own undo step and is saved
-//! (`Pages`).
+//! (`Pages`). What a field holds is saved when typing ends and a moment after it pauses
+//! (`TYPING_SAVED_AFTER`), and a change someone else made to the file meanwhile is merged in.
 
 use crate::list::row_pointer::{drag_starts, Mode, Selected};
 use crate::menus::keys::{key_intent, Intent, Row};
@@ -23,6 +24,12 @@ use crate::page::keys::{
 };
 use crate::page::{BlockKind, Page};
 use std::ops::ControlFlow;
+use std::time::Duration;
+
+/// How long after the last change to a field what it holds is saved (`Editor::save_typing`),
+/// so a crash or a force-quit loses at most this much typing. Obsidian saves two seconds after
+/// typing stops; one keeps the loss smaller and still writes only once typing pauses.
+pub const TYPING_SAVED_AFTER: Duration = Duration::from_secs(1);
 
 /// The open page, as the editor reads and changes it.
 pub trait Pages {
@@ -37,6 +44,13 @@ pub trait Pages {
     fn undo(&mut self, redo: bool) -> bool;
     /// Whether the page is read-only: a plain-text file shown as a page.
     fn read_only(&self) -> bool;
+    /// Brings the page up to its file when someone else changed the file since the page last
+    /// read or wrote it, merging the two (`page::merge`) and writing the result when it holds
+    /// something of the page's the file lacks. Returns where each of the page's blocks went
+    /// (`None` for one the other side removed); `None` when the file had not changed.
+    fn follow_file(&mut self) -> Option<Vec<Option<usize>>>;
+    /// Whether someone else changed the page's file since the page last read or wrote it.
+    fn file_changed(&self) -> bool;
 }
 
 /// Runs a step that lands the caret, counting it as a change when it changed the file.
@@ -117,6 +131,16 @@ impl Field {
         match self {
             Self::Title => None,
             Self::Block(block) | Self::Caption(block) | Self::Cell { block, .. } => Some(block),
+        }
+    }
+
+    /// The same field of block `block`, as it is once its block moved.
+    fn at(self, block: usize) -> Self {
+        match self {
+            Self::Title => Self::Title,
+            Self::Block(_) => Self::Block(block),
+            Self::Caption(_) => Self::Caption(block),
+            Self::Cell { row, column, .. } => Self::Cell { block, row, column },
         }
     }
 }
@@ -244,6 +268,12 @@ pub struct Hit {
 pub enum Effect {
     /// Close the field; its contents are already saved.
     EndEdit,
+    /// The field's block is now `block`, as the page's file changed under it
+    /// (`Editor::save_typing`). The field keeps its words and caret; the relayout after it
+    /// places it.
+    Moved {
+        block: i64,
+    },
     /// Lay out the page again from its current state.
     Relayout,
     /// Open a field over the slot of `block` (-1 for the title), `row` and `column` (-1 except in a
@@ -528,12 +558,6 @@ impl Editor {
         self.emit(Effect::EndEdit);
         self.close_slash();
         match field {
-            Field::Caption(block) => {
-                change(pages, |page| page.set_caption(block, text));
-            }
-            Field::Cell { block, row, column } => {
-                change(pages, |page| page.set_table_cell(block, row, column, text));
-            }
             // A page whose file has a title line keeps its file name; otherwise the title is the
             // file name, so the file is renamed.
             Field::Title => {
@@ -541,10 +565,58 @@ impl Editor {
                     self.emit(Effect::Beep);
                 }
             }
-            Field::Block(block) => {
-                pages.edit(|page| (page.set_text(block, text), ()));
+            Field::Block(_) | Field::Caption(_) | Field::Cell { .. } => {
+                write_words(pages, field, text);
             }
         }
+    }
+
+    /// Saves what the open field holds into the page and keeps it open. A title that is the
+    /// file's name waits for typing to end (`store`): renaming the file at each pause would
+    /// move it under the agents working on it.
+    fn keep_typing<P: Pages>(&mut self, pages: &mut P, text: &str) {
+        match self.editing {
+            None => {}
+            Some(Field::Title) => {
+                if pages.read(|page| page.states_title).unwrap_or(false) {
+                    pages.rename(text);
+                }
+            }
+            Some(field @ (Field::Block(_) | Field::Caption(_) | Field::Cell { .. })) => {
+                write_words(pages, field, text);
+            }
+        }
+    }
+
+    /// Brings the page up to its file when someone else changed it (`Pages::follow_file`). The
+    /// field moves with its block; blocks chosen, focused or under a menu by their place are
+    /// let go, since their places changed.
+    fn follow<P: Pages>(&mut self, pages: &mut P) {
+        let Some(moved) = pages.follow_file() else {
+            return;
+        };
+        self.chosen = None;
+        self.media = None;
+        self.hovered = None;
+        self.drop = None;
+        self.menu_block = None;
+        self.menu_cell = None;
+        self.handle = None;
+        self.close_slash();
+        if let Some((field, block)) = self.editing.and_then(|field| Some((field, field.block()?))) {
+            match moved.get(block).copied().flatten() {
+                Some(to) => {
+                    self.editing = Some(field.at(to));
+                    self.emit(Effect::Moved { block: to as i64 });
+                }
+                // Their change replaced the block, which held nothing of the field's unsaved.
+                None => {
+                    self.editing = None;
+                    self.emit(Effect::EndEdit);
+                }
+            }
+        }
+        self.emit(Effect::Relayout);
     }
 
     /// Ends editing and saves the text.
@@ -1591,6 +1663,28 @@ impl Editor {
         self.answer(true)
     }
 
+    /// Saves what the open field holds and keeps it open: typing paused
+    /// (`TYPING_SAVED_AFTER`), the page's file changed on disk, the view is going away or the
+    /// app quits. A change someone else made to the file meanwhile is merged in first
+    /// (`Pages::follow_file`), so nothing of theirs is written over, and the field moves with
+    /// its block.
+    pub fn save_typing<P: Pages>(&mut self, pages: &mut P, typing: &Typing) -> Answer {
+        self.keep_typing(pages, typing.text);
+        self.follow(pages);
+        self.emit(Effect::Trace { step: "save" });
+        self.answer(true)
+    }
+
+    /// Something in the drive changed while a field is open. When it was the page's own file,
+    /// what the field holds is saved into the file as it now reads (`save_typing`); any other
+    /// change waits for typing to pause. Returns whether the page followed its file.
+    pub fn file_changed<P: Pages>(&mut self, pages: &mut P, typing: &Typing) -> Answer {
+        if !pages.file_changed() {
+            return self.answer(false);
+        }
+        self.save_typing(pages, typing)
+    }
+
     // For a check ------------------------------------------------------------------------------
 
     /// Starts editing at the end of the first block.
@@ -1644,6 +1738,23 @@ impl Editor {
 }
 
 /// Whether `character` is a line break as the platform's text system counts one.
+/// Writes `text` into `field` of the page: a block's words, a caption or a table's cell. A
+/// title is a name, saved by `Editor::store`.
+fn write_words<P: Pages>(pages: &mut P, field: Field, text: &str) {
+    match field {
+        Field::Caption(block) => {
+            change(pages, |page| page.set_caption(block, text));
+        }
+        Field::Cell { block, row, column } => {
+            change(pages, |page| page.set_table_cell(block, row, column, text));
+        }
+        Field::Block(block) => {
+            pages.edit(|page| (page.set_text(block, text), ()));
+        }
+        Field::Title => {}
+    }
+}
+
 fn is_newline(character: char) -> bool {
     matches!(
         character,

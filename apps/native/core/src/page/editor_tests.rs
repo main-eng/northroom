@@ -12,6 +12,10 @@ struct Memory {
     saves: usize,
     read_only: bool,
     refuse_title: bool,
+    /// The blocks as last written, and what someone else wrote to the file since, if anything:
+    /// until the page follows it, a save is not written over it.
+    written: Vec<crate::page::Block>,
+    disk: Option<Vec<BlockKind>>,
 }
 
 impl Pages for Memory {
@@ -27,6 +31,9 @@ impl Pages for Memory {
         let (changed, result) = edit(&mut self.page);
         if changed {
             self.saves += 1;
+            if self.disk.is_none() {
+                self.written.clone_from(&self.page.blocks);
+            }
         } else {
             self.history.forget_last();
         }
@@ -55,6 +62,25 @@ impl Pages for Memory {
 
     fn read_only(&self) -> bool {
         self.read_only
+    }
+
+    fn file_changed(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    fn follow_file(&mut self) -> Option<Vec<Option<usize>>> {
+        let theirs = self.disk.take()?;
+        let base = page_of(
+            self.written
+                .iter()
+                .map(|block| block.kind.clone())
+                .collect(),
+        );
+        let merged = crate::page::merge::merge(&base, &self.page, page_of(theirs));
+        self.page = merged.page;
+        self.written.clone_from(&self.page.blocks);
+        self.history = History::default();
+        Some(merged.moved)
     }
 }
 
@@ -107,7 +133,8 @@ fn player() -> BlockKind {
     }
 }
 
-fn page(kinds: Vec<BlockKind>) -> Memory {
+/// A page titled "Notes" in its file, holding `kinds`.
+fn page_of(kinds: Vec<BlockKind>) -> Page {
     let mut made = 0;
     let mut page = Page::from_file("Notes", "# Notes\n", "en", &mut || {
         made += 1;
@@ -122,12 +149,19 @@ fn page(kinds: Vec<BlockKind>) -> Memory {
         })
         .collect();
     page.derive();
+    page
+}
+
+fn page(kinds: Vec<BlockKind>) -> Memory {
+    let page = page_of(kinds);
     Memory {
+        written: page.blocks.clone(),
         page,
         history: History::default(),
         saves: 0,
         read_only: false,
         refuse_title: false,
+        disk: None,
     }
 }
 
@@ -1931,6 +1965,132 @@ fn typing_ends_keeping_each_fields_words() {
         .end_typing(&mut pages, &Typing::NONE)
         .effects
         .is_empty());
+}
+
+// Saving while typing ------------------------------------------------------------------------
+
+#[test]
+fn a_pause_saves_what_the_field_holds_and_keeps_it_open() {
+    let mut pages = page(vec![words("A"), words("B")]);
+    let mut editor = typing_in(&pages, Field::Block(1));
+    let answer = editor.save_typing(&mut pages, &typing("Bee typed", 9, 9));
+    assert_eq!(answer.effects, [Effect::Trace { step: "save" }]);
+    assert_eq!(texts(&pages), ["A", "Bee typed"]);
+    assert_eq!(pages.written, pages.page.blocks, "it is in the file");
+    assert_eq!(editor.editing, Some(Field::Block(1)), "still typing");
+    // Nothing new to save writes nothing.
+    editor.save_typing(&mut pages, &typing("Bee typed", 9, 9));
+    assert_eq!(pages.saves, 1);
+    // A cell and a caption are saved the same way.
+    let mut pages = page(vec![table(&[&["a"]]), media("")]);
+    let cell = Field::Cell {
+        block: 0,
+        row: 0,
+        column: 0,
+    };
+    typing_in(&pages, cell).save_typing(&mut pages, &typing("alpha", 5, 5));
+    typing_in(&pages, Field::Caption(1)).save_typing(&mut pages, &typing("Cap", 3, 3));
+    assert_eq!(pages.page.blocks[0].kind, table(&[&["alpha"]]));
+    assert_eq!(pages.page.blocks[1].kind, media("Cap"));
+}
+
+#[test]
+fn a_title_that_is_the_files_name_is_not_renamed_at_a_pause() {
+    let mut pages = page(vec![words("A")]);
+    pages.page.states_title = false;
+    typing_in(&pages, Field::Title).save_typing(&mut pages, &typing("Plans", 5, 5));
+    assert_eq!(pages.page.title, "Notes", "renamed only when typing ends");
+    pages.page.states_title = true;
+    typing_in(&pages, Field::Title).save_typing(&mut pages, &typing("Plans", 5, 5));
+    assert_eq!(
+        pages.page.title, "Plans",
+        "a title line in the file is saved"
+    );
+}
+
+#[test]
+fn a_save_after_someone_else_changed_the_file_keeps_both_and_the_field_follows_its_block() {
+    let mut pages = page(vec![words("A"), words("B"), words("C")]);
+    let mut editor = typing_in(&pages, Field::Block(1));
+    // An agent adds a block above the one being typed in, and changes the last.
+    pages.disk = Some(vec![
+        words("Agent's"),
+        words("A"),
+        words("B"),
+        words("C done"),
+    ]);
+    let answer = editor.save_typing(&mut pages, &typing("B typed", 7, 7));
+    assert_eq!(texts(&pages), ["Agent's", "A", "B typed", "C done"]);
+    assert_eq!(pages.written, pages.page.blocks, "the merge is written");
+    assert_eq!(editor.editing, Some(Field::Block(2)));
+    assert_eq!(
+        answer.effects,
+        [
+            Effect::Moved { block: 2 },
+            Effect::Relayout,
+            Effect::Trace { step: "save" }
+        ]
+    );
+    // Both changed the same block: theirs comes first and what was typed after it.
+    pages.disk = Some(vec![
+        words("Agent's"),
+        words("A"),
+        words("B by the agent"),
+        words("C done"),
+    ]);
+    editor.save_typing(&mut pages, &typing("B typed more", 12, 12));
+    assert_eq!(
+        texts(&pages),
+        ["Agent's", "A", "B by the agent", "B typed more", "C done"]
+    );
+    assert_eq!(editor.editing, Some(Field::Block(3)));
+}
+
+#[test]
+fn a_field_whose_block_they_removed_closes_when_it_held_nothing_new() {
+    let mut pages = page(vec![words("A"), words("B")]);
+    let mut editor = typing_in(&pages, Field::Block(1));
+    pages.disk = Some(vec![words("A")]);
+    let answer = editor.save_typing(&mut pages, &typing("B", 1, 1));
+    assert_eq!(texts(&pages), ["A"]);
+    assert_eq!(editor.editing, None);
+    assert_eq!(
+        answer.effects,
+        [
+            Effect::EndEdit,
+            Effect::Relayout,
+            Effect::Trace { step: "save" }
+        ]
+    );
+}
+
+#[test]
+fn a_change_elsewhere_in_the_drive_saves_nothing_before_typing_pauses() {
+    let mut pages = page(vec![words("A")]);
+    let mut editor = typing_in(&pages, Field::Block(0));
+    let answer = editor.file_changed(&mut pages, &typing("A typ", 5, 5));
+    assert_eq!((answer.taken, pages.saves), (false, 0));
+    pages.disk = Some(vec![words("A"), words("Agent's")]);
+    let answer = editor.file_changed(&mut pages, &typing("A typ", 5, 5));
+    assert!(answer.taken);
+    assert_eq!(texts(&pages), ["A typ", "Agent's"]);
+}
+
+#[test]
+fn an_edit_while_the_file_changed_waits_for_the_merge_and_is_kept() {
+    let mut pages = page(vec![words("A"), words("B")]);
+    let mut editor = typing_in(&pages, Field::Block(0));
+    // The file changed before the page followed it: ending the typing is not written over it.
+    pages.disk = Some(vec![words("A"), words("B"), words("Agent's")]);
+    editor.end_typing(&mut pages, &typing("A typed", 7, 7));
+    assert_eq!(
+        pages.written[0].kind,
+        words("A"),
+        "not written over their file"
+    );
+    editor.save_typing(&mut pages, &Typing::NONE);
+    assert_eq!(texts(&pages), ["A typed", "B", "Agent's"]);
+    assert_eq!(pages.written, pages.page.blocks);
 }
 
 // For a check ----------------------------------------------------------------------------------
