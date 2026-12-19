@@ -353,7 +353,9 @@ impl ThemeChoice {
         self.accent_color = own(&colors.accent)
             .or_else(|| from_picture(|p| &p.accent))
             .unwrap_or_else(|| self.foreground.clone());
-        self.cta_color = own(&colors.cta).unwrap_or_else(|| self.foreground.clone());
+        // A skin's call to action is its accent unless it names one: the hue it was chosen for
+        // goes on the one filled button. A preset names its text colour, so it stays monochrome.
+        self.cta_color = own(&colors.cta).unwrap_or_else(|| self.accent_color.clone());
         self.contrast = colors
             .contrast
             .filter(|contrast| contrast.is_finite())
@@ -1578,20 +1580,38 @@ mod tests {
         assert_eq!(settings.dark.needs_you, "#FFB347");
         assert_eq!(settings.dark.contrast, 70.0);
         assert_eq!(settings.dark.preset, "Ink.nrskin");
-        // What it leaves out is Northroom's.
+        // Its call to action is its accent, since it names none.
+        assert_eq!(settings.dark.cta_color, "#5E81AC");
+        // What it leaves out is Northroom's, the call to action monochrome with it.
         let shipped = ThemeChoice::shipped(Mode::Dark);
         assert_eq!(settings.dark.foreground, shipped.foreground);
-        assert_eq!(settings.dark.cta_color, shipped.foreground);
-        assert_eq!(
-            settings.light.background,
-            ThemeChoice::shipped(Mode::Light).background
-        );
+        let light = ThemeChoice::shipped(Mode::Light);
+        assert_eq!(settings.light.background, light.background);
+        assert_eq!(settings.light.cta_color, light.foreground);
         assert!(!settings.act(SKIN_ACTION, "Gone.nrskin"));
-        // A preset is a skin too, and its colours are the preset's.
+        // A preset is a skin too, and its colours are the preset's: its call to action is its
+        // text colour, whatever its accent.
         assert!(settings.act(SKIN_ACTION, "nord"));
         assert_eq!(settings.dark.preset, "nord");
         assert_eq!(settings.skin, "nord");
         assert_eq!(settings.backdrop(Mode::Dark), None);
+        assert_ne!(settings.dark.accent_color, settings.dark.foreground);
+        assert_eq!(settings.dark.cta_color, settings.dark.foreground);
+    }
+
+    #[test]
+    fn a_skin_that_names_its_call_to_action_keeps_it_over_its_accent() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(
+            folder.path(),
+            &[(
+                "Ink.nrskin",
+                r##"{ "dark": { "accent": "#5E81AC", "cta": "#EBCB8B" } }"##,
+            )],
+        );
+        assert!(settings.act(SKIN_ACTION, "Ink.nrskin"));
+        assert_eq!(settings.dark.accent_color, "#5E81AC");
+        assert_eq!(settings.dark.cta_color, "#EBCB8B");
     }
 
     #[test]
@@ -1625,6 +1645,7 @@ mod tests {
         assert!(settings.picture_read(&picture));
         assert_eq!(settings.dark.background, reading.dark.background);
         assert_eq!(settings.dark.accent_color, reading.dark.accent);
+        assert_eq!(settings.dark.cta_color, reading.dark.accent);
         assert!(!settings.picture_read(&picture), "read once is enough");
         let backdrop = settings.backdrop(Mode::Dark).expect("a picture");
         assert_eq!(backdrop.strength, 60.0);

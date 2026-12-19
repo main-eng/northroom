@@ -711,7 +711,9 @@ impl Shown {
 
     /// Draws the button that says what is in the box or stops the agent: its square filled
     /// with the corners of every control, as the box's other buttons are lit, with an arrow on
-    /// it or the square that stands for stopping; faint while it does nothing.
+    /// it or the square that stands for stopping; faint while it does nothing. Lit, it is the
+    /// theme's call to action (Primary in Settings), as the first run's button is: the text
+    /// colour in a monochrome theme, a skin's accent in a skin.
     pub fn paint_sends(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let Some(buttons) = &self.buttons else {
             return;
@@ -721,7 +723,7 @@ impl Shown {
             placed(&buttons.sends.mark, frame),
         );
         let (ground, ink) = match buttons.does {
-            Sends::Says | Sends::Stops => (color(Token::Foreground), color(Token::Background)),
+            Sends::Says | Sends::Stops => (color(Token::Cta), color(Token::CtaForeground)),
             Sends::Rests => (
                 kit::theme::mixed(Token::Foreground, 0.1),
                 color(Token::MutedForeground),
