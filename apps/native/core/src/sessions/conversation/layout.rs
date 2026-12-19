@@ -1637,6 +1637,12 @@ mod tests {
             .collect()
     }
 
+    /// `path` as an agent writes it in Markdown, with `/` between its parts: Markdown takes a `\`
+    /// before punctuation (Windows' `…\Temp\.tmp…`) for an escape, and Windows reads `/` too.
+    fn written(path: &std::path::Path) -> String {
+        path.display().to_string().replace('\\', "/")
+    }
+
     #[test]
     fn a_paragraph_of_pictures_here_stands_side_by_side_where_it_was_said() {
         let folder = tempfile::tempdir().expect("folder");
@@ -1646,8 +1652,8 @@ mod tests {
         std::fs::write(&after, TALL_PNG).expect("after");
         let text = format!(
             "The long names fade now.\n\n![Before](<{}>) ![After]({})\n\nChecked: 9 tests.",
-            before.display(),
-            after.display()
+            written(&before),
+            written(&after)
         );
         let last = Opened {
             answer: true,
@@ -1655,14 +1661,12 @@ mod tests {
         };
         let said = lay_out(&Part::Said { text }, &last, 600.0, "en", &mut measure);
         let pictures = pictures_in(&said);
-        let paths: Vec<&str> = pictures.iter().map(|(path, _)| path.as_str()).collect();
-        assert_eq!(
-            paths,
-            [
-                before.to_str().expect("path"),
-                after.to_str().expect("path")
-            ]
-        );
+        // Compared part by part, so `/` and `\` between them are the same path on Windows.
+        let paths: Vec<&std::path::Path> = pictures
+            .iter()
+            .map(|(path, _)| std::path::Path::new(path.as_str()))
+            .collect();
+        assert_eq!(paths, [before.as_path(), after.as_path()]);
         let (first, second) = (pictures[0].1, pictures[1].1);
         // Each at its own shape, the one before beside the one after.
         assert_eq!((first.width, first.height), (40.0, 20.0));
@@ -1696,7 +1700,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let shot = folder.path().join("shot.png");
         std::fs::write(&shot, WIDE_PNG).expect("shot");
-        let text = format!("See ![the shot]({}) for how it looks.", shot.display());
+        let text = format!("See ![the shot]({}) for how it looks.", written(&shot));
         let said = laid(&Part::Said { text }, false);
         assert!(pictures_in(&said).is_empty());
         assert!(texts_in(&said).join(" ").contains("the shot"));
@@ -1709,7 +1713,7 @@ mod tests {
         std::fs::write(&shot, WIDE_PNG).expect("shot");
         let text = format!(
             "![]({})\n\nSee [the plan](https://example.com).\n\n```sh\ncargo test\n```",
-            shot.display()
+            written(&shot)
         );
         let said = laid(&Part::Said { text }, false);
         let link = said.links.first().expect("the link");
@@ -1724,7 +1728,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         let shot = folder.path().join("shot.png");
         std::fs::write(&shot, WIDE_PNG).expect("shot");
-        let text = format!("![](file://{})", shot.display());
+        let text = format!("![](file://{})", written(&shot));
         let said = laid(&Part::Said { text }, false);
         let pictures = pictures_in(&said);
         assert_eq!(pictures.len(), 1);
@@ -1741,7 +1745,7 @@ mod tests {
         std::fs::write(&notes, b"not a picture").expect("notes");
         let text = format!(
             "See ![the shot](/no/such/shot.png) and ![the notes]({})",
-            notes.display()
+            written(&notes)
         );
         let said = laid(&Part::Said { text }, false);
         assert!(pictures_in(&said).is_empty());
