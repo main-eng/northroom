@@ -285,43 +285,42 @@ fn large_icon(
     }
 }
 
-/// Draws a terminal's mark (its program's logo or a terminal glyph) on a tile of the theme's
-/// muted surface, a step from the person's own background in light and dark alike, ringed by
-/// its activity, with a corner dot while it has something to say.
+/// How far a terminal's tile is inside its row's 24 pt slot: the tile is 20 pt, as large as a
+/// folder's glyph, and a heading over the sessions starts where the tiles do.
+pub const TILE_INSET: f32 = 2.0;
+
+/// Draws a terminal's mark (its program's logo or a terminal glyph) on a 20 pt tile of the
+/// theme's muted surface, a step from the person's own background in light and dark alike, as
+/// large as a folder's glyph in the same slot, with a corner dot while it has something to say.
+/// No ring: the dot says what it is doing.
 fn terminal_icon(window: &mut Window, cx: &mut App, item: &Item, slot: Bounds<Pixels>) {
     let look = nr_terminal_look(item.terminal_activity);
-    rounded(
-        window,
-        inset(slot, -1.0, -1.0),
-        theme::named(&text(&look.ring)).alpha(look.ring_opacity as f32),
-        8.0,
-    );
-    let tile = color(Token::Muted);
-    rounded(window, slot, tile, 7.0);
+    let (tile, ground) = (inset(slot, TILE_INSET, TILE_INSET), color(Token::Muted));
+    rounded(window, tile, ground, 6.0);
     let mark = color(Token::Foreground);
-    let shown = inset(slot, 4.0, 4.0);
-    if !thumbs::paint_logo(window, cx, &item.terminal_logo, shown, mark) {
+    if !thumbs::paint_logo(window, cx, &item.terminal_logo, inset(tile, 3.0, 3.0), mark) {
         icons::draw(
             window,
             cx,
             Glyph::TerminalWindow,
-            inset(slot, 5.0, 5.0),
+            inset(tile, 4.0, 4.0),
             mark,
         );
     }
     let dot = text(&look.dot);
     if !dot.is_empty() {
+        // 7 pt, its middle 2 in from the tile's corner.
         let at = frame(
-            f32::from(slot.origin.x + slot.size.width) - 6.0,
-            f32::from(slot.origin.y + slot.size.height) - 6.0,
-            8.0,
-            8.0,
+            f32::from(tile.origin.x + tile.size.width) - 5.5,
+            f32::from(tile.origin.y + tile.size.height) - 5.5,
+            7.0,
+            7.0,
         );
         let sign = text(&look.sign);
         oval(
             window,
             inset(crate::signs::reach(&sign, at), -1.5, -1.5),
-            tile,
+            ground,
         );
         crate::signs::paint(
             window,

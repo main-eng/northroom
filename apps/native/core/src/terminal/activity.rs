@@ -84,14 +84,12 @@ pub fn label_of(activity: Option<Activity>, language: &str) -> &'static str {
     )
 }
 
-/// How a terminal's activity looks: the tile's ring, the corner dot and the word under a card's
-/// name, as theme colour tokens. States worth returning to (working, needs you, finished) use
-/// their status colour; the rest stay as muted as the card.
+/// How a terminal's activity looks: the corner dot and the word under a card's name, as theme
+/// colour tokens. States worth returning to (working, needs you, finished) use their status
+/// colour; the rest stay as muted as the card. The tile has no ring of the state's colour: the
+/// dot says it, and in the sessions list the heading over the row says it again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    /// The ring's colour, drawn at `ring_opacity`.
-    pub ring: Token,
-    pub ring_opacity: f64,
     /// The dot's colour, with its opacity multiplied by `dot_fade`; `None` for no dot.
     pub dot: Option<Token>,
     pub dot_fade: f64,
@@ -151,34 +149,26 @@ impl Sign {
 
 /// The look of a terminal doing `activity`, or with no session running.
 pub fn look(activity: Option<Activity>) -> Look {
-    let quiet = |ring_opacity: f64, dot: Option<Token>, dot_fade: f64, sign: Sign| Look {
-        ring: Token::Foreground,
-        ring_opacity,
+    let quiet = |dot: Option<Token>, dot_fade: f64, sign: Sign| Look {
         dot,
         dot_fade,
         sign,
         label: Token::MutedForeground,
     };
-    let status = |colour: Token, ring_opacity: f64, label: Token, sign: Sign| Look {
-        ring: colour,
-        ring_opacity,
+    let status = |colour: Token, label: Token, sign: Sign| Look {
         dot: Some(colour),
         dot_fade: 1.0,
         sign,
         label,
     };
     match activity {
-        None => quiet(0.10, None, 1.0, Sign::Dot),
-        Some(Activity::Idle) => quiet(0.10, Some(Token::MutedForeground), 1.0, Sign::Ring),
-        Some(Activity::Starting) => quiet(0.15, Some(Token::MutedForeground), 1.0, Sign::Dot),
-        Some(Activity::Ended) => quiet(0.10, Some(Token::MutedForeground), 0.6, Sign::Dot),
-        Some(Activity::Working) => status(Token::StatusInfo, 0.5, Token::Foreground, Sign::Comet),
-        Some(Activity::NeedsYou) => {
-            status(Token::StatusWarning, 0.7, Token::StatusWarning, Sign::Nudge)
-        }
-        Some(Activity::Finished) => {
-            status(Token::StatusSuccess, 0.6, Token::StatusSuccess, Sign::Check)
-        }
+        None => quiet(None, 1.0, Sign::Dot),
+        Some(Activity::Idle) => quiet(Some(Token::MutedForeground), 1.0, Sign::Ring),
+        Some(Activity::Starting) => quiet(Some(Token::MutedForeground), 1.0, Sign::Dot),
+        Some(Activity::Ended) => quiet(Some(Token::MutedForeground), 0.6, Sign::Dot),
+        Some(Activity::Working) => status(Token::StatusInfo, Token::Foreground, Sign::Comet),
+        Some(Activity::NeedsYou) => status(Token::StatusWarning, Token::StatusWarning, Sign::Nudge),
+        Some(Activity::Finished) => status(Token::StatusSuccess, Token::StatusSuccess, Sign::Check),
     }
 }
 
@@ -1133,8 +1123,6 @@ mod tests {
         assert_eq!(
             look(Some(Activity::Working)),
             Look {
-                ring: Token::StatusInfo,
-                ring_opacity: 0.5,
                 dot: Some(Token::StatusInfo),
                 dot_fade: 1.0,
                 sign: Sign::Comet,
@@ -1142,8 +1130,10 @@ mod tests {
             }
         );
         assert_eq!(look(Some(Activity::NeedsYou)).label, Token::StatusWarning);
-        assert_eq!(look(Some(Activity::Finished)).ring_opacity, 0.6);
-        assert_eq!(look(Some(Activity::Starting)).ring_opacity, 0.15);
+        assert_eq!(
+            look(Some(Activity::Finished)).dot,
+            Some(Token::StatusSuccess)
+        );
         assert_eq!(look(Some(Activity::Ended)).dot_fade, 0.6);
         assert_eq!(look(None).dot, None, "no session, no dot");
         assert_eq!(look(Some(Activity::Idle)).dot, Some(Token::MutedForeground));

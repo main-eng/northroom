@@ -20,7 +20,7 @@
 
 use super::rename::Said;
 use super::scroll::Scroller;
-use super::{Item, asks_for_menu, bar_of, file_icon, hover_bar, selection_bar};
+use super::{Item, TILE_INSET, asks_for_menu, bar_of, file_icon, hover_bar, selection_bar};
 use crate::controls::close;
 use crate::core::{c, contains, frame, inset};
 use crate::draw::fill;
@@ -497,8 +497,8 @@ fn layout_of(view: Bounds<Pixels>, depth: u32) -> NrRowLayout {
 }
 
 /// Draws a heading row's words, small and muted, from the row's `left` and `top` across its
-/// `layout`, starting where the marks under it start. The heading over the sessions that need
-/// the person is in their mark's colour, the one worth seeing first.
+/// `layout`, starting where the tiles of the marks under it start. The heading over the
+/// sessions that need the person is in their mark's colour, the one worth seeing first.
 fn paint_heading(
     window: &mut Window,
     cx: &mut App,
@@ -514,7 +514,7 @@ fn paint_heading(
     } else {
         Token::MutedForeground
     });
-    let x = left + layout.icon as f32;
+    let x = left + layout.icon as f32 + TILE_INSET;
     draw_line(
         window,
         cx,

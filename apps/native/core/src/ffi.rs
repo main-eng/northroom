@@ -934,12 +934,10 @@ pub(crate) fn running_session(id: &str) -> Option<RunningSession> {
 }
 
 /// How a terminal doing a row's `terminal::activity` looks (`terminal::activity::look`), as theme
-/// colour names: the tile's ring at `ring_opacity`, the corner dot (empty for none) at its own
-/// opacity times `dot_fade`, and the word under a card's name.
+/// colour names: the corner dot (empty for none) at its own opacity times `dot_fade`, and the
+/// word under a card's name.
 #[repr(C)]
 pub struct NrTerminalLook {
-    pub ring: NrText,
-    pub ring_opacity: f64,
     pub dot: NrText,
     pub dot_fade: f64,
     /// The shape the dot takes (`terminal::activity::Sign::name`).
@@ -952,8 +950,6 @@ pub extern "C" fn nr_terminal_look(activity: u32) -> NrTerminalLook {
     let look =
         crate::terminal::activity::look(crate::terminal::activity::Activity::numbered(activity));
     NrTerminalLook {
-        ring: NrText::borrowing(look.ring.name()),
-        ring_opacity: look.ring_opacity,
         dot: NrText::borrowing(look.dot.map_or("", Token::name)),
         dot_fade: look.dot_fade,
         sign: NrText::borrowing(look.sign.name()),
