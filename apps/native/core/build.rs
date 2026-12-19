@@ -24,11 +24,12 @@ mod digest;
 
 /// Files and folders, relative to the core, used to draw a 3D model still: the page host's
 /// scripts, its pinned libraries, and each platform's web view and capture code.
-const DRAWING: [&str; 7] = [
+const DRAWING: [&str; 8] = [
     "assets/host",
     "src/page/host",
     "../gpui/webhost/resources",
-    "../gpui/webhost/src/mac/page_host.rs",
+    "../gpui/webhost/src/still_page.rs",
+    "../gpui/webhost/src/mac/model_still.rs",
     "../gpui/webhost/src/mac/web.rs",
     "../gpui/webhost/src/mac/pixels.rs",
     "../gpui/webhost/src/elsewhere",
