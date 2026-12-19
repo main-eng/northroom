@@ -376,6 +376,8 @@ pub enum BarCommand {
     Back,
     Forward,
     OpenDiagnosticLogs,
+    /// Opens the acknowledgements the release carries (`acknowledgements::file`).
+    OpenAcknowledgements,
     OpenHelp,
     ShowWindow,
     /// Goes to the next session waiting for the person (`sessions::next`).
@@ -458,6 +460,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
         say(key::MENU_HELP),
         vec![
             Entry::item("logs", say(key::MENU_OPEN_DIAGNOSTIC_LOGS)),
+            Entry::item("acknowledgements", say(key::MENU_ACKNOWLEDGEMENTS)),
             Entry::separator(),
             Entry::item("help", say(key::MENU_NORTHROOM_HELP)),
         ],
@@ -660,6 +663,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "back" => BarCommand::Back,
         "forward" => BarCommand::Forward,
         "logs" => BarCommand::OpenDiagnosticLogs,
+        "acknowledgements" => BarCommand::OpenAcknowledgements,
         "help" => BarCommand::OpenHelp,
         "open" => BarCommand::ShowWindow,
         "next-session" => BarCommand::ShowNextSession,
@@ -1705,7 +1709,7 @@ mod tests {
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
                 "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen",
                 "Window: Minimize | Zoom | - | Bring All to Front",
-                "Help: Open Diagnostic Logs | - | Northroom Help",
+                "Help: Open Diagnostic Logs | Acknowledgments | - | Northroom Help",
             ]
         );
         assert_eq!(
@@ -1926,6 +1930,10 @@ mod tests {
         );
         assert_eq!(bar_command("close-tab"), Some(BarCommand::CloseTab));
         assert_eq!(bar_command("sidebar"), Some(BarCommand::ToggleSidebar));
+        assert_eq!(
+            bar_command("acknowledgements"),
+            Some(BarCommand::OpenAcknowledgements)
+        );
         assert_eq!(bar_command("nothing"), None);
         assert_eq!(
             palette_command("drive.toggle-hidden-files"),

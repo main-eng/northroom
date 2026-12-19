@@ -163,7 +163,7 @@ case "$platform" in
     # A sealed file changed after signing; the digest matches the changed zip.
     mkdir -p "$work/tampered" "$work/other"
     ditto "$scratch/v2/Northroom.app" "$work/tampered/Northroom.app"
-    printf '\n' >> "$work/tampered/Northroom.app/Contents/Resources/Licenses/three.js-0.186.0.txt"
+    printf '\n' >> "$work/tampered/Northroom.app/Contents/Resources/Acknowledgments.txt"
     ditto -c -k --keepParent "$work/tampered/Northroom.app" "$work/tampered.zip"
     feed tampered-app 0.0.2 "$work/tampered.zip"
     # Intact, but signed with another identifier.

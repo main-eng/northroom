@@ -14,7 +14,9 @@
 #     Resources/Northroom.icns      the app icon
 #     Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                   (gpui/webhost/resources), found relative to Contents/MacOS
-#     Resources/Licenses/           licences for everything copied in
+#     Resources/Acknowledgments.txt  the licence of every package and work the app is built
+#                                   from (acknowledgements/mac.txt, written by
+#                                   tools/acknowledgements), which Help ▸ Acknowledgments opens
 #
 # Fonts, icons and the page host's scripts are compiled into the binary. It links only system
 # libraries (media uses AVFoundation and VideoToolbox, ADR-0004), so there is no Frameworks
@@ -43,7 +45,7 @@ resources="$here/gpui/webhost/resources"
 [ -f "$build/northroom-scribe" ] || { echo "no $build/northroom-scribe: run scripts/build.sh first" >&2; exit 2; }
 app="$out/Northroom.app"
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/Licenses"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 # A binary's linked libraries (one per line) and its rpaths.
 loads() { otool -L "$1" | tail -n +2 | sed -E 's/^[[:space:]]+//; s/ \(compatibility version.*$//'; }
@@ -56,16 +58,9 @@ cp "$build/northroom-host" "$app/Contents/MacOS/northroom-host"
 cp "$build/northroom-scribe" "$app/Contents/MacOS/northroom-scribe"
 chmod u+w "$app/Contents/MacOS/Northroom" "$app/Contents/MacOS/northroom-keeper" "$app/Contents/MacOS/northroom-bridge" "$app/Contents/MacOS/northroom-host" "$app/Contents/MacOS/northroom-scribe"
 
-# Page host files and the licences for what they include.
+# Page host files, and the licences of everything in the bundle.
 cp -R "$resources" "$app/Contents/Resources/SceneHost"
-licences="$app/Contents/Resources/Licenses"
-cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
-cp "$resources/vendor/three-0.186.0/LICENSE" "$licences/three.js-0.186.0.txt"
-cp "$resources/fonts/"OFL-*.txt "$licences/"
-cp "$here/core/assets/licenses/Lucide.txt" "$licences/Lucide.txt"
-# The scribe's engine, which is in its program, and its speech model, which it downloads.
-cp "$here/core/assets/licenses/transcribe.cpp.txt" "$licences/transcribe.cpp.txt"
-cp "$here/core/assets/licenses/Parakeet.txt" "$licences/Parakeet.txt"
+cp "$here/acknowledgements/mac.txt" "$app/Contents/Resources/Acknowledgments.txt"
 
 # The update check sets NR_VERSION to build two versions.
 version=${NR_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)}

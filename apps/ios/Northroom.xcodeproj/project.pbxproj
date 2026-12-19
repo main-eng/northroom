@@ -118,7 +118,7 @@
 				A10000000000000000000022 /* Sources */,
 				A10000000000000000000021 /* Frameworks */,
 				A10000000000000000000023 /* Resources */,
-				A10000000000000000000024 /* Carry the desktop's fonts */,
+				A10000000000000000000024 /* Carry the desktop's fonts and the acknowledgments */,
 				A10000000000000000000086 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -254,7 +254,7 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		A10000000000000000000024 /* Carry the desktop's fonts */ = {
+		A10000000000000000000024 /* Carry the desktop's fonts and the acknowledgments */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -262,15 +262,17 @@
 			inputPaths = (
 				"$(SRCROOT)/../native/core/assets/fonts/Inter-latin.woff2",
 				"$(SRCROOT)/../native/core/assets/fonts/GeistMono-latin.woff2",
+				"$(SRCROOT)/../native/acknowledgements/phone.txt",
 			);
-			name = "Carry the desktop's fonts";
+			name = "Carry the desktop's fonts and the acknowledgments";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Inter-latin.woff2",
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/GeistMono-latin.woff2",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Acknowledgments.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "# Pages are set in the desktop's two faces (core/assets/fonts); the app carries the same files.\ncp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\ncp \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_OUTPUT_FILE_1\"\n";
+			shellScript = "# Pages are set in the desktop's two faces (core/assets/fonts); the app carries the same files.\ncp \"$SCRIPT_INPUT_FILE_0\" \"$SCRIPT_OUTPUT_FILE_0\"\ncp \"$SCRIPT_INPUT_FILE_1\" \"$SCRIPT_OUTPUT_FILE_1\"\n# The license of every package and work the app is built from (tools/acknowledgements), shown in Settings.\ncp \"$SCRIPT_INPUT_FILE_2\" \"$SCRIPT_OUTPUT_FILE_2\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

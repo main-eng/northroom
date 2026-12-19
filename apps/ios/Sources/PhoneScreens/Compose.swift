@@ -70,6 +70,9 @@ struct PhoneSettings: View {
                             }
                         }
                 } header: { Text(phone.computer?.name ?? "Computer") }
+                Section {
+                    NavigationLink("Acknowledgments") { Acknowledgments() }
+                }
             }
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }

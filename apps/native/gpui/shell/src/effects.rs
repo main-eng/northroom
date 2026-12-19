@@ -26,6 +26,7 @@ pub fn carry_out(
         NrEffect::OpenAddress => cx.open_url(&said.text),
         NrEffect::CheckForUpdates => crate::updates::request(true, cx),
         NrEffect::ChooseDrive => choose_drive(window, cx),
+        NrEffect::OpenWithSystem => cx.open_with_system(Path::new(&said.text)),
         NrEffect::OpenDiagnosticLogs => {
             let folder = kit::core::text(&nr_log_directory());
             if !folder.is_empty() {

@@ -42,6 +42,8 @@ enum Effect {
     /// Open the system folder picker to choose another drive (`nr_selection_choose`).
     ChooseDrive,
     OpenDiagnosticLogs,
+    /// Open this file in the system's own app for it.
+    OpenWithSystem(PathBuf),
     OpenAddress(&'static str),
     TogglePalette,
     ShowWindow,
@@ -88,6 +90,8 @@ pub enum NrEffect {
     ChooseDrive,
     /// Open the diagnostic logs' folder.
     OpenDiagnosticLogs,
+    /// Open the file `text` in the system's own app for it.
+    OpenWithSystem,
     /// Open the URL `text`.
     OpenAddress,
     /// Toggle the command palette.
@@ -137,6 +141,11 @@ fn hand_over(effect: Effect) -> NrMenuEffect {
         Effect::CheckForUpdates => (NrEffect::CheckForUpdates, String::new(), String::new()),
         Effect::ChooseDrive => (NrEffect::ChooseDrive, String::new(), String::new()),
         Effect::OpenDiagnosticLogs => (NrEffect::OpenDiagnosticLogs, String::new(), String::new()),
+        Effect::OpenWithSystem(path) => (
+            NrEffect::OpenWithSystem,
+            path.to_string_lossy().into_owned(),
+            String::new(),
+        ),
         Effect::OpenAddress(address) => (NrEffect::OpenAddress, address.to_owned(), String::new()),
         Effect::TogglePalette => (NrEffect::TogglePalette, String::new(), String::new()),
         Effect::ShowWindow => (NrEffect::ShowWindow, String::new(), String::new()),
@@ -340,6 +349,7 @@ fn run_bar(command: BarCommand) -> Effect {
             Effect::Changed
         }
         BarCommand::OpenDiagnosticLogs => Effect::OpenDiagnosticLogs,
+        BarCommand::OpenAcknowledgements => Effect::OpenWithSystem(crate::acknowledgements::file()),
         BarCommand::OpenHelp => Effect::OpenAddress(menus::HELP_ADDRESS),
         BarCommand::ShowWindow => Effect::ShowWindow,
         BarCommand::ShowNextSession => show_next_session(),

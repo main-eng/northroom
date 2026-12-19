@@ -11,7 +11,8 @@
 #   app/northroom-host            Northroom with no window, for a machine reached through SSH
 #                                 (ADR-0019)
 #   app/Resources/SceneHost/      the page host's pinned GSAP, three.js and fonts
-#   app/Resources/Licenses/       licences for everything copied in
+#   app/Resources/Acknowledgments.txt   the licence of every package and work the app is
+#                                 built from (acknowledgements/linux.txt)
 #   app/Resources/release.json    version and identifier for the updater
 #                                 (core/src/update/package.rs)
 #
@@ -56,7 +57,7 @@ echo "$runtime_sha256  $runtime" | sha256sum -c --quiet - || { echo "the AppImag
 
 appdir="$out/Northroom.AppDir"
 rm -rf "$appdir"
-mkdir -p "$appdir/app/Resources/Licenses"
+mkdir -p "$appdir/app/Resources"
 cp "$here/scripts/linux/AppRun" "$appdir/AppRun"
 cp "$here/scripts/linux/northroom.desktop" "$appdir/northroom.desktop"
 cp "$here/gpui/shell/Northroom.png" "$appdir/northroom.png"
@@ -66,11 +67,7 @@ install -m 755 "$build/northroom-keeper" "$appdir/app/northroom-keeper"
 install -m 755 "$build/northroom-bridge" "$appdir/app/northroom-bridge"
 install -m 755 "$build/northroom-host" "$appdir/app/northroom-host"
 cp -R "$resources" "$appdir/app/Resources/SceneHost"
-licences="$appdir/app/Resources/Licenses"
-cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
-cp "$resources/vendor/three-0.186.0/LICENSE" "$licences/three.js-0.186.0.txt"
-cp "$resources/fonts/"OFL-*.txt "$licences/"
-cp "$here/core/assets/licenses/Lucide.txt" "$licences/Lucide.txt"
+cp "$here/acknowledgements/linux.txt" "$appdir/app/Resources/Acknowledgments.txt"
 printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$appdir/app/Resources/release.json"
 chmod 755 "$appdir/AppRun"
 

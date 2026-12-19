@@ -6,7 +6,8 @@
 #                                 version (gpui/shell/build.rs)
 #   Resources/SceneHost/          the page host's pinned GSAP, three.js and fonts
 #                                 (gpui/webhost/resources)
-#   Resources/Licenses/           licences for everything copied in
+#   Resources/Acknowledgments.txt  the licence of every package and work the app is built
+#                                 from (acknowledgements/windows.txt)
 #   Resources/release.json        version and identifier for the updater
 #                                 (core/src/update/package.rs)
 #
@@ -43,14 +44,10 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 app="$out/app"
 rm -rf "$app"
-mkdir -p "$app/Resources/Licenses"
+mkdir -p "$app/Resources"
 cp "$build/northroom-gpui.exe" "$app/Northroom.exe"
 cp -R "$resources" "$app/Resources/SceneHost"
-licences="$app/Resources/Licenses"
-cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
-cp "$resources/vendor/three-0.186.0/LICENSE" "$licences/three.js-0.186.0.txt"
-cp "$resources/fonts/"OFL-*.txt "$licences/"
-cp "$here/core/assets/licenses/Lucide.txt" "$licences/Lucide.txt"
+cp "$here/acknowledgements/windows.txt" "$app/Resources/Acknowledgments.txt"
 printf '{"version":"%s","identifier":"%s"}\n' "$version" "$identifier" > "$app/Resources/release.json"
 
 # Fail on any library that isn't part of Windows, including the Visual C++ runtime, which a

@@ -28,7 +28,10 @@ When you're done, run what CI runs for the workspaces you touched (`apps/native/
 4. Tests: `cargo test --release --locked --lib` in the core, `-p kit --lib` and `-p shell` in
    `gpui`, a crate's own tests, and `bun run test:repo` for repository scripts.
 5. Dependencies, after a change to a `Cargo.toml` or `Cargo.lock`: from `apps/native`,
-   `cargo deny --manifest-path <workspace>/Cargo.toml --locked check`.
+   `cargo deny --manifest-path <workspace>/Cargo.toml --locked check`, then
+   `cargo run --release --locked --manifest-path ../../tools/acknowledgements/Cargo.toml -- --check`.
+   When it says a release's acknowledgements are stale, run it without `--check` and commit what
+   it writes.
 
 Every workspace on every platform is a full gate: run it only when asked.
 

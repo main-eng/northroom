@@ -78,6 +78,13 @@ jobs:
       - name: Hold every Rust function to cognitive complexity 10
         run: cargo run --release --locked --manifest-path tools/cognitive-complexity/Cargo.toml
 
+      - name: Check the acknowledgements tool
+        working-directory: tools/acknowledgements
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
   # Licences, security advisories, yanked versions, git sources and duplicate crates in every
   # Cargo workspace the app is built from (apps/native/deny.toml, ADR-0011). It reads the lockfiles
   # and builds nothing.
@@ -125,6 +132,23 @@ jobs:
             echo "::error::cargo deny failed for ${failed[*]}"
             exit 1
           fi
+
+      # The iPhone app's acknowledgements read the Cargo workspace inside iroh's Swift package, at
+      # the revision apps/ios/Package.resolved pins, where `swift package resolve` puts it.
+      - name: Fetch the Swift package the iPhone app pins
+        run: |
+          set -euo pipefail
+          revision=$(sed -n 's/.*"revision" : "\(.*\)".*/\1/p' ../ios/Package.resolved)
+          checkout=../ios/.build/checkouts/iroh-swift
+          git init -q "$checkout"
+          git -C "$checkout" fetch -q --depth 1 https://github.com/n0-computer/iroh-swift "$revision"
+          git -C "$checkout" checkout -q FETCH_HEAD
+
+      # Every release carries the license of each package and work it is built from
+      # (apps/native/acknowledgements, ADR-0011). Fails when a dependency, a target's crates or a
+      # shipped file changed and the files were not written again.
+      - name: Check every release's acknowledgements
+        run: cargo run --release --locked --manifest-path ../../tools/acknowledgements/Cargo.toml -- --check
 
   native-rust-quality:
     name: Native Rust Quality (${{ matrix.workspace }})

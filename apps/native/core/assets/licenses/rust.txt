@@ -1,0 +1,9 @@
+Rust's standard library is compiled into every Northroom program. It is dual-licensed under
+the Apache License 2.0 and the MIT license, at your option. Copyright: the Rust Project
+Developers (https://thanks.rust-lang.org). Its Unicode tables are under the Unicode License
+v3 (Copyright 1991-2024 Unicode, Inc.), and the crates it is built from are each under their
+own license.
+
+The full notices for the standard library and the crates it is built from ship with every Rust
+toolchain as share/doc/rust/COPYRIGHT-library.html, and are kept at
+https://github.com/rust-lang/rust/blob/master/COPYRIGHT.

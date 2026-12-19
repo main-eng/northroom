@@ -130,6 +130,7 @@
   "icon_use_default": "Use Default",
   "icon_workspace": "Workspace Icon",
   "menu_about": "About Northroom",
+  "menu_acknowledgements": "Acknowledgments",
   "menu_add_agent": "Add Agent…",
   "menu_add_column": "Add column",
   "menu_add_row_below": "Add row below",
