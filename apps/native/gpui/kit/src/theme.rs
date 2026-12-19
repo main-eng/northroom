@@ -180,7 +180,7 @@ impl Face {
             FontFeatures::default()
         };
         Font {
-            family: SharedString::new_static(if self.mono { "Geist Mono" } else { "Inter" }),
+            family: SharedString::new_static(crate::fonts::family(self.mono)),
             features,
             fallbacks: None,
             weight: FontWeight(self.weight),

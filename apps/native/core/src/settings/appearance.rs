@@ -670,6 +670,16 @@ impl Settings {
                 }),
             );
         }
+        let words = match skin::fonts::standing(self.folder_skin().as_ref()) {
+            skin::fonts::Standing::InUse => None,
+            skin::fonts::Standing::NextStart => Some(key::APPEARANCE_FONTS_NEXT_START),
+            skin::fonts::Standing::Refused => Some(key::APPEARANCE_FONTS_REFUSED),
+        };
+        if let Some(words) = words {
+            theme
+                .rows
+                .push(Row::new(say(key::APPEARANCE_FONTS)).with(Control::words(say(words))));
+        }
         page.sections.push(theme);
         page.sections.push(self.mode_section(
             Mode::Light,

@@ -12,6 +12,7 @@
 //! (`picture::read`), then from Northroom's own look.
 
 pub mod art;
+pub mod fonts;
 pub mod picture;
 
 use crate::settings::appearance::PRESETS;
@@ -81,6 +82,26 @@ pub struct Described {
     pub light: Colors,
     #[serde(skip_serializing_if = "Colors::is_empty")]
     pub dark: Colors,
+    #[serde(skip_serializing_if = "Fonts::is_empty")]
+    pub fonts: Fonts,
+}
+
+/// The faces a skin names, each a file in its folder (`fonts`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Fonts {
+    /// In place of Inter, for every word of the interface.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub interface: String,
+    /// In place of Geist Mono, for code in pages and conversations.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code: String,
+}
+
+impl Fonts {
+    fn is_empty(&self) -> bool {
+        self.interface.is_empty() && self.code.is_empty()
+    }
 }
 
 /// A skin the person can choose.

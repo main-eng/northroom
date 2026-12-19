@@ -233,6 +233,8 @@ fn install_text_and_keys(cx: &mut App) {
     cx.text_system()
         .add_fonts(kit::fonts::faces(INTER, GEIST_MONO))
         .expect("the app's own faces load");
+    // A skin's faces, before anything is laid out (ADR-0027).
+    kit::fonts::skin_at_start(|faces| cx.text_system().add_fonts(faces).is_ok());
     screens::terminal::install_faces(cx);
     // Greyscale antialiasing, as on a Mac, never subpixel (ClearType).
     cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);

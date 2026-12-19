@@ -48,7 +48,9 @@ pub fn drawing(glyph: Glyph) -> Drawing {
 fn shipped(glyph: Glyph) -> Drawing {
     (
         SharedString::from(format!("glyph/{}.svg", glyph.name())),
-        glyph.svg().into_bytes(),
+        glyph
+            .svg_stroked(northroom_core::text::typeface::glyph_stroke())
+            .into_bytes(),
     )
 }
 

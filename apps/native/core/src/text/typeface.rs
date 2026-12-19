@@ -93,7 +93,14 @@ impl Covered {
 
 impl Face {
     fn read(woff2: &[u8]) -> Self {
-        let file = crate::text::woff2::open_type(&crate::text::woff2::tables(woff2));
+        Self::of(crate::text::woff2::open_type(&crate::text::woff2::tables(
+            woff2,
+        )))
+    }
+
+    /// The face in the OpenType `file`. Panics on a file it cannot read, which a skin's face is
+    /// proved against first (`use_skin_face`).
+    fn of(file: Vec<u8>) -> Self {
         let font = FontRef::new(&file).expect("a shipped face reads");
         let units_per_em = f64::from(font.head().expect("a face's head").units_per_em());
         let fixed_pitch = font.post().expect("a face's post").is_fixed_pitch() != 0;
@@ -203,13 +210,98 @@ fn faces() -> &'static Faces {
     })
 }
 
+/// Which of the app's two faces a skin's face takes the place of (ADR-0027).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    /// Inter: every word of the interface.
+    Interface,
+    /// Geist Mono: code in pages and conversations. The terminal keeps its own.
+    Code,
+}
+
+/// A skin's faces in place of the shipped ones, each with the file it came from. They are put in
+/// place as the app starts, before anything is laid out (`use_skin_face`), and kept for as long
+/// as it runs.
+static SKIN_FACES: Mutex<[Option<(&'static Face, std::path::PathBuf)>; 2]> =
+    Mutex::new([None, None]);
+
 fn face(font: Font) -> &'static Face {
+    let slot = if font.mono {
+        Slot::Code
+    } else {
+        Slot::Interface
+    };
+    if let Some((face, _)) = &SKIN_FACES.relock()[slot as usize] {
+        return face;
+    }
     let faces = faces();
     if font.mono {
         &faces.mono
     } else {
         &faces.inter
     }
+}
+
+/// Words a skin's face must set, at the weights the screens use, before it is put in place.
+const PROOF: &str = "Northroom 0123456789 ÆÉüñ — “quoted” (x) ≥ ✓";
+
+/// Puts the skin's face in the OpenType `file` (from `source`) in `slot`'s place, once it has been
+/// read and has set `PROOF` at every weight without fault. Returns whether it did. Called as the
+/// app starts, before any text is laid out.
+pub fn use_skin_face(slot: Slot, file: Vec<u8>, source: std::path::PathBuf) -> bool {
+    let Some(face) = proved(slot, file) else {
+        return false;
+    };
+    // Kept for as long as the app runs, as the shipped faces are.
+    let face: &'static Face = Box::leak(Box::new(face));
+    SKIN_FACES.relock()[slot as usize] = Some((face, source));
+    true
+}
+
+/// The face in `file`, once it has set `PROOF` at every weight in `slot` without fault.
+fn proved(slot: Slot, file: Vec<u8>) -> Option<Face> {
+    std::panic::catch_unwind(move || {
+        let face = Face::of(file);
+        for weight in [400.0, 500.0, 600.0, 650.0, 700.0] {
+            let font = Font {
+                mono: slot == Slot::Code,
+                ..Font::sans(13.0, weight)
+            };
+            shaped_in(&face, PROOF, font);
+        }
+        face
+    })
+    .ok()
+}
+
+/// The file the skin's face in `slot` came from, when one is in use.
+pub fn skin_face_source(slot: Slot) -> Option<std::path::PathBuf> {
+    SKIN_FACES.relock()[slot as usize]
+        .as_ref()
+        .map(|(_, source)| source.clone())
+}
+
+/// How wide a glyph's stroke is drawn (`glyph::GLYPH_STROKE`, matched to Inter's stems): wider or
+/// narrower by how a skin's interface face's stems stand to Inter's, so the glyphs keep the
+/// weight of the words beside them (ADR-0013).
+pub fn glyph_stroke() -> f64 {
+    let shipped = crate::glyph::GLYPH_STROKE;
+    let Some((face, _)) = SKIN_FACES.relock()[Slot::Interface as usize].clone() else {
+        return shipped;
+    };
+    match (stem(face), stem(&faces().inter)) {
+        (Some(skin), Some(inter)) if inter > 0.0 => (shipped * skin / inter).clamp(1.0, 2.4),
+        _ => shipped,
+    }
+}
+
+/// The width of `face`'s lowercase l, in ems: its stem.
+fn stem(face: &Face) -> Option<f64> {
+    let font = face.font();
+    let glyph = font.cmap().ok()?.map_codepoint('l')?;
+    let glyf = font.glyf().ok()?;
+    let outline = font.loca(None).ok()?.get_glyf(glyph, &glyf).ok()??;
+    Some(f64::from(outline.x_max() - outline.x_min()) / face.units_per_em)
 }
 
 /// The weight to set `font` at; the monospace has only one.
@@ -341,8 +433,9 @@ fn fallback() -> Option<Arc<Fallback>> {
     FALLBACK.relock().clone()
 }
 
-/// Shaping plan cache key: face, weight, digit setting and script.
-type PlanKey = (bool, u64, bool, harfrust::Script);
+/// Shaping plan cache key: the face (where it lives), monospace or not, weight, digit setting and
+/// script.
+type PlanKey = (usize, bool, u64, bool, harfrust::Script);
 
 fn plan(key: PlanKey, make: impl FnOnce() -> ShapePlan) -> Arc<ShapePlan> {
     static PLANS: OnceLock<Mutex<HashMap<PlanKey, Arc<ShapePlan>>>> = OnceLock::new();
@@ -357,7 +450,11 @@ fn plan(key: PlanKey, make: impl FnOnce() -> ShapePlan) -> Arc<ShapePlan> {
 
 /// Shapes one line of `text` (no line end or tab) in `font`'s face at its weight.
 fn shaped(text: &str, font: Font) -> (GlyphBuffer, f64) {
-    let face = face(font);
+    shaped_in(face(font), text, font)
+}
+
+/// Shapes one line of `text` in `face` at `font`'s weight.
+fn shaped_in(face: &Face, text: &str, font: Font) -> (GlyphBuffer, f64) {
     let weight = weight_of(font);
     let font_ref = face.font();
     let coords = face.coords(weight);
@@ -375,7 +472,13 @@ fn shaped(text: &str, font: Font) -> (GlyphBuffer, f64) {
     } else {
         Vec::new()
     };
-    let key = (font.mono, weight.to_bits(), font.tabular, buffer.script());
+    let key = (
+        std::ptr::from_ref(face) as usize,
+        font.mono,
+        weight.to_bits(),
+        font.tabular,
+        buffer.script(),
+    );
     let plan = plan(key, || {
         ShapePlan::new(
             &shaper,
@@ -617,6 +720,17 @@ pub fn strike(font: Font, scale: f64) -> Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skin_s_face_is_used_only_once_it_has_set_its_proof() {
+        let inter = crate::text::woff2::open_type(&crate::text::woff2::tables(INTER));
+        let face = proved(Slot::Interface, inter.clone()).expect("Inter proves");
+        assert_eq!(stem(&face), stem(&faces().inter));
+        assert!(proved(Slot::Interface, b"not a font at all".to_vec()).is_none());
+        assert!(proved(Slot::Code, inter[..inter.len() / 3].to_vec()).is_none());
+        // With none in use, glyphs keep the stroke matched to Inter.
+        assert_eq!(glyph_stroke(), crate::glyph::GLYPH_STROKE);
+    }
 
     #[test]
     fn what_a_face_covers_is_what_its_cmap_maps() {

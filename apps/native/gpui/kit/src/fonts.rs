@@ -14,9 +14,11 @@
 //! The tables come from the core's WOFF2 decoder (`northroom_core::text::woff2`), so every platform
 //! sees the same data; instancing is plain Rust over those tables.
 
-use northroom_core::text::typeface::SLANT;
+use northroom_core::Relock;
+use northroom_core::text::typeface::{SLANT, Slot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// The non-default weights the screens use. 650 is a plain-text file's title when read as a page
 /// (`page::layout::lay_out_document`).
@@ -27,6 +29,122 @@ fn font_tables(file: &[u8]) -> BTreeMap<u32, Vec<u8>> {
     northroom_core::text::woff2::tables(file)
         .into_iter()
         .map(|(tag, data)| (u32::from_be_bytes(tag), data))
+        .collect()
+}
+
+/// The families a skin's faces are given (ADR-0027), so they never meet a face the system has.
+pub const SKIN_INTERFACE: &str = "Northroom Skin";
+pub const SKIN_CODE: &str = "Northroom Skin Mono";
+
+/// The family of each slot's skin face, once it is in use.
+static SKIN_FAMILIES: Mutex<[Option<&'static str>; 2]> = Mutex::new([None, None]);
+
+/// The family words are drawn in: a skin's face in place of Inter or Geist Mono, when one is in
+/// use (`skin_at_start`).
+pub fn family(mono: bool) -> &'static str {
+    let slot = if mono { Slot::Code } else { Slot::Interface };
+    SKIN_FAMILIES.relock()[slot as usize].unwrap_or(if mono { "Geist Mono" } else { "Inter" })
+}
+
+/// Puts in place the faces the skin in use names, as the app starts and before anything is laid
+/// out (`skin::fonts`). Each is built as the shipped faces are, in a family of its own,
+/// `register`ed with GPUI, and then handed to the core, which sets text in it only once it has
+/// set its proof (`typeface::use_skin_face`). A face that cannot be built, registered or set is
+/// left out and the app's own drawn.
+pub fn skin_at_start(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) {
+    let named = northroom_core::skin::fonts::at_start();
+    for (slot, face) in [(Slot::Interface, named.interface), (Slot::Code, named.code)] {
+        let Some(face) = face else {
+            continue;
+        };
+        let bytes = face.bytes;
+        let Ok(Some((open_type, faces))) =
+            std::panic::catch_unwind(move || skin_faces(&bytes, slot))
+        else {
+            eprintln!("the skin's face {} could not be drawn", face.path.display());
+            northroom_core::skin::fonts::refused(face.path);
+            continue;
+        };
+        let path = face.path;
+        let used = register(faces)
+            && northroom_core::text::typeface::use_skin_face(slot, open_type, path.clone());
+        if !used {
+            northroom_core::skin::fonts::refused(path);
+        } else {
+            SKIN_FAMILIES.relock()[slot as usize] = Some(match slot {
+                Slot::Interface => SKIN_INTERFACE,
+                Slot::Code => SKIN_CODE,
+            });
+        }
+    }
+}
+
+/// The faces GPUI is given for a skin's face `file` (OpenType with TrueType outlines, or WOFF2) in
+/// `slot`, and the OpenType file the core sets text from. A variable face is instanced at each
+/// weight the screens use, as Inter is; a static one is given at its one weight. Every weight
+/// gets a slanted italic. `None` for a file without a table directory; one without TrueType
+/// outlines panics, which the caller catches.
+fn skin_faces(file: &[u8], slot: Slot) -> Option<SkinFaces> {
+    let mut tables = any_tables(file)?;
+    // Only TrueType outlines are instanced; a face of PostScript outlines (CFF) is left out.
+    if !tables.contains_key(&tag(b"glyf")) {
+        return None;
+    }
+    let open_type = northroom_core::text::woff2::open_type(
+        &tables
+            .iter()
+            .map(|(name, data)| (name.to_be_bytes(), data.clone()))
+            .collect(),
+    );
+    // A static face varies nothing: an empty variation table lets it be instanced as it is.
+    tables.entry(tag(b"gvar")).or_insert_with(no_variations);
+    let (family, weights): (&str, Vec<f32>) = match slot {
+        Slot::Interface => (
+            SKIN_INTERFACE,
+            std::iter::once(400.0).chain(WEIGHTS).collect(),
+        ),
+        Slot::Code => (SKIN_CODE, vec![400.0]),
+    };
+    let slant = SLANT as f32;
+    let faces = weights
+        .into_iter()
+        .flat_map(|weight| {
+            [
+                instance(&tables, weight, family, &format!("W{weight}"), 0.0),
+                instance(&tables, weight, family, &format!("W{weight} Italic"), slant),
+            ]
+        })
+        .map(Cow::Owned)
+        .collect();
+    Some((open_type, faces))
+}
+
+/// The OpenType file the core sets text from, and the faces GPUI is given (`skin_faces`).
+type SkinFaces = (Vec<u8>, Vec<Cow<'static, [u8]>>);
+
+/// A `gvar` table that varies no glyph.
+fn no_variations() -> Vec<u8> {
+    let mut gvar = vec![0u8; 20];
+    gvar[1] = 1;
+    gvar[16..20].copy_from_slice(&20u32.to_be_bytes());
+    gvar
+}
+
+/// The tables of a face `file`: WOFF2's through the core's decoder, else from OpenType's table
+/// directory. `None` for a directory that points outside the file.
+fn any_tables(file: &[u8]) -> Option<BTreeMap<u32, Vec<u8>>> {
+    if file.starts_with(b"wOF2") {
+        return Some(font_tables(file));
+    }
+    let word = |at: usize| Some(u32::from_be_bytes(file.get(at..at + 4)?.try_into().ok()?));
+    let count = usize::from(u16::from_be_bytes(file.get(4..6)?.try_into().ok()?));
+    (0..count)
+        .map(|index| {
+            let record = 12 + index * 16;
+            let (name, at, length) = (word(record)?, word(record + 8)?, word(record + 12)?);
+            let (at, length) = (at as usize, length as usize);
+            Some((name, file.get(at..at.checked_add(length)?)?.to_vec()))
+        })
         .collect()
 }
 
@@ -98,9 +216,12 @@ fn tag(name: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*name)
 }
 
-/// `weight` normalized to the weight axis (-1 to 1) through the `avar` map.
+/// `weight` normalized to the weight axis (-1 to 1) through the `avar` map; 0 for a face with no
+/// axes.
 fn normalized(tables: &BTreeMap<u32, Vec<u8>>, weight: f32) -> f32 {
-    let fvar = &tables[&tag(b"fvar")];
+    let Some(fvar) = tables.get(&tag(b"fvar")) else {
+        return 0.0;
+    };
     let axes_at = usize::from(u16_at(fvar, 4));
     let (minimum, default, maximum) = (
         u32_at(fvar, axes_at + 4) as i32 as f32 / 65536.0,
@@ -1114,6 +1235,34 @@ mod tests {
 
     /// The shipped faces decode into complete tables (`loca`'s last offset stays within
     /// `glyf`), and every weight builds from them.
+    #[test]
+    fn a_skin_face_of_truetype_outlines_is_built_at_every_weight_and_one_of_cff_is_not() {
+        let inter =
+            northroom_core::text::woff2::open_type(&northroom_core::text::woff2::tables(INTER));
+        let (open_type, faces) =
+            skin_faces(&inter, Slot::Interface).expect("Inter as a skin's face");
+        assert_eq!(open_type, inter);
+        assert_eq!(
+            faces.len(),
+            2 * (1 + WEIGHTS.len()),
+            "a roman and an italic of each weight"
+        );
+        let (_, code) = skin_faces(GEIST_MONO, Slot::Code).expect("Geist Mono, from WOFF2");
+        assert_eq!(code.len(), 2);
+        // A face without TrueType outlines, and files that are no face.
+        let mut tables = any_tables(&inter).expect("tables");
+        tables.remove(&tag(b"glyf"));
+        let cff = northroom_core::text::woff2::open_type(
+            &tables
+                .iter()
+                .map(|(name, data)| (name.to_be_bytes(), data.clone()))
+                .collect(),
+        );
+        assert!(skin_faces(&cff, Slot::Interface).is_none());
+        assert!(any_tables(b"not a font at all").is_none());
+        assert!(any_tables(&inter[..inter.len() / 2]).is_none());
+    }
+
     #[test]
     fn the_shipped_faces_unpack_whole_and_make_every_weight() {
         for file in [INTER, GEIST_MONO] {

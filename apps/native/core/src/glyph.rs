@@ -410,9 +410,15 @@ impl Glyph {
     /// The glyph as a full SVG document in black, stroked `GLYPH_STROKE` wide with round caps
     /// and joins. A shell uses it as a mask to paint through.
     pub fn svg(self) -> String {
+        self.svg_stroked(GLYPH_STROKE)
+    }
+
+    /// The glyph as `svg` gives it, stroked `stroke` wide: the weight of a skin's interface face
+    /// (`text::typeface::glyph_stroke`).
+    pub fn svg_stroked(self, stroke: f64) -> String {
         format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {GLYPH_BOX} {GLYPH_BOX}\" \
-             fill=\"none\" stroke=\"#000\" stroke-width=\"{GLYPH_STROKE}\" stroke-linecap=\"round\" \
+             fill=\"none\" stroke=\"#000\" stroke-width=\"{stroke}\" stroke-linecap=\"round\" \
              stroke-linejoin=\"round\">{}</svg>",
             self.shapes()
         )
