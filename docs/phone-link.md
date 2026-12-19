@@ -492,7 +492,9 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.
 - A live page's web view on a phone can't switch WebRTC off as the computer's can, so the
-  computer's first script takes its constructors from each frame; a frame the page makes and
-  reaches into before that script runs in it keeps them, and could reach the network.
+  computer's first script takes its constructors from every window of the page before the
+  page can reach it. Code the page runs inside the very call that makes a frame with an
+  address, a script or a custom element put in with it, still finds that frame's first window
+  with them: a page written to do so could reach the network.
 - A request is one message, so one longer than the link's longest (a database write of
   megabytes, a very long address) ends the link; the phone does not yet refuse it first.
