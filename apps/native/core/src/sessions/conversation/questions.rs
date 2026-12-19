@@ -3,7 +3,8 @@
 //! answers it offers, or in the person's own words: what is typed in the message box is a
 //! row of its own to pick. One that takes any number of answers ticks each as it is picked,
 //! and is answered with its last row. The answers go to the agent together, once the last
-//! question has one.
+//! question has one. A paired phone answers them all at once (`answers_given`), and the agent
+//! is sent what this list sends for the same answers.
 
 use super::commands::Listed;
 use crate::sessions::history::{Question, Takes, Typed};
@@ -83,6 +84,71 @@ fn in_words(takes: Takes, typed: &str) -> Option<Value> {
 /// Whether `typed` answers a question that takes words as `takes` says.
 fn answers_in_words(takes: Option<&Typed>, typed: &str) -> bool {
     takes.is_some_and(|typed_in| in_words(typed_in.takes, typed).is_some())
+}
+
+/// The fields of the agent's form that the answers at `picked` among those `question` offers,
+/// and the person's own `words` (read as what their field takes), fill in: the answer, or the
+/// list of them where it takes any number, and the words in a field of their own.
+fn fields(
+    question: &Question,
+    picked: &BTreeSet<usize>,
+    words: Option<Value>,
+) -> Map<String, Value> {
+    let offered: Vec<Value> = picked
+        .iter()
+        .filter_map(|at| question.picks.get(*at))
+        .map(|pick| pick.value.clone())
+        .collect();
+    let answer = match question.many {
+        _ if offered.is_empty() => None,
+        true => Some(Value::Array(offered)),
+        false => offered.into_iter().next(),
+    };
+    let mut fields = Map::new();
+    fields.extend(answer.map(|answer| (question.field.clone(), answer)));
+    if let (Some(typed), Some(words)) = (&question.typed, words) {
+        fields.insert(typed.field.clone(), words);
+    }
+    fields
+}
+
+/// The answers given to `questions` somewhere other than this list (a paired phone, ADR-0016),
+/// one to each in their order, as the answers picked, by their places among those offered, and
+/// the person's own words: the form the agent is sent, as this list sends it for the same
+/// answers. `None` when any of them is an answer the list could not give.
+pub fn answers_given(questions: &[Question], given: &[(&[usize], Option<&str>)]) -> Option<Value> {
+    if questions.len() != given.len() {
+        return None;
+    }
+    let mut answers = Map::new();
+    for (question, (picks, words)) in questions.iter().zip(given) {
+        answers.extend(given_to(question, picks, *words)?);
+    }
+    Some(Value::Object(answers))
+}
+
+/// The fields that the answers at `picks` among those `question` offers, and the person's own
+/// `words`, fill in. `None` for what the list could not give: a place it does not offer or
+/// one place twice; words where the question takes none, or not a number where it asks for
+/// one; or, where it takes one answer, more than one, or an answer and words, or nothing
+/// where it offers answers, since it can be passed over only where it offers none.
+fn given_to(
+    question: &Question,
+    picks: &[usize],
+    words: Option<&str>,
+) -> Option<Map<String, Value>> {
+    let picked: BTreeSet<usize> = picks.iter().copied().collect();
+    let offered = picked.len() == picks.len() && picked.iter().all(|at| *at < question.picks.len());
+    let words = match words.map(str::trim).filter(|words| !words.is_empty()) {
+        None => None,
+        Some(words) => Some(in_words(question.typed.as_ref()?.takes, words)?),
+    };
+    let answered = match (question.many, picked.len(), &words) {
+        (true, _, _) | (false, 1, None) | (false, 0, Some(_)) => true,
+        (false, 0, None) => question.picks.is_empty(),
+        (false, _, _) => false,
+    };
+    (offered && answered).then(|| fields(question, &picked, words))
 }
 
 /// The rows under `question` while `typed` is in the message box; under no question, the
@@ -219,30 +285,18 @@ impl Answering {
     /// Keeps the answer that `row` gives `question` while `typed` is in the message box.
     /// True when what was typed is in the answer.
     fn answer(&mut self, question: &Question, row: Row, typed: &str) -> bool {
-        let offered = |at: &usize| question.picks.get(*at).map(|pick| pick.value.clone());
-        let own = match row {
-            Row::Offered(at) => {
-                self.answers
-                    .extend(offered(&at).map(|value| (question.field.clone(), value)));
-                false
-            }
-            Row::Own => true,
-            Row::Done => {
-                let ticked: Vec<Value> = self.ticked.iter().filter_map(offered).collect();
-                if !ticked.is_empty() {
-                    self.answers.insert(question.field.clone(), ticked.into());
-                }
-                self.own_ticked
-            }
-            Row::Skip => false,
+        let own = |used: bool| {
+            let takes = question.typed.as_ref().filter(|_| used)?;
+            in_words(takes.takes, typed)
         };
-        let said = question
-            .typed
-            .as_ref()
-            .filter(|_| own)
-            .and_then(|takes| Some((takes.field.clone(), in_words(takes.takes, typed)?)));
-        let in_words = said.is_some();
-        self.answers.extend(said);
+        let (picked, words) = match row {
+            Row::Offered(at) => (BTreeSet::from([at]), None),
+            Row::Own => (BTreeSet::new(), own(true)),
+            Row::Done => (std::mem::take(&mut self.ticked), own(self.own_ticked)),
+            Row::Skip => (BTreeSet::new(), None),
+        };
+        let in_words = words.is_some();
+        self.answers.extend(fields(question, &picked, words));
         in_words
     }
 
@@ -384,6 +438,81 @@ mod tests {
                 }),
                 in_words: true,
             }
+        );
+    }
+
+    /// A paired phone answers every question at once; the agent is sent the same form as
+    /// after the same answers pressed here, one question at a time.
+    #[test]
+    fn answers_given_on_a_phone_reach_the_agent_as_the_same_presses_here_do() {
+        let (request, questions) = (json!(5), questions());
+        let mut answering = Answering::default();
+        answering.pick(&request, &questions, 2, "Green, like the door");
+        answering.pick(&request, &questions, 0, "Attic");
+        answering.pick(&request, &questions, 2, "Attic");
+        answering.pick(&request, &questions, 3, "Attic");
+        // The message box's words are trimmed before they are picked, as a phone's are.
+        let Picked::Done { answers, .. } = answering.pick(&request, &questions, 4, "Attic") else {
+            panic!("the answers are sent");
+        };
+        let given: [(&[usize], Option<&str>); 2] = [
+            (&[], Some("Green, like the door")),
+            (&[2, 0], Some(" Attic ")),
+        ];
+        assert_eq!(answers_given(&questions, &given), Some(answers));
+
+        let mut answering = Answering::default();
+        answering.pick(&request, &questions, 1, "");
+        let Picked::Done { answers, .. } = answering.pick(&request, &questions, 3, "") else {
+            panic!("the answers are sent");
+        };
+        let given: [(&[usize], Option<&str>); 2] = [(&[1], None), (&[], None)];
+        assert_eq!(answers_given(&questions, &given), Some(answers));
+        assert_eq!(
+            answers_given(&questions, &given),
+            Some(json!({ "question_0": "Ochre" }))
+        );
+    }
+
+    #[test]
+    fn a_phone_cannot_give_an_answer_the_list_does_not_offer() {
+        let questions = questions();
+        let refused: [[(&[usize], Option<&str>); 2]; 6] = [
+            // An answer the question does not offer, or one answer twice.
+            [(&[2], None), (&[], None)],
+            [(&[1], None), (&[0, 0], None)],
+            // Two answers, or an answer and words, where one is taken.
+            [(&[0, 1], None), (&[], None)],
+            [(&[0], Some("Green")), (&[], None)],
+            // Nothing, where answers are offered and none can be passed over.
+            [(&[], None), (&[], None)],
+            [(&[], Some("  ")), (&[], None)],
+        ];
+        for given in refused {
+            assert_eq!(answers_given(&questions, &given), None, "{given:?}");
+        }
+        // An answer to each question, no more and no fewer.
+        assert_eq!(answers_given(&questions, &[(&[0], None)]), None);
+
+        let asks = |takes: Option<Takes>| Question {
+            field: "age".to_owned(),
+            text: "Your age?".to_owned(),
+            picks: Vec::new(),
+            many: false,
+            typed: takes.map(|takes| Typed {
+                field: "age".to_owned(),
+                takes,
+            }),
+        };
+        let whole = [asks(Some(Takes::Whole))];
+        // Words where a whole number is asked for; words where none are taken.
+        assert_eq!(answers_given(&whole, &[(&[], Some("3.5"))]), None);
+        assert_eq!(answers_given(&[asks(None)], &[(&[], Some("36"))]), None);
+        // Passed over where nothing is offered, as the row that passes it over does.
+        assert_eq!(answers_given(&whole, &[(&[], None)]), Some(json!({})));
+        assert_eq!(
+            answers_given(&whole, &[(&[], Some("36"))]),
+            Some(json!({ "age": 36 }))
         );
     }
 

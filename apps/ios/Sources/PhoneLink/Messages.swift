@@ -9,6 +9,9 @@ public enum Ask: Equatable, Sendable {
     case message(token: String, session: String, bridge: String, text: String, files: [String])
     case upload(token: String, name: String, from: Int, data: Data, last: Bool)
     case decide(session: String, token: String, allow: Bool)
+    /// Answers what `session`'s agent asks, as the offer named `token` showed it (`Asked`).
+    /// Only of a computer whose `can` lists `answer`.
+    case answer(session: String, token: String, given: Asked.Given)
     case watch(session: String, columns: Int, lines: Int)
     case leave
     /// Makes a terminal on the computer and starts its session: at the top of the drive, or in
@@ -87,6 +90,19 @@ public enum Ask: Equatable, Sendable {
                       "data": data.base64EncodedString(), "last": last]
         case .decide(let session, let token, let allow):
             fields = ["type": "decide", "session": session, "token": token, "allow": allow]
+        case .answer(let session, let token, let given):
+            var answer: [String: Any] = ["type": "answer", "session": session, "token": token]
+            switch given {
+            case .choice(let at): answer["choice"] = at
+            case .answers(let answers):
+                answer["answers"] = answers.map { given -> [String: Any] in
+                    var fields: [String: Any] = [:]
+                    if !given.picks.isEmpty { fields["picks"] = given.picks }
+                    fields["words"] = given.words
+                    return fields
+                }
+            }
+            fields = answer
         case .hello: fields = ["type": "hello"]
         case .watch(let session, let columns, let lines):
             fields = ["type": "watch", "session": session, "columns": columns, "lines": lines]
@@ -211,13 +227,112 @@ public enum Activity: String, Codable, Sendable {
     case finished, working, idle
 }
 
-/// One permission offer. Only a decision naming this exact offer can resolve it.
+/// One permission offer, as a computer from before offers it: a grant for this once and a
+/// rejection. Only a decision naming this exact offer can resolve it.
 public struct Review: Codable, Equatable, Sendable, Identifiable {
     public var token: String
     public var title: String
     public var detail: String
     public var allow: Bool
     public var id: String { token }
+}
+
+/// What a session's agent asks the person, with every way the computer answers it: the choices
+/// it gives with a request for leave, in the order the computer lists them, or its questions.
+/// Only an answer naming this exact offer (`token`) is taken.
+public struct Asked: Codable, Equatable, Sendable {
+    public var token: String
+    /// What leave is asked for, or what the questions are about.
+    public var title: String
+    /// What the step would do: the command it would run, or the change it would make.
+    public var detail: String?
+    /// The choices of a request for leave; the first is the one the computer lights.
+    public var choices: [Choice]?
+    public var questions: [Question]?
+
+    public init(
+        token: String, title: String, detail: String? = nil, choices: [Choice]? = nil,
+        questions: [Question]? = nil
+    ) {
+        self.token = token
+        self.title = title
+        self.detail = detail
+        self.choices = choices
+        self.questions = questions
+    }
+
+    public struct Choice: Codable, Equatable, Sendable {
+        public var name: String
+        public init(name: String) { self.name = name }
+    }
+
+    /// One question: what it asks, the answers it offers, whether any number of them may be
+    /// picked, and what the person's own words answer it with (`words`, `number` or `whole`),
+    /// when they may.
+    public struct Question: Codable, Equatable, Sendable {
+        public var text: String
+        public var picks: [Pick]
+        public var many: Bool?
+        public var words: String?
+
+        public init(text: String, picks: [Pick], many: Bool? = nil, words: String? = nil) {
+            self.text = text
+            self.picks = picks
+            self.many = many
+            self.words = words
+        }
+
+        /// Whether any number of answers may be picked, not one.
+        public var takesMany: Bool { many == true }
+
+        /// `typed` as an answer in words, trimmed, when the question takes it: words, or a
+        /// number where it asks for one. `nil` for nothing, or for what it does not take.
+        public func inWords(_ typed: String) -> String? {
+            let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let words, !trimmed.isEmpty else { return nil }
+            switch words {
+            case "number": return Double(trimmed).map { $0.isFinite } == true ? trimmed : nil
+            case "whole": return Int(trimmed) != nil ? trimmed : nil
+            default: return trimmed
+            }
+        }
+    }
+
+    public struct Pick: Codable, Equatable, Sendable {
+        public var name: String
+        public var about: String?
+        public init(name: String, about: String? = nil) {
+            self.name = name
+            self.about = about
+        }
+    }
+
+    /// How the person answers: one choice, or an answer to each question.
+    public enum Given: Equatable, Sendable {
+        /// The choice at this place among `choices`.
+        case choice(Int)
+        case answers([Answer])
+    }
+
+    /// The answer to one question: the answers picked, by their places among those it offers,
+    /// and the person's own words. Neither passes it over.
+    public struct Answer: Equatable, Sendable {
+        public var picks: [Int]
+        public var words: String?
+        public init(picks: [Int] = [], words: String? = nil) {
+            self.picks = picks
+            self.words = words
+        }
+    }
+
+    /// The offer a computer from before makes, as this device shows it: a grant for this once
+    /// when it may be given here, then a rejection.
+    public init(review: Review) {
+        let allow = review.allow ? [Choice(name: "Allow once")] : []
+        self.init(
+            token: review.token, title: review.title, detail: review.detail,
+            choices: allow + [Choice(name: "Reject")])
+    }
 }
 
 /// The colours the computer's skin draws a session's states and its accent in, each `#rrggbb`
@@ -248,8 +363,27 @@ public struct Session: Codable, Equatable, Identifiable, Sendable {
     /// What the session asks the person, from a computer that says; absent when it asks nothing.
     public var question: String?
     public var activity: Activity
+    /// What kind of thing it asks: `permission`, `question`, `notice` or `password`, from a
+    /// computer that says; absent when it asks nothing.
+    public var asks: String?
     public var bridge: String?
+    /// A request for leave as a computer from before offers it.
     public var review: Review?
+    /// What its agent asks, with every way to answer it, from a computer that lists them.
+    public var asked: Asked?
+
+    /// What the session's agent asks, as this device answers it: every choice and question
+    /// where the computer lists them, else the one grant or rejection a computer from before
+    /// offers.
+    public var asking: Asked? { asked ?? review.map(Asked.init(review:)) }
+
+    /// Whether a tap of Enter or Escape answers what the session asks, as for a terminal
+    /// program's question. Never for a password, where Enter would send an empty line and
+    /// Escape is a letter of it, nor for an agent the computer's bridge runs.
+    public var answersWithKeys: Bool { activity == .needsYou && bridge == nil && asks != "password" }
+
+    /// Whether the session waits for a password, which is typed, not shown.
+    public var asksPassword: Bool { activity == .needsYou && asks == "password" }
 }
 
 /// One file or folder in a listed folder.

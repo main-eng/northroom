@@ -56,7 +56,7 @@ struct TerminalScreen: View {
         .background(ground.ignoresSafeArea())
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 8) {
-                if asks && running?.bridge == nil { answers }
+                if running?.answersWithKeys == true { answers }
                 if !direct { field }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -95,9 +95,6 @@ struct TerminalScreen: View {
 
     private var running: Session? { phone.sessions.first { $0.id == session } }
 
-    /// Whether the session is waiting on the person.
-    private var asks: Bool { running?.activity == .needsYou }
-
     /// Whether an agent runs in the session, which is written to in sentences.
     private var agentRuns: Bool { running?.agent.isEmpty == false }
 
@@ -130,20 +127,29 @@ struct TerminalScreen: View {
         .controlSize(.large)
     }
 
-    /// A message to write, and the button that sends it.
+    /// Whether a program in the session waits for a password, which is typed out of sight.
+    private var asksPassword: Bool { running?.asksPassword == true }
+
+    /// A message to write, or a password, and the button that sends it.
     private var field: some View {
         HStack(spacing: 8) {
-            TextField(agentRuns ? "Message" : "Command", text: $message)
-                .focused($writing)
-                .submitLabel(.send)
-                .onSubmit(sendMessage)
-                .autocorrectionDisabled(!agentRuns)
-                #if os(iOS)
-                    .textInputAutocapitalization(agentRuns ? .sentences : .never)
-                #endif
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.regularMaterial, in: Capsule())
-                .accessibilityIdentifier("Message")
+            Group {
+                if asksPassword {
+                    SecureField("Password", text: $message)
+                } else {
+                    TextField(agentRuns ? "Message" : "Command", text: $message)
+                }
+            }
+            .focused($writing)
+            .submitLabel(.send)
+            .onSubmit(sendMessage)
+            .autocorrectionDisabled(!agentRuns)
+            #if os(iOS)
+                .textInputAutocapitalization(agentRuns ? .sentences : .never)
+            #endif
+            .padding(.horizontal, 14).padding(.vertical, 9)
+            .background(.regularMaterial, in: Capsule())
+            .accessibilityIdentifier("Message")
             Button(action: sendMessage) {
                 Image(systemName: "arrow.up.circle.fill").font(.title)
             }
@@ -152,8 +158,15 @@ struct TerminalScreen: View {
     }
 
     private func sendMessage() {
-        // An empty message is a bare Enter, which a prompt may be waiting for.
-        if message.isEmpty {
+        if asksPassword {
+            // Typed key by key as the person would type it, never pasted, and an empty one
+            // is not sent.
+            guard !message.isEmpty else { return }
+            phone.typed(message)
+            phone.typed("\n")
+            message = ""
+        } else if message.isEmpty {
+            // An empty message is a bare Enter, which a prompt may be waiting for.
             Task { await phone.press(.enter) }
         } else {
             phone.say(message)

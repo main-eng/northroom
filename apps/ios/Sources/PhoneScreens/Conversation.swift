@@ -141,8 +141,8 @@ struct ConversationScreen: View {
     private var activity: Activity? { running?.activity }
 
     @ViewBuilder private var asked: some View {
-        if let running, let review = running.review {
-            Permission(session: running, review: review).id(review.token).padding(.horizontal)
+        if let running, let asking = running.asking {
+            AskingView(session: running, asked: asking).id(asking.token).padding(.horizontal)
         } else if running?.bridge != nil {
             Label("Answer this question on your computer.", systemImage: "desktopcomputer")
                 .font(.subheadline).padding()

@@ -111,6 +111,17 @@ impl Desk for FakeDesk {
         self.running.borrow().clone()
     }
 
+    /// Takes an answer to the offer named `shown` alone.
+    fn answer(&self, session: &str, token: &str, given: &Given) -> bool {
+        let taken = token == "shown";
+        if taken {
+            self.done
+                .borrow_mut()
+                .push(format!("answer {session} {given:?}"));
+        }
+        taken
+    }
+
     fn history(&self, session: &str, window: Which) -> Option<Said> {
         self.shows.borrow().get(session)?;
         let all = said_parts();
@@ -1046,7 +1057,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","compose"]}"#)
     );
 }
 
@@ -1322,6 +1333,42 @@ fn a_phone_decision_can_only_answer_the_review_that_was_shown() {
 }
 
 #[test]
+fn a_phone_s_answer_reaches_the_desk_and_is_receipted_by_the_offer_s_token() {
+    let mut fixture = fixture(&[("agent", Activity::NeedsYou)]);
+    fixture.paired(1);
+    let mut receipt = |message: &str| {
+        let out = fixture.ask(1, message);
+        let [Out::Tell(1, answer)] = out.as_slice() else {
+            panic!("expected receipt")
+        };
+        let reply: serde_json::Value = serde_json::from_slice(&answer.encoded()).unwrap();
+        assert_eq!(reply["type"], "receipt");
+        (reply["token"].clone(), reply["ok"].clone())
+    };
+    assert_eq!(
+        receipt(r#"{"type":"answer","session":"agent","token":"stale","choice":1}"#),
+        ("stale".into(), false.into())
+    );
+    assert_eq!(
+        receipt(r#"{"type":"answer","session":"agent","token":"shown","choice":1}"#),
+        ("shown".into(), true.into())
+    );
+    assert_eq!(
+        receipt(
+            r#"{"type":"answer","session":"agent","token":"shown","answers":[{"picks":[0],"words":"Attic"}]}"#
+        ),
+        ("shown".into(), true.into())
+    );
+    assert_eq!(
+        fixture.desk.done(),
+        [
+            "answer agent Choice(1)",
+            r#"answer agent Answers([Answered { picks: [0], words: Some("Attic") }])"#,
+        ]
+    );
+}
+
+#[test]
 fn phone_imports_are_scoped_to_a_link_and_never_accept_paths_or_missing_bytes() {
     let mut fixture = fixture(&[]);
     fixture.paired(1);
@@ -1370,6 +1417,7 @@ fn a_host_without_the_bridge_does_not_offer_live_composition() {
     };
     assert!(!can.contains(&"compose"));
     assert!(can.contains(&"upload"));
+    assert!(can.contains(&"answer"));
 }
 
 /// A page that shows a page of its subfolder in a frame, as a tab bar of pages does.

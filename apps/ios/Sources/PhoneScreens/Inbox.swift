@@ -238,8 +238,9 @@ private struct RowFrame<Mark: View>: View {
     }
 }
 
-/// The full request is always available. Generic terminal prompts do not
-/// have safe, named approval choices and must be opened to answer.
+/// A session that needs the person. What its agent asks is answered on the card with every
+/// choice the computer offers, or its questions are a touch away. Anything else, a terminal
+/// program's prompt or a password among them, has no named choices and is opened to answer.
 private struct NeedsCard: View {
     let session: Session
     let open: () -> Void
@@ -254,8 +255,8 @@ private struct NeedsCard: View {
                 }
                 .contentShape(Rectangle())
             }.buttonStyle(.borderless)
-            if let review = session.review {
-                Permission(session: session, review: review).id(review.token)
+            if let asking = session.asking {
+                AskingView(session: session, asked: asking, open: open).id(asking.token)
             } else {
                 Text(session.question ?? session.doing).lineLimit(3)
                     .font(.subheadline).foregroundStyle(.secondary)

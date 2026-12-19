@@ -10,7 +10,7 @@ use crate::remote::notice::{Notice, Taker, Told};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
 use crate::remote::protocol::{
-    parse_ask, parse_key, Ask, Listing, Piece, Pressed, Refusal, Session, Stamp, Tell, Wrote,
+    parse_ask, parse_key, Ask, Given, Listing, Piece, Pressed, Refusal, Session, Stamp, Tell, Wrote,
 };
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row, ROWS_MOST};
@@ -60,6 +60,11 @@ pub trait Desk {
         None
     }
     fn decide(&self, _session: &str, _token: &str, _allow: bool) -> bool {
+        false
+    }
+    /// Answers what `session`'s agent asks with `given`, when it asks what the offer named
+    /// `token` showed (`review::Asked`). False when it was not taken.
+    fn answer(&self, _session: &str, _token: &str, _given: &Given) -> bool {
         false
     }
 
@@ -723,6 +728,21 @@ impl Service {
                 allow,
             } => {
                 let ok = desk.decide(&session, &token, allow);
+                vec![Out::Tell(
+                    link,
+                    Tell::Receipt {
+                        token,
+                        ok,
+                        value: None,
+                    },
+                )]
+            }
+            Ask::Answer {
+                session,
+                token,
+                given,
+            } => {
+                let ok = desk.answer(&session, &token, &given);
                 vec![Out::Tell(
                     link,
                     Tell::Receipt {

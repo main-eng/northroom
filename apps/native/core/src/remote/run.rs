@@ -21,6 +21,7 @@ use crate::sessions::Running;
 use crate::sheets::layout::Table;
 use crate::terminal::cells::GridSize;
 use crate::terminal::input::Modifiers;
+use crate::terminal::Terminal;
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
 use std::path::{Path, PathBuf};
@@ -274,11 +275,21 @@ impl Desk for AppDesk {
     }
 
     fn describe(&self, row: &mut super::protocol::Session) {
+        let asked = crate::app()
+            .sessions
+            .relock()
+            .get(&row.id)
+            .and_then(Terminal::asked);
+        row.asks = asked.as_ref().map(super::protocol::asks_word);
         super::review::describe(row);
     }
 
     fn decide(&self, session: &str, token: &str, allow: bool) -> bool {
         super::review::decide(session, token, allow)
+    }
+
+    fn answer(&self, session: &str, token: &str, given: &super::protocol::Given) -> bool {
+        super::review::answer(session, token, given)
     }
 
     fn sessions(&self) -> Vec<Running> {

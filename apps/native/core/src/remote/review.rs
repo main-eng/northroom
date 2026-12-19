@@ -1,12 +1,34 @@
-//! A phone decision belongs to exactly the permission the person saw. An
-//! agent may reuse a request number after a turn, so include the log's live
-//! revision and the session and conversation, as well as the details shown.
-use crate::sessions::history::{Ask, Reading, Wants};
+//! What a paired device is shown of what a session's agent asks the person, and how its answer
+//! is taken (ADR-0016, ADR-0021). An answer belongs to exactly what the person saw: an agent may
+//! number a request as it numbered one before, so each offer is named by a token made of the
+//! session, its conversation's log, the log's revision, the request and everything shown.
+//!
+//! A device is shown what the list over the message box shows (ADR-0020): every choice the
+//! agent gives with a request for leave, in the order listed there, or its questions with the
+//! answers each offers (`asked`); and its answer becomes the order a press there gives, so the
+//! agent is answered as if the person had pressed it on this computer. A device from before is
+//! shown a grant for this once and a rejection alone (`review`, answered with `decide`).
+
+use crate::remote::protocol::Given;
+use crate::sessions::conversation::{commands, questions};
+use crate::sessions::history::{Ask, Choice, Question, Reading, Takes, Wants};
+use crate::strings;
 use crate::Relock;
 use northroom_bridge::order::Order;
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+/// The most of what a step holds, and of what is asked leave for, that a device is asked to
+/// approve: past these it is cut, and what would be done is not all shown.
+const DETAIL_MOST_BYTES: usize = 32 * 1024;
+const TITLE_MOST_BYTES: usize = 2048;
+const TITLE_MOST_CHARS: usize = 2048;
+/// What a device shows in place of what a step holds when not all of it can be shown.
+const ON_THE_COMPUTER: &str = "Review this request on your computer.";
+
+/// A request for leave as a device from before is shown it: a grant for this once, when it may
+/// be given from there, and a rejection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Review {
     pub token: String,
@@ -15,9 +37,88 @@ pub struct Review {
     pub allow: bool,
 }
 
+/// What the agent asks, as a device is shown it on the session's row (`asked`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Asked {
+    /// Names this offer: an answer that names another is not taken.
+    pub token: String,
+    /// What leave is asked for, or what the questions are about.
+    pub title: String,
+    /// What the step asked leave for would do: the command it would run, or the change it
+    /// would make to a file.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(flatten)]
+    pub wants: Shown,
+}
+
+/// The ways a device is shown to answer what the agent asks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shown {
+    /// Leave is answered by one of these, listed as the list over the message box lists them:
+    /// leave for this once first, after a choice that makes none when the agent gives no such
+    /// leave. Where what the step would do can't all be shown, that choice alone.
+    Choices(Vec<ShownChoice>),
+    /// The questions, answered together, each as the list asks it.
+    Questions(Vec<ShownQuestion>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ShownChoice {
+    pub name: String,
+}
+
+/// A question as a device asks it: what it asks, the answers it offers, whether any number of
+/// them may be picked, and what the person's own words answer it with, when they may.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ShownQuestion {
+    pub text: String,
+    pub picks: Vec<ShownPick>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub many: bool,
+    /// `words`, `number` or `whole`; absent when it takes no words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ShownPick {
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+}
+
+/// The word a device reads for what a question's own words take.
+fn takes_word(takes: Takes) -> &'static str {
+    match takes {
+        Takes::Words => "words",
+        Takes::Number => "number",
+        Takes::Whole => "whole",
+    }
+}
+
+/// The token that names an offer: a hash of all it is made of.
+fn token_of(made_of: &impl Serialize) -> Option<String> {
+    let bytes = serde_json::to_vec(made_of).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Whether all `ask` would do shows in `detail` and its title. Never ask a person to approve a
+/// cut operation, nor one asked by an agent another started: its step is only counted on its
+/// row, so what it would do is unknown.
+fn complete(ask: &Ask, detail: &str) -> bool {
+    ask.by.is_none()
+        && detail.len() <= DETAIL_MOST_BYTES
+        && ask.title.len() <= TITLE_MOST_BYTES
+        && !detail.contains("…")
+        && !ask.title.ends_with("…")
+}
+
+/// A request for leave as a device from before is shown it, with what its answers order.
 struct Pending {
     shown: Review,
-    request: serde_json::Value,
+    request: Value,
     once: Option<String>,
 }
 
@@ -27,7 +128,7 @@ impl Pending {
             return None;
         }
         let once = ask.allowing_once().map(|choice| choice.id.clone());
-        let key = serde_json::to_vec(&(
+        let key = (
             session,
             bridge,
             revision,
@@ -35,25 +136,18 @@ impl Pending {
             &once,
             &ask.title,
             &detail,
-        ))
-        .ok()?;
-        let token = format!("{:x}", Sha256::digest(key));
-        // Never ask a person to approve a truncated operation, nor one asked by an agent
-        // another started: its step is only counted on its row, so what it would do is unknown.
-        let complete = ask.by.is_none()
-            && detail.len() <= 32 * 1024
-            && ask.title.len() <= 2048
-            && !detail.contains("…")
-            && !ask.title.ends_with("…");
+        );
+        let token = token_of(&key)?;
+        let complete = complete(ask, &detail);
         let allow = complete && once.is_some() && !ask.title.trim().is_empty();
         let shown = Review {
             token,
             allow,
-            title: ask.title.chars().take(2048).collect(),
+            title: ask.title.chars().take(TITLE_MOST_CHARS).collect(),
             detail: if complete {
                 detail
             } else {
-                "Review this request on your computer.".into()
+                ON_THE_COMPUTER.into()
             },
         };
         Some(Self {
@@ -74,23 +168,145 @@ impl Pending {
     }
 }
 
-fn pending(session: &str, bridge: &str) -> Option<Pending> {
-    let log = crate::app()
-        .conversations
-        .bridged(&crate::paths::get().bridge(), bridge)?;
-    let mut reading = log.relock();
-    reading.catch_up();
-    review(session, bridge, &reading)
+/// What the agent asks as a device is shown it, with what each answer orders.
+struct Offer {
+    shown: Asked,
+    request: Value,
+    answers: Answers,
 }
 
-fn review(session: &str, bridge: &str, reading: &Reading) -> Option<Pending> {
+/// What an answer to an offer is turned into.
+enum Answers {
+    /// The option each choice shown picks, in the order shown; `None` picks none.
+    Choices(Vec<Option<String>>),
+    Questions(Vec<Question>),
+}
+
+impl Offer {
+    fn new(session: &str, bridge: &str, revision: u64, ask: &Ask, detail: String) -> Option<Self> {
+        let complete = complete(ask, &detail);
+        let (detail, wants, answers) = match &ask.wants {
+            Wants::Leave(choices) => {
+                let (names, options) = leave(choices, complete).into_iter().unzip();
+                let detail = if complete {
+                    detail
+                } else {
+                    ON_THE_COMPUTER.into()
+                };
+                (detail, Shown::Choices(names), Answers::Choices(options))
+            }
+            Wants::Answers(asked) => {
+                let shown = Shown::Questions(asked.iter().map(shown_question).collect());
+                (String::new(), shown, Answers::Questions(asked.clone()))
+            }
+        };
+        let title: String = ask.title.chars().take(TITLE_MOST_CHARS).collect();
+        let key = (
+            session,
+            bridge,
+            revision,
+            &ask.request,
+            &title,
+            &detail,
+            &wants,
+        );
+        let shown = Asked {
+            token: token_of(&key)?,
+            title,
+            detail,
+            wants,
+        };
+        Some(Self {
+            shown,
+            request: ask.request.clone(),
+            answers,
+        })
+    }
+
+    /// The order that tells the bridge the answer `given`, when it answers this offer, named
+    /// `token`, in one of the ways it was shown.
+    fn answer(self, token: &str, given: &Given) -> Option<Order> {
+        if token != self.shown.token {
+            return None;
+        }
+        let request = self.request;
+        match (self.answers, given) {
+            (Answers::Choices(options), Given::Choice(at)) => Some(Order::Answer {
+                request,
+                option: options.into_iter().nth(*at)?,
+            }),
+            (Answers::Questions(asked), Given::Answers(answers)) => {
+                let given: Vec<(&[usize], Option<&str>)> = answers
+                    .iter()
+                    .map(|answer| (answer.picks.as_slice(), answer.words.as_deref()))
+                    .collect();
+                let content = questions::answers_given(&asked, &given)?;
+                Some(Order::Reply {
+                    request,
+                    content: Some(content),
+                })
+            }
+            (Answers::Choices(_), Given::Answers(_))
+            | (Answers::Questions(_), Given::Choice(_)) => None,
+        }
+    }
+}
+
+/// The choices a device is shown for leave asked with `choices`, each with the option it picks:
+/// the rows of the list over the message box (`commands::choices`), or, where what would be
+/// done can't all be shown, only the row that picks none.
+fn leave(choices: &[Choice], complete: bool) -> Vec<(ShownChoice, Option<String>)> {
+    let named = |name: String| ShownChoice { name };
+    if !complete {
+        let language = crate::ffi::interface_language();
+        let cancel = strings::text(language, strings::key::ACCOUNT_CANCEL).to_owned();
+        return vec![(named(cancel), None)];
+    }
+    let cancel = commands::needs_cancel(choices).then_some(None);
+    let options = cancel
+        .into_iter()
+        .chain(choices.iter().map(|choice| Some(choice.id.clone())));
+    let names = commands::choices(choices).into_iter().map(|row| row.name);
+    names.map(named).zip(options).collect()
+}
+
+fn shown_question(question: &Question) -> ShownQuestion {
+    let picks = question.picks.iter().map(|pick| ShownPick {
+        name: pick.name.clone(),
+        about: pick.about.clone(),
+    });
+    ShownQuestion {
+        text: question.text.clone(),
+        picks: picks.collect(),
+        many: question.many,
+        words: question.typed.as_ref().map(|typed| takes_word(typed.takes)),
+    }
+}
+
+/// What the agent of the conversation `bridge` logs asks now, as a device from before and a
+/// device now are shown it.
+fn asked_now(session: &str, bridge: &str, reading: &Reading) -> Option<(Option<Pending>, Offer)> {
     let live = reading.live();
     let ask = live.asks.first()?;
     let detail = ask
         .step
         .and_then(|(part, step)| reading.held_by(part, step))
         .unwrap_or_default();
-    Pending::new(session, bridge, live.revision, ask, detail)
+    let review = Pending::new(session, bridge, live.revision, ask, detail.clone());
+    Some((
+        review,
+        Offer::new(session, bridge, live.revision, ask, detail)?,
+    ))
+}
+
+/// What `session`'s agent, whose conversation `bridge` logs, asks now.
+fn offered(session: &str, bridge: &str) -> Option<(Option<Pending>, Offer)> {
+    let log = crate::app()
+        .conversations
+        .bridged(&crate::paths::get().bridge(), bridge)?;
+    let mut reading = log.relock();
+    reading.catch_up();
+    asked_now(session, bridge, &reading)
 }
 
 pub(super) fn describe(row: &mut super::protocol::Session) {
@@ -98,7 +314,10 @@ pub(super) fn describe(row: &mut super::protocol::Session) {
         return;
     };
     if row.activity == "needs-you" {
-        row.review = pending(&row.id, &bridge).map(|pending| pending.shown);
+        if let Some((review, offer)) = offered(&row.id, &bridge) {
+            row.review = review.map(|review| review.shown);
+            row.asked = Some(offer.shown);
+        }
     }
     row.bridge = Some(bridge);
 }
@@ -115,7 +334,21 @@ pub(super) fn decide(session: &str, token: &str, allow: bool) -> bool {
     let Some(bridge) = current(session) else {
         return false;
     };
-    let Some(order) = pending(session, &bridge).and_then(|p| p.answer(token, allow)) else {
+    let pending = offered(session, &bridge).and_then(|(review, _)| review);
+    let Some(order) = pending.and_then(|pending| pending.answer(token, allow)) else {
+        return false;
+    };
+    submit(session, &bridge, &order)
+}
+
+/// Answers what `session`'s agent asks with `given`, when it asks what the offer named `token`
+/// showed.
+pub(super) fn answer(session: &str, token: &str, given: &Given) -> bool {
+    let Some(bridge) = current(session) else {
+        return false;
+    };
+    let offer = offered(session, &bridge).map(|(_, offer)| offer);
+    let Some(order) = offer.and_then(|offer| offer.answer(token, given)) else {
         return false;
     };
     submit(session, &bridge, &order)
@@ -134,87 +367,4 @@ pub(super) fn submit(session: &str, bridge: &str, order: &Order) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::sessions::history::Choice;
-    use serde_json::json;
-
-    #[test]
-    fn only_the_same_offer_can_be_allowed_once_or_declined() {
-        let ask = Ask {
-            request: json!(2),
-            title: "Edit plan.md".into(),
-            step: None,
-            by: None,
-            wants: Wants::Leave(vec![
-                Choice {
-                    id: "always".into(),
-                    name: "Always".into(),
-                    allows_once: false,
-                },
-                Choice {
-                    id: "once".into(),
-                    name: "Once".into(),
-                    allows_once: true,
-                },
-            ]),
-        };
-        let offer = |session, bridge, revision| {
-            Pending::new(session, bridge, revision, &ask, "Friday".into()).unwrap()
-        };
-        let key = offer("A", "log", 1).shown.token;
-        assert!(offer("B", "log", 1).answer(&key, true).is_none());
-        assert!(offer("A", "other", 1).answer(&key, true).is_none());
-        assert!(offer("A", "log", 2).answer(&key, true).is_none());
-        assert_eq!(
-            offer("A", "log", 1).answer(&key, true),
-            Some(Order::Answer {
-                request: json!(2),
-                option: Some("once".into())
-            })
-        );
-        assert_eq!(
-            offer("A", "log", 1).answer(&key, false),
-            Some(Order::Answer {
-                request: json!(2),
-                option: None
-            })
-        );
-        let mut permanent = ask;
-        if let Wants::Leave(options) = &mut permanent.wants {
-            options.pop();
-        }
-        let offer = Pending::new("A", "log", 1, &permanent, String::new()).unwrap();
-        let token = offer.shown.token.clone();
-        assert!(offer.answer(&token, true).is_none());
-    }
-
-    #[test]
-    fn what_an_agent_another_started_asks_is_declined_from_the_phone_but_allowed_only_here() {
-        // Its step is counted on its row, not kept, so what it would do cannot be shown: the
-        // phone would ask the person to allow an edit they cannot see.
-        let ask = Ask {
-            request: json!(7),
-            title: "Edit src/main.rs".into(),
-            step: None,
-            by: Some(("a1".into(), "Fix the build".into())),
-            wants: Wants::Leave(vec![Choice {
-                id: "once".into(),
-                name: "Once".into(),
-                allows_once: true,
-            }]),
-        };
-        let offer = || Pending::new("A", "log", 1, &ask, String::new()).unwrap();
-        let shown = offer().shown;
-        assert!(!shown.allow);
-        assert_eq!(shown.detail, "Review this request on your computer.");
-        assert!(offer().answer(&shown.token, true).is_none());
-        assert_eq!(
-            offer().answer(&shown.token, false),
-            Some(Order::Answer {
-                request: json!(7),
-                option: None
-            })
-        );
-    }
-}
+mod tests;

@@ -139,7 +139,7 @@ A session:
 }
 ```
 
-`activity` is `needs-you`, `finished`, `working` or `idle`. `agent` and `doing` may be empty. A session that asks the person something has `question`, its first 240 characters, the same words a notice of it carries.
+`activity` is `needs-you`, `finished`, `working` or `idle`. `agent` and `doing` may be empty. A session that asks the person something has `question`, its first 240 characters, the same words a notice of it carries, and `asks`, what kind of thing it asks: `permission` (leave for a tool), `question` (the agent's own), `notice` (that it waits) or `password` (a program in its terminal reads a line with the terminal's echo off, as `sudo`, `ssh` and `git` do to ask for one). A device tells them apart by `asks`, never by the words: a password is typed, so a device offers no Enter or Escape to answer it with (Enter would send an empty password, and Escape is a letter of one). A computer from before sends no `asks`.
 
 An item in a folder:
 
@@ -427,8 +427,9 @@ what carries them differs.
 
 Use each message only when its name appears in the computer's `welcome.can`. Each gets a
 `{"type":"receipt","token":"…","ok":true,"value":"…"}`. Use a fresh token for each request
-except `decide`, which echoes the review token. Failure returns `ok:false` without a value.
-A successful message or decision confirms dispatch. The agent can still fail or decline it.
+except `decide` and `answer`, which echo the offer's token. Failure returns `ok:false` without
+a value. A successful message or decision confirms dispatch. The agent can still fail or
+decline it.
 
 - `{"type":"compose","token":"…","program":"claude","folder":"…"}` starts a bridged session.
   Omit the folder id for the drive root. The host advertises this when the bridge is available.
@@ -442,7 +443,42 @@ A successful message or decision confirms dispatch. The agent can still fail or 
   only if offered. It is not offered when the details are cut short, or when an agent the
   conversation's agent started asks, since its steps are not kept. Use false to reject. The
   computer checks the current request again.
-  The receipt has no value. A device cannot grant permanent access with this message.
+  The receipt has no value. A device cannot grant permanent access with this message. A
+  computer that takes `answer` still sends `review` beside `asked`, for a device from before.
+- A session whose agent asks the person something carries `asked`, with every way to answer it
+  that the computer's own list over the message box offers (ADR-0020), and is answered with
+  `answer`, which the computer turns into what a press there gives, so the agent is answered as
+  if the person had pressed it on the computer:
+
+  ```json
+  { "token": "9f…", "title": "Delete old receipts", "detail": "…the command, as Markdown…",
+    "choices": [{ "name": "Allow" }, { "name": "Always allow" }, { "name": "Deny" }] }
+  { "token": "4c…", "title": "Please answer the following questions.",
+    "questions": [
+      { "text": "Which colour?", "words": "words",
+        "picks": [{ "name": "Blue", "about": "Calm" }, { "name": "Ochre", "about": "Warm" }] },
+      { "text": "Which rooms?", "words": "words", "many": true,
+        "picks": [{ "name": "Hall" }, { "name": "Kitchen" }, { "name": "Study" }] } ] }
+  ```
+
+  `choices` answer a request for leave, listed as the computer lists them: leave for this once
+  first, wherever the agent puts it, after a choice that gives none (`Cancel`) when the agent
+  gives no such leave, so a lasting leave is never the first. The first is the one the computer
+  lights; a device should make it the plainest. `detail` is what the step would do, to be read
+  before a choice is offered. Where it is cut short, or an agent the conversation's agent
+  started asks (its steps are not kept), `detail` says to review the request on the computer
+  and `Cancel` is the only choice. Send
+  `{"type":"answer","session":"…","token":"…","choice":1}`, the choice's place from 0.
+
+  `questions` are answered together, an answer to each in their order. A question offers
+  `picks`, one of which answers it, or any number where `many` is true, and takes the person's
+  own words where `words` says what they must be: `words`, a `number` or a `whole` number.
+  Send `{"type":"answer","session":"…","token":"…","answers":[{"picks":[1]},{"picks":[0,2],"words":"Attic"}]}`:
+  each answer's `picks` by their places from 0, and its `words`. A question that takes one
+  answer takes one pick or words, not both; one that offers no picks may be passed over with
+  neither (`{}`). An answer the computer's list could not give, an answer to another offer, or
+  both `choice` and `answers` is refused, with `ok:false`, and the agent is told nothing.
+
 - `{"type":"upload","token":"…","name":"notes.md","from":0,"data":"…","last":true}`
   sends base64 data in order from byte zero. Send one file per connection at a time, up to
   1 MiB per piece before encoding and 20 MiB in all. Intermediate receipts return an empty
@@ -468,7 +504,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
   within thirty seconds of the session coming to wait is told all the same. A session back at
   the same question within a minute of its notice is not told of again.
 - Tapping a notice opens the session. The phone refreshes its state and uses the current
-  review token for decisions. A notice alone cannot identify a permission request.
+  offer's token to answer. A notice alone cannot identify a permission request, so it offers no
+  answer of its own: what is asked, a password included, is answered in the session.
 - What the notice says is JSON, sealed with the device's key (ChaCha20-Poly1305: twelve random
   bytes, what they seal, the tag), then base64:
   `{"session":"<id>","name":"…","doing":"…","question":"…","activity":"needs-you"}`, `activity`

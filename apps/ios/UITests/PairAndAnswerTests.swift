@@ -511,7 +511,8 @@ final class MobileBridgeTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Work notes"].waitForExistence(timeout: 10))
         keep("4 file")
         app.buttons["Close"].firstMatch.tap()
-        for decision in ["Reject", "Allow once"] {
+        // The stand-in's own choices, as the computer lists them.
+        for (decision, expected) in [("Deny", "Left alone."), ("Allow", "Deleted.")] {
             field.tap()
             app.typeText("ask")
             app.buttons["Send"].tap()
@@ -520,9 +521,8 @@ final class MobileBridgeTests: XCTestCase {
             review.tap()
             let action = app.buttons[decision]
             XCTAssertTrue(action.waitForExistence(timeout: 5))
-            keep(decision == "Reject" ? "5 review" : "6 allow")
+            keep(decision == "Deny" ? "5 review" : "6 allow")
             action.tap()
-            let expected = decision == "Reject" ? "Left alone." : "Deleted."
             XCTAssertTrue(app.staticTexts[expected].waitForExistence(timeout: 10))
         }
         keep("7 resolved")
@@ -533,6 +533,79 @@ final class MobileBridgeTests: XCTestCase {
         app.buttons["Ask about this"].tap()
         XCTAssertTrue(app.buttons["Remove readme.md"].waitForExistence(timeout: 5))
         keep("8 file question")
+    }
+
+    @MainActor private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
+
+/// What an agent asks, answered on the phone with any choice it gives and with its questions, as
+/// on the computer. Only against the stand-in agent from the bridge's example: needs
+/// `TEST_RUNNER_NR_STAND_IN=1` and the pairing link of a scratch Northroom whose `claude` is it.
+final class AskedTests: XCTestCase {
+    @MainActor
+    func testEveryChoiceAndEveryQuestionIsAnsweredFromThePhone() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["NR_STAND_IN"] == "1", let link = env["NR_PAIR_LINK"], let url = URL(string: link)
+        else { throw XCTSkip("needs an isolated stand-in-agent desktop") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let compose = app.buttons["Compose"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        compose.tap()
+        let field = app.descendants(matching: .any)["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        app.typeText("ask")
+        app.buttons["Send"].tap()
+
+        // Leave: what would be done is read first, then every choice the agent gives.
+        let review = app.buttons["Review request"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 30))
+        review.tap()
+        for name in ["Allow", "Always allow", "Deny"] {
+            XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 5), "\(name) is offered")
+        }
+        sleep(1)
+        keep("permission with all its choices")
+        app.buttons["Always allow"].tap()
+        XCTAssertTrue(app.staticTexts["Deleted."].waitForExistence(timeout: 15), "the lasting leave was given")
+
+        // Questions: one at a time, a touch for one answer, ticks and own words for any number.
+        field.tap()
+        app.typeText("question")
+        app.buttons["Send"].tap()
+        let ochre = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Ochre'")).firstMatch
+        XCTAssertTrue(ochre.waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["1 of 2"].exists)
+        sleep(1)
+        keep("question with options")
+        ochre.tap()
+        XCTAssertTrue(app.staticTexts["2 of 2"].waitForExistence(timeout: 5))
+        app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Hall'")).firstMatch.tap()
+        app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Study'")).firstMatch.tap()
+        let own = app.descendants(matching: .any)["Own answer"]
+        own.tap()
+        app.typeText("Attic")
+        keep("question ticked")
+        app.buttons["Done"].tap()
+        let answered = app.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS 'question_1_custom'")
+        ).firstMatch
+        XCTAssertTrue(answered.waitForExistence(timeout: 15), "the agent got the answers")
+        for part in [#""question_0":"Ochre""#, #""question_1":["Hall","Study"]"#, #""question_1_custom":"Attic""#] {
+            XCTAssertTrue(answered.label.contains(part), "\(part) in \(answered.label)")
+        }
+        keep("questions answered")
     }
 
     @MainActor private func keep(_ name: String) {

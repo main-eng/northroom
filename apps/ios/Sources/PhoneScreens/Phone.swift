@@ -692,6 +692,25 @@ public final class Phone {
         return await request(ask, token: review.token) != nil
     }
 
+    /// Answers what `session`'s agent asks, while it still asks what `asked` shows, as a press
+    /// on the computer would. A computer from before takes a grant for this once or a
+    /// rejection alone.
+    func answer(_ session: String, asked: Asked, with given: Asked.Given) async -> Bool {
+        guard let running = sessions.first(where: { $0.id == session }), running.asking == asked
+        else { return false }
+        guard running.asked == nil, let review = running.review else {
+            guard can.contains("answer") else { return false }
+            let ask = Ask.answer(session: session, token: asked.token, given: given)
+            return await request(ask, token: asked.token) != nil
+        }
+        guard case .choice(let at) = given, asked.choices?.indices.contains(at) == true else {
+            return false
+        }
+        // The grant comes first where there is one; the rejection is always last.
+        let allow = review.allow && at == 0
+        return await decide(session, review: review, allow: allow)
+    }
+
     public func watch(session: String, columns: Int, lines: Int) async {
         if watching?.session != session {
             screen = nil

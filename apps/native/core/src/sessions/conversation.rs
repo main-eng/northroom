@@ -17,7 +17,7 @@ pub mod find;
 pub mod hit;
 pub mod layout;
 mod mentions;
-mod questions;
+pub mod questions;
 pub mod readings;
 mod screen;
 pub mod select;

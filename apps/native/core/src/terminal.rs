@@ -786,6 +786,11 @@ impl Terminal {
         state.session.asked().map(|asked| asked.words(language))
     }
 
+    /// What the program asks the person, by its kind; `None` as for `question`.
+    pub fn asked(&self) -> Option<crate::terminal::activity::Asked> {
+        self.shared.state.relock().session.asked().cloned()
+    }
+
     /// What the agent said as its last turn ended (`activity::Session::said`).
     pub fn said(&self) -> Option<String> {
         let state = self.shared.state.relock();

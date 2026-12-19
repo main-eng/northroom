@@ -46,8 +46,12 @@ include eight files, each phone upload up to 20 MiB. Agents can read the referen
 Long-press a file in Files to ask about it or open it to share a copy. For text, pages and tables
 the phone remembers your place in memory while paired.
 
-A notice opens the session. Inspect the current request before rejecting or allowing once.
-Requests with incomplete details or other choices may need the computer.
+A notice opens the session. What the agent asks is answered there, or on its card in the inbox,
+with every choice it gives (allow once, always allow, reject, or its own words for them) after
+reading what it would do, and its questions one at a time, as on the computer. A request whose
+details are cut short, or that an agent the session's agent started asks, can only be cancelled
+here. A program in a terminal that waits for a password is typed into in a password field, never
+answered with Enter or Escape. A computer from before offers a grant for this once and a rejection.
 
 ### How quick chats continue
 
@@ -104,7 +108,8 @@ swift test
 The UI tests need a running Northroom showing Connect Device…. Without the link they are skipped.
 Use a fresh pairing link and an isolated workspace for each test. `MobileBridgeTests` also needs
 `TEST_RUNNER_NR_STAND_IN=1`, the local Claude test double from the native provider check, and a
-`readme.md` headed "Work notes". It sends messages and exercises both permission choices.
+`readme.md` headed "Work notes". It sends messages and exercises two permission choices.
+`AskedTests` needs the same: it picks the lasting choice of a request and answers two questions.
 Never enable that flag with a real agent. `PhotoTests` requires the same stand-in and
 `TEST_RUNNER_NR_SAMPLE_LIBRARY=1` on a disposable simulator. Seed its library with a sample
 PNG using `xcrun simctl addmedia`. This test sends the first image to the scratch drive.

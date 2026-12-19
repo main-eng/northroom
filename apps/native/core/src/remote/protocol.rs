@@ -9,7 +9,7 @@ use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::Part;
 use crate::sessions::Running;
-use crate::terminal::activity::Activity;
+use crate::terminal::activity::{Activity, Asked};
 use crate::terminal::input::Key;
 use crate::workspace::{Entry, EntryKind};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,15 @@ pub enum Ask {
         session: String,
         token: String,
         allow: bool,
+    },
+    /// Answer what `session`'s agent asks, as its row's `asked` named `token` showed it: with
+    /// one of its choices, or with an answer to each of its questions. Answered with a
+    /// `receipt`. Only of a computer whose `can` lists `answer`.
+    Answer {
+        session: String,
+        token: String,
+        #[serde(flatten)]
+        given: Given,
     },
     /// Show `session`'s terminal, fitted to a grid of this size, until another `watch` or a
     /// `leave`.
@@ -253,10 +262,78 @@ pub enum Ask {
     CloseLive { live: String },
 }
 
+/// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
+/// each question, and never both.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(try_from = "GivenFields", into = "GivenFields")]
+pub enum Given {
+    /// The choice at this place among those `asked` listed, from 0.
+    Choice(usize),
+    /// An answer to each question `asked` listed, in their order.
+    Answers(Vec<Answered>),
+}
+
+/// One answer a device gives a question: the answers it offers that were picked, by their
+/// places from 0, and the person's own words. Neither, for a question passed over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Answered {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+}
+
+/// `Given` as it is written in an `answer`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct GivenFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    choice: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<Vec<Answered>>,
+}
+
+/// Why an `answer` can't be read: it gives no choice and no answers, or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotOneAnswer;
+
+impl std::fmt::Display for NotOneAnswer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an answer gives one choice or the answers to the questions")
+    }
+}
+
+impl TryFrom<GivenFields> for Given {
+    type Error = NotOneAnswer;
+
+    fn try_from(fields: GivenFields) -> Result<Self, Self::Error> {
+        match (fields.choice, fields.answers) {
+            (Some(choice), None) => Ok(Self::Choice(choice)),
+            (None, Some(answers)) => Ok(Self::Answers(answers)),
+            (Some(_), Some(_)) | (None, None) => Err(NotOneAnswer),
+        }
+    }
+}
+
+impl From<Given> for GivenFields {
+    fn from(given: Given) -> Self {
+        match given {
+            Given::Choice(choice) => Self {
+                choice: Some(choice),
+                answers: None,
+            },
+            Given::Answers(answers) => Self {
+                choice: None,
+                answers: Some(answers),
+            },
+        }
+    }
+}
+
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
+/// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "compose",
+    "live", "resolve", "answer", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -352,10 +429,18 @@ pub struct Session {
     pub question: String,
     /// `needs-you`, `finished`, `working` or `idle`.
     pub activity: &'static str,
+    /// What kind of thing it asks the person (`asks_word`), so a device need not read the
+    /// words of `question`; absent while it asks nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asks: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bridge: Option<String>,
+    /// A request for leave as a device from before answers it (`decide`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<super::review::Review>,
+    /// What its agent asks, with every way to answer it there is here (`answer`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<super::review::Asked>,
 }
 
 impl Session {
@@ -368,9 +453,24 @@ impl Session {
             agent: running.agent.clone(),
             question: crate::remote::notice::question(&running.question),
             activity: activity_word(running.activity),
+            asks: None,
             bridge: None,
             review: None,
+            asked: None,
         }
+    }
+}
+
+/// The word a device reads for what a session asks: leave for a tool (`permission`), a
+/// question of the agent's own (`question`), that it waits (`notice`), or a password a program
+/// in its terminal reads with the terminal's echo off (`password`), which is typed and never
+/// answered with Enter or Escape.
+pub fn asks_word(asked: &Asked) -> &'static str {
+    match asked {
+        Asked::Permission { .. } => "permission",
+        Asked::Question(_) => "question",
+        Asked::Notice(_) => "notice",
+        Asked::Password => "password",
     }
 }
 
@@ -846,6 +946,71 @@ mod tests {
             String::from_utf8(changed.encoded()).unwrap(),
             r#"{"type":"live-changed","live":"l1","reload":false}"#
         );
+    }
+
+    #[test]
+    fn an_answer_gives_one_choice_or_an_answer_to_each_question_and_never_both() {
+        let answer = |given: Given| Ask::Answer {
+            session: "s1".to_owned(),
+            token: "t".to_owned(),
+            given,
+        };
+        assert_eq!(
+            parse_ask(br#"{"type":"answer","session":"s1","token":"t","choice":2}"#),
+            Some(answer(Given::Choice(2)))
+        );
+        assert_eq!(
+            parse_ask(
+                br#"{"type":"answer","session":"s1","token":"t","answers":[{"picks":[1]},{"picks":[0,2],"words":"Attic"},{}]}"#
+            ),
+            Some(answer(Given::Answers(vec![
+                Answered {
+                    picks: vec![1],
+                    words: None
+                },
+                Answered {
+                    picks: vec![0, 2],
+                    words: Some("Attic".to_owned())
+                },
+                Answered::default(),
+            ])))
+        );
+        for neither_or_both in [
+            br#"{"type":"answer","session":"s1","token":"t"}"#.as_slice(),
+            br#"{"type":"answer","session":"s1","token":"t","choice":0,"answers":[]}"#,
+            br#"{"type":"answer","session":"s1","token":"t","choice":-1}"#,
+        ] {
+            assert_eq!(parse_ask(neither_or_both), None);
+        }
+        assert!(CAN.contains(&"answer"));
+    }
+
+    /// A session waiting on a password is told apart by its kind, not its words: Enter there
+    /// would send an empty password, and Escape is a letter of one.
+    #[test]
+    fn what_a_session_asks_is_told_by_its_kind() {
+        assert_eq!(asks_word(&Asked::Password), "password");
+        assert_eq!(asks_word(&Asked::Question("Which?".to_owned())), "question");
+        let leave = Asked::Permission {
+            tool: "Bash".to_owned(),
+            what: "ls".to_owned(),
+        };
+        assert_eq!(asks_word(&leave), "permission");
+        assert_eq!(asks_word(&Asked::Notice("Waiting".to_owned())), "notice");
+        let running = Running {
+            id: "s1".to_owned(),
+            name: "sudo".to_owned(),
+            folder: "Work".to_owned(),
+            doing: String::new(),
+            agent: String::new(),
+            question: "Asks for a password".to_owned(),
+            activity: Activity::NeedsYou,
+        };
+        let mut row = Session::of(&running);
+        let told = |row: &Session| serde_json::to_value(row).expect("a row");
+        assert!(told(&row).get("asks").is_none());
+        row.asks = Some(asks_word(&Asked::Password));
+        assert_eq!(told(&row)["asks"], "password");
     }
 
     #[test]
