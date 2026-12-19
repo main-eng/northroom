@@ -188,7 +188,8 @@ impl Sessions {
     /// The square of row `row`'s X, where a folder's row has its caret.
     fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let at = self.row_frame(view, row);
-        let caret = layout_of(view).caret as f32;
+        let depth = self.rows.get(row).map_or(0, |row| row.depth);
+        let caret = layout_of(view, depth).caret as f32;
         frame(
             f32::from(at.origin.x) + caret + 6.0 - close::SIDE / 2.0,
             f32::from(at.origin.y) + (f32::from(at.size.height) - close::SIDE) / 2.0,
@@ -386,27 +387,27 @@ impl Sessions {
         self.listen(view, hitbox, window, cx);
     }
 
-    /// Draws row `row`: its mark or glyph in the 24 pt slot a tree row uses, then its words,
-    /// and its X and the hover bar while the pointer is on it; the session the tab shows has
-    /// the selection's bar. A heading is its words alone, small and muted.
+    /// Draws row `row`: its mark or glyph in the 24 pt slot a tree row uses, where a tree row
+    /// has it, then its words where a tree row has its name, and its X and the hover bar while
+    /// the pointer is on it; the session the tab shows has the selection's bar. A heading is its
+    /// words alone, small and muted.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
         let Some(shown) = self.rows.get(row) else {
             return;
         };
         let at = self.row_frame(view, row);
         let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
-        let layout = layout_of(view);
-        let (name, caret) = (layout.name as f32, layout.caret as f32);
+        // A row of another computer's drive steps in by its depth, as a tree's row does.
+        let layout = layout_of(view, shown.depth);
+        let (name, caret) = (left + layout.name as f32, left + layout.caret as f32);
         if shown.kind == Kind::Heading {
-            paint_heading(window, cx, shown, view, left, top);
+            paint_heading(window, cx, shown, &layout, left, top);
             return;
         }
         let bar = bar_of(at, layout.gap as f32);
         let pointed = self.pointed == Some(row);
         let ink = self.paint_bar(window, bar, row, shown.quiet);
         let tall = f32::from(at.size.height);
-        // A row of another computer's drive stands in by its depth, as a tree's row does.
-        let left = left + shown.depth as f32 * 14.0;
         let slot = frame(
             left + layout.icon as f32,
             top + (tall - 24.0) / 2.0,
@@ -422,10 +423,10 @@ impl Sessions {
             &shown.words,
             Face::sans(12.0, 400.0),
             ink,
-            left + name,
+            name,
             top + (tall - 16.0) / 2.0,
             16.0,
-            trailing - name - shown.depth as f32 * 14.0,
+            trailing - name,
             None,
         );
         if ends {
@@ -490,23 +491,22 @@ impl Sessions {
     }
 }
 
-/// The layout of a row of the list at `view`, as wide as the sidebar.
-fn layout_of(view: Bounds<Pixels>) -> NrRowLayout {
-    nr_session_row_layout(f64::from(f32::from(view.size.width)))
+/// The layout of a row `depth` folders deep in the list at `view`, as wide as the sidebar.
+fn layout_of(view: Bounds<Pixels>, depth: u32) -> NrRowLayout {
+    nr_session_row_layout(depth, f64::from(f32::from(view.size.width)))
 }
 
-/// Draws a heading row's words, small and muted, from the row's `left` and `top` in the list at
-/// `view`. The heading over the sessions that need the person is in their mark's colour, the one
-/// worth seeing first.
+/// Draws a heading row's words, small and muted, from the row's `left` and `top` across its
+/// `layout`, starting where the marks under it start. The heading over the sessions that need
+/// the person is in their mark's colour, the one worth seeing first.
 fn paint_heading(
     window: &mut Window,
     cx: &mut App,
     shown: &Row,
-    view: Bounds<Pixels>,
+    layout: &NrRowLayout,
     left: f32,
     top: f32,
 ) {
-    let layout = layout_of(view);
     let face = Face::sans(11.0, 500.0);
     let calls = Activity::numbered(shown.activity) == Some(Activity::NeedsYou);
     let ink = color(if calls {
@@ -514,7 +514,7 @@ fn paint_heading(
     } else {
         Token::MutedForeground
     });
-    let x = left + layout.icon as f32 + 4.0;
+    let x = left + layout.icon as f32;
     draw_line(
         window,
         cx,

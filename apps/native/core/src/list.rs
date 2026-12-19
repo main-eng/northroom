@@ -183,17 +183,14 @@ fn depth_indent(depth: u32, width: f64) -> f64 {
     full * DEPTH_INDENT + (f64::from(depth) - full) * DEEP_INDENT
 }
 
-/// A row of the sessions list in a sidebar `width` wide: its mark 10 pt in, then the name, with
-/// its close button 23 pt before the right edge, however wide the sidebar is dragged.
-pub fn session_row_layout(width: f64) -> RowLayout {
+/// A row of the sessions list `depth` folders deep (a row of another computer's drive; 0 for any
+/// other) in a sidebar `width` wide: its mark and name in the same columns as a tree row's icon
+/// and name, so the sidebar reads as one list from top to bottom, with its close button 23 pt
+/// before the right edge, however wide the sidebar is dragged.
+pub fn session_row_layout(depth: u32, width: f64) -> RowLayout {
     RowLayout {
         caret: width - 23.0,
-        icon: 10.0,
-        name: 40.0,
-        rename: 36.0,
-        placeholder: 40.0,
-        height: ROW,
-        gap: GAP,
+        ..list_row_layout(depth, width)
     }
 }
 
@@ -284,21 +281,38 @@ mod tests {
     #[test]
     fn a_session_row_is_as_tall_as_a_tree_row() {
         assert_eq!(
-            session_row_layout(240.0).height,
+            session_row_layout(0, 240.0).height,
             list_row_layout(0, 240.0).height
         );
-        assert_eq!(session_row_layout(240.0).gap, list_row_layout(0, 240.0).gap);
+        assert_eq!(
+            session_row_layout(0, 240.0).gap,
+            list_row_layout(0, 240.0).gap
+        );
         assert_eq!(
             crate::window::SESSION_ROW_HEIGHT,
             list_row_layout(0, 240.0).height
         );
-        assert_eq!(session_row_layout(240.0).rename, 36.0);
+    }
+
+    #[test]
+    fn a_session_rows_mark_and_name_line_up_with_a_tree_rows_icon_and_name() {
+        for width in [180.0, 240.0, 520.0] {
+            for depth in [0, 1, 3] {
+                let (session, tree) = (
+                    session_row_layout(depth, width),
+                    list_row_layout(depth, width),
+                );
+                assert_eq!(session.icon, tree.icon, "{depth} deep, {width} wide");
+                assert_eq!(session.name, tree.name, "{depth} deep, {width} wide");
+            }
+        }
     }
 
     #[test]
     fn a_session_rows_close_button_keeps_to_the_right_edge() {
-        assert_eq!(session_row_layout(240.0).caret, 217.0);
-        assert_eq!(session_row_layout(420.0).caret, 397.0);
+        assert_eq!(session_row_layout(0, 240.0).caret, 217.0);
+        assert_eq!(session_row_layout(0, 420.0).caret, 397.0);
+        assert_eq!(session_row_layout(2, 240.0).caret, 217.0);
     }
 
     #[test]
