@@ -9,13 +9,74 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// One open page: its file, the files from its folder it read, and their modified times at its
-/// last load. The same file can be open twice while one view hands over to another (beside the
-/// column and filling the tab), so each page has its own id.
+/// One open page of this computer's window. The same file can be open twice while one view
+/// hands over to another (beside the column and filling the tab), so each page has its own id.
 struct Page {
     id: u64,
+    reads: Reads,
+}
+
+/// A page's file and the files from its folder it read, with their modified times at the last
+/// look: what says the page should load again. A phone's live page (`remote::live`) keeps one
+/// too.
+pub struct Reads {
     file: WatchedFile,
     read: Vec<WatchedFile>,
+}
+
+impl Reads {
+    /// A page of `file` that has read nothing yet.
+    pub fn new(file: &Path) -> Self {
+        Self {
+            file: WatchedFile::new(file.to_owned()),
+            read: Vec::new(),
+        }
+    }
+
+    /// The page loaded, having read `served` (paths in its folder): their times now are what
+    /// later looks compare with.
+    pub fn loaded(&mut self, served: &[String]) {
+        self.file.version = WatchedFile::version(&self.file.path);
+        let folder = self.folder().to_owned();
+        self.read = served
+            .iter()
+            .map(|name| WatchedFile::new(folder.join(name)))
+            .collect();
+    }
+
+    /// Watches the files of `served` (paths in its folder) not watched yet, from their times
+    /// now: a page that reads as it runs is followed without a load to mark.
+    pub fn track(&mut self, served: &[String]) {
+        let folder = self.folder().to_owned();
+        for name in served {
+            let path = folder.join(name);
+            if !self.read.iter().any(|file| file.path == path) {
+                self.read.push(WatchedFile::new(path));
+            }
+        }
+    }
+
+    /// Whether its file or a file it read changed since the last look. Each change is reported
+    /// once; the new times become the baseline for the next look.
+    pub fn changed(&mut self) -> bool {
+        let mut changed = self.file.changed();
+        // Update every baseline even when several files changed together.
+        for file in &mut self.read {
+            changed |= file.changed();
+        }
+        changed
+    }
+
+    fn folder(&self) -> &Path {
+        self.file.path.parent().unwrap_or(Path::new(""))
+    }
+
+    /// The folders of its file and of the files it read, duplicates included.
+    fn folders(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(&self.file)
+            .chain(&self.read)
+            .filter_map(|file| file.path.parent())
+    }
 }
 
 /// Track each file separately. A newer page must not hide the removal or
@@ -60,37 +121,25 @@ impl Pages {
         self.1 += 1;
         self.0.push(Page {
             id: self.1,
-            file: WatchedFile::new(file.to_owned()),
-            read: Vec::new(),
+            reads: Reads::new(file),
         });
         self.1
     }
 
     /// The page `id` loaded, having read `served` (paths in its folder).
     pub fn loaded(&mut self, id: u64, served: &[String]) {
-        let Some(page) = self.0.iter_mut().find(|page| page.id == id) else {
-            return;
-        };
-        page.file.version = WatchedFile::version(&page.file.path);
-        let folder = page.file.path.parent().unwrap_or(Path::new(""));
-        page.read = served
-            .iter()
-            .map(|name| WatchedFile::new(folder.join(name)))
-            .collect();
+        if let Some(page) = self.0.iter_mut().find(|page| page.id == id) {
+            page.reads.loaded(served);
+        }
     }
 
     /// Whether a file page `id` read changed since it loaded. Each change is reported once; the
     /// new times become the baseline for the next check.
     pub fn changed(&mut self, id: u64) -> bool {
-        let Some(page) = self.0.iter_mut().find(|page| page.id == id) else {
-            return false;
-        };
-        let mut changed = page.file.changed();
-        // Update every baseline even when several files changed together.
-        for file in &mut page.read {
-            changed |= file.changed();
-        }
-        changed
+        self.0
+            .iter_mut()
+            .find(|page| page.id == id)
+            .is_some_and(|page| page.reads.changed())
     }
 
     /// Forgets page `id`. Closing the last page also drops the database folders.
@@ -120,11 +169,7 @@ impl Pages {
     /// without duplicates.
     pub fn folders(&self) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = Vec::new();
-        let read = self
-            .0
-            .iter()
-            .flat_map(|page| std::iter::once(&page.file).chain(&page.read))
-            .filter_map(|file| file.path.parent());
+        let read = self.0.iter().flat_map(|page| page.reads.folders());
         for folder in read.chain(self.2.folders.iter().map(PathBuf::as_path)) {
             if !folders.iter().any(|known| known == folder) {
                 folders.push(folder.to_owned());
@@ -165,6 +210,29 @@ mod tests {
                 handle.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(at))
             })
             .expect("set the time");
+    }
+
+    #[test]
+    fn a_page_that_reads_as_it_runs_is_watched_from_each_file_s_first_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let page = folder.path().join("index.html");
+        let style = folder.path().join("a.css");
+        let art = folder.path().join("art/b.png");
+        std::fs::create_dir_all(art.parent().unwrap()).unwrap();
+        for file in [&page, &style, &art] {
+            std::fs::write(file, "x").unwrap();
+            touch(file, 1_000);
+        }
+        let mut reads = Reads::new(&page);
+        reads.track(&["a.css".to_owned()]);
+        assert!(!reads.changed());
+        touch(&style, 2_000);
+        // Read again with a new file: the first keeps the time it was last looked at with.
+        reads.track(&["a.css".to_owned(), "art/b.png".to_owned()]);
+        assert!(reads.changed());
+        assert!(!reads.changed(), "told once");
+        touch(&art, 2_000);
+        assert!(reads.changed());
     }
 
     #[test]

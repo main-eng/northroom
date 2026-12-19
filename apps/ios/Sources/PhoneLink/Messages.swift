@@ -56,6 +56,15 @@ public enum Ask: Equatable, Sendable {
     /// just before part `before`, else the newest. Only of a computer whose `can` lists
     /// `history`.
     case history(session: String, before: Int? = nil, from: Int? = nil, count: Int)
+    /// Runs the HTML file `file` as a live page whose web view is on this device. Only of a
+    /// computer whose `can` lists `live`.
+    case live(file: String)
+    /// Passes a request the web view of live page `live` made, numbered `request` here.
+    case fetch(live: String, request: Int, url: String, range: String?)
+    /// Asks for the rest of an answer's body, from byte `from`.
+    case fetchMore(live: String, request: Int, from: Int)
+    /// Closes live page `live`.
+    case closeLive(live: String)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -135,6 +144,14 @@ public enum Ask: Equatable, Sendable {
             history["before"] = before
             history["from"] = from
             fields = history
+        case .live(let file): fields = ["type": "live", "file": file]
+        case .fetch(let live, let request, let url, let range):
+            var fetch: [String: Any] = ["type": "fetch", "live": live, "request": request, "url": url]
+            fetch["range"] = range
+            fields = fetch
+        case .fetchMore(let live, let request, let from):
+            fields = ["type": "fetch-more", "live": live, "request": request, "from": from]
+        case .closeLive(let live): fields = ["type": "close-live", "live": live]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -267,6 +284,61 @@ public struct Item: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
+/// How an HTML file runs as a live page, as the computer says: the web view here loads `entry`,
+/// runs `scripts` first in every frame, compiles `rules` and refuses what they block, navigates
+/// only to `schemes`, follows `web`, and passes every request for the entry's scheme to the
+/// computer, which answers it as it answers its own web views. `told` is what it runs in the
+/// page when the computer says a database the page asked changed. The rules are all the
+/// computer's: this device holds none.
+public struct LivePage: Decodable, Equatable, Sendable {
+    /// The page's name on the computer.
+    public var live: String
+    public var entry: String
+    public var scripts: [String]
+    public var rules: Rules
+    public var schemes: [String]
+    public var web: Web
+    public var told: String
+
+    /// A block list in WebKit's content rule format, and the name its compiled copy is kept under.
+    public struct Rules: Decodable, Equatable, Sendable {
+        public var name: String
+        public var list: String
+    }
+
+    /// What the page may do without the person: play video or sound, open windows, take the
+    /// whole screen, send media to another device.
+    public struct Web: Decodable, Equatable, Sendable {
+        public var video: Bool
+        public var sound: Bool
+        public var windows: Bool
+        public var fullscreen: Bool
+        public var airplay: Bool
+    }
+}
+
+/// A piece of the answer to a request of a live page: with `status` and `headers` when it is the
+/// first, then bytes of the body from `from`, and the whole body's `size`.
+public struct Fetched: Equatable, Sendable {
+    public var request: Int
+    public var status: Int?
+    public var headers: [String: String]
+    public var from: Int
+    public var size: Int
+    public var data: Data
+
+    public init(
+        request: Int, status: Int?, headers: [String: String] = [:], from: Int, size: Int, data: Data
+    ) {
+        self.request = request
+        self.status = status
+        self.headers = headers
+        self.from = from
+        self.size = size
+        self.data = data
+    }
+}
+
 /// One sheet of a table without its rows.
 public struct SheetHead: Decodable, Equatable, Sendable {
     public var name: String
@@ -276,6 +348,13 @@ public struct SheetHead: Decodable, Equatable, Sendable {
     public var widths: [Double]
     /// How many rows the sheet has.
     public var rows: Int
+
+    public init(name: String, columns: [String], widths: [Double], rows: Int) {
+        self.name = name
+        self.columns = columns
+        self.widths = widths
+        self.rows = rows
+    }
 }
 
 /// One cell of a table as it is shown.
@@ -497,6 +576,15 @@ public enum Tell: Equatable, Sendable {
     case history(session: String, conversation: String, from: Int, total: Int, [Part])
     /// `session` has no history that can be read: its terminal is what there is to show.
     case noHistory(session: String)
+    /// `file` runs as this live page.
+    case live(file: String, LivePage)
+    /// `file` runs as no live page: it is no HTML file of the drive.
+    case noLive(file: String)
+    /// A piece of the answer to a request of live page `live`.
+    case fetched(live: String, Fetched)
+    /// Something live page `live` read changed: with `reload` a file, so the page loads again;
+    /// otherwise a database it asked, so its `told` is run.
+    case liveChanged(live: String, reload: Bool)
 
     private struct Wire: Decodable {
         var type: String
@@ -535,6 +623,11 @@ public enum Tell: Equatable, Sendable {
         var conversation: String?
         var total: Int?
         var parts: [Part]?
+        var live: String?
+        var request: Int?
+        var status: Int?
+        var headers: [String: String]?
+        var reload: Bool?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
@@ -589,6 +682,25 @@ public enum Tell: Equatable, Sendable {
                 session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,
                 total: wire.total ?? 0, wire.parts ?? [])
         case ("no-history", let session?, _): self = .noHistory(session: session)
+        case ("live", _, _):
+            guard let file = wire.file, let page = try? JSONDecoder().decode(LivePage.self, from: data)
+            else { return nil }
+            self = .live(file: file, page)
+        case ("no-live", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noLive(file: file)
+        case ("fetched", _, _):
+            guard let live = wire.live, let request = wire.request,
+                let bytes = Data(base64Encoded: wire.data ?? "")
+            else { return nil }
+            self = .fetched(
+                live: live,
+                Fetched(
+                    request: request, status: wire.status, headers: wire.headers ?? [:],
+                    from: wire.from ?? 0, size: wire.size ?? 0, data: bytes))
+        case ("live-changed", _, _):
+            guard let live = wire.live else { return nil }
+            self = .liveChanged(live: live, reload: wire.reload ?? false)
         default:
             guard let change = Tell.change(wire) else { return nil }
             self = change

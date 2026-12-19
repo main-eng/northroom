@@ -433,6 +433,11 @@ impl Desk for AppDesk {
         Ok(())
     }
 
+    fn live(&self, file: &str) -> Option<PathBuf> {
+        let path = path_of(file)?;
+        (crate::workspace::is_html(&path) && path.is_file()).then_some(path)
+    }
+
     fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece> {
         if let Some(picture) = picture {
             let bytes = self.picture_of(file, picture)?;

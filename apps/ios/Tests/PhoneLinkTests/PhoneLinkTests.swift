@@ -207,6 +207,55 @@ struct PhoneLinkTests {
         #expect(Detail.details(of: "") == nil)
     }
 
+    @Test func aLivePagesRequestsAreAskedAndItsAnswersRead() throws {
+        #expect(text(.live(file: "f1")) == #"{"file":"f1","type":"live"}"#)
+        #expect(
+            text(.fetch(live: "l1", request: 3, url: "nr://files/a.html", range: nil))
+                == #"{"live":"l1","request":3,"type":"fetch","url":"nr:\/\/files\/a.html"}"#)
+        #expect(
+            text(.fetch(live: "l1", request: 4, url: "nr://files/b.mp4", range: "bytes=0-1"))
+                == #"{"live":"l1","range":"bytes=0-1","request":4,"type":"fetch","url":"nr:\/\/files\/b.mp4"}"#)
+        #expect(
+            text(.fetchMore(live: "l1", request: 4, from: 1_048_576))
+                == #"{"from":1048576,"live":"l1","request":4,"type":"fetch-more"}"#)
+        #expect(text(.closeLive(live: "l1")) == #"{"live":"l1","type":"close-live"}"#)
+
+        let opened = Tell(
+            Data(
+                #"{"type":"live","file":"f1","live":"l1","entry":"nr://files/Apps.html","scripts":["a()","b()"],"rules":{"name":"no-network-1","list":"[]"},"schemes":["nr","about"],"web":{"video":true,"sound":false,"windows":false,"fullscreen":false,"airplay":false},"told":"c()"}"#
+                    .utf8))
+        guard case .live(let file, let page) = try #require(opened) else {
+            Issue.record("not a live page")
+            return
+        }
+        #expect(file == "f1")
+        #expect(page.live == "l1")
+        #expect(page.entry == "nr://files/Apps.html")
+        #expect(page.scripts == ["a()", "b()"])
+        #expect(page.rules == LivePage.Rules(name: "no-network-1", list: "[]"))
+        #expect(page.schemes == ["nr", "about"])
+        #expect(page.web.video && !page.web.sound && !page.web.airplay)
+        #expect(page.told == "c()")
+
+        #expect(Tell(Data(#"{"type":"no-live","file":"f2"}"#.utf8)) == .noLive(file: "f2"))
+        #expect(
+            Tell(
+                Data(
+                    #"{"type":"fetched","live":"l1","request":3,"status":200,"headers":{"Content-Type":"text/html"},"from":0,"size":3,"data":"YQ=="}"#
+                        .utf8))
+                == .fetched(
+                    live: "l1",
+                    Fetched(
+                        request: 3, status: 200, headers: ["Content-Type": "text/html"], from: 0, size: 3,
+                        data: Data("a".utf8))))
+        #expect(
+            Tell(Data(#"{"type":"fetched","live":"l1","request":3,"from":1,"size":3,"data":"YmM="}"#.utf8))
+                == .fetched(live: "l1", Fetched(request: 3, status: nil, from: 1, size: 3, data: Data("bc".utf8))))
+        #expect(
+            Tell(Data(#"{"type":"live-changed","live":"l1","reload":true}"#.utf8))
+                == .liveChanged(live: "l1", reload: true))
+    }
+
     @Test func aSessionsHistoryIsAskedForAWindowAtATime() {
         #expect(
             text(.history(session: "s1", count: 40))

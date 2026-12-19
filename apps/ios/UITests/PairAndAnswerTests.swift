@@ -226,6 +226,10 @@ final class ChangeTests: XCTestCase {
         let cell = app.staticTexts["cell 1 1"]
         XCTAssertTrue(cell.waitForExistence(timeout: 15), "the table's rows are shown")
         cell.tap()
+        let value = app.buttons["field 1"]
+        XCTAssertTrue(value.waitForExistence(timeout: 10), "the row opens whole")
+        keep("1 row open")
+        value.tap()
         let field = app.textFields["type over"]
         XCTAssertTrue(field.waitForExistence(timeout: 10), "the cell is typed over in a field")
         XCTAssertEqual(field.value as? String, "Morning Tide", "the field holds what the cell says")
@@ -581,3 +585,48 @@ final class PhotoTests: XCTestCase {
     }
 }
 #endif
+
+/// A live page against a running Northroom: an HTML file of the drive runs on the phone as on the
+/// computer, and hears what changes there. Needs what `PairAndAnswerTests` needs, and as
+/// `TEST_RUNNER_NR_LIVE_PAGE` the page's path from the top of the drive and as
+/// `TEST_RUNNER_NR_LIVE_EXPECT` words the page shows only after the person running the check
+/// changes, on the computer, what the page reads, such as a row of a database it asks.
+final class LivePageTests: XCTestCase {
+    @MainActor
+    func testALivePageShowsWhatChangesOnTheComputer() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let page = given["NR_LIVE_PAGE"], let expected = given["NR_LIVE_EXPECT"]
+        else { throw XCTSkip("no pairing link, page or words given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+        for name in page.split(separator: "/").map(String.init) {
+            let row = app.cells.staticTexts[name]
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "\(name) is listed")
+            row.tap()
+        }
+        let words = app.webViews.staticTexts.containing(
+            NSPredicate(format: "label CONTAINS %@", expected)
+        ).firstMatch
+        sleep(6)
+        XCTAssertFalse(words.exists, "the page shows the change only once it is made")
+        keep("1 live page")
+        XCTAssertTrue(words.waitForExistence(timeout: 120), "the page hears of the change")
+        keep("2 live page changed")
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}

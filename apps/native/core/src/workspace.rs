@@ -750,15 +750,19 @@ fn read_text_preview(path: &Path, length_bytes: u64) -> FileRead {
     let Ok(text) = String::from_utf8(bytes) else {
         return FileRead::External;
     };
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    if matches!(extension.as_deref(), Some("html" | "htm")) {
+    if is_html(path) {
         FileRead::Html(text)
     } else {
         FileRead::Text(text)
     }
+}
+
+/// Whether `path` is named as an HTML file, which runs as a live page (`page::host`), here
+/// and on a paired phone (`remote::live`).
+pub fn is_html(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension.to_ascii_lowercase().as_str(), "html" | "htm"))
 }
 
 /// The text of `path` whatever its name, when it is small enough, NUL-free and valid UTF-8:

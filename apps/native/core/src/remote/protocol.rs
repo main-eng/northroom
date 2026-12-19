@@ -230,13 +230,65 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
     },
+    /// Run the HTML file `file`, a file a `list` gave, as a live page whose web view is on the
+    /// device (`remote::live`). Answered with `live`, or `no-live` when it is no HTML file of
+    /// the drive. Only for a computer whose `can` lists `live`.
+    Live { file: String },
+    /// A request the web view of live page `live` made, numbered by the device: its `url` and
+    /// its `Range` header, if any. Answered with `fetched`.
+    Fetch {
+        live: String,
+        request: u64,
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        range: Option<String>,
+    },
+    /// The rest of the body a `fetched` began, from byte `from`. Answered with `fetched`.
+    FetchMore {
+        live: String,
+        request: u64,
+        from: u64,
+    },
+    /// The device closed live page `live`.
+    CloseLive { live: String },
 }
 
 /// The messages this computer takes that the first devices did not know (`Tell::Welcome`).
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "resolve", "compose",
+    "live", "resolve", "compose",
 ];
+
+/// The block list a device's web view compiles for a live page (WebKit content rule format),
+/// and the name its compiled copy is kept under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveRules {
+    pub name: &'static str,
+    pub list: &'static str,
+}
+
+/// What a live page's web view may do without the person: play video or sound, open windows,
+/// take the whole screen, send media to another device (`page::host::Web`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LiveWeb {
+    pub video: bool,
+    pub sound: bool,
+    pub windows: bool,
+    pub fullscreen: bool,
+    pub airplay: bool,
+}
+
+impl LiveWeb {
+    pub fn of(web: crate::page::host::Web) -> Self {
+        Self {
+            video: web.video_plays_alone,
+            sound: web.sound_plays_alone,
+            windows: web.opens_windows,
+            fullscreen: web.fullscreen,
+            airplay: web.airplay,
+        }
+    }
+}
 
 /// Why a device was turned away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -549,6 +601,41 @@ pub enum Tell {
     /// be worked out here), `formula-cell` (a formula works the cell out), `same-length` (the
     /// file keeps text the length it had) or `no-room` (a title has only the room it had).
     Unchanged { file: String, why: Why },
+    /// `file` runs as live page `live`. The device's web view loads `entry`, runs `scripts`
+    /// first in every frame, compiles `rules` and refuses every request they block, navigates
+    /// only to `schemes`, follows `web`, and passes every request for this computer's scheme
+    /// as a `fetch`. `told` is what it runs in the page when `live-changed` says a database
+    /// the page asked changed.
+    Live {
+        file: String,
+        live: String,
+        entry: String,
+        scripts: Vec<&'static str>,
+        rules: LiveRules,
+        schemes: &'static [&'static str],
+        web: LiveWeb,
+        told: &'static str,
+    },
+    /// `file` is no HTML file of the drive, and runs as no live page.
+    NoLive { file: String },
+    /// The answer to request `request` of live page `live`: its `status` and `headers` in the
+    /// first piece only, then bytes of its body from `from`, as base64, and the whole body's
+    /// `size`. A device asks with `fetch-more` from where these end until it has `size`. A
+    /// page or a request this computer no longer runs is answered with status 410 and no body.
+    Fetched {
+        live: String,
+        request: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        headers: std::collections::BTreeMap<&'static str, String>,
+        from: u64,
+        size: u64,
+        data: String,
+    },
+    /// Something live page `live` read changed: with `reload` a file of its folder, so the
+    /// page loads again; otherwise a database it asked, so the device runs `live`'s `told`.
+    LiveChanged { live: String, reload: bool },
 }
 
 impl Tell {
@@ -643,6 +730,82 @@ mod tests {
         };
         assert_eq!(Session::of(&running).activity, "idle");
         assert_eq!(activity_word(Activity::NeedsYou), "needs-you");
+    }
+
+    #[test]
+    fn a_live_page_s_requests_are_read_with_a_range_or_without() {
+        assert_eq!(
+            parse_ask(br#"{"type":"fetch","live":"l1","request":4,"url":"nr://files/a.html"}"#),
+            Some(Ask::Fetch {
+                live: "l1".to_owned(),
+                request: 4,
+                url: "nr://files/a.html".to_owned(),
+                range: None
+            })
+        );
+        assert_eq!(
+            parse_ask(
+                br#"{"type":"fetch","live":"l1","request":5,"url":"nr://files/b.mp4","range":"bytes=0-1"}"#
+            ),
+            Some(Ask::Fetch {
+                live: "l1".to_owned(),
+                request: 5,
+                url: "nr://files/b.mp4".to_owned(),
+                range: Some("bytes=0-1".to_owned())
+            })
+        );
+        assert_eq!(
+            parse_ask(br#"{"type":"fetch-more","live":"l1","request":5,"from":1048576}"#),
+            Some(Ask::FetchMore {
+                live: "l1".to_owned(),
+                request: 5,
+                from: 1_048_576
+            })
+        );
+        assert_eq!(
+            parse_ask(br#"{"type":"close-live","live":"l1"}"#),
+            Some(Ask::CloseLive {
+                live: "l1".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn an_answer_says_its_status_and_headers_in_its_first_piece_only() {
+        let first = Tell::Fetched {
+            live: "l1".to_owned(),
+            request: 4,
+            status: Some(200),
+            headers: std::collections::BTreeMap::from([("Content-Type", "text/plain".to_owned())]),
+            from: 0,
+            size: 3,
+            data: "YQ==".to_owned(),
+        };
+        assert_eq!(
+            String::from_utf8(first.encoded()).unwrap(),
+            r#"{"type":"fetched","live":"l1","request":4,"status":200,"headers":{"Content-Type":"text/plain"},"from":0,"size":3,"data":"YQ=="}"#
+        );
+        let later = Tell::Fetched {
+            live: "l1".to_owned(),
+            request: 4,
+            status: None,
+            headers: std::collections::BTreeMap::new(),
+            from: 1,
+            size: 3,
+            data: "YmM=".to_owned(),
+        };
+        assert_eq!(
+            String::from_utf8(later.encoded()).unwrap(),
+            r#"{"type":"fetched","live":"l1","request":4,"from":1,"size":3,"data":"YmM="}"#
+        );
+        let changed = Tell::LiveChanged {
+            live: "l1".to_owned(),
+            reload: false,
+        };
+        assert_eq!(
+            String::from_utf8(changed.encoded()).unwrap(),
+            r#"{"type":"live-changed","live":"l1","reload":false}"#
+        );
     }
 
     #[test]

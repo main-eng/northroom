@@ -3,8 +3,9 @@ import PhoneLink
 import SwiftUI
 
 /// One file. A kind the computer shows as pages (a PDF, a document, slides) or as a table (a
-/// spreadsheet, a database) is drawn from what the computer says it shows; any other is brought
-/// to this device and shown by its kind.
+/// spreadsheet, a database) is drawn from what the computer says it shows; an HTML file runs as a
+/// live page whose requests the computer answers; any other is brought to this device and shown
+/// by its kind.
 struct FileScreen: View {
     let item: Item
     @Environment(Phone.self) private var phone
@@ -14,12 +15,19 @@ struct FileScreen: View {
     /// The kinds this device shows from the file's own bytes, with nothing to ask first.
     private static let fetchedKinds: Set<String> = ["video", "audio", "page"]
 
+    /// Whether `item` is named as an HTML file, which a computer that runs live pages runs as one.
+    static func isWebPage(_ item: Item) -> Bool {
+        ["html", "htm"].contains(item.fileExtension?.lowercased() ?? "")
+    }
+
     var body: some View {
         Group {
             if case .pages(let width, let height, let count) = phone.paged[item.id] {
                 PagesView(file: item.id, pageWidth: width, pageHeight: height, count: count)
             } else if case .sheets(let sheets) = phone.tabled[item.id] {
                 TableView(file: item.id, sheets: sheets)
+            } else if case .running(let page) = phone.lived[item.id] {
+                LivePageView(page: page)
             } else if phone.fetches[item.id] != nil {
                 fetched
             } else {
@@ -59,6 +67,10 @@ struct FileScreen: View {
             }.presentationDetents([.medium])
         }
         .task {
+            if FileScreen.isWebPage(item), phone.runsLivePages {
+                phone.openLive(item.id)
+                return
+            }
             // A page is text; any other file may hold text about itself.
             if item.kind != "page" { phone.askHeld(of: item.id) }
             if FileScreen.fetchedKinds.contains(item.kind) {
@@ -75,7 +87,12 @@ struct FileScreen: View {
         .onChange(of: phone.tabled[item.id]) { _, tabled in
             if tabled == .notTable { phone.fetch(item) }
         }
+        // A computer that runs it as no live page sends the file, as an older one does.
+        .onChange(of: phone.lived[item.id]) { _, lived in
+            if lived == .refused { phone.fetch(item) }
+        }
         .onDisappear {
+            phone.closeLive(item.id)
             phone.discardChanges(of: item.id)
             phone.discard(item.id)
             phone.discardPages(of: item.id)

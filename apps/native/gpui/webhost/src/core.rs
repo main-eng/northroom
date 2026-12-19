@@ -9,7 +9,6 @@ use serde::de::DeserializeOwned;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::CString;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Copies text the core lends into an owned string.
@@ -84,30 +83,9 @@ fn state<T: DeserializeOwned>(text: &str) -> T {
     }
 }
 
-/// The folder of pinned libraries and fonts the host serves under `/__nr/` (`vendor/`, `fonts/`).
-/// Packaged builds find it next to the binary: `Contents/Resources/SceneHost` in a Mac bundle
-/// (from `Contents/MacOS` or `Contents/Helpers`), `Resources/SceneHost` beside the binary on
-/// Windows and Linux. Otherwise it is the crate's `resources` folder, which packaging copies.
-pub fn resources() -> PathBuf {
-    let holds = |folder: &std::path::Path| folder.join("vendor").is_dir();
-    if let Some(packaged) = std::env::current_exe()
-        .ok()
-        .and_then(|program| program.canonicalize().ok())
-        .and_then(|program| {
-            let folder = program.parent()?;
-            [
-                folder.join("../Resources/SceneHost"),
-                folder.join("Resources/SceneHost"),
-            ]
-            .into_iter()
-            .find(|folder| holds(folder))
-        })
-    {
-        return packaged.canonicalize().unwrap_or(packaged);
-    }
-    let source = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/resources"));
-    source.canonicalize().unwrap_or(source)
-}
+/// The folder of pinned libraries and fonts the host serves under `/__nr/`: the core finds it, for
+/// these web views and for a phone's (`page::host::resources`).
+pub use northroom_core::page::host::resources;
 
 /// Writes a timestamped trace line to stderr when `NR_HOST_DEBUG` is set (`nr_host_trace`).
 pub fn trace(line: impl FnOnce() -> String) {

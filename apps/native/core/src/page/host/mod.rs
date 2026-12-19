@@ -67,6 +67,11 @@ pub const PAGE_SCRIPT: &str = concat!(
 /// What a shell evaluates in a live page when something else changed a database it queried
 /// (`Host::data_changed`). It dispatches `nr:change` on the window.
 pub const DATA_CHANGED_CALL: &str = "window.dispatchEvent(new Event('nr:change')); undefined";
+/// The script a device's web view injects first in every frame of a live page, as it can't
+/// switch WebRTC off the way this computer's web views do (`remote::live`).
+pub const NO_PEERS: &str = include_str!("../../../assets/host/no-peers.js");
+/// The schemes a live page may navigate to, in its main frame or a subframe (`Host::navigate`).
+pub const PAGE_SCHEMES: &[&str] = &[SCHEME, "about", "data", "blob"];
 const STILL_SCRIPT: &str = include_str!("../../../assets/host/model-still.js");
 const STILL_DOCUMENT: &str = include_str!("../../../assets/host/model-still.html");
 
@@ -145,6 +150,35 @@ pub fn draw_model_call(address: &str, turn: u64) -> String {
         "window.__nrDrawStill({}, {turn})",
         Value::String(address.to_owned())
     )
+}
+
+/// The folder of pinned libraries and fonts a host serves under `/__nr/` (`vendor/`, `fonts/`),
+/// for every shell's web views and for a device's (`remote::live`). Packaged builds find it
+/// next to the program: `Contents/Resources/SceneHost` in a Mac bundle (from `Contents/MacOS` or
+/// `Contents/Helpers`), `Resources/SceneHost` beside it on Windows and Linux. Otherwise it is
+/// the web host's `resources` folder in the source, which packaging copies.
+pub fn resources() -> PathBuf {
+    let holds = |folder: &Path| folder.join("vendor").is_dir();
+    if let Some(packaged) = std::env::current_exe()
+        .ok()
+        .and_then(|program| program.canonicalize().ok())
+        .and_then(|program| {
+            let folder = program.parent()?;
+            [
+                folder.join("../Resources/SceneHost"),
+                folder.join("Resources/SceneHost"),
+            ]
+            .into_iter()
+            .find(|folder| holds(folder))
+        })
+    {
+        return packaged.canonicalize().unwrap_or(packaged);
+    }
+    let source = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../gpui/webhost/resources"
+    ));
+    source.canonicalize().unwrap_or(source)
 }
 
 /// A file's scheme URL from its path in the served folder.
@@ -564,7 +598,7 @@ pub enum Line {
 }
 
 impl Line {
-    const ALL: [Line; 5] = [
+    pub const ALL: [Line; 5] = [
         Line::Blocked,
         Line::Refused,
         Line::Missing,
@@ -1088,6 +1122,11 @@ impl Host {
         })
     }
 
+    /// Every file served so far, by its path in the folder, in name order.
+    pub fn served(&self) -> Vec<String> {
+        self.log().served.iter().cloned().collect()
+    }
+
     /// Takes the oldest new log line; `None` when there is none.
     pub fn take_line(&self) -> Option<(Line, String)> {
         let mut log = self.log();
@@ -1109,7 +1148,7 @@ impl Host {
             return false;
         }
         let scheme = scheme_of(url);
-        let local = scheme == SCHEME || matches!(scheme.as_str(), "about" | "data" | "blob");
+        let local = PAGE_SCHEMES.contains(&scheme.as_str());
         let what = if main_frame { "navigation" } else { "frame" };
         let allowed = match self.kind {
             Kind::Page => local,

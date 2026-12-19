@@ -23,6 +23,8 @@ struct FakeDesk {
     done: RefCell<Vec<String>>,
     /// Who follows which session's output.
     followed: RefCell<Vec<(String, u64, Sink)>>,
+    /// The HTML files a device may run as live pages, by id.
+    pages: RefCell<HashMap<String, PathBuf>>,
 }
 
 impl FakeDesk {
@@ -89,6 +91,10 @@ fn said_parts() -> Vec<Part> {
 }
 
 impl Desk for FakeDesk {
+    fn live(&self, file: &str) -> Option<PathBuf> {
+        self.pages.borrow().get(file).cloned()
+    }
+
     fn import(&self, name: &str, bytes: &[u8]) -> Option<String> {
         let text = std::str::from_utf8(bytes).ok()?;
         self.done.borrow_mut().push(format!("import {name} {text}"));
@@ -969,7 +975,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","resolve","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","compose"]}"#)
     );
 }
 
@@ -1293,4 +1299,142 @@ fn a_host_without_the_bridge_does_not_offer_live_composition() {
     };
     assert!(!can.contains(&"compose"));
     assert!(can.contains(&"upload"));
+}
+
+/// A page that shows a page of its subfolder in a frame, as a tab bar of pages does.
+fn live_fixture() -> (Fixture, tempfile::TempDir) {
+    let drive = tempfile::tempdir().unwrap();
+    std::fs::create_dir(drive.path().join("Tasks")).unwrap();
+    std::fs::write(
+        drive.path().join("Apps.html"),
+        r#"<iframe src="Tasks/To do.html"></iframe>"#,
+    )
+    .unwrap();
+    std::fs::write(drive.path().join("Tasks/To do.html"), "<p>Milk</p>").unwrap();
+    std::fs::write(drive.path().join("notes.txt"), "not a page").unwrap();
+    let mut fixture = fixture(&[]);
+    fixture
+        .desk
+        .pages
+        .borrow_mut()
+        .insert("apps".to_owned(), drive.path().join("Apps.html"));
+    fixture.paired(1);
+    (fixture, drive)
+}
+
+#[test]
+fn an_html_file_runs_as_a_live_page_whose_requests_this_computer_answers() {
+    let (mut fixture, _drive) = live_fixture();
+    let out = fixture.ask(1, r#"{"type":"live","file":"apps"}"#);
+    let [Out::Tell(1, Tell::Live { live, entry, .. })] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    assert_eq!(entry, "nr://files/Apps.html");
+    let fetch = format!(
+        r#"{{"type":"fetch","live":"{live}","request":3,"url":"nr://files/Tasks/To%20do.html"}}"#
+    );
+    let out = fixture.ask(1, &fetch);
+    let [Out::Tell(
+        1,
+        Tell::Fetched {
+            request: 3,
+            status: Some(200),
+            data,
+            ..
+        },
+    )] = out.as_slice()
+    else {
+        panic!("{out:?}");
+    };
+    let page = crate::remote::bytes::read(data).unwrap();
+    assert!(String::from_utf8(page).unwrap().contains("<p>Milk</p>"));
+    // Closed, it answers no more.
+    fixture.ask(1, &format!(r#"{{"type":"close-live","live":"{live}"}}"#));
+    let out = fixture.ask(1, &fetch);
+    assert!(
+        matches!(
+            out.as_slice(),
+            [Out::Tell(
+                1,
+                Tell::Fetched {
+                    status: Some(410),
+                    ..
+                }
+            )]
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_file_that_is_no_html_file_of_the_drive_runs_as_no_live_page() {
+    let (mut fixture, _drive) = live_fixture();
+    let out = fixture.ask(1, r#"{"type":"live","file":"notes"}"#);
+    assert_eq!(
+        out,
+        [Out::Tell(
+            1,
+            Tell::NoLive {
+                file: "notes".to_owned()
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_live_page_that_reloads_is_told_with_the_other_changes_and_goes_with_its_link() {
+    let (mut fixture, drive) = live_fixture();
+    let out = fixture.ask(1, r#"{"type":"live","file":"apps"}"#);
+    let [Out::Tell(1, Tell::Live { live, .. })] = out.as_slice() else {
+        panic!("{out:?}");
+    };
+    let live = live.clone();
+    fixture.ask(
+        1,
+        &format!(r#"{{"type":"fetch","live":"{live}","request":1,"url":"nr://files/Tasks/To%20do.html"}}"#),
+    );
+    assert!(fixture.service.changes(&fixture.desk).is_empty());
+    let read = drive.path().join("Tasks/To do.html");
+    std::fs::write(&read, "<p>Milk and eggs</p>").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options()
+        .write(true)
+        .open(&read)
+        .and_then(|file| file.set_modified(later))
+        .unwrap();
+    let out = fixture.service.changes(&fixture.desk);
+    assert_eq!(
+        out,
+        [Out::Tell(
+            1,
+            Tell::LiveChanged {
+                live: live.clone(),
+                reload: true
+            }
+        )]
+    );
+    assert!(
+        fixture.service.changes(&fixture.desk).is_empty(),
+        "told once"
+    );
+    fixture.service.closed(1, &fixture.desk);
+    fixture.service.opened(1, PHONE);
+    fixture.ask(1, r#"{"type":"hello"}"#);
+    let out = fixture.ask(
+        1,
+        &format!(r#"{{"type":"fetch","live":"{live}","request":2,"url":"nr://files/Apps.html"}}"#),
+    );
+    assert!(
+        matches!(
+            out.as_slice(),
+            [Out::Tell(
+                1,
+                Tell::Fetched {
+                    status: Some(410),
+                    ..
+                }
+            )]
+        ),
+        "a new link runs none of the old one's pages: {out:?}"
+    );
 }

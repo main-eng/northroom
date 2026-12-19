@@ -5,6 +5,7 @@
 use crate::deck::Origin;
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
+use crate::remote::live::Live;
 use crate::remote::notice::{Notice, Taker, Told};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
@@ -17,6 +18,7 @@ use crate::sessions::history::{Part, Which};
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -121,6 +123,11 @@ pub trait Desk {
     /// The parts `window` asks for of what was said in `session`; `None` when it has no
     /// history that can be read.
     fn history(&self, _session: &str, _window: Which) -> Option<Said> {
+        None
+    }
+    /// Where the HTML file `file` of the drive is, to run as a live page; `None` when it is no
+    /// HTML file of the drive.
+    fn live(&self, _file: &str) -> Option<PathBuf> {
         None
     }
 }
@@ -231,6 +238,8 @@ struct Linked {
     sessions_told: Option<Vec<Session>>,
     upload: Upload,
     screen_told: Option<Screen>,
+    /// The HTML files it runs as live pages.
+    live: Live,
 }
 
 /// This computer's side of every link.
@@ -559,6 +568,7 @@ impl Service {
                 sessions_told: None,
                 upload: Upload::default(),
                 screen_told: None,
+                live: Live::default(),
             },
         );
     }
@@ -576,6 +586,7 @@ impl Service {
                 sessions_told: None,
                 upload: Upload::default(),
                 screen_told: None,
+                live: Live::default(),
             },
         );
     }
@@ -850,11 +861,46 @@ impl Service {
                 // The list without it is sent now, not at the next look for changes.
                 self.tell_sessions(link, desk)
             }
+            live @ (Ask::Live { .. }
+            | Ask::Fetch { .. }
+            | Ask::FetchMore { .. }
+            | Ask::CloseLive { .. }) => self.answer_live(link, live, desk),
             other => answer_change(other, desk)
                 .map(|tell| Out::Tell(link, tell))
                 .into_iter()
                 .collect(),
         }
+    }
+
+    /// Does what `link`'s device asked of the live pages it runs.
+    fn answer_live(&mut self, link: u64, ask: Ask, desk: &dyn Desk) -> Vec<Out> {
+        let Some(linked) = self.links.get_mut(&link) else {
+            return Vec::new();
+        };
+        let pages = &mut linked.live;
+        let told = match ask {
+            Ask::Live { file } => match desk.live(&file) {
+                Some(path) => pages.open(file, &path),
+                None => Tell::NoLive { file },
+            },
+            Ask::Fetch {
+                live,
+                request,
+                url,
+                range,
+            } => pages.fetch(&live, request, &url, range.as_deref()),
+            Ask::FetchMore {
+                live,
+                request,
+                from,
+            } => pages.more(&live, request, from),
+            Ask::CloseLive { live } => {
+                pages.close(&live);
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        };
+        vec![Out::Tell(link, told)]
     }
 
     fn follows(&self, link: u64, session: &str) -> bool {
@@ -997,8 +1043,22 @@ impl Service {
             out.extend(self.tell_sessions(link, desk));
             out.extend(self.tell_screen(link, desk));
             out.extend(self.tell_gone(link, desk));
+            out.extend(self.tell_live(link));
         }
         out
+    }
+
+    /// What changed for the live pages `link`'s device runs.
+    fn tell_live(&mut self, link: u64) -> Vec<Out> {
+        let Some(linked) = self.links.get_mut(&link) else {
+            return Vec::new();
+        };
+        linked
+            .live
+            .changes()
+            .into_iter()
+            .map(|told| Out::Tell(link, told))
+            .collect()
     }
 
     /// Keeps where `link`'s device takes notices: at the token and key of `at`, or nowhere.

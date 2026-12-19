@@ -42,6 +42,16 @@ public final class Phone {
         case notPaged
     }
 
+    /// How an HTML file runs here, once the computer has said: as a live page whose requests it
+    /// answers, or not, by a computer from before live pages or for a file that is no HTML file
+    /// of its drive.
+    public enum Lived: Equatable {
+        /// Asked for, and not answered yet.
+        case opening
+        case running(LivePage)
+        case refused
+    }
+
     /// Whether a file is shown as a table, once the computer has said.
     public enum Tabled: Equatable {
         case sheets([SheetHead])
@@ -100,6 +110,11 @@ public final class Phone {
     public private(set) var folders: [String: Folder] = [:]
     /// The files fetched or on their way, by id.
     public private(set) var fetches: [String: Fetch] = [:]
+    /// How each HTML file open here runs, by id.
+    public private(set) var lived: [String: Lived] = [:]
+    /// The web view of each live page, by the page's name on the computer: it takes the page's
+    /// answers and changes.
+    @ObservationIgnored private var liveViews: [String: LiveViewHold] = [:]
     /// Which files are shown as tables, by id.
     public private(set) var tabled: [String: Tabled] = [:]
     /// The rows that have come of each sheet, by their number.
@@ -311,6 +326,7 @@ public final class Phone {
                     .watch(session: watching.session, columns: watching.columns, lines: watching.lines))
             }
             resumeFetches()
+            resumeLive()
             resumeChanges()
             Task { await self.checkFollowed() }
             Notices.shared.phone = self
@@ -445,6 +461,10 @@ public final class Phone {
         case .noHistory(let session):
             conversations[session] = nil
             unread.insert(session)
+        case .live(let file, let page): tookLive(page, of: file)
+        case .noLive(let file) where lived[file] == .opening: lived[file] = .refused
+        case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
+        case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         default: takeChange(tell)
         }
     }
@@ -1129,6 +1149,75 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
         tabled[file] = nil
         rows = rows.filter { $0.key.file != file }
         rowsAsked = rowsAsked.filter { $0.key.file != file }
+    }
+
+    // MARK: Live pages
+
+    /// Whether the computer runs HTML files as live pages whose web views are here.
+    public var runsLivePages: Bool { can.contains("live") }
+
+    /// Asks the computer to run the HTML file `file` as a live page. `lived` gains the answer.
+    public func openLive(_ file: String) {
+        if case .running(let old)? = lived[file] { close(old) }
+        lived[file] = .opening
+        send(.live(file: file))
+    }
+
+    /// Closes the live page of `file`, which left the screen. One still on its way is closed
+    /// when it comes (`tookLive`).
+    public func closeLive(_ file: String) {
+        guard case .running(let page)? = lived.removeValue(forKey: file) else { return }
+        close(page)
+    }
+
+    /// Tells the computer it need not run `page` any longer.
+    private func close(_ page: LivePage) {
+        liveViews[page.live] = nil
+        send(.closeLive(live: page.live))
+    }
+
+    /// The computer runs `file` as `page`. It takes the place of a page of the file that ran
+    /// before, as after the link came back; one no screen waits for any longer is closed, so the
+    /// computer never runs a page nobody shows.
+    private func tookLive(_ page: LivePage, of file: String) {
+        switch lived[file] {
+        case .opening?:
+            lived[file] = .running(page)
+        case .running(let old)?:
+            close(old)
+            lived[file] = .running(page)
+        case .refused?, nil:
+            close(page)
+        }
+    }
+
+    /// Hands the answers and changes of live page `live` to `view` from now on.
+    func answer(_ live: String, to view: LiveAnswering) {
+        liveViews[live] = LiveViewHold(view: view)
+    }
+
+    /// Passes a request of live page `live`'s web view to the computer.
+    func fetch(_ live: String, request: Int, url: String, range: String?) {
+        send(.fetch(live: live, request: request, url: url, range: range))
+    }
+
+    /// Asks for the rest of an answer's body from byte `from`.
+    func fetchMore(_ live: String, request: Int, from: Int) {
+        send(.fetchMore(live: live, request: request, from: from))
+    }
+
+    /// Asks again for each live page that was open or asked for when the link ended: the
+    /// computer ran them for that link only, so each comes back as a new page, whose web view
+    /// loads it again. Until then the old one stays on screen, and is told that what it asks
+    /// for is gone. A computer that runs no live pages sends the file instead.
+    private func resumeLive() {
+        for (file, lives) in lived where lives != .refused {
+            if runsLivePages {
+                send(.live(file: file))
+            } else {
+                lived[file] = .refused
+            }
+        }
     }
 
     // MARK: Pages
