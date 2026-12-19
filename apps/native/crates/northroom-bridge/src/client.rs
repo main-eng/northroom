@@ -35,6 +35,8 @@ const LINE_MOST_CHARS: usize = 200;
 /// The notice by which an agent takes back a request it made, which agents send for a request
 /// for leave that something else settled (JSON-RPC's own, not the protocol's).
 pub const WITHDRAWN: &str = "$/cancel_request";
+/// What failed when an agent says nothing of what did.
+const FAILED: &str = "The agent failed.";
 /// The request an agent asks the person questions by.
 const QUESTIONS: &str = "elicitation/create";
 /// The request that gives the agent what the person said into the turn it is in, and where the
@@ -498,6 +500,9 @@ impl Client {
         self.next_turn()
     }
 
+    /// The turn ended. One that failed, but for being stopped, waits on the person with what
+    /// failed as what it asks: a rate limit, a sign-in, an error the agent's service gave, which
+    /// the agent will not get past by itself.
     fn turn_ended(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
         self.turn = None;
         let mut outs: Vec<Out> = answer.err().map(failure).into_iter().collect();
@@ -505,8 +510,11 @@ impl Client {
         if let Some(said) = shortened(&said, SAID_MOST_CHARS) {
             outs.push(Out::Report(format!("said={}", escaped(&said))));
         }
-        // Agents it started may work on after its turn: the session works until they end.
-        if !self.agents_busy() {
+        let failed = answer.err().filter(|error| !wire::is_cancelled(error));
+        if let Some(error) = failed {
+            outs.extend(waits_on_failure(error));
+        } else if !self.agents_busy() {
+            // Agents it started may work on after its turn: the session works until they end.
             outs.push(Out::Report("activity=finished".to_owned()));
         }
         outs.extend(self.next_turn());
@@ -883,12 +891,23 @@ fn missing_session() -> Value {
     json!({ "message": "The agent opened no session. Try starting a new session." })
 }
 
+/// The reports that a turn which failed with `error` waits on the person, what failed, in the
+/// agent's words, being what the session asks ("You've hit your limit · resets 5pm").
+fn waits_on_failure(error: &Value) -> [Out; 2] {
+    let text = error.get("message").and_then(Value::as_str);
+    let line = shortened(text.unwrap_or(FAILED), LINE_MOST_CHARS).unwrap_or_default();
+    [
+        Out::Report("activity=needs-you".to_owned()),
+        Out::Report(format!("notice={}", escaped(&line))),
+    ]
+}
+
 /// The note that says the agent answered with `error`.
 fn failure(error: &Value) -> Out {
     let text = error
         .get("message")
         .and_then(Value::as_str)
-        .unwrap_or("The agent failed.");
+        .unwrap_or(FAILED);
     let text = if error.get("code").and_then(Value::as_i64) == Some(wire::NOT_SIGNED_IN) {
         let reason = text.trim_end_matches(['.', ' ']);
         format!("{reason}. Sign in with the agent's own program in a terminal, then reopen the session.")

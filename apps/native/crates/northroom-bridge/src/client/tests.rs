@@ -510,8 +510,44 @@ fn a_turn_the_agent_fails_is_noted_and_ended() {
     };
     let outs = client.heard(&refuse(prompt, -32603, "Overloaded"));
     assert!(matches!(outs.first(), Some(Out::Note(_))));
-    assert_eq!(reports(&outs), ["activity=finished"]);
+    // It waits on the person, who has to try again: what failed is what it asks.
+    assert_eq!(reports(&outs), ["activity=needs-you", "notice=Overloaded"]);
     assert!(!client.failed());
+}
+
+#[test]
+fn a_turn_the_agent_s_rate_limit_ended_waits_on_the_person_and_says_why() {
+    let mut client = open();
+    let outs = client.say(words("Go"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    // As Claude's adapter ends a turn its plan's limit stopped (`quotaStatus.exceededError`).
+    let limited = json!({ "jsonrpc": "2.0", "id": prompt["id"], "error": { "code": -32003,
+        "message": "You've hit your limit · resets 5pm (America/Los_Angeles)",
+        "data": { "errorKind": "rate_limit" } } });
+    let outs = client.heard(&limited);
+    assert_eq!(
+        reports(&outs),
+        [
+            "activity=needs-you",
+            "notice=You've hit your limit · resets 5pm (America/Los_Angeles)"
+        ]
+    );
+    // What is said next is a turn of its own, at work again.
+    let outs = client.say(words("Go on"));
+    assert_eq!(reports(&outs), ["activity=working"]);
+}
+
+#[test]
+fn a_turn_stopped_with_an_error_that_says_so_is_finished() {
+    let mut client = open();
+    let outs = client.say(words("Go"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&refuse(prompt, -32800, "Request cancelled"));
+    assert_eq!(reports(&outs), ["activity=finished"]);
 }
 
 #[test]

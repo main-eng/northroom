@@ -21,6 +21,7 @@
 //! to an app that does not): `plan` has it write a plan out (`plan_update` as Markdown), `notice`
 //! has it tell of an MCP server that failed to start, and `compact` has it say its context is
 //! 92% full and compact it, keeping a summary. Its fast mode is an option turned on and off.
+//! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
@@ -465,6 +466,13 @@ impl Agent {
                     ] } }),
             );
             self.waits = Some((id, Waits::Leave));
+        } else if text.contains("limit") {
+            // As Claude's adapter ends a turn its plan's limit stopped (`exceededError`).
+            say(
+                &json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32003,
+                "message": "You've hit your limit · resets 5pm (America/Los_Angeles)",
+                "data": { "errorKind": "rate_limit" } } }),
+            );
         } else if text.contains("steer") {
             self.take_steps(id);
         } else if text.contains("agents") {

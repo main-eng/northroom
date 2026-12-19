@@ -32,6 +32,10 @@ pub fn quote_shell_word(word: &str) -> String {
 /// the hook uses the terminal of the agent that ran it (`CLAUDE_PID`, else its parent). An agent
 /// with none was started by another agent, not by the person, and reports nothing: its
 /// conversation and its turns are not the terminal's. It prints nothing for Claude to read.
+///
+/// A turn that ends on an error of Claude's service (a rate limit, a sign-in, an overload) runs
+/// `StopFailure` and not `Stop`: it waits on the person, with the error Claude shows as what it
+/// asks, so a session stopped by a limit does not pass for one at rest.
 pub fn activity_hook_script() -> String {
     [
         "#!/bin/sh",
@@ -71,6 +75,7 @@ pub fn activity_hook_script() -> String {
         "  PermissionRequest) activity=needs-you ;;",
         "  Notification) case \"$input\" in *permission_prompt*|*agent_needs_input*) activity=needs-you ;; *) exit 0 ;; esac ;;",
         "  Stop) activity=finished ;;",
+        "  StopFailure) activity=needs-you ;;",
         "  *) exit 0 ;;",
         "esac",
         "# Only the agent that sits in the terminal reports. One started by another agent has no",
@@ -94,6 +99,10 @@ pub fn activity_hook_script() -> String {
         "      *) asked=\"allow=$tool;$what\" ;;",
         "    esac ;;",
         "  Notification) asked=\"notice=$(field message | clean)\" ;;",
+        "  StopFailure)",
+        "    what=$(field last_assistant_message | clean)",
+        "    [ -n \"$what\" ] || what=$(field error | clean)",
+        "    asked=\"notice=$what\" ;;",
         "  PreToolUse) [ \"$activity\" != needs-you ] || asked=\"question=$(field question | clean)\" ;;",
         "esac",
         "[ -z \"$asked\" ] || printf '\\033]6973;northroom;%s\\007' \"$asked\" > \"$terminal\" 2>/dev/null",
@@ -147,6 +156,7 @@ pub fn claude_hooks(hook_path: &Path) -> String {
     hooks.insert("PermissionRequest".into(), on_tool("PermissionRequest"));
     hooks.insert("Notification".into(), on_event("Notification"));
     hooks.insert("Stop".into(), on_event("Stop"));
+    hooks.insert("StopFailure".into(), on_event("StopFailure"));
     let file = serde_json::json!({ "hooks": hooks });
     format!(
         "{}\n",
@@ -215,8 +225,12 @@ mod tests {
         assert_eq!(parsed["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
         assert!(text.ends_with("}\n"));
         assert_eq!(
+            parsed["hooks"]["StopFailure"][0]["hooks"][0]["command"],
+            "'/x/it'\\''s/activity-hook.sh' StopFailure"
+        );
+        assert_eq!(
             parsed["hooks"].as_object().map(serde_json::Map::len),
-            Some(7)
+            Some(8)
         );
     }
 
@@ -575,6 +589,38 @@ mod tests {
             TerminalContext::Northroom,
         );
         assert_eq!(working.said, None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_turn_that_ends_on_an_error_waits_on_the_person_with_the_error() {
+        use crate::terminal::activity::Asked;
+        let directory = tempfile::tempdir().expect("directory");
+        let failed = |input: &str| {
+            let said = report_changes(
+                directory.path(),
+                "StopFailure",
+                input,
+                TerminalContext::Northroom,
+            );
+            (said.activity, said.asked, said.said)
+        };
+        // As Claude Code's documentation gives a rate limit's input.
+        assert_eq!(
+            failed(
+                r#"{"session_id":"s","hook_event_name":"StopFailure","error":"rate_limit","error_details":"429 Too Many Requests","last_assistant_message":"API Error: Rate limit reached"}"#
+            ),
+            (
+                Some(Activity::NeedsYou),
+                Some(Asked::Notice("API Error: Rate limit reached".to_owned())),
+                None
+            )
+        );
+        // With no message shown, the kind of error is what it asks.
+        assert_eq!(
+            failed(r#"{"session_id":"s","error":"server_error"}"#).1,
+            Some(Asked::Notice("server_error".to_owned()))
+        );
     }
 
     #[test]

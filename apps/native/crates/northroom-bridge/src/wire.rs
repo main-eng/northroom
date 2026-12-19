@@ -33,6 +33,14 @@ pub fn refusal(id: &Value) -> Value {
 /// The code an agent answers with when the person is to sign in to it first.
 pub const NOT_SIGNED_IN: i64 = -32000;
 
+/// The code that says a request was given up because it was asked to stop.
+const CANCELLED: i64 = -32800;
+
+/// Whether `error` says its request was stopped, as asked, rather than that it failed.
+pub fn is_cancelled(error: &Value) -> bool {
+    error.get("code").and_then(Value::as_i64) == Some(CANCELLED)
+}
+
 /// The code that says a request asks for something in a way this side does not take.
 const NOT_TAKEN: i64 = -32602;
 
