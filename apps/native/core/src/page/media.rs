@@ -59,7 +59,7 @@ fn starts_with_scheme(text: &str) -> bool {
 
 /// JavaScript's `decodeURIComponent`: `None` where it throws (a stray `%`, or escapes that are
 /// not UTF-8).
-fn decode_uri_component(text: &str) -> Option<String> {
+pub(crate) fn decode_uri_component(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;

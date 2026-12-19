@@ -1,7 +1,8 @@
 //! What a conversation's parts draw (ADR-0001): each part as marks from its own top left
 //! corner, in a column as wide as it is given. What the person asked is in a bubble at the
 //! right, what the agent said is its Markdown laid out as a page lays out blocks
-//! (`page::layout::lay_out_shown`), and what it did between is a line, or a line a step once
+//! (`page::layout::lay_out_shown`), a paragraph of pictures it names by a path on this computer
+//! drawn as those pictures (`pieces`), and what it did between is a line, or a line a step once
 //! opened. Under them, where the next thing is said: the message box (`message_box`).
 
 mod agents;
@@ -12,12 +13,15 @@ use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
 use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
-use crate::page::media::ImageShows;
+use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
 use crate::sessions::history::Part;
 use crate::strings;
 use crate::theme::Token;
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
 
 /// The body type, as a page's: its size and its line.
 const BODY: (f64, f64) = (15.0, 24.0);
@@ -95,6 +99,16 @@ const KNOB_LEAST: f64 = 24.0;
 /// Under what the agent said last in a turn, the row that holds the button copying the whole
 /// answer: the button is `COPY` square at the row's left, and this much room is under it.
 const ANSWER_UNDER: f64 = 8.0;
+/// A paragraph of pictures the agent names by a path on this computer shows as the pictures,
+/// where it was said (`pieces`): this far from the words before and after, at most two to a row
+/// this far apart, each on a ground with corners this round, read at most this many pixels a
+/// side, and with its own words this far under it.
+const PICTURES_OVER: f64 = 12.0;
+const PICTURES_ACROSS: usize = 2;
+const PICTURES_APART: f64 = 12.0;
+const PICTURE_RADIUS: f64 = 10.0;
+const PICTURE_PIXELS: u32 = 2048;
+const CAPTION_OVER: f64 = 6.0;
 /// The button that goes to a conversation's end, over its bottom while the view is far from
 /// there: its disc, the room under it, the mark on it, and how far the end must be under the
 /// view's bottom for it to show.
@@ -356,15 +370,41 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
     }
 }
 
-/// What the agent said: its Markdown as blocks, across the column. The last it said in a turn
-/// has the row under it with the button that copies the `answer`.
+/// What the agent said: its Markdown as blocks, across the column, with each paragraph that
+/// holds only pictures on this computer drawn as those pictures, where it was said (`pieces`).
+/// The last it said in a turn has the row under it with the button that copies the `answer`.
 fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut Measure) -> Laid {
+    let mut drawn = Drawn {
+        marks: Vec::new(),
+        links: Vec::new(),
+        codes: Vec::new(),
+        end: 0.0,
+    };
+    for piece in pieces(text) {
+        let top = match drawn.marks.is_empty() {
+            true => 0.0,
+            false => drawn.end + PICTURES_OVER,
+        };
+        let next = match piece {
+            Piece::Words(words) => markdown(words, (0.0, top), width, language, measure),
+            Piece::Pictures(pictures) => {
+                let (marks, end) = pictures_marks(&pictures, top, width);
+                Drawn {
+                    marks,
+                    links: Vec::new(),
+                    codes: Vec::new(),
+                    end,
+                }
+            }
+        };
+        drawn.follow(next);
+    }
     let Drawn {
         marks,
         links,
         codes,
         end: words,
-    } = markdown(text, (0.0, 0.0), width, language, measure);
+    } = drawn;
     let (answer, height) = match answer {
         true => (
             Some(frame(0.0, words, COPY, COPY)),
@@ -382,6 +422,207 @@ fn said(text: &str, answer: bool, (width, language): (f64, &str), measure: &mut 
     }
 }
 
+/// A piece of what the agent said, in the order said.
+enum Piece<'a> {
+    /// Markdown, laid out as blocks.
+    Words(&'a str),
+    /// A paragraph that held only pictures on this computer.
+    Pictures(Vec<Pictured>),
+}
+
+/// What the agent said, as pieces: its Markdown, cut where a paragraph at the top level holds
+/// only pictures on this computer (`picture_paragraphs`), and each such paragraph as its
+/// pictures. What holds no such paragraph is one piece of words, laid out whole.
+fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
+    let mut from = 0;
+    for (range, pictures) in picture_paragraphs(text) {
+        push_words(&mut pieces, &text[from..range.start]);
+        pieces.push(Piece::Pictures(pictures));
+        from = range.end;
+    }
+    push_words(&mut pieces, &text[from..]);
+    if pieces.is_empty() {
+        pieces.push(Piece::Words(text));
+    }
+    pieces
+}
+
+/// Pushes `words` onto `pieces`, unless they are only space.
+fn push_words<'a>(pieces: &mut Vec<Piece<'a>>, words: &'a str) {
+    if !words.trim().is_empty() {
+        pieces.push(Piece::Words(words));
+    }
+}
+
+/// A picture the agent named by a path on this computer that the platform reads as a
+/// picture: the file, the words it was given, and its size in pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pictured {
+    path: String,
+    caption: String,
+    size: (u32, u32),
+}
+
+/// The paragraphs at the top level of the Markdown `text` that hold only pictures, each a file
+/// on this computer the platform reads as a picture: where each paragraph is written, and its
+/// pictures in order. As a board takes a paragraph that is only a picture for a picture
+/// (`page::Importer::media_of`). A picture with words beside it, in a list or a table, at an
+/// address on the web or at a path to no picture stays in the words, where its words stand for
+/// it: nothing is fetched for a conversation.
+fn picture_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<Pictured>)> {
+    let mut found = Vec::new();
+    let mut depth = 0_usize;
+    let mut paragraph: Option<Gathering> = None;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        let outside = depth;
+        depth = match &event {
+            Event::Start(_) => depth + 1,
+            Event::End(_) => depth.saturating_sub(1),
+            _ => depth,
+        };
+        let ends = depth == 0 && matches!(event, Event::End(TagEnd::Paragraph));
+        let starts = outside == 0 && matches!(event, Event::Start(Tag::Paragraph));
+        match paragraph.as_mut() {
+            Some(_) if ends => found.extend(paragraph.take().and_then(Gathering::pictures)),
+            Some(open) => open.hear(event),
+            None if starts => paragraph = Some(Gathering::at(range)),
+            None => {}
+        }
+    }
+    found
+}
+
+/// A paragraph at the top level as it is read: where it is written, the pictures in it by their
+/// addresses and words, how deep in a picture's words the reading is, and whether it has held
+/// anything but pictures and the space between them.
+struct Gathering {
+    range: Range<usize>,
+    images: Vec<(String, String)>,
+    inside: usize,
+    others: bool,
+}
+
+impl Gathering {
+    fn at(range: Range<usize>) -> Self {
+        Self {
+            range,
+            images: Vec::new(),
+            inside: 0,
+            others: false,
+        }
+    }
+
+    /// Takes in `event`, read inside the paragraph. Words inside a picture's are its words, a
+    /// picture inside them too.
+    fn hear(&mut self, event: Event<'_>) {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if self.inside == 0 {
+                    self.images.push((dest_url.into_string(), String::new()));
+                }
+                self.inside += 1;
+            }
+            Event::End(TagEnd::Image) => self.inside = self.inside.saturating_sub(1),
+            Event::Text(words) | Event::Code(words) if self.inside > 0 => {
+                if let Some((_, caption)) = self.images.last_mut() {
+                    caption.push_str(&words);
+                }
+            }
+            Event::Text(words) if words.trim().is_empty() => {}
+            Event::SoftBreak | Event::HardBreak => {}
+            _ => self.others |= self.inside == 0,
+        }
+    }
+
+    /// The paragraph's pictures, if it held nothing else and each is a picture on this computer.
+    fn pictures(self) -> Option<(Range<usize>, Vec<Pictured>)> {
+        if self.others || self.images.is_empty() {
+            return None;
+        }
+        let pictures = self
+            .images
+            .into_iter()
+            .map(|(source, caption)| {
+                let (path, size) = picture_here(&source)?;
+                Some(Pictured {
+                    path,
+                    caption,
+                    size,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((self.range, pictures))
+    }
+}
+
+/// The picture file `source` names, if it is a path on this computer (`/…`, `~/…`, or a
+/// `file://` address, escaped or not) that the platform reads as a picture; with its size in
+/// pixels.
+fn picture_here(source: &str) -> Option<(String, (u32, u32))> {
+    let source = source.strip_prefix("file://").unwrap_or(source);
+    let source = decode_uri_component(source).unwrap_or_else(|| source.to_owned());
+    let path = match source.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(&source),
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let size = crate::media::picture_size_once(&path)?;
+    Some((path.to_string_lossy().into_owned(), size))
+}
+
+/// What `pictures` draw in a column `width` wide, the first row `top` down: two to a row, so
+/// a picture before a change stands beside the one after it, or one alone across the column;
+/// each on a ground, with its words under it. And where the last row ends.
+fn pictures_marks(pictures: &[Pictured], top: f64, width: f64) -> (Vec<(Mark, Frame)>, f64) {
+    let across = PICTURES_ACROSS.min(pictures.len()).max(1);
+    let gaps = PICTURES_APART * (across - 1) as f64;
+    let cell = ((width - gaps) / across as f64).max(0.0);
+    let mut marks = Vec::with_capacity(pictures.len() * 3);
+    let mut end = top;
+    for row in pictures.chunks(across) {
+        let row_top = if end > top { end + PICTURES_APART } else { top };
+        for (column, picture) in row.iter().enumerate() {
+            let x = column as f64 * (cell + PICTURES_APART);
+            end = end.max(picture_marks(picture, (x, row_top), cell, &mut marks));
+        }
+    }
+    (marks, end)
+}
+
+/// Pushes onto `marks` what `picture` draws from `corner`, at most `cell` wide and at its own
+/// shape, and returns where it ends: its words, under it, or the picture where it has none.
+fn picture_marks(
+    picture: &Pictured,
+    (x, top): (f64, f64),
+    cell: f64,
+    marks: &mut Vec<(Mark, Frame)>,
+) -> f64 {
+    let (width, height) = picture_drawn_size(picture.size, cell);
+    let shown = frame(x, top, width, height);
+    let ground = Mark::Fill {
+        frame: shown,
+        radius: PICTURE_RADIUS,
+        ink: Ink::of(Token::Muted),
+    };
+    let drawn = Mark::PictureAt {
+        frame: shown,
+        path: picture.path.clone(),
+        pixels: PICTURE_PIXELS,
+        radius: PICTURE_RADIUS,
+    };
+    marks.push((ground, shown));
+    marks.push((drawn, shown));
+    if picture.caption.is_empty() {
+        return top + height;
+    }
+    let words = top + height + CAPTION_OVER;
+    marks.push(step_line(picture.caption.clone(), (x, words), cell));
+    words + STEP.1
+}
+
 /// Markdown laid out as it is drawn at rest: its marks, its links among them, its code blocks,
 /// and where its last block ends.
 struct Drawn {
@@ -389,6 +630,25 @@ struct Drawn {
     links: Vec<Linked>,
     codes: Vec<Code>,
     end: f64,
+}
+
+impl Drawn {
+    /// Puts `next`, laid out under what is drawn, after it: its marks, and its links and code
+    /// blocks by the new places of their marks.
+    fn follow(&mut self, next: Drawn) {
+        let base = self.marks.len();
+        self.links.extend(next.links.into_iter().map(|link| Linked {
+            mark: link.mark + base,
+            ..link
+        }));
+        self.codes.extend(next.codes.into_iter().map(|code| Code {
+            words: code.words + base,
+            knob: code.knob.map(|knob| knob + base),
+            ..code
+        }));
+        self.marks.extend(next.marks);
+        self.end = next.end;
+    }
 }
 
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
@@ -414,8 +674,9 @@ fn markdown(
         read_only: false,
         language,
     };
-    // A picture is not fetched or read for a conversation: its words stand for it. A player has
-    // nothing to play from, so its box is empty and its source shows as text.
+    // A picture in the words is not fetched or read: its words stand for it. A paragraph of
+    // pictures on this computer was cut out first and is drawn as its pictures (`pieces`). A
+    // player has nothing to play from, so its box is empty and its source shows as text.
     let layout = lay_out_shown_under(
         &sheet,
         (side, top),
@@ -1313,6 +1574,182 @@ mod tests {
             .marks
             .iter()
             .any(|(mark, _)| matches!(mark, Mark::Image { .. })));
+    }
+
+    /// A 40 × 20 and a 20 × 40 pixel PNG, for pictures said by a path.
+    const WIDE_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 40, 0, 0, 0, 20, 8,
+        2, 0, 0, 0, 112, 36, 232, 236, 0, 0, 0, 36, 73, 68, 65, 84, 120, 218, 99, 8, 168, 56, 49,
+        32, 136, 97, 212, 226, 81, 139, 71, 45, 30, 181, 120, 212, 226, 81, 139, 71, 45, 30, 181,
+        120, 228, 88, 12, 0, 32, 160, 226, 61, 179, 109, 237, 208, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+        66, 96, 130,
+    ];
+    const TALL_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 20, 0, 0, 0, 40, 8,
+        2, 0, 0, 0, 113, 83, 77, 140, 0, 0, 0, 36, 73, 68, 65, 84, 120, 218, 99, 8, 168, 56, 65,
+        54, 98, 24, 213, 60, 170, 121, 84, 243, 168, 230, 81, 205, 163, 154, 71, 53, 143, 106, 30,
+        213, 76, 46, 2, 0, 247, 132, 226, 61, 235, 163, 61, 242, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+        66, 96, 130,
+    ];
+
+    fn pictures_in(laid: &Laid) -> Vec<(String, Frame)> {
+        laid.marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::PictureAt { path, frame, .. } => Some((path.clone(), *frame)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn lines_in(laid: &Laid) -> Vec<&str> {
+        laid.marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::Line { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The top of the words that hold `word`.
+    fn top_of(laid: &Laid, word: &str) -> f64 {
+        words_of(laid)
+            .into_iter()
+            .find(|words| {
+                words.runs.iter().any(|run| match run {
+                    Run::Words { text, .. } => text.contains(word),
+                    Run::Space { .. } => false,
+                })
+            })
+            .map(|words| words.top)
+            .expect("the words")
+    }
+
+    fn texts_in(laid: &Laid) -> Vec<&str> {
+        words_of(laid)
+            .into_iter()
+            .flat_map(|words| &words.runs)
+            .filter_map(|run| match run {
+                Run::Words { text, .. } => Some(text.as_str()),
+                Run::Space { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_paragraph_of_pictures_here_stands_side_by_side_where_it_was_said() {
+        let folder = tempfile::tempdir().expect("folder");
+        let before = folder.path().join("tabs before.png");
+        let after = folder.path().join("tabs-after.png");
+        std::fs::write(&before, WIDE_PNG).expect("before");
+        std::fs::write(&after, TALL_PNG).expect("after");
+        let text = format!(
+            "The long names fade now.\n\n![Before](<{}>) ![After]({})\n\nChecked: 9 tests.",
+            before.display(),
+            after.display()
+        );
+        let last = Opened {
+            answer: true,
+            ..Opened::plainly(false)
+        };
+        let said = lay_out(&Part::Said { text }, &last, 600.0, "en", &mut measure);
+        let pictures = pictures_in(&said);
+        let paths: Vec<&str> = pictures.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                before.to_str().expect("path"),
+                after.to_str().expect("path")
+            ]
+        );
+        let (first, second) = (pictures[0].1, pictures[1].1);
+        // Each at its own shape, the one before beside the one after.
+        assert_eq!((first.width, first.height), (40.0, 20.0));
+        assert_eq!((second.width, second.height), (20.0, 40.0));
+        assert_eq!(first.y, second.y);
+        assert_eq!(first.x, 0.0);
+        assert_eq!(second.x, (600.0 - PICTURES_APART) / 2.0 + PICTURES_APART);
+        // Between the words said before and after them, which no longer hold their words.
+        let texts = texts_in(&said).join(" ");
+        assert!(
+            !texts.contains("Before") && !texts.contains("After"),
+            "{texts}"
+        );
+        let names = top_of(&said, "names");
+        let tests = top_of(&said, "tests.");
+        let captions = second.y + second.height + CAPTION_OVER + STEP.1;
+        assert!(names < first.y, "{names} {first:?}");
+        // The next words start just past the room under the pictures, inside their first line.
+        let gap = tests - captions;
+        assert!(
+            gap >= PICTURES_OVER && gap < PICTURES_OVER + BODY.1,
+            "{gap}"
+        );
+        // Their words are under each, and the answer's row under the last words.
+        assert_eq!(lines_in(&said), ["Before", "After"]);
+        assert!(said.answer.expect("the answer's row").y > tests);
+    }
+
+    #[test]
+    fn a_picture_inside_a_sentence_stays_its_words() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("shot.png");
+        std::fs::write(&shot, WIDE_PNG).expect("shot");
+        let text = format!("See ![the shot]({}) for how it looks.", shot.display());
+        let said = laid(&Part::Said { text }, false);
+        assert!(pictures_in(&said).is_empty());
+        assert!(texts_in(&said).join(" ").contains("the shot"));
+    }
+
+    #[test]
+    fn a_link_and_a_code_block_after_a_paragraph_of_pictures_keep_their_marks() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("shot.png");
+        std::fs::write(&shot, WIDE_PNG).expect("shot");
+        let text = format!(
+            "![]({})\n\nSee [the plan](https://example.com).\n\n```sh\ncargo test\n```",
+            shot.display()
+        );
+        let said = laid(&Part::Said { text }, false);
+        let link = said.links.first().expect("the link");
+        assert!(matches!(said.marks[link.mark].0, Mark::PageWords(_)));
+        let code = said.codes.first().expect("the code block");
+        assert!(matches!(said.marks[code.words].0, Mark::PageWords(_)));
+        assert!(code.ground.y > 20.0);
+    }
+
+    #[test]
+    fn one_picture_alone_may_take_the_column() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shot = folder.path().join("shot.png");
+        std::fs::write(&shot, WIDE_PNG).expect("shot");
+        let text = format!("![](file://{})", shot.display());
+        let said = laid(&Part::Said { text }, false);
+        let pictures = pictures_in(&said);
+        assert_eq!(pictures.len(), 1);
+        // Nothing else was said, so it starts at the top; with no words, nothing is under it.
+        assert_eq!((pictures[0].1.x, pictures[0].1.y), (0.0, 0.0));
+        assert!(lines_in(&said).is_empty());
+        assert_eq!(said.height, 20.0 + UNDER);
+    }
+
+    #[test]
+    fn a_picture_at_a_path_to_no_picture_stays_its_words() {
+        let folder = tempfile::tempdir().expect("folder");
+        let notes = folder.path().join("notes.png");
+        std::fs::write(&notes, b"not a picture").expect("notes");
+        let text = format!(
+            "See ![the shot](/no/such/shot.png) and ![the notes]({})",
+            notes.display()
+        );
+        let said = laid(&Part::Said { text }, false);
+        assert!(pictures_in(&said).is_empty());
+        let texts = texts_in(&said).join(" ");
+        assert!(
+            texts.contains("the shot") && texts.contains("the notes"),
+            "{texts}"
+        );
     }
 
     #[test]

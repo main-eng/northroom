@@ -11,6 +11,9 @@
 //! and end its turn while the first works on, which a stop ends, and the second asks for
 //! leave; the other eight take a step a second, each saying what the step is for as Claude
 //! does, the third for two seconds and the tenth for nine, and then send back what they found.
+//! `receipt` has it first say what a finished change came to, with a picture from before the
+//! change beside one from after it: `before.png` and `after.png` in the system's temporary
+//! folder's `nr-receipt`, which the check puts there.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
@@ -419,6 +422,13 @@ fn said_first(said: &str) {
     if said.contains("full") {
         update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
     }
+    said_at_length_first(said);
+}
+
+/// What some words in what was `said` have the stand-in say at length before it answers: a
+/// log read and a table (`render`), a finished change with its pictures (`receipt`), and an
+/// answer longer than a window (`code`).
+fn said_at_length_first(said: &str) {
     if said.contains("render") {
         let log: String = (1..=400)
             .map(|line| {
@@ -437,6 +447,9 @@ fn said_first(said: &str) {
                 "text": format!("```\n{log}```") } }] }));
         words(RENDERED);
     }
+    if said.contains("receipt") {
+        words(&receipt(&std::env::temp_dir().join("nr-receipt")));
+    }
     if said.contains("code") {
         // An answer longer than a window, with a code block a step: one to select across while
         // it scrolls, and blocks to copy.
@@ -447,6 +460,19 @@ fn said_first(said: &str) {
             ));
         }
     }
+}
+
+/// What `receipt` has the stand-in say: a change it finished, the pictures before and after
+/// it in `folder`, what it checked, and what it did not.
+fn receipt(folder: &std::path::Path) -> String {
+    format!(
+        "The tab row now fades at an end where tabs are hidden, instead of cutting a tab off.\n\n\
+         ![Before](<{}>) ![After](<{}>)\n\n\
+         **Checked:** it builds, 9 tests, and a test that failed before the change passes \
+         after it.\n\n**Not checked:** 40 tabs at once, and Windows.\n\n",
+        folder.join("before.png").display(),
+        folder.join("after.png").display()
+    )
 }
 
 /// What `render` has the stand-in say: Markdown marks inside a table's cells, and a diagram
