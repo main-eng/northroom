@@ -8,11 +8,11 @@ const AFTER: [char; 9] = [',', '.', '?', '!', ';', ':', '…', '-', '—'];
 const ENDS: [char; 4] = ['.', '?', '!', '…'];
 
 /// Words of English that are words of no other language the model writes. "Um" is a word
-/// of German and of Portuguese, so it is left out only where one of these is said too.
-const ENGLISH: [&str; 24] = [
+/// of German and of Portuguese, so it is left out only where one of these is said too. "Not"
+/// is not one: German "Not" (need) is the same word in small letters.
+const ENGLISH: [&str; 23] = [
     "the", "and", "you", "that", "this", "with", "what", "which", "there", "they", "your", "from",
-    "just", "need", "make", "about", "when", "how", "would", "should", "could", "can", "not",
-    "are",
+    "just", "need", "make", "about", "when", "how", "would", "should", "could", "can", "are",
 ];
 
 /// What a word is to this rule.
@@ -43,6 +43,11 @@ fn run(letters: &str, letter: char) -> usize {
 /// that order, each drawn out as long as it was said: "uh", "uhh", "um", "umm", "uhm",
 /// "hm", "hmm".
 fn said(body: &str) -> Said {
+    // A word all in capitals is a name ("HMM", a kind of model; "UM", a university), not a
+    // sound: the model writes a sound with at most its first letter a capital.
+    if body.len() > 1 && body.chars().all(|letter| letter.is_ascii_uppercase()) {
+        return Said::Word;
+    }
     let us = run(body, 'u');
     let hs = run(&body[us..], 'h');
     let ms = run(&body[us + hs..], 'm');
@@ -224,5 +229,19 @@ mod tests {
         );
         assert_eq!(left_out("Tenho um carro novo."), "Tenho um carro novo.");
         assert_eq!(left_out("Um, okay."), "Um, okay.");
+        assert_eq!(
+            left_out("Wir machen das zur Not um acht."),
+            "Wir machen das zur Not um acht."
+        );
+    }
+
+    #[test]
+    fn a_name_in_capitals_is_a_word_and_stays() {
+        assert_eq!(left_out("Fit an HMM to the data"), "Fit an HMM to the data");
+        assert_eq!(
+            left_out("I applied to UM and the UH campus, uh, last year"),
+            "I applied to UM and the UH campus last year"
+        );
+        assert_eq!(left_out("Uh, that is it"), "That is it");
     }
 }

@@ -55,8 +55,15 @@ pub fn heard<Wrong>(
     let Some(at) = halved_at(samples) else {
         return Ok(whole);
     };
-    let halves = [heard(&samples[..at], hear)?, heard(&samples[at..], hear)?];
-    Ok(kept(whole, halves))
+    // The halves are a second hearing the whole may do without: one that fails leaves the
+    // words of the whole, already heard.
+    let Ok(first) = heard(&samples[..at], hear) else {
+        return Ok(whole);
+    };
+    let Ok(second) = heard(&samples[at..], hear) else {
+        return Ok(whole);
+    };
+    Ok(kept(whole, [first, second]))
 }
 
 #[cfg(test)]
@@ -136,6 +143,22 @@ mod tests {
         assert_eq!(kept(whole.clone(), halves), whole);
         // And nothing heard either way is nothing.
         assert_eq!(kept(String::new(), [String::new(), String::new()]), "");
+    }
+
+    #[test]
+    fn a_half_the_model_could_not_hear_leaves_the_whole_as_it_was_heard() {
+        for failing in [2, 3] {
+            let mut heard_times = 0;
+            let mut fails_then = |samples: &[f32]| {
+                heard_times += 1;
+                if heard_times == failing {
+                    return Err("no outputs".to_owned());
+                }
+                model(15)(samples)
+            };
+            let words = heard(&two_sentences(), &mut fails_then).expect("heard");
+            assert_eq!(words, said_times("20s", 10), "hearing {failing} failed");
+        }
     }
 
     #[test]

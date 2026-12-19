@@ -52,17 +52,34 @@ fn next_to_hear(orders: &mut impl BufRead) -> Option<Vec<f32>> {
     }
 }
 
+/// What `hear` makes of `model`, with the model loaded afresh by `load` and `hear` asked once
+/// more when it fails. On the graphics chip, a run the chip could not finish fails every run
+/// after it until the engine is made again (ggml's Metal backend keeps the fault), so the
+/// scribe would hear nothing more until the app started another.
+fn heard_afresh_if_failed<Model>(
+    model: &mut Model,
+    load: impl FnOnce() -> Result<Model, String>,
+    mut hear: impl FnMut(&mut Model) -> Result<String, String>,
+) -> Result<String, String> {
+    hear(model).or_else(|_| {
+        *model = load()?;
+        hear(model)
+    })
+}
+
 /// Runs the scribe, keeping the model in `keeps_in`, and answers what it ends with.
 pub fn run(keeps_in: &Path) -> i32 {
-    let mut model = match make_ready(&model::folder(keeps_in)) {
+    // What an earlier scribe kept is never read by this one. It goes first, since on a disk
+    // nearly full it is the room this one's model needs.
+    model::forget_earlier(keeps_in);
+    let folder = model::folder(keeps_in);
+    let mut model = match make_ready(&folder) {
         Ok(model) => model,
         Err(why) => {
             report(&Report::Failed(why));
             return 1;
         }
     };
-    // This scribe's model is there and loaded: what an earlier one kept is of no more use.
-    model::forget_earlier(keeps_in);
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -74,7 +91,12 @@ pub fn run(keeps_in: &Path) -> i32 {
             break;
         };
         piece += 1;
-        let heard = match model.hears(&samples, &terms::read(keeps_in)) {
+        let own = terms::read(keeps_in);
+        let heard = match heard_afresh_if_failed(
+            &mut model,
+            || Engine::load(&folder).map_err(|why| format!("model {why}")),
+            |model| model.hears(&samples, &own),
+        ) {
             Ok(words) => {
                 keep_said(keeps_in, &said::name(started, piece), &samples, &words);
                 Report::Heard(words)
@@ -138,5 +160,43 @@ mod tests {
         assert_eq!(next_to_hear(&mut orders), Some(vec![1.0]));
         assert_eq!(next_to_hear(&mut orders), None);
         assert_eq!(next_to_hear(&mut std::io::Cursor::new(Vec::new())), None);
+    }
+
+    /// A stand-in for the engine on the graphics chip: once a run has failed (`true`), every
+    /// run after it fails too.
+    fn chip(failed: &mut bool) -> Result<String, String> {
+        if *failed {
+            Err("the graphics chip's run failed".to_owned())
+        } else {
+            Ok("what was said".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_hearing_that_fails_is_heard_again_by_the_model_loaded_afresh() {
+        let mut loads = 0;
+        let mut failed = true;
+        let heard = heard_afresh_if_failed(
+            &mut failed,
+            || {
+                loads += 1;
+                Ok(false)
+            },
+            chip,
+        );
+        assert_eq!(heard, Ok("what was said".to_owned()));
+        assert_eq!(loads, 1);
+        assert!(!failed, "the fresh model is kept for the next piece");
+        // One that hears is not loaded again.
+        assert_eq!(
+            heard_afresh_if_failed(&mut failed, || unreachable!(), chip),
+            Ok("what was said".to_owned())
+        );
+        // One that can't be loaded again says why.
+        let mut failed = true;
+        assert_eq!(
+            heard_afresh_if_failed(&mut failed, || Err("model gone".to_owned()), chip),
+            Err("model gone".to_owned())
+        );
     }
 }
