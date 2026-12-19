@@ -1,6 +1,6 @@
-//! ONNX Runtime's Mac build asks the system's version through a function of the compiler's
+//! The engine's Metal code asks the system's version through a function of the compiler's
 //! own runtime library, which Rust's link line leaves out. This has the linker add it for
-//! the program and its tests; the crate as the app links it has no runtime and needs nothing.
+//! the program and its tests; the crate as the app links it has no engine and needs nothing.
 
 fn main() {
     let on_a_mac = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");

@@ -176,8 +176,8 @@ jobs:
         run: cargo test --release --locked -j 4
 
       - name: Test the scribe that writes down what is said
-        # What the scribe and the app say to each other, and the words its model's pieces
-        # spell, on every platform (ADR-0022). Its program, which links ONNX Runtime, is built
+        # What the scribe and the app say to each other, on every platform (ADR-0022). Its
+        # program, which builds transcribe.cpp from source with the runner's CMake, is built
         # and tested on a Mac, the one platform that has a microphone in this shell yet.
         if: ${{ !cancelled() }}
         working-directory: apps/native/crates/northroom-scribe

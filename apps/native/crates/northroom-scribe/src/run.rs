@@ -1,7 +1,7 @@
 //! The scribe at work (`crate`): it has the model, loads it, and hears what it is given
 //! until its input closes.
 
-use crate::parakeet::Parakeet;
+use crate::engine::Engine;
 use crate::wire::{self, Report};
 use crate::{fetch, model};
 use std::io::{BufRead, Write};
@@ -25,12 +25,12 @@ fn report(report: &Report) -> bool {
 
 /// The model in `folder`, fetched where it is not there, with how far that is reported, and
 /// loaded. Else what failed, as the app is told it.
-fn make_ready(folder: &Path) -> Result<Parakeet, String> {
+fn make_ready(folder: &Path) -> Result<Engine, String> {
     let fetching = |got, of| {
         report(&Report::Fetching { got, of });
     };
     fetch::fetch(folder, fetching).map_err(|why| format!("fetch {why}"))?;
-    Parakeet::load(folder).map_err(|why| format!("model {why}"))
+    Engine::load(folder).map_err(|why| format!("model {why}"))
 }
 
 /// The next sound among the app's `orders`: `None` when the app is gone. A line that is no
@@ -60,6 +60,8 @@ pub fn run(keeps_in: &Path) -> i32 {
             return 1;
         }
     };
+    // This scribe's model is there and loaded: what an earlier one kept is of no more use.
+    model::forget_earlier(keeps_in);
     let mut orders = std::io::stdin().lock();
     let mut told = report(&Report::Ready);
     while told {

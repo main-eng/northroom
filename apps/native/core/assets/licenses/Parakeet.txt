@@ -5,10 +5,16 @@ International licence (CC-BY-4.0):
   https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
   https://creativecommons.org/licenses/by/4.0/
 
-It is used in the ONNX form published by Ilya Stupakov (istupakov), with 8-bit weights, under
-the same licence:
+It is used in the GGUF form published by the makers of transcribe.cpp (handy-computer), with
+8-bit weights, under the same licence:
 
-  https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
+  https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf
 
-Northroom has not changed the model. Its files are not part of the app: they are downloaded
-to this computer from that repository and checked against fixed sums before they are used.
+Their notice of what they changed: handy-computer converted
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3 at commit 6d590f7 to GGUF for
+transcribe.cpp (https://github.com/handy-computer/transcribe.cpp). Conversion repackages the
+weights, renaming and re-laying-out tensors; the quantized files (Q8_0, Q6_K, Q5_K_M, Q4_K_M)
+also store them at reduced numeric precision. The weights were not retrained or fine-tuned.
+
+Northroom has not changed the model. Its file is not part of the app: it is downloaded to
+this computer from that repository and checked against a fixed sum before it is used.

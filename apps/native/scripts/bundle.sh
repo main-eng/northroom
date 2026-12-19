@@ -63,10 +63,9 @@ cp "$resources/vendor/gsap-3.15.0/LICENSE.txt" "$licences/GSAP-3.15.0.txt"
 cp "$resources/vendor/three-0.186.0/LICENSE" "$licences/three.js-0.186.0.txt"
 cp "$resources/fonts/"OFL-*.txt "$licences/"
 cp "$here/core/assets/licenses/Lucide.txt" "$licences/Lucide.txt"
-# The scribe's runtime, which is in its program, and its speech model, which it downloads.
-cp "$here/core/assets/licenses/ONNX-Runtime.txt" "$licences/ONNX-Runtime.txt"
+# The scribe's engine, which is in its program, and its speech model, which it downloads.
+cp "$here/core/assets/licenses/transcribe.cpp.txt" "$licences/transcribe.cpp.txt"
 cp "$here/core/assets/licenses/Parakeet.txt" "$licences/Parakeet.txt"
-cp "$here/core/assets/licenses/transcribe-rs.txt" "$licences/transcribe-rs.txt"
 
 # The update check sets NR_VERSION to build two versions.
 version=${NR_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$here/core/Cargo.toml" | head -1)}

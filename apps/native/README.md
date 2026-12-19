@@ -79,7 +79,7 @@ filesystem. The test has no clock-based pass threshold.
   path short, and end the sessions when the check is done: they outlive the app.
 - `NR_MICROPHONE_HEARS=<file>` is heard in place of the microphone, at the pace it was said,
   and the system is asked nothing: raw 32-bit float samples at 16 kHz, one channel (ADR-0022).
-  The scribe gets its speech model (667 MB) on the first press unless it is already in
+  The scribe gets its speech model (740 MB) on the first press unless it is already in
   `<NR_SUPPORT>/voice`.
 - `NR_AUTOPLAY=1` starts playback.
 - `gpui/target/release/window-time 6 "$PWD/gpui/target/release/northroom-gpui"` times the first

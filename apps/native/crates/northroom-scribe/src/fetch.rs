@@ -11,7 +11,7 @@ use std::time::Duration;
 
 /// Where the files are downloaded from: one revision of the model's repository, so the sums
 /// below are of what is there.
-const ADDRESS: &str = "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/12905fe4f1766394867ef901b8ef4673a1f4fe2b";
+const ADDRESS: &str = "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/d8d8c32cb2017c57e5307767343e97870f8a7f53";
 
 /// Where `file` is downloaded to before it is checked.
 fn partly(folder: &Path, file: &File) -> PathBuf {

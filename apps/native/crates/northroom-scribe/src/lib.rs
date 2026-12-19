@@ -3,15 +3,16 @@
 //! program, and nothing that was said leaves it.
 //!
 //! The app records and the scribe writes down. It is a program of its own because the model
-//! and its runtime take about 1.6 GB of memory while loaded: the app starts the scribe when
-//! the microphone is first pressed and lets it go a little after, and the memory goes with it.
+//! and its engine are a third of a gigabyte of memory and a fault in them must not end the
+//! app: the app starts the scribe when the microphone is first pressed and lets it go a little
+//! after, and the memory goes with it.
 //!
 //! # What the scribe and the app say
 //!
 //! The app starts `northroom-scribe --keeps-in <folder>` and speaks with it over its standard
 //! input and output (`wire`). The scribe reports a line at a time:
 //!
-//! - `fetching <got> <of>` while it downloads the model's files into the folder, in bytes,
+//! - `fetching <got> <of>` while it downloads the model's file into the folder, in bytes,
 //!   the first time it is started (`fetch`);
 //! - `ready` once the model is loaded;
 //! - `heard <words>` for each thing it was given to hear, in the order given;
@@ -24,12 +25,11 @@
 
 pub mod model;
 pub mod wire;
-pub mod words;
 
 #[cfg(feature = "program")]
-pub mod fetch;
+pub mod engine;
 #[cfg(feature = "program")]
-pub mod parakeet;
+pub mod fetch;
 #[cfg(feature = "program")]
 pub mod run;
 

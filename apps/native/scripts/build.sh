@@ -24,10 +24,10 @@ case "$(uname -s)" in
     ;;
 esac
 # The scribe that writes down what a person says to a message box (ADR-0022) is a program of
-# its own, found beside the app's: it holds the speech model's runtime (ONNX Runtime, fetched
-# as a static library when it is first built), which is never linked into the app. Only a Mac
-# has a microphone in this shell yet. The runtime is built for macOS 13.4 and later, under the
-# app's own 14.
+# its own, found beside the app's: it holds the speech model's engine (transcribe.cpp, built
+# from its source by CMake when the scribe is first built, which takes a few minutes and needs
+# `cmake` and a C++ compiler), which is never linked into the app. Only a Mac has a microphone
+# in this shell yet. The engine is built for the app's own macOS 14 and later.
 case "$(uname -s)" in
   Darwin)
     (cd "$here/crates/northroom-scribe" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --release -j 4 --features program)

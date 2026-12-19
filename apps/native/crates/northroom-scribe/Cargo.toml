@@ -11,18 +11,18 @@ path = "src/main.rs"
 required-features = ["program"]
 
 [features]
-# The program: the speech model's runtime and the check of the model's files. The app links
-# this crate without it, for the two sides' words alone, so the runtime is never in the app.
-program = ["dep:ort", "dep:sha2"]
+# The program: the speech model's engine and the check of the model's file. The app links
+# this crate without it, for the two sides' words alone, so the engine is never in the app.
+program = ["dep:transcribe-cpp", "dep:sha2"]
 
 [dependencies]
-# ONNX Runtime (MIT), which runs the speech model: Microsoft's own build of it, fetched as a
-# static library when this crate is built and linked into the program, so the program loads
-# nothing but the system's libraries. The wrapper is a release candidate whose calls change
-# between candidates, so it is pinned to one; moving it means reading `parakeet.rs` again.
-# No ndarray: tensors are given and read as plain slices.
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-native", "api-17"] }
-# The model's files are checked against their sums before they are used.
+# transcribe.cpp (MIT), which runs the speech model on the computer's graphics chip: built
+# from its own source by CMake when this crate is first built, and linked into the program,
+# so the program loads nothing but the system's libraries. Its makers call the Rust side "in
+# development" and its calls may change between versions, so it is held at one; moving it
+# means reading `engine.rs` again and hearing the checked speech again (ADR-0022).
+transcribe-cpp = { version = "=0.6.0", optional = true }
+# The model's file is checked against its sum before it is used.
 sha2 = { version = "0.10", optional = true, default-features = false }
 
 [dev-dependencies]
