@@ -23,6 +23,9 @@ const WITHDRAWN: &str = "$/cancel_request";
 /// by.
 const TAKES_UP: [&str; 2] = ["session/load", "session/resume"];
 const BEGINS: &str = "session/new";
+/// The requests that give the agent what the person said: as a turn, or into the turn it is in
+/// (`northroom_bridge::client`, Claude's and Codex's adapters' own request).
+const PROMPTS: [&str; 2] = ["session/prompt", "_session/steering"];
 /// The most earlier conversations kept to offer.
 const EARLIER_MOST: usize = 50;
 /// How full of a hundred the agent's context is when the conversation says so: at each of
@@ -57,13 +60,12 @@ fn step_of(words: &str) -> String {
 
 // MARK: What the bridge sent
 
-/// A prompt is what the person said; an answer to something the agent asked settles it,
-/// and answers to its questions are what the person said too.
+/// A prompt is what the person said, where they said it: logged then, whether the agent took it
+/// at once, into the turn it was in or as a turn once that ended. An answer to something the
+/// agent asked settles it, and answers to its questions are what the person said too.
 fn sent_by_bridge(sent: &Value, held: &mut Held) {
     let method = text_at(sent, "/method");
-    if method == Some("session/prompt") {
-        // A turn begins: what the agent lists as to do, and thinks, is this turn's.
-        (held.log.plans, held.log.thinks) = (None, None);
+    if method.is_some_and(|method| PROMPTS.contains(&method)) {
         if let Some(text) = prompted(sent) {
             said(text, held);
         }
@@ -181,9 +183,16 @@ fn answered(result: &Value, held: &mut Held) {
     if result.get("sessions").is_some_and(Value::is_array) {
         set_earlier(result, held);
     }
-    // The turn ended: what its agent asked went with it. An agent it started may work on,
-    // and what that asks waits.
-    if result.get("stopReason").is_some() && held.live.asks.iter().any(|ask| ask.by.is_none()) {
+    if result.get("stopReason").is_some() {
+        turn_ended(held);
+    }
+}
+
+/// The agent's turn ended: what it listed as to do, and thought, was that turn's, and what it
+/// asked went with it. An agent it started may work on, and what that asks waits.
+fn turn_ended(held: &mut Held) {
+    (held.log.plans, held.log.thinks) = (None, None);
+    if held.live.asks.iter().any(|ask| ask.by.is_none()) {
         held.live.asks.retain(|ask| ask.by.is_some());
         held.live.revision += 1;
     }

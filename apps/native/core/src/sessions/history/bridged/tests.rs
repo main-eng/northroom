@@ -891,14 +891,52 @@ fn what_the_agent_lists_as_to_do_is_one_part_ticked_off_as_it_goes() {
     );
     assert_eq!(reading.parts().len(), 3);
     assert_eq!(reading.changed_since(seen).0, [1]);
-    // The next turn's list is its own.
+    // Said while it works, and logged then, it is the same turn's list still.
     log.sent(&prompt(
         4,
         json!([{ "type": "text", "text": "And the door" }]),
     ));
+    log.got(&list("completed", "completed"));
+    reading.catch_up();
+    assert_eq!(reading.parts().len(), 4);
+    assert_eq!(
+        reading.parts()[1],
+        listed("- [x] Pick the paint\n- [x] Paint the wall")
+    );
+    // The next turn's list is its own.
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
     log.got(&list("pending", "pending"));
     reading.catch_up();
     assert_eq!(reading.parts().len(), 5);
+}
+
+#[test]
+fn what_is_said_into_the_agent_s_turn_shows_where_it_was_said() {
+    let (folder, mut log) = kept();
+    log.sent(&prompt(
+        3,
+        json!([{ "type": "text", "text": "Read the parts" }]),
+    ));
+    log.got(&step("t1", "Read part 1"));
+    log.sent(&json!({ "id": 4, "method": "_session/steering", "params": {
+        "sessionId": "theirs", "prompt": [{ "type": "text", "text": "Use the 2020 folder" }],
+        "_meta": { "steering": { "idleBehavior": "promptRequired" } } } }));
+    log.got(&json!({ "id": 4, "result": { "outcome": "injected" } }));
+    log.got(&step("t2", "Read part 2"));
+    log.got(&chunk("Taken."));
+    log.got(&json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+    assert_eq!(
+        reading(&folder).parts(),
+        [
+            you("Read the parts"),
+            did(&["Read part 1"]),
+            you("Use the 2020 folder"),
+            did(&["Read part 2"]),
+            Part::Said {
+                text: "Taken.".to_owned()
+            },
+        ]
+    );
 }
 
 #[test]

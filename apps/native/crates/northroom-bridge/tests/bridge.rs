@@ -274,6 +274,52 @@ fn a_conversation_goes_through_the_bridge_and_is_kept() {
 }
 
 #[test]
+fn what_is_said_while_the_agent_works_reaches_it_at_its_next_step() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("steer through the parts", &[]);
+    bridge.reported("activity=working");
+    std::thread::sleep(Duration::from_millis(1500));
+    bridge.say("use the 2020 folder", &[]);
+    // Taken a step later, and the turn ends the step after: long before its eight steps.
+    let last = bridge.reported("said=");
+    assert_eq!(last, "Done reading.");
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let steered = lines
+        .iter()
+        .find(|line| line.pointer("/sent/method") == Some(&json!("_session/steering")))
+        .expect("said into the turn");
+    assert_eq!(
+        steered.pointer("/sent/params/prompt/0/text"),
+        Some(&json!("use the 2020 folder"))
+    );
+    assert!(lines
+        .iter()
+        .any(|line| line.pointer("/got/result/outcome") == Some(&json!("injected"))));
+    // One turn: one prompt, one end, and the words taken in it.
+    let prompts = lines
+        .iter()
+        .filter(|line| line.pointer("/sent/method") == Some(&json!("session/prompt")))
+        .count();
+    assert_eq!(prompts, 1);
+    let said = said(&lines);
+    assert!(said.contains("Taken at step "), "{said}");
+    assert!(said.contains(": use the 2020 folder."), "{said}");
+    let steps = lines
+        .iter()
+        .filter(|line| {
+            line.pointer("/got/params/update/sessionUpdate") == Some(&json!("tool_call"))
+        })
+        .count();
+    assert!(steps < 8, "{steps} steps");
+}
+
+#[test]
 fn a_conversation_is_taken_up_again_from_its_log() {
     let kept = kept();
     let mut bridge = Running::start(kept.path(), &["stand-in"]);

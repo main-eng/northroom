@@ -14,11 +14,15 @@
 //! `receipt` has it first say what a finished change came to, with a picture from before the
 //! change beside one from after it: `before.png` and `after.png` in the system's temporary
 //! folder's `nr-receipt`, which the check puts there.
+//! `steer` has it take a step a second for eight seconds; what is said meanwhile it takes into
+//! that turn at its next step (`_session/steering`, as Claude's and Codex's adapters do), says
+//! so, and ends the turn a step later.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// What the stand-in is in the middle of.
 #[derive(Default)]
@@ -31,7 +35,23 @@ struct Agent {
     signed_out: bool,
     /// How many conversations it has opened anew: each is named by its number.
     opened: u64,
+    /// The turn `steer` began, which runs on its own thread.
+    long: Arc<Mutex<Long>>,
 }
+
+/// The turn `steer` began, as its thread and what it is told share it.
+#[derive(Default)]
+struct Long {
+    /// The prompt it answers, while it runs.
+    prompt: Option<Value>,
+    /// What was said into it that it has not taken yet.
+    steered: Vec<String>,
+    /// It was told to stop.
+    stopped: bool,
+}
+
+/// How many steps `steer`'s turn takes when nothing is said into it.
+const LONG_STEPS: usize = 8;
 
 /// The variable that has the stand-in want a sign-in first.
 const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
@@ -56,6 +76,7 @@ fn main() {
         waits: None,
         signed_out: std::env::var_os(SIGNS_IN).is_some(),
         opened: 0,
+        long: Arc::default(),
     };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else {
@@ -220,6 +241,54 @@ fn agent_answered(message: &Value) {
     agent_stands(2, "idle", Some("end_turn"));
 }
 
+/// `steer`'s turn on its thread: `LONG_STEPS` steps, or one more after it took what was said
+/// into it, and then its end.
+fn run_steps(long: &Mutex<Long>) {
+    let mut ends_at = LONG_STEPS;
+    let mut step = 1;
+    while step <= ends_at {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        match take_step(long, step) {
+            None => return,
+            Some(true) => ends_at = step + 1,
+            Some(false) => {}
+        }
+        step += 1;
+    }
+    words("Done reading.");
+    if let Some(id) = lock(long).prompt.take() {
+        answer(&id, json!({ "stopReason": "end_turn" }));
+    }
+}
+
+/// Step `step` of `steer`'s turn, which takes what was said into the turn since the last: whether
+/// it took any. `None` once the turn was stopped.
+fn take_step(long: &Mutex<Long>, step: usize) -> Option<bool> {
+    let mut long = lock(long);
+    if long.stopped || long.prompt.is_none() {
+        return None;
+    }
+    update(json!({ "sessionUpdate": "tool_call",
+        "toolCallId": format!("s{step}"), "title": format!("Read part {step}"),
+        "kind": "read", "status": "completed" }));
+    let steered = std::mem::take(&mut long.steered);
+    if steered.is_empty() {
+        return Some(false);
+    }
+    words(&format!("Taken at step {step}: {}.", steered.join(" ")));
+    Some(true)
+}
+
+/// The shared turn, whatever a thread that held it did.
+fn lock(long: &Mutex<Long>) -> std::sync::MutexGuard<'_, Long> {
+    long.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The list `params` holds at `name`, or none.
+fn list(params: &Value, name: &str) -> Vec<Value> {
+    params[name].as_array().cloned().unwrap_or_default()
+}
+
 fn words(text: &str) {
     update(json!({ "sessionUpdate": "agent_message_chunk",
         "content": { "type": "text", "text": text } }));
@@ -256,6 +325,7 @@ impl Agent {
                 update(commands());
             }
             Some("session/prompt") => self.prompted(id, params),
+            Some("_session/steering") => self.steered(&id, params),
             Some("session/set_config_option") => self.set(&id, params),
             // An agent it started is stopped on its own; the conversation's stop ends its turn.
             Some("session/cancel") => match params["sessionId"].as_str() {
@@ -263,7 +333,10 @@ impl Agent {
                     let n = session.trim_start_matches("stand-in-agent-");
                     agent_stands(n.parse().unwrap_or(0), "idle", Some("cancelled"));
                 }
-                _ => self.end("cancelled"),
+                _ => {
+                    self.stop_steps();
+                    self.end("cancelled");
+                }
             },
             None => self.answered(message),
             Some(_) => say(&json!({ "jsonrpc": "2.0", "id": id,
@@ -336,6 +409,8 @@ impl Agent {
                     ] } }),
             );
             self.waits = Some((id, Waits::Leave));
+        } else if text.contains("steer") {
+            self.take_steps(id);
         } else if text.contains("agents") {
             start_agents();
             answer(&id, json!({ "stopReason": "end_turn" }));
@@ -386,6 +461,44 @@ impl Agent {
         );
         words(if allowed { "Deleted." } else { "Left alone." });
         self.end("end_turn");
+    }
+
+    /// Begins `steer`'s turn: a step a second, on a thread of its own.
+    fn take_steps(&mut self, id: Value) {
+        *lock(&self.long) = Long {
+            prompt: Some(id),
+            ..Long::default()
+        };
+        let long = Arc::clone(&self.long);
+        std::thread::spawn(move || run_steps(&long));
+    }
+
+    /// Stops `steer`'s turn, when it runs: it ends as stopped.
+    fn stop_steps(&mut self) {
+        let mut long = lock(&self.long);
+        long.stopped = true;
+        if let Some(id) = long.prompt.take() {
+            answer(&id, json!({ "stopReason": "cancelled" }));
+        }
+    }
+
+    /// What the person said into the turn in flight: `steer`'s turn takes it at its next step,
+    /// and with no turn in flight it is left to the bridge, as the bridge asks.
+    fn steered(&mut self, id: &Value, params: &Value) {
+        let text: String = list(params, "prompt")
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect();
+        let mut long = lock(&self.long);
+        if long.prompt.is_some() {
+            long.steered.push(text);
+            answer(id, json!({ "outcome": "injected" }));
+        } else {
+            answer(
+                id,
+                json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }),
+            );
+        }
     }
 
     fn end(&mut self, reason: &str) {
@@ -532,6 +645,7 @@ fn hello(signs_in: bool) -> Value {
             "sessionCapabilities": { "list": {}, "close": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
         "authMethods": ways,
+        "_meta": { "steering": { "supported": true } },
     })
 }
 

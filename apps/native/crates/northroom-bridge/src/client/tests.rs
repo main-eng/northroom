@@ -126,6 +126,89 @@ fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
     assert_eq!(second["params"]["prompt"][0]["text"], "Second");
 }
 
+/// A conversation opened anew with an agent that takes what is said in the middle of its turn,
+/// as Claude's and Codex's adapters say they do, with a turn begun.
+fn open_steering() -> (Client, Value) {
+    let (mut client, first) = Client::begin("/work", None);
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": {},
+        "_meta": { "steering": { "supported": true } } });
+    let new = client.heard(&answer(sent(&first), can));
+    client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let outs = client.say(words("Sort the receipts"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    (client, prompt.clone())
+}
+
+#[test]
+fn what_is_said_while_the_agent_works_goes_into_its_turn() {
+    let (mut client, prompt) = open_steering();
+    let outs = client.say(words("Use the 2020 folder"));
+    // Sent now, and logged as sent: nothing waits for the turn to end.
+    let steer = sent(&outs);
+    assert_eq!(steer["method"], STEER);
+    assert_eq!(steer["params"]["sessionId"], "theirs");
+    assert_eq!(steer["params"]["prompt"][0]["text"], "Use the 2020 folder");
+    // Should the turn end first, the agent leaves the words to the bridge.
+    assert_eq!(
+        steer["params"]["_meta"]["steering"]["idleBehavior"],
+        "promptRequired"
+    );
+    assert!(client
+        .heard(&answer(steer, json!({ "outcome": "injected" })))
+        .is_empty());
+    // The turn ends once; nothing said is given again.
+    let outs = client.heard(&answer(&prompt, json!({ "stopReason": "end_turn" })));
+    assert_eq!(reports(&outs), ["activity=finished"]);
+    assert!(!outs.iter().any(|out| matches!(out, Out::Deliver(_))));
+}
+
+#[test]
+fn what_the_agent_did_not_take_into_its_turn_is_a_turn_of_its_own_first() {
+    let (mut client, prompt) = open_steering();
+    let outs = client.say(words("Use the 2020 folder"));
+    let steer = sent(&outs).clone();
+    // The turn ended as the words went; what is said after them waits behind them.
+    let outs = client.heard(&answer(&prompt, json!({ "stopReason": "end_turn" })));
+    assert_eq!(reports(&outs), ["activity=finished"]);
+    let outs = client.say(words("And 2021"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
+    let outs = client.heard(&answer(
+        &steer,
+        json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }),
+    ));
+    // Not logged again: the log holds them as said, where they were said.
+    let [Out::Deliver(first), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(first["method"], "session/prompt");
+    assert_eq!(first["params"]["sessionId"], "theirs");
+    assert_eq!(first["params"]["prompt"][0]["text"], "Use the 2020 folder");
+    assert_eq!(working, "activity=working");
+    let outs = client.heard(&answer(first, json!({ "stopReason": "end_turn" })));
+    let Some(Out::Deliver(second)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(second["params"]["prompt"][0]["text"], "And 2021");
+}
+
+#[test]
+fn what_an_agent_refuses_to_take_into_its_turn_waits_for_the_turn_to_end() {
+    let (mut client, prompt) = open_steering();
+    let outs = client.say(words("Use the 2020 folder"));
+    let steer = sent(&outs).clone();
+    assert!(client
+        .heard(&refuse(&steer, -32602, "unsupported prompt content"))
+        .is_empty());
+    let outs = client.heard(&answer(&prompt, json!({ "stopReason": "end_turn" })));
+    let [Out::Report(finished), Out::Deliver(again), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(finished, "activity=finished");
+    assert_eq!(again["params"]["prompt"][0]["text"], "Use the 2020 folder");
+}
+
 #[test]
 fn the_agent_asks_for_leave_and_is_given_the_choice_picked() {
     let mut client = open();

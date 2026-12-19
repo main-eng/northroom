@@ -11,6 +11,11 @@
 //! agent then runs each in a session of its own, announced first, and what each says and does
 //! is of that session. What the session as a whole is doing counts them: it works while its
 //! agent or any agent it started works, and stopping it stops them all.
+//!
+//! What the person says while the agent works goes into the turn in flight, which the agent
+//! takes at its next step (`_session/steering`, Claude's and Codex's adapters' own request,
+//! offered in their answer to `initialize`). An agent that does not offer it, or that ended
+//! its turn as it was told, is given it as a turn of its own once the turn ends.
 
 use crate::order::Order;
 use crate::wire::{self, Heard};
@@ -27,6 +32,13 @@ const LINE_MOST_CHARS: usize = 200;
 pub const WITHDRAWN: &str = "$/cancel_request";
 /// The request an agent asks the person questions by.
 const QUESTIONS: &str = "elicitation/create";
+/// The request that gives the agent what the person said into the turn it is in, and where the
+/// agent says it takes it (`InitializeResponse._meta`).
+const STEER: &str = "_session/steering";
+const STEERS_AT: &str = "/_meta/steering/supported";
+/// What the agent answers a request to steer with when it took what was said: into the turn in
+/// flight, or as a turn it began itself.
+const STEER_TAKEN: [&str; 2] = ["injected", "startedNewTurn"];
 
 /// One thing for the bridge to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +94,8 @@ enum Asked {
     Fresh,
     /// The conversation a new one took the place of, to be closed.
     Close,
+    /// What the person said, into the turn in flight.
+    Steer,
     Other,
 }
 
@@ -111,12 +125,18 @@ pub struct Client {
     takes_up: Option<&'static str>,
     /// The agent closes a conversation it is asked to.
     closes: bool,
+    /// The agent takes what is said in the middle of its turn at its next step.
+    steers: bool,
     /// The agent is saying again what was said before, which the log holds already.
     replaying: bool,
     /// The number of the prompt the agent is answering.
     turn: Option<u64>,
     /// What the person said that the agent could not take yet, each with its number.
     queued: VecDeque<(u64, Value)>,
+    /// What the person said into the turn in flight that the agent has not answered yet, by
+    /// the request's number: said as a turn of its own when the agent does not take it, and
+    /// before anything said after it.
+    steering: BTreeMap<u64, Vec<Value>>,
     /// The agent's requests the person has not answered, each with what it waits for and the
     /// session it is of, when that is one of an agent it started.
     asks: Vec<(Value, Wants, Option<String>)>,
@@ -145,9 +165,11 @@ impl Client {
             lists: false,
             takes_up: None,
             closes: false,
+            steers: false,
             replaying: false,
             turn: None,
             queued: VecDeque::new(),
+            steering: BTreeMap::new(),
             asks: Vec::new(),
             agents: BTreeMap::new(),
             said: String::new(),
@@ -211,10 +233,14 @@ impl Client {
         }
     }
 
-    /// What to do about the person saying something, as the `blocks` the agent is given.
+    /// What to do about the person saying something, as the `blocks` the agent is given: into
+    /// the turn in flight where the agent takes that, else as a turn of its own.
     pub fn say(&mut self, blocks: Vec<Value>) -> Vec<Out> {
         if self.failed || blocks.is_empty() {
             return Vec::new();
+        }
+        if self.steerable() {
+            return self.steer(blocks);
         }
         let number = self.number();
         let params = json!({ "sessionId": self.session, "prompt": blocks });
@@ -263,7 +289,8 @@ impl Client {
     // MARK: What the agent answers
 
     fn answered(&mut self, id: &Value, answer: Result<&Value, &Value>) -> Vec<Out> {
-        let asked = wire::number(id).and_then(|number| self.waiting.remove(&number));
+        let number = wire::number(id);
+        let asked = number.and_then(|number| self.waiting.remove(&number));
         match asked {
             Some(Asked::Begin) => self.begun(answer),
             Some(way @ (Asked::New | Asked::Resume | Asked::Load)) => self.opened(way, answer),
@@ -271,6 +298,7 @@ impl Client {
             Some(Asked::Prompt) => self.turn_ended(answer),
             Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Fresh) => self.begun_fresh(answer),
+            Some(Asked::Steer) => self.steered(number, answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
             // A list that did not come is a list not offered, and a conversation that was
             // not closed is one the agent ends with itself.
@@ -290,6 +318,7 @@ impl Client {
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
         self.closes = has("/agentCapabilities/sessionCapabilities/close");
+        self.steers = has(STEERS_AT);
         self.takes_up = [
             ("/agentCapabilities/loadSession", "session/load"),
             (
@@ -394,9 +423,11 @@ impl Client {
 
     // MARK: Turns
 
-    /// Gives the agent the next thing the person said, when it can take one.
+    /// Gives the agent the next thing the person said, when it can take one: not while what
+    /// was said into a turn may yet be its own turn, which goes first.
     fn next_turn(&mut self) -> Vec<Out> {
-        let (Some(session), None) = (&self.session, self.turn) else {
+        let (Some(session), None, true) = (&self.session, self.turn, self.steering.is_empty())
+        else {
             return Vec::new();
         };
         let Some((number, mut message)) = self.queued.pop_front() else {
@@ -410,6 +441,48 @@ impl Client {
             Out::Deliver(message),
             Out::Report("activity=working".to_owned()),
         ]
+    }
+
+    /// Whether what the person says now goes into the turn in flight: the agent takes it at its
+    /// next step, and nothing said before it waits for the turn to end.
+    fn steerable(&self) -> bool {
+        self.steers && self.turn.is_some() && self.queued.is_empty()
+    }
+
+    /// Gives the agent `blocks` into the turn in flight, logged as said now. Should the turn
+    /// end first, the agent is to say so and leave them to the bridge (`promptRequired`), which
+    /// then gives them as a turn of their own.
+    fn steer(&mut self, blocks: Vec<Value>) -> Vec<Out> {
+        let number = self.number();
+        let params = json!({
+            "sessionId": self.session,
+            "prompt": blocks,
+            "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+        });
+        self.waiting.insert(number, Asked::Steer);
+        self.steering.insert(number, blocks);
+        // What it said before it was spoken to is not what it ends its turn with.
+        self.said.clear();
+        vec![Out::Send(wire::request(number, STEER, params))]
+    }
+
+    /// The agent answered what was said into its turn, request `number`: taken, or else it is
+    /// given as a turn of its own, before anything said since.
+    fn steered(&mut self, number: Option<u64>, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let Some(blocks) = number.and_then(|number| self.steering.remove(&number)) else {
+            return Vec::new();
+        };
+        let outcome = answer.ok().and_then(|answer| answer.get("outcome"));
+        let taken = outcome
+            .and_then(Value::as_str)
+            .is_some_and(|outcome| STEER_TAKEN.contains(&outcome));
+        if !taken {
+            let number = self.number();
+            let params = json!({ "sessionId": self.session, "prompt": blocks });
+            let prompt = wire::request(number, "session/prompt", params);
+            self.queued.push_front((number, prompt));
+        }
+        self.next_turn()
     }
 
     fn turn_ended(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
