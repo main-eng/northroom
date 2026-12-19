@@ -293,6 +293,7 @@
   "sessions_agents_ran_one": "Ran 1 agent",
   "sessions_agents_started": "Started {count} agents",
   "sessions_agents_started_one": "Started 1 agent",
+  "sessions_asks_password": "Asks for a password",
   "sessions_asks_tool": "Allow {tool}?",
   "sessions_asks_tool_what": "Allow {tool}: {what}?",
   "sessions_find": "Find",

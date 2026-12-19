@@ -361,7 +361,16 @@ impl Shared {
         }
     }
 
-    /// Records what holds the terminal's foreground: `agent` when the agent changed (`Some(None)`
+    /// Records whether the program in the terminal's foreground waits for a password, which
+    /// the session needs the person for (`activity::Session::asks_password`).
+    #[cfg(unix)]
+    fn asks_password(&self, asks: bool) {
+        let changed = self.state.relock().session.asks_password(asks);
+        if changed {
+            crate::notify_changed();
+        }
+    }
+
     /// Notes the folders the program in the `foreground` and the `shell` work in now.
     /// And the program, by its name: a plain shell is named by it, else by its own folder
     /// (`sessions::name_of`), so a change to either redraws its row and tab.
@@ -387,6 +396,7 @@ impl Shared {
         }
     }
 
+    /// Records what holds the terminal's foreground: `agent` when the agent changed (`Some(None)`
     /// for none now), how it was `launched`, and whether something the person started holds it
     /// (`busy`). Windows exposes no foreground program.
     #[cfg(unix)]
@@ -1328,6 +1338,45 @@ mod tests {
                 lines: 8
             }
         );
+        terminal.stop();
+    }
+
+    /// Waits up to 30 s for `done`, looking every 100 ms; false if it never was.
+    fn waits_for(done: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    }
+
+    /// A program that turns the terminal's echo off and reads a line, as `sudo` and `ssh` do
+    /// to ask for a password, makes its session need the person until it has the line.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_asking_for_a_password_needs_the_person_until_it_has_its_line() {
+        use crate::terminal::activity::Activity;
+        let (terminal, _) = session_answering(
+            b"echo northroom-$((6*7)); sh -c 'stty -echo; read secret; stty echo'\r",
+            "northroom-42",
+        );
+        assert!(
+            waits_for(|| terminal.activity() == Activity::NeedsYou),
+            "the session never needed the person"
+        );
+        assert_eq!(
+            terminal.question("en").as_deref(),
+            Some("Asks for a password")
+        );
+        terminal.input(b"northroom\r");
+        assert!(
+            waits_for(|| terminal.activity() != Activity::NeedsYou),
+            "the session still needs the person once the line was read"
+        );
+        assert_eq!(terminal.question("en"), None);
         terminal.stop();
     }
 

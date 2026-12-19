@@ -254,6 +254,9 @@ pub enum Asked {
     /// A notice that the agent waits, which says less than a permission or question already
     /// known and so never replaces one.
     Notice(String),
+    /// The program in the terminal's foreground waits for a password: it turned the
+    /// terminal's echo off and reads a line (`Session::asks_password`).
+    Password,
 }
 
 impl Asked {
@@ -271,6 +274,7 @@ impl Asked {
                 &[("tool", tool.as_str()), ("what", what.as_str())],
             ),
             Self::Question(words) | Self::Notice(words) => words.clone(),
+            Self::Password => strings::text(language, key::SESSIONS_ASKS_PASSWORD).to_owned(),
         };
         crate::sessions::shortened(&words, ASKED_MAX_CHARS)
     }
@@ -596,6 +600,9 @@ pub struct Session {
     asked: Option<Asked>,
     /// What the agent said as its last turn ended. Kept until another turn ends or it leaves.
     said: Option<String>,
+    /// What the session was doing when the program in its foreground began to wait for a
+    /// password, while it waits (`asks_password`).
+    before_password: Option<Activity>,
 }
 
 impl Default for Session {
@@ -615,6 +622,7 @@ impl Default for Session {
             opened: None,
             asked: None,
             said: None,
+            before_password: None,
         }
     }
 }
@@ -903,13 +911,40 @@ impl Session {
         changed
     }
 
+    /// Records whether the program in the terminal's foreground waits for a password
+    /// (`asks`). As it starts to, the session needs the person and says what for; once it has
+    /// its line, the session is doing what it did before, unless something it reported since
+    /// changed that. Returns whether that changed what the session shows.
+    pub fn asks_password(&mut self, asks: bool) -> bool {
+        match (asks, self.before_password) {
+            (true, None) if !self.ended => {
+                self.before_password = Some(self.activity);
+                self.activity = Activity::NeedsYou;
+                self.asked = Some(Asked::Password);
+                true
+            }
+            (false, Some(before)) => {
+                self.before_password = None;
+                let still_asking = self.asked == Some(Asked::Password);
+                if still_asking {
+                    self.activity = before;
+                    self.asked = None;
+                }
+                still_asking
+            }
+            (true, _) | (false, None) => false,
+        }
+    }
+
     /// Takes the keys the person typed into the terminal. Escape or Control-C turns down what
     /// an agent asks, and the agent says nothing of it: no hook runs and its title already
-    /// rests. So either one ends the asking, and the agent waits for a prompt. Returns whether
-    /// that changed the activity.
+    /// rests. So either one ends the asking, and the agent waits for a prompt. A password is
+    /// asked for by the terminal, which says itself when the asking ends. Returns whether that
+    /// changed the activity.
     pub fn typed(&mut self, keys: &[u8]) -> bool {
         let turned_down = matches!(keys, [0x1b] | [0x03])
             && self.activity == Activity::NeedsYou
+            && self.asked != Some(Asked::Password)
             && self.agent.is_some()
             && !self.ended;
         if turned_down {
@@ -941,6 +976,7 @@ impl Session {
     pub fn ended(&mut self, exit: crate::terminal::exit::Exit, watched: bool) {
         self.ended = true;
         self.asked = None;
+        self.before_password = None;
         self.activity = match (watched, exit.code) {
             (true, _) => Activity::Ended,
             (false, Some(0)) => Activity::Finished,
@@ -1245,6 +1281,51 @@ mod tests {
         session.observe(&titled("⠙ Editing"), true);
         session.observe(&titled("codex"), true);
         assert_eq!(session.activity, Activity::Idle);
+    }
+
+    #[test]
+    fn a_password_asked_for_needs_the_person_until_the_program_has_its_line() {
+        let mut session = Session::default();
+        session.observe(&Changes::default(), false);
+        session.holds(true);
+        assert_eq!(session.activity, Activity::Idle);
+        assert!(session.asks_password(true));
+        assert_eq!(session.activity, Activity::NeedsYou);
+        assert_eq!(session.asked(), Some(&Asked::Password));
+        assert_eq!(
+            session.asked().map(|asked| asked.words("en")).as_deref(),
+            Some("Asks for a password")
+        );
+        // Asked again while it still asks: nothing new.
+        assert!(!session.asks_password(true));
+        // Once it has its line, the session is doing what it did before.
+        assert!(session.asks_password(false));
+        assert_eq!(session.activity, Activity::Idle);
+        assert_eq!(session.asked(), None);
+        assert!(!session.asks_password(false));
+        // Under an agent too, Escape is a letter of the password, not a no.
+        let mut agent = Session::default();
+        agent.runs(Some(crate::terminal::agent::Agent::Claude), false);
+        agent.asks_password(true);
+        assert!(!agent.typed(&[0x1b]));
+        assert_eq!(agent.activity, Activity::NeedsYou);
+    }
+
+    #[test]
+    fn what_a_program_reports_while_a_password_is_asked_for_stands() {
+        let mut session = Session::default();
+        session.observe(&titled("⠋ Building"), false);
+        assert_eq!(session.activity, Activity::Working);
+        session.asks_password(true);
+        session.observe(&titled("✳ Built"), false);
+        assert_eq!(session.activity, Activity::Finished);
+        // The asking ended with what the program said since, which is kept.
+        assert!(!session.asks_password(false));
+        assert_eq!(session.activity, Activity::Finished);
+        // A program that has ended asks for nothing.
+        session.ended(crate::terminal::exit::Exit { code: Some(0) }, true);
+        assert!(!session.asks_password(true));
+        assert_eq!(session.activity, Activity::Ended);
     }
 
     #[test]

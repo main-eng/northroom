@@ -948,6 +948,7 @@ fn foreground_pause(starting: bool) -> Duration {
 fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::RawFd, shell: i32) {
     let started = Instant::now();
     let mut starting = true;
+    let mut read_a_password = false;
     loop {
         std::thread::sleep(foreground_pause(starting));
         let Some(shared) = shared.upgrade() else {
@@ -957,6 +958,10 @@ fn follow_foreground(shared: &std::sync::Weak<Shared>, terminal: std::os::fd::Ra
         if !seen.alive {
             return;
         }
+        // Seen on two looks in a row, so a program that turns its echo off for a moment is
+        // not taken for one that waits.
+        shared.asks_password(seen.reads_a_password && read_a_password);
+        read_a_password = seen.reads_a_password;
         // A keeper is given the screen as the shell writes on (`Engine::keep_head`).
         if let Some(engine) = shared.engine() {
             engine.keep_head_if_due(&shared);
@@ -972,6 +977,9 @@ struct Seen {
     alive: bool,
     /// Whether the shell waits at its prompt.
     at_prompt: bool,
+    /// Whether a program the person started holds the terminal and reads a line with the
+    /// echo off, as one does that waits for a password (`asks_for_a_password`).
+    reads_a_password: bool,
 }
 
 /// Records whether something the person started holds the foreground of the terminal whose
@@ -985,21 +993,42 @@ fn look_at_foreground(shared: &Shared, terminal: std::os::fd::RawFd, shell: i32)
     let busy = alive && foreground.is_some_and(|group| group != shell);
     shared.foreground(None, busy, crate::terminal::activity::Launched::default());
     shared.works_in(foreground, shell);
+    let line = line_settings(terminal);
     // A shell reading a line at its prompt turns the terminal's echo off to draw it itself.
-    let at_prompt = alive && foreground == Some(shell) && !echoes(terminal);
+    let at_prompt = alive && foreground == Some(shell) && !line.is_none_or(echoes);
     shared.send_typed_ahead(at_prompt);
-    Seen { alive, at_prompt }
+    Seen {
+        alive,
+        at_prompt,
+        reads_a_password: busy && line.is_some_and(asks_for_a_password),
+    }
 }
 
-/// Whether the terminal whose app side is `terminal` echoes what is typed, as it does until a
-/// shell takes the line itself. True when it can't be read, so nothing waits on it.
+/// The line settings (`c_lflag`) of the terminal whose app side is `terminal`, `None` when
+/// they can't be read.
 #[cfg(unix)]
-fn echoes(terminal: std::os::fd::RawFd) -> bool {
+fn line_settings(terminal: std::os::fd::RawFd) -> Option<libc::tcflag_t> {
     // SAFETY: an all-zero termios is a valid value for the call to overwrite.
     let mut settings: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: reads the settings of a descriptor the caller holds open into `settings`.
     let read = unsafe { libc::tcgetattr(terminal, &mut settings) } == 0;
-    !read || settings.c_lflag & libc::ECHO != 0
+    read.then_some(settings.c_lflag)
+}
+
+/// Whether a terminal with line settings `line` echoes what is typed, as it does until a shell
+/// takes the line itself.
+#[cfg(unix)]
+fn echoes(line: libc::tcflag_t) -> bool {
+    line & libc::ECHO != 0
+}
+
+/// Whether a terminal with line settings `line` waits for a password: it reads whole lines
+/// and shows nothing of them, as `sudo`, `ssh` and `git` set it to ask for one. A program that
+/// takes each key itself (an editor, an agent's own screen, a shell at its prompt) turns line
+/// reading off too, so it is not taken for one, as Warp tells them apart.
+#[cfg(unix)]
+fn asks_for_a_password(line: libc::tcflag_t) -> bool {
+    !echoes(line) && line & libc::ICANON != 0
 }
 
 #[cfg(test)]
@@ -1018,6 +1047,19 @@ mod tests {
         );
         engine.feed(output.as_bytes());
         engine
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_line_read_with_the_echo_off_is_a_password_and_keys_taken_one_by_one_are_not() {
+        let typed = libc::ICANON | libc::ECHO | libc::ISIG;
+        assert!(echoes(typed));
+        assert!(!asks_for_a_password(typed));
+        // `sudo` and `ssh` asking for a password.
+        assert!(asks_for_a_password(libc::ICANON | libc::ISIG));
+        // A shell at its prompt, an editor or an agent's own screen takes each key itself.
+        assert!(!asks_for_a_password(libc::ISIG));
+        assert!(!asks_for_a_password(0));
     }
 
     #[test]
