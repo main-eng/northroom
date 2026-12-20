@@ -247,7 +247,10 @@ fn of_log(update: &Value, log: &mut Log) -> bool {
         Some("tool_call") => steps::does(update, log),
         Some("tool_call_update") => steps::does_more(update, log),
         Some("notice") => steps::noticed(update, log),
-        Some("compaction_update") => steps::compacted(update, log),
+        Some("compaction_update") => {
+            steps::compacted(update, log);
+            emptied(update, log);
+        }
         Some("compaction_summary_chunk") => steps::summed_up(update, log),
         Some("plan") => plans::listed(update, log),
         Some("plan_update") => plans::updated(&update["plan"], log),
@@ -347,6 +350,15 @@ fn fills(update: &Value, log: &mut Log) {
         did(&mut log.parts, step);
     }
     log.full = passed;
+    log.filled = (passed > 0).then_some(full);
+}
+
+/// The agent compacted its context: it is no longer nearly full, whatever it last said, and a
+/// step says so again once it fills again.
+fn emptied(update: &Value, log: &mut Log) {
+    if text_at(update, "/status") == Some("completed") {
+        (log.full, log.filled) = (0, None);
+    }
 }
 
 fn lists(update: &Value, held: &mut Held) {

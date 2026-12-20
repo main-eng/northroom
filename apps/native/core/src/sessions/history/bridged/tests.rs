@@ -1004,6 +1004,41 @@ fn a_notice_is_a_step_that_holds_what_more_it_says() {
 }
 
 #[test]
+fn a_nearly_full_context_stays_said_until_the_agent_compacts_it() {
+    let (folder, mut log) = kept();
+    let used =
+        |used: u64| update(json!({ "sessionUpdate": "usage_update", "used": used, "size": 1000 }));
+    let compaction = |status: &str| {
+        update(
+            json!({ "sessionUpdate": "compaction_update", "compactionId": "c1",
+            "status": status }),
+        )
+    };
+    log.sent(&prompt(3, json!([{ "type": "text", "text": "Go on" }])));
+    log.got(&used(860));
+    log.got(&compaction("in_progress"));
+    assert_eq!(reading(&folder).log().context_full(), Some(86));
+    log.got(&compaction("completed"));
+    assert_eq!(reading(&folder).log().context_full(), None);
+    // Filled again, it is said again.
+    log.got(&used(820));
+    let reading = reading(&folder);
+    assert_eq!(reading.log().context_full(), Some(82));
+    let steps = match reading.parts().last() {
+        Some(Part::Did { steps }) => steps.clone(),
+        other => panic!("steps: {other:?}"),
+    };
+    assert_eq!(
+        steps,
+        [
+            "Context 86% full",
+            "Conversation compacted",
+            "Context 82% full"
+        ]
+    );
+}
+
+#[test]
 fn a_compaction_is_a_step_that_says_how_it_stands_and_holds_the_summary_kept() {
     let (folder, mut log) = kept();
     let compaction = |mut fields: Value| {
@@ -1121,9 +1156,12 @@ fn thinking_is_a_step_that_holds_the_thoughts_and_a_full_context_is_said_once() 
     log.got(&used(850));
     log.got(&used(870));
     log.got(&used(910));
+    assert_eq!(reading(&folder).log().context_full(), Some(91));
     log.got(&used(300));
+    assert_eq!(reading(&folder).log().context_full(), None);
     log.got(&used(805));
     let reading = reading(&folder);
+    assert_eq!(reading.log().context_full(), Some(80));
     assert_eq!(
         reading.parts(),
         [

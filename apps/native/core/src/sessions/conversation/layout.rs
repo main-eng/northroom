@@ -1536,14 +1536,36 @@ fn tile_marks(file: &Attached, tile: Frame) -> Vec<(Mark, Frame)> {
     ]
 }
 
-/// The line that says the agent is working, at the bottom of a column `width` wide in a view
-/// `height` tall, and the room it takes there.
-pub fn working_line(width: f64, height: f64, language: &str) -> ((Mark, Frame), f64) {
+/// The line at the bottom of a column `width` wide in a view `height` tall that says the agent
+/// is `working`, and how `full` its context is while that is nearly full (`Log::context_full`),
+/// and the room it takes there; none while neither is so. The fullness stays in view until the
+/// agent compacts its context, where the step that said it folds away with the steps around it.
+pub fn status_line(
+    width: f64,
+    height: f64,
+    (language, working, full): (&str, bool, Option<u64>),
+) -> Option<((Mark, Frame), f64)> {
+    let full = full.map(|percent| {
+        let percent = percent.to_string();
+        let words = [("percent", percent.as_str())];
+        strings::format(language, strings::key::SESSIONS_AGENT_FULL, &words)
+    });
+    let works = strings::text(language, strings::key::TERMINAL_ACTIVITY_WORKING);
+    let text = match (working, full) {
+        (false, None) => return None,
+        (true, None) => works.to_owned(),
+        (false, Some(full)) => full,
+        (true, Some(full)) => strings::format(
+            language,
+            strings::key::SESSIONS_WORKING_AND_FULL,
+            &[("working", works), ("full", &full)],
+        ),
+    };
     let (size, line) = STEP;
     let room = line + UNDER_STEPS;
     let top = height - room;
     let mark = Mark::Line {
-        text: strings::text(language, strings::key::TERMINAL_ACTIVITY_WORKING).to_owned(),
+        text,
         font: Font::sans(size, Font::REGULAR),
         color: Token::MutedForeground.into(),
         x: 0.0,
@@ -1551,7 +1573,7 @@ pub fn working_line(width: f64, height: f64, language: &str) -> ((Mark, Frame), 
         line_height: line,
         max_width: width,
     };
-    ((mark, frame(0.0, top, width, line)), room)
+    Some(((mark, frame(0.0, top, width, line)), room))
 }
 
 /// The one line that stands for `steps`: how many, and the last.

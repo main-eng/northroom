@@ -17,7 +17,7 @@ use super::gap::{self, Gap, Over, Settled};
 use super::layout::{
     attached_row, column, gap_line, latest_button, lay_out, tray, tray_agent_at, tray_lines,
 };
-use super::layout::{working_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
+use super::layout::{status_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
 use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
@@ -686,7 +686,10 @@ impl OnScreen {
         let language = interface_language();
         let reading = self.reading.clone();
         let reading = reading.as_ref().and_then(unless_read);
-        let line = working.then(|| working_line(across, height, language));
+        let full = reading
+            .as_ref()
+            .and_then(|reading| reading.log().context_full());
+        let line = status_line(across, height, (language, working, full));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.scrolls_in = height - under;
         if let Some(reading) = &reading {
@@ -1855,6 +1858,25 @@ mod tests {
         assert!(working.working.is_some());
         let (_, lower) = length(&working);
         assert!(lower > offset && lower < offset + 40.0, "{lower} {offset}");
+    }
+
+    #[test]
+    fn the_line_at_the_bottom_says_how_full_the_context_is_while_it_is_nearly_full() {
+        use crate::board::card::Mark;
+        let said = |working: bool, full: Option<u64>| {
+            let line = status_line(600.0, 300.0, ("en", working, full));
+            line.map(|((mark, _), _)| match mark {
+                Mark::Line { text, .. } => text,
+                other => panic!("a line: {other:?}"),
+            })
+        };
+        assert_eq!(said(false, None), None);
+        assert_eq!(said(true, None).as_deref(), Some("Working"));
+        assert_eq!(said(false, Some(86)).as_deref(), Some("Context 86% full"));
+        assert_eq!(
+            said(true, Some(91)).as_deref(),
+            Some("Working · Context 91% full")
+        );
     }
 
     #[test]

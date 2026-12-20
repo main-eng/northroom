@@ -357,6 +357,9 @@ pub struct Log {
     parted: bool,
     /// How full the agent's context was last said to be, of `bridged::FULL_TOLD`.
     full: u64,
+    /// How full of a hundred the agent's context is while that is at least the first of
+    /// `bridged::FULL_TOLD`, as last said: none under it, and none once the agent compacted it.
+    filled: Option<u64>,
     /// The id the agent gave what it is saying in its last part, when it gave one: words with
     /// another id are another message, a part of their own.
     saying: Option<String>,
@@ -365,6 +368,12 @@ pub struct Log {
 impl Log {
     pub fn parts(&self) -> &[Part] {
         &self.parts
+    }
+
+    /// How full of a hundred the agent's context is, while it is nearly full: from when it
+    /// passes the first of `bridged::FULL_TOLD` until it is under it again or compacted.
+    pub fn context_full(&self) -> Option<u64> {
+        self.filled
     }
 
     /// An empty log to follow this one, its changes counted on from this one's: who has taken

@@ -294,6 +294,7 @@
   "sessions_agent_file": "1 file changed",
   "sessions_agent_files": "{count} files changed",
   "sessions_agent_full": "Context {percent}% full",
+  "sessions_working_and_full": "{working} · {full}",
   "sessions_agent_more_line": "1 more line",
   "sessions_agent_more_lines": "{count} more lines",
   "sessions_agent_no": "No",
