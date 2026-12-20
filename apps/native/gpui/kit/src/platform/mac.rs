@@ -455,11 +455,13 @@ pub fn reduce_motion() -> bool {
 fn tell_application(command: objc2::runtime::Sel) {
     use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
-    // SAFETY: the application responds to both actions; called on the main thread.
+    // SAFETY: the application responds to both actions; called on the main thread. The action
+    // returns nothing, which `performSelector:withObject:` gives back as nil.
     unsafe {
         let application: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let nothing: *mut AnyObject = std::ptr::null_mut();
-        let _: () = msg_send![application, performSelector: command, withObject: nothing];
+        let _: *mut AnyObject =
+            msg_send![application, performSelector: command, withObject: nothing];
     }
 }
 

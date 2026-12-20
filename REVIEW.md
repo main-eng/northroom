@@ -38,9 +38,13 @@ CI's tests run in release, where these don't fail: run a new test once with a pl
 - Arithmetic that can overflow on a number from a file or a reference: a row, a column, a whole
   column's `usize::MAX`. Release wraps it and reads another cell (after 1.13.0: a chart read a
   whole column as no points). Check or saturate it.
-- A Core Foundation or Core Video pointer sent to an Objective-C method as an object
-  (`.cast::<AnyObject>()`): `objc2` checks a message's types in a debug build only. Give it a type
-  with the method's own encoding, as `SampleRef` does (after 1.13.0: a receipt's film).
+- An Objective-C message whose argument or result has a Rust type that encodes otherwise than
+  the method's: a Core Foundation, Core Graphics or Core Video pointer sent as an object
+  (`.cast::<AnyObject>()`) or as `*const c_void` (a `CGColorRef` is `^{CGColor=}`), bytes as
+  `*const u8` where the method takes `const void *`, `()` for a method that returns an object.
+  `objc2` checks a message's types in a debug build only. Give a pointer a type with the method's
+  own encoding, as `SampleRef` and kit's `CGColor` do (after 1.13.0: a receipt's film; every
+  hosted view, the menu bar icon and the About panel).
 
 ### Windows and Linux
 

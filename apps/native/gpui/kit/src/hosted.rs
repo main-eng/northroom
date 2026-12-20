@@ -299,6 +299,19 @@ mod mac {
 
     type CFTypeRef = *const c_void;
 
+    /// Opaque Core Graphics colour, used only behind a pointer.
+    #[repr(C)]
+    struct CGColor {
+        _opaque: [u8; 0],
+    }
+
+    // SAFETY: a `CGColorRef` is a pointer to the opaque `struct CGColor`, which is how
+    // `-[CALayer setBackgroundColor:]` takes it; a debug build's `objc2` checks that it is sent so.
+    unsafe impl objc2::encode::RefEncode for CGColor {
+        const ENCODING_REF: objc2::encode::Encoding =
+            objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("CGColor", &[]));
+    }
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
         fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> CFTypeRef;
@@ -311,6 +324,19 @@ mod mac {
 
     #[link(name = "QuartzCore", kind = "framework")]
     unsafe extern "C" {}
+
+    /// Fills `layer` with `rgb` (sRGB), opaque.
+    ///
+    /// # Safety
+    /// `layer` must be a live `CALayer`.
+    unsafe fn fill(layer: Id, rgb: [f64; 3]) {
+        // SAFETY: a live layer, which retains the colour; the colour is released after.
+        unsafe {
+            let colour = CGColorCreateSRGB(rgb[0], rgb[1], rgb[2], 1.0);
+            let _: () = msg_send![layer, setBackgroundColor: colour.cast::<CGColor>()];
+            CFRelease(colour);
+        }
+    }
 
     /// GPUI's view in `window`, whose superview is the content view.
     fn gpui_view(window: &Window) -> Id {
@@ -403,19 +429,12 @@ mod mac {
             }
             backing.colour = Some(colour);
             let view = backing.view;
+            let rgb = [colour.r, colour.g, colour.b].map(f64::from);
             at_once(|| {
-                // SAFETY: a view retained here, on the main thread; the colour is released after
-                // it is set.
+                // SAFETY: a view retained here, which has a layer, on the main thread.
                 unsafe {
                     let layer: Id = msg_send![view, layer];
-                    let ground = CGColorCreateSRGB(
-                        f64::from(colour.r),
-                        f64::from(colour.g),
-                        f64::from(colour.b),
-                        1.0,
-                    );
-                    let _: () = msg_send![layer, setBackgroundColor: ground];
-                    CFRelease(ground);
+                    fill(layer, rgb);
                 }
             });
         });
@@ -461,9 +480,7 @@ mod mac {
             unsafe {
                 let layer: Id = msg_send![class!(CAMetalLayer), new];
                 let _: () = msg_send![layer, setOpaque: Bool::YES];
-                let ground = CGColorCreateSRGB(rgb[0], rgb[1], rgb[2], 1.0);
-                let _: () = msg_send![layer, setBackgroundColor: ground];
-                CFRelease(ground);
+                fill(layer, rgb);
                 let _: () = msg_send![layer, setContentsScale: f64::from(window.scale_factor())];
                 let view: Id = msg_send![class!(NSView), alloc];
                 let view: Id = msg_send![view, initWithFrame: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }];
@@ -495,9 +512,7 @@ mod mac {
                 let view: Id = msg_send![view, initWithFrame: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }];
                 let _: () = msg_send![view, setWantsLayer: Bool::YES];
                 let layer: Id = msg_send![view, layer];
-                let ground = CGColorCreateSRGB(rgb[0], rgb[1], rgb[2], 1.0);
-                let _: () = msg_send![layer, setBackgroundColor: ground];
-                CFRelease(ground);
+                fill(layer, rgb);
                 Self::put_below(view, above);
                 Self {
                     view,
@@ -664,6 +679,40 @@ mod mac {
                     frames: 0,
                 })
             });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{CFTypeRef, CGColor, Id, fill};
+        use objc2::{class, msg_send};
+
+        #[link(name = "CoreGraphics", kind = "framework")]
+        unsafe extern "C" {
+            fn CGColorGetNumberOfComponents(colour: CFTypeRef) -> usize;
+            fn CGColorGetComponents(colour: CFTypeRef) -> *const f64;
+        }
+
+        /// A plain view's layer and a film's Metal layer each hold the colour they are filled
+        /// with. A layer takes a Core Graphics colour, not an object: a debug build's `objc2`
+        /// stops a colour sent as anything else.
+        #[test]
+        fn a_layer_holds_the_colour_it_is_filled_with() {
+            for kind in [class!(CALayer), class!(CAMetalLayer)] {
+                // SAFETY: a new layer, released here; its colour is read while it holds it.
+                let components = unsafe {
+                    let layer: Id = msg_send![kind, new];
+                    fill(layer, [0.25, 0.5, 0.75]);
+                    let colour: *const CGColor = msg_send![layer, backgroundColor];
+                    let count = CGColorGetNumberOfComponents(colour.cast());
+                    let components =
+                        std::slice::from_raw_parts(CGColorGetComponents(colour.cast()), count)
+                            .to_vec();
+                    let _: () = msg_send![layer, release];
+                    components
+                };
+                assert_eq!(components, [0.25, 0.5, 0.75, 1.0], "{kind:?}");
+            }
         }
     }
 }
