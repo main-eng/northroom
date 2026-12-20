@@ -134,7 +134,21 @@ fn svg_files(folder: &Path) -> impl Iterator<Item = (String, PathBuf)> {
 /// The SVG at `path`, when it is a plain file, small enough, says it is one, and draws from
 /// nothing but itself.
 fn svg_text(path: &Path) -> Option<Arc<str>> {
-    let text = String::from_utf8(super::file_at_most(path, MOST_BYTES)?).ok()?;
+    svg_at_most(path, MOST_BYTES)
+}
+
+/// A skin's picture drawn as an SVG (a scene in vectors, drawn at the window's size), held to the
+/// same rules as its glyphs: a plain file of at most `SCENE_BYTES`, an SVG that draws from nothing
+/// but itself.
+pub fn scene_svg(path: &Path) -> Option<Arc<str>> {
+    svg_at_most(path, SCENE_BYTES)
+}
+
+/// A scene in vectors larger than this is left out: a painted one comes as a picture file.
+const SCENE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn svg_at_most(path: &Path, most: u64) -> Option<Arc<str>> {
+    let text = String::from_utf8(super::file_at_most(path, most)?).ok()?;
     let head = &text[..text.floor_char_boundary(SVG_WITHIN)];
     (head.contains("<svg") && !reaches_outside(&text)).then(|| Arc::from(text))
 }
@@ -272,6 +286,31 @@ mod tests {
         assert!(frames("needs-you").is_empty(), "a prefixed image");
         assert!(frames("idle").is_empty(), "an entity");
         assert_eq!(finished.len(), 1);
+    }
+
+    #[test]
+    fn a_scene_in_vectors_is_held_to_the_glyphs_rules_with_room_for_more() {
+        let folder = tempfile::tempdir().expect("folder");
+        let open = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 900 600\">";
+        // Larger than a glyph may be, as a scene is.
+        let large = format!(
+            "{open}{}</svg>",
+            "<path d=\"M0 0h900v600z\"/>".repeat(12_000)
+        );
+        let scene = folder.path().join("night.svg");
+        std::fs::write(&scene, &large).expect("scene");
+        assert!(large.len() as u64 > MOST_BYTES);
+        assert_eq!(scene_svg(&scene).as_deref(), Some(large.as_str()));
+        let reaching = folder.path().join("reaching.svg");
+        std::fs::write(
+            &reaching,
+            format!("{open}<image href=\"/dev/zero\"/></svg>"),
+        )
+        .expect("scene");
+        assert_eq!(scene_svg(&reaching), None);
+        let painted = folder.path().join("painted.png");
+        std::fs::write(&painted, b"\x89PNG").expect("picture");
+        assert_eq!(scene_svg(&painted), None);
     }
 
     #[cfg(unix)]

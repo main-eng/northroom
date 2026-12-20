@@ -230,7 +230,7 @@ pub unsafe extern "C" fn nr_settings_act(
 }
 
 /// The picture of the skin in use, which the shell reads (`nr_skin_picture_read`) and draws
-/// blurred behind the window; empty for none.
+/// behind the window; empty for none.
 #[no_mangle]
 pub extern "C" fn nr_skin_picture() -> crate::ffi::NrText {
     crate::ffi::lend(
@@ -240,9 +240,27 @@ pub extern "C" fn nr_skin_picture() -> crate::ffi::NrText {
     )
 }
 
-/// The shell read the picture at `path`: `width` × `height` pixels of blue, green, red and alpha
-/// at `bgra`. The core takes its colours and the spot text is worst over (`skin::picture`), and
-/// applies the theme again. Returns whether the theme changed, in which case every view redraws.
+/// The material the skin in use lays on `surface` (`skin::Surface::name`), which the shell reads
+/// (`nr_skin_picture_read`) and tiles under the surface's colour; empty for none.
+///
+/// # Safety
+/// `surface` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_material(surface: *const c_char) -> crate::ffi::NrText {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let surface = unsafe { text_of(surface) };
+    crate::ffi::lend(
+        crate::skin::Surface::named(&surface)
+            .and_then(crate::skin::shown_material)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+/// The shell read the skin's picture, or one of its materials, at `path`: `width` × `height`
+/// pixels of blue, green, red and alpha at `bgra`. The core takes its colours and the spot text is
+/// worst over (`skin::picture`), and applies the theme again. Returns whether the theme changed,
+/// in which case every view redraws.
 ///
 /// # Safety
 /// `path` is NUL-terminated and `bgra` points to `length` bytes.

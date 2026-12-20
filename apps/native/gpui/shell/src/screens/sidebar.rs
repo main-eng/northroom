@@ -421,12 +421,29 @@ impl Screen for Sidebar {
 
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (placing, listening) = (cx.entity(), cx.entity());
+        let (placing, listening, grounding) = (cx.entity(), cx.entity(), cx.entity());
         div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
+            // The skin's material under the rows, and as much of the sidebar's colour over it as
+            // they need (ADR-0027).
+            .child(
+                canvas(
+                    move |_, _, cx| grounding.read(cx).frame,
+                    |_, frame, window, _| {
+                        kit::materials::lay(window, northroom_core::skin::Surface::Sidebar, frame);
+                        kit::draw::fill(
+                            window,
+                            frame,
+                            kit::theme::color(kit::theme::Token::Sidebar),
+                        );
+                    },
+                )
+                .absolute()
+                .size_full(),
+            )
             .child(self.tree.clone())
             .child(self.sessions.clone())
             .child(

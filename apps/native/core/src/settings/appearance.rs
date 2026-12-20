@@ -489,7 +489,7 @@ impl Settings {
             return;
         };
         self.apply_skin(&chosen, unsettled);
-        self.awaiting_picture = chosen.picture().is_some();
+        self.awaiting_picture = chosen.has_picture();
     }
 
     /// Shows a check's theme (`dark` or light) as selected; `None` shows the saved one.
@@ -586,14 +586,17 @@ impl Settings {
     /// Gives `chosen`'s colours to each theme `takes` says. Whether its picture is still to be
     /// read, so its colours may change once it is.
     fn apply_skin(&mut self, chosen: &Skin, takes: impl Fn(&ThemeChoice) -> bool) -> bool {
-        let reading = chosen.picture().and_then(|path| skin::reading(&path));
+        let mut awaiting = false;
         for mode in [Mode::Light, Mode::Dark] {
+            let picture = chosen.picture(mode);
+            let reading = picture.as_deref().and_then(skin::reading);
+            awaiting |= picture.is_some() && reading.is_none();
             if takes(self.theme_of(mode)) {
                 let palette = reading.as_ref().map(|reading| reading.palette(mode));
                 self.theme_mut(mode).apply_skin(chosen, mode, palette);
             }
         }
-        chosen.picture().is_some() && reading.is_none()
+        awaiting
     }
 
     /// The picture at `path` has been read: the skin waiting for it takes its colours. Whether
@@ -602,7 +605,10 @@ impl Settings {
         let Some(chosen) = self.folder_skin().filter(|_| self.awaiting_picture) else {
             return false;
         };
-        if chosen.picture().as_deref() != Some(path) {
+        let named = [Mode::Light, Mode::Dark]
+            .into_iter()
+            .any(|mode| chosen.picture(mode).as_deref() == Some(path));
+        if !named {
             return false;
         }
         // A theme whose colours the person made their own keeps them.
@@ -610,10 +616,24 @@ impl Settings {
         true
     }
 
+    /// Where the words on each of the skin's materials read worst in `mode`, for each one that
+    /// has been read (`theme::Theme::over_materials`).
+    pub fn materials(&self, mode: Mode) -> crate::theme::Materials {
+        let chosen = self.folder_skin();
+        let worst = |surface: skin::Surface| {
+            let path = chosen.as_ref()?.material(mode, surface)?;
+            Some(skin::reading(&path)?.worst(mode))
+        };
+        crate::theme::Materials {
+            title_bar: worst(skin::Surface::TitleBar),
+            sidebar: worst(skin::Surface::Sidebar),
+        }
+    }
+
     /// The picture behind the window and how much of it shows, once it has been read.
     pub fn backdrop(&self, mode: Mode) -> Option<Backdrop> {
         let chosen = self.folder_skin()?;
-        let reading = skin::reading(&chosen.picture()?)?;
+        let reading = skin::reading(&chosen.picture(mode)?)?;
         Some(Backdrop {
             worst: reading.worst(mode),
             strength: self.picture.unwrap_or_else(|| chosen.strength()),
@@ -668,10 +688,7 @@ impl Settings {
         theme
             .rows
             .push(Row::new("").with(self.skins_control(language)));
-        if let Some(chosen) = self
-            .folder_skin()
-            .filter(|chosen| chosen.picture().is_some())
-        {
+        if let Some(chosen) = self.folder_skin().filter(Skin::has_picture) {
             theme.rows.push(
                 Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
                     action: PICTURE_ACTION.to_owned(),
@@ -901,7 +918,7 @@ fn tile(each: &Skin, mode: Mode) -> SkinTile {
     if each.folder.is_none() {
         theme.apply_preset(&each.id, mode);
     } else {
-        let reading = each.picture().and_then(|path| skin::reading(&path));
+        let reading = each.picture(mode).and_then(|path| skin::reading(&path));
         theme.apply_skin(
             each,
             mode,
@@ -926,7 +943,7 @@ fn tile(each: &Skin, mode: Mode) -> SkinTile {
         accent: hex(|t| t.primary, &theme.accent_color),
         needs_you: hex(|t| t.statuses.needs_you, &theme.foreground),
         picture: each
-            .picture()
+            .picture(mode)
             .map(|path| path.to_string_lossy().into_owned()),
     }
 }
@@ -1786,7 +1803,7 @@ mod tests {
         assert_eq!(settings.dark.accent_color, "#3EE6FF");
         assert_eq!(settings.dark.preset, "neon-rain");
         let chosen = settings.folder_skin().expect("its folder");
-        assert!(chosen.picture().is_some_and(|path| path.exists()));
+        assert!(chosen.picture(Mode::Dark).is_some_and(|path| path.exists()));
         assert_eq!(
             Settings::open(&folder.path().join("settings.json")).skin,
             "",

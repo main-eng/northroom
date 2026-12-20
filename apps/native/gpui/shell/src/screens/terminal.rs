@@ -247,6 +247,15 @@ impl Terminal {
         let cell = self.cell(window);
         // SAFETY: the core lends `count` pieces until its next `nr_terminal_frame`.
         let pieces = unsafe { std::slice::from_raw_parts(lent.pieces, lent.count) };
+        // Below its last line the skin's picture shows (ADR-0027).
+        let ends = px(drawn_to(pieces, window.scale_factor()));
+        kit::backdrop::open(
+            window,
+            Bounds::from_corners(
+                point(bounds.origin.x, bounds.origin.y + ends),
+                bounds.bottom_right(),
+            ),
+        );
         let text = kit::core::text(&lent.text);
         let placed = Placed {
             origin: bounds.origin,
@@ -1124,6 +1133,15 @@ extern "C" fn frame_changed() {
 
 /// Where a frame's pieces land: the view's origin in the window, and the core's pixels per
 /// point.
+/// How far below the grid's top, in points at `scale` pixels to a point, its last text or fill
+/// ends: nothing of the frame is drawn under it.
+fn drawn_to(pieces: &[NrTerminalPiece], scale: f32) -> f32 {
+    pieces
+        .iter()
+        .map(|piece| (piece.y + piece.height) / scale)
+        .fold(0.0, f32::max)
+}
+
 struct Placed {
     origin: Point<Pixels>,
     scale: f32,
@@ -1700,4 +1718,43 @@ fn typing(_: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answe
         window.dispatch_keystroke(keystroke, cx);
     }
     Answer::Done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece(kind: NrTerminalPieceKind, y: f32, height: f32) -> NrTerminalPiece {
+        NrTerminalPiece {
+            kind,
+            x: 0.0,
+            y,
+            width: 10.0,
+            height,
+            color: NrColor {
+                red: 0.0,
+                green: 0.0,
+                blue: 0.0,
+                alpha: 1.0,
+            },
+            cells: 1,
+            text_from: 0,
+            text_length: 0,
+            bold: false,
+            italic: false,
+        }
+    }
+
+    #[test]
+    fn the_picture_shows_from_where_the_last_line_or_fill_ends() {
+        let pieces = [
+            piece(NrTerminalPieceKind::Text, 0.0, 34.0),
+            // The cursor's block, a line further down, ends lowest.
+            piece(NrTerminalPieceKind::Fill, 34.0, 34.0),
+            piece(NrTerminalPieceKind::Text, 34.0, 30.0),
+        ];
+        assert_eq!(drawn_to(&pieces, 2.0), 34.0);
+        // A frame with nothing drawn shows the picture from the top.
+        assert_eq!(drawn_to(&[], 2.0), 0.0);
+    }
 }

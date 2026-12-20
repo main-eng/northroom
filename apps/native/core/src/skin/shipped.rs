@@ -123,7 +123,7 @@ mod tests {
         let dusk = skin(skins.path(), "sakura-dusk").expect("Sakura Dusk");
         assert_eq!(dusk.id, "sakura-dusk");
         assert_eq!(dusk.name, "Sakura Dusk");
-        let picture = dusk.picture().expect("its picture");
+        let picture = dusk.picture(crate::theme::Mode::Dark).expect("its picture");
         assert!(picture.starts_with(skins.path().join(FOLDER)));
         assert!(std::fs::metadata(&picture).expect("written").len() > 10_000);
         assert_eq!(dusk.colors(crate::theme::Mode::Dark).accent, "#FF8FB1");
@@ -139,7 +139,11 @@ mod tests {
         assert!(skin(skins.path(), "no-such-skin").is_none());
         for id in ids() {
             let each = skin(skins.path(), id).expect("each shipped skin");
-            assert!(each.picture().is_some_and(|path| path.exists()), "{id}");
+            assert!(
+                each.picture(crate::theme::Mode::Dark)
+                    .is_some_and(|path| path.exists()),
+                "{id}"
+            );
             assert!(!super::super::art::STATES.is_empty());
         }
     }

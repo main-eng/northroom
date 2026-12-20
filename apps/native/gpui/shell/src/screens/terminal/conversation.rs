@@ -483,6 +483,16 @@ impl Shown {
         self.take_draft(number, cx);
         self.room = bounds;
         kit::draw::fill(window, screen, color(Token::Sheet));
+        // Below what was said, down to the working line or the message box, the skin's picture
+        // shows (ADR-0027).
+        let said = (shown.length - shown.offset).clamp(0.0, shown.view) as f32;
+        kit::backdrop::open(
+            window,
+            Bounds::from_corners(
+                bounds.origin + point(px(0.0), px(said)),
+                bounds.origin + point(bounds.size.width, px(shown.view as f32)),
+            ),
+        );
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for part in &shown.parts {

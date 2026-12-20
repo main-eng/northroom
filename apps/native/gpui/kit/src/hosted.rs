@@ -68,7 +68,7 @@ pub fn over_used(point: gpui::Point<Pixels>) -> bool {
 }
 
 /// `area` minus every hole cut this frame, as rectangles.
-fn around(area: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+pub(crate) fn around(area: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
     HOLES.with(|holes| {
         holes.borrow().iter().fold(vec![area], |parts, hole| {
             parts
@@ -129,7 +129,7 @@ pub fn ground(token: crate::theme::Token) -> impl IntoElement {
             }
         },
         move |bounds, _, window, _| {
-            if let Some(picture) = crate::backdrop::picture(window) {
+            if let Some(picture) = crate::backdrop::picture(window, bounds) {
                 paint_picture(window, bounds, &picture);
             }
             paint_around(window, bounds, crate::theme::color(token));

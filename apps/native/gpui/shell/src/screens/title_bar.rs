@@ -475,6 +475,7 @@ fn paint(
     pointer: Option<Point<Pixels>>,
 ) -> Laid {
     let place = Placed { frame, pointer };
+    kit::materials::lay(window, northroom_core::skin::Surface::TitleBar, frame);
     fill(window, frame, color(Token::TitleBar));
     let measured = &read.measured;
     // The pointer in the core's bar coordinates; the tab under it shows its close button.

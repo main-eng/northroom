@@ -109,7 +109,7 @@ mod tests {
             described: Described {
                 fonts: Fonts {
                     interface: interface.to_owned(),
-                    code: String::new(),
+                    ..Fonts::default()
                 },
                 ..Described::default()
             },

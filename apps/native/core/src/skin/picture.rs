@@ -1,6 +1,6 @@
 //! What a skin's picture gives the theme (ADR-0027): a palette for each mode, taken from the
 //! picture's own colours as Android's Material You and pywal take them, and for each mode the
-//! spot text is worst over once the picture is blurred behind the window. The shell decodes the
+//! spot text is worst over, since the picture shows sharp behind the window. The shell decodes the
 //! picture with the system's codecs (ADR-0004) and hands its pixels here.
 
 use crate::theme::{
@@ -52,13 +52,14 @@ impl Reading {
 
 /// The palette is read from the picture shrunk to this many cells a side.
 const SAMPLE: usize = 48;
-/// The worst spot is looked for in the picture shrunk to about the blur the window gives it:
-/// a cell is some 50 points of a 1,280-point window.
-const BLURRED_COLUMNS: usize = 24;
-const BLURRED_ROWS: usize = 15;
-/// For dark-theme text the worst spot is the picture's brightest tenth, for light-theme text
-/// its darkest tenth: a peak alone (a sun) would hide nearly all of the picture.
-const WORST_SHARE: f64 = 0.9;
+/// The worst spot is looked for in the picture shrunk to cells about a word's size: some 16
+/// points of a 1,280-point window, since the picture shows sharp and text may sit over any of it.
+const SPOT_COLUMNS: usize = 80;
+const SPOT_ROWS: usize = 50;
+/// For dark-theme text the worst spot is the picture's brightest fiftieth, for light-theme text
+/// its darkest: a peak alone (a star, a sun) would hide the picture behind every line, and the
+/// veil is that thick only where text is (`theme::Veil`).
+const WORST_SHARE: f64 = 0.98;
 const HUE_BINS: usize = 36;
 /// A hue weighs by its chroma squared, so a small vivid patch outweighs a wide dull one, as
 /// Material You scores a picture's colours, and most near this lightness, where colour reads
@@ -81,12 +82,12 @@ pub fn read(pixels: &Pixels) -> Option<Reading> {
         return None;
     }
     let hues = Hues::of(&shrink(pixels, SAMPLE, SAMPLE));
-    let blurred = shrink(pixels, BLURRED_COLUMNS, BLURRED_ROWS);
+    let spots = shrink(pixels, SPOT_COLUMNS, SPOT_ROWS);
     Some(Reading {
         light: hues.palette(Mode::Light),
         dark: hues.palette(Mode::Dark),
-        worst_light: worst(&blurred, Mode::Light),
-        worst_dark: worst(&blurred, Mode::Dark),
+        worst_light: worst(&spots, Mode::Light),
+        worst_dark: worst(&spots, Mode::Dark),
     })
 }
 
@@ -315,8 +316,8 @@ mod tests {
     }
 
     #[test]
-    fn the_worst_spot_is_a_bright_tenth_for_dark_text_and_a_dark_tenth_for_light() {
-        // Left fifth white, the rest mid grey, a single black pixel that a blur would lose.
+    fn the_worst_spot_is_a_bright_fiftieth_for_dark_text_and_a_dark_fiftieth_for_light() {
+        // Left fifth white, the rest mid grey, a single black pixel: a peak alone sets no veil.
         let bgra = picture(100, 50, |x, y| match (x, y) {
             (99, 49) => [0, 0, 0],
             (0..=19, _) => [255, 255, 255],

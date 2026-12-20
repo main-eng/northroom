@@ -193,8 +193,7 @@ pub enum TerminalColors {
 }
 
 /// A picture behind the window as the theme needs it: the colour of the spot text is worst
-/// over once the picture is blurred, and how much of the picture the person asks to show,
-/// 0 to 100.
+/// over, and how much of the picture the person asks to show, 0 to 100.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backdrop {
     pub worst: [u8; 3],
@@ -400,6 +399,9 @@ pub struct Theme {
     pub statuses: Statuses,
     /// How the ground lies over the skin's picture, when there is one.
     pub veil: Option<Veil>,
+    /// How the title bar's and the sidebar's colours lie over the skin's materials, when it lays
+    /// them (`Theme::over_materials`).
+    pub laid: Laid,
     /// The terminal's sixteen named colours as sRGB bytes; `None` for xterm's.
     pub terminal: Option<[[u8; 3]; 16]>,
     /// True when a contrast floor moved a value away from the request.
@@ -451,20 +453,27 @@ pub enum Token {
     /// A line a change adds, as `Destructive` marks one it takes away.
     Added,
     /// The window's ground under everything: the page colour, or a veil of it over the skin's
-    /// picture.
+    /// picture, thick enough for text to read over any of it.
     Ground,
+    /// The veil where a view has drawn no text, so the skin's picture shows there as much as the
+    /// person asks: the page colour at that opacity (`kit::backdrop::open`).
+    Scene,
     /// The ground an open file or a session lays over the window's in the page colour: the page
     /// colour, or nothing over a picture, whose veil the window's ground already is.
     Sheet,
     /// The same in the panel colour.
     PanelSheet,
-    /// The title bar's ground: the frame colour, or a light veil of it over a picture.
+    /// The title bar's ground: the frame colour, or a light veil of it over a picture, or as much
+    /// of it over the skin's material as its words need.
     TitleBar,
+    /// The sidebar's own ground: nothing, so the window's shows, or as much of the panel colour
+    /// over the skin's material as its words need.
+    Sidebar,
     Border,
 }
 
 impl Token {
-    pub const ALL: [Token; 38] = [
+    pub const ALL: [Token; 40] = [
         Token::Paper,
         Token::Ink,
         Token::OnAccent,
@@ -499,9 +508,11 @@ impl Token {
         Token::StatusIdle,
         Token::Added,
         Token::Ground,
+        Token::Scene,
         Token::Sheet,
         Token::PanelSheet,
         Token::TitleBar,
+        Token::Sidebar,
         Token::Border,
     ];
 
@@ -541,9 +552,11 @@ impl Token {
             Token::StatusIdle => "status-idle",
             Token::Added => "added",
             Token::Ground => "ground",
+            Token::Scene => "scene",
             Token::Sheet => "sheet",
             Token::PanelSheet => "panel-sheet",
             Token::TitleBar => "title-bar",
+            Token::Sidebar => "sidebar",
             Token::Border => "border",
         }
     }
@@ -720,6 +733,7 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         destructive: destructive(mode),
         statuses,
         veil,
+        laid: Laid::default(),
         terminal: match appearance.terminal {
             TerminalColors::Xterm => None,
             TerminalColors::Named(colours) => Some(colours),
@@ -768,12 +782,14 @@ const VEIL_STEPS: u32 = 100;
 /// The title bar's own ground over the veil, so the tabs read a shade apart from what they show.
 const TITLE_BAR_VEIL: f64 = 0.35;
 
-/// The ground over a skin's picture: how opaque it is, and the colour it makes where the
-/// picture is worst for text.
+/// The ground over a skin's picture: how opaque it is where text may be, the colour it makes
+/// there where the picture is worst for text, and how opaque it is where a view has drawn no
+/// text, which lets the picture show as much as the person asks (`Token::Scene`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Veil {
     pub alpha: f64,
     pub ground: Oklch,
+    pub scene: f64,
 }
 
 impl Veil {
@@ -792,11 +808,13 @@ impl Veil {
             .map(|alpha| Self {
                 alpha,
                 ground: veiled(background, picture.worst, alpha),
+                scene: wanted,
             })
             .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
             .unwrap_or(Self {
                 alpha: 1.0,
                 ground: background,
+                scene: wanted,
             })
     }
 }
@@ -953,7 +971,60 @@ fn destructive(mode: Mode) -> Oklch {
     }
 }
 
+/// How opaque the title bar's and the sidebar's colours lie over the skin's materials; `None` for
+/// a surface without one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Laid {
+    pub title_bar: Option<f64>,
+    pub sidebar: Option<f64>,
+}
+
+/// The spot of each material a skin lays, as sRGB, where the surface's words read worst
+/// (`skin::picture::Reading::worst`); `None` for a surface without one, or one not read yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Materials {
+    pub title_bar: Option<[u8; 3]>,
+    pub sidebar: Option<[u8; 3]>,
+}
+
 impl Theme {
+    /// The theme with the skin's `materials` under the title bar and the sidebar: each surface's
+    /// colour over its material as thinly as its text, muted text and state marks still read at
+    /// their floors over the material's worst spot. The text keeps its colours; the veil does the
+    /// work.
+    pub fn over_materials(mut self, materials: &Materials) -> Self {
+        self.laid = Laid {
+            title_bar: materials
+                .title_bar
+                .map(|worst| self.veil_reading_over(self.surface_raised, worst)),
+            sidebar: materials
+                .sidebar
+                .map(|worst| self.veil_reading_over(self.surface, worst)),
+        };
+        self
+    }
+
+    /// The least opacity of `color` over `under` at which this theme's text, muted text and
+    /// state colours reach their floors.
+    fn veil_reading_over(&self, color: Oklch, under: [u8; 3]) -> f64 {
+        let reads = |ground: Oklch| {
+            contrast_ratio(self.foreground, ground) >= FOREGROUND_MINIMUM_RATIO
+                && contrast_ratio(self.muted_foreground, ground) >= MUTED_FOREGROUND_MINIMUM_RATIO
+                && [
+                    self.statuses.needs_you,
+                    self.statuses.finished,
+                    self.statuses.working,
+                    self.statuses.idle,
+                ]
+                .into_iter()
+                .all(|state| contrast_ratio(state, ground) >= STATUS_MINIMUM_RATIO)
+        };
+        (0..=VEIL_STEPS)
+            .map(|step| f64::from(step) / f64::from(VEIL_STEPS))
+            .find(|alpha| reads(veiled(color, under, *alpha)))
+            .unwrap_or(1.0)
+    }
+
     /// `color`, opaque, or at the opacity `alpha` gives over the skin's picture.
     fn over_picture(&self, color: Oklch, alpha: impl Fn(&Veil) -> f64) -> (Oklch, f64) {
         (color, self.veil.as_ref().map_or(1.0, alpha))
@@ -994,9 +1065,14 @@ impl Theme {
             Token::StatusIdle => opaque(self.statuses.idle),
             Token::Added => opaque(ADDED),
             Token::Ground => self.over_picture(self.background, |veil| veil.alpha),
+            Token::Scene => self.over_picture(self.background, |veil| veil.scene),
             Token::Sheet => self.over_picture(self.background, |_| 0.0),
             Token::PanelSheet => self.over_picture(self.surface, |_| 0.0),
-            Token::TitleBar => self.over_picture(self.surface_raised, |_| TITLE_BAR_VEIL),
+            Token::TitleBar => match self.laid.title_bar {
+                Some(alpha) => (self.surface_raised, alpha),
+                None => self.over_picture(self.surface_raised, |_| TITLE_BAR_VEIL),
+            },
+            Token::Sidebar => (self.surface, self.laid.sidebar.unwrap_or(0.0)),
             Token::Border => (self.foreground, BORDER_ALPHA),
         }
     }
@@ -1232,6 +1308,47 @@ mod token_tests {
         // The light theme's text darkens: a dark spot is what holds its veil.
         let light = over([20, 20, 20], 45.0, Mode::Light);
         assert!(light.veil.expect("a veil").alpha > 0.55);
+    }
+
+    #[test]
+    fn where_no_text_is_the_picture_shows_as_much_as_asked_whatever_text_needs() {
+        // A bright sun behind dark-theme text: text's veil thickens, the scene's does not.
+        let bright = over([255, 230, 160], 80.0, Mode::Dark);
+        let veil = bright.veil.expect("a veil");
+        assert!(veil.alpha > 0.2);
+        assert!((veil.scene - 0.2).abs() < 1e-9);
+        assert_eq!(bright.token(Token::Scene), (bright.background, veil.scene));
+        assert_eq!(Token::named("scene"), Some(Token::Scene));
+        // Asked to show none, the scene is as opaque as the ground.
+        let hidden = over([255, 230, 160], 0.0, Mode::Dark);
+        assert_eq!(hidden.token(Token::Scene).1, 1.0);
+    }
+
+    #[test]
+    fn a_material_shows_as_much_as_the_theme_s_words_let_it() {
+        let theme = derive(&Appearance::shipped(Mode::Dark), Mode::Dark).expect("shipped");
+        assert_eq!(theme.token(Token::Sidebar).1, 0.0, "no material, no ground");
+        let frame = theme.token(Token::TitleBar);
+        // Dark oak under dark-theme text needs little of the panel colour; bright stone more.
+        let laid = theme.clone().over_materials(&super::Materials {
+            title_bar: Some([200, 190, 170]),
+            sidebar: Some([52, 35, 26]),
+        });
+        let (oak, stone) = (laid.token(Token::Sidebar).1, laid.token(Token::TitleBar).1);
+        assert!(oak < stone, "{oak} {stone}");
+        assert!(oak < 0.5, "{oak}");
+        for (alpha, color, under) in [
+            (oak, laid.surface, [52, 35, 26]),
+            (stone, laid.surface_raised, [200, 190, 170]),
+        ] {
+            let ground = super::veiled(color, under, alpha);
+            assert!(contrast_ratio(laid.foreground, ground) >= 7.0 - 0.01);
+            assert!(contrast_ratio(laid.muted_foreground, ground) >= 4.5 - 0.01);
+            assert!(contrast_ratio(laid.statuses.needs_you, ground) >= 3.0 - 0.01);
+        }
+        // The text keeps its colours.
+        assert_eq!(laid.foreground, theme.foreground);
+        assert_ne!(laid.token(Token::TitleBar), frame);
     }
 
     #[test]

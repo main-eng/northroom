@@ -55,7 +55,8 @@ pub(crate) fn file_at_most(path: &Path, most: u64) -> Option<Vec<u8>> {
 }
 
 /// One mode's colours as a skin names them, each `#RRGGBB`; empty ones are left to the picture
-/// and to Northroom.
+/// and to Northroom. What it draws in that mode, when it differs from what the skin draws in
+/// both (`Drawn`), is named here too.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Colors {
@@ -81,6 +82,125 @@ pub struct Colors {
     /// give them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terminal: Vec<String>,
+    /// What this mode draws in place of what the skin draws in both: a night scene, oak for a
+    /// sidebar that is parchment by day.
+    #[serde(flatten)]
+    pub drawn: Drawn,
+}
+
+/// What a skin draws besides its colours, each a file in its folder: its picture, the materials
+/// of the title bar and the sidebar, and its frames. Named at the top of `skin.json` for both
+/// modes; a mode names its own (`Colors::drawn`) to differ.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Drawn {
+    /// A picture file, or a scene in vectors (`.svg`, `art::scene_svg`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
+    #[serde(skip_serializing_if = "Surfaces::is_empty")]
+    pub materials: Surfaces,
+    #[serde(skip_serializing_if = "Frames::is_empty")]
+    pub frames: Frames,
+}
+
+/// A file for each surface a skin may lay a material on: tiled under the surface's words, under
+/// as much of its colour as text needs to read (`theme::Veil`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Surfaces {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title_bar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sidebar: String,
+}
+
+impl Surfaces {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A skin's frames, each an SVG drawn where nothing else is, in the room each part already has
+/// (`frame`): along the title bar's foot, down the sidebar's edge, on the line above the sessions
+/// list, and in each corner of what shows beside the sidebar.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Frames {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title_bar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sidebar: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub divider: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub corner: String,
+}
+
+impl Frames {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A surface a skin may lay a material on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Surface {
+    TitleBar,
+    Sidebar,
+}
+
+impl Surface {
+    pub const ALL: [Surface; 2] = [Surface::TitleBar, Surface::Sidebar];
+
+    /// The surface as the shell names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Surface::TitleBar => "title-bar",
+            Surface::Sidebar => "sidebar",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Surface> {
+        Self::ALL.into_iter().find(|surface| surface.name() == name)
+    }
+
+    fn of(self, surfaces: &Surfaces) -> &String {
+        match self {
+            Surface::TitleBar => &surfaces.title_bar,
+            Surface::Sidebar => &surfaces.sidebar,
+        }
+    }
+}
+
+/// Where a skin's frame is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Frame {
+    /// Along the title bar's foot, repeated across.
+    TitleBar,
+    /// Down the sidebar's right edge, repeated down.
+    Sidebar,
+    /// Centred on the line above the sessions list.
+    Divider,
+    /// In the top left corner of what shows beside the sidebar, and turned into the others.
+    Corner,
+}
+
+impl Frame {
+    pub const ALL: [Frame; 4] = [
+        Frame::TitleBar,
+        Frame::Sidebar,
+        Frame::Divider,
+        Frame::Corner,
+    ];
+
+    fn of(self, frames: &Frames) -> &String {
+        match self {
+            Frame::TitleBar => &frames.title_bar,
+            Frame::Sidebar => &frames.sidebar,
+            Frame::Divider => &frames.divider,
+            Frame::Corner => &frames.corner,
+        }
+    }
 }
 
 impl Colors {
@@ -94,9 +214,9 @@ impl Colors {
 #[serde(default, rename_all = "camelCase")]
 pub struct Described {
     pub name: String,
-    /// The picture's file name in the skin's folder.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub picture: String,
+    /// What it draws in both modes: its picture, its materials and frames.
+    #[serde(flatten)]
+    pub drawn: Drawn,
     /// How much of the picture shows, 0 to 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
@@ -106,6 +226,32 @@ pub struct Described {
     pub dark: Colors,
     #[serde(skip_serializing_if = "Fonts::is_empty")]
     pub fonts: Fonts,
+    #[serde(skip_serializing_if = "Sounds::is_empty")]
+    pub sounds: Sounds,
+}
+
+/// The sounds a skin plays as a session comes to need the person or finishes, each a short file
+/// in its folder, while the person lets sounds play (`sound`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sounds {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub needs_you: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub finished: String,
+}
+
+impl Sounds {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A moment a skin's sound marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Moment {
+    NeedsYou,
+    Finished,
 }
 
 /// The faces a skin names, each a file in its folder (`fonts`).
@@ -118,11 +264,15 @@ pub struct Fonts {
     /// In place of Geist Mono, for code in pages and conversations.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code: String,
+    /// For headings alone: the names of the session list's groups, a page's title, Settings'
+    /// headings. Every other word keeps the interface face.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub heading: String,
 }
 
 impl Fonts {
     fn is_empty(&self) -> bool {
-        self.interface.is_empty() && self.code.is_empty()
+        *self == Self::default()
     }
 }
 
@@ -138,16 +288,58 @@ pub struct Skin {
 }
 
 impl Skin {
-    /// The picture's path, when the skin names one inside its own folder. A name that leaves
-    /// the folder (`../x`, `/x`) is no picture.
-    pub fn picture(&self) -> Option<PathBuf> {
+    /// The file `named` in the skin's own folder. A name that leaves the folder (`../x`, `/x`)
+    /// names nothing.
+    pub fn inside(&self, named: &str) -> Option<PathBuf> {
         let folder = self.folder.as_ref()?;
-        let named = Path::new(&self.described.picture);
-        let inside = !self.described.picture.is_empty()
-            && named
+        let path = Path::new(named);
+        let inside = !named.is_empty()
+            && path
                 .components()
                 .all(|part| matches!(part, Component::Normal(_)));
-        inside.then(|| folder.join(named))
+        inside.then(|| folder.join(path))
+    }
+
+    /// What `pick` takes of what the skin draws in `mode`: the mode's own, else the skin's for both.
+    fn drawn(&self, mode: Mode, pick: impl Fn(&Drawn) -> &String) -> Option<PathBuf> {
+        let own = pick(&self.colors(mode).drawn);
+        let named = if own.is_empty() {
+            pick(&self.described.drawn)
+        } else {
+            own
+        };
+        self.inside(named)
+    }
+
+    /// The picture behind the window in `mode`, when the skin names one inside its own folder.
+    pub fn picture(&self, mode: Mode) -> Option<PathBuf> {
+        self.drawn(mode, |drawn| &drawn.picture)
+    }
+
+    /// Whether the skin shows a picture in either mode.
+    pub fn has_picture(&self) -> bool {
+        [Mode::Light, Mode::Dark]
+            .into_iter()
+            .any(|mode| self.picture(mode).is_some())
+    }
+
+    /// The material laid on `surface` in `mode`.
+    pub fn material(&self, mode: Mode, surface: Surface) -> Option<PathBuf> {
+        self.drawn(mode, |drawn| surface.of(&drawn.materials))
+    }
+
+    /// The frame drawn at `frame` in `mode`.
+    pub fn frame(&self, mode: Mode, frame: Frame) -> Option<PathBuf> {
+        self.drawn(mode, |drawn| frame.of(&drawn.frames))
+    }
+
+    /// The sound played at `moment`.
+    pub fn sound(&self, moment: Moment) -> Option<PathBuf> {
+        let sounds = &self.described.sounds;
+        self.inside(match moment {
+            Moment::NeedsYou => &sounds.needs_you,
+            Moment::Finished => &sounds.finished,
+        })
     }
 
     /// How much of the picture shows when the person has not said, 0 to 100.
@@ -272,7 +464,10 @@ pub fn from_picture(folder: &Path, picture: &Path) -> std::io::Result<String> {
     std::fs::copy(picture, skin.join(&file))?;
     let described = Described {
         name: stem.to_owned(),
-        picture: file,
+        drawn: Drawn {
+            picture: file,
+            ..Drawn::default()
+        },
         ..Described::default()
     };
     std::fs::write(
@@ -288,8 +483,30 @@ pub fn from_picture(folder: &Path, picture: &Path) -> std::io::Result<String> {
 /// The picture of the skin in use, which the shell reads and draws behind the window.
 static SHOWN: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// Says which picture the skin in use has, if any (`ffi::apply_appearance`).
-pub fn show_picture(path: Option<PathBuf>) {
+/// The materials of the skin in use, which the shell reads and lays under the title bar and the
+/// sidebar.
+static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(None);
+
+/// Puts `chosen` on in `mode`, or a preset's look for none (`ffi::apply_appearance`): its picture
+/// behind the window, its materials, and its glyphs and marks.
+pub fn show(chosen: Option<&Skin>, mode: Mode) {
+    show_picture(chosen.and_then(|chosen| chosen.picture(mode)));
+    *SHOWN_MATERIALS.relock() = Some(
+        Surface::ALL
+            .into_iter()
+            .filter_map(|surface| Some((surface, chosen?.material(mode, surface)?)))
+            .collect(),
+    );
+    art::show(chosen.and_then(|chosen| chosen.folder.as_deref()));
+}
+
+/// The material the skin in use lays on `surface`.
+pub fn shown_material(surface: Surface) -> Option<PathBuf> {
+    SHOWN_MATERIALS.relock().as_ref()?.get(&surface).cloned()
+}
+
+/// Says which picture the skin in use has, if any.
+fn show_picture(path: Option<PathBuf>) {
     *SHOWN.relock() = path;
 }
 
@@ -360,7 +577,8 @@ mod tests {
         let skin = read(&path).expect("a skin");
         assert_eq!(skin.id, "Dusk.nrskin");
         assert_eq!(skin.name, "Sakura Dusk");
-        assert_eq!(skin.picture(), Some(path.join("sky.jpg")));
+        assert_eq!(skin.picture(Mode::Dark), Some(path.join("sky.jpg")));
+        assert_eq!(skin.picture(Mode::Light), Some(path.join("sky.jpg")));
         assert_eq!(skin.strength(), 60.0);
         assert_eq!(skin.colors(Mode::Dark).accent, "#FF8FB1");
         assert_eq!(skin.colors(Mode::Dark).needs_you, "#FFB347");
@@ -373,7 +591,11 @@ mod tests {
         for named in ["../secret.png", "/etc/x.png", "a/../../b.png", ""] {
             let json = format!(r#"{{ "picture": {} }}"#, serde_json::json!(named));
             let path = write_skin(folder.path(), "Out.nrskin", &json);
-            assert_eq!(read(&path).expect("a skin").picture(), None, "{named}");
+            assert_eq!(
+                read(&path).expect("a skin").picture(Mode::Dark),
+                None,
+                "{named}"
+            );
         }
         let path = write_skin(
             folder.path(),
@@ -381,7 +603,7 @@ mod tests {
             r#"{ "picture": "art/sky.png" }"#,
         );
         assert_eq!(
-            read(&path).expect("a skin").picture(),
+            read(&path).expect("a skin").picture(Mode::Light),
             Some(path.join("art/sky.png"))
         );
     }
@@ -412,12 +634,54 @@ mod tests {
         assert_eq!(second, "Night City 2.nrskin");
         let skin = read(&skins.join(&first)).expect("a skin");
         assert_eq!(skin.name, "Night City");
-        let copied = skin.picture().expect("its picture");
+        let copied = skin.picture(Mode::Dark).expect("its picture");
         assert_eq!(copied.file_name().expect("a name"), "picture.png");
         assert_eq!(std::fs::read(copied).expect("copied"), b"pixels");
         // What it writes is only what it names.
         let written = std::fs::read_to_string(skins.join(&first).join(FILE)).expect("written");
         assert!(!written.contains("light"));
+    }
+
+    #[test]
+    fn a_mode_draws_its_own_where_it_names_one_and_the_skin_s_elsewhere() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = write_skin(
+            folder.path(),
+            "Kingdom.nrskin",
+            r##"{ "name": "Kingdom", "picture": "night.svg",
+                 "materials": { "titleBar": "stone.svg", "sidebar": "oak.svg" },
+                 "frames": { "corner": "corner.svg", "divider": "../out.svg" },
+                 "light": { "background": "#F7EED6", "picture": "day.svg",
+                            "materials": { "sidebar": "parchment.svg" } },
+                 "fonts": { "heading": "fonts/Cinzel.ttf" },
+                 "sounds": { "needsYou": "horn.wav", "finished": "/etc/bell.wav" } }"##,
+        );
+        let skin = read(&path).expect("a skin");
+        assert_eq!(skin.picture(Mode::Dark), Some(path.join("night.svg")));
+        assert_eq!(skin.picture(Mode::Light), Some(path.join("day.svg")));
+        assert_eq!(
+            skin.material(Mode::Light, Surface::Sidebar),
+            Some(path.join("parchment.svg"))
+        );
+        assert_eq!(
+            skin.material(Mode::Dark, Surface::Sidebar),
+            Some(path.join("oak.svg"))
+        );
+        assert_eq!(
+            skin.material(Mode::Light, Surface::TitleBar),
+            Some(path.join("stone.svg"))
+        );
+        assert_eq!(
+            skin.frame(Mode::Light, Frame::Corner),
+            Some(path.join("corner.svg"))
+        );
+        assert_eq!(skin.frame(Mode::Dark, Frame::Divider), None, "outside");
+        assert_eq!(skin.frame(Mode::Dark, Frame::TitleBar), None);
+        assert_eq!(skin.described.fonts.heading, "fonts/Cinzel.ttf");
+        assert_eq!(skin.sound(Moment::NeedsYou), Some(path.join("horn.wav")));
+        assert_eq!(skin.sound(Moment::Finished), None, "outside");
+        assert_eq!(skin.colors(Mode::Light).background, "#F7EED6");
+        assert!(skin.has_picture());
     }
 
     #[test]
