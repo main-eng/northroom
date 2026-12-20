@@ -5,6 +5,7 @@
 use crate::deck::Origin;
 use crate::remote::blocks::{PageFiles, Sent, Unread};
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
+use crate::remote::charts::Drawn as ChartDrawn;
 use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
 use crate::remote::live::{Fetch, Live};
@@ -161,8 +162,21 @@ pub trait Desk {
     fn colours(&self, _file: &str, _grounds: &Grounds) -> Option<(u64, Colours)> {
         None
     }
+    /// What `chart` of a sheet of `file` draws, laid out `size` points, its data on `grounds`
+    /// (`remote::charts::marks`); `None` when there is no such chart.
+    fn chart(&self, _file: &str, _chart: ChartAt, _grounds: &Grounds) -> Option<Vec<ChartDrawn>> {
+        None
+    }
 }
 
+/// A chart of a table a device asks for: its sheet, its place among the sheet's charts, and the
+/// size it is laid out at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChartAt {
+    pub sheet: usize,
+    pub chart: usize,
+    pub size: (f64, f64),
+}
 
 /// The pages of a desk, as a device types in them (`remote::blocks`).
 struct DeskPages<'a>(&'a dyn Desk);
@@ -548,6 +562,25 @@ fn coloured(file: String, grounds: &Grounds, desk: &dyn Desk) -> Tell {
             colours: Box::new(colours),
         },
         None => Tell::NoColours { file },
+    }
+}
+
+/// What a chart draws, or that there is no such chart.
+fn charted(file: String, at: ChartAt, grounds: &Grounds, desk: &dyn Desk) -> Tell {
+    match desk.chart(&file, at, grounds) {
+        Some(marks) => Tell::Chart {
+            file,
+            sheet: at.sheet,
+            chart: at.chart,
+            width: at.size.0,
+            height: at.size.1,
+            marks,
+        },
+        None => Tell::NoChart {
+            file,
+            sheet: at.sheet,
+            chart: at.chart,
+        },
     }
 }
 
@@ -1001,6 +1034,21 @@ impl Service {
                 vec![Out::Tell(link, told)]
             }
             Ask::Colours { file, grounds } => vec![Out::Tell(link, coloured(file, &grounds, desk))],
+            Ask::Chart {
+                file,
+                sheet,
+                chart,
+                width,
+                height,
+                grounds,
+            } => {
+                let at = ChartAt {
+                    sheet,
+                    chart,
+                    size: (width, height),
+                };
+                vec![Out::Tell(link, charted(file, at, &grounds, desk))]
+            }
             Ask::End { session } => {
                 desk.end(&session);
                 // The list without it is sent now, not at the next look for changes.

@@ -23,6 +23,10 @@ pub struct Head {
     /// Each column's width in points, as the computer shows it.
     pub widths: Vec<f64>,
     pub rows: usize,
+    /// Where the sheet's charts stand over its cells, in the order they are drawn
+    /// (`remote::charts`); absent when it has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub charts: Vec<crate::remote::charts::Place>,
 }
 
 /// One cell as it is shown.
@@ -59,6 +63,7 @@ fn head_of(sheet: &Sheet) -> Head {
         columns: sheet.column_names.clone(),
         widths: sheet.column_widths.clone(),
         rows: sheet.row_count,
+        charts: crate::remote::charts::places(sheet),
     }
 }
 

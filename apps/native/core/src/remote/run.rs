@@ -475,6 +475,34 @@ impl Desk for AppDesk {
         crate::remote::colours::of_path(&path_of(file)?, grounds)
     }
 
+    fn chart(
+        &self,
+        file: &str,
+        at: crate::remote::service::ChartAt,
+        grounds: &crate::remote::colours::Grounds,
+    ) -> Option<Vec<crate::remote::charts::Drawn>> {
+        let (_, table) = self.table_of(file)?;
+        let Table::Sheets(workbook) = table.as_ref() else {
+            return None;
+        };
+        let placed = workbook.sheets.get(at.sheet)?.charts.get(at.chart)?;
+        let (light, dark) = grounds.parsed()?;
+        let against = crate::remote::charts::Against {
+            light,
+            dark,
+            unnamed: crate::strings::text(
+                crate::ffi::interface_language(),
+                crate::strings::key::CHART_SERIES,
+            ),
+        };
+        Some(crate::remote::charts::marks(
+            &placed.chart,
+            at.size,
+            &against,
+            &mut crate::text::typeset::width,
+        ))
+    }
+
     fn page_path(&self, file: &str) -> Option<PathBuf> {
         let path = changeable_path(file)?;
         let name = path.file_name()?.to_string_lossy();

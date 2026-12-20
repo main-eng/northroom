@@ -169,6 +169,8 @@ public final class Phone {
     public internal(set) var typedPages: [String: PageModel] = [:]
     /// Each source file open here in its colours, once the computer has said (`Colours`).
     public internal(set) var colouredFiles: [String: ColouredFile] = [:]
+    /// What each chart on screen draws, at the size it was last asked for (`Charts`).
+    public internal(set) var charts: [ChartKey: ChartDrawing] = [:]
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
@@ -493,6 +495,12 @@ public final class Phone {
         case .colours(let file, let units, let colours):
             colouredFiles[file] = .coloured(units: units, colours)
         case .noColours(let file): colouredFiles[file] = .plain
+        case .chart(let file, let sheet, let chart, let width, let height, let marks):
+            tookChart(
+                ChartKey(file: file, sheet: sheet, chart: chart),
+                ChartDrawing(width: width, height: height, marks: marks))
+        case .noChart(let file, let sheet, let chart):
+            tookChart(ChartKey(file: file, sheet: sheet, chart: chart), nil)
         default: takeChange(tell)
         }
     }
@@ -1223,6 +1231,7 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
         tabled[file] = nil
         rows = rows.filter { $0.key.file != file }
         rowsAsked = rowsAsked.filter { $0.key.file != file }
+        charts = charts.filter { $0.key.file != file }
     }
 
     // MARK: Live pages

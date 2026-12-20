@@ -37,6 +37,11 @@ pub struct Grounds {
 }
 
 impl Grounds {
+    /// Each look's ground, light then dark; `None` when one is not `#rrggbb`.
+    pub fn parsed(&self) -> Option<([u8; 3], [u8; 3])> {
+        Some((rgb(&self.light)?, rgb(&self.dark)?))
+    }
+
     /// The palette code is coloured in for each look; `None` when a ground is not `#rrggbb`.
     fn palettes(&self) -> Option<[Palette; 2]> {
         Some([

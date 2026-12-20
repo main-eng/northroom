@@ -122,7 +122,8 @@ delimited text and an SVG as their source, changes a cell three times and takes 
 and shows a terminal's colours. `ColoursChartsModelsTests` needs the same, with
 `Documents/Code notes.md`, a page with code blocks, beside the sample files: it shows a source
 file, a page's code and, with `TEST_RUNNER_NR_STAND_IN=1`, the stand-in's code in a conversation
-in their colours.
+in their colours, and a workbook's charts over its cells from `Spreadsheets/Charts.xlsx` (one
+with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`).
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

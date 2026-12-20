@@ -63,6 +63,8 @@ private struct SheetGrid: View {
     private static let lines = 2
     /// The least height of a row: a finger's.
     private static let rowHeight = 44.0
+    /// The room over and under a cell's text.
+    private static let rowInset = 11.0
 
     var body: some View {
         let rows = phone.rows[Phone.SheetKey(file: file, sheet: sheet)] ?? [:]
@@ -70,9 +72,13 @@ private struct SheetGrid: View {
             ScrollView([.horizontal, .vertical]) {
                 LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
-                        ForEach(0..<head.rows, id: \.self) { row in
-                            line(rows[row] ?? [], row: row)
-                                .task { phone.askRows(around: row, sheet: sheet, of: file) }
+                        if charted {
+                            withCharts(rows)
+                        } else {
+                            ForEach(0..<head.rows, id: \.self) { row in
+                                line(rows[row] ?? [], row: row)
+                                    .task { phone.askRows(around: row, sheet: sheet, of: file) }
+                            }
                         }
                     } header: {
                         line(head.columns.map { TableCell(text: $0, bold: true) }, row: nil)
@@ -97,6 +103,45 @@ private struct SheetGrid: View {
         }
         .sheet(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
             RowCard(file: file, sheet: sheet, head: head, row: $opened).environment(phone)
+        }
+    }
+
+    /// Whether the sheet's charts are drawn over its cells: it has some, and the computer lays
+    /// them out for this device.
+    private var charted: Bool { !(head.charts ?? []).isEmpty && phone.drawsCharts }
+
+    /// A row's height on a sheet with charts: every row one line, so a chart stands over the
+    /// same cells as in its workbook.
+    private var chartRowHeight: Double {
+        let line = ColumnWidths.lineHeight(PlatformFont.preferredFont(forTextStyle: .subheadline))
+        return max(SheetGrid.rowHeight, (line + 2 * SheetGrid.rowInset).rounded(.up))
+    }
+
+    /// The rows with the sheet's charts over them, where its drawing places them; the grid
+    /// reaches as far as they do.
+    private func withCharts(_ rows: [Int: [TableCell?]]) -> some View {
+        let grid = ChartGrid(
+            widths: head.columns.indices.map {
+                widths.indices.contains($0) ? widths[$0] : ColumnWidths.least
+            },
+            rowHeight: chartRowHeight)
+        return ZStack(alignment: .topLeading) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(0..<head.rows, id: \.self) { row in
+                    line(rows[row] ?? [], row: row)
+                        .task { phone.askRows(around: row, sheet: sheet, of: file) }
+                }
+            }
+            ForEach(Array((head.charts ?? []).enumerated()), id: \.offset) { index, place in
+                let frame = grid.frame(of: place)
+                ChartView(
+                    key: Phone.ChartKey(file: file, sheet: sheet, chart: index), size: frame.size
+                )
+                .frame(width: frame.width, height: frame.height)
+                .padding(.leading, frame.minX)
+                .padding(.top, frame.minY)
+                .accessibilityIdentifier("chart \(index)")
+            }
         }
     }
 
@@ -129,16 +174,18 @@ private struct SheetGrid: View {
                     .font(row == nil ? ColumnWidths.nameFont : ColumnWidths.cellFont)
                     .fontWeight(row == nil || cell?.bold == true ? .semibold : .regular)
                     .foregroundStyle(row == nil ? .secondary : .primary)
-                    .lineLimit(oneWord ? 1 : SheetGrid.lines)
+                    .lineLimit(oneWord || (charted && row != nil) ? 1 : SheetGrid.lines)
                     .truncationMode(oneWord ? .middle : .tail)
                     .multilineTextAlignment(textAlignment(of: cell))
                     .padding(.horizontal, ColumnWidths.inset)
-                    .padding(.vertical, 11)
+                    .padding(.vertical, SheetGrid.rowInset)
                     .frame(
                         width: widths.indices.contains(column) ? widths[column] : ColumnWidths.least,
                         alignment: alignment(of: cell)
                     )
-                    .frame(minHeight: SheetGrid.rowHeight, alignment: .top)
+                    .frame(
+                        minHeight: charted && row != nil ? chartRowHeight : SheetGrid.rowHeight,
+                        maxHeight: charted && row != nil ? chartRowHeight : nil, alignment: .top)
                     .overlay {
                         if let at, isTyped(at) {
                             Rectangle().strokeBorder(Color.accentColor, lineWidth: 2)
@@ -264,6 +311,15 @@ enum ColumnWidths {
     /// The most share of the screen a single word takes: an id or a code, which is cut in its
     /// middle, so the columns beside it show.
     static let wordShare = 0.45
+
+    /// The height of a line of text in `font`.
+    static func lineHeight(_ font: PlatformFont) -> Double {
+        #if canImport(UIKit)
+            font.lineHeight
+        #else
+            font.ascender - font.descender + font.leading
+        #endif
+    }
 
     /// The faces text is measured in, at the reading size of when they were made.
     struct Faces {

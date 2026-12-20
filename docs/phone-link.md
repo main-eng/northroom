@@ -90,6 +90,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"edit-blocks","file":"<id>","batch":4,"steps":[…]}` | Batch `batch` of the steps typed in the page, numbered by the device from 1. Answered with `blocks`. |
 | `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
 | `{"type":"source","file":"<id>"}` | Ask whether a file is text with a view of its own, to show as its source (see Changing a file). Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`. |
+| `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"grounds":{…}}` | Ask what a chart of a sheet draws laid out this size, its data on these grounds (see Charts). Answered with `chart` or `no-chart`. Only for a computer whose `can` lists `charts`. |
 | `{"type":"colours","file":"<id>","grounds":{"light":"#ffffff","dark":"#000000"}}` | Ask for a source file shown as its text in its colours, moved to read on these grounds (see Code in its colours). Answered with `colours` or `no-colours`. Only for a computer whose `can` lists `colours`, which also takes `grounds` on `blocks` and `history`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
@@ -135,6 +136,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"source","file":"<id>","size":1204,"changed":1766188800000}`                                                                       | The file is text with a view of its own, shown as its source on the device as on the computer; it is this size, written then, for the `was` of a `write`.                                                                                                                                                                                              |
 | `{"type":"no-source","file":"<id>"}`                                                                                                        | The file has no source to show apart from its view: it is shown as its text anyway, or is not text.                                                                                                                                                                                                                                                    |
 | `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}` | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours). |
+| `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"marks":[…]}` | What the chart draws laid out this size, back to front (see Charts). |
+| `{"type":"no-chart","file":"<id>","sheet":0,"chart":1}` | The sheet has no such chart. |
 | `{"type":"no-colours","file":"<id>"}` | The file is no text the computer colours: a kind with no grammar, too long, or not text. |
 
 A session:
@@ -244,6 +247,37 @@ A screen:
   (ADR-0027), and a program's own pair, its 24-bit colours and the indexed ones past the
   sixteen are as it asked. Before 2026-12-19 a device was sent the sixteen as they are given.
 - `cursor` is its line and column, absent when it is hidden or scrolled out of view.
+
+## Charts
+
+A computer whose `can` lists `charts` draws a workbook's charts for a device, over its cells
+where the sheet places them, as it draws them for itself. A sheet `table` lists says where
+each chart stands in `charts`:
+
+```json
+{ "from": [1, 2, 0.5, 0], "to": [8, 17, 1, 0.5] }
+{ "from": [0, 20, 0, 0], "size": [480, 288] }
+{ "at": [10, 20], "size": [480, 288] }
+```
+
+- A corner is a cell's column and row, then how far into the cell across and down, as shares
+  of it, so a device places it in its own cells whatever their sizes. A chart stands between
+  two corners, from one at a size of its own in points, or at points from the top-left of the
+  sheet's first cell.
+- `chart` asks for a chart laid out at the size it stands at on the device, its data on
+  `grounds`, what the device draws the sheet on. The marks, in points from the chart's top-left:
+
+  ```json
+  { "mark": "fill", "frame": [0, 0, 480, 288], "ink": "ground" }
+  { "mark": "dot", "frame": [40, 60, 6, 6], "light": "#257de0", "dark": "#338ced" }
+  { "mark": "stroke", "points": [40, 60, 80, 52], "width": 2, "light": "#257de0", "dark": "#338ced" }
+  { "mark": "shape", "points": [240, 144, 240, 40, 300, 60], "light": "#f47230", "dark": "#e76624" }
+  { "mark": "words", "text": "Sales", "x": 210, "top": 12, "height": 20, "size": 14, "weight": 600, "ink": "text" }
+  ```
+
+  A mark is in one of the device's own colours (`ink`: `ground`, `rule`, `text` or `muted`), or
+  in a data colour for each look. Words are one line in a box `height` tall at `top`, whose
+  baseline is that of text `size` large centred in it, measured in Inter.
 
 ## Live pages
 

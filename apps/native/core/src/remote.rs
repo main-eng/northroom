@@ -13,6 +13,7 @@ pub mod app;
 pub mod blocks;
 pub mod bytes;
 pub mod change;
+pub mod charts;
 pub mod code;
 pub mod colours;
 pub mod devices;

@@ -216,6 +216,7 @@ impl Desk for FakeDesk {
                 columns: vec!["A".to_owned(), "B".to_owned()],
                 widths: vec![120.0, 56.0],
                 rows: 500,
+                charts: Vec::new(),
             }]
         })
     }
@@ -1076,7 +1077,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","compose"]}"#)
     );
 }
 
@@ -1344,10 +1345,26 @@ fn what_an_agent_said_comes_with_its_code_in_colours_when_the_device_says_its_gr
 }
 
 #[test]
-fn a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() {
+fn a_chart_and_a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() {
     let mut fixture = fixture(&[("one", Activity::Idle)]);
     fixture.paired(1);
     let grounds = r##""grounds":{"light":"#ffffff","dark":"#000000"}"##;
+    assert_eq!(
+        fixture.ask(
+            1,
+            &format!(
+                r#"{{"type":"chart","file":"t1","sheet":0,"chart":2,"width":320,"height":200,{grounds}}}"#
+            )
+        ),
+        [Out::Tell(
+            1,
+            Tell::NoChart {
+                file: "t1".to_owned(),
+                sheet: 0,
+                chart: 2,
+            }
+        )]
+    );
     assert_eq!(
         fixture.ask(1, &format!(r#"{{"type":"colours","file":"f1",{grounds}}}"#)),
         [Out::Tell(

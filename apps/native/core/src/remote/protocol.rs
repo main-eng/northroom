@@ -299,6 +299,18 @@ pub enum Ask {
     /// `colours`, or `no-colours` for a kind the computer colours no text of. Only for a
     /// computer whose `can` lists `colours`.
     Colours { file: String, grounds: Grounds },
+    /// Chart `chart` of sheet `sheet` of `file`, a chart its `table` placed, laid out `width` ×
+    /// `height` points (`remote::charts`), its data in their colours on `grounds`, what the
+    /// device draws the sheet on. Answered with `chart`, or `no-chart`. Only for a computer
+    /// whose `can` lists `charts`.
+    Chart {
+        file: String,
+        sheet: usize,
+        chart: usize,
+        width: f64,
+        height: f64,
+        grounds: Grounds,
+    },
 }
 
 /// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
@@ -372,7 +384,7 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "source", "colours", "compose",
+    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -858,6 +870,22 @@ pub enum Tell {
     },
     /// `file` is no text the computer colours: a kind with no grammar, too long, or not text.
     NoColours { file: String },
+    /// What chart `chart` of sheet `sheet` of `file` draws laid out `width` × `height` points,
+    /// back to front.
+    Chart {
+        file: String,
+        sheet: usize,
+        chart: usize,
+        width: f64,
+        height: f64,
+        marks: Vec<crate::remote::charts::Drawn>,
+    },
+    /// The sheet has no such chart, or the file is no longer read as a table.
+    NoChart {
+        file: String,
+        sheet: usize,
+        chart: usize,
+    },
 }
 
 /// A part of what was said as a device is sent it, with its code blocks in their colours when

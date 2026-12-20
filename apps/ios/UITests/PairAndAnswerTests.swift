@@ -866,8 +866,9 @@ final class NativeViewsTests: XCTestCase {
     }
 }
 
-/// Code in its colours, as the computer colours it. Needs what `ChangeTests` needs, with
-/// `Documents/Code notes.md` (code blocks) beside the sample files. With
+/// Code in its colours and a workbook's charts, as the computer draws them.
+/// Needs what `ChangeTests` needs, with `Documents/Code notes.md` (code blocks) and
+/// `Spreadsheets/Charts.xlsx` (a workbook with charts) beside the sample files. With
 /// `TEST_RUNNER_NR_STAND_IN=1` and a Northroom whose `claude` is the stand-in agent, it also asks
 /// for the stand-in's answer of code.
 final class ColoursChartsModelsTests: XCTestCase {
@@ -896,6 +897,18 @@ final class ColoursChartsModelsTests: XCTestCase {
         XCTAssertTrue(code.firstMatch.waitForExistence(timeout: 20), "the page's code shows")
         sleep(3)
         keep("code-page")
+        back(2, in: app)
+
+        show(["Spreadsheets", "Charts.xlsx"], in: app)
+        XCTAssertTrue(app.otherElements["chart 0"].waitForExistence(timeout: 20), "a chart stands")
+        // The workbook stands its charts beside its numbers: the first is brought to the left.
+        let chart = app.otherElements["chart 0"]
+        let from = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: min(chart.frame.minX, app.frame.width - 20), dy: app.frame.height * 0.6))
+        let to = from.withOffset(CGVector(dx: -chart.frame.minX + 4, dy: 0))
+        from.press(forDuration: 0.2, thenDragTo: to)
+        sleep(4)
+        keep("charts")
         back(2, in: app)
 
         if given["NR_STAND_IN"] == "1" { codeSaid(app) }

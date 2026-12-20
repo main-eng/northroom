@@ -86,6 +86,10 @@ public enum Ask: Equatable, Sendable {
     /// Asks for `file`, a source file shown as its text, in its colours on `grounds`. Only of a
     /// computer whose `can` lists `colours`.
     case colours(file: String, grounds: Grounds)
+    /// Asks what chart `chart` of sheet `sheet` of `file` draws laid out `width` × `height`
+    /// points, its data on `grounds`. Only of a computer whose `can` lists `charts`.
+    case chart(
+        file: String, sheet: Int, chart: Int, width: Double, height: Double, grounds: Grounds)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -200,6 +204,12 @@ public enum Ask: Equatable, Sendable {
         case .source(let file): fields = ["type": "source", "file": file]
         case .colours(let file, let grounds):
             fields = ["type": "colours", "file": file, "grounds": grounds.fields]
+        case .chart(let file, let sheet, let chart, let width, let height, let grounds):
+            fields = [
+                "type": "chart", "file": file, "sheet": sheet, "chart": chart,
+                "width": Int(width.rounded()), "height": Int(height.rounded()),
+                "grounds": grounds.fields,
+            ]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -532,12 +542,17 @@ public struct SheetHead: Decodable, Equatable, Sendable {
     public var widths: [Double]
     /// How many rows the sheet has.
     public var rows: Int
+    /// Where the sheet's charts stand over its cells, in the order they are drawn.
+    public var charts: [ChartPlace]?
 
-    public init(name: String, columns: [String], widths: [Double], rows: Int) {
+    public init(
+        name: String, columns: [String], widths: [Double], rows: Int, charts: [ChartPlace]? = nil
+    ) {
         self.name = name
         self.columns = columns
         self.widths = widths
         self.rows = rows
+        self.charts = charts
     }
 }
 
@@ -791,12 +806,25 @@ public enum Tell: Equatable, Sendable {
     case colours(file: String, units: Int, CodeColours)
     /// `file` is no text the computer colours.
     case noColours(file: String)
+    /// What chart `chart` of sheet `sheet` of `file` draws laid out `width` × `height` points.
+    case chart(file: String, sheet: Int, chart: Int, width: Double, height: Double, [ChartMark])
+    /// The sheet has no such chart.
+    case noChart(file: String, sheet: Int, chart: Int)
 
     /// A message's type alone, to read one whose fields are read apart.
     private struct Kind: Decodable {
         var type: String
     }
 
+    /// A chart's marks, or that there is no such chart: `chart` names a number here.
+    private struct Charted: Decodable {
+        var file: String
+        var sheet: Int
+        var chart: Int
+        var width: Double?
+        var height: Double?
+        var marks: [ChartMark]?
+    }
 
     private struct Wire: Decodable {
         var type: String
@@ -847,6 +875,19 @@ public enum Tell: Equatable, Sendable {
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
     public init?(_ data: Data) {
         let kind = (try? JSONDecoder().decode(Kind.self, from: data))?.type
+        // A chart's marks are read apart from a page's.
+        if kind == "chart" || kind == "no-chart" {
+            guard let charted = try? JSONDecoder().decode(Charted.self, from: data) else {
+                return nil
+            }
+            self =
+                kind == "chart"
+                ? .chart(
+                    file: charted.file, sheet: charted.sheet, chart: charted.chart,
+                    width: charted.width ?? 0, height: charted.height ?? 0, charted.marks ?? [])
+                : .noChart(file: charted.file, sheet: charted.sheet, chart: charted.chart)
+            return
+        }
         // A file's colours name `light` and `dark` as runs, where a look names them as a skin.
         if kind == "colours" {
             guard let coloured = try? JSONDecoder().decode(ColoursWire.self, from: data) else {

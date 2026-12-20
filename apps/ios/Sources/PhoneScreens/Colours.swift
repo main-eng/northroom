@@ -39,10 +39,10 @@ public enum ColouredFile: Equatable, Sendable {
     case plain
 }
 
-/// The grounds this device draws code on, each its own, which the computer moves its colours
-/// to read on.
+/// The grounds this device draws code and charts on, each its own, which the computer moves
+/// their colours to read on.
 enum Ground {
-    /// The screen's own: a source file's.
+    /// The screen's own: a source file's, and a sheet's under its charts.
     case screen
     /// A code block of a page, a step off the page's ground.
     case pageCode
