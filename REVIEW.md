@@ -38,6 +38,9 @@ CI's tests run in release, where these don't fail: run a new test once with a pl
 - Arithmetic that can overflow on a number from a file or a reference: a row, a column, a whole
   column's `usize::MAX`. Release wraps it and reads another cell (after 1.13.0: a chart read a
   whole column as no points). Check or saturate it.
+- A Core Foundation or Core Video pointer sent to an Objective-C method as an object
+  (`.cast::<AnyObject>()`): `objc2` checks a message's types in a debug build only. Give it a type
+  with the method's own encoding, as `SampleRef` does (after 1.13.0: a receipt's film).
 
 ### Windows and Linux
 

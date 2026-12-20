@@ -10,6 +10,7 @@ use super::av::{
 };
 use crate::media::{MediaError, MediaResult};
 use northroom_media::pixel_buffer::{CVPixelBufferRef, PixelBuffer};
+use objc2::encode::{Encode, Encoding};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
@@ -73,6 +74,17 @@ extern "C" {
     fn CVPixelBufferGetBaseAddress(buffer: CVPixelBufferRef) -> *mut c_void;
     fn CVPixelBufferGetBytesPerRow(buffer: CVPixelBufferRef) -> usize;
     fn CVBufferSetAttachment(buffer: CFTypeRef, key: CFTypeRef, value: CFTypeRef, mode: u32);
+}
+
+/// A `CVPixelBufferRef` as an Objective-C method takes it: a pointer to Core Video's buffer, not
+/// an object, which `objc2` checks against the method's own types where debug assertions are on.
+#[repr(transparent)]
+struct PixelBufferRef(CVPixelBufferRef);
+
+// SAFETY: a pointer to Core Video's opaque buffer, as `appendPixelBuffer:withPresentationTime:`
+// declares it.
+unsafe impl Encode for PixelBufferRef {
+    const ENCODING: Encoding = Encoding::Pointer(&Encoding::Struct("__CVBuffer", &[]));
 }
 
 /// A film being written, a picture at a time, into a file of its own beside where it goes:
@@ -146,7 +158,7 @@ impl Recording {
             let time = CMTime::new(at, TIMESCALE);
             // SAFETY: the adaptor and the buffer are live; the time is valid.
             let added: Bool = unsafe {
-                msg_send![&*self.adaptor, appendPixelBuffer: buffer.as_ptr().cast::<AnyObject>(), withPresentationTime: time]
+                msg_send![&*self.adaptor, appendPixelBuffer: PixelBufferRef(buffer.as_ptr()), withPresentationTime: time]
             };
             if !added.as_bool() {
                 // SAFETY: the writer is live; its error is an autoreleased `NSError` or nil.
