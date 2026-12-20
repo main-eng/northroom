@@ -709,7 +709,11 @@ impl Client {
             let number = self.number();
             let params = json!({ "sessionId": self.session, "prompt": blocks });
             let prompt = wire::request(number, "session/prompt", params);
-            self.queued.push_front((number, prompt));
+            // Replies can arrive in either order. A late turn still belongs where it was said.
+            let at = self
+                .queued
+                .partition_point(|(id, _)| self.said_as.get(id).unwrap_or(id) < &said);
+            self.queued.insert(at, (number, prompt));
             self.said_as.insert(number, said);
         }
         self.next_turn()

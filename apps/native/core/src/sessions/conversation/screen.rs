@@ -393,10 +393,10 @@ impl OnScreen {
     // MARK: Saying something anew
 
     /// The button that edits what the person said at `y` of the view last shown, while the
-    /// agent is not `working` and asks nothing, and the conversation can be as it was before
+    /// box is empty, the agent rests and asks nothing, and the conversation can be as it was before
     /// those words (`goes_back`).
     pub fn edit_button(&self, y: f64, working: bool) -> Option<EditAt> {
-        if working || !self.live.asks.is_empty() {
+        if working || !self.live.asks.is_empty() || !self.draft.is_empty() || self.has_files() {
             return None;
         }
         let reading = unless_read(self.reading.as_ref()?)?;
@@ -1991,6 +1991,22 @@ mod tests {
             Some("Paint the hall")
         );
         assert_eq!(shown.take_edit(), Some(Order::Fresh));
+    }
+
+    #[test]
+    fn editing_an_earlier_message_never_replaces_an_unsent_draft_or_takes_its_files() {
+        let (_folder, reading) = said_thrice();
+        let mut shown = on_screen_with(&reading);
+        let level = shown.show((1000.0, 600.0), 0.0, false).parts[0].0 + 12.0;
+        let button = shown.edit_button(level, false).expect("a button");
+        let at = (button.square.x + 4.0, button.square.y + 4.0);
+        shown.draft = "still typing".into();
+        assert_eq!(shown.edit(at, false), None);
+        shown.draft.clear();
+        shown.attach(["unsent.png".into()]);
+        assert_eq!(shown.edit(at, false), None);
+        shown.detach(0);
+        assert_eq!(shown.edit(at, false).as_deref(), Some("Paint the hall"));
     }
 
     #[test]

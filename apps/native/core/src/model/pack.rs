@@ -509,16 +509,12 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("ok.bin"), positions()).unwrap();
         let path = folder.join("Model.gltf");
-        let absolute = outer
-            .path()
-            .join("secret.bin")
-            .to_string_lossy()
-            .into_owned();
         type Refusal = fn(String) -> Refused;
-        let cases: [(&str, Refusal); 6] = [
+        let cases: [(&str, Refusal); 7] = [
             ("../secret.bin", Refused::Outside),
             ("sub/../../secret.bin", Refused::Outside),
-            (&absolute, Refused::Outside),
+            ("/outside/secret.bin", Refused::Outside),
+            ("C:/outside/secret.bin", Refused::Elsewhere),
             ("file:///etc/passwd", Refused::Elsewhere),
             ("https://example.com/model.bin", Refused::Elsewhere),
             ("missing.bin", Refused::Missing),

@@ -197,7 +197,10 @@ fn whole_lines_shared(before: &str, now: &str) -> usize {
         .zip(now.bytes())
         .take_while(|(one, other)| one == other)
         .count();
-    now[..shared].rfind('\n').map_or(0, |at| at + 1)
+    now.as_bytes()[..shared]
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1)
 }
 
 /// The runs of the first `until` bytes of the text they colour, `until` at the end of a line.
@@ -272,6 +275,7 @@ mod tests {
 
     #[test]
     fn a_block_written_further_keeps_the_colours_of_its_whole_lines() {
+        assert_eq!(whole_lines_shared("x\né", "x\nê"), 2);
         assert_eq!(whole_lines_shared("let a;\nlet b", "let a;\nlet bc;\n"), 7);
         assert_eq!(whole_lines_shared("let a", "let ab"), 0);
         assert_eq!(whole_lines_shared("x\ny\n", "x\nz\n"), 2);

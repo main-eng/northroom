@@ -69,6 +69,8 @@ pub type Frame = northroom_media::pixel_buffer::PixelBuffer;
 #[cfg(target_os = "windows")]
 use self::windows::picture::picture_dimensions;
 #[cfg(target_os = "windows")]
+pub(crate) use self::windows::picture::texture;
+#[cfg(target_os = "windows")]
 pub use self::windows::picture::{
     decodes_extension as wic_decodes_extension, picture as picture_thumbnail,
 };
@@ -386,6 +388,18 @@ mod picture_tests {
         bytes.extend_from_slice(&0_u32.to_le_bytes());
         bytes.resize(data + pixels, 128);
         bytes
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_texture_keeps_its_stored_rows_and_respects_the_pixel_limit() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("texture.tif");
+        std::fs::write(&file, tiff(30, 20, 6)).unwrap();
+        let name = file.to_str().unwrap();
+        let still = super::texture(name, 600).unwrap();
+        assert_eq!((still.width, still.height), (30, 20));
+        assert!(super::texture(name, 599).is_none());
     }
 
     #[test]

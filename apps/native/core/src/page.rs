@@ -1018,6 +1018,7 @@ const TITLE_PREFIX: &str = "# ";
 
 /// A page read from a Markdown file. Its title comes from the opening `# Title` line, or else
 /// the file name.
+#[derive(Clone)]
 pub struct Page {
     pub title: String,
     pub blocks: Vec<Block>,

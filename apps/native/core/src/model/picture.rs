@@ -17,10 +17,20 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
 
 #[cfg(target_os = "linux")]
 pub fn decode(bytes: &[u8]) -> Option<Picture> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let rgba = image.to_rgba8();
-    let (width, height) = rgba.dimensions();
-    ((width as usize) * (height as usize) <= PIXELS_MAX).then(|| Picture {
+    use image::ImageDecoder as _;
+    let decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let (width, height) = decoder.dimensions();
+    if (width as usize).checked_mul(height as usize)? > PIXELS_MAX {
+        return None;
+    }
+    let rgba = image::DynamicImage::from_decoder(decoder)
+        .ok()?
+        .into_rgba8();
+    Some(Picture {
         width,
         height,
         rgba: rgba.into_raw(),
@@ -31,22 +41,18 @@ pub fn decode(bytes: &[u8]) -> Option<Picture> {
 /// the app's own, and read back through the reader every picture on Windows goes through.
 #[cfg(target_os = "windows")]
 pub fn decode(bytes: &[u8]) -> Option<Picture> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    use std::io::Write as _;
     let folder = std::env::temp_dir().join("Northroom model pictures");
     std::fs::create_dir_all(&folder).ok()?;
-    let file = folder.join(format!(
-        "{}-{}",
-        std::process::id(),
-        NUMBER.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::write(&file, bytes).ok()?;
-    let still = crate::media::picture_thumbnail(&file.to_string_lossy(), u32::MAX);
+    let file = folder.join(uuid::Uuid::new_v4().to_string());
+    let mut temporary = std::fs::File::create_new(&file).ok()?;
+    let written = temporary.write_all(bytes);
+    drop(temporary);
+    let still = written
+        .ok()
+        .and_then(|()| crate::media::texture(&file.to_string_lossy(), PIXELS_MAX));
     let _ = std::fs::remove_file(&file);
     let still = still?;
-    if (still.width as usize) * (still.height as usize) > PIXELS_MAX {
-        return None;
-    }
     let mut rgba = still.bgra;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
@@ -153,7 +159,7 @@ mod mac {
                 std::ptr::null(),
             ))?;
             let (width, height) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
-            if width == 0 || height == 0 || width * height > PIXELS_MAX {
+            if width == 0 || height == 0 || width.checked_mul(height)? > PIXELS_MAX {
                 return None;
             }
             // Drawn in the picture's own colour space, so no colour is converted; a grey or

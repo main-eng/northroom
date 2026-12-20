@@ -349,3 +349,26 @@ fn binary_webloc(address: &str) -> Vec<u8> {
     bytes.extend(u64::try_from(table).expect("small").to_be_bytes());
     bytes
 }
+
+#[test]
+fn a_numbered_download_still_fits_the_file_system() {
+    let folder = tempfile::tempdir().unwrap();
+    let name = format!("{}.pdf", "a".repeat(251));
+    std::fs::write(download_path(folder.path(), &name), []).unwrap();
+    let next = download_path(folder.path(), &name);
+    let leaf = next.file_name().unwrap().to_string_lossy();
+    assert!(leaf.ends_with(" 2.pdf"));
+    assert!(leaf.len() <= NAME_MOST);
+    std::fs::write(next, []).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn a_location_must_be_a_plain_file_before_opening_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("link.url");
+    std::fs::write(&path, "[InternetShortcut]\nURL=https://example.com/").unwrap();
+    let alias = folder.path().join("alias.url");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    assert_eq!(location_in(&alias), None);
+}

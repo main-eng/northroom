@@ -523,15 +523,20 @@ pub fn install(skins: &Path, path: &Path) -> std::io::Result<String> {
         .find(|candidate| !candidate.exists())
         .expect("a free name");
     // Copied beside the skins and moved into place, so a skin half copied never lists.
-    let beside = skins.join(format!(".{stem}.installing"));
-    let _ = std::fs::remove_dir_all(&beside);
-    for (inner, _) in &files {
-        let to = beside.join(inner);
-        std::fs::create_dir_all(to.parent().unwrap_or(&beside))?;
-        std::fs::copy(path.join(inner), to)?;
+    let beside = skins.join(format!(".{}.installing", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&beside)?;
+    let result = (|| {
+        for (inner, _) in &files {
+            let to = beside.join(inner);
+            std::fs::create_dir_all(to.parent().unwrap_or(&beside))?;
+            std::fs::copy(path.join(inner), to)?;
+        }
+        std::fs::rename(&beside, &target)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&beside);
     }
-    std::fs::create_dir_all(&beside)?;
-    std::fs::rename(&beside, &target)?;
+    result?;
     Ok(target
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -568,18 +573,33 @@ fn gather(
 /// or none, by writing its `skin.json` again with every other key as it was.
 pub fn set_style(folder: &Path, style: Option<&str>) -> std::io::Result<()> {
     let file = folder.join(FILE);
-    let mut kept: serde_json::Map<String, serde_json::Value> = file_at_most(&file, MOST_DESCRIBED)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let mut kept: serde_json::Map<String, serde_json::Value> =
+        match std::fs::symlink_metadata(&file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+            Err(error) => return Err(error),
+            Ok(info) if info.is_file() => {
+                let bytes = file_at_most(&file, MOST_DESCRIBED)
+                    .ok_or_else(|| std::io::Error::other("cannot read skin.json"))?;
+                serde_json::from_slice(&bytes)?
+            }
+            Ok(_) => return Err(std::io::Error::other("skin.json is not a plain file")),
+        };
     match style {
         Some(style) => kept.insert("style".to_owned(), style.into()),
         None => kept.remove("style"),
     };
     let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
     // Written beside it and moved into place, so a reader never meets half a file.
-    let beside = folder.join(format!(".{FILE}.new"));
-    std::fs::write(&beside, written)?;
-    std::fs::rename(&beside, &file)
+    use std::io::Write as _;
+    let beside = folder.join(format!(".{FILE}.{}", uuid::Uuid::new_v4()));
+    let mut temporary = std::fs::File::create_new(&beside)?;
+    let result = temporary.write_all(&written);
+    drop(temporary);
+    result
+        .and_then(|()| std::fs::rename(&beside, &file))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&beside);
+        })
 }
 
 /// Makes a skin of the picture at `picture` in `folder`: a new `<stem>.nrskin` holding a copy of
@@ -926,6 +946,30 @@ mod tests {
             !kept.contains("style") && kept.contains("shell.svg"),
             "{kept}"
         );
+    }
+
+    #[test]
+    fn changing_style_never_replaces_an_unreadable_description() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = write_skin(folder.path(), "Castle.nrskin", "{");
+        assert!(set_style(&path, Some("kingdom")).is_err());
+        assert_eq!(std::fs::read_to_string(path.join(FILE)).unwrap(), "{");
+    }
+
+    #[test]
+    fn installing_and_styling_a_skin_leave_another_writers_files_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = write_skin(folder.path(), "Castle.nrskin", "{}");
+        let other = path.join(".skin.json.new");
+        std::fs::write(&other, "mine").unwrap();
+        let skins = folder.path().join("skins");
+        let beside = skins.join(".Castle.installing");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("mine"), "mine").unwrap();
+        install(&skins, &path).unwrap();
+        assert!(beside.join("mine").exists());
+        set_style(&path, Some("kingdom")).unwrap();
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "mine");
     }
 
     #[test]

@@ -2624,8 +2624,8 @@ mod tests {
         Part::Said {
             text: format!(
                 "The tabs fade now.\n\n![Before](<{}>) ![After](<{}>)\n\n**Checked:** 9 tests.",
-                before.display(),
-                after.display()
+                written(before),
+                written(after)
             ),
         }
     }
@@ -2694,7 +2694,7 @@ mod tests {
         );
         let (shown, path) = waits.files[1].clone();
         let (x, y) = (shown.x + 2.0, shown.y + 2.0);
-        assert_eq!(path, after.to_string_lossy());
+        assert_eq!(std::path::Path::new(&path), after.as_path());
         assert_eq!(target(&part, &waits, x, y), Some(Target::Opens(path)));
         // Not waiting, it is a receipt with no buttons, as part 1 drew it.
         let done = laid(&part, false);

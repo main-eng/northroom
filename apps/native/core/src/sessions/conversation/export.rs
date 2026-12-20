@@ -69,7 +69,11 @@ fn escaped(words: &str) -> String {
 /// 1970) in the local time zone: "Title 2026-12-19 1840.md", "… 2.md" when that is taken. A file
 /// already there is never written over, nor one that a link stands for.
 pub fn save(folder: &Path, title: &str, markdown: &str, seconds: i64) -> io::Result<PathBuf> {
-    let stem = format!("{} {}", file_name_of(title), dated(seconds));
+    let title = file_name_of(title);
+    let date = dated(seconds);
+    // Leave space for the date, the largest collision number and the extension in 255 bytes.
+    let room = 255 - format!(" {date} {NAMES_MOST}.md").len();
+    let stem = format!("{} {date}", &title[..title.floor_char_boundary(room)]);
     for count in 1..=NAMES_MOST {
         let name = match count {
             1 => format!("{stem}.md"),
@@ -203,5 +207,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&first).expect("read"), "one");
         assert_eq!(std::fs::read_to_string(&second).expect("read"), "two");
         assert_eq!(file_name_of("  ..  "), "Conversation");
+        let long = save(folder.path(), &"😀".repeat(80), "one", 0).expect("saved");
+        assert!(name(&long).len() <= 255);
     }
 }

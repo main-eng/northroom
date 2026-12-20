@@ -5,6 +5,7 @@ use std::cell::RefCell;
 struct Drive {
     folder: tempfile::TempDir,
     writes: RefCell<usize>,
+    full: bool,
 }
 
 impl Drive {
@@ -14,6 +15,7 @@ impl Drive {
         Self {
             folder,
             writes: RefCell::new(0),
+            full: false,
         }
     }
 
@@ -34,7 +36,7 @@ impl PageFiles for Drive {
 
     fn write_page(&self, file: &str, text: &str) -> bool {
         *self.writes.borrow_mut() += 1;
-        std::fs::write(self.folder.path().join(file), text).is_ok()
+        !self.full && std::fs::write(self.folder.path().join(file), text).is_ok()
     }
 }
 
@@ -458,4 +460,42 @@ fn a_code_block_comes_in_its_colours_once_the_device_says_what_it_draws_code_on(
         )
         .unwrap();
     assert_eq!(again.blocks, None);
+}
+
+#[test]
+fn typing_in_a_block_someone_else_rewrote_keeps_both_changes() {
+    let drive = Drive::with("Work.md", "One\n");
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let id = &blocks(&sent)[0].id;
+    drive.write("Work.md", "Agent\n");
+    let steps = [typed(id, 3, 3, " typed")];
+    let sent = pages.edit(DEVICE, "Work.md", 1, &steps, &drive).unwrap();
+    assert_eq!(drive.text("Work.md"), "Agent\n\nOne typed\n");
+    assert_eq!(&blocks(&sent)[1].id, id);
+}
+
+#[test]
+fn a_failed_save_leaves_the_batch_to_be_retried_once() {
+    let mut drive = Drive::with("Work.md", "Hi\n");
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let steps = [typed(&blocks(&sent)[0].id, 2, 2, "!")];
+    drive.full = true;
+    assert!(pages.edit(DEVICE, "Work.md", 1, &steps, &drive).is_err());
+    drive.full = false;
+    pages.edit(DEVICE, "Work.md", 1, &steps, &drive).unwrap();
+    assert_eq!(drive.text("Work.md"), "Hi!\n");
+}
+
+#[test]
+fn a_batch_naming_a_block_from_before_a_restart_is_not_acknowledged() {
+    let drive = Drive::with("Work.md", "Hi\n");
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let steps = [typed(&blocks(&sent)[0].id, 2, 2, "!")];
+    let mut restarted = Pages::default();
+    assert!(restarted
+        .edit(DEVICE, "Work.md", 1, &steps, &drive)
+        .is_err());
 }

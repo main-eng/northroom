@@ -276,8 +276,15 @@ fn a_picture_is_decoded_from_its_buffer_view_and_a_texture_names_it() {
             rgba: vec![255; 4],
         })
     };
+    document["images"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"bufferView": 0, "mimeType": "image/webp"}));
+    document["textures"][0]["extensions"] = json!({"EXT_texture_webp": {"source": 1}});
     let scene = read(&glb(&document, &binary), decode).expect("read");
     assert!(scene.pictures[0].is_some());
+    assert!(scene.pictures[1].is_none());
+    assert_eq!(scene.textures[0].picture, 0);
     let sampler = scene.textures[0].sampler;
     assert_eq!(sampler.wrap, [Wrap::Clamp, Wrap::Repeat]);
     assert!(!sampler.smooth_up && sampler.smooth_down && !sampler.mipmaps);

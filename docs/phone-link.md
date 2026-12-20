@@ -480,13 +480,14 @@ before left them; offsets are UTF-16 units of the words as they show:
 - `undo` takes back the last batch that changed the page, and `redo` makes it again. Each is
   alone in its batch. A change someone else made to the file forgets every step before it, as
   on the computer.
-- A step that names no block of the page, or a block that takes no such step, does nothing.
+- A step naming an unknown block refuses the batch. A step a known block cannot take does nothing.
 
-The computer writes the page as its own view does: only while the file holds what the page
-last read or wrote. When someone else wrote the file meanwhile, it merges the two block by
-block (`page::merge`) before it makes the batch; the blocks both still hold keep their ids. A
-batch whose number the computer has made already, sent again after the link came back, is not
-made again. The answer to a batch carries `landing`, where the step left the caret.
+The computer applies a batch to the blocks the phone saw, then merges changes from disk
+block by block (`page::merge`). When both writers changed the same paragraph, it keeps both
+versions. The computer confirms each batch in order after saving it. An already saved batch
+can be sent again without repeating its steps. The answer carries `landing`, where the step
+left the caret. If the computer cannot save a batch it answers `no-blocks`. The phone keeps
+unconfirmed edits in memory even after the page closes and resends them on reconnect.
 
 A device shows each step at once and sends them a batch at a time: Northroom's phone sends
 typing a second after it pauses, as the computer saves, and Return, Backspace at a line's
@@ -768,8 +769,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - One answer colours at most 64K UTF-16 units of code blocks (a page's, or the parts sent
   together); the blocks past them are plain. Colours made for grounds a device no longer draws
   on stay until it asks again.
-- A page's batch on its way when the computer's Northroom starts again names blocks the new
-  one never gave: it does nothing, and the device takes the page as it is, without that typing.
+- A restart on the computer can invalidate block ids while edits are on the way. The phone
+  keeps those edits available to copy until the app quits or the computer is forgotten.
 - A live page's web view on a phone can't switch WebRTC off as the computer's can, so the
   computer's first script takes its constructors from every window of the page before the
   page can reach it. Code the page runs inside the very call that makes a frame with an

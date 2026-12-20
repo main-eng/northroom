@@ -449,6 +449,19 @@ pub fn shown(page: &Page) -> Vec<Shown> {
         .collect()
 }
 
+/// The block the device saw when it made this step.
+fn target_block(step: &Step) -> Option<&str> {
+    match step {
+        Step::Type { block, .. }
+        | Step::Split { block, .. }
+        | Step::Join { block }
+        | Step::Tick { block }
+        | Step::Turn { block, .. }
+        | Step::Indent { block, .. } => Some(block),
+        Step::Title { .. } | Step::Undo | Step::Redo => None,
+    }
+}
+
 /// The block named `id`.
 fn index_of(page: &Page, id: &str) -> Option<usize> {
     page.blocks.iter().position(|block| block.id == id)
@@ -602,6 +615,7 @@ pub enum Unread {
     /// No page of the drive that may be typed in has that id.
     NoPage,
     Read(std::io::Error),
+    Unsaved,
     /// The file is larger than the computer's page view reads.
     TooLarge,
 }
@@ -610,6 +624,7 @@ impl std::fmt::Display for Unread {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoPage => write!(formatter, "no page of the drive may be typed in by that id"),
+            Self::Unsaved => write!(formatter, "the change could not be saved"),
             Self::Read(error) => write!(formatter, "the page could not be read: {error}"),
             Self::TooLarge => write!(formatter, "the page is larger than a page is read at"),
         }
@@ -674,66 +689,96 @@ impl Open {
         })
     }
 
-    /// Brings the page up to its file when someone else wrote the file since the page last read
-    /// or wrote it, merging the two as the computer's page does; the blocks both still hold keep
-    /// the ids the device knows them by. Returns whether the page changed.
-    fn follow(&mut self) -> bool {
-        let Ok(disk) = read_text(&self.path) else {
-            return false;
-        };
-        if disk == self.base {
-            return false;
-        }
+    /// Keep the device's ids on the blocks that survived the merge.
+    fn merged(&self, ours: &Page, disk: &str) -> Page {
         let base = read_page(&self.name, &self.base);
-        let merged = crate::page::merge::merge(&base, &self.page, read_page(&self.name, &disk));
+        let merged = crate::page::merge::merge(&base, ours, read_page(&self.name, disk));
         let mut page = merged.page;
-        for (ours, at) in merged.moved.iter().enumerate() {
+        for (ours_at, at) in merged.moved.iter().enumerate() {
             if let Some(block) = at.and_then(|at| page.blocks.get_mut(at)) {
-                block.id.clone_from(&self.page.blocks[ours].id);
+                block.id.clone_from(&ours.blocks[ours_at].id);
             }
         }
-        self.page = page;
-        self.base = disk;
-        self.history.clear();
-        self.revision += 1;
-        true
+        page
     }
 
-    /// Writes the page when it holds something its file lacks, while the file still holds what
-    /// the page last read or wrote; else the page follows the file at the next batch.
-    fn write(&mut self, files: &dyn PageFiles) {
-        let text = self.page.to_file();
-        if text == self.base {
-            return;
-        }
-        let unchanged = read_text(&self.path).is_ok_and(|disk| disk == self.base);
-        if unchanged && files.write_page(&self.file, &text) {
-            self.base = text;
-        }
-    }
-
-    /// Makes `steps`, one change undo takes back, and where they left the caret.
-    fn edit(&mut self, steps: &[Step]) -> Option<Landed> {
-        if let [step @ (Step::Undo | Step::Redo)] = steps {
-            let stepped = match step {
-                Step::Redo => self.history.redo(&mut self.page),
-                _ => self.history.undo(&mut self.page),
-            };
-            self.revision += u64::from(stepped);
-            return None;
-        }
-        self.history.record(&self.page);
-        let before = (self.page.title.clone(), self.page.blocks.clone());
-        let mut landing = None;
-        for step in steps {
-            landing = take(&mut self.page, step).or(landing);
-        }
-        if (&self.page.title, &self.page.blocks) == (&before.0, &before.1) {
-            self.history.forget_last();
-        } else {
+    fn follow(&mut self, disk: String) {
+        if disk != self.base {
+            self.page = self.merged(&self.page, &disk);
+            self.base = disk;
+            self.history.clear();
             self.revision += 1;
         }
-        landed(&self.page, landing)
+    }
+
+    /// A batch is acknowledged only once its changes are on disk. Keep the old page, ids
+    /// and undo steps available for a retry if another writer got there first or saving failed.
+    fn save(&self, files: &dyn PageFiles, page: &Page, disk: &str) -> Result<String, Unread> {
+        let text = page.to_file();
+        if read_text(&self.path)? != disk || (text != disk && !files.write_page(&self.file, &text))
+        {
+            return Err(Unread::Unsaved);
+        }
+        Ok(text)
+    }
+
+    fn history_step(&mut self, step: &Step, files: &dyn PageFiles) -> Result<(), Unread> {
+        let redo = matches!(step, Step::Redo);
+        let changed = if redo {
+            self.history.redo(&mut self.page)
+        } else {
+            self.history.undo(&mut self.page)
+        };
+        if !changed {
+            return Ok(());
+        }
+        match self.save(files, &self.page, &self.base) {
+            Ok(text) => {
+                self.base = text;
+                self.revision += 1;
+                Ok(())
+            }
+            Err(error) => {
+                if redo {
+                    self.history.undo(&mut self.page);
+                } else {
+                    self.history.redo(&mut self.page);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Apply the edits to the page the device saw, before merging a concurrent change.
+    /// Otherwise a rewrite of the same paragraph drops its id and the device's words.
+    fn edit(&mut self, steps: &[Step], files: &dyn PageFiles) -> Result<Option<Landed>, Unread> {
+        let disk = read_text(&self.path)?;
+        if let [step @ (Step::Undo | Step::Redo)] = steps {
+            self.follow(disk);
+            self.history_step(step, files)?;
+            return Ok(None);
+        }
+        let mut page = self.page.clone();
+        let mut landing = None;
+        for step in steps {
+            if target_block(step).is_some_and(|id| index_of(&page, id).is_none()) {
+                return Err(Unread::Unsaved);
+            }
+            landing = take(&mut page, step).or(landing);
+        }
+        let landing = landed(&page, landing);
+        if disk != self.base {
+            page = self.merged(&page, &disk);
+        }
+        let text = self.save(files, &page, &disk)?;
+        self.follow(disk);
+        if self.page.title != page.title || self.page.blocks != page.blocks {
+            self.history.record(&self.page);
+            self.revision += 1;
+        }
+        self.page = page;
+        self.base = text;
+        Ok(landing)
     }
 
     fn sent(&self, known: Option<u64>, landing: Option<Landed>) -> Sent {
@@ -771,7 +816,7 @@ impl Pages {
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
         let open = self.opened(device, file, files)?;
-        open.follow();
+        open.follow(read_text(&open.path)?);
         let known = known.filter(|_| open.grounds == grounds);
         open.grounds = grounds;
         Ok(open.sent(known, None))
@@ -788,13 +833,14 @@ impl Pages {
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
         let open = self.opened(device, file, files)?;
-        open.follow();
         if batch <= open.batch {
             return Ok(open.sent(None, None));
         }
+        if batch != open.batch + 1 {
+            return Err(Unread::Unsaved);
+        }
+        let landing = open.edit(steps, files)?;
         open.batch = batch;
-        let landing = open.edit(steps);
-        open.write(files);
         Ok(open.sent(None, landing))
     }
 

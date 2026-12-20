@@ -668,6 +668,7 @@ mod tests {
         assert_eq!(shell_word(""), "''");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_command_that_adds_folders_starts_a_conversation_in_them() {
         let drive = tempfile::tempdir().expect("a drive");
@@ -700,7 +701,7 @@ mod tests {
         );
         let other = whole("other");
         assert_eq!(
-            adds(&format!("claude --add-dir={other}")),
+            adds(&format!("claude --add-dir={}", shell_word(&other))),
             Some(vec![format!("--adds {other}")])
         );
         // Codex's takes one, and is said once for each.
@@ -722,13 +723,14 @@ mod tests {
                 Agent::Claude
             ),
             format!(
-                "claude --model opus --add-dir {other} --add-dir '{}'",
-                whole("me/My notes")
+                "claude --model opus --add-dir {} --add-dir {}",
+                shell_word(&other),
+                shell_word(&whole("me/My notes"))
             )
         );
         assert_eq!(
             again("codex --add-dir ../other", Agent::Codex),
-            format!("codex --add-dir {other}")
+            format!("codex --add-dir {}", shell_word(&other))
         );
         // And started again as that command, it is the same conversation.
         let first = launched_in("claude --add-dir ~/My\\ notes", place);

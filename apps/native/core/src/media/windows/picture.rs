@@ -30,6 +30,12 @@ const EXIF_SRGB: u32 = 1;
 /// Bytes per pixel of 32-bit BGRA.
 const BGRA_BYTES: u32 = 4;
 
+/// A displayed picture is scaled and colour managed. A model texture holds raw samples.
+enum Output {
+    Display(u32),
+    Texture(usize),
+}
+
 /// A picture file opened for reading: its first frame and the factory that made it.
 struct Opened {
     factory: IWICImagingFactory,
@@ -115,11 +121,18 @@ impl Opened {
         }
     }
 
-    /// The picture no larger than `max_pixels` on its long side, as sRGB BGRA with straight
-    /// alpha, as stored (not yet turned).
-    fn pixels(&self, max_pixels: u32) -> Option<Still> {
+    /// BGRA with straight alpha, in stored orientation.
+    fn pixels(&self, output: Output) -> Option<Still> {
         let stored = self.stored_size()?;
-        let (width, height) = picture_size(stored.0, stored.1, max_pixels);
+        let (width, height) = match output {
+            Output::Display(limit) => picture_size(stored.0, stored.1, limit),
+            Output::Texture(limit) => {
+                if (stored.0 as usize).checked_mul(stored.1 as usize)? > limit {
+                    return None;
+                }
+                stored
+            }
+        };
         // SAFETY: a live frame and factory; each step reads the one before and all are held to
         // the end, and the buffer is as large as the stride and row count require.
         unsafe {
@@ -136,8 +149,8 @@ impl Opened {
                     .ok()?;
                 source = scaler.cast().ok()?;
             }
-            if let Some(converted) = self.in_srgb(&source) {
-                source = converted;
+            if matches!(output, Output::Display(_)) {
+                source = self.in_srgb(&source).unwrap_or(source);
             }
             if source.GetPixelFormat().ok()? != GUID_WICPixelFormat32bppBGRA {
                 let converter = self.factory.CreateFormatConverter().ok()?;
@@ -197,8 +210,13 @@ pub fn picture_dimensions(path: &str) -> Option<(u32, u32)> {
 /// HEIC without the HEVC decoder installed.
 pub fn picture(path: &str, max_pixels: u32) -> Option<Still> {
     let picture = Opened::at(path)?;
-    let still = picture.pixels(max_pixels)?;
+    let still = picture.pixels(Output::Display(max_pixels))?;
     Some(picture.turn().apply(still))
+}
+
+/// A texture is data, so it is neither turned by EXIF nor converted to sRGB.
+pub(crate) fn texture(path: &str, limit: usize) -> Option<Still> {
+    Opened::at(path)?.pixels(Output::Texture(limit))
 }
 
 /// Whether WIC decodes picture files with this extension (lowercase, no dot) on this machine.

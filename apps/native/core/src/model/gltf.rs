@@ -635,9 +635,10 @@ pub fn read(glb: &[u8], decode: impl Fn(&[u8]) -> Option<Picture>) -> Result<Sce
         document: &document,
         binary,
     };
+    let pictures = reader.pictures(&decode);
     let mut scene = Scene {
-        pictures: reader.pictures(&decode),
-        textures: reader.textures(),
+        textures: reader.textures(&pictures),
+        pictures,
         materials: document.materials.iter().map(material).collect(),
         parts: Vec::new(),
     };
@@ -948,7 +949,7 @@ impl Reader<'_> {
             .collect()
     }
 
-    fn textures(&self) -> Vec<Texture> {
+    fn textures(&self, pictures: &[Option<Picture>]) -> Vec<Texture> {
         self.document
             .textures
             .iter()
@@ -958,7 +959,7 @@ impl Reader<'_> {
                 let preferred = ["EXT_texture_webp", "EXT_texture_avif"]
                     .iter()
                     .filter_map(|name| texture.extensions.get(*name)?.source)
-                    .find(|source| self.decoded(*source));
+                    .find(|source| pictures.get(*source).is_some_and(Option::is_some));
                 Texture {
                     picture: preferred.or(texture.source).unwrap_or(usize::MAX),
                     sampler: texture
@@ -969,14 +970,6 @@ impl Reader<'_> {
                 }
             })
             .collect()
-    }
-
-    /// Whether image `index` has a buffer view, which every picture `pack` gathered has.
-    fn decoded(&self, index: usize) -> bool {
-        self.document
-            .images
-            .get(index)
-            .is_some_and(|image| image.buffer_view.is_some())
     }
 }
 

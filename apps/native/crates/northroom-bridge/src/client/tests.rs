@@ -1435,3 +1435,24 @@ fn an_agent_that_works_in_one_folder_only_opens_no_conversation_with_one_added()
     );
     assert!(client.failed());
 }
+
+#[test]
+fn missed_steers_are_delivered_in_the_order_spoken() {
+    for order in [[0, 1], [1, 0]] {
+        let (mut client, prompt) = open_steering();
+        let steers = ["First", "Second"].map(|text| sent(&client.say(words(text))).clone());
+        client.heard(&answer(&prompt, json!({ "stopReason": "end_turn" })));
+        let missed = json!({ "outcome": "promptRequired" });
+        client.heard(&answer(&steers[order[0]], missed.clone()));
+        let outs = client.heard(&answer(&steers[order[1]], missed));
+        let Some(Out::Deliver(first)) = outs.first() else {
+            panic!("{outs:?}");
+        };
+        assert_eq!(first["params"]["prompt"][0]["text"], "First");
+        let outs = client.heard(&answer(first, json!({ "stopReason": "end_turn" })));
+        let Some(Out::Deliver(second)) = outs.get(1) else {
+            panic!("{outs:?}");
+        };
+        assert_eq!(second["params"]["prompt"][0]["text"], "Second");
+    }
+}

@@ -17,6 +17,11 @@ without it, and the kind gets a line here.
 - A file a person writes by hand: commas, a byte order mark or one letter that isn't UTF-8 lose
   only their own word, not the file (1.13.0: `words.txt`).
 
+- A common prefix or suffix counted in bytes or UTF-16 units can stop inside a letter. Replace
+  one accented letter or emoji with another that shares its first or last unit.
+- A message box reused to edit an earlier message must keep unsent words and attachments safe.
+  Replies to several messages can arrive out of order. Deliver the messages in the order spoken.
+
 ### Files from anyone
 
 Skins, SVGs, fonts, pictures, documents and every path an agent names are untrusted.
@@ -29,6 +34,11 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
 - A link where the app writes a file: replace it, never write through it (1.13.0).
 - A file for the person alone, such as a log, is mode 0600 (1.6.1).
 - A folder the tree lists as a file, such as an `.app` package (1.8.0).
+
+- Count a name's bytes including its extension and any number added for a collision. Test a
+  long title with emoji. A decoder must check dimensions before allocating pixels and use an
+  alternative image only when it decodes.
+- A failed read or parse must leave the original file intact when a person changes one setting.
 
 ### What only a debug build checks
 
@@ -91,6 +101,9 @@ The Mac a review runs on never runs this code.
 - A choice made in one place, undone when the settings file is next read (1.13.0).
 
 ### Disk and processes
+
+- Keep pending edits through closing a view, a disconnect and a failed write. Confirm each batch
+  only after saving it. Test two writers changing the same paragraph and a retry after a restart.
 
 - Two sessions writing one file or folder at once. Write in a folder of its own and rename it
   into place (1.6.1).

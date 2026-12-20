@@ -312,7 +312,16 @@ pub fn download_path(folder: &Path, suggested: &str) -> PathBuf {
             let stem = if number == 1 {
                 stem.to_owned()
             } else {
-                format!("{stem} {number}")
+                let suffix = format!(" {number}");
+                let room = NAME_MOST - suffix.len();
+                let available = room.checked_sub(extension.map_or(0, |ext| ext.len() + 1));
+                let Some(limit) = available.filter(|limit| *limit > 0) else {
+                    return folder.join(format!(
+                        "{}{suffix}",
+                        &name[..name.floor_char_boundary(room)]
+                    ));
+                };
+                format!("{}{suffix}", &stem[..stem.floor_char_boundary(limit)])
             };
             folder.join(match extension {
                 Some(extension) => format!("{stem}.{extension}"),
@@ -467,6 +476,9 @@ const LOCATION_MOST: u64 = 64 * 1024;
 /// is no plain file, is too large, or names anything but an `http` or `https` address.
 pub fn location_in(path: &Path) -> Option<String> {
     use std::io::Read as _;
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let file = std::fs::File::open(path).ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
