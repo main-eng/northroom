@@ -5,13 +5,15 @@
 //! keeps them read; `commands` is the list over the message box, of what the agent takes by
 //! name and of the choices it gives with what it asks, `questions` is how the questions it
 //! asks are answered there, `mentions` how a file is named there, and `gap` the line over it
-//! that offers a way to check a change. A shell asks for what to draw through `ffi`.
+//! that offers a way to check a change; `export` saves a conversation as a Markdown file. A
+//! shell asks for what to draw through `ffi`.
 //!
 //! A session is a conversation when the bridge runs its agent, and a terminal otherwise
 //! (ADR-0005). What the person says, picks and sets is ordered of the bridge
 //! (`northroom_bridge::order`); nothing is typed into a program made for a terminal.
 
 pub mod commands;
+mod export;
 pub mod ffi;
 pub mod find;
 mod gap;

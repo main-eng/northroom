@@ -15,6 +15,9 @@
 //! agent's own terminal has and none offers here. It has the bridge begin a new conversation
 //! of the agent's in place of the one open.
 //!
+//! And `export`, which saves the conversation as a Markdown file in its session's folder
+//! (`export`), which the agent is not told of.
+//!
 //! The first row is the message box's own, `attach`: it has the app ask which files go with
 //! the next thing said. The button at the box's left end lists the same rows, for a person
 //! who would rather not type the mark. An agent with a command by that name keeps its own.
@@ -34,6 +37,8 @@ const ATTACH: &str = "attach";
 const RESUME: &str = "resume";
 /// What begins a new conversation in place of the one open.
 const CLEAR: &str = "clear";
+/// What saves the conversation as a Markdown file, the name Claude Code's own program gives it.
+const EXPORT: &str = "export";
 
 /// What the list over the box offers for what is typed in the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +120,12 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
+    let export = app_exports(live).then(|| Listed {
+        name: EXPORT.to_owned(),
+        about: words(strings::key::SESSIONS_AGENT_EXPORT),
+        asks: false,
+        calls: None,
+    });
     let is_option = |name: &str| {
         live.settings.iter().any(|setting| setting.id == name)
             || (name == RESUME && !live.earlier.is_empty())
@@ -129,7 +140,8 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
-    options.chain(resume).chain(clear).chain(commands).collect()
+    let own = resume.into_iter().chain(clear).chain(export);
+    options.chain(own).chain(commands).collect()
 }
 
 /// Clearing the conversation is the app's to do: the agent has no command of its own by
@@ -286,6 +298,18 @@ pub fn listed(live: &Live, typed: &str) -> Vec<Listed> {
         rows.insert(usize::from(exact), attach);
     }
     rows
+}
+
+/// Saving the conversation is the app's to do: the agent has no command of its own by that
+/// name.
+fn app_exports(live: &Live) -> bool {
+    !live.commands.iter().any(|command| command.name == EXPORT)
+}
+
+/// Whether saying `said` saves the conversation as a Markdown file: the app's command for that
+/// and nothing after it, with an agent that has none of its own, to which it is said otherwise.
+pub fn exports(live: &Live, said: &str) -> bool {
+    said_command(said) == Some((EXPORT, "")) && app_exports(live)
 }
 
 /// Attaching files is the message box's to offer: the agent has no command of its own by
@@ -660,16 +684,16 @@ mod tests {
     fn the_list_is_the_agent_s_options_then_its_commands() {
         let live = live();
         let all = matching(&live, "/");
-        // The command named as an option is listed once, as the option; the app's own row
-        // comes between the two.
+        // The command named as an option is listed once, as the option; the app's own rows
+        // come between the two.
         assert_eq!(
             names(&all),
-            ["model", "effort", "clear", "review", "remodel"]
+            ["model", "effort", "clear", "export", "review", "remodel"]
         );
         assert_eq!(all[0].about, "Model: Smart");
         assert_eq!(all[1].about, "High");
-        assert!(all[0].asks && !all[3].asks);
-        assert_eq!(all[3].about, "Review the changes");
+        assert!(all[0].asks && !all[4].asks);
+        assert_eq!(all[4].about, "Review the changes");
         // Those that begin as typed come before those that hold it.
         assert_eq!(names(&matching(&live, "/mo")), ["model", "remodel"]);
         assert_eq!(names(&matching(&live, "/RE")), ["review", "remodel"]);
@@ -770,7 +794,7 @@ mod tests {
             &mut measure,
         )
         .expect("a list");
-        assert_eq!(menu.rows.len(), 5);
+        assert_eq!(menu.rows.len(), 6);
         assert_eq!((menu.first, menu.lit), (0, 1));
         let bottom = menu.frame.y + menu.frame.height;
         assert!((bottom - (500.0 - UNDER)).abs() < 0.01);
@@ -798,7 +822,7 @@ mod tests {
             )
             .expect("a list")
             .lit,
-            4
+            5
         );
         assert_eq!(
             lay_out(&[], Lists::Commands, (0, 0), (600.0, 500.0), &mut measure),
@@ -962,6 +986,25 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].about, "Forget it all");
         assert!(!clears(&own, "/clear"));
+    }
+
+    #[test]
+    fn saving_the_conversation_is_the_app_s_to_offer_unless_the_agent_has_its_own() {
+        let live = live();
+        let found = matching(&live, "/exp");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].asks), ("export", false));
+        assert_eq!(found[0].about, "Save the conversation as Markdown");
+        assert!(exports(&live, "/export"));
+        assert!(!exports(&live, "/export notes.md"));
+        let mut own = live.clone();
+        own.commands.push(Command {
+            name: "export".to_owned(),
+            about: "Its own".to_owned(),
+            input: false,
+        });
+        assert!(!exports(&own, "/export"));
+        assert_eq!(matching(&own, "/exp")[0].about, "Its own");
     }
 
     #[test]

@@ -417,6 +417,9 @@ pub fn conversation_message_asks() -> &'static str {
 /// only spaces unless files go with it. True when it was said.
 pub fn conversation_say(number: u64, text: &str) -> bool {
     let text = text.trim();
+    if screen::shown(number, |shown| shown.exports(text)) == Some(true) {
+        return exported(number);
+    }
     let order = screen::shown(number, |shown| {
         (!text.is_empty() || shown.has_files()).then(|| shown.order(text))
     });
@@ -429,6 +432,22 @@ pub fn conversation_say(number: u64, text: &str) -> bool {
     screen::shown(number, |shown| shown.said(&order));
     screen::stir();
     true
+}
+
+/// Saves the conversation of terminal `number` as a Markdown file named for its session in the
+/// session's folder, and opens it in a tab of its own (`export`). False when it could not be
+/// saved, and what was typed stays.
+fn exported(number: u64) -> bool {
+    know_folder(number);
+    let title = crate::ffi::with_shown(number, |terminal| terminal.title()).unwrap_or_default();
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    let saved = screen::shown(number, |shown| shown.export(&title, seconds)).flatten();
+    saved.is_some_and(|path| {
+        crate::ffi::open_in_tab(&path);
+        true
+    })
 }
 
 /// Whether saying `text` in the message box of terminal `number` asks for files to attach:

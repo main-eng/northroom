@@ -12,6 +12,7 @@
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
 use super::commands::{self, Listed, Lists, Offers};
+use super::export;
 use super::find;
 use super::gap::{self, Gap, Over, Settled};
 use super::layout::{
@@ -654,6 +655,34 @@ impl OnScreen {
     /// (`commands::attaches`).
     pub fn picks_files(&self, said: &str) -> bool {
         commands::attaches(&self.live, said)
+    }
+
+    /// Whether saying `said` saves the conversation as a Markdown file (`export`), which the
+    /// agent is not told of.
+    pub fn exports(&self, said: &str) -> bool {
+        commands::exports(&self.live, said)
+    }
+
+    /// Saves the conversation as read so far as a Markdown file named for `title` in its
+    /// session's folder, at `seconds` since 1970 (`export`); with no title, for its agent, as
+    /// the session is named then. `None` when it is being read this moment or there is no
+    /// folder to save it in, and logged when it could not be written.
+    pub fn export(&self, title: &str, seconds: i64) -> Option<std::path::PathBuf> {
+        let folder = self.folder.as_deref()?;
+        let title = Some(title.trim()).filter(|title| !title.is_empty());
+        let title = title.unwrap_or(self.held.0.label());
+        let language = interface_language();
+        let you = strings::text(language, strings::key::SESSIONS_EXPORT_YOU);
+        let named = (you, self.held.0.label());
+        let written = self.with_parts(|parts| export::markdown(parts, title, named))?;
+        export::save(folder, title, &written, seconds)
+            .inspect_err(|why| {
+                eprintln!(
+                    "the conversation was not saved in {}: {why}",
+                    folder.display()
+                )
+            })
+            .ok()
     }
 
     /// `order` was just given to the bridge: the view goes to the end, where what was said
