@@ -1287,7 +1287,7 @@ mod tests {
         view.show(&parts, (300.0, 400.0), 0.0, &mut lay);
         let over = view.laid(0).expect("laid out").codes[0].over;
         let x = |view: &View| match &view.laid(0).expect("laid out").marks
-            [view.laid(0).expect("laid out").codes[0].words]
+            [view.laid(0).expect("laid out").codes[0].words.start]
             .0
         {
             Mark::PageWords(words) => words.x,

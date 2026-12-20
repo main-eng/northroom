@@ -117,6 +117,7 @@ fn table(rows: &[&[&str]]) -> BlockKind {
             .map(|row| row.iter().map(|cell| (*cell).to_owned()).collect())
             .collect(),
         column_widths_px: None,
+        aligns: Vec::new(),
     }
 }
 

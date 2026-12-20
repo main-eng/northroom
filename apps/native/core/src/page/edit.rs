@@ -6,7 +6,7 @@
 //! source text (code, HTML) is split verbatim.
 
 use crate::glyph::Glyph;
-use crate::page::{create_block_id, Block, BlockKind, Page, MAX_LIST_INDENT};
+use crate::page::{create_block_id, Align, Block, BlockKind, Page, MAX_LIST_INDENT};
 use crate::strings::{self, key, Key};
 
 const TABLE_START_ROWS: usize = 3;
@@ -250,6 +250,7 @@ fn convert(kind: &BlockKind, to: Kind) -> BlockKind {
         Kind::Table => BlockKind::Table {
             rows: vec![vec![String::new(); TABLE_START_COLUMNS]; TABLE_START_ROWS],
             column_widths_px: None,
+            aligns: Vec::new(),
         },
     }
 }
@@ -767,8 +768,13 @@ impl Page {
     }
 }
 
-/// A table block's rows and, when it was resized, its column widths.
-type TableParts<'a> = (&'a mut Vec<Vec<String>>, &'a mut Option<Vec<f64>>);
+/// A table block's rows, when it was resized its column widths, and the side each column's
+/// cells sit on.
+type TableParts<'a> = (
+    &'a mut Vec<Vec<String>>,
+    &'a mut Option<Vec<f64>>,
+    &'a mut Vec<Align>,
+);
 
 /// A table column is never narrower than this, in points.
 const MIN_TABLE_COLUMN_WIDTH: f64 = 60.0;
@@ -779,7 +785,8 @@ impl Page {
             BlockKind::Table {
                 rows,
                 column_widths_px,
-            } => Some((rows, column_widths_px)),
+                aligns,
+            } => Some((rows, column_widths_px, aligns)),
             _ => None,
         }
     }
@@ -788,7 +795,7 @@ impl Page {
     pub fn set_table_cell(&mut self, index: usize, row: usize, column: usize, text: &str) -> bool {
         let Some(cell) = self
             .table_mut(index)
-            .and_then(|(rows, _)| rows.get_mut(row)?.get_mut(column))
+            .and_then(|(rows, ..)| rows.get_mut(row)?.get_mut(column))
         else {
             return false;
         };
@@ -803,7 +810,7 @@ impl Page {
 
     /// Adds an empty row after row `after`.
     pub fn add_table_row(&mut self, index: usize, after: usize) -> bool {
-        let Some((rows, _)) = self.table_mut(index) else {
+        let Some((rows, ..)) = self.table_mut(index) else {
             return false;
         };
         let columns = rows.first().map_or(0, Vec::len);
@@ -814,7 +821,7 @@ impl Page {
 
     /// Removes a body row; the header row stays.
     pub fn delete_table_row(&mut self, index: usize, row: usize) -> bool {
-        let Some((rows, _)) = self.table_mut(index) else {
+        let Some((rows, ..)) = self.table_mut(index) else {
             return false;
         };
         if row == 0 || row >= rows.len() {
@@ -826,7 +833,7 @@ impl Page {
 
     /// Adds an empty column at the end; a resized table gives it the narrowest existing width.
     pub fn add_table_column(&mut self, index: usize) -> bool {
-        let Some((rows, widths)) = self.table_mut(index) else {
+        let Some((rows, widths, _)) = self.table_mut(index) else {
             return false;
         };
         rows.iter_mut().for_each(|row| row.push(String::new()));
@@ -839,12 +846,16 @@ impl Page {
 
     /// Removes a column; a table keeps at least one.
     pub fn delete_table_column(&mut self, index: usize, column: usize) -> bool {
-        let Some((rows, widths)) = self.table_mut(index) else {
+        let Some((rows, widths, aligns)) = self.table_mut(index) else {
             return false;
         };
         let columns = rows.first().map_or(0, Vec::len);
         if columns <= 1 || column >= columns {
             return false;
+        }
+        // The columns after it keep their sides.
+        if column < aligns.len() {
+            aligns.remove(column);
         }
         rows.iter_mut().for_each(|row| {
             row.remove(column);
@@ -1139,6 +1150,17 @@ mod tests {
         assert_eq!(page.delete_range(0, 1), Some((0, Caret::Start)));
         assert_eq!(page.blocks.len(), 1);
         assert_eq!(page.ensure_trailing_paragraph(), 0);
+    }
+
+    #[test]
+    fn a_table_keeps_the_side_each_column_sits_on_when_a_column_goes_or_comes() {
+        let mut page = page("| Name | Price | Seats |\n| --- | ---: | :---: |\n| a | 1 | 2 |\n");
+        assert!(page.delete_table_column(0, 0));
+        assert!(page.add_table_column(0));
+        assert_eq!(
+            written(&page),
+            "| Price | Seats |  |\n| ---: | :---: | --- |\n| 1 | 2 |  |\n"
+        );
     }
 
     #[test]

@@ -167,6 +167,50 @@ mod tests {
     }
 
     #[test]
+    fn a_press_on_a_table_scrolled_across_finds_the_cell_that_shows_there() {
+        let heads: Vec<String> = (1..=12).map(|at| format!("Column {at}")).collect();
+        let cells: Vec<String> = (1..=12)
+            .map(|at| format!("[cell{at}](https://x.example/{at})"))
+            .collect();
+        let said = Part::Said {
+            text: format!(
+                "| {} |\n|{}\n| {} |",
+                heads.join(" | "),
+                "---|".repeat(12),
+                cells.join(" | ")
+            ),
+        };
+        let mut laid = lay_out(&said, &Opened::plainly(false), 600.0, "en", &mut measure);
+        let table = laid.codes[0].clone();
+        let shows = table.shows.expect("a table");
+        assert!(table.over > 0.0, "twelve columns reach past the part");
+        let within = |laid: &Laid, cell: usize| laid.marks[table.words.start + 12 + cell].1;
+        let link = |at: usize| Some(Target::Address(format!("https://x.example/{at}")));
+        let press = |laid: &Laid, cell: usize| {
+            let frame = within(laid, cell);
+            target(&said, laid, frame.x + 4.0, frame.y + 6.0 + 10.0)
+        };
+        // Each cell that shows is pressed where it is, and not the first of its row for it.
+        assert_eq!(press(&laid, 0), link(1));
+        assert_eq!(press(&laid, 2), link(3));
+        // The last column is past what shows: a press where it would be finds nothing.
+        assert!(within(&laid, 11).x > shows.x + shows.width);
+        assert_eq!(press(&laid, 11), None);
+        crate::sessions::conversation::layout::scroll_code(&mut laid, 0, (0.0, table.over));
+        // Scrolled to its end, the last column is pressed where it shows now, and where the
+        // first column showed, the cell that shows there is.
+        assert_eq!(press(&laid, 11), link(12));
+        assert!(within(&laid, 0).x + within(&laid, 0).width < shows.x);
+        assert_eq!(press(&laid, 0), None);
+        let at = (shows.x + 4.0, within(&laid, 0).y + 6.0 + 10.0);
+        let found = target(&said, &laid, at.0, at.1);
+        assert!(
+            found != link(1),
+            "the first column is scrolled out of sight: {found:?}"
+        );
+    }
+
+    #[test]
     fn a_press_on_the_line_under_what_was_said_at_length_opens_it() {
         let long = Part::You {
             text: "word ".repeat(2000),

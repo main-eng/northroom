@@ -17,7 +17,7 @@ pub mod merge;
 pub mod players;
 pub mod watch;
 
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -28,6 +28,53 @@ const MEDIA_ASSET_SCHEME: &str = "asset:";
 /// The fence language that marks an HTML block; ordinary fenced HTML stays an inert code example.
 const HTML_ARTIFACT_LANGUAGE: &str = "northroom-html";
 const LIST_INDENT: &str = "  ";
+
+/// Which side of its column a table's cells sit on, as the row under its header says: `:---`
+/// the left, `---:` the right, `:---:` the middle, and plain `---` nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    #[default]
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+impl Align {
+    /// The dashes that say it in the row under a table's header.
+    fn dashes(self) -> &'static str {
+        match self {
+            Self::None => "---",
+            Self::Left => ":---",
+            Self::Center => ":---:",
+            Self::Right => "---:",
+        }
+    }
+}
+
+impl Align {
+    /// The side each column sits on as the row under a table's header `said`; none when it
+    /// says it for no column.
+    fn of_columns(said: &[Alignment]) -> Vec<Self> {
+        let sides: Vec<Self> = said.iter().map(|side| (*side).into()).collect();
+        match sides.iter().all(|side| *side == Self::None) {
+            true => Vec::new(),
+            false => sides,
+        }
+    }
+}
+
+impl From<Alignment> for Align {
+    fn from(said: Alignment) -> Self {
+        match said {
+            Alignment::None => Self::None,
+            Alignment::Left => Self::Left,
+            Alignment::Center => Self::Center,
+            Alignment::Right => Self::Right,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -68,6 +115,10 @@ pub enum BlockKind {
         rows: Vec<Vec<String>>,
         #[serde(rename = "columnWidthsPx")]
         column_widths_px: Option<Vec<f64>>,
+        /// The side each column's cells sit on, from the first column; empty when the table
+        /// says it for none, and a column past its end says nothing.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        aligns: Vec<Align>,
     },
     /// An image, video or audio clip from the board, by asset id.
     Media {
@@ -310,12 +361,13 @@ impl Importer<'_, '_> {
             }),
             Tag::CodeBlock(kind) => self.push(code_block(events, start, end, kind)),
             Tag::List(first) => self.append_list(events, start, end, first.is_some(), 0),
-            Tag::Table(_) => {
+            Tag::Table(said) => {
                 let rows = self.table_rows(events, start, end);
                 if !rows.is_empty() {
                     self.push(BlockKind::Table {
                         rows,
                         column_widths_px: None,
+                        aligns: Align::of_columns(said),
                     });
                 }
             }
@@ -1325,7 +1377,7 @@ fn render_block(kind: &BlockKind, number: u32) -> String {
             )
         }
         BlockKind::Player { html } => html.clone(),
-        BlockKind::Table { rows, .. } => {
+        BlockKind::Table { rows, aligns, .. } => {
             let cell = |text: &String| {
                 text.replace('|', "\\|")
                     .replace("\r\n", " ")
@@ -1342,7 +1394,10 @@ fn render_block(kind: &BlockKind, number: u32) -> String {
                 row(&header),
                 format!(
                     "| {} |",
-                    header.iter().map(|_| "---").collect::<Vec<_>>().join(" | ")
+                    (0..header.len())
+                        .map(|column| aligns.get(column).copied().unwrap_or_default().dashes())
+                        .collect::<Vec<_>>()
+                        .join(" | ")
                 ),
             ];
             lines.extend(rows.iter().skip(1).map(row));
@@ -1492,6 +1547,7 @@ mod tests {
                         vec!["1".into(), "x | y".into()]
                     ],
                     column_widths_px: None,
+                    aligns: Vec::new(),
                 },
                 BlockKind::Media {
                     asset_id: "abc-123".into(),
@@ -1503,6 +1559,24 @@ mod tests {
                 paragraph("![web](https://example.com/a.png)"),
             ]
         );
+    }
+
+    #[test]
+    fn a_table_reads_the_side_each_column_sits_on_and_writes_it_back() {
+        let markdown = "| A | B | C | D |\n| --- | :--- | :---: | ---: |\n| 1 | 2 | 3 | 4 |";
+        let mut ids = || "b".to_owned();
+        let blocks = blocks_from_markdown(markdown, &mut ids);
+        let BlockKind::Table { aligns, .. } = &blocks[0].kind else {
+            panic!("a table")
+        };
+        assert_eq!(
+            aligns,
+            &[Align::None, Align::Left, Align::Center, Align::Right]
+        );
+        assert_eq!(markdown_from_blocks(&blocks), markdown);
+        // One that says no side keeps none, and is written as it was.
+        let plain = blocks_from_markdown("| A |\n| --- |\n| 1 |", &mut ids);
+        assert!(matches!(&plain[0].kind, BlockKind::Table { aligns, .. } if aligns.is_empty()));
     }
 
     #[test]

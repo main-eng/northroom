@@ -17,7 +17,8 @@ use crate::diagram::Colours;
 use crate::glyph::Glyph;
 use crate::highlight::Palette;
 use crate::page::layout::{
-    lay_out_shown_under, Diagram, Layout, Linked, PlayerPlaced, Sheet, Shown,
+    cells_copied, cut, lay_out_shown_under, CodePlaced, Diagram, Layout, Linked, PlayerPlaced,
+    Sheet, Shown, TablePlaced,
 };
 use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
@@ -227,11 +228,18 @@ impl Verdict {
 /// which it scrolls across that far (`View::scroll_code`), with `words` the mark that draws them
 /// and `knob` the mark of the bar that shows how far it is (`code_knob`), by their places in
 /// `Laid::marks`. `over` is 0 and there is no knob when every line fits.
+///
+/// A table is one too (`page::layout::table`): what its button copies is its cells, a row a
+/// line with a tab between two cells, which a sheet takes as cells; `words` are its cells'
+/// marks, which all scroll across together when its columns reach past the part, each cut to
+/// what of it is inside `shows`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     pub ground: Frame,
     pub source: String,
-    pub words: usize,
+    pub words: Range<usize>,
+    /// Where a table's cells show; none for a code block, whose words are cut to its ground.
+    pub shows: Option<Frame>,
     pub over: f64,
     pub knob: Option<usize>,
     /// Its colours or its diagram are still being made: its part is laid out again once they
@@ -256,6 +264,17 @@ pub fn code_knob(ground: Frame, over: f64, across: f64) -> Frame {
     )
 }
 
+/// The ground the bar of `code` runs along the bottom of: a code block's own, and for a table
+/// as much of its ground as its rows show in, not the room beside them for its button.
+fn bar_ground(code: &Code) -> Frame {
+    let ground = code.ground;
+    code.shows.map_or(ground, |shows| Frame {
+        x: shows.x,
+        width: shows.width,
+        ..ground
+    })
+}
+
 /// The knob's mark at `knob`.
 fn knob_mark(knob: Frame) -> (Mark, Frame) {
     let mark = Mark::Fill {
@@ -270,15 +289,23 @@ fn knob_mark(knob: Frame) -> (Mark, Frame) {
 }
 
 /// Scrolls code block `code` of `laid` from `was` to `across` along its lines: its words and
-/// its knob move, and nothing else is laid out again.
+/// its knob move, and nothing else is laid out again. A table's cells move together, so they
+/// stay in the order they are read, and each is cut again to what of it shows.
 pub fn scroll_code(laid: &mut Laid, code: usize, (was, across): (f64, f64)) {
     let Some(found) = laid.codes.get(code) else {
         return;
     };
-    let (words, knob, ground, over) = (found.words, found.knob, found.ground, found.over);
-    if let Some((Mark::PageWords(set), bounds)) = laid.marks.get_mut(words) {
+    let (knob, ground, over) = (found.knob, bar_ground(found), found.over);
+    let (words, shows) = (found.words.clone(), found.shows);
+    for slot in laid.marks.get_mut(words).into_iter().flatten() {
+        let (Mark::PageWords(set), bounds) = slot else {
+            continue;
+        };
         set.x -= across - was;
         bounds.x -= across - was;
+        if let Some(shows) = shows {
+            set.clip = Some(cut(*bounds, shows));
+        }
     }
     if let Some(slot) = knob.and_then(|knob| laid.marks.get_mut(knob)) {
         *slot = knob_mark(code_knob(ground, over, across));
@@ -969,7 +996,7 @@ impl Drawn {
             ..link
         }));
         self.codes.extend(next.codes.into_iter().map(|code| Code {
-            words: code.words + base,
+            words: code.words.start + base..code.words.end + base,
             knob: code.knob.map(|knob| knob + base),
             ..code
         }));
@@ -978,9 +1005,65 @@ impl Drawn {
     }
 }
 
+/// The code block `code` of `page`, laid out with its words at `places`: what its button
+/// copies and what scrolls, and with it, when its lines reach past it, the knob of its bar.
+fn code_block(
+    page: &Page,
+    code: CodePlaced,
+    places: &[Option<usize>],
+) -> Option<(Code, Option<(Mark, Frame)>)> {
+    let source = match page.blocks.get(code.block).map(|block| &block.kind) {
+        Some(BlockKind::Code { text, .. } | BlockKind::Html { text }) => text.clone(),
+        _ => return None,
+    };
+    let words = places.get(code.words).copied().flatten()?;
+    let knob = (code.over > 0.0).then(|| knob_mark(code_knob(code.ground, code.over, 0.0)));
+    let code = Code {
+        ground: code.ground,
+        source,
+        words: words..words + 1,
+        shows: None,
+        over: code.over,
+        knob: None,
+        waiting: code.waiting,
+        diagram: code.diagram,
+    };
+    Some((code, knob))
+}
+
+/// The table `table` of `page`, laid out with its cells' words from `places` on, as a code
+/// block is kept (`Code`): what its button copies and what scrolls, and with it, when its
+/// columns reach past the part, the knob of its bar.
+fn table_block(
+    page: &Page,
+    table: TablePlaced,
+    places: &[Option<usize>],
+) -> Option<(Code, Option<(Mark, Frame)>)> {
+    let Some(BlockKind::Table { rows, .. }) = page.blocks.get(table.block).map(|block| &block.kind)
+    else {
+        return None;
+    };
+    // Every cell is drawn at rest, so they are as many marks in a row there as on the page.
+    let first = places.get(table.words.start).copied().flatten()?;
+    let code = Code {
+        ground: table.ground,
+        source: cells_copied(rows),
+        words: first..first + table.words.len(),
+        shows: Some(table.shows),
+        over: table.over,
+        knob: None,
+        waiting: false,
+        diagram: None,
+    };
+    let knob = (code.over > 0.0).then(|| knob_mark(code_knob(bar_ground(&code), code.over, 0.0)));
+    Some((code, knob))
+}
+
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
 /// with `side` kept clear at either side of them. A code block whose lines reach past it has
-/// the knob of the bar that scrolls them, drawn last. Its code shows as `opened` has it look: a
+/// the knob of the bar that scrolls them, drawn last, and so has a table whose columns do; the
+/// two are kept together in the order they were said, so one keeps its place among them
+/// while more is said after it. Its code shows as `opened` has it look: a
 /// diagram drawn, unless the person asked for its source or its fence is still open, as the
 /// agent's last words are while it writes them (`page::ends_in_open_fence`).
 fn markdown(
@@ -1027,34 +1110,28 @@ fn markdown(
         },
     );
     let placed = layout.codes.clone();
+    let tables = layout.tables.clone();
     let end = layout.height;
     let AtRest {
         mut marks,
         links,
         places,
     } = at_rest(layout);
-    let mut codes = Vec::with_capacity(placed.len());
-    for code in placed {
-        let source = match page.blocks.get(code.block).map(|block| &block.kind) {
-            Some(BlockKind::Code { text, .. } | BlockKind::Html { text }) => text.clone(),
-            _ => continue,
-        };
-        let Some(words) = places.get(code.words).copied().flatten() else {
-            continue;
-        };
-        let knob = (code.over > 0.0).then(|| {
-            marks.push(knob_mark(code_knob(code.ground, code.over, 0.0)));
+    let code_blocks = placed
+        .into_iter()
+        .filter_map(|code| Some((code.block, code_block(&page, code, &places)?)));
+    let table_blocks = tables
+        .into_iter()
+        .filter_map(|table| Some((table.block, table_block(&page, table, &places)?)));
+    let mut found: Vec<_> = code_blocks.chain(table_blocks).collect();
+    found.sort_by_key(|(block, _)| *block);
+    let mut codes = Vec::with_capacity(found.len());
+    for (_, (code, knob)) in found {
+        let knob = knob.map(|knob| {
+            marks.push(knob);
             marks.len() - 1
         });
-        codes.push(Code {
-            ground: code.ground,
-            source,
-            words,
-            over: code.over,
-            knob,
-            waiting: code.waiting,
-            diagram: code.diagram,
-        });
+        codes.push(Code { knob, ..code });
     }
     Drawn {
         marks,
@@ -1171,7 +1248,7 @@ fn did(
             // Its marks follow those before them: a code block's places move on with them.
             let before = marks.len();
             codes.extend(drawn.codes.into_iter().map(|code| Code {
-                words: code.words + before,
+                words: code.words.start + before..code.words.end + before,
                 knob: code.knob.map(|knob| knob + before),
                 ..code
             }));
@@ -2153,7 +2230,7 @@ mod tests {
         let text = format!("```\n{wide}\n| a box |\n```\n\n```\nshort\n```");
         let mut said = laid(&Part::Said { text }, false);
         let (diagram, short) = (said.codes[0].clone(), said.codes[1].clone());
-        let words = |said: &Laid, code: &Code| match &said.marks[code.words].0 {
+        let words = |said: &Laid, code: &Code| match &said.marks[code.words.start].0 {
             Mark::PageWords(words) => words.clone(),
             _ => panic!("a code block's words"),
         };
@@ -2182,6 +2259,83 @@ mod tests {
         let end = knob(&said);
         assert!((end.x + end.width - (ground.x + ground.width - KNOB_SIDE)).abs() < 1e-9);
         assert_eq!(words(&said, &short).x, drawn.x, "the other block stays");
+    }
+
+    #[test]
+    fn a_table_is_copied_as_cells_and_scrolls_across_when_its_columns_reach_past_the_part() {
+        let heads: Vec<String> = (1..=12).map(|at| format!("Column {at}")).collect();
+        let cells: Vec<String> = (1..=12).map(|at| format!("**value** {at}")).collect();
+        let wide = format!(
+            "| {} |\n|{}\n| {} |",
+            heads.join(" | "),
+            "---|".repeat(12),
+            cells.join(" | ")
+        );
+        let text = format!(
+            "```\nfirst\n```\n\n{wide}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nlast\n```"
+        );
+        let mut said = laid(&Part::Said { text }, false);
+        // The code blocks and the tables are kept in the order they were said.
+        let sources: Vec<&str> = said.codes.iter().map(|code| code.source.as_str()).collect();
+        assert_eq!(sources[0], "first");
+        assert_eq!(sources[2], "a\tb\n1\t2");
+        assert_eq!(sources[3], "last");
+        // What a table's button copies is its cells as they read, without their marks.
+        assert!(sources[1].starts_with("Column 1\tColumn 2\t"));
+        assert!(sources[1].ends_with("\nvalue 1\tvalue 2\tvalue 3\tvalue 4\tvalue 5\tvalue 6\tvalue 7\tvalue 8\tvalue 9\tvalue 10\tvalue 11\tvalue 12"));
+        let (table, small) = (said.codes[1].clone(), said.codes[2].clone());
+        let other = |said: &Laid| match &said.marks[small.words.start] {
+            (Mark::PageWords(words), _) => words.x,
+            _ => panic!("a cell's words"),
+        };
+        let stood = other(&said);
+        let shows = table.shows.expect("a table shows its cells in a frame");
+        assert_eq!(table.words.len(), 24);
+        assert!(table.over > 0.0, "twelve columns reach past 600 pt");
+        // One that fits has no bar and does not scroll.
+        assert_eq!((small.over, small.knob, small.words.len()), (0.0, None, 4));
+        let cell = |said: &Laid, at: usize| match &said.marks[table.words.start + at] {
+            (Mark::PageWords(words), within) => (words.clone(), *within),
+            _ => panic!("a cell's words"),
+        };
+        // Its last column is past what shows: cut to nothing, so it is not drawn or pressed.
+        let (last, last_within) = cell(&said, 11);
+        assert!(last_within.x >= shows.x + shows.width);
+        assert_eq!(last.clip.map(|clip| clip.width), Some(0.0));
+        let (first, first_within) = cell(&said, 0);
+        assert_eq!(first.clip, Some(first_within));
+        // The bar is under its rows, inside its ground.
+        let knob = |said: &Laid| match said.marks[table.knob.expect("a knob")].0 {
+            Mark::Fill { frame, .. } => frame,
+            _ => panic!("the knob is a fill"),
+        };
+        assert!(knob(&said).y >= shows.y + shows.height);
+        assert!(knob(&said).y + KNOB <= table.ground.y + table.ground.height);
+        // Scrolled to its end, every cell has moved as far, the last one's end is where what
+        // shows ends, and the first is cut to nothing in its turn.
+        scroll_code(&mut said, 1, (0.0, table.over));
+        let (moved, moved_within) = cell(&said, 11);
+        assert_eq!(moved.x, last.x - table.over);
+        assert_eq!(moved_within.x, last_within.x - table.over);
+        assert_eq!(moved.clip, Some(moved_within));
+        assert!(moved_within.x + moved_within.width <= shows.x + shows.width);
+        assert!(shows.x + shows.width - (moved_within.x + moved_within.width) <= 2.0 + 1.0);
+        let (gone, _) = cell(&said, 0);
+        assert_eq!(gone.x, first.x - table.over);
+        assert_eq!(gone.clip.map(|clip| clip.width), Some(0.0));
+        // The bar runs under the rows, not under the room for the button beside them.
+        let end = knob(&said);
+        assert!((end.x + end.width - (shows.x + shows.width - KNOB_SIDE)).abs() < 1e-9);
+        // The cells are still read in their order: a row's from the left.
+        let read = crate::sessions::conversation::select::read_words(&said);
+        let from = read
+            .iter()
+            .position(|words| words == "Column 1")
+            .expect("read");
+        assert_eq!(read[from + 1], "Column 2");
+        assert_eq!(read[from + 11], "Column 12");
+        // The other table stayed.
+        assert_eq!(other(&said), stood);
     }
 
     #[test]
@@ -2427,7 +2581,7 @@ mod tests {
         let link = said.links.first().expect("the link");
         assert!(matches!(said.marks[link.mark].0, Mark::PageWords(_)));
         let code = said.codes.first().expect("the code block");
-        assert!(matches!(said.marks[code.words].0, Mark::PageWords(_)));
+        assert!(matches!(said.marks[code.words.start].0, Mark::PageWords(_)));
         assert!(code.ground.y > 20.0);
     }
 

@@ -2503,6 +2503,7 @@ mod tests {
             BlockKind::Table {
                 rows: vec![vec![String::new()]],
                 column_widths_px: None,
+                aligns: Vec::new(),
             },
             BlockKind::Media {
                 asset_id: "a".into(),

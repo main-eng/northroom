@@ -19,6 +19,10 @@ use crate::theme::{Paint, Token};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod table;
+
+pub use table::{cells_copied, cut, TablePlaced};
+
 /// Pictures are drawn from a thumbnail at most this many pixels on a side.
 const PICTURE_PIXELS: u32 = 2048;
 /// An image takes its own line with this much space above and below.
@@ -152,6 +156,9 @@ pub struct Layout {
     /// Each code block: where a conversation puts the button that copies it, and scrolls its
     /// lines.
     pub codes: Vec<CodePlaced>,
+    /// Each table shown and not edited (`lay_out_shown`): where a conversation puts the button
+    /// that copies it, and scrolls its columns. None on a page that is edited.
+    pub tables: Vec<TablePlaced>,
     /// The side margin.
     pub side: f64,
     /// The page's whole height.
@@ -735,7 +742,8 @@ struct PageWriter<'a, 'b, 'c, 'd> {
     y: f64,
     /// The room a table keeps for changing it: at its right, and under it.
     table_room: (f64, f64),
-    /// A code block's lines are kept whole, not wrapped (`lay_out_shown`).
+    /// The blocks are read and not edited (`lay_out_shown`): a code block's lines are kept
+    /// whole, not wrapped, and a table's columns are as wide as what they hold (`table`).
     code_whole: bool,
 }
 
@@ -760,6 +768,7 @@ impl<'a, 'b, 'c, 'd> PageWriter<'a, 'b, 'c, 'd> {
                 media: Vec::new(),
                 players: Vec::new(),
                 codes: Vec::new(),
+                tables: Vec::new(),
                 side,
                 height: 0.0,
             },
@@ -847,6 +856,10 @@ impl PageWriter<'_, '_, '_, '_> {
                 self.put_code(index, text, None, sheet.colours);
             }
             BlockKind::Divider => self.put_divider(block_top),
+            // One that is read and not edited is set as a browser sets a table (`table`).
+            BlockKind::Table { rows, aligns, .. } if self.code_whole => {
+                self.put_shown_table(index, rows, aligns);
+            }
             BlockKind::Table { rows, .. } => self.put_table(index, rows),
             BlockKind::Media { caption, .. } => {
                 self.put_media(index, block_top, caption, sheet.language);
@@ -1490,6 +1503,7 @@ fn lay_out_document(sheet: &Sheet, room: Room, setter: &mut Setter) -> Layout {
         media: Vec::new(),
         players: Vec::new(),
         codes: Vec::new(),
+        tables: Vec::new(),
         side,
         height: room.viewport.max(y - 13.6 + 48.0),
     }
@@ -2537,13 +2551,9 @@ mod tests {
         assert_eq!((laid.side, laid.blocks[0].frame.y), (0.0, 0.0));
         assert_eq!(laid.slots[1].frame.x, 2.0);
         assert_eq!(laid.slots[1].frame.width, 596.0);
-        // The table's two columns share the whole width, where a page keeps 24 pt beside them.
-        let second = laid
-            .slots
-            .iter()
-            .find(|slot| slot.cell == Some((0, 1)))
-            .expect("the second column");
-        assert_eq!(second.frame.x, 300.0 + CELL_IN);
+        // The table is set as one that is read (`table`): no cell of it is a field.
+        assert_eq!(laid.tables.len(), 1);
+        assert!(laid.slots.iter().all(|slot| slot.cell.is_none()));
         // It ends where its last block does, with no room under the table or after the end.
         let last = laid.blocks[2].frame;
         assert_eq!(laid.height, last.y + last.height);
