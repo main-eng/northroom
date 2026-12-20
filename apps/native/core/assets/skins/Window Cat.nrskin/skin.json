@@ -1,0 +1,47 @@
+{
+  "name": "Window Cat",
+  "strength": 90,
+  "dark": {
+    "background": "#1A1A2A",
+    "foreground": "#F2ECE2",
+    "accent": "#FFD28A",
+    "cta": "#FFD28A",
+    "needsYou": "#FFB45A",
+    "finished": "#A8D8A0",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/sill-night.svg",
+      "sidebar": "materials/wool-night.svg"
+    },
+    "frames": {
+      "titleBar": "frames/cable-night.svg",
+      "sidebar": "frames/cord-night.svg",
+      "divider": "frames/yarn-night.svg"
+    }
+  },
+  "light": {
+    "background": "#FBF6EE",
+    "foreground": "#2A2430",
+    "accent": "#3E4A6A",
+    "cta": "#3E4A6A",
+    "needsYou": "#C0662A",
+    "finished": "#3E7A4E",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/sill-day.svg",
+      "sidebar": "materials/wool-day.svg"
+    },
+    "frames": {
+      "titleBar": "frames/cable-day.svg",
+      "sidebar": "frames/cord-day.svg",
+      "divider": "frames/yarn-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/mrrp.m4a",
+    "finished": "sounds/purr-chime.m4a"
+  }
+}

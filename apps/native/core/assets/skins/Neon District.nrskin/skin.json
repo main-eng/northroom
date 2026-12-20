@@ -1,0 +1,47 @@
+{
+  "name": "Neon District",
+  "strength": 90,
+  "dark": {
+    "background": "#0B0620",
+    "foreground": "#F3EAFF",
+    "accent": "#FF2BD6",
+    "cta": "#00E5FF",
+    "needsYou": "#FF2BD6",
+    "finished": "#00E5FF",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/metal-bar.svg",
+      "sidebar": "materials/metal-panel.svg"
+    },
+    "frames": {
+      "titleBar": "frames/line-night.svg",
+      "sidebar": "frames/rail-night.svg",
+      "divider": "frames/chip-night.svg"
+    }
+  },
+  "light": {
+    "background": "#F1EEF6",
+    "foreground": "#1A1030",
+    "accent": "#C0158F",
+    "cta": "#00849A",
+    "needsYou": "#C0158F",
+    "finished": "#00788C",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/carbon-bar.svg",
+      "sidebar": "materials/carbon-panel.svg"
+    },
+    "frames": {
+      "titleBar": "frames/line-day.svg",
+      "sidebar": "frames/rail-day.svg",
+      "divider": "frames/chip-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Orbitron.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/ping.m4a",
+    "finished": "sounds/sweep.m4a"
+  }
+}

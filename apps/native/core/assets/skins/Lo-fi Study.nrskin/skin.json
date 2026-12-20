@@ -1,0 +1,47 @@
+{
+  "name": "Lo-fi Study",
+  "strength": 90,
+  "dark": {
+    "background": "#17122A",
+    "foreground": "#F3EAFF",
+    "accent": "#FFB38A",
+    "cta": "#FFB38A",
+    "needsYou": "#FFC29E",
+    "finished": "#A8E6B8",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/wood-night.svg",
+      "sidebar": "materials/cork-night.svg"
+    },
+    "frames": {
+      "titleBar": "frames/lights-night.svg",
+      "sidebar": "frames/pins-night.svg",
+      "divider": "frames/eq-night.svg"
+    }
+  },
+  "light": {
+    "background": "#FBF4EE",
+    "foreground": "#24183A",
+    "accent": "#7A4FA8",
+    "cta": "#7A4FA8",
+    "needsYou": "#C0603A",
+    "finished": "#2F7D4E",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/wood-day.svg",
+      "sidebar": "materials/cork-day.svg"
+    },
+    "frames": {
+      "titleBar": "frames/lights-day.svg",
+      "sidebar": "frames/pins-day.svg",
+      "divider": "frames/eq-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/keys.m4a",
+    "finished": "sounds/vinyl-chord.m4a"
+  }
+}

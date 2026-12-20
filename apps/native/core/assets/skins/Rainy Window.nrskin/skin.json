@@ -1,0 +1,47 @@
+{
+  "name": "Rainy Window",
+  "strength": 90,
+  "dark": {
+    "background": "#0F1A2A",
+    "foreground": "#E6EEF8",
+    "accent": "#FFCF8A",
+    "cta": "#FFCF8A",
+    "needsYou": "#FFCF8A",
+    "finished": "#9FD8B0",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/frosted-night.svg",
+      "sidebar": "materials/slate-night.svg"
+    },
+    "frames": {
+      "titleBar": "frames/wood-bar-night.svg",
+      "sidebar": "frames/wood-side-night.svg",
+      "divider": "frames/drop-night.svg"
+    }
+  },
+  "light": {
+    "background": "#EEF2F6",
+    "foreground": "#16222F",
+    "accent": "#2C4A6E",
+    "cta": "#2C4A6E",
+    "needsYou": "#A8661A",
+    "finished": "#2F7A55",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/frosted-day.svg",
+      "sidebar": "materials/slate-day.svg"
+    },
+    "frames": {
+      "titleBar": "frames/wood-bar-day.svg",
+      "sidebar": "frames/wood-side-day.svg",
+      "divider": "frames/drop-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/drip.m4a",
+    "finished": "sounds/thunder-chime.m4a"
+  }
+}

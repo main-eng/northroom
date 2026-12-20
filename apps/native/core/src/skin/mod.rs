@@ -702,7 +702,20 @@ mod tests {
         assert_eq!(names[0], "Northroom");
         assert_eq!(
             &names[PRESETS.len()..PRESETS.len() + shipped],
-            ["Kingdom", "Matchday", "Comic Hero"]
+            [
+                "Kingdom",
+                "Matchday",
+                "Comic Hero",
+                "Sakura Station",
+                "Spirit Forest",
+                "Neon District",
+                "Deep Space",
+                "Synthwave",
+                "Pixel Quest",
+                "Rainy Window",
+                "Lo-fi Study",
+                "Window Cat"
+            ]
         );
         assert_eq!(&names[PRESETS.len() + shipped..], ["Aurora", "Zen"]);
         assert!(skins[..PRESETS.len()]

@@ -1,0 +1,47 @@
+{
+  "name": "Sakura Station",
+  "strength": 90,
+  "dark": {
+    "background": "#1C1329",
+    "foreground": "#FBE9F0",
+    "accent": "#F29BB7",
+    "cta": "#F29BB7",
+    "needsYou": "#FF9EC0",
+    "finished": "#FFD45A",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/lacquer-bar.svg",
+      "sidebar": "materials/lacquer.svg"
+    },
+    "frames": {
+      "titleBar": "frames/blossoms-night.svg",
+      "sidebar": "frames/petals-night.svg",
+      "divider": "frames/branch-night.svg"
+    }
+  },
+  "light": {
+    "background": "#FFF6F8",
+    "foreground": "#2B1B3D",
+    "accent": "#C2437A",
+    "cta": "#C2437A",
+    "needsYou": "#C2437A",
+    "finished": "#A8740A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/washi-bar.svg",
+      "sidebar": "materials/washi.svg"
+    },
+    "frames": {
+      "titleBar": "frames/blossoms-day.svg",
+      "sidebar": "frames/petals-day.svg",
+      "divider": "frames/branch-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/crossing.m4a",
+    "finished": "sounds/wind-chime.m4a"
+  }
+}

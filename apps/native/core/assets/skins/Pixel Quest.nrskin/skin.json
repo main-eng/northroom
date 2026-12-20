@@ -1,0 +1,47 @@
+{
+  "name": "Pixel Quest",
+  "strength": 90,
+  "dark": {
+    "background": "#0B1030",
+    "foreground": "#EAF2FF",
+    "accent": "#FFD23F",
+    "cta": "#FFD23F",
+    "needsYou": "#FF5A6E",
+    "finished": "#5AD04A",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/brick-night.svg",
+      "sidebar": "materials/dungeon-night.svg"
+    },
+    "frames": {
+      "titleBar": "frames/trim-night.svg",
+      "sidebar": "frames/pillar-night.svg",
+      "divider": "frames/heart-night.svg"
+    }
+  },
+  "light": {
+    "background": "#EEF7FF",
+    "foreground": "#14213D",
+    "accent": "#2F80D9",
+    "cta": "#2E9E3E",
+    "needsYou": "#D93A4E",
+    "finished": "#2E8B3A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/brick-day.svg",
+      "sidebar": "materials/stone-day.svg"
+    },
+    "frames": {
+      "titleBar": "frames/trim-day.svg",
+      "sidebar": "frames/pillar-day.svg",
+      "divider": "frames/heart-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/PressStart2P.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/coin.m4a",
+    "finished": "sounds/fanfare.m4a"
+  }
+}

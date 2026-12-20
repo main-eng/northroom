@@ -1,0 +1,47 @@
+{
+  "name": "Deep Space",
+  "strength": 90,
+  "dark": {
+    "background": "#05060F",
+    "foreground": "#E8ECFF",
+    "accent": "#9B6BFF",
+    "cta": "#14B8A6",
+    "needsYou": "#FFB020",
+    "finished": "#2DD4BF",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/hull-bar-night.svg",
+      "sidebar": "materials/hull-night.svg"
+    },
+    "frames": {
+      "titleBar": "frames/ruler-night.svg",
+      "sidebar": "frames/seam-night.svg",
+      "divider": "frames/orbit-night.svg"
+    }
+  },
+  "light": {
+    "background": "#EEF2FB",
+    "foreground": "#0B1030",
+    "accent": "#6A2FD6",
+    "cta": "#0F8F82",
+    "needsYou": "#B86A00",
+    "finished": "#0F8F82",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/panel-bar-day.svg",
+      "sidebar": "materials/panel-day.svg"
+    },
+    "frames": {
+      "titleBar": "frames/ruler-day.svg",
+      "sidebar": "frames/seam-day.svg",
+      "divider": "frames/orbit-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/beep.m4a",
+    "finished": "sounds/warp.m4a"
+  }
+}
