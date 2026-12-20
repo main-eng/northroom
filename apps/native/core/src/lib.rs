@@ -168,6 +168,11 @@ pub(crate) fn app() -> &'static App {
     APP.get().expect("nr_app_start has not been called")
 }
 
+/// The app, once `nr_app_start` has started it: `None` before, as in a check of the core alone.
+pub(crate) fn started() -> Option<&'static App> {
+    APP.get()
+}
+
 pub(crate) fn start() {
     let _ = APP.set(App {
         preview: Mutex::new(None),

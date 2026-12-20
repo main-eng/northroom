@@ -80,7 +80,8 @@ impl Ink {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub font: Font,
-    pub color: Token,
+    /// A theme colour, or a fixed one: code in its grammar's colours (`highlight::Palette`).
+    pub color: Paint,
     /// A line through the words, a third of the font's height up.
     pub strike: bool,
     /// Inline code: a rounded ground behind it.
@@ -327,7 +328,7 @@ pub(crate) fn styled(
         );
         let style = Style {
             font,
-            color,
+            color: color.into(),
             strike: segment.marks.contains(&InlineMark::Strike) || struck,
             code,
             underline: segment
@@ -366,7 +367,7 @@ pub(crate) fn styled(
 pub(crate) fn plain(text: &str, font: Font, color: Token) -> Vec<Run> {
     let style = Style {
         font,
-        color,
+        color: color.into(),
         strike: false,
         code: false,
         underline: None,

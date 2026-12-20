@@ -17,6 +17,7 @@ use super::layout::{copy_button, ends_turn, scroll_code, Laid, LATEST_FAR};
 use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
 use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
+use crate::highlight::Palette;
 use crate::sessions::history::Part;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,6 +167,9 @@ pub struct View {
     finding: Option<Finding>,
     /// A place to bring into view at the next showing: a part, and how far down it.
     reveal: Option<(usize, f64)>,
+    /// What its code blocks were coloured with as last laid out: the palette, and how many
+    /// blocks had been coloured then (`highlight::blocks::done`).
+    coloured: (Option<Palette>, u64),
 }
 
 impl Default for View {
@@ -185,6 +189,7 @@ impl Default for View {
             selected: None,
             finding: None,
             reveal: None,
+            coloured: (None, 0),
         }
     }
 }
@@ -592,6 +597,31 @@ impl View {
     fn unscroll(&mut self, part: usize) {
         self.code_across
             .retain(|&(scrolled, _), _| scrolled != part);
+    }
+
+    /// Takes in how code is coloured now: in another `palette` every part with a code block is
+    /// laid out again, and once more blocks are coloured (`done`), each part with a block that
+    /// waited on its colours.
+    pub fn colour(&mut self, palette: Option<Palette>, done: u64) {
+        let (was, seen) = self.coloured;
+        let again: Vec<usize> = self
+            .laid
+            .iter()
+            .filter(|(_, laid)| match was == palette {
+                true => seen != done && laid.codes.iter().any(|code| code.waiting),
+                false => !laid.codes.is_empty(),
+            })
+            .map(|(part, _)| *part)
+            .collect();
+        for part in again {
+            self.forget(part);
+        }
+        self.coloured = (palette, done);
+    }
+
+    /// The palette its code blocks were last laid out with.
+    pub fn palette(&self) -> Option<Palette> {
+        self.coloured.0
     }
 
     /// Has part `part` laid out again when it is next in view: it is another than it was.

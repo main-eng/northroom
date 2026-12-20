@@ -310,14 +310,16 @@ impl Page {
     // MARK: Layout
 
     /// Lays the page out again (`page::layout`) when it is stale: requested, the width changed,
-    /// or the open field's text differs from the last layout.
+    /// the open field's text differs from the last layout, or its code's colours changed.
     fn lay_out(&mut self, window: &Window, cx: &mut Context<Self>) {
         let (width, viewport) = (
             f32::from(self.frame.size.width),
             f32::from(self.frame.size.height),
         );
         let typed = self.field.as_ref().map(|field| field.text.as_str());
-        if width <= 0.0 || self.current(width, typed) {
+        // Its code is laid out again in its colours once they are made, or in another theme's.
+        let recoloured = page_colours_changed(self.key(cx));
+        if width <= 0.0 || (self.current(width, typed) && !recoloured) {
             return;
         }
         let typed = typed.map(str::to_owned);

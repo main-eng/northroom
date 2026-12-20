@@ -11,9 +11,11 @@
 //! the core, so tabs and line breaks stay as the file has them. The line typed in keeps its
 //! colours where its text did not change, until the highlighter has coloured the file again.
 //!
-//! Syntax colouring comes from the core's highlighter (`webhost::syntax`), always in the dark
-//! theme's colours, and the text stays plain until the grammars compile. The core shapes each
-//! line and `kit::text` draws it; hit testing and selection use the same shaped lines.
+//! Syntax colouring comes from the core's highlighter (`highlight::colour`), run on a thread of
+//! its own so a long file never holds the window still, in the theme's look and each colour moved
+//! to read on the view's ground, as a code block's are (`highlight::Palette`); the text is plain
+//! until it is coloured, and coloured again in another theme. The core shapes each line and
+//! `kit::text` draws it; hit testing and selection use the same shaped lines.
 
 use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
@@ -27,14 +29,15 @@ use gpui::{
 use kit::controls::edit::{next_grapheme, next_word, previous_grapheme, previous_word};
 use kit::controls::input;
 use kit::controls::placed;
-use kit::core::{c, contains, frame, text};
+use kit::core::{contains, frame, text};
 use kit::draw::fill;
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::text::{Run, SetLine, Setting, draw_set_lines, set};
-use kit::theme::{Face, Token, color, mixed};
+use kit::theme::{Face, Token, color, mixed, stated};
+use northroom_core::highlight::{self, Look, Palette};
 use northroom_core::source::{
     expand_tabs, file_at, indent_at, line_of, line_spans, row_spans, shown_at, tab_at,
     with_line_breaks_of,
@@ -285,6 +288,8 @@ pub struct Source {
     selecting: bool,
     /// The pending colouring for the shown text.
     _colouring: Option<Task<()>>,
+    /// What the text was last coloured in, which another theme changes.
+    coloured_in: Option<Palette>,
     /// Each line's bytes in the shown text, without its line break; each row's when long lines
     /// wrap.
     spans: Vec<Range<usize>>,
@@ -314,6 +319,7 @@ impl Source {
             head: Spot::default(),
             selecting: false,
             _colouring: None,
+            coloured_in: None,
             spans: std::iter::once(0..0).collect(),
             wraps: false,
             columns: usize::MAX,
@@ -436,58 +442,87 @@ impl Source {
         }]
     }
 
-    /// The core's coloured runs of its last answer (`nr_syntax_run`).
-    fn coloured(count: usize) -> Vec<Piece> {
-        let mut pieces = Vec::with_capacity(count);
-        for index in 0..count {
-            let mut run: NrSyntaxRun = kit::core::zeroed();
-            // SAFETY: storage for one run.
-            if !unsafe { nr_syntax_run(index, &mut run) } {
-                continue;
-            }
-            pieces.push(Piece {
-                text: text(&run.text),
-                color: run.colored.then(|| {
-                    kit::display::shown(Rgba {
-                        r: run.color.red,
-                        g: run.color.green,
-                        b: run.color.blue,
-                        a: run.color.alpha,
-                    })
-                }),
+    /// The core's coloured runs, each colour moved to read on `palette`'s ground.
+    fn coloured(runs: &[highlight::Run], palette: Palette) -> Vec<Piece> {
+        let shown = |color: highlight::Rgba| {
+            let [r, g, b] = highlight::on_ground(color, palette.ground);
+            let channel = |value: u8| f32::from(value) / 255.0;
+            kit::display::shown(Rgba {
+                r: channel(r),
+                g: channel(g),
+                b: channel(b),
+                a: 1.0,
+            })
+        };
+        runs.iter()
+            .map(|run| Piece {
+                text: run.text.clone(),
+                color: run.color.map(shown),
                 bold: run.bold,
                 underline: run.underline,
                 strike: run.strikethrough,
-            });
-        }
-        pieces
+            })
+            .collect()
     }
 
-    /// Requests syntax colours; they replace the plain text once the core has them.
+    /// How the text is coloured in the theme in effect: its look, on the view's ground (the
+    /// panel's, over the window's where a skin's picture shows through it).
+    fn palette() -> Palette {
+        let look = if nr_appearance_is_dark() {
+            Look::Dark
+        } else {
+            Look::Light
+        };
+        let (sheet, under) = (stated(Token::PanelSheet), stated(Token::Background));
+        let over = |top: f32, bottom: f32| {
+            ((top * sheet.a + bottom * (1.0 - sheet.a)) * 255.0).round() as u8
+        };
+        Palette {
+            look,
+            ground: [
+                over(sheet.r, under.r),
+                over(sheet.g, under.g),
+                over(sheet.b, under.b),
+            ],
+        }
+    }
+
+    /// Colours `shown` on a thread of its own; the colours replace the plain text once made,
+    /// while it is still what is shown.
     fn colour(&mut self, shown: String, cx: &mut Context<Self>) {
-        let call = c(&shown);
-        // SAFETY: a NUL-terminated text.
-        let call = text(&unsafe { nr_opened_syntax_call(call.as_ptr()) });
-        if call.is_empty() {
+        let named = text(&nr_opened_syntax_language());
+        let palette = Self::palette();
+        self.coloured_in = Some(palette);
+        let Some(language) = highlight::language(&named) else {
             self._colouring = None;
             return;
-        }
-        let answer = webhost::syntax::settle(&call);
+        };
+        let code = shown.clone();
+        let made = cx
+            .background_executor()
+            .spawn(async move { highlight::colour(&code, language, palette.look) });
         self._colouring = Some(cx.spawn(async move |source, cx| {
-            let answer = answer.await;
+            let Some(runs) = made.await else {
+                return;
+            };
             let _ = source.update(cx, |source, cx| {
                 if source.shown.as_deref() != Some(shown.as_str()) {
                     return;
                 }
-                let answer = c(&answer);
-                // SAFETY: a NUL-terminated answer.
-                let count = unsafe { nr_syntax_answer(answer.as_ptr()) };
-                if count > 0 {
-                    source.show(Self::coloured(count));
-                    cx.notify();
-                }
+                source.show(Self::coloured(&runs, palette));
+                cx.notify();
             });
         }));
+    }
+
+    /// Colours the text again when the theme in effect colours it otherwise than it was.
+    fn recolour(&mut self, cx: &mut Context<Self>) {
+        let (Some(was), Some(shown)) = (self.coloured_in, self.shown.clone()) else {
+            return;
+        };
+        if was != Self::palette() {
+            self.colour(shown, cx);
+        }
     }
 
     fn end(&self) -> Spot {
@@ -1057,6 +1092,7 @@ impl Source {
     // MARK: Drawing
 
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        self.recolour(cx);
         let now = now();
         let view = self.frame;
         fill(window, view, color(Token::PanelSheet));

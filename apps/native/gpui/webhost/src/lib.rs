@@ -11,8 +11,7 @@
 //!   `mac` implements it with WebKit and Core Graphics through objc2's framework crates;
 //!   `elsewhere` with WebView2 (Windows) and WebKitGTK (Linux), with pictures through the
 //!   `image` crate.
-//! - `picture` and `syntax` (the source highlighter's engine, JavaScriptCore on a Mac) are the
-//!   same on every platform.
+//! - `picture` is the same on every platform.
 //!
 //! The pinned libraries and fonts the host serves live in the crate's `resources` folder
 //! (`core::resources`), next to the binary in the app or in the source tree.
@@ -26,7 +25,6 @@ pub mod host;
 mod mac;
 pub mod picture;
 pub mod run;
-pub mod syntax;
 
 pub use core::HostError;
 pub use host::HtmlPage;

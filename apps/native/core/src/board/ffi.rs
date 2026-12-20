@@ -7,6 +7,7 @@ use crate::app;
 use crate::board::card::{Font, Ink, Mark, Run, Words};
 use crate::board::Frame;
 use crate::ffi::{text_of, with_columns, NrRect, NrText};
+use crate::highlight::{blocks, Palette};
 use crate::Relock;
 use std::collections::HashMap;
 use std::ffi::c_char;
@@ -693,6 +694,9 @@ struct LentPage {
     todos: Vec<NrPagePart>,
     media: Vec<NrPagePart>,
     overlay: Option<(LentCard, LentCard)>,
+    /// What its code was coloured with: the palette, and how many blocks had been coloured
+    /// then (`highlight::blocks::done`).
+    coloured: (Option<Palette>, u64),
 }
 
 // SAFETY: the pointers handed out point only into the strings and vectors this value owns, and
@@ -775,7 +779,24 @@ fn lent_page(layout: crate::page::layout::Layout) -> LentPage {
         todos,
         media,
         overlay: None,
+        coloured: (None, 0),
     }
+}
+
+/// Whether page view `view` is to be laid out again for its code's colours: the theme in effect
+/// colours code otherwise and the page has code, or more blocks have been coloured and one of
+/// its waited on its colours (`highlight::blocks`).
+pub fn page_colours_changed(view: usize) -> bool {
+    let palette = Some(Palette::of(&app().theme.relock()));
+    let done = blocks::done();
+    pages(|pages| {
+        pages.get(&view).is_some_and(|held| {
+            let codes = &held.layout.codes;
+            let (was, seen) = held.coloured;
+            (was != palette && !codes.is_empty())
+                || (seen != done && codes.iter().any(|code| code.waiting))
+        })
+    })
 }
 
 /// Lays out the open page for page view `view` (any number that stays stable for the view's
@@ -863,7 +884,9 @@ pub fn page_layout(
         numbers: &numbers,
         read_only,
         language: crate::ffi::interface_language(),
+        colours: Some(Palette::of(&app().theme.relock())),
     };
+    let coloured = (sheet.colours, blocks::done());
     let mut show_image = |block: usize, segment: usize| {
         let image = segments[block][segment]
             .image
@@ -892,6 +915,7 @@ pub fn page_layout(
     );
     pages(|pages| {
         let held = pages.entry(view).insert_entry(lent_page(layout)).into_mut();
+        held.coloured = coloured;
         NrPageLayout {
             marks: held.marks.lent.as_ptr(),
             shown: held.shown.as_ptr(),

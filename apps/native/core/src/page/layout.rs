@@ -6,9 +6,11 @@
 //! The typesetter (`typeset`) decides wrapping: the page asks a `Measure` how many lines some
 //! text takes, as a page card does, and stacks the blocks accordingly.
 
-use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Words};
+use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Style, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
+use crate::highlight::blocks::{self, Coloured};
+use crate::highlight::{self, Palette};
 use crate::page::inline::{self, Mark as InlineMark, Segment};
 use crate::page::media::{picture_drawn_size, ImageShows};
 use crate::page::{Block, BlockKind};
@@ -35,6 +37,8 @@ pub struct Sheet<'a> {
     pub read_only: bool,
     /// The interface language code for the page's own UI text.
     pub language: &'a str,
+    /// How its code blocks are coloured, in the theme in effect; none leaves them plain.
+    pub colours: Option<Palette>,
 }
 
 /// The space the page is laid out in.
@@ -146,6 +150,9 @@ pub struct CodePlaced {
     pub ground: Frame,
     pub words: usize,
     pub over: f64,
+    /// Its colours are still being made (`highlight::blocks`): it is drawn plain, or its newest
+    /// lines are, until it is laid out again once they are.
+    pub waiting: bool,
 }
 
 /// A block kind's FFI number (`NrPagePlaced::kind`).
@@ -253,6 +260,76 @@ fn change_runs(source: &str, font: Font) -> Vec<Run> {
         return plain(source, font, Token::Foreground);
     }
     runs
+}
+
+/// A code block's source as runs, and whether its colours are still being made: a change to a
+/// file in the colours of what its lines do (`change_runs`), code in a language the highlighter
+/// has in its grammar's colours as far as they are made, moved to read on the block's ground
+/// (`highlight::blocks`), anything else plain. The language is the first word of what the block
+/// names (`rust,ignore`, `ts twoslash`).
+fn code_runs(
+    source: &str,
+    language: Option<&str>,
+    colours: Option<Palette>,
+    font: Font,
+) -> (Vec<Run>, bool) {
+    let named = language.and_then(|named| named.split([' ', '\t', ',', '{']).next());
+    if named == Some(CHANGE) {
+        return (change_runs(source, font), false);
+    }
+    let plainly = || plain(source, font, Token::Foreground);
+    let grammar = named.and_then(highlight::language);
+    let (Some(palette), Some(grammar)) = (colours, grammar) else {
+        return (plainly(), false);
+    };
+    if source.is_empty() || source.contains('\r') {
+        return (plainly(), false);
+    }
+    match blocks::coloured(source, grammar, palette.look) {
+        Coloured::Whole(runs) => (coloured_runs(&runs, palette, font), false),
+        Coloured::Begun { runs, until } => {
+            let mut runs = coloured_runs(&runs, palette, font);
+            runs.extend(plain(&source[until..], font, Token::Foreground));
+            (runs, true)
+        }
+        Coloured::Waiting => (plainly(), true),
+        Coloured::Plain => (plainly(), false),
+    }
+}
+
+/// The highlighter's runs as words in `font`, each in its colour on `palette`'s ground, bold at
+/// 700, and underlined or struck through where the theme says so, as a source file shows them.
+/// Runs of one style side by side are one, so a line is set in as few pieces as it can be.
+fn coloured_runs(runs: &[highlight::Run], palette: Palette, font: Font) -> Vec<Run> {
+    let mut words: Vec<Run> = Vec::with_capacity(runs.len());
+    for run in runs {
+        let color = run.color.map_or(Token::Foreground.into(), |color| {
+            Paint::Fixed(palette.shown(color))
+        });
+        let style = Style {
+            font: Font {
+                weight: if run.bold { Font::BOLD } else { font.weight },
+                ..font
+            },
+            color,
+            strike: run.strikethrough,
+            code: false,
+            underline: run.underline.then_some(Ink {
+                paint: color,
+                opacity: 1.0,
+            }),
+            tracking: 0.0,
+            opacity: 1.0,
+        };
+        match words.last_mut() {
+            Some(Run::Words { text, style: last }) if *last == style => text.push_str(&run.text),
+            _ => words.push(Run::Words {
+                text: run.text.clone(),
+                style,
+            }),
+        }
+    }
+    words
 }
 
 /// Text in one font, colour and line height, wrapped to `width`.
@@ -734,9 +811,9 @@ impl PageWriter<'_, '_, '_, '_> {
             }
             BlockKind::Quote { .. } => self.put_quote(index, segments),
             BlockKind::Code { language, text } => {
-                self.put_code(index, text, language.as_deref());
+                self.put_code(index, text, language.as_deref(), sheet.colours);
             }
-            BlockKind::Html { text } => self.put_code(index, text, None),
+            BlockKind::Html { text } => self.put_code(index, text, None, sheet.colours),
             BlockKind::Divider => self.put_divider(block_top),
             BlockKind::Table { rows, .. } => self.put_table(index, rows),
             BlockKind::Media { caption, .. } => {
@@ -877,18 +954,19 @@ impl PageWriter<'_, '_, '_, '_> {
     }
 
     /// The source in monospace, 12 pt inside its background above and below and 16 pt in, on as
-    /// many 20.15 pt lines as it needs. A change to a file has its lines in the colours of
-    /// what they do (`change_runs`). Its lines wrap, unless they are kept whole
-    /// (`code_whole`): then they are cut at the ground, and how far the longest reaches past
-    /// the room for it is kept with the block.
-    fn put_code(&mut self, index: usize, source: &str, language: Option<&str>) {
+    /// many 20.15 pt lines as it needs, in the colours of its language (`code_runs`). Its lines
+    /// wrap, unless they are kept whole (`code_whole`): then they are cut at the ground, and how
+    /// far the longest reaches past the room for it is kept with the block.
+    fn put_code(
+        &mut self,
+        index: usize,
+        source: &str,
+        language: Option<&str>,
+        colours: Option<Palette>,
+    ) {
         let (side, column, y) = (self.side, self.column, self.y);
         let font = Font::mono(13.0);
-        let runs = if language == Some(CHANGE) {
-            change_runs(source, font)
-        } else {
-            plain(source, font, Token::Foreground)
-        };
+        let (runs, waiting) = code_runs(source, language, colours, font);
         let mut words = set(side + 16.0, y + 12.0, column - 32.0, 20.15, font, runs);
         words.wraps = !self.code_whole;
         let measured = (self.setter.measure)(&words);
@@ -912,6 +990,7 @@ impl PageWriter<'_, '_, '_, '_> {
             ground,
             words: self.setter.marks.len(),
             over,
+            waiting,
         });
         let bounds = frame(words.x, words.top, words.width, height);
         self.setter
@@ -1650,6 +1729,7 @@ mod tests {
             numbers: &page.numbers,
             read_only,
             language: "en",
+            colours: None,
         };
         lay_out(&sheet, ROOM, &mut fixed, shows, players)
     }
@@ -1714,6 +1794,7 @@ mod tests {
                 numbers: &[],
                 read_only: false,
                 language: "en",
+                colours: None,
             },
             Room {
                 width: 500.0,
@@ -1786,7 +1867,10 @@ mod tests {
         let Run::Words { style, .. } = &done.runs[0] else {
             panic!("words")
         };
-        assert_eq!((style.color, style.strike), (Token::MutedForeground, true));
+        assert_eq!(
+            (style.color, style.strike),
+            (Paint::Theme(Token::MutedForeground), true)
+        );
     }
 
     #[test]
@@ -1820,8 +1904,15 @@ mod tests {
                 _ => None,
             });
             let said = |run: &Run| match run {
-                Run::Words { text, style } => Some((text.clone(), style.color)),
-                Run::Space { .. } => None,
+                Run::Words {
+                    text,
+                    style:
+                        Style {
+                            color: Paint::Theme(token),
+                            ..
+                        },
+                } => Some((text.clone(), *token)),
+                Run::Words { .. } | Run::Space { .. } => None,
             };
             runs.flatten().filter_map(said).collect()
         };
@@ -2281,6 +2372,7 @@ mod tests {
             numbers: &page.numbers,
             read_only: false,
             language: "en",
+            colours: None,
         };
         let laid = lay_out_shown(
             &sheet,
@@ -2316,5 +2408,64 @@ mod tests {
         assert_eq!(on_a_page.blocks[0].frame.height, last.height + 26.0);
         assert_eq!(laid.links.len(), 1);
         assert_eq!(link_words(&laid, &laid.links[0]), "a link");
+    }
+
+    /// The runs of the code block of `markdown`, shown in `colours`, and whether it waits.
+    fn code_coloured(markdown: &str, colours: Option<Palette>) -> (Vec<(String, Paint)>, bool) {
+        let page = page(markdown);
+        let sheet = Sheet {
+            title: &page.title,
+            blocks: &page.blocks,
+            segments: &page.segments,
+            numbers: &page.numbers,
+            read_only: false,
+            language: "en",
+            colours,
+        };
+        let mut shows = |_: usize, _: usize| ImageShows::Missing(String::new());
+        let mut players = |_: usize, top: f64, side: f64, _: f64| PlayerPlaced {
+            end: top,
+            frame: frame(side, top, 0.0, 0.0),
+            drawn: false,
+        };
+        let laid = lay_out_shown(&sheet, 600.0, &mut fixed, &mut shows, &mut players);
+        let code = laid.codes[0];
+        let Mark::PageWords(words) = &laid.marks[code.words].0 else {
+            panic!("the code's words")
+        };
+        let runs = words.runs.iter().filter_map(|run| match run {
+            Run::Words { text, style } => Some((text.clone(), style.color)),
+            Run::Space { .. } => None,
+        });
+        (runs.collect(), code.waiting)
+    }
+
+    #[test]
+    fn code_is_drawn_plain_until_its_colours_are_made_then_in_its_grammars_colours() {
+        let dark = Some(Palette {
+            look: highlight::Look::Dark,
+            ground: [0x0D, 0x11, 0x17],
+        });
+        let markdown = "```rust,ignore\nfn paged() {}\n```\n";
+        let (plainly, waiting) = code_coloured(markdown, dark);
+        assert!(waiting);
+        assert_eq!(
+            plainly,
+            [("fn paged() {}".to_owned(), Paint::Theme(Token::Foreground))]
+        );
+        blocks::settle();
+        let (coloured, waiting) = code_coloured(markdown, dark);
+        assert!(!waiting);
+        // github-dark-default's keyword and function, which read on its ground as they are.
+        assert_eq!(coloured[0], ("fn".to_owned(), Paint::Fixed("#ff7b72")));
+        assert_eq!(coloured[2], ("paged".to_owned(), Paint::Fixed("#d2a8ff")));
+        let text: String = coloured.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(text, "fn paged() {}");
+        // A language the highlighter does not have, and no colours, stay plain and wait for
+        // nothing.
+        for (markdown, colours) in [("```cobol\nMOVE A TO B.\n```\n", dark), (markdown, None)] {
+            let (runs, waiting) = code_coloured(markdown, colours);
+            assert!(!waiting && runs.len() == 1, "{markdown}");
+        }
     }
 }

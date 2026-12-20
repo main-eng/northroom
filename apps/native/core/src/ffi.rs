@@ -3141,100 +3141,17 @@ pub extern "C" fn nr_opened_text() -> NrText {
     lend(opened_text().map(|(_, text)| text).unwrap_or_default())
 }
 
-/// The source highlighter (`highlight::SCRIPT`), for a JavaScript engine to evaluate once
-/// before it evaluates any `nr_opened_syntax_call`. Static.
+/// The grammar that colours the open file, by its kind (`highlight::language`), for the shell
+/// to colour its text with off the window's thread (`highlight::colour`): empty when the file
+/// stays plain (no grammar for its kind, no file open). Valid until the next call that lends
+/// text.
 #[no_mangle]
-pub extern "C" fn nr_syntax_script() -> NrText {
-    NrText::borrowing(crate::highlight::SCRIPT)
-}
-
-/// The JavaScript expression that colours `code`, the open file's text as the shell shows it:
-/// a promise of a highlight, settled once the highlighter's grammars have compiled (in the same
-/// evaluation when they have), which the shell steps to the answer for `nr_syntax_answer`. Empty when the file stays plain (no
-/// grammar for its kind, too long, no file open). Valid until the next call that lends text.
-///
-/// # Safety
-/// `code` must be a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_opened_syntax_call(code: *const c_char) -> NrText {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let code = unsafe { text_of(code) };
+pub extern "C" fn nr_opened_syntax_language() -> NrText {
     let title =
         with_columns(|columns| columns.opened().map(|opened| opened.title.clone())).flatten();
-    lend(
-        title
-            .and_then(|title| crate::highlight::call(&code, crate::list::name_extension(&title)))
-            .unwrap_or_default(),
-    )
-}
-
-/// A stretch of coloured source (`highlight::Run`). `colored` false: the text is the shell's
-/// foreground and `color` is not read.
-#[repr(C)]
-pub struct NrSyntaxRun {
-    pub text: NrText,
-    pub colored: bool,
-    pub color: NrColor,
-    pub italic: bool,
-    pub bold: bool,
-    pub underline: bool,
-    pub strikethrough: bool,
-}
-
-/// The coloured source the highlighter answered.
-fn syntax_runs() -> std::sync::MutexGuard<'static, Vec<crate::highlight::Run>> {
-    static RUNS: std::sync::Mutex<Vec<crate::highlight::Run>> = std::sync::Mutex::new(Vec::new());
-    RUNS.relock()
-}
-
-/// Reads `answer`, what a promise `nr_opened_syntax_call` made settled with, into runs for
-/// `nr_syntax_run` in place of the last answer's. Returns how many; 0 when it is not the
-/// highlighter's answer or the text is empty, and the text stays plain.
-///
-/// # Safety
-/// `answer` must be a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_syntax_answer(answer: *const c_char) -> usize {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let answer = unsafe { text_of(answer) };
-    let mut runs = syntax_runs();
-    *runs = crate::highlight::runs(&answer).unwrap_or_default();
-    runs.len()
-}
-
-/// Fills `out` with run `index` of the last answer. Returns false past the last. The text is
-/// valid until the next `nr_syntax_answer`.
-///
-/// # Safety
-/// `out` must point to writable storage for one `NrSyntaxRun`.
-#[no_mangle]
-pub unsafe extern "C" fn nr_syntax_run(index: usize, out: *mut NrSyntaxRun) -> bool {
-    let runs = syntax_runs();
-    let Some(run) = runs.get(index) else {
-        return false;
-    };
-    let [red, green, blue, alpha] = run
-        .color
-        .unwrap_or_default()
-        .map(|channel| f32::from(channel) / 255.0);
-    // SAFETY: the caller passes storage for one run.
-    unsafe {
-        out.write(NrSyntaxRun {
-            text: NrText::borrowing(&run.text),
-            colored: run.color.is_some(),
-            color: NrColor {
-                red,
-                green,
-                blue,
-                alpha,
-            },
-            italic: run.italic,
-            bold: run.bold,
-            underline: run.underline,
-            strikethrough: run.strikethrough,
-        });
-    }
-    true
+    let language =
+        title.and_then(|title| crate::highlight::language(crate::list::name_extension(&title)));
+    lend(language.unwrap_or_default().to_owned())
 }
 
 fn opened_text() -> Option<(crate::workspace::TextForm, String)> {

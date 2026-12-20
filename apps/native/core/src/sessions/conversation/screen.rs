@@ -27,6 +27,7 @@ use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
+use crate::highlight::{blocks, Palette};
 use crate::sessions::history::SWITCHED_ON;
 use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wants};
 use crate::strings;
@@ -256,8 +257,9 @@ impl OnScreen {
         let (across, asked, waits) = (self.across, self.asked_step(), self.waits);
         let reading = unless_read(self.reading.as_ref()?)?;
         let log = reading.log();
+        let colours = self.view.palette();
         let copied = self.view.copied(log.parts(), &mut |at, part, unfolded| {
-            let opened = opened(log, at, unfolded, (asked, waits));
+            let opened = opened(log, at, unfolded, (asked, waits), colours);
             lay_out(part, &opened, across, language, &mut typeset::measure)
         });
         (!copied.is_empty()).then_some(copied)
@@ -310,8 +312,9 @@ impl OnScreen {
         let log = reading.log();
         let parts = log.parts();
         let view = &self.view;
+        let colours = view.palette();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
-            let opened = opened(log, at, unfolded, (asked, waits));
+            let opened = opened(log, at, unfolded, (asked, waits), colours);
             lay_out(part, &opened, across, language, &mut typeset::measure)
         };
         let found = find::next(parts, &query, (from, older), &mut |at| {
@@ -910,11 +913,13 @@ impl OnScreen {
     fn lay_out(&mut self, reading: &Reading, room: Room, wanted: f64) {
         let language = interface_language();
         let (asked, waits) = (self.asked_step(), self.waits);
+        let colours = crate::started().map(|app| Palette::of(&app.theme.relock()));
+        self.view.colour(colours, blocks::done());
         let mut laid_again = Vec::new();
         let log = reading.log();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
-            let opened = opened(log, at, unfolded, (asked, waits));
+            let opened = opened(log, at, unfolded, (asked, waits), colours);
             lay_out(part, &opened, room.0, language, &mut typeset::measure)
         };
         self.view.show(log.parts(), room, wanted, lay);
@@ -971,6 +976,7 @@ pub(super) fn opened(
     at: usize,
     unfolded: Unfolded,
     (asked, waits): (Option<(usize, usize)>, Option<usize>),
+    colours: Option<Palette>,
 ) -> Opened {
     let asked = asked.filter(|(part, _)| *part == at).map(|(_, step)| step);
     let shows = |step: usize| asked == Some(step) || unfolded.steps.contains(&step);
@@ -983,6 +989,7 @@ pub(super) fn opened(
         holds: holds.collect(),
         answer: super::layout::ends_turn(log.parts(), at),
         awaits: waits == Some(at),
+        colours,
     }
 }
 

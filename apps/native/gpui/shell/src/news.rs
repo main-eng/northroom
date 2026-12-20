@@ -36,6 +36,9 @@ pub fn start() -> Receiver<()> {
     // Dictation (ADR-0022): whether this build can record, and how the window is drawn again
     // when the scribe has written down what was said.
     northroom_core::dictation::ffi::dictation_offer(kit::microphone::records(), wake);
+    // A code block's colours, made on the core's own thread (`highlight::blocks`): the window is
+    // drawn again to lay the block out in them.
+    northroom_core::highlight::blocks::redraw_with(wake);
     woken
 }
 

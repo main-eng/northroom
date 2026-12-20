@@ -14,6 +14,7 @@ pub use agents::{titled, tray, tray_agent_at, tray_lines, OnTray, Tray, TRAY_LIN
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::glyph::Glyph;
+use crate::highlight::Palette;
 use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
 use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
@@ -223,6 +224,9 @@ pub struct Code {
     pub words: usize,
     pub over: f64,
     pub knob: Option<usize>,
+    /// Its colours are still being made: its part is laid out again once they are
+    /// (`View::colour`).
+    pub waiting: bool,
 }
 
 /// Where the knob of the bar along the bottom of a code block on `ground` is, its lines
@@ -333,16 +337,19 @@ pub struct Opened {
     /// and it asks nothing. A receipt in it waits on the person, with the buttons that judge
     /// it under it (`Verdict`).
     pub awaits: bool,
+    /// How its code blocks are coloured, in the theme in effect; none leaves them plain.
+    pub colours: Option<Palette>,
 }
 
 impl Opened {
-    /// Steps with nothing under their lines, `listed` or as one line.
+    /// Steps with nothing under their lines, `listed` or as one line, and code plain.
     pub fn plainly(listed: bool) -> Self {
         Self {
             listed,
             holds: BTreeMap::new(),
             answer: false,
             awaits: false,
+            colours: None,
         }
     }
 }
@@ -475,7 +482,13 @@ fn said(
             false => drawn.end + PICTURES_OVER,
         };
         let next = match piece {
-            Piece::Words(words) => markdown(words, (0.0, top), width, language, measure),
+            Piece::Words(words) => markdown(
+                words,
+                (0.0, top),
+                (width, opened.colours),
+                language,
+                measure,
+            ),
             Piece::Pictures(pictures) => pictures_drawn(&pictures, top, width, &mut files),
         };
         drawn.follow(next);
@@ -909,11 +922,11 @@ impl Drawn {
 
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
 /// with `side` kept clear at either side of them. A code block whose lines reach past it has
-/// the knob of the bar that scrolls them, drawn last.
+/// the knob of the bar that scrolls them, drawn last. Its code is coloured in `colours`.
 fn markdown(
     text: &str,
     (side, top): (f64, f64),
-    width: f64,
+    (width, colours): (f64, Option<Palette>),
     language: &str,
     measure: &mut Measure,
 ) -> Drawn {
@@ -929,6 +942,7 @@ fn markdown(
         numbers: &page.numbers,
         read_only: false,
         language,
+        colours,
     };
     // A picture in the words is not fetched or read: its words stand for it. A paragraph of
     // pictures on this computer was cut out first and is drawn as its pictures (`pieces`). A
@@ -971,6 +985,7 @@ fn markdown(
             words,
             over: code.over,
             knob,
+            waiting: code.waiting,
         });
     }
     Drawn {
@@ -1083,7 +1098,7 @@ fn did(
         top += line;
         if let Some(Some(held)) = holds {
             let under = (HELD_SIDE, top + HELD_OVER);
-            let drawn = markdown(held, under, width, language, measure);
+            let drawn = markdown(held, under, (width, opened.colours), language, measure);
             top = drawn.end + HELD_UNDER;
             // Its marks follow those before them: a code block's places move on with them.
             let before = marks.len();

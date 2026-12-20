@@ -235,8 +235,7 @@ mod tests {
         let holding = |shown: bool| Opened {
             listed: true,
             holds: [(1, shown.then(|| "```\nsum 41\n```".to_owned()))].into(),
-            answer: false,
-            awaits: false,
+            ..Opened::plainly(true)
         };
         // The first step holds nothing: a press on it folds the steps, as before.
         assert_eq!(
@@ -258,10 +257,8 @@ mod tests {
             steps: vec!["Run the sums".to_owned()],
         };
         let held = Opened {
-            listed: false,
             holds: [(0, None)].into(),
-            answer: false,
-            awaits: false,
+            ..Opened::plainly(false)
         };
         assert_eq!(across_opened(&alone, &held, 10.0), [Target::Step(0)]);
     }

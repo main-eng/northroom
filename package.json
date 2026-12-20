@@ -9,7 +9,7 @@
     "format:check": "bun scripts/check-quality.ts --all",
     "quality": "bun scripts/check-quality.ts",
     "quality:all": "bun scripts/check-quality.ts --all",
-    "syntax": "sh apps/native/scripts/syntax/bundle.sh"
+    "syntax": "bun apps/native/scripts/syntax/grammars.ts && bun apps/native/scripts/syntax/record.ts"
   },
   "devDependencies": {
     "bun-types": "^1.4.0",

@@ -59,7 +59,6 @@ unsafe impl Zeroed for northroom_core::ffi::NrListRow {}
 unsafe impl Zeroed for northroom_core::model::ffi::NrModelFrame {}
 #[cfg(not(target_os = "macos"))]
 unsafe impl Zeroed for northroom_core::ffi::NrPreviewPicture {}
-unsafe impl Zeroed for northroom_core::ffi::NrSyntaxRun {}
 unsafe impl Zeroed for northroom_core::ffi::NrTerminalFrame {}
 unsafe impl Zeroed for northroom_core::script::ffi::NrScriptPicture {}
 unsafe impl Zeroed for northroom_core::script::ffi::NrScriptPress {}

@@ -94,6 +94,12 @@ icu_collator = { version = "2.4", default-features = false, features = ["compile
 # (MIT or Unlicense, by ripgrep's author). Those rules are a specification of their own
 # (anchors, `**`, negation, nested files); a hand-written matcher would get them wrong.
 ignore = "0.4.35"
+# The patterns of the grammars that colour source and code blocks (`highlight::scanner`):
+# Oniguruma, the engine TextMate grammars are written for and the one shiki compiles to
+# WebAssembly, so a file is coloured here as shiki colours it (onig MIT, Oniguruma BSD-2-Clause,
+# built from its C source by onig_sys; without bindgen). A pure-Rust engine reads `\G`, possessive
+# and atomic groups and Oniguruma's classes differently, and the colours would no longer be shiki's.
+onig = { version = "6.5.3", default-features = false }
 
 # Each platform's GPU backend: Metal on a Mac, Direct3D 12 on Windows, Vulkan on Linux (the
 # GPUI shell's Windows and Linux builds, ADR "One GPUI shell for Mac, Windows and Linux").

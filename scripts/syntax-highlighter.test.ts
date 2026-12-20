@@ -1,51 +1,21 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "bun:test";
+import { FOLDER, written } from "../apps/native/scripts/syntax/grammars";
+import { RECORDED, recordedSamples } from "../apps/native/scripts/syntax/record";
 
-/** Colours `source` as a shell does: starts the highlight, then steps it until it answers. */
-async function highlight(engine: object, source: string, language: string): Promise<string> {
-  const number = await runInNewContext(
-    `northroomHighlight(${JSON.stringify(source)}, ${JSON.stringify(language)}, "github-dark-default")`,
-    engine,
-  );
-  for (;;) {
-    const answer = runInNewContext(`northroomHighlightStep(${number})`, engine);
-    if (answer !== null) return answer;
+// The core colours code itself with shiki's grammars and themes (core/src/highlight.rs), so
+// what it reads must be what shiki ships, and its tests' answers what shiki answers.
+
+test("the grammars and themes the core reads are those shiki ships, and no others", async () => {
+  const files = await written();
+  assert.deepEqual(readdirSync(FOLDER).sort(), [...files.keys()].sort());
+  for (const [name, text] of files) {
+    assert.equal(readFileSync(join(FOLDER, name), "utf8"), text, name);
   }
-}
-
-const script = readFileSync(
-  new URL("../apps/native/core/assets/generated/syntax.js", import.meta.url),
-  "utf8",
-);
-
-test("the shipped highlighter colors source without an engine-provided base64 decoder", async () => {
-  const engine = { WebAssembly, TextDecoder, TextEncoder };
-  runInNewContext(script, engine);
-  const source = "let answer = 42;\n// a color";
-  const answer: { lines: [string, string, number][][] } = JSON.parse(
-    await highlight(engine, source, "rust"),
-  );
-  assert.equal(answer.lines.map((line) => line.map(([text]) => text).join("")).join("\n"), source);
-  assert.ok(new Set(answer.lines.flat().map(([, color]) => color)).size > 1);
 });
 
-test("a highlight coloured in steps is coloured as a whole file is", async () => {
-  const engine = { WebAssembly, TextDecoder, TextEncoder };
-  runInNewContext(script, engine);
-  const source = '/* a comment\n   over lines */\nfn main() {\n    let text = "two\nlines";\n}';
-  const answer: { lines: [string, string, number][][] } = JSON.parse(
-    await highlight(engine, source, "rust"),
-  );
-  const comment = answer.lines[1][0][1];
-  assert.equal(answer.lines[0][0][1], comment, "the comment's second line keeps its colour");
-  assert.equal(answer.lines.length, 6);
-});
-
-test("the highlighter keeps the JavaScript engine's existing base64 decoder", async () => {
-  const engine = { WebAssembly, TextDecoder, TextEncoder, atob };
-  runInNewContext(script, engine);
-  await highlight(engine, "{}", "json");
-  assert.equal(engine.atob, atob);
+test("the answers the core's tests compare with are what shiki answers now", () => {
+  assert.equal(readFileSync(RECORDED, "utf8"), recordedSamples());
 });

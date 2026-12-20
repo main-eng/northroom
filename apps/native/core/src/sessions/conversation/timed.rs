@@ -5,6 +5,7 @@
 
 use super::screen::opened;
 use super::view::{Unfolded, View};
+use crate::highlight::{blocks, Look, Palette};
 use crate::sessions::conversation::layout::lay_out;
 use crate::sessions::history::{Part, Reading};
 use crate::text::typeset::measure;
@@ -19,6 +20,12 @@ const MOVED: f64 = 160.0;
 
 /// How many of the parts that took longest to lay out are named.
 const SLOWEST: usize = 6;
+
+/// Code coloured as the dark theme colours it, on its muted ground.
+const COLOURS: Option<Palette> = Some(Palette {
+    look: Look::Dark,
+    ground: [0x18, 0x1E, 0x1A],
+});
 
 /// What kind of part `part` is and how much it holds.
 fn sized(part: &Part) -> String {
@@ -79,32 +86,81 @@ fn a_real_conversation_is_read_and_laid_out() {
     let mut slowest: Vec<(f64, String)> = Vec::new();
     let mut lay = |at: usize, part: &Part, unfolded: Unfolded| {
         laid += 1;
-        let opened = opened(reading.log(), at, unfolded, (None, None));
+        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
         let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         slowest.push((took, format!("part {at}: {}", sized(part))));
         laid
     };
     let mut view = View::default();
+    view.colour(COLOURS, blocks::done());
     let (first, offset) = timed(|| view.show(reading.parts(), ROOM, 0.0, &mut lay).offset);
-    let mut wanted = offset;
-    let mut frames = Vec::with_capacity(FRAMES);
-    for _ in 0..FRAMES {
-        wanted = (wanted - MOVED).max(0.0);
-        let (took, offset) = timed(|| view.show(reading.parts(), ROOM, wanted, &mut lay).offset);
-        wanted = offset;
-        frames.push(took);
-    }
-    let (still, _) = timed(|| view.show(reading.parts(), ROOM, wanted, &mut lay).offset);
-    let worst = frames.iter().copied().fold(0.0, f64::max);
-    let mean = frames.iter().sum::<f64>() / FRAMES as f64;
+    let (settled, ()) = timed(blocks::settle);
+    // Scrolled through once as blocks come into view, plain until their colours are made, then
+    // again with every block coloured.
+    let (plainly, top) = scrolled(
+        &mut view,
+        &mut |view, wanted| view.show(reading.parts(), ROOM, wanted, &mut lay).offset,
+        offset,
+    );
+    blocks::settle();
+    view.colour(COLOURS, blocks::done());
+    let (coloured, top) = scrolled(
+        &mut view,
+        &mut |view, wanted| view.show(reading.parts(), ROOM, wanted, &mut lay).offset,
+        top,
+    );
+    let (still, _) = timed(|| view.show(reading.parts(), ROOM, top, &mut lay).offset);
     slowest.sort_by(|one, other| other.0.total_cmp(&one.0));
     for (took, what) in slowest.iter().take(SLOWEST) {
         println!("  {took:.2} ms to lay out {what}");
     }
     println!(
-        "first shown in {first:.2} ms; {FRAMES} frames scrolled: worst {worst:.2} ms, \
-         mean {mean:.3} ms; a frame with nothing moved {still:.4} ms; {laid} parts laid out"
+        "first shown in {first:.2} ms, the colours of the code it shows made {settled:.1} ms \
+         later off the thread that draws; {FRAMES} frames scrolled up as code is coloured: \
+         {plainly}; and down again in colour: {coloured}; a frame with nothing moved \
+         {still:.4} ms; {laid} parts laid out"
     );
+}
+
+/// Times `FRAMES` frames of `view` scrolled `MOVED` a frame from `from`, up the conversation
+/// and, from its top, down it again (`show` gives where the view is): their worst and mean, and
+/// where the view ended.
+fn scrolled(
+    view: &mut View,
+    show: &mut dyn FnMut(&mut View, f64) -> f64,
+    from: f64,
+) -> (String, f64) {
+    let down = from <= 0.0;
+    let mut wanted = from;
+    let mut frames = Vec::with_capacity(FRAMES);
+    for _ in 0..FRAMES {
+        wanted = if down {
+            wanted + MOVED
+        } else {
+            (wanted - MOVED).max(0.0)
+        };
+        let (took, offset) = timed(|| show(view, wanted));
+        wanted = offset;
+        frames.push(took);
+    }
+    let worst = frames.iter().copied().fold(0.0, f64::max);
+    let mean = frames.iter().sum::<f64>() / FRAMES as f64;
+    (format!("worst {worst:.2} ms, mean {mean:.3} ms"), wanted)
+}
+
+/// Lays out every part of `reading` with every step open, and waits on the colours of the code
+/// that asks for, so what is timed after is laid out in colour.
+fn colour_all(reading: &Reading) {
+    for (at, part) in reading.parts().iter().enumerate() {
+        let steps: std::collections::BTreeSet<usize> = reading.holding(at).collect();
+        let unfolded = Unfolded {
+            listed: true,
+            steps: &steps,
+        };
+        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
+        lay_out(part, &opened, ROOM.0, "en", &mut measure);
+    }
+    blocks::settle();
 }
 
 /// Sets every line of the words `marks` draw, as a shell sets them to draw them.
@@ -129,6 +185,7 @@ fn every_step_of_a_real_conversation_is_opened() {
     let keeps_in = log.parent().and_then(|folder| folder.parent());
     let mut reading = Reading::bridged(keeps_in.expect("a folder"), &conversation).expect("it");
     reading.catch_up();
+    colour_all(&reading);
     // Each part as the person sees it once they open it and every step in it.
     let mut times: Vec<(f64, f64, usize, String)> = Vec::new();
     for (at, part) in reading.parts().iter().enumerate() {
@@ -137,7 +194,7 @@ fn every_step_of_a_real_conversation_is_opened() {
             listed: true,
             steps: &steps,
         };
-        let opened = opened(reading.log(), at, unfolded, (None, None));
+        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
         let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         let (drawn_in, lines) = timed(|| set_all(&laid.marks));
         times.push((

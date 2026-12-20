@@ -142,9 +142,10 @@ pub const SHIPPED_FOLDERS: [&str; 3] = [
     "apps/native/core/assets/generated",
 ];
 
-/// The syntax highlighter (`core/assets/generated/syntax.js`, written by
-/// `scripts/syntax/bundle.sh`) bundles these npm packages, the grammars and theme they carry,
-/// and Oniguruma compiled to WebAssembly.
+/// The syntax highlighter's grammars and themes (`core/assets/generated/syntax`, written by
+/// `scripts/syntax/grammars.ts`) are shiki's, as its npm packages ship them, and its tokenizer is
+/// vscode-textmate's, written again in Rust (`core/src/highlight`). Oniguruma, which matches the
+/// grammars' patterns, is built from the `onig_sys` crate's sources and named with the crates.
 macro_rules! bundled {
     ($name:literal, $version:literal, $text:literal) => {
         Work {
@@ -354,27 +355,12 @@ pub const WORKS: &[Work] = &[
         address: "https://shiki.style",
         licence: "MIT",
         text: "apps/native/core/assets/licenses/syntax/shiki.txt",
-        covers: &["apps/native/core/assets/generated/syntax.js"],
+        covers: &["apps/native/core/assets/generated/syntax"],
         on: DESKTOP,
     },
-    bundled!("@shikijs/core", "4.6.0", "shiki.txt"),
-    bundled!("@shikijs/engine-oniguruma", "4.6.0", "shiki.txt"),
     bundled!("@shikijs/langs", "4.6.0", "shiki.txt"),
-    bundled!("@shikijs/primitive", "4.6.0", "shiki.txt"),
     bundled!("@shikijs/themes", "4.6.0", "shiki.txt"),
-    bundled!("@shikijs/types", "4.6.0", "shiki.txt"),
     bundled!("@shikijs/vscode-textmate", "10.1.0", "vscode-textmate.txt"),
-    bundled!("ccount", "2.0.1", "wooorm-2015.txt"),
-    bundled!("character-entities-html4", "2.1.0", "wooorm-2015.txt"),
-    bundled!("character-entities-legacy", "3.0.0", "wooorm-2015.txt"),
-    bundled!("comma-separated-tokens", "2.0.3", "wooorm-2016.txt"),
-    bundled!("hast-util-to-html", "9.0.6", "hast-util-to-html.txt"),
-    bundled!("hast-util-whitespace", "3.0.0", "wooorm-2016.txt"),
-    bundled!("html-void-elements", "3.0.0", "wooorm-2016.txt"),
-    bundled!("property-information", "7.1.0", "property-information.txt"),
-    bundled!("space-separated-tokens", "2.0.2", "wooorm-2016.txt"),
-    bundled!("stringify-entities", "4.0.4", "stringify-entities.txt"),
-    bundled!("zwitch", "2.0.4", "wooorm-2016.txt"),
     Work {
         name: "Visual Studio Code's grammars for JavaScript, TypeScript, TSX, JSX, JSON, shell \
                script, CSS, HTML, Python, Rust, Go, Markdown and SQL",
@@ -395,29 +381,11 @@ pub const WORKS: &[Work] = &[
         on: DESKTOP,
     },
     Work {
-        name: "GitHub's Dark Default theme",
+        name: "GitHub's Dark Default and Light Default themes",
         version: "",
         address: "https://github.com/primer/github-vscode-theme",
         licence: "MIT",
         text: "apps/native/core/assets/licenses/syntax/github-vscode-theme.txt",
-        covers: &[],
-        on: DESKTOP,
-    },
-    Work {
-        name: "VS Code Oniguruma bindings (onig.wasm)",
-        version: "",
-        address: "https://github.com/microsoft/vscode-oniguruma",
-        licence: "MIT",
-        text: "apps/native/core/assets/licenses/syntax/vscode-oniguruma.txt",
-        covers: &[],
-        on: DESKTOP,
-    },
-    Work {
-        name: "Oniguruma (onig.wasm)",
-        version: "6.9.5_rev1",
-        address: "https://github.com/kkos/oniguruma",
-        licence: "BSD-2-Clause",
-        text: "apps/native/core/assets/licenses/syntax/oniguruma.txt",
         covers: &[],
         on: DESKTOP,
     },
