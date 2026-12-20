@@ -26,7 +26,9 @@ When you're done, run what CI runs for the workspaces you touched (`apps/native/
 2. Complexity: `cargo run --release --locked --manifest-path tools/cognitive-complexity/Cargo.toml`.
 3. Lint: `cargo clippy --locked --all-targets -- -D warnings` (`--workspace` in `gpui`).
 4. Tests: `cargo test --release --locked --lib` in the core, `-p kit --lib` and `-p shell` in
-   `gpui`, a crate's own tests, and `bun run test:repo` for repository scripts.
+   `gpui`, a crate's own tests, and `bun run test:repo` for repository scripts. Then the core's
+   and kit's once more in a debug build, `cargo test --locked --lib` and `-p kit --lib`: only a
+   debug build checks overflow and, on a Mac, each Objective-C message's types (REVIEW.md).
 5. Dependencies, after a change to a `Cargo.toml` or `Cargo.lock`: from `apps/native`,
    `cargo deny --manifest-path <workspace>/Cargo.toml --locked check`, then
    `cargo run --release --locked --manifest-path ../../tools/acknowledgements/Cargo.toml -- --check`.

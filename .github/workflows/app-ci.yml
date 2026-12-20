@@ -209,3 +209,40 @@ jobs:
             cargo test --release --locked -j 4 -p kit --lib
             cargo test --release --locked -j 4 -p shell
           fi
+
+  # What only a debug build checks (REVIEW.md): arithmetic that overflows, and the types of each
+  # Objective-C message `objc2` sends, which only a Mac sends. Every other job tests a release
+  # build, where neither is checked. Nothing is cached: the repository's caches are over GitHub's
+  # limit, and a debug build's would push the release ones out. No debug info is built either: a
+  # panic names its file and line without it.
+  debug-tests:
+    name: Debug Tests (macOS)
+    runs-on: macos-latest
+    # A cold debug build of the core, then of GPUI and kit.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/native
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal
+          rustup show active-toolchain
+
+      - name: Test the core
+        working-directory: apps/native/core
+        run: cargo test --locked -j 4 --lib
+
+      - name: Test kit
+        if: ${{ !cancelled() }}
+        working-directory: apps/native/gpui
+        run: cargo test --locked -j 4 -p kit --lib
