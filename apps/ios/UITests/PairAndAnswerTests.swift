@@ -1020,7 +1020,11 @@ final class DrawingTests: XCTestCase {
         if open.waitForExistence(timeout: 5) { open.tap() }
         XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
         for (index, path) in files.split(separator: ";").enumerated() {
-            // The top of the drive: a touch on the tab shown goes back to it.
+            // The top of the drive: back out of the file and its folders (a file hides the tab
+            // bar), then a touch on the tab shown goes back to its top.
+            for _ in 0..<6 where !app.buttons["Files"].exists {
+                app.navigationBars.buttons.element(boundBy: 0).tap()
+            }
             app.buttons["Files"].tap()
             app.buttons["Files"].tap()
             let names = path.split(separator: "/").map(String.init)

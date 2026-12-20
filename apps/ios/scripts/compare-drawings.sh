@@ -18,7 +18,7 @@
 #   <folder>…    only these folders of the samples (Documents, Spreadsheets, …); all when none
 #
 # Writes into NR_DRAWINGS (a new temporary folder when unset) `index.html`, the two pictures of
-# each file, and `missing.txt`, the files the phone showed no view for.
+# each file, and `missing.txt`, the files the phone showed no view for or never reached.
 set -eu
 app=${1:?usage: compare-drawings.sh <Northroom> <simulator> <samples> [<folder>...]}
 simulator=${2:?a simulator id}
@@ -103,9 +103,15 @@ while IFS= read -r file; do
   number=$((number + 1))
   phone=$(picture "phone-$number")
   missing=$(picture "missing-$number")
-  [ -z "$missing" ] || echo "$file" >> "$out/missing.txt"
   mark=""
-  [ -z "$missing" ] || mark=' <span class="missing">no view on the phone</span>'
+  if [ -n "$missing" ]; then
+    echo "$file" >> "$out/missing.txt"
+    mark=' <span class="missing">no view on the phone</span>'
+  elif [ -z "$phone" ]; then
+    # The test never reached the file: it is not drawn, which is no pass.
+    echo "$file (not reached)" >> "$out/missing.txt"
+    mark=' <span class="missing">not reached on the phone</span>'
+  fi
   {
     echo "<section><h2>$file$mark</h2>"
     echo "<img src=\"mac/mac-$number.png\" alt=\"$file on the computer\">"
