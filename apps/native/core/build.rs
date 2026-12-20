@@ -11,8 +11,8 @@
 //! message uses any format syntax besides `{name}`, or if a translation uses different
 //! placeholders from English.
 //!
-//! Also writes `DRAWING`, a digest of the page-host files used to draw 3D model stills, so a
-//! cached still is redrawn only when those files change (`src/model_still.rs`).
+//! Also writes `DRAWING`, a digest of the files that draw 3D model stills, so a cached still is
+//! drawn again only when those files change (`src/model_still.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -22,18 +22,9 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code)]
 mod digest;
 
-/// Files and folders, relative to the core, used to draw a 3D model still: the page host's
-/// scripts, its pinned libraries, and each platform's web view and capture code.
-const DRAWING: [&str; 8] = [
-    "assets/host",
-    "src/page/host",
-    "../gpui/webhost/resources",
-    "../gpui/webhost/src/still_page.rs",
-    "../gpui/webhost/src/mac/model_still.rs",
-    "../gpui/webhost/src/mac/web.rs",
-    "../gpui/webhost/src/mac/pixels.rs",
-    "../gpui/webhost/src/elsewhere",
-];
+/// Files and folders, relative to the core, used to draw a 3D model still: the core's renderer
+/// and studio (`model`), and the readers that turn other 3D files into glTF for it.
+const DRAWING: [&str; 4] = ["src/model", "src/mesh.rs", "src/usdc.rs", "src/alembic.rs"];
 
 /// Supported languages, each with a catalog at `strings/<code>.json`. The index is the message
 /// column. English comes first, and an unsupported language falls back to it.

@@ -9,7 +9,7 @@
 //! A request is answered apart from the link's thread and its lock (`Fetch`): reading a long
 //! file or waiting on a database, for up to its 10 s, holds up none of the link's other answers.
 
-use crate::page::host::{self, Body, Host, Kind, Line, Reply};
+use crate::page::host::{self, Body, Host, Line, Reply};
 use crate::page::watch::Reads;
 use crate::remote::protocol::{LiveRules, LiveWeb, Tell};
 use crate::Relock;
@@ -107,7 +107,7 @@ impl Live {
                 list: host::BLOCK_RULES,
             },
             schemes: host::PAGE_SCHEMES,
-            web: LiveWeb::of(Kind::Page.web()),
+            web: LiveWeb::of(host::PAGE_WEB),
             told: host::DATA_CHANGED_CALL,
         }
     }

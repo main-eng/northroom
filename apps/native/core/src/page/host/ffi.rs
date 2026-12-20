@@ -5,23 +5,17 @@
 
 use super::{Body, Host, Problem, Reply};
 use crate::ffi::{text_of, NrText};
-use crate::Relock;
 use std::ffi::c_char;
 use std::path::Path;
 
 /// The page host of one web view.
 pub struct NrHost {
     host: Host,
-    /// Text lent to the shell until the next lending call (`nr_host_draw_model`).
-    lent: std::sync::Mutex<String>,
 }
 
 impl NrHost {
     fn opened(host: Host) -> *mut Self {
-        Box::into_raw(Box::new(Self {
-            host,
-            lent: std::sync::Mutex::new(String::new()),
-        }))
+        Box::into_raw(Box::new(Self { host }))
     }
 }
 
@@ -58,9 +52,6 @@ pub const NR_HOST_PROCESS_ENDED: u32 = 3;
 pub const NR_HOST_NOT_LOADED: u32 = 4;
 pub const NR_HOST_SHOW_FAILED: u32 = 5;
 pub const NR_HOST_PAGE_FAILED: u32 = 8;
-pub const NR_HOST_STILL_TIMEOUT: u32 = 9;
-pub const NR_HOST_STILL_STOPPED: u32 = 10;
-pub const NR_HOST_STILL_UNREADABLE: u32 = 11;
 pub const NR_HOST_RULES_STORED: u32 = 12;
 pub const NR_HOST_RULES_FAILED: u32 = 13;
 pub const NR_HOST_NO_PICTURE: u32 = 14;
@@ -178,46 +169,6 @@ pub unsafe extern "C" fn nr_host_open_page(
     NrHost::opened(host)
 }
 
-/// Opens a host for the page that renders 3D model stills one at a time (`Host::stills`). Each
-/// model is passed with `nr_host_draw_model`.
-///
-/// # Safety
-/// `resources` must point to a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_host_open_stills(resources: *const c_char) -> *mut NrHost {
-    // SAFETY: as documented.
-    let resources = unsafe { text_of(resources) };
-    NrHost::opened(Host::stills(Path::new(&resources)))
-}
-
-/// A model passed to a still host: the JavaScript call that makes its page render it (lent until
-/// the next `nr_host_draw_model` on that host), and its turn, which the page's reply names.
-#[repr(C)]
-pub struct NrStillTurn {
-    pub call: NrText,
-    pub turn: u64,
-}
-
-/// Passes a still host the model `file` to render next (`Host::draw_model`).
-///
-/// # Safety
-/// `host` must be a live host from `nr_host_open_stills`, and `file` a NUL-terminated string.
-#[no_mangle]
-pub unsafe extern "C" fn nr_host_draw_model(
-    host: *const NrHost,
-    file: *const c_char,
-) -> NrStillTurn {
-    // SAFETY: as documented.
-    let (opened, file) = unsafe { (&*host, text_of(file)) };
-    let (call, turn) = opened.host.draw_model(Path::new(&file));
-    let mut lent = opened.lent.relock();
-    *lent = call;
-    NrStillTurn {
-        call: NrText::borrowing(&lent),
-        turn,
-    }
-}
-
 /// # Safety
 /// `host` must be null or a host from `nr_host_open_*`; it is not used again.
 #[no_mangle]
@@ -233,9 +184,8 @@ pub unsafe extern "C" fn nr_host_close(host: *mut NrHost) {
 /// # Safety
 /// `host` must be a live host.
 #[no_mangle]
-pub unsafe extern "C" fn nr_host_web(host: *const NrHost) -> NrHostWeb {
-    // SAFETY: as documented.
-    let web = unsafe { host_of(host) }.kind().web();
+pub unsafe extern "C" fn nr_host_web(_host: *const NrHost) -> NrHostWeb {
+    let web = super::PAGE_WEB;
     NrHostWeb {
         video_plays_alone: web.video_plays_alone,
         sound_plays_alone: web.sound_plays_alone,
@@ -246,20 +196,14 @@ pub unsafe extern "C" fn nr_host_web(host: *const NrHost) -> NrHostWeb {
 }
 
 /// Called when the host's web content process dies. Returns true when the shell should reload
-/// the page itself (a live HTML page). A stage's owner is notified instead, and a still fails.
+/// the page itself: a live HTML page does, as a browser tab does. A stage's owner is notified
+/// instead.
 ///
 /// # Safety
 /// `host` must be a live host.
 #[no_mangle]
-pub unsafe extern "C" fn nr_host_crash_reloads(host: *const NrHost) -> bool {
-    // SAFETY: as documented.
-    unsafe { host_of(host) }.kind().reloads_on_crash()
-}
-
-/// The side, in CSS pixels, of the square web view a 3D model's still is rendered in.
-#[no_mangle]
-pub extern "C" fn nr_host_still_stage() -> u32 {
-    super::STILL_STAGE
+pub unsafe extern "C" fn nr_host_crash_reloads(_host: *const NrHost) -> bool {
+    true
 }
 
 /// The URL the web view loads first. Valid for the host's lifetime.
@@ -436,9 +380,6 @@ pub unsafe extern "C" fn nr_host_problem(
         NR_HOST_NOT_LOADED => Problem::NotLoaded,
         NR_HOST_SHOW_FAILED => Problem::ShowFailed,
         NR_HOST_PAGE_FAILED => Problem::PageFailed,
-        NR_HOST_STILL_TIMEOUT => Problem::StillTimeout,
-        NR_HOST_STILL_STOPPED => Problem::StillStopped,
-        NR_HOST_STILL_UNREADABLE => Problem::StillUnreadable,
         NR_HOST_RULES_STORED => Problem::RulesStored,
         NR_HOST_RULES_FAILED => Problem::RulesFailed,
         NR_HOST_NO_PICTURE => Problem::NoPicture,
@@ -531,7 +472,7 @@ pub extern "C" fn nr_host_ready_timeout_seconds() -> f64 {
     super::READY_TIMEOUT_SECONDS
 }
 
-/// How long the stage, or a model's still, has to load.
+/// How long the stage has to load.
 #[no_mangle]
 pub extern "C" fn nr_host_start_timeout_seconds() -> f64 {
     super::START_TIMEOUT_SECONDS

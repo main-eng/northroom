@@ -1,5 +1,5 @@
-//! 3D files other than `.glb`, read as triangle meshes and written as `.glb` so the still
-//! renderer (`model_still`) draws them like any model (ADR-0015): OBJ, STL (binary and text),
+//! 3D files other than glTF, read as triangle meshes and written as `.glb` so the core's
+//! renderer (`model`) draws them like any model (ADR-0015): OBJ, STL (binary and text),
 //! PLY (text and binary) and USD (`.usda` as text, `.usdc` binary through `usdc`, `.usd` either,
 //! and a `.usdz` package holding either).
 //!
@@ -13,10 +13,8 @@
 //! Left out: textures, materials beyond one colour each, and transforms in USD and Alembic.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// The folder in the app's caches that holds the `.glb` each converted file became.
-const CONVERTED_FOLDER: &str = "model-meshes";
 /// The most triangles read, so a damaged count can't ask for all memory.
 const TRIANGLES_MAX: usize = 20_000_000;
 /// The colour of a mesh with none of its own: a light clay grey.
@@ -901,50 +899,6 @@ pub fn stl_with_name(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
         named.extend_from_slice(&bytes[STL_NAME_BYTES..]);
         named
     })
-}
-
-/// The `.glb` the still renderer draws for the model at `path`: the file itself when it is one,
-/// else the file converted, kept in the app's caches by the file's path and version.
-pub fn glb_for(path: &Path) -> Option<PathBuf> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    if extension == "glb" {
-        return Some(path.to_path_buf());
-    }
-    if !is_mesh_extension(&extension) || cfg!(test) {
-        return None;
-    }
-    convert_into(path, &crate::paths::get().caches.join(CONVERTED_FOLDER))
-}
-
-fn convert_into(path: &Path, folder: &Path) -> Option<PathBuf> {
-    let stat = std::fs::metadata(path).ok()?;
-    let modified = stat
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| since.as_nanos());
-    let of_path = crate::digest::sha256_hex(path.to_string_lossy().as_bytes());
-    let of_version = crate::digest::sha256_hex(format!("{}\n{modified}", stat.len()).as_bytes());
-    let file = folder.join(format!("{}-{}.glb", &of_path[..16], &of_version[..16]));
-    if file.is_file() {
-        return Some(file);
-    }
-    let glb = write_glb(&read(path)?);
-    std::fs::create_dir_all(folder).ok()?;
-    // Earlier versions of this file are not needed any more.
-    if let Ok(entries) = std::fs::read_dir(folder) {
-        for entry in entries.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with(&of_path[..16])
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-    std::fs::write(&file, glb).ok()?;
-    Some(file)
 }
 
 #[cfg(test)]

@@ -55,6 +55,7 @@ pub fn kind_of_extension(extension: &str) -> &'static str {
         "flac" => "FLAC audio",
         "ogg" | "opus" => "Ogg Audio",
         "glb" => "GL Transmission Format - Binary",
+        "gltf" => "GL Transmission Format",
         _ => "Document",
     }
 }

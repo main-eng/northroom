@@ -331,7 +331,7 @@ fn the_host_serves_its_own_libraries() {
 }
 
 #[test]
-fn a_live_page_and_a_still_serve_their_own_folder() {
+fn a_live_page_serves_its_own_folder() {
     let fixture = fixture();
     let page = Host::page(&fixture.root.join("scenes/a b.html"), &fixture.resources);
     assert_eq!(page.entry(), "nr://files/a%20b.html");
@@ -345,83 +345,6 @@ fn a_live_page_and_a_still_serve_their_own_folder() {
     );
     // A live page has no stage.
     assert_eq!(page.answer("nr://files/__nr/stage.html", None).status, 404);
-    let still = Host::stills(&fixture.resources);
-    assert_eq!(still.entry(), "nr://files/__nr/stage.html");
-    let text =
-        String::from_utf8(bytes(&still.answer("nr://files/__nr/stage.html", None))).expect("text");
-    let import_map = text
-        .split_once("<script type=\"importmap\">")
-        .and_then(|(_, script)| script.split_once("</script>"))
-        .map(|(json, _)| serde_json::from_str::<Value>(json).expect("import map"))
-        .expect("import map script");
-    assert_eq!(
-        import_map,
-        json!({"imports": {"three": "nr://files/__nr/vendor/three-0.186.0/three.module.js", "three/addons/": "nr://files/__nr/vendor/three-0.186.0/addons/"}})
-    );
-    assert!(
-        text.contains("async function drawStill(bytes)")
-            && text.contains("window.__nrDrawStill = async (address, turn) => {")
-            && text.contains("const say = (message) => window.__nrPost(message);"),
-        "{text}"
-    );
-    assert!(text.ends_with("</html>"));
-}
-
-#[test]
-fn a_still_host_serves_only_the_model_it_draws_now_and_its_folder() {
-    let fixture = fixture();
-    let still = Host::stills(&fixture.resources);
-    // Nothing of its own: no folder until a model is handed to it.
-    assert_eq!(still.answer("nr://files/scenes/a.html", None).status, 403);
-    assert_eq!(
-        still.answer("nr://files/__nr/model/1/a.glb", None).status,
-        403
-    );
-
-    fs::write(fixture.root.join("media/robot arm.glb"), b"glTF").expect("model");
-    let (call, turn) = still.draw_model(&fixture.root.join("media/robot arm.glb"));
-    assert_eq!(turn, 1);
-    assert_eq!(
-        call,
-        r#"window.__nrDrawStill("nr://files/__nr/model/1/robot%20arm.glb", 1)"#
-    );
-    assert_eq!(
-        bytes(&still.answer("nr://files/__nr/model/1/robot%20arm.glb", None)),
-        b"glTF"
-    );
-    // What the model reads beside it, and nothing outside its folder.
-    assert_eq!(
-        still
-            .answer("nr://files/__nr/model/1/data.json", None)
-            .status,
-        200
-    );
-    assert_eq!(
-        still
-            .answer("nr://files/__nr/model/1/../scenes/a.html", None)
-            .status,
-        403
-    );
-    assert_eq!(
-        still
-            .answer("nr://files/__nr/model/1/gone.bin", None)
-            .status,
-        404
-    );
-
-    // The next model takes the next turn; the one before is no longer served.
-    let (_, turn) = still.draw_model(&fixture.root.join("scenes/a.html"));
-    assert_eq!(turn, 2);
-    assert_eq!(
-        still
-            .answer("nr://files/__nr/model/1/robot%20arm.glb", None)
-            .status,
-        403
-    );
-    assert_eq!(
-        still.answer("nr://files/__nr/model/2/a.html", None).status,
-        200
-    );
 }
 
 #[test]
@@ -738,7 +661,7 @@ fn only_plain_files_are_read() {
 }
 
 #[test]
-fn a_page_s_links_and_a_still_s_frames_stay_local() {
+fn a_page_s_links_stay_local() {
     let fixture = fixture();
     let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
     assert!(page.navigate("nr://files/a%20b.html", true, false));
@@ -753,16 +676,6 @@ fn a_page_s_links_and_a_still_s_frames_stay_local() {
             "frame wss://example.com/"
         ]
     );
-    let still = Host::stills(&fixture.resources);
-    assert!(
-        still.navigate("nr://files/__nr/stage.html", true, false)
-            && still.navigate("nr://files/x", false, false)
-    );
-    assert!(
-        !still.navigate("about:blank", false, false)
-            && !still.navigate("https://example.com/", true, false)
-    );
-    assert!(still.lines(Line::Blocked).is_empty());
 }
 
 #[test]
@@ -816,10 +729,6 @@ fn problems_are_told_in_the_hosts_words() {
     assert_eq!(
         Problem::StageTimeout.text(""),
         "the stage did not load in 30 s"
-    );
-    assert_eq!(
-        Problem::StillTimeout.text(""),
-        "the model was not drawn in 30 s"
     );
     assert_eq!(
         Problem::ShowFailed.text("TypeError"),
@@ -942,38 +851,14 @@ fn a_transparent_picture_is_had_from_black_and_white() {
 }
 
 #[test]
-fn templates_fill_once() {
-    assert_eq!(
-        fill("a{{x}}b{{y}}c{{z}}\n", &[("x", "{{y}}"), ("y", "2")]),
-        "a{{y}}b2c{{z}}"
-    );
-    assert_eq!(fill("{{x}", &[("x", "1")]), "{{x}");
-}
-
-#[test]
-fn each_host_kind_configures_its_web_view_and_its_crash() {
-    // A live page plays as a browser does, a picture but no sound on its own; a still plays
-    // nothing. None opens windows, takes the screen or sends media away.
-    for (kind, video, sound) in [(Kind::Page, true, false), (Kind::Still, false, false)] {
-        let web = kind.web();
-        assert_eq!(
-            (web.video_plays_alone, web.sound_plays_alone),
-            (video, sound),
-            "{kind:?}"
-        );
-        assert!(
-            !web.opens_windows && !web.fullscreen && !web.airplay,
-            "{kind:?}"
-        );
-    }
-    // Only a live page loads itself again when its process ends.
-    assert!(Kind::Page.reloads_on_crash());
-    assert!(!Kind::Still.reloads_on_crash());
-}
-
-#[test]
-fn a_still_is_drawn_on_the_square_its_script_draws_on() {
-    assert!(STILL_SCRIPT.contains(&format!("const SIZE = {STILL_STAGE},")));
+fn a_page_configures_its_web_view_and_its_crash() {
+    // A live page plays as a browser does, a picture but no sound on its own. It opens no
+    // window, takes no screen and sends no media away, and loads again when its process ends.
+    let web = PAGE_WEB;
+    assert!(web.video_plays_alone && !web.sound_plays_alone);
+    assert!(!web.opens_windows && !web.fullscreen && !web.airplay);
+    // SAFETY: a host is not read to answer.
+    assert!(unsafe { ffi::nr_host_crash_reloads(std::ptr::null()) });
 }
 
 // A page's database calls.
@@ -1072,20 +957,6 @@ fn a_page_s_call_reaches_nothing_outside_its_folder() {
     assert_eq!(
         serde_json::from_slice::<Value>(&bytes(&malformed)).expect("JSON"),
         json!({ "error": "the call is not {file, run}" })
-    );
-}
-
-#[test]
-fn a_still_asks_no_database() {
-    let fixture = fixture();
-    let still = Host::stills(&fixture.resources);
-    assert_eq!(
-        asked(
-            &still,
-            "/media/numbers.sqlite",
-            json!([["SELECT i FROM n", []]])
-        ),
-        json!({ "error": "a still asks no database" })
     );
 }
 

@@ -331,7 +331,7 @@ pub enum Media {
     Image,
     Video,
     Audio,
-    /// A 3D model (`.glb`).
+    /// A 3D model: glTF (`.glb`, `.gltf`) or a mesh `mesh` reads.
     Model,
 }
 
@@ -372,7 +372,7 @@ pub fn media_of_extension(extension: &str) -> Option<Media> {
         "mp3" | "wav" | "m4a" | "ogg" | "opus" | "aac" | "adts" | "flac" | "mka" => {
             Some(Media::Audio)
         }
-        "glb" => Some(Media::Model),
+        "glb" | "gltf" => Some(Media::Model),
         mesh if crate::mesh::is_mesh_extension(mesh) => Some(Media::Model),
         _ => None,
     }
@@ -2940,6 +2940,11 @@ mod tests {
         assert_eq!(read_text_file(&root.path().join("Scene.abc")), None);
         assert_eq!(
             read_file(&write("Bag.obj", b"v 0 0 0")),
+            FileRead::Media(Media::Model)
+        );
+        // A glTF model written as text is a model, its text shown by Show Source.
+        assert_eq!(
+            read_file(&write("Lamp.gltf", br#"{"asset":{"version":"2.0"}}"#)),
             FileRead::Media(Media::Model)
         );
         // A Keynote file is a zip; a private key with the same extension is text.

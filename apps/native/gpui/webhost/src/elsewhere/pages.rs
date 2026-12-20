@@ -1,6 +1,5 @@
-//! Live pages and model stills on Windows and Linux, matching `mac/html_page.rs` and
-//! `mac/model_still.rs`. The core decides, the platform engine loads and draws, and every call
-//! is a future.
+//! Live pages on Windows and Linux, matching `mac/html_page.rs`. The core decides, the platform
+//! engine loads and draws, and every call is a future.
 
 use super::engine::Engine;
 use super::files::Files;
@@ -223,97 +222,6 @@ impl Drop for HtmlPage {
     fn drop(&mut self) {
         if let Some(engine) = self.inner.engine.borrow_mut().take() {
             engine.close();
-        }
-    }
-}
-
-pub mod model_still {
-    //! Stills of 3D models (`.glb`), drawn one at a time in a hidden web view by the core's page
-    //! with the bundled three.js and no network (`mac/model_still.rs`, `still_page`).
-
-    use super::{Engine, Files, Setup, WebEvent};
-    use crate::core::{self, HostCore, HostError};
-    use crate::run::{Once, promise};
-    use crate::still_page::{Drawn, Waiting, read_posted, time_out};
-    use northroom_core::page::host::ffi::{NR_HOST_STAGE_FAILED, NR_HOST_STILL_STOPPED};
-    use std::cell::RefCell;
-    use std::path::Path;
-    use std::rc::Rc;
-    use std::sync::Arc;
-
-    /// One web view that draws models' stills, one at a time.
-    pub struct StillDrawer {
-        core: Arc<HostCore>,
-        engine: Rc<Engine>,
-        waiting: Rc<RefCell<Waiting>>,
-    }
-
-    impl StillDrawer {
-        /// Opens a drawer once its page has loaded three.js, or fails if it does not start in
-        /// time.
-        pub async fn open() -> Result<Self, HostError> {
-            let core = HostCore::stills();
-            let files = Files::new(core.clone());
-            let side = core::still_stage();
-            let waiting = Rc::new(RefCell::new(Waiting::default()));
-            let heard = waiting.clone();
-            let engine = Engine::open(
-                Setup {
-                    files: files.clone(),
-                    scripts: Vec::new(),
-                    width: side,
-                    height: side,
-                    silent: true,
-                    failure: NR_HOST_STAGE_FAILED,
-                },
-                Box::new(move |event| match event {
-                    WebEvent::Message(body) => {
-                        if let Some(said) = read_posted(&body) {
-                            heard.borrow_mut().heard(said);
-                        }
-                    }
-                    WebEvent::Ended => heard.borrow_mut().ended(),
-                    WebEvent::Loaded | WebEvent::Failed(_) => {}
-                }),
-            )
-            .await?;
-            let (resolver, opened) = promise();
-            let opening = Rc::new(Once::new(resolver));
-            waiting.borrow_mut().opening = Some(opening.clone());
-            engine.load(&files.entry());
-            time_out(opening);
-            let drawer = Self {
-                core,
-                engine,
-                waiting,
-            };
-            match opened.await {
-                Ok(()) => Ok(drawer),
-                Err(error) => {
-                    drawer.close();
-                    Err(error)
-                }
-            }
-        }
-
-        /// Draws the still of the model at `file` and returns its PNG.
-        pub async fn draw(&self, file: &Path) -> Result<Vec<u8>, HostError> {
-            if self.waiting.borrow().ended {
-                return Err(HostError::of(NR_HOST_STILL_STOPPED, ""));
-            }
-            let (call, turn) = self.core.draw_model(&file.to_string_lossy());
-            let (resolver, drawn) = promise();
-            let done: Drawn = Rc::new(Once::new(resolver));
-            self.waiting.borrow_mut().drawing = Some((turn, done.clone()));
-            // The call returns nothing; the page posts the still when it is drawn.
-            drop(self.engine.evaluate(&call));
-            time_out(done);
-            drawn.await
-        }
-
-        /// Releases the web view and its window.
-        pub fn close(&self) {
-            self.engine.close();
         }
     }
 }

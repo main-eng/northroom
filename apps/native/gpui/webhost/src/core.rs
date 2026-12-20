@@ -135,11 +135,6 @@ pub fn start_timeout_seconds() -> f64 {
     nr::nr_host_start_timeout_seconds()
 }
 
-/// Side length of a model still's square stage, in pixels.
-pub fn still_stage() -> u32 {
-    nr::nr_host_still_stage()
-}
-
 /// Recovers a transparent picture from renders over black and over white (premultiplied RGBA,
 /// same size). The core does the arithmetic (`host::unground`).
 pub fn unground(black: &[u8], white: &[u8]) -> Vec<u8> {
@@ -183,22 +178,6 @@ impl HostCore {
         Arc::new(Self(unsafe {
             nr::nr_host_open_page(file.as_ptr(), resources.as_ptr())
         }))
-    }
-
-    /// A host for the page that draws 3D model stills (`.glb`), fed one at a time by `draw_model`.
-    pub fn stills() -> Arc<Self> {
-        let resources = c(&resources().to_string_lossy());
-        // SAFETY: a NUL-terminated string.
-        Arc::new(Self(unsafe { nr::nr_host_open_stills(resources.as_ptr()) }))
-    }
-
-    /// Queues `file` on a still host. Returns the script call that draws it and the turn the
-    /// page's answer will carry.
-    pub fn draw_model(&self, file: &str) -> (String, u64) {
-        let file = c(file);
-        // SAFETY: a live still host and a NUL-terminated string.
-        let turn = unsafe { nr::nr_host_draw_model(self.0, file.as_ptr()) };
-        (text(turn.call), turn.turn)
     }
 
     pub fn web(&self) -> Web {

@@ -1,16 +1,14 @@
 //! The page host, shared by every shell: how the `nr://files/…` scheme responds, the scripts
 //! and documents a web view gets, which navigations are allowed, and what is logged. A shell
 //! creates the web view, injects what this provides, passes each request, navigation and page
-//! message here, and returns the result. The shell holds none of these rules. There are two
-//! kinds of web view: a drive HTML file running as a live page, and the page that renders 3D
-//! model stills.
+//! message here, and returns the result. The shell holds none of these rules. Its web view
+//! runs a drive HTML file as a live page; 3D models are drawn by the core itself (`model`).
 //!
 //! The web view scripts live in `core/assets/host`: `page-errors.js` (for live pages),
-//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder),
-//! `data-changed.js` (telling every window of the page that a database it asked changed) and
-//! `model-still.html` with `model-still.js` (3D model stills). Each shell defines one bridge,
-//! `window.__nrPost(message)`, that passes a message object to the host as JSON
-//! (`page_message`).
+//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder) and
+//! `data-changed.js` (telling every window of the page that a database it asked changed). Each
+//! shell defines one bridge, `window.__nrPost(message)`, that passes a message object to the host
+//! as JSON (`page_message`).
 
 pub mod ffi;
 
@@ -35,7 +33,7 @@ pub const GSAP_VERSION: &str = "3.15.0";
 pub const THREE_VERSION: &str = "0.186.0";
 /// How long a page has to report ready, unless the shell sets another timeout.
 pub const READY_TIMEOUT_SECONDS: f64 = 20.0;
-/// How long a model's still has to load.
+/// How long the stage has to load.
 pub const START_TIMEOUT_SECONDS: f64 = 30.0;
 
 /// The web engine block list (WebKit content rule format) that stops every request leaving the
@@ -44,11 +42,6 @@ pub const START_TIMEOUT_SECONDS: f64 = 30.0;
 pub const BLOCK_RULES_NAME: &str = "northroom-no-network-1";
 pub const BLOCK_RULES: &str = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}]"#;
 
-/// Where a host with its own document (a still host) serves it.
-const DOCUMENT_PATH: &str = "__nr/stage.html";
-/// Where a still host serves its current model, `__nr/model/<turn>/<file>`, with the model's
-/// folder alongside (`Host::draw_model`).
-const MODEL_PATH: &str = "__nr/model/";
 /// Where a page's database queries are answered (`Host::ask`).
 const DATABASE_PATH: &str = "__nr/sql";
 const JSON: &str = "application/json; charset=utf-8";
@@ -74,8 +67,6 @@ pub const DATA_CHANGED_CALL: &str = include_str!("../../../assets/host/data-chan
 pub const NO_PEERS: &str = include_str!("../../../assets/host/no-peers.js");
 /// The schemes a live page may navigate to, in its main frame or a subframe (`Host::navigate`).
 pub const PAGE_SCHEMES: &[&str] = &[SCHEME, "about", "data", "blob"];
-const STILL_SCRIPT: &str = include_str!("../../../assets/host/model-still.js");
-const STILL_DOCUMENT: &str = include_str!("../../../assets/host/model-still.html");
 
 fn vendor() -> String {
     format!("{ORIGIN}/__nr/vendor")
@@ -87,71 +78,6 @@ fn three() -> String {
 
 fn gsap() -> String {
     format!("{}/gsap-{GSAP_VERSION}", vendor())
-}
-
-/// `template` with each `{{name}}` replaced in one pass, so a value is never expanded again. A
-/// JavaScript slot is written as `/*{{name}}*/`, which survives formatting, and the whole
-/// comment is replaced. The result drops the template file's trailing newline.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let template = template.trim_end_matches('\n');
-    let mut out = String::with_capacity(
-        template.len() + values.iter().map(|(_, value)| value.len()).sum::<usize>(),
-    );
-    let mut rest = template;
-    while let Some(open) = rest.find("{{") {
-        out.push_str(&rest[..open]);
-        let after = &rest[open + 2..];
-        let known = after.find("}}").and_then(|close| {
-            values
-                .iter()
-                .find(|(name, _)| *name == &after[..close])
-                .map(|(_, value)| (close, *value))
-        });
-        match known {
-            Some((close, value)) => {
-                let script_comment =
-                    rest[..open].ends_with("/*") && after[close + 2..].starts_with("*/");
-                let closing = if script_comment {
-                    out.truncate(out.len() - 2);
-                    "}}*/".len()
-                } else {
-                    "}}".len()
-                };
-                out.push_str(value);
-                rest = &after[close + closing..];
-            }
-            None => {
-                out.push_str("{{");
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The side of the square web view a 3D model still renders in, in CSS pixels; `SIZE` in
-/// `model-still.js` must match.
-pub const STILL_STAGE: u32 = 1024;
-
-/// The page that renders 3D model stills one at a time on request (`model-still.js`).
-pub fn model_still_page() -> String {
-    fill(
-        STILL_DOCUMENT,
-        &[
-            ("three", &three()),
-            ("script", STILL_SCRIPT.trim_end_matches('\n')),
-        ],
-    )
-}
-
-/// The JavaScript call that makes a still page render the model at `address` for `turn`. The
-/// page posts back `{ turn, png }` or `{ turn, error }`.
-pub fn draw_model_call(address: &str, turn: u64) -> String {
-    format!(
-        "window.__nrDrawStill({}, {turn})",
-        Value::String(address.to_owned())
-    )
 }
 
 /// The folder of pinned libraries and fonts a host serves under `/__nr/` (`vendor/`, `fonts/`),
@@ -272,9 +198,6 @@ pub enum Problem {
     /// window (document hidden) gets none by design; the picture renders once visible.
     Unsettled,
     PageFailed,
-    StillTimeout,
-    StillStopped,
-    StillUnreadable,
     RulesStored,
     RulesFailed,
     /// The web view's snapshot came back empty.
@@ -345,9 +268,6 @@ impl Problem {
                 "the web view drew no new frame in time; the picture may be stale".to_owned()
             }
             Self::PageFailed => format!("the page did not load: {detail}"),
-            Self::StillTimeout => format!("the model was not drawn in {START_TIMEOUT_SECONDS} s"),
-            Self::StillStopped => "the web view stopped".to_owned(),
-            Self::StillUnreadable => "the still could not be read".to_owned(),
             Self::RulesStored => format!("the network block list could not be stored in {detail}"),
             Self::RulesFailed => {
                 format!(
@@ -646,14 +566,15 @@ struct Log {
 
 // The scheme.
 
-/// The document a host serves at its entry, which also sets its navigation rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    /// A drive HTML file running as a live page; links within its folder open.
-    Page,
-    /// A 3D model still renderer.
-    Still,
-}
+/// A live page's web view follows browser autoplay rules (video yes, sound no), and may not open
+/// windows, go full screen or send media elsewhere.
+pub const PAGE_WEB: Web = Web {
+    video_plays_alone: true,
+    sound_plays_alone: false,
+    opens_windows: false,
+    fullscreen: false,
+    airplay: false,
+};
 
 /// The web view's media and window policy, as the shell configures it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -668,30 +589,6 @@ pub struct Web {
     pub fullscreen: bool,
     /// Media may be sent to another device.
     pub airplay: bool,
-}
-
-impl Kind {
-    /// A live page follows browser autoplay rules (video yes, sound no); a still plays nothing.
-    /// Neither may open windows, go full screen or send media elsewhere.
-    pub fn web(self) -> Web {
-        let plays = |video, sound| Web {
-            video_plays_alone: video,
-            sound_plays_alone: sound,
-            opens_windows: false,
-            fullscreen: false,
-            airplay: false,
-        };
-        match self {
-            Self::Page => plays(true, false),
-            Self::Still => plays(false, false),
-        }
-    }
-
-    /// Whether the shell reloads the page itself when its web content process dies: a live page
-    /// does, like a browser tab; a still in progress has failed.
-    pub fn reloads_on_crash(self) -> bool {
-        self == Self::Page
-    }
 }
 
 /// A response body: bytes held by the core, or a file range the shell reads itself, so large
@@ -998,20 +895,15 @@ fn asked_bytes(asked: &str, count: i128) -> (i128, i128) {
 /// libraries and fonts under `/__nr/`, and its entry document. A page has no other way to read
 /// files, and no request leaves the machine. Shared across the shell's request threads.
 pub struct Host {
-    kind: Kind,
     /// The served folder, normalized, and with symlinks resolved (`None` when they cannot be, in
     /// which case nothing is served).
     root: PathBuf,
     real_root: Option<PathBuf>,
     /// The shell's resource folder, with `vendor/` and `fonts/`.
     resources: PathBuf,
-    /// What `DOCUMENT_PATH` serves, for a host with its own document.
-    document: Option<String>,
     /// The URL the web view loads first.
     entry: String,
     log: Mutex<Log>,
-    /// A still host's current model; `None` for other hosts.
-    model: Mutex<Option<StillModel>>,
     /// Told of each database the page asks (`Host::telling_asked`).
     database_asked: Option<DatabaseAsked>,
 }
@@ -1022,32 +914,16 @@ pub struct Host {
 /// (`Host::data_changed`).
 pub type DatabaseAsked = Box<dyn Fn(&Path) + Send + Sync>;
 
-/// A still host's current model, and the folder its file may read from.
-struct StillModel {
-    turn: u64,
-    folder: PathBuf,
-    real_folder: Option<PathBuf>,
-}
-
 impl Host {
-    fn new(
-        kind: Kind,
-        root: &Path,
-        resources: &Path,
-        document: Option<String>,
-        entry: String,
-    ) -> Self {
+    fn new(root: &Path, resources: &Path, entry: String) -> Self {
         let root = normalize(root);
         let real_root = resolve(&root);
         Self {
-            kind,
             root,
             real_root,
             resources: normalize(resources),
-            document,
             entry,
             log: Mutex::new(Log::default()),
-            model: Mutex::new(None),
             database_asked: None,
         }
     }
@@ -1067,40 +943,7 @@ impl Host {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let folder = file.parent().unwrap_or(&file).to_path_buf();
-        Self::new(Kind::Page, &folder, resources, None, address_of(&name))
-    }
-
-    /// A host for the page that renders 3D model stills. It serves no folder of its own, only the
-    /// last model passed to `draw_model` and the files beside it that the model reads.
-    pub fn stills(resources: &Path) -> Self {
-        Self::new(
-            Kind::Still,
-            resources,
-            resources,
-            Some(model_still_page()),
-            format!("{ORIGIN}/{DOCUMENT_PATH}"),
-        )
-    }
-
-    /// Passes a still host the model `file` to render next, in a new turn. Returns the JavaScript
-    /// call that makes its page render it (`draw_model_call`) and the turn. The previous model
-    /// stops being served.
-    pub fn draw_model(&self, file: &Path) -> (String, u64) {
-        let file = normalize(file);
-        let name = file
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let folder = file.parent().unwrap_or(&file).to_path_buf();
-        let mut model = self.model.relock();
-        let turn = model.as_ref().map_or(1, |model| model.turn + 1);
-        *model = Some(StillModel {
-            turn,
-            real_folder: resolve(&folder),
-            folder,
-        });
-        let address = address_of(&format!("{MODEL_PATH}{turn}/{name}"));
-        (draw_model_call(&address, turn), turn)
+        Self::new(&folder, resources, address_of(&name))
     }
 
     /// The URL the web view loads first.
@@ -1126,11 +969,6 @@ impl Host {
     /// Lines of one kind, in arrival order.
     pub fn lines(&self, line: Line) -> Vec<String> {
         self.log().lines[line.index()].clone()
-    }
-
-    /// The document it serves, which sets its web view's rules (`Kind::web`).
-    pub fn kind(&self) -> Kind {
-        self.kind
     }
 
     /// The log as JSON: `{ blocked, refused, missing, errors, fonts: [line], requests,
@@ -1173,10 +1011,7 @@ impl Host {
         let scheme = scheme_of(url);
         let local = PAGE_SCHEMES.contains(&scheme.as_str());
         let what = if main_frame { "navigation" } else { "frame" };
-        let allowed = match self.kind {
-            Kind::Page => local,
-            Kind::Still => return scheme == SCHEME,
-        };
+        let allowed = local;
         if !allowed {
             self.add(Line::Blocked, format!("{what} {url}"));
         }
@@ -1273,12 +1108,6 @@ impl Host {
             return Found::Refused;
         }
         let path = address.relative();
-        if path == DOCUMENT_PATH {
-            return self
-                .document
-                .clone()
-                .map_or(Found::Missing, |document| Found::Text(document, HTML));
-        }
         if path == DATABASE_PATH {
             return Found::Database;
         }
@@ -1293,41 +1122,12 @@ impl Host {
                 .font_file(name)
                 .map_or(Found::Missing, |file| Found::File(file, Rewrite::Not));
         }
-        if let Some(rest) = path.strip_prefix(MODEL_PATH) {
-            return self.model_file(rest);
-        }
         // The rest of `__nr/` belongs to the host and holds nothing else; it never falls through
         // to the folder.
         if path.starts_with("__nr/") {
             return Found::Missing;
         }
-        match self.kind {
-            Kind::Page => self.folder_file(path),
-            Kind::Still => Found::Refused,
-        }
-    }
-
-    /// The file `<turn>/<path>` names beside a still host's current model, never outside its folder
-    /// or from an earlier model.
-    fn model_file(&self, rest: &str) -> Found {
-        let model = self.model.relock();
-        let Some(model) = model.as_ref() else {
-            return Found::Refused;
-        };
-        let Some((turn, relative)) = rest.split_once('/') else {
-            return Found::Refused;
-        };
-        if turn != model.turn.to_string() {
-            return Found::Refused;
-        }
-        let file = normalize(&model.folder.join(relative));
-        if !within(&model.folder, model.real_folder.as_deref(), &file) {
-            return Found::Refused;
-        }
-        match std::fs::metadata(&file) {
-            Ok(metadata) if metadata.is_file() => Found::File(file, Rewrite::Not),
-            _ => Found::Missing,
-        }
+        self.folder_file(path)
     }
 
     /// The pinned library `name` in the shell's `vendor/`, and nothing outside it.
@@ -1399,13 +1199,9 @@ impl Host {
     /// A page's query of a database in the served folder (`window.__nr.sql`, `page-data.js`). The
     /// URL's `q` parameter is `{"file": path in the folder, "run": [[sql, [values]], …]}`. Success
     /// returns `database::ask`'s JSON; failure returns the message the page rejects with. A live
-    /// page can read and write, and its first write creates a missing database; a still host never
-    /// queries. Neither the path nor the SQL can reach a file outside the folder.
+    /// page can read and write, and its first write creates a missing database. Neither the path nor the SQL can reach a file outside the folder.
     fn ask(&self, query: &str) -> Result<String, String> {
-        let access = match self.kind {
-            Kind::Page => Access::Creates,
-            Kind::Still => return Err("a still asks no database".to_owned()),
-        };
+        let access = Access::Creates;
         let malformed = || "the call is not {file, run}".to_owned();
         let call = query
             .split('&')

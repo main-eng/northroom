@@ -1,6 +1,5 @@
 //! Shared Mac web view plumbing. The core answers the page host's scheme, decides navigations and
-//! reads page messages; the core's block list closes the network; scripts run as futures; and
-//! `StageWindow` hosts views offscreen.
+//! reads page messages; the core's block list closes the network; and scripts run as futures.
 
 use crate::core::{self, HostCore, HostLog, Reply};
 use crate::run::{Once, Promise, Resolver, promise};
@@ -11,13 +10,9 @@ use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
-use objc2_app_kit::{
-    NSBackingStoreType, NSWindow, NSWindowCollectionBehavior, NSWindowOcclusionState,
-    NSWindowStyleMask,
-};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectProtocol, NSPoint, NSString, NSURL,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectProtocol, NSString, NSURL,
     NSURLRequest, ns_string,
 };
 use objc2_web_kit::{
@@ -465,17 +460,6 @@ pub fn configuration(
     }
 }
 
-/// Removes the bridge handler, which the content controller retains.
-pub fn remove_bridge(web_view: &WKWebView) {
-    // SAFETY: plain WebKit calls on the main thread.
-    unsafe {
-        web_view
-            .configuration()
-            .userContentController()
-            .removeScriptMessageHandlerForName(&NSString::from_str(BRIDGE))
-    }
-}
-
 /// A web view for `configuration` at `frame`, with swipe navigation, magnification and link
 /// previews turned off.
 pub fn web_view(
@@ -662,75 +646,4 @@ pub fn first_paint(web_view: &WKWebView, scroll: f64) -> Promise<Said> {
 fn answered(resolver: Resolver<Said>) -> RcBlock<dyn Fn(*mut AnyObject, *mut NSError)> {
     let once = Once::new(resolver);
     RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| once.resolve(said(value, error)))
-}
-
-pub struct StageIvars {
-    claims_visible: Cell<bool>,
-}
-
-define_class!(
-    // SAFETY: NSWindow may be subclassed, and this class does not implement Drop.
-    #[unsafe(super(NSWindow))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "NRWebhostStageWindow"]
-    #[ivars = StageIvars]
-    /// An ordered-in window that is never on screen: borderless, far off every display, and
-    /// ignoring mouse and keyboard. WebKit only draws video and runs animation frames for a view
-    /// it thinks is visible, so this window reports itself visible. Uses public AppKit only.
-    pub struct StageWindow;
-
-    impl StageWindow {
-        #[unsafe(method(occlusionState))]
-        fn occlusion_state(&self) -> NSWindowOcclusionState {
-            if self.ivars().claims_visible.get() {
-                NSWindowOcclusionState::Visible
-            } else {
-                // SAFETY: defers to NSWindow's implementation.
-                unsafe { msg_send![super(self), occlusionState] }
-            }
-        }
-
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            false
-        }
-
-        #[unsafe(method(canBecomeMainWindow))]
-        fn can_become_main(&self) -> bool {
-            false
-        }
-    }
-);
-
-impl StageWindow {
-    /// A window of size `frame` holding `view`, ordered in far off every display.
-    pub fn offscreen(
-        frame: CGRect,
-        claims_visible: bool,
-        view: &objc2_app_kit::NSView,
-    ) -> Retained<Self> {
-        let this = Self::alloc(main_thread()).set_ivars(StageIvars {
-            claims_visible: Cell::new(claims_visible),
-        });
-        // SAFETY: NSWindow's designated initialiser; the window is not released when closed.
-        let window: Retained<Self> = unsafe {
-            msg_send![super(this), initWithContentRect: frame, styleMask: NSWindowStyleMask::Borderless, backing: NSBackingStoreType::Buffered, defer: false]
-        };
-        // SAFETY: the window is kept by its owner, so closing it must not release it.
-        unsafe { window.setReleasedWhenClosed(false) };
-        window.setContentView(Some(view));
-        window.setIgnoresMouseEvents(true);
-        window.setHasShadow(false);
-        window.setExcludedFromWindowsMenu(true);
-        window.setCollectionBehavior(
-            NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::Transient
-                | NSWindowCollectionBehavior::FullScreenNone,
-        );
-        // Far enough off every display that no part is ever on screen.
-        window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
-        window.orderBack(None);
-        window
-    }
 }

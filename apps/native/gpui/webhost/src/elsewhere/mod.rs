@@ -17,7 +17,7 @@ mod engine;
 
 use std::cell::Cell;
 
-pub use pages::{HtmlPage, Said, model_still};
+pub use pages::{HtmlPage, Said};
 pub use pictures::{decode, png};
 
 thread_local! {
