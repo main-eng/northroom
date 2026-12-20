@@ -423,6 +423,11 @@ impl Agent {
     fn set(&mut self, id: &Value, params: &Value) {
         let value = params["value"].as_str().unwrap_or("").to_owned();
         match params["configId"].as_str() {
+            // A model it does not list is refused, as an agent refuses one it has not.
+            Some("model") if !["fast", "smart"].contains(&value.as_str()) => {
+                return say(&json!({ "jsonrpc": "2.0", "id": id,
+                    "error": { "code": -32602, "message": "No such model." } }));
+            }
             Some("model") => self.model = value,
             Some("effort") => self.effort = value,
             Some("fast") => self.fast = params["value"] == json!(true) || value == "on",

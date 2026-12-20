@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use northroom_bridge::order::Order;
-use northroom_bridge::{log, KEEPS_IN, RESUMES};
+use northroom_bridge::{log, KEEPS_IN, RESUMES, SETS};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -426,6 +426,91 @@ fn a_cleared_conversation_goes_on_as_a_new_one_of_the_agent_s() {
             .as_deref(),
         Some("stand-in-2")
     );
+}
+
+#[test]
+fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_up() {
+    let kept = kept();
+    let starts_with = [SETS, "model=fast", SETS, "effort=high"];
+    let mut bridge = Running::start(kept.path(), &[&["stand-in"][..], &starts_with].concat());
+    let conversation = bridge.reported("session=");
+    // Said at once: it waits until the options are set, and is answered with them.
+    bridge.say("First", &[]);
+    assert_eq!(
+        bridge.reported("said="),
+        "You said: First (0 pictures, 0 links, fast model, high effort)"
+    );
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+    let before = logged(kept.path(), &conversation).len();
+
+    // Taken up again, the agent is in its usual options until it is told again.
+    let resumed = [&[RESUMES, conversation.as_str()][..], &starts_with].concat();
+    let mut bridge = Running::start(kept.path(), &resumed);
+    assert_eq!(bridge.reported("session="), conversation);
+    bridge.say("Second", &[]);
+    assert_eq!(
+        bridge.reported("said="),
+        "You said: Second (0 pictures, 0 links, fast model, high effort)"
+    );
+    bridge.reported("activity=finished");
+    assert_eq!(bridge.end(), 0);
+
+    let lines = logged(kept.path(), &conversation);
+    let sets_of = |lines: &[Value]| -> Vec<(Value, Value)> {
+        let set = |line: &Value| {
+            let sent = line.get("sent")?;
+            (sent["method"] == "session/set_config_option").then(|| {
+                (
+                    sent["params"]["configId"].clone(),
+                    sent["params"]["value"].clone(),
+                )
+            })
+        };
+        lines.iter().filter_map(set).collect()
+    };
+    let asked = [
+        (json!("model"), json!("fast")),
+        (json!("effort"), json!("high")),
+    ];
+    assert_eq!(sets_of(&lines[..before]), asked);
+    assert_eq!(sets_of(&lines[before..]), asked);
+}
+
+#[test]
+fn an_option_the_agent_can_t_start_with_ends_the_bridge_with_why() {
+    let kept = kept();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut bridge = Command::new(BRIDGE)
+        .args(["stand-in", SETS, "model=best", KEEPS_IN])
+        .arg(kept.path())
+        .env(
+            "PATH",
+            format!("{}:{path}", kept.path().join("bin").display()),
+        )
+        .current_dir(kept.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the bridge starts");
+    // What it is told through stays open, as a session's does: it ends by itself.
+    let _orders = bridge.stdin.take();
+    let bridge = bridge.wait_with_output().expect("the bridge ran");
+    assert_eq!(bridge.status.code(), Some(1));
+    let why = String::from_utf8_lossy(&bridge.stderr);
+    assert!(
+        why.contains("The agent can't start with model set to best: No such model."),
+        "{why}"
+    );
+    // An option not said in full starts nothing.
+    let unsaid = Command::new(BRIDGE)
+        .args(["stand-in", SETS, "model", KEEPS_IN])
+        .arg(kept.path())
+        .stdin(Stdio::null())
+        .output()
+        .expect("the bridge ran");
+    assert_eq!(unsaid.status.code(), Some(2));
 }
 
 #[test]

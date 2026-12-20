@@ -19,6 +19,9 @@ pub struct Asked {
     /// The folder it keeps its files in.
     pub keeps_in: PathBuf,
     pub what: What,
+    /// The agent's options the conversation starts with, each by its id and the value it is
+    /// set to, in the order asked.
+    pub sets: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,8 +33,10 @@ pub enum What {
 }
 
 /// What `arguments` ask for: `<agent> --keeps-in <folder>` for a new conversation with an
-/// agent, `--resumes <id> --keeps-in <folder>` for one taken up again. `None` when they ask
-/// for neither.
+/// agent, `--resumes <id> --keeps-in <folder>` for one taken up again, each with a
+/// `--sets <option>=<value>` for every option of the agent's it starts with. `None` when they
+/// ask for neither, or for an option to be set without saying which or to what: a conversation
+/// that could not start as asked does not start as something else.
 pub fn asked(arguments: &[String]) -> Option<Asked> {
     let after = |flag: &str| {
         let at = arguments.iter().position(|argument| argument == flag)?;
@@ -47,7 +52,28 @@ pub fn asked(arguments: &[String]) -> Option<Asked> {
                 .clone(),
         ),
     };
-    Some(Asked { keeps_in, what })
+    Some(Asked {
+        keeps_in,
+        what,
+        sets: sets(arguments)?,
+    })
+}
+
+/// The options `arguments` have the conversation start with: what follows each `--sets`, as
+/// an option's id and its value either side of the first `=`. `None` when one names no option
+/// or no value.
+fn sets(arguments: &[String]) -> Option<Vec<(String, String)>> {
+    let named = arguments
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| *argument == crate::SETS)
+        .map(|(at, _)| arguments.get(at + 1));
+    named
+        .map(|set| {
+            let (option, value) = set?.split_once('=')?;
+            (!option.is_empty() && !value.is_empty()).then(|| (option.to_owned(), value.to_owned()))
+        })
+        .collect()
 }
 
 /// One thing that happened.
@@ -81,7 +107,7 @@ pub fn run(asked: &Asked) -> i32 {
     tty::report(&format!("session={}", conversation.id));
     let opened = json!({ "agent": conversation.agent, "folder": conversation.folder });
     conversation.log.note(&json!({ "opened": opened }));
-    match converse(&mut conversation, &asked.keeps_in) {
+    match converse(&mut conversation, asked) {
         Ok(status) => status,
         Err(why) => {
             conversation.log.note(&json!({ "error": { "text": why } }));
@@ -148,7 +174,8 @@ fn new_id() -> std::io::Result<String> {
 }
 
 /// Starts the conversation's agent and passes things on until one side is gone.
-fn converse(conversation: &mut Conversation, keeps_in: &Path) -> Result<i32, String> {
+fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, String> {
+    let keeps_in = asked.keeps_in.as_path();
     let listed = find(&conversation.agent, keeps_in)?;
     let log = &mut conversation.log;
     let mut child = start::start(&listed, keeps_in, &conversation.folder, |tidied| {
@@ -171,7 +198,7 @@ fn converse(conversation: &mut Conversation, keeps_in: &Path) -> Result<i32, Str
     });
 
     let folder = conversation.folder.to_string_lossy().into_owned();
-    let (client, first) = Client::begin(&folder, conversation.theirs.take());
+    let (client, first) = Client::begin(&folder, conversation.theirs.take(), asked.sets.clone());
     let mut passing = Passing {
         client,
         log: &mut conversation.log,
@@ -338,6 +365,7 @@ mod tests {
         let begin = asked(&arguments(&["claude-acp", "--keeps-in", "/keeps"])).expect("begin");
         assert_eq!(begin.keeps_in, PathBuf::from("/keeps"));
         assert_eq!(begin.what, What::Begin("claude-acp".to_owned()));
+        assert_eq!(begin.sets, []);
         let resume = asked(&arguments(&["--resumes", "3f2a", "--keeps-in", "/keeps"]));
         assert_eq!(
             resume.expect("resume").what,
@@ -350,6 +378,38 @@ mod tests {
             &["--keeps-in"],
         ] {
             assert_eq!(asked(&arguments(wrong)), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_arguments_say_which_of_the_agent_s_options_the_conversation_starts_with() {
+        let set = |option: &str, value: &str| (option.to_owned(), value.to_owned());
+        let begin = ["claude-acp", "--keeps-in", "/keeps"];
+        let with = |more: &[&str]| asked(&arguments(&[&begin[..], more].concat()));
+        let both = with(&["--sets", "mode=plan", "--sets", "model=a=b"]).expect("both");
+        // In the order asked, and a value keeps an `=` of its own.
+        assert_eq!(both.sets, [set("mode", "plan"), set("model", "a=b")]);
+        assert_eq!(both.what, What::Begin("claude-acp".to_owned()));
+        // One taken up again starts with them too.
+        let resume = [
+            "--resumes",
+            "3f2a",
+            "--keeps-in",
+            "/keeps",
+            "--sets",
+            "mode=plan",
+        ];
+        let resume = asked(&arguments(&resume)).expect("resume");
+        assert_eq!(resume.what, What::Resume("3f2a".to_owned()));
+        assert_eq!(resume.sets, [set("mode", "plan")]);
+        // An option that is not named, or is set to nothing, starts no conversation.
+        for wrong in [
+            &["--sets"][..],
+            &["--sets", "mode"],
+            &["--sets", "=plan"],
+            &["--sets", "mode="],
+        ] {
+            assert_eq!(with(wrong), None, "{wrong:?}");
         }
     }
 

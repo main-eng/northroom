@@ -1,7 +1,9 @@
 //! The app's side of starting an agent through its bridge (ADR-0021): a session that starts a
 //! known agent by its plain command starts the bridge for that agent in its place, so the
-//! session is a conversation the app draws. A command with anything added runs as it is
-//! typed, in the terminal: the flags are the agent's terminal program's.
+//! session is a conversation the app draws. So does a command whose every flag chooses what
+//! the agent's conversation has an option for (`chooses`: its mode, its model, its effort),
+//! and the conversation starts with those options set. A command with anything else added
+//! runs as it is typed, in the terminal: those flags are the agent's terminal program's.
 
 use crate::terminal::agent::Agent;
 use std::collections::HashSet;
@@ -19,8 +21,154 @@ pub(crate) fn program() -> Option<PathBuf> {
     program.is_file().then_some(program)
 }
 
+/// A flag of an agent's terminal program that chooses what its conversation has an option
+/// for.
+struct Chooses {
+    /// The flag, followed by its value when this is one value of a flag that takes several
+    /// (`--permission-mode plan`).
+    said: &'static [&'static str],
+    /// The option, by the id the agent's adapter gives it.
+    option: &'static str,
+    /// What the option is set to. `None` for the word after the flag (`--model opus`).
+    value: Option<&'static str>,
+}
+
+impl Chooses {
+    const fn of(said: &'static [&'static str], option: &'static str, value: &'static str) -> Self {
+        Self {
+            said,
+            option,
+            value: Some(value),
+        }
+    }
+
+    const fn named(flag: &'static [&'static str], option: &'static str) -> Self {
+        Self {
+            said: flag,
+            option,
+            value: None,
+        }
+    }
+
+    /// The option the first of `words` set, and how many of them said so. `None` when they
+    /// begin with something else.
+    fn taken(&self, words: &[&str]) -> Option<(Set, usize)> {
+        match (self.value, words) {
+            (Some(value), _) if words.starts_with(self.said) => {
+                Some(((self.option, value.to_owned()), self.said.len()))
+            }
+            (None, [flag, value, ..]) if self.said == [*flag] && is_value(value) => {
+                Some(((self.option, (*value).to_owned()), 2))
+            }
+            _ => None,
+        }
+    }
+
+    /// The words of the agent's own program that set `option` to `value`, when this flag
+    /// does.
+    fn says(&self, option: &str, value: &str) -> Option<Vec<String>> {
+        let own = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect();
+        match self.value {
+            _ if self.option != option => None,
+            Some(sets) => (sets == value).then(|| own(self.said)),
+            None => Some(own(&[self.said[0], value])),
+        }
+    }
+}
+
+/// An option of an agent's and the value it is set to.
+type Set = (&'static str, String);
+
+/// The flags of `agent`'s terminal program that choose what its conversation has an option
+/// for, the one a person is likelier to type first. Each id and value is one the agent's
+/// adapter was seen to take (Claude's 0.118.1 and Codex's 2.16.1, 2026-12-20); an agent
+/// whose adapter was not run has none, and its command with flags stays a terminal.
+fn chooses(agent: Agent) -> &'static [Chooses] {
+    const CLAUDE: &[Chooses] = &[
+        Chooses::of(
+            &["--dangerously-skip-permissions"],
+            "mode",
+            "bypassPermissions",
+        ),
+        Chooses::of(
+            &["--permission-mode", "bypassPermissions"],
+            "mode",
+            "bypassPermissions",
+        ),
+        Chooses::of(&["--permission-mode", "acceptEdits"], "mode", "acceptEdits"),
+        Chooses::of(&["--permission-mode", "auto"], "mode", "auto"),
+        Chooses::of(&["--permission-mode", "plan"], "mode", "plan"),
+        Chooses::of(&["--permission-mode", "manual"], "mode", "default"),
+        Chooses::named(&["--model"], "model"),
+        Chooses::named(&["--effort"], "effort"),
+    ];
+    const CODEX: &[Chooses] = &[
+        Chooses::of(
+            &["--dangerously-bypass-approvals-and-sandbox"],
+            "mode",
+            "agent-full-access",
+        ),
+        Chooses::named(&["--model"], "model"),
+        Chooses::named(&["-m"], "model"),
+    ];
+    match agent {
+        Agent::Claude => CLAUDE,
+        Agent::Codex => CODEX,
+        Agent::Cursor | Agent::Antigravity | Agent::OpenCode | Agent::Gemini | Agent::Grok => &[],
+    }
+}
+
+/// Whether `word` can be the value of a flag: a name, of letters, digits and `-_.:`, that is
+/// not itself a flag. Anything a shell would read differently than it is written is none.
+fn is_value(word: &str) -> bool {
+    let named = |letter: char| letter.is_ascii_alphanumeric() || "-_.:".contains(letter);
+    !word.is_empty() && !word.starts_with('-') && word.chars().all(named)
+}
+
+/// A flag written with its value (`--model=opus`) as the two words that say the same; any
+/// other word as it is.
+fn apart(word: &str) -> Vec<&str> {
+    match word.split_once('=') {
+        Some((flag, value)) if flag.starts_with("--") => vec![flag, value],
+        _ => vec![word],
+    }
+}
+
+/// The options the `flags` typed after `agent`'s program choose, in their order. `None` when
+/// one of them is anything else: a flag with no option to it, a prompt, a subcommand.
+fn chosen(agent: Agent, flags: &[&str]) -> Option<Vec<Set>> {
+    let words: Vec<&str> = flags.iter().flat_map(|flag| apart(flag)).collect();
+    let mut rest = words.as_slice();
+    let mut sets = Vec::new();
+    while !rest.is_empty() {
+        let (set, said) = chooses(agent)
+            .iter()
+            .find_map(|choice| choice.taken(rest))?;
+        sets.push(set);
+        rest = &rest[said..];
+    }
+    Some(sets)
+}
+
+/// The flags of `agent`'s own program that choose what the bridge started as `launched` was
+/// told its conversation starts with: with the agent's name before them, the command that
+/// starts the same conversation again (`terminal::resume::again`).
+pub(crate) fn flags(agent: Agent, launched: &[String]) -> Vec<String> {
+    let sets = launched
+        .windows(2)
+        .filter(|pair| pair[0] == northroom_bridge::SETS)
+        .filter_map(|pair| pair[1].split_once('='));
+    sets.filter_map(|(option, value)| {
+        chooses(agent)
+            .iter()
+            .find_map(|choice| choice.says(option, value))
+    })
+    .flatten()
+    .collect()
+}
+
 /// What a session started for `command` runs: the bridge for the known agent `command` starts
-/// with nothing added, else `command` as it is.
+/// with nothing added but what its conversation has options for, else `command` as it is.
 pub fn through(command: &str) -> String {
     let keeps_in = crate::paths::get().bridge();
     let bridged = program().and_then(|program| bridged(command, &program, &keeps_in));
@@ -28,20 +176,29 @@ pub fn through(command: &str) -> String {
 }
 
 /// The command that has the bridge at `program`, keeping its files in `keeps_in`, run the
-/// known agent that `command` starts with nothing added. `None` for any other command, and
-/// for an agent the bridge can't start.
+/// known agent that `command` starts, its conversation starting with what the command's
+/// flags choose (`chosen`). `None` for any other command, and for an agent the bridge can't
+/// start.
 fn bridged(command: &str, program: &Path, keeps_in: &Path) -> Option<String> {
-    let plain = command.trim();
+    let mut words = command.split_whitespace();
+    let name = words.next()?;
     let agent = Agent::ALL
         .into_iter()
-        .find(|agent| agent.programs()[0] == plain)?;
-    Some(format!(
+        .find(|agent| agent.programs()[0] == name)?;
+    let flags: Vec<&str> = words.collect();
+    let sets = chosen(agent, &flags)?;
+    let mut run = format!(
         "{} {} {} {}",
         quoted(&program.to_string_lossy()),
         agent.bridged()?,
         northroom_bridge::KEEPS_IN,
         quoted(&keeps_in.to_string_lossy()),
-    ))
+    );
+    for (option, value) in sets {
+        let set = quoted(&format!("{option}={value}"));
+        run.push_str(&format!(" {} {set}", northroom_bridge::SETS));
+    }
+    Some(run)
 }
 
 /// Deletes the log the bridge keeps of `conversation` in the folder it `keeps_in`, as the
@@ -140,12 +297,123 @@ mod tests {
             .collect();
         assert_eq!(Agent::running(&words), Some(Agent::Codex));
         assert!(Agent::runs_bridge(&words));
-        // Anything added is the terminal program's, and so is a command the app does not know.
-        for command in ["claude --model opus", "aider", "", "cursor-agent"] {
+        // A command the app does not know is its own program's.
+        for command in ["aider", "", "cursor-agent"] {
             assert_eq!(through(command), None, "{command}");
         }
         // Cursor's own program is not one the bridge can start: its session is a terminal.
         assert_eq!(through("agent"), None);
+    }
+
+    /// The words a bridge started for `command` runs with, as its shell passes them.
+    fn launched(command: &str) -> Option<Vec<String>> {
+        let run = bridged(command, Path::new("/A/northroom-bridge"), Path::new("/k"))?;
+        Some(run.split(' ').map(|word| word.replace('\'', "")).collect())
+    }
+
+    #[test]
+    fn flags_that_choose_an_option_start_the_conversation_with_it() {
+        let sets = |command: &str| {
+            let words = launched(command)?;
+            assert_eq!(
+                words[..4],
+                ["/A/northroom-bridge", words[1].as_str(), "--keeps-in", "/k"]
+            );
+            let sets: Vec<String> = words[4..]
+                .chunks(2)
+                .map(|set| {
+                    assert_eq!(set[0], "--sets", "{command}");
+                    set[1].clone()
+                })
+                .collect();
+            Some(sets.join(" "))
+        };
+        let starts = |command: &str| sets(command).unwrap_or_else(|| panic!("{command}"));
+        // The owner's own command, 2026-12-20: a conversation, with nothing asked.
+        assert_eq!(
+            starts("claude --dangerously-skip-permissions"),
+            "mode=bypassPermissions"
+        );
+        assert_eq!(starts("claude --permission-mode plan"), "mode=plan");
+        // Claude's program calls "manual" the mode its adapter calls "default".
+        assert_eq!(starts("claude --permission-mode=manual"), "mode=default");
+        assert_eq!(
+            starts("claude --model opus --effort=high --permission-mode auto"),
+            "model=opus effort=high mode=auto"
+        );
+        assert_eq!(
+            starts("codex -m gpt-6.2-sol --dangerously-bypass-approvals-and-sandbox"),
+            "model=gpt-6.2-sol mode=agent-full-access"
+        );
+        assert_eq!(starts(" claude "), "");
+        // Each word reaches the shell quoted.
+        let run = bridged("claude --model opus", Path::new("/A/b"), Path::new("/k"));
+        assert_eq!(
+            run.as_deref(),
+            Some("'/A/b' claude-acp --keeps-in '/k' --sets 'model=opus'")
+        );
+
+        // A flag with no option to it, a mode the adapter has not, a value a shell would
+        // read, a prompt, a subcommand, a flag without its value: the agent's own program
+        // runs, in the terminal, as typed.
+        for command in [
+            "claude --add-dir /tmp",
+            "claude --dangerously-skip-permissions --verbose",
+            "claude --permission-mode dontAsk",
+            "claude --permission-mode",
+            "claude --model",
+            "claude --model $(id)",
+            "claude --model 'opus'",
+            "claude --model --effort",
+            "claude fix-the-build",
+            "claude --resume 3f2a-c91",
+            "codex --sandbox read-only",
+            "codex resume --last",
+            // A flag of another agent's, and an agent whose adapter was never run.
+            "codex --dangerously-skip-permissions",
+            "claude -m opus",
+            "gemini --yolo",
+            "grok --model grok-4",
+        ] {
+            assert_eq!(sets(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn the_command_that_starts_a_conversation_again_has_the_flags_it_started_with() {
+        let again = |command: &str, agent: Agent| {
+            let words = launched(command).unwrap_or_else(|| panic!("{command}"));
+            assert_eq!(Agent::running(&words), Some(agent), "{command}");
+            crate::terminal::resume::again(agent, &words)
+        };
+        for command in [
+            "claude",
+            "claude --dangerously-skip-permissions",
+            "claude --permission-mode plan --model opus --effort high",
+            "claude --permission-mode manual",
+        ] {
+            assert_eq!(again(command, Agent::Claude), command);
+        }
+        let codex = "codex --model gpt-6.2-sol --dangerously-bypass-approvals-and-sandbox";
+        assert_eq!(again(codex, Agent::Codex), codex);
+        // Said another way, it is the same conversation: the shorter flag starts it again.
+        assert_eq!(
+            again("claude --permission-mode=bypassPermissions", Agent::Claude),
+            "claude --dangerously-skip-permissions"
+        );
+        assert_eq!(
+            again("codex -m gpt-6.2-sol", Agent::Codex),
+            "codex --model gpt-6.2-sol"
+        );
+        // An option no flag of the agent's sets is left out.
+        let words: Vec<String> = ["northroom-bridge", "claude-acp", "--sets", "fast=on"]
+            .iter()
+            .map(|word| (*word).to_owned())
+            .collect();
+        assert_eq!(
+            crate::terminal::resume::again(Agent::Claude, &words),
+            "claude"
+        );
     }
 
     #[test]

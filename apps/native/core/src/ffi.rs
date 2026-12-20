@@ -736,7 +736,8 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     let resume = metadata
         .as_deref()
         .and_then(|metadata| crate::terminal::transcript::take_resume(metadata, id));
-    // A known agent asked for by its plain command is run by the app's bridge (ADR-0021).
+    // A known agent asked for by its plain command, or with flags that only choose what its
+    // conversation has options for, is run by the app's bridge (ADR-0021).
     let asked = app().run_at_start.relock().remove(id);
     let asked = asked.map(|command| crate::sessions::bridge::through(&command));
     let first = resume.or(asked).map(|command| command.trim().to_owned());

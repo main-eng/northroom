@@ -38,7 +38,7 @@ fn words(text: &str) -> Vec<Value> {
 
 /// A conversation opened anew with an agent that takes pictures.
 fn open() -> Client {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "promptCapabilities": { "image": true },
     } });
@@ -52,7 +52,7 @@ fn open() -> Client {
 
 #[test]
 fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
-    let (client, first) = Client::begin("/work", None);
+    let (client, first) = Client::begin("/work", None, Vec::new());
     let hello = sent(&first);
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
@@ -106,7 +106,7 @@ fn what_is_said_is_given_to_the_agent_and_its_turn_reported() {
 
 #[test]
 fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     // Said while the agent still starts: kept in the log now, given once it is open.
     let outs = client.say(words("First"));
     assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
@@ -135,7 +135,7 @@ fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
 /// A conversation opened anew with an agent that takes what is said in the middle of its turn,
 /// as Claude's and Codex's adapters say they do, with a turn begun.
 fn open_steering() -> (Client, Value) {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {},
         "_meta": { "steering": { "supported": true } } });
     let new = client.heard(&answer(sent(&first), can));
@@ -413,7 +413,7 @@ fn what_the_bridge_does_not_offer_is_refused() {
 #[test]
 fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
     let taken_up = |can: Value| {
-        let (mut client, first) = Client::begin("/work", Some("theirs".to_owned()));
+        let (mut client, first) = Client::begin("/work", Some("theirs".to_owned()), Vec::new());
         let outs = client.heard(&answer(sent(&first), json!({ "agentCapabilities": can })));
         (client, outs)
     };
@@ -465,7 +465,7 @@ fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_pr
         json!({"sessionId":""}),
         json!({"sessionId":"  "}),
     ] {
-        let (mut client, first) = Client::begin("/work", None);
+        let (mut client, first) = Client::begin("/work", None, Vec::new());
         let new = client.heard(&answer(sent(&first), json!({})));
         let outs = client.heard(&answer(sent(&new), missing.clone()));
         assert!(matches!(outs.as_slice(), [Out::Note(_)]));
@@ -488,7 +488,7 @@ fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_pr
 
 #[test]
 fn a_conversation_that_can_t_be_opened_has_failed() {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     let new = client.heard(&answer(sent(&first), json!({})));
     let outs = client.heard(&refuse(sent(&new), -32000, "Authentication required"));
     assert_eq!(
@@ -570,7 +570,7 @@ fn a_request_for_leave_the_agent_takes_back_is_no_longer_asked() {
 /// A conversation opened anew with an agent that lists its earlier conversations and says
 /// one again when it is taken up, and the request for the list.
 fn open_with_earlier() -> (Client, Value) {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "loadSession": true,
         "sessionCapabilities": { "list": {}, "resume": {} },
@@ -678,7 +678,7 @@ fn a_cleared_conversation_is_a_new_one_in_place_of_the_one_open() {
 
 #[test]
 fn the_conversation_left_is_closed_by_an_agent_that_closes_one() {
-    let (mut client, first) = Client::begin("/work", None);
+    let (mut client, first) = Client::begin("/work", None, Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "sessionCapabilities": { "close": {} },
     } });
@@ -723,7 +723,7 @@ fn a_conversation_that_can_t_be_cleared_is_still_the_one_open() {
 /// A conversation begun with an agent that has these ways of signing in, as far as its
 /// first try to open, which the agent refuses for want of a sign-in.
 fn not_signed_in(ways: Value, resumes: Option<&str>) -> (Client, Vec<Out>) {
-    let (mut client, first) = Client::begin("/work", resumes.map(str::to_owned));
+    let (mut client, first) = Client::begin("/work", resumes.map(str::to_owned), Vec::new());
     let can = json!({ "protocolVersion": 1, "authMethods": ways,
         "agentCapabilities": { "loadSession": true } });
     let open = client.heard(&answer(sent(&first), can));
@@ -790,7 +790,7 @@ fn picking_among_several_ways_of_signing_in_is_left_to_the_person() {
 
 #[test]
 fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
-    let (mut client, first) = Client::begin("/work", Some("earlier".to_owned()));
+    let (mut client, first) = Client::begin("/work", Some("earlier".to_owned()), Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true },
         "authMethods": [{ "id": "grok.com", "name": "Grok" }] });
     let load = client.heard(&answer(sent(&first), can));
@@ -972,7 +972,7 @@ fn agents_at_work_in_a_conversation_cleared_are_stopped_and_hold_the_session_no_
 
 #[test]
 fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
-    let (mut client, first) = Client::begin("/work", Some("before".to_owned()));
+    let (mut client, first) = Client::begin("/work", Some("before".to_owned()), Vec::new());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
     let load = client.heard(&answer(sent(&first), can));
     assert_eq!(sent(&load)["method"], "session/load");
@@ -981,4 +981,114 @@ fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
     let outs = client.heard(&answer(sent(&load), json!({})));
     assert_eq!(reports(&outs), ["activity=idle"]);
     assert!(client.told(&Order::Stop).is_empty());
+}
+
+/// A conversation that starts in plan mode with the careful model, as far as its opening.
+fn begin_with_options() -> (Client, Vec<Out>) {
+    let set = |option: &str, value: &str| (option.to_owned(), value.to_owned());
+    let starts_with = vec![set("mode", "plan"), set("model", "smart")];
+    let (mut client, first) = Client::begin("/work", None, starts_with);
+    let new = client.heard(&answer(sent(&first), json!({})));
+    (client, new)
+}
+
+#[test]
+fn the_options_a_conversation_starts_with_are_set_before_anything_is_said() {
+    let (mut client, new) = begin_with_options();
+    // Said while the agent still starts.
+    client.say(words("Plan the move"));
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let [Out::Report(idle), Out::Send(mode), Out::Send(model)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(idle, "activity=idle");
+    assert_eq!(mode["method"], "session/set_config_option");
+    assert_eq!(
+        mode["params"],
+        json!({ "sessionId": "theirs", "configId": "mode", "value": "plan" })
+    );
+    assert_eq!(model["params"]["configId"], "model");
+    assert_eq!(model["params"]["value"], "smart");
+    // What was said waits for the last of them: no turn begins in another mode.
+    assert_eq!(client.heard(&answer(mode, json!({}))), []);
+    let outs = client.heard(&answer(model, json!({})));
+    let [Out::Deliver(prompt), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "Plan the move");
+    assert_eq!(working, "activity=working");
+}
+
+#[test]
+fn an_option_the_agent_refuses_to_start_with_fails_the_conversation() {
+    let (mut client, new) = begin_with_options();
+    client.say(words("Plan the move"));
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let [_, Out::Send(mode), Out::Send(model)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&refuse(mode, -32602, "Invalid mode."));
+    assert_eq!(
+        outs,
+        [Out::Note(json!({ "error": {
+            "text": "The agent can't start with mode set to plan: Invalid mode.",
+            "code": -32602,
+        } }))]
+    );
+    assert!(client.failed());
+    // Nothing is said in the mode it is in instead, whatever else is answered.
+    assert_eq!(client.heard(&answer(model, json!({}))), []);
+    assert!(client.say(words("Go on")).is_empty());
+}
+
+#[test]
+fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
+    let (mut client, first) =
+        Client::begin("/work", None, vec![("mode".to_owned(), "plan".to_owned())]);
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
+    let new = client.heard(&answer(sent(&first), can));
+    let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let [_, Out::Send(mode)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    client.heard(&answer(mode, json!({})));
+
+    // Cleared: to the agent the new conversation is in its usual mode until told.
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    client.say(words("Start over"));
+    let outs = client.heard(&answer(new, json!({ "sessionId": "fresh" })));
+    let [Out::Send(mode)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(
+        mode["params"],
+        json!({ "sessionId": "fresh", "configId": "mode", "value": "plan" })
+    );
+    let outs = client.heard(&answer(mode, json!({})));
+    assert!(
+        matches!(&outs[0], Out::Deliver(prompt) if prompt["params"]["sessionId"] == "fresh"),
+        "{outs:?}"
+    );
+    let turn = match &outs[0] {
+        Out::Deliver(prompt) => prompt.clone(),
+        other => panic!("{other:?}"),
+    };
+    client.heard(&answer(&turn, json!({ "stopReason": "end_turn" })));
+
+    // An earlier one taken up in its place: the same.
+    let outs = client.told(&Order::Earlier("earlier".to_owned()));
+    let [Out::Note(_), Out::Send(load)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&answer(load, json!({})));
+    let [Out::Send(mode)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(
+        mode["params"],
+        json!({ "sessionId": "earlier", "configId": "mode", "value": "plan" })
+    );
 }

@@ -21,6 +21,8 @@
 //!   app's lists, marks and notifications need nothing new.
 //! - **The app orders** (`order`) by writing a JSON object a line to the terminal: what the
 //!   person said, which of the agent's choices they picked, an option they changed, or to stop.
+//! - **The app says what the conversation starts with** in the bridge's arguments (`SETS`):
+//!   options of the agent's, set before anything is said in a conversation the bridge opens.
 //!
 //! Only macOS and Linux have a bridge. On Windows this crate holds only the two sides' words.
 
@@ -48,3 +50,6 @@ pub const PROGRAM: &str = "northroom-bridge";
 pub const KEEPS_IN: &str = "--keeps-in";
 /// The argument before the id of a conversation the bridge takes up again.
 pub const RESUMES: &str = "--resumes";
+/// The argument before an option of the agent's that its conversation starts with, as the
+/// option's id, `=` and the value it is set to (`--sets mode=plan`); once for each option.
+pub const SETS: &str = "--sets";

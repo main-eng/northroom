@@ -103,6 +103,8 @@ enum Asked {
     Close,
     /// What the person said, into the turn in flight.
     Steer,
+    /// An option the conversation starts with, to be set.
+    Start,
     Other,
 }
 
@@ -112,6 +114,12 @@ pub struct Client {
     folder: String,
     /// The agent's id for a conversation to take up again, until it has, or could not.
     resumes: Option<String>,
+    /// The agent's options a conversation starts with, each by its id and its value: set as
+    /// each conversation opens, since to the agent each is a new one.
+    starts_with: Vec<(String, String)>,
+    /// Those of them asked for and not yet answered, by the request's number. Nothing is said
+    /// to the agent until all are: a turn must not begin in another mode than the one asked.
+    starting: BTreeMap<u64, (String, String)>,
     next: u64,
     /// The bridge's requests the agent has not answered, by their number.
     waiting: BTreeMap<u64, Asked>,
@@ -157,11 +165,18 @@ pub struct Client {
 
 impl Client {
     /// A conversation in `folder`, begun with what to do first; `resumes` is the agent's id
-    /// for the one to take up again.
-    pub fn begin(folder: &str, resumes: Option<String>) -> (Self, Vec<Out>) {
+    /// for the one to take up again, and `starts_with` the agent's options it starts with,
+    /// each by its id and its value.
+    pub fn begin(
+        folder: &str,
+        resumes: Option<String>,
+        starts_with: Vec<(String, String)>,
+    ) -> (Self, Vec<Out>) {
         let mut client = Self {
             folder: folder.to_owned(),
             resumes,
+            starts_with,
+            starting: BTreeMap::new(),
             next: 1,
             waiting: BTreeMap::new(),
             signs_in: None,
@@ -314,6 +329,7 @@ impl Client {
             Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Fresh) => self.begun_fresh(answer),
             Some(Asked::Steer) => self.steered(number, answer),
+            Some(Asked::Start) => self.started_with(number, answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
             // A list that did not come is a list not offered, and a conversation that was
             // not closed is one the agent ends with itself.
@@ -384,9 +400,41 @@ impl Client {
             return self.fail(&missing_session());
         }
         let mut outs = vec![Out::Report("activity=idle".to_owned())];
+        outs.extend(self.start_with());
         outs.extend(self.next_turn());
         outs.extend(self.list());
         outs
+    }
+
+    /// Sets each option the conversation starts with, in the conversation just opened. What
+    /// the person says waits until the agent has answered them all (`next_turn`).
+    fn start_with(&mut self) -> Vec<Out> {
+        let mut outs = Vec::new();
+        for (option, value) in self.starts_with.clone() {
+            let params = json!({
+                "sessionId": self.session,
+                "configId": option,
+                "value": value,
+            });
+            let set = self.request(Asked::Start, "session/set_config_option", params);
+            if let Some(number) = wire::number(&set["id"]) {
+                self.starting.insert(number, (option, value));
+            }
+            outs.push(Out::Send(set));
+        }
+        outs
+    }
+
+    /// The agent answered an option the conversation starts with. Set, what the person said
+    /// meanwhile is said once the last is. Refused, the conversation has failed, as the
+    /// agent's own program does not start with a flag it does not take: going on would be a
+    /// conversation in another mode, or with another model, than the one asked for.
+    fn started_with(&mut self, number: Option<u64>, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let set = number.and_then(|number| self.starting.remove(&number));
+        match answer {
+            Ok(_) => self.next_turn(),
+            Err(error) => self.fail(&not_started_with(set, error)),
+        }
     }
 
     /// The conversation did not open `way`. An agent that wants the person signed in first
@@ -445,6 +493,11 @@ impl Client {
         else {
             return Vec::new();
         };
+        // Nothing is said while an option it starts with is not yet set, nor once one was
+        // refused, which failed the conversation.
+        if self.failed || !self.starting.is_empty() {
+            return Vec::new();
+        }
         let Some((number, mut message)) = self.queued.pop_front() else {
             return Vec::new();
         };
@@ -699,7 +752,10 @@ impl Client {
         let before = self.before.take();
         let mut outs = Vec::new();
         match answer {
-            Ok(_) => self.session = earlier,
+            Ok(_) => {
+                self.session = earlier;
+                outs.extend(self.start_with());
+            }
             Err(error) => {
                 self.session = before;
                 outs.push(failure(error));
@@ -737,6 +793,7 @@ impl Client {
         match named {
             Ok(Some(session)) => {
                 self.session = Some(session.to_owned());
+                outs.extend(self.start_with());
                 if let Some(left) = before.filter(|_| self.closes) {
                     let params = json!({ "sessionId": left });
                     outs.push(Out::Send(self.request(
@@ -918,6 +975,18 @@ fn failure(error: &Value) -> Out {
         "text": text,
         "code": error.get("code"),
     } }))
+}
+
+/// The error that says the agent refused, with `error`, to start with the option `set`: what
+/// was asked for first, then why in the agent's words.
+fn not_started_with(set: Option<(String, String)>, error: &Value) -> Value {
+    let why = error.get("message").and_then(Value::as_str);
+    let why = why.unwrap_or(FAILED).trim_end_matches(['.', ' ']);
+    let asked = match set {
+        Some((option, value)) => format!("The agent can't start with {option} set to {value}"),
+        None => "The agent can't start as asked".to_owned(),
+    };
+    json!({ "message": format!("{asked}: {why}."), "code": error.get("code") })
 }
 
 /// `text` with its ends trimmed, cut to `most` characters. `None` for nothing.

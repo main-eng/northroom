@@ -259,10 +259,15 @@ pub fn unclaimed<T>(resumes: Vec<(T, Resume)>) -> Vec<(T, Resume)> {
 }
 
 /// The command that starts `agent` afresh as it was `launched`: the name it was started under
-/// and the flags that carry over, without its first prompt or the conversation it opened.
+/// and the flags that carry over, without its first prompt or the conversation it opened. For
+/// one the app's bridge runs, the flags that choose what its conversation started with.
 pub fn again(agent: Agent, launched: &[String]) -> String {
     let mut words = vec![agent.started_as(launched).to_owned()];
-    words.extend(carried(&way(agent), launched));
+    if Agent::runs_bridge(launched) {
+        words.extend(crate::sessions::bridge::flags(agent, launched));
+    } else {
+        words.extend(carried(&way(agent), launched));
+    }
     words.join(" ")
 }
 
