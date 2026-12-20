@@ -433,9 +433,10 @@ pub fn glyph(window: &mut Window, cx: &App, name: &str, bounds: Bounds<Pixels>, 
     }
     let unit = TransformationMatrix::unit();
     if let Some((key, svg)) = kit::icons::skin_icon(name)
-        && window
-            .paint_svg(bounds, key, Some(&svg), unit, color, cx)
-            .is_ok()
+        && (kit::colour_art::paint(window, &key, &svg, bounds, 0.0)
+            || window
+                .paint_svg(bounds, key, Some(&svg), unit, color, cx)
+                .is_ok())
     {
         return;
     }

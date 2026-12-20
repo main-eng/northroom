@@ -33,6 +33,9 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
     let bounds = reach(sign, dot);
     let reduced = crate::platform::reduce_motion();
     let moving = nr_motion_spins(reduced);
+    if paint_art(window, sign, bounds, moving, reduced) {
+        return;
+    }
     let Some((key, svg, pose)) = shape(sign, bounds, window.scale_factor(), moving, reduced) else {
         oval(window, dot, color);
         return;
@@ -58,6 +61,44 @@ pub fn paint(window: &mut Window, cx: &App, sign: &str, dot: Bounds<Pixels>, col
     if moving && (pose.is_some() || animated) {
         window.request_animation_frame();
     }
+}
+
+/// Draws the skin's own mark for `sign` in its own colours when it is art (`colour_art`), with the
+/// sign's motion: turned while working, hopping while it needs the person. False when the skin's
+/// mark is drawn in one colour, or it has none.
+fn paint_art(
+    window: &mut Window,
+    sign: &str,
+    bounds: Bounds<Pixels>,
+    moving: bool,
+    reduced: bool,
+) -> bool {
+    let Some(((key, svg), animated)) = own_mark(sign, moving) else {
+        return false;
+    };
+    if !crate::colour_art::in_colour(&key, &svg) {
+        return false;
+    }
+    // Art that moves by its own frames (a flickering torch) does not turn as well.
+    let (turns, rise) = match sign {
+        "comet" if !animated => (nr_motion_spin(clock(), reduced) as f32, 0.0),
+        "nudge" if moving => (
+            0.0,
+            hop(clock()) * f32::from(bounds.size.width) * NUDGE_REACH,
+        ),
+        _ => (0.0, 0.0),
+    };
+    let raised = Bounds {
+        origin: point(bounds.origin.x, bounds.origin.y - gpui::px(rise)),
+        size: bounds.size,
+    };
+    if !crate::colour_art::paint(window, &key, &svg, raised, turns) {
+        return false;
+    }
+    if moving && (matches!(sign, "comet" | "nudge") || animated) {
+        window.request_animation_frame();
+    }
+    true
 }
 
 /// The app's own drawing of `sign` and where its motion puts it now; `None` for a plain dot.
@@ -132,6 +173,15 @@ fn turned(bounds: Bounds<Pixels>, scale: f32, turns: f32) -> TransformationMatri
 /// The nudge's hop at `seconds` for a dot `across` device pixels wide: up and back, easing in
 /// and out each way.
 fn hopped(across: f32, seconds: f64) -> TransformationMatrix {
+    TransformationMatrix::unit().translate(point(
+        ScaledPixels(0.0),
+        ScaledPixels(-across * NUDGE_REACH * hop(seconds)),
+    ))
+}
+
+/// How far up the nudge's hop is at `seconds`, from 0 at rest to 1 at its top: up and back,
+/// easing in and out each way.
+fn hop(seconds: f64) -> f32 {
     let passes = seconds / NUDGE_SECONDS;
     let along = passes.fract() as f32;
     let along = if (passes as u64).is_multiple_of(2) {
@@ -139,11 +189,7 @@ fn hopped(across: f32, seconds: f64) -> TransformationMatrix {
     } else {
         1.0 - along
     };
-    let eased = along * along * (3.0 - 2.0 * along);
-    TransformationMatrix::unit().translate(point(
-        ScaledPixels(0.0),
-        ScaledPixels(-across * NUDGE_REACH * eased),
-    ))
+    along * along * (3.0 - 2.0 * along)
 }
 
 const DOT: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">\

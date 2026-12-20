@@ -3,6 +3,7 @@
 //! so components are placed at a frame rather than laid out by GPUI.
 
 pub mod backdrop;
+pub mod colour_art;
 pub mod core;
 pub mod display;
 pub mod draw;

@@ -2,10 +2,11 @@
 //! glyph it replaces (`folder.svg`, any of `glyph::Glyph` and `glyph::MediaGlyph`), and in its
 //! `marks` folder, named for the state whose mark it replaces (`working.svg`, `needs-you.svg`,
 //! `finished.svg`, `idle.svg`) or numbered frames of a short animation (`working-1.svg`,
-//! `working-2.svg`, …). They are drawn in one colour, as the app's own are, and a mark keeps its
-//! motion, so what a session is doing still reads whatever the art. A file too large, not a plain
-//! file, not an SVG, or one that would draw a picture from another file, is left out, and the
-//! app's own is drawn in its place.
+//! `working-2.svg`, …). One drawn only in black is drawn in one colour, as the app's own are; one
+//! that names colours of its own is drawn in them (`kit::colour_art`). A mark keeps its motion, so
+//! what a session is doing still reads whatever the art. A file too large, not a plain file, not
+//! an SVG, or one that would draw a picture from another file, is left out, and the app's own is
+//! drawn in its place.
 
 use crate::glyph::{Glyph, MediaGlyph};
 use crate::Relock;

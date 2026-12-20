@@ -109,6 +109,10 @@ pub fn draw(window: &mut Window, cx: &App, glyph: Glyph, bounds: Bounds<Pixels>,
         return;
     }
     let (key, svg) = drawing(glyph);
+    // A skin's glyph in colours of its own is drawn in them (`colour_art`).
+    if crate::colour_art::paint(window, &key, &svg, bounds, 0.0) {
+        return;
+    }
     let unit = TransformationMatrix::unit();
     if window
         .paint_svg(bounds, key, Some(&svg), unit, color, cx)
