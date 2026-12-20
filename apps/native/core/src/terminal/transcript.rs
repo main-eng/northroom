@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 const LINES_KEPT: usize = 2000;
 /// The folder, in the drive's app data, that holds each terminal's kept text.
 const FOLDER: &str = "terminals";
+/// What the name of the file a terminal's resume command is kept in ends with.
+const RESUME_ENDING: &str = "resume";
+/// The most of a kept resume command that is read where they are all listed: a command is a
+/// line.
+const RESUME_MOST_BYTES: u64 = 64 * 1024;
 
 const RESET: &str = "\u{1b}[0m";
 const DIM: &str = "\u{1b}[2m";
@@ -73,7 +78,7 @@ pub fn take(metadata: &Path, id: &str) -> Option<String> {
 /// Keeps the command that resumes terminal `id`'s agent (`resume::command`), or clears it for
 /// `None`.
 pub fn keep_resume(metadata: &Path, id: &str, command: Option<&str>) -> std::io::Result<()> {
-    let path = file(metadata, id).with_extension("resume");
+    let path = file(metadata, id).with_extension(RESUME_ENDING);
     let Some(command) = command else {
         return match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
@@ -88,10 +93,35 @@ pub fn keep_resume(metadata: &Path, id: &str, command: Option<&str>) -> std::io:
 
 /// Takes terminal `id`'s resume command, which runs once: it is gone once read.
 pub fn take_resume(metadata: &Path, id: &str) -> Option<String> {
-    let path = file(metadata, id).with_extension("resume");
+    let path = file(metadata, id).with_extension(RESUME_ENDING);
     let command = fs::read_to_string(&path).ok()?;
     let _ = fs::remove_file(&path);
     (!command.trim().is_empty()).then_some(command)
+}
+
+/// Every resume command kept in the drive's app data `metadata` for a session to take at its
+/// next start (`take_resume`), left as they are. A file that is not a plain one, or not
+/// text, is passed over.
+pub fn kept_resumes(metadata: &Path) -> Vec<String> {
+    use std::io::Read;
+    let Ok(listed) = fs::read_dir(metadata.join(FOLDER)) else {
+        return Vec::new();
+    };
+    let kept = listed.flatten().filter(|entry| {
+        let path = entry.path();
+        path.extension()
+            .is_some_and(|ending| ending == RESUME_ENDING)
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+    });
+    kept.filter_map(|entry| {
+        let mut command = String::new();
+        let file = fs::File::open(entry.path()).ok()?;
+        file.take(RESUME_MOST_BYTES)
+            .read_to_string(&mut command)
+            .ok()?;
+        Some(command)
+    })
+    .collect()
 }
 
 /// What a session shows before its shell's first output: `text` dimmed, then a dimmed line in
@@ -150,6 +180,16 @@ mod tests {
         keep_resume(metadata.path(), "t", Some("claude --resume s")).expect("kept");
         keep_resume(metadata.path(), "t", None).expect("cleared");
         assert_eq!(take_resume(metadata.path(), "t"), None);
+        // Each kept is listed, and taking one takes it from the list.
+        keep_resume(metadata.path(), "one", Some("claude --resume a")).expect("kept");
+        keep_resume(metadata.path(), "two", Some("codex resume --last")).expect("kept");
+        keep(metadata.path(), "two", "% ls").expect("its text, not listed");
+        let mut kept = kept_resumes(metadata.path());
+        kept.sort();
+        assert_eq!(kept, ["claude --resume a", "codex resume --last"]);
+        take_resume(metadata.path(), "one");
+        assert_eq!(kept_resumes(metadata.path()), ["codex resume --last"]);
+        assert!(kept_resumes(&metadata.path().join("none")).is_empty());
     }
 
     #[test]

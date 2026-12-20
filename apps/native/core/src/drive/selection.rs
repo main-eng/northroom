@@ -68,6 +68,21 @@ pub fn choose(file: &Path, directory: &Path, language: &str) -> Result<PathBuf, 
     Ok(resolved)
 }
 
+/// The folder under the app's folder that holds each drive's app data (`metadata_directory`).
+const DRIVES: &str = "drives";
+
+/// The app data of every drive kept under `support` (`metadata_directory`), opened since or
+/// not; none when there are none.
+pub fn metadata_directories(support: &Path) -> Vec<PathBuf> {
+    let Ok(listed) = std::fs::read_dir(support.join(DRIVES)) else {
+        return Vec::new();
+    };
+    let folders = listed
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+    folders.map(|entry| entry.path()).collect()
+}
+
 /// Where the app keeps per-drive state, such as how the view was left: a folder under
 /// `support` named from the drive's path, so two drives never share one.
 pub fn metadata_directory(support: &Path, directory: &Path) -> PathBuf {
@@ -76,7 +91,7 @@ pub fn metadata_directory(support: &Path, directory: &Path) -> PathBuf {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    support.join("drives").join(format!("{hash:016x}"))
+    support.join(DRIVES).join(format!("{hash:016x}"))
 }
 
 /// The first screen on a computer with no drive yet. Its words are the catalogs'

@@ -445,3 +445,150 @@ fn an_agent_that_can_t_be_started_ends_the_bridge_with_why() {
         "{why}"
     );
 }
+
+/// A folder the bridge keeps its files in, whose registry lists the stand-in, by `id`, as a
+/// program of its own for this computer (`listed_at`).
+fn kept_as_program() -> tempfile::TempDir {
+    let folder = tempfile::tempdir().expect("folder");
+    listed_at(folder.path(), "1.0.0", "https://127.0.0.1:9/stand-in.zip");
+    folder
+}
+
+/// The id the registry kept in `kept_as_program` lists the stand-in by.
+const PROGRAM_ID: &str = "stand-in";
+
+/// Has the registry kept in `kept` list the stand-in at `version`, fetched from `archive`: an
+/// update of the registry's.
+fn listed_at(kept: &Path, version: &str, archive: &str) {
+    let platform = northroom_bridge::registry::platform().expect("a platform the registry lists");
+    let registry = json!({ "agents": [{ "id": PROGRAM_ID, "name": "Stand-in", "version": version,
+        "distribution": { "binary": { platform: {
+            "archive": archive, "cmd": "./stand-in-agent", "sha256": "00" } } } }] });
+    fs::write(kept.join("registry.json"), registry.to_string()).expect("registry");
+}
+
+/// The stand-in put in `kept` as the version `version` of the agent's program, as a bridge
+/// fetches one; where it is.
+fn fetched(kept: &Path, version: &str) -> PathBuf {
+    let folder = kept.join("programs").join(PROGRAM_ID).join(version);
+    fs::create_dir_all(&folder).expect("the version's folder");
+    let program = folder.join("stand-in-agent");
+    fs::copy(stand_in(), &program).expect("the program");
+    program
+}
+
+/// The versions of the agent's program kept in `kept`, by name.
+fn versions(kept: &Path) -> Vec<String> {
+    let folder = kept.join("programs").join(PROGRAM_ID);
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .expect("the versions")
+        .map(|entry| {
+            entry
+                .expect("a version")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
+    use northroom_bridge::tidy;
+    use std::collections::HashSet;
+    let kept = kept_as_program();
+    let kept = kept.path();
+    // Before the update a session starts with version 1.0.0 of the agent's program.
+    fetched(kept, "1.0.0");
+    let mut session = Running::start(kept, &[PROGRAM_ID]);
+    let live = session.reported("session=");
+    session.reported("activity=idle");
+    // Another runs 0.8.0 under a bridge that knows nothing of tidying: its program, holding
+    // its log open, with no bridge of this version's around it.
+    let older = fetched(kept, "0.8.0");
+    let older_log = log::file(kept, "older-bridge");
+    fs::write(&older_log, "{}\n").expect("its log");
+    let mut older = Command::new("/bin/sh")
+        .args(["-c", r#"exec "$0" 3>>"$1""#])
+        .arg(&older)
+        .arg(&older_log)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the older session runs");
+    // It answers once it runs, its log open.
+    let mut asks = older.stdin.take().expect("its input");
+    writeln!(
+        asks,
+        r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#
+    )
+    .expect("asked");
+    let mut answer = String::new();
+    BufReader::new(older.stdout.take().expect("its output"))
+        .read_line(&mut answer)
+        .expect("answered");
+    assert!(answer.contains(r#""id":1"#), "{answer}");
+    // The update: the registry lists 1.1.0, which is fetched; 0.9.0 is one an earlier update
+    // left. A session that ended by itself left its log, and another is to be taken up again
+    // at its next start.
+    listed_at(kept, "1.1.0", "https://127.0.0.1:9/stand-in.zip");
+    fetched(kept, "1.1.0");
+    fetched(kept, "0.9.0");
+    for id in ["ended-by-itself", "taken-up-next"] {
+        fs::write(log::file(kept, id), "{}\n").expect("a log");
+    }
+    let named = HashSet::from(["taken-up-next".to_owned()]);
+    let tidied = tidy::tidy(kept, &named).expect("tidied");
+    assert_eq!(tidied.logs, ["ended-by-itself"]);
+    assert_eq!(tidied.programs, [format!("{PROGRAM_ID}/0.9.0")]);
+    assert_eq!(versions(kept), ["0.8.0", "1.0.0", "1.1.0"]);
+    assert!(log::file(kept, &live).exists() && older_log.exists());
+    // The session started before the update goes on as it was.
+    session.say("Hello", &[]);
+    assert!(session.reported("said=").starts_with("You said: Hello"));
+    session.reported("activity=finished");
+    // Once both have ended, what they used goes at the next tidy.
+    assert_eq!(session.end(), 0);
+    drop(asks);
+    older.kill().expect("the older session ends");
+    older.wait().expect("ended");
+    let tidied = tidy::tidy(kept, &named).expect("tidied");
+    let mut logs = tidied.logs.clone();
+    logs.sort();
+    let mut expected = vec![live.clone(), "older-bridge".to_owned()];
+    expected.sort();
+    assert_eq!(logs, expected);
+    assert_eq!(versions(kept), ["1.1.0"]);
+    assert!(log::file(kept, "taken-up-next").exists());
+}
+
+#[test]
+fn a_bridge_fetching_a_new_version_first_takes_out_the_old_ones_nothing_runs() {
+    let kept = kept_as_program();
+    let kept = kept.path();
+    fetched(kept, "1.0.0");
+    let mut session = Running::start(kept, &[PROGRAM_ID]);
+    session.reported("session=");
+    session.reported("activity=idle");
+    fetched(kept, "0.9.0");
+    // The registry lists 2.0.0, which can't be fetched here: what the bridge took out first
+    // is in its log, and the version the running session uses is not.
+    listed_at(kept, "2.0.0", "https://127.0.0.1:9/stand-in.zip");
+    let next = Running::start(kept, &[PROGRAM_ID]);
+    let conversation = next.reported("session=");
+    next.reported("activity=finished");
+    assert_eq!(next.end(), 1);
+    let lines = logged(kept, &conversation);
+    let tidied = lines.iter().find_map(|line| line.pointer("/note/tidied"));
+    let tidied = tidied.expect("noted");
+    assert_eq!(tidied["programs"], json!([format!("{PROGRAM_ID}/0.9.0")]));
+    assert!(lines
+        .iter()
+        .any(|line| line.pointer("/note/error/text").is_some()));
+    assert_eq!(versions(kept), ["1.0.0"]);
+    session.say("Hello", &[]);
+    assert!(session.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(session.end(), 0);
+}

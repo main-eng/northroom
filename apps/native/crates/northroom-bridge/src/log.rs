@@ -13,6 +13,10 @@
 //! - `{"error":{"text":"…","code":-32000}}`: something failed, in the agent's or the system's
 //!   words, with the agent's code when it gave one.
 //! - `{"ended":0}`: the agent's program ended, with this status.
+//! - `{"tidied":{"logs":[],"programs":["claude-acp/0.117.1"],"bytes":406000000,"left":[]}}`:
+//!   before fetching a new version of the agent's program, the versions it replaces that no
+//!   running program used were taken out (`tidy`); or `{"tidied":{"unknown":"…"}}`, nothing
+//!   was, since what the running programs use could not be known.
 //!
 //! Each line also says when it was written (`"at"`, milliseconds since 1970 on this computer's
 //! clock), which is how long the agents an agent starts have been at work is known (ADR-0026).
@@ -34,6 +38,8 @@ pub const NOTE: &str = "note";
 pub const AT: &str = "at";
 /// The folder the logs are in, inside the one the bridge keeps its files in.
 const LOGS: &str = "conversations";
+/// What a log's name ends with, after its conversation's id.
+pub const ENDING: &str = ".jsonl";
 /// The most that is kept of one text a step holds: what a tool was given, or what came of
 /// it. A reader shows less; a tool's output can be megabytes.
 pub const HELD_MOST_BYTES: usize = 32 * 1024;
@@ -42,7 +48,12 @@ const CUT: &str = "…";
 
 /// The log of `conversation`, in the folder the bridge keeps its files in.
 pub fn file(keeps_in: &Path, conversation: &str) -> PathBuf {
-    keeps_in.join(LOGS).join(format!("{conversation}.jsonl"))
+    folder(keeps_in).join(format!("{conversation}{ENDING}"))
+}
+
+/// The folder the logs are in, in the folder the bridge keeps its files in.
+pub fn folder(keeps_in: &Path) -> PathBuf {
+    keeps_in.join(LOGS)
 }
 
 /// A conversation's log, open to be added to.

@@ -38,6 +38,8 @@ pub mod run;
 #[cfg(unix)]
 pub mod start;
 #[cfg(unix)]
+pub mod tidy;
+#[cfg(unix)]
 mod tty;
 
 /// The name the bridge's program is started under.

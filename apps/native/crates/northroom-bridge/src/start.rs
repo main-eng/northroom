@@ -7,6 +7,7 @@
 //! which macOS and Linux have: the bridge links no network library of its own.
 
 use crate::registry::{self, How, Listed};
+use crate::tidy::{self, Tidied, Untidied};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -23,6 +24,9 @@ const REGISTRY_PATIENCE: &str = "10";
 /// The folder the agents' own programs are kept in, inside the one the bridge keeps its files
 /// in, each under its agent and version.
 const PROGRAMS: &str = "programs";
+/// What follows a version in the name of the folder a bridge fetches it into, before its
+/// process's id.
+pub(crate) const FETCHING: &str = ".fetching-";
 /// Names the installed Claude Code to the Claude agent, which then runs that one, signed in
 /// as the person is, in place of one of its own.
 const CLAUDE_AGENT: &str = "claude-acp";
@@ -63,6 +67,16 @@ pub fn registry(keeps_in: &Path) -> Result<Value, String> {
 
 fn read(file: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
+}
+
+/// The registry as kept in `keeps_in`, however old; `None` when there is none to read.
+pub(crate) fn kept_registry(keeps_in: &Path) -> Option<Value> {
+    read(&keeps_in.join(REGISTRY_FILE))
+}
+
+/// The folder the agents' programs are kept in, in `keeps_in`.
+pub(crate) fn programs(keeps_in: &Path) -> PathBuf {
+    keeps_in.join(PROGRAMS)
 }
 
 fn is_fresh(file: &Path) -> bool {
@@ -116,12 +130,13 @@ fn ran(command: &mut Command, name: &str) -> Result<(), String> {
 }
 
 /// Starts the agent `listed` in `folder`, its own program fetched into `keeps_in` when it is
-/// not there yet; `fetching` is called before a download, which can take a while.
+/// not there yet; `fetching` is called before a download, which can take a while, with what
+/// was taken out to make room for it (`tidy::before_fetching`).
 pub fn start(
     listed: &Listed,
     keeps_in: &Path,
     folder: &Path,
-    fetching: impl FnOnce(),
+    fetching: impl FnOnce(Result<Tidied, Untidied>),
 ) -> Result<Child, String> {
     let mut command = match &listed.how {
         How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
@@ -172,8 +187,13 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// The agent's own program in `keeps_in`, downloaded, checked and unpacked when it is not
-/// there.
-fn program(listed: &Listed, keeps_in: &Path, fetching: impl FnOnce()) -> Result<PathBuf, String> {
+/// there. The versions of it that this one replaces, which no running program uses, are taken
+/// out first: a nearly full disk then holds the one fetched.
+fn program(
+    listed: &Listed,
+    keeps_in: &Path,
+    fetching: impl FnOnce(Result<Tidied, Untidied>),
+) -> Result<PathBuf, String> {
     let How::Program {
         archive,
         sum,
@@ -187,19 +207,16 @@ fn program(listed: &Listed, keeps_in: &Path, fetching: impl FnOnce()) -> Result<
     if !(is_name(&listed.id) && is_name(&listed.version)) {
         return Err(wrong());
     }
-    let home = keeps_in
-        .join(PROGRAMS)
-        .join(&listed.id)
-        .join(&listed.version);
+    let home = programs(keeps_in).join(&listed.id).join(&listed.version);
     let program = home.join(inside);
     if program.is_file() {
         return Ok(program);
     }
-    fetching();
+    fetching(tidy::before_fetching(keeps_in, &listed.id, &listed.version));
     // Fetched and unpacked in a folder of this bridge's own, then put in place whole: several
     // sessions start at once when the app opens, and none of them runs a program another is
     // still writing, or one a full disk cut short.
-    let own = format!("{}.fetching-{}", listed.version, std::process::id());
+    let own = format!("{}{FETCHING}{}", listed.version, std::process::id());
     let apart = home.with_file_name(own);
     let fetched = fetched(archive, sum, &apart).and_then(|()| placed(&apart, &home, &program));
     let _ = fs::remove_dir_all(&apart);
@@ -247,7 +264,7 @@ fn inside(command: &str) -> Option<&Path> {
 
 /// Whether `text` is safe as a folder's name: something of letters, digits, `.`, `-` and
 /// `_`, and no step up.
-fn is_name(text: &str) -> bool {
+pub(crate) fn is_name(text: &str) -> bool {
     let plain = |letter: char| letter.is_ascii_alphanumeric() || "._-".contains(letter);
     !text.is_empty() && !text.starts_with('.') && text.chars().all(plain)
 }

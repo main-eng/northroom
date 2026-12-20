@@ -683,8 +683,13 @@ fn start_unshown(session: &Session) {
 /// Starts every session that was open at the last quit and runs on this computer, so each
 /// agent opens its conversation again (`transcript::take_resume`) without the person going to
 /// it first. A session of another computer starts when it is shown, once that computer is
-/// reached.
+/// reached. Then what the bridge kept that no session reads, and the agents' programs nothing
+/// runs, are taken out (`sessions::bridge::tidy`).
 pub(crate) fn start_kept_sessions() {
+    // Read before the sessions start, as each takes the command it resumes with.
+    let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
+    let paths = crate::paths::get();
+    let mut named = crate::sessions::bridge::resumed(&paths.support, metadata.as_deref());
     let kept = with_columns(|columns| columns.sessions().to_vec()).unwrap_or_default();
     for session in kept.iter().filter(|session| session.far.is_none()) {
         start_unshown(session);
@@ -692,6 +697,14 @@ pub(crate) fn start_kept_sessions() {
     if !kept.is_empty() {
         crate::notify_changed();
     }
+    named.extend(
+        app()
+            .sessions
+            .relock()
+            .values()
+            .filter_map(Terminal::logged),
+    );
+    crate::sessions::bridge::tidy(paths.bridge(), named);
 }
 
 /// Starts `session`, fitted to `view`: its shell, in its folder.

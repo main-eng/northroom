@@ -73,6 +73,18 @@ pub fn listed(registry: &Value, id: &str, platform: Option<&str>) -> Option<List
     })
 }
 
+/// The version of each agent `registry` lists, by the agent's id: the one a session started
+/// now runs.
+pub fn versions(registry: &Value) -> Vec<(String, String)> {
+    let agents = registry.get("agents").and_then(Value::as_array);
+    let text = |agent: &Value, key: &str| Some(agent.get(key)?.as_str()?.to_owned());
+    agents
+        .into_iter()
+        .flatten()
+        .filter_map(|agent| Some((text(agent, "id")?, text(agent, "version")?)))
+        .collect()
+}
+
 fn program(given: &Value) -> Option<(How, &Value)> {
     let text = |key: &str| given.get(key).and_then(Value::as_str).map(str::to_owned);
     let how = How::Program {
@@ -162,6 +174,19 @@ mod tests {
             grok.environment,
             [("GROK_QUIET".to_owned(), "1".to_owned())]
         );
+    }
+
+    #[test]
+    fn the_registry_says_which_version_of_each_agent_a_session_runs() {
+        assert_eq!(
+            versions(&registry()),
+            [
+                ("claude-acp".to_owned(), "0.116.0".to_owned()),
+                ("grok-build".to_owned(), "1.0.110".to_owned()),
+                ("odd".to_owned(), "1".to_owned()),
+            ]
+        );
+        assert!(versions(&json!({ "agents": [{ "id": "no-version" }] })).is_empty());
     }
 
     #[test]

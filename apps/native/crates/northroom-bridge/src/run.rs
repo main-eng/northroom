@@ -123,7 +123,7 @@ fn conversation(asked: &Asked) -> Result<Conversation, String> {
 }
 
 /// Whether `id` can name a conversation's log: letters, digits and `-`.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
@@ -151,8 +151,13 @@ fn new_id() -> std::io::Result<String> {
 fn converse(conversation: &mut Conversation, keeps_in: &Path) -> Result<i32, String> {
     let listed = find(&conversation.agent, keeps_in)?;
     let log = &mut conversation.log;
-    let mut child = start::start(&listed, keeps_in, &conversation.folder, || {
+    let mut child = start::start(&listed, keeps_in, &conversation.folder, |tidied| {
         log.note(&json!({ "fetching": listed.name }));
+        match tidied {
+            Ok(tidied) if tidied.is_empty() => {}
+            Ok(tidied) => log.note(&tidied.noted()),
+            Err(why) => log.note(&json!({ "tidied": { "unknown": why.to_string() } })),
+        }
     })?;
     let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(format!("{} could not be started.", listed.name));
