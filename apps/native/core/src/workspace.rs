@@ -337,20 +337,22 @@ pub enum Media {
 
 /// Still image extensions this platform decodes, so the app shows them as pictures: Image I/O on
 /// a Mac (`kit::platform::mac::image_thumbnail`, `media::apple::picture`) and WIC on Windows
-/// (`media::windows::picture`), both including HEIC and AVIF; on Linux the `image` crate
+/// (`media::windows::picture`), both including HEIC, AVIF and JPEG XL (every macOS the app runs
+/// on, 14 and later, and Windows with the JPEG XL extension); on Linux the `image` crate
 /// (`kit::platform::portable::image_thumbnail`, `media::picture`), matching its `Cargo.toml`
 /// features. A still a platform cannot decode is a plain file there.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 const DECODED_STILL_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "tif", "tiff", "bmp",
+    "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "jxl", "tif", "tiff", "bmp",
 ];
 #[cfg(target_os = "linux")]
 const DECODED_STILL_EXTENSIONS: &[&str] =
     &["png", "jpg", "jpeg", "webp", "gif", "tif", "tiff", "bmp"];
 
 /// Whether the platform decodes a still with this extension (lowercase, no dot). On Windows,
-/// WebP, HEIC and AVIF need optional system codecs, so they count only where WIC can decode them
-/// (`media::wic_decodes_extension`); otherwise they are plain files, not blank pictures.
+/// WebP, HEIC, AVIF and JPEG XL need optional system codecs, so they count only where WIC can
+/// decode them (`media::wic_decodes_extension`); otherwise they are plain files, not blank
+/// pictures.
 pub(crate) fn decodes_still(extension: &str) -> bool {
     let listed = DECODED_STILL_EXTENSIONS.contains(&extension);
     #[cfg(target_os = "windows")]
@@ -2893,6 +2895,13 @@ mod tests {
         assert!(!reads_picture_size("svg"), "SVG has no size in pixels");
         assert!(reads_picture_size("tif"));
         assert_eq!(media_kind(Path::new("scene.glb")), EntryKind::File);
+        // JPEG XL is a picture where the system decodes it: every Mac the app runs on.
+        if cfg!(target_os = "macos") {
+            assert_eq!(media_kind(Path::new("scan.JXL")), EntryKind::Image);
+        }
+        if cfg!(target_os = "linux") {
+            assert_eq!(media_kind(Path::new("scan.jxl")), EntryKind::File);
+        }
         assert_eq!(
             read_text_file(&write(
                 "big.txt",

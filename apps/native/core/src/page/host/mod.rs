@@ -905,6 +905,7 @@ fn mime(path: &Path) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "avif" => "image/avif",
+        "jxl" => "image/jxl",
         "heic" => "image/heic",
         "heif" => "image/heif",
         "tif" | "tiff" => "image/tiff",

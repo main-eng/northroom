@@ -40,6 +40,7 @@ pub fn kind_of_extension(extension: &str) -> &'static str {
         "tif" | "tiff" => "TIFF image",
         "bmp" => "Windows BMP image",
         "avif" => "AV1 Image File Format",
+        "jxl" => "JPEG XL image",
         "mp4" => "MPEG-4 movie",
         "m4v" => "Apple MPEG-4 movie",
         "mov" | "qt" => "QuickTime movie",
