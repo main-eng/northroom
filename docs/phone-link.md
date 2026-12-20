@@ -487,7 +487,9 @@ block by block (`page::merge`). When both writers changed the same paragraph, it
 versions. The computer confirms each batch in order after saving it. An already saved batch
 can be sent again without repeating its steps. The answer carries `landing`, where the step
 left the caret. If the computer cannot save a batch it answers `no-blocks`. The phone keeps
-unconfirmed edits in memory even after the page closes and resends them on reconnect.
+unconfirmed edits in memory even after the page closes. It sends one batch at a time and
+retries an unanswered batch on reconnect. Only a lookup can open a page on the computer, so
+a replay after a restart cannot insert text into the title twice.
 
 A device shows each step at once and sends them a batch at a time: Northroom's phone sends
 typing a second after it pauses, as the computer saves, and Return, Backspace at a line's

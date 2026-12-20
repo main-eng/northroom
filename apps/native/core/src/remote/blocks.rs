@@ -815,7 +815,7 @@ impl Pages {
         grounds: Option<Grounds>,
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
-        let open = self.opened(device, file, files)?;
+        let open = self.opened(device, file, Some(files))?;
         open.follow(read_text(&open.path)?);
         let known = known.filter(|_| open.grounds == grounds);
         open.grounds = grounds;
@@ -832,7 +832,9 @@ impl Pages {
         steps: &[Step],
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
-        let open = self.opened(device, file, files)?;
+        // Only a lookup opens a page. After a restart even a title edit, which has no
+        // block id, must not be replayed against a fresh copy of the file.
+        let open = self.opened(device, file, None)?;
         // The first attempt sets the sequence even if its write fails, so no later
         // acknowledgement can make the phone discard a batch that never reached disk.
         let next = *open.next_batch.get_or_insert(batch);
@@ -864,7 +866,7 @@ impl Pages {
         &mut self,
         device: Key,
         file: &str,
-        files: &dyn PageFiles,
+        open_from: Option<&dyn PageFiles>,
     ) -> Result<&mut Open, Unread> {
         let pages = self.open.entry(device).or_default();
         if let Some(at) = pages.iter().position(|page| page.file == file) {
@@ -872,7 +874,7 @@ impl Pages {
             let page = pages.remove(at);
             pages.push(page);
         } else {
-            let page = Open::read(file, files)?;
+            let page = Open::read(file, open_from.ok_or(Unread::NoPage)?)?;
             if pages.len() >= OPEN_MOST {
                 pages.remove(0);
             }

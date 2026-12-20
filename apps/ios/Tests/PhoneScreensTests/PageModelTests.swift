@@ -109,6 +109,27 @@ struct PageModelTests {
         #expect(phone.typedPages[page.file] == nil)
     }
 
+    @MainActor @Test func aSecondChangeWaitsUntilTheFirstIsSaved() {
+        let phone = Phone()
+        let page = opened()
+        phone.typedPages[page.file] = page
+        page.type(at: .words("a1"), from: 0, to: 0, text: "First ")
+        phone.sendBatches(of: page.file, paused: true)
+        page.tick("b2")
+        phone.closeTypedPage(page.file)
+        #expect(page.unanswered().map(\.batch) == [1])
+        #expect(page.hasBatch(paused: true))
+        phone.tookBlocks(
+            PageBlocks(revision: 2, title: "Notes", titled: true, blocks: [], batch: 1),
+            of: page.file)
+        #expect(page.unanswered().map(\.batch) == [2])
+        #expect(phone.typedPages[page.file] === page)
+        phone.tookBlocks(
+            PageBlocks(revision: 3, title: "Notes", titled: true, blocks: [], batch: 2),
+            of: page.file)
+        #expect(phone.typedPages[page.file] == nil)
+    }
+
     @Test func typingGoesAsOneStepOnceItPausesAndAShapeStepGoesAtOnce() throws {
         let page = opened()
         for (at, letter) in ["e", "r", "!"].enumerated() {

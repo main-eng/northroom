@@ -513,3 +513,20 @@ fn a_fresh_page_accepts_the_phones_next_batch_after_a_restart() {
     pages.edit(DEVICE, "Work.md", 2, &steps, &drive).unwrap();
     assert_eq!(drive.text("Work.md"), "Hi!\n");
 }
+
+#[test]
+fn replaying_a_title_change_after_a_restart_does_not_insert_it_twice() {
+    let drive = Drive::with("Work.md", "# Hi\n\nBody\n");
+    let mut pages = Pages::default();
+    pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let steps = [Step::Title {
+        from: 2,
+        to: 2,
+        text: "!".into(),
+    }];
+    pages.edit(DEVICE, "Work.md", 2, &steps, &drive).unwrap();
+    let mut restarted = Pages::default();
+    let replay = restarted.edit(DEVICE, "Work.md", 2, &steps, &drive);
+    assert_eq!(drive.text("Work.md"), "# Hi!\n\nBody\n");
+    assert!(replay.is_err());
+}

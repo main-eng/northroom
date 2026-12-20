@@ -42,9 +42,16 @@ extension Phone {
 
     /// Sends what is waiting in `file` that is due.
     func sendBatches(of file: String, paused: Bool) {
-        guard let page = typedPages[file] else { return }
-        while page.hasBatch(paused: paused), let (batch, steps) = page.nextBatch() {
-            send(.editBlocks(file: file, batch: batch, steps: steps))
+        // A refusal or a lost connection must never let a later batch skip an earlier one.
+        guard let page = typedPages[file], page.unanswered().isEmpty,
+            page.hasBatch(paused: paused), let (batch, steps) = page.nextBatch()
+        else { return }
+        sendPageEdit(file, batch, steps)
+    }
+
+    private func sendPageEdit(_ file: String, _ batch: Int, _ steps: [BlockStep]) {
+        send(.editBlocks(file: file, batch: batch, steps: steps)) { [weak self] reason in
+            if reason == .tooLong { self?.refusedBlocks(file) }
         }
     }
 
@@ -68,6 +75,7 @@ extension Phone {
     func tookBlocks(_ page: PageBlocks, of file: String) {
         guard let local = typedPages[file] else { return }
         local.take(page)
+        if page.batch != nil { sendBatches(of: file, paused: true) }
         finishClosing(local)
     }
 
@@ -90,12 +98,14 @@ extension Phone {
     /// computer makes once, and each page is asked for as it is now.
     func resumeTypedPages() {
         for (file, page) in typedPages {
-            for (batch, steps) in page.unanswered() {
-                send(.editBlocks(file: file, batch: batch, steps: steps))
+            if let (batch, steps) = page.unanswered().first {
+                sendPageEdit(file, batch, steps)
+            } else if page.hasBatch(paused: true) {
+                sendBatches(of: file, paused: true)
+            } else {
+                // A computer that started again has the page anew, with new names.
+                send(.blocks(file: file, grounds: pageGrounds))
             }
-            sendBatches(of: file, paused: true)
-            // All of it: a computer that started again has the page anew, with new names.
-            send(.blocks(file: file, grounds: pageGrounds))
         }
     }
 }
