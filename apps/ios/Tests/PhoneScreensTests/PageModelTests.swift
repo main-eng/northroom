@@ -109,6 +109,23 @@ struct PageModelTests {
         #expect(phone.typedPages[page.file] == nil)
     }
 
+    @MainActor @Test func anAnswerDuringTypingDoesNotSplitTheWordIntoTwoUndoSteps() {
+        let phone = Phone()
+        let page = opened()
+        phone.typedPages[page.file] = page
+        page.tick("b2")
+        phone.stepped(in: page.file)
+        page.type(at: .words("a1"), from: 0, to: 0, text: "F")
+        phone.stepped(in: page.file)
+        phone.tookBlocks(
+            PageBlocks(revision: 2, title: "Notes", titled: true, blocks: [], batch: 1),
+            of: page.file)
+        #expect(page.unanswered().isEmpty)
+        #expect(page.hasBatch(paused: true))
+        phone.closeTypedPage(page.file)
+        #expect(page.unanswered().map(\.batch) == [2])
+    }
+
     @MainActor @Test func aSecondChangeWaitsUntilTheFirstIsSaved() {
         let phone = Phone()
         let page = opened()

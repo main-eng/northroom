@@ -28,7 +28,7 @@ extension Phone {
     /// once it pauses.
     public func stepped(in file: String) {
         guard let page = typedPages[file] else { return }
-        pagePauses[file]?.cancel()
+        pagePauses.removeValue(forKey: file)?.cancel()
         if page.hasBatch(paused: false) {
             sendBatches(of: file, paused: false)
             return
@@ -36,6 +36,7 @@ extension Phone {
         pagePauses[file] = Task { [weak self] in
             try? await Task.sleep(for: PageModel.pause)
             guard !Task.isCancelled else { return }
+            self?.pagePauses[file] = nil
             self?.sendBatches(of: file, paused: true)
         }
     }
@@ -75,7 +76,7 @@ extension Phone {
     func tookBlocks(_ page: PageBlocks, of file: String) {
         guard let local = typedPages[file] else { return }
         local.take(page)
-        if page.batch != nil { sendBatches(of: file, paused: true) }
+        if page.batch != nil { sendBatches(of: file, paused: pagePauses[file] == nil) }
         finishClosing(local)
     }
 
