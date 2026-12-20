@@ -602,8 +602,8 @@ struct Open {
     /// The page with the ids the device was sent.
     page: Page,
     revision: u64,
-    /// The last batch made, so a batch sent again after the link came back is not made twice.
-    batch: u64,
+    /// The next batch to save. A phone can keep counting across a computer restart.
+    next_batch: Option<u64>,
     history: History,
     /// What the device draws code on, to send its blocks' colours for; `None` sends none.
     grounds: Option<Grounds>,
@@ -683,7 +683,7 @@ impl Open {
             name,
             base,
             revision: 1,
-            batch: 0,
+            next_batch: None,
             history: History::default(),
             grounds: None,
         })
@@ -833,14 +833,18 @@ impl Pages {
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
         let open = self.opened(device, file, files)?;
-        if batch <= open.batch {
+        // The first attempt sets the sequence even if its write fails, so no later
+        // acknowledgement can make the phone discard a batch that never reached disk.
+        let next = *open.next_batch.get_or_insert(batch);
+        if batch < next {
             return Ok(open.sent(None, None));
         }
-        if batch != open.batch + 1 {
+        if batch != next {
             return Err(Unread::Unsaved);
         }
+        let following = batch.checked_add(1).ok_or(Unread::Unsaved)?;
         let landing = open.edit(steps, files)?;
-        open.batch = batch;
+        open.next_batch = Some(following);
         Ok(open.sent(None, landing))
     }
 

@@ -499,3 +499,17 @@ fn a_batch_naming_a_block_from_before_a_restart_is_not_acknowledged() {
         .edit(DEVICE, "Work.md", 1, &steps, &drive)
         .is_err());
 }
+
+#[test]
+fn a_fresh_page_accepts_the_phones_next_batch_after_a_restart() {
+    let mut drive = Drive::with("Work.md", "Hi\n");
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
+    let steps = [typed(&blocks(&sent)[0].id, 2, 2, "!")];
+    drive.full = true;
+    assert!(pages.edit(DEVICE, "Work.md", 2, &steps, &drive).is_err());
+    drive.full = false;
+    assert!(pages.edit(DEVICE, "Work.md", 3, &steps, &drive).is_err());
+    pages.edit(DEVICE, "Work.md", 2, &steps, &drive).unwrap();
+    assert_eq!(drive.text("Work.md"), "Hi!\n");
+}

@@ -1435,6 +1435,7 @@ mod tests {
     }
 
     /// Waits up to 30 s for `done`, looking every 100 ms; false if it never was.
+    #[cfg(unix)]
     fn waits_for(done: impl Fn() -> bool) -> bool {
         let started = Instant::now();
         while started.elapsed() < Duration::from_secs(30) {
