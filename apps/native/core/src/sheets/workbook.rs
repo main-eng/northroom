@@ -19,6 +19,7 @@ use crate::sheets::chart::{self, drawing::Placed};
 use crate::sheets::formula::Area;
 use crate::sheets::spreadsheet::{self, Alignment, Cell, Sheet, Workbook};
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
 
 /// The file cannot be shown: not a zip, damaged, or missing a part. The view only says the
 /// workbook could not be read; the message is for logs and tests.
@@ -1537,12 +1538,11 @@ impl chart::Cells for ChartCells<'_, '_> {
     }
 }
 
-/// What each cell of `area` in `worksheet` holds, row by row, at most `chart::POINTS_MOST`.
+/// What each cell of `area` in `worksheet` holds, row by row, at most `chart::POINTS_MOST`. A
+/// whole column or row reaches that many, as Excel draws one to the sheet's end.
 fn values_in(worksheet: &XmlElement, area: &Area, context: &Context) -> Vec<Option<chart::Value>> {
-    let (rows, columns) = (area.rows.clone(), area.columns.clone());
-    let width = columns.end() - columns.start() + 1;
-    let count = (rows.end() - rows.start() + 1)
-        .saturating_mul(width)
+    let count = count_cells(&area.rows)
+        .saturating_mul(count_cells(&area.columns))
         .min(chart::POINTS_MOST);
     let mut values = vec![None; count];
     let row_elements = worksheet
@@ -1555,12 +1555,11 @@ fn values_in(worksheet: &XmlElement, area: &Area, context: &Context) -> Vec<Opti
             continue;
         };
         next = index + 1;
-        if !rows.contains(&index) {
+        if !area.rows.contains(&index) {
             continue;
         }
         for (column, element) in placed_cells(row) {
-            let at = (index - rows.start()) * width + column.wrapping_sub(*columns.start());
-            if let (true, Some(slot)) = (columns.contains(&column), values.get_mut(at)) {
+            if let Some(slot) = place_in(area, index, column).and_then(|at| values.get_mut(at)) {
                 *slot = chart_value(element, context);
             }
         }
@@ -1568,12 +1567,29 @@ fn values_in(worksheet: &XmlElement, area: &Area, context: &Context) -> Vec<Opti
     values
 }
 
+/// How many rows or columns `reach` covers; a whole column's rows or a whole row's columns,
+/// which reach `usize::MAX`, count as `usize::MAX`.
+fn count_cells(reach: &RangeInclusive<usize>) -> usize {
+    (reach.end() - reach.start()).saturating_add(1)
+}
+
+/// Where the cell at `row` and `column` falls among `area`'s cells read row by row; `None` for
+/// a cell outside the area, or one further along than any count.
+fn place_in(area: &Area, row: usize, column: usize) -> Option<usize> {
+    if !(area.rows.contains(&row) && area.columns.contains(&column)) {
+        return None;
+    }
+    (row - area.rows.start())
+        .checked_mul(count_cells(&area.columns))?
+        .checked_add(column - area.columns.start())
+}
+
 /// A row's cell elements, each with its column: its reference's, or the one after the cell
 /// before it.
 fn placed_cells(row: &XmlElement) -> impl Iterator<Item = (usize, &XmlElement)> {
     row.children_named("c").scan(0usize, |next, element| {
         let column = column_index(element.attribute("r")).map_or(*next, |column| column as usize);
-        *next = column + 1;
+        *next = column.saturating_add(1);
         Some((column, element))
     })
 }
@@ -1668,6 +1684,47 @@ mod tests {
         assert_eq!(group_thousands("1234567"), "1,234,567");
         assert_eq!(group_thousands("123"), "123");
         assert_eq!(group_thousands("1e+21"), "1e+21");
+    }
+
+    #[test]
+    fn a_chart_reads_its_area_s_cells_alone_and_a_whole_column_or_row_to_the_most_it_holds() {
+        // A cell beside the area in a later row; an empty cell whose reference no sheet can
+        // hold, then one with no reference, which follows it and so is past every column.
+        let worksheet = crate::package::parse_xml(
+            r#"<worksheet><sheetData>
+              <row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row>
+              <row r="2"><c r="A2"><v>3</v></c><c r="B2"><v>4</v></c><c r="ZZZZZZZZZZZZZZZZ2"/><c><v>6</v></c></row>
+            </sheetData></worksheet>"#,
+        )
+        .expect("a worksheet");
+        let context = Context {
+            shared_strings: Vec::new(),
+            cell_formats: Vec::new(),
+            system: DateSystem::From1900,
+        };
+        let numbers = |rows, columns| -> Vec<Option<f64>> {
+            let area = Area {
+                sheet: Some("Data".to_owned()),
+                rows,
+                columns,
+            };
+            values_in(&worksheet, &area, &context)
+                .into_iter()
+                .map(|value| value.and_then(|value| value.number))
+                .collect()
+        };
+        assert_eq!(numbers(0..=1, 1..=1), [Some(2.0), Some(4.0)]);
+        assert_eq!(numbers(0..=1, 0..=0), [Some(1.0), Some(3.0)]);
+        let column = numbers(0..=usize::MAX, 1..=1);
+        assert_eq!(column.len(), chart::POINTS_MOST);
+        assert_eq!(column[..3], [Some(2.0), Some(4.0), None]);
+        let row = numbers(1..=1, 0..=usize::MAX);
+        assert_eq!(row.len(), chart::POINTS_MOST);
+        assert_eq!(row[..3], [Some(3.0), Some(4.0), None]);
+        // Two whole rows: the first fills every point, so the second has none.
+        let rows = numbers(0..=1, 0..=usize::MAX);
+        assert_eq!(rows.len(), chart::POINTS_MOST);
+        assert_eq!(rows[..3], [Some(1.0), Some(2.0), None]);
     }
 
     #[test]

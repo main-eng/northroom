@@ -30,6 +30,15 @@ Skins, SVGs, fonts, pictures, documents and every path an agent names are untrus
 - A file for the person alone, such as a log, is mode 0600 (1.6.1).
 - A folder the tree lists as a file, such as an `.app` package (1.8.0).
 
+### What only a debug build checks
+
+CI's tests run in release, where these don't fail: run a new test once with a plain
+`cargo test --lib <name>`.
+
+- Arithmetic that can overflow on a number from a file or a reference: a row, a column, a whole
+  column's `usize::MAX`. Release wraps it and reads another cell (after 1.13.0: a chart read a
+  whole column as no points). Check or saturate it.
+
 ### Windows and Linux
 
 The Mac a review runs on never runs this code.
