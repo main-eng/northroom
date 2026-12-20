@@ -21,6 +21,12 @@
 //! takes at its next step (`_session/steering`, Claude's and Codex's adapters' own request,
 //! offered in their answer to `initialize`). An agent that does not offer it, or that ended
 //! its turn as it was told, is given it as a turn of its own once the turn ends.
+//!
+//! The bridge says the app goes back in a conversation (the protocol's cursors and
+//! `session/rewind`, a draft of it Claude's adapter takes, 2026-12-20): the agent then names a
+//! place before what the person says in a turn, which the bridge notes with what was said
+//! there, and going back to it has the agent forget what was said from there on. Every file
+//! stays as it is. An agent that names no such place is asked to go back to none.
 
 use crate::order::Order;
 use crate::wire::{self, Heard};
@@ -49,6 +55,9 @@ const ADDS_AT: &str = "/agentCapabilities/sessionCapabilities/additionalDirector
 const SIGNS_OUT_AT: &str = "/agentCapabilities/auth/logout";
 /// What a session asks while the person is to pick a way of signing in.
 const SIGN_IN: &str = "Sign in";
+/// The request that has the agent go back to a place it named, and the update it names one by.
+const GO_BACK: &str = "session/rewind";
+const PLACE: &str = "cursor_update";
 /// What the agent answers a request to steer with when it took what was said: into the turn in
 /// flight, or as a turn it began itself.
 const STEER_TAKEN: [&str; 2] = ["injected", "startedNewTurn"];
@@ -113,6 +122,8 @@ enum Asked {
     Steer,
     /// An option the conversation starts with, to be set.
     Start,
+    /// To go back to a place it named.
+    Back,
     Other,
 }
 
@@ -195,6 +206,9 @@ pub struct Client {
     /// the request's number: said as a turn of its own when the agent does not take it, and
     /// before anything said after it.
     steering: BTreeMap<u64, Vec<Value>>,
+    /// The turns that say what the log holds as said by another request, each by its number
+    /// with that request's: what was said into a turn the agent did not take it into.
+    said_as: BTreeMap<u64, u64>,
     /// The agent's requests the person has not answered, each with what it waits for and the
     /// session it is of, when that is one of an agent it started.
     asks: Vec<(Value, Wants, Option<String>)>,
@@ -236,6 +250,7 @@ impl Client {
             turn: None,
             queued: VecDeque::new(),
             steering: BTreeMap::new(),
+            said_as: BTreeMap::new(),
             asks: Vec::new(),
             agents: BTreeMap::new(),
             said: String::new(),
@@ -244,7 +259,8 @@ impl Client {
         let hello = json!({
             "protocolVersion": VERSION,
             // Questions are taken as a form; an address to go to is not. The agents an agent
-            // starts are shown, each in a session of its own.
+            // starts are shown, each in a session of its own. The places a conversation can
+            // go back to are taken, and it is asked to (`back`).
             "clientCapabilities": {
                 "elicitation": { "form": {} },
                 "subagents": {},
@@ -253,6 +269,8 @@ impl Client {
                     "notices": {},
                     "compaction": {},
                     "configOptions": { "boolean": {} },
+                    "cursors": {},
+                    "rewind": {},
                 },
             },
             "clientInfo": {
@@ -346,6 +364,7 @@ impl Client {
             Order::Fresh => self.fresh(),
             Order::SignIn(way) => self.sign_in(way),
             Order::SignOut => self.sign_out(),
+            Order::Back(place) => self.back(place),
         }
     }
 
@@ -377,6 +396,7 @@ impl Client {
             Some(Asked::Fresh) => self.begun_fresh(answer),
             Some(Asked::Steer) => self.steered(number, answer),
             Some(Asked::Start) => self.started_with(number, answer),
+            Some(Asked::Back) => self.gone_back(answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
             // A list that did not come is a list not offered, and a conversation that was
             // not closed is one the agent ends with itself.
@@ -633,8 +653,9 @@ impl Client {
             return Vec::new();
         };
         // Nothing is said while an option it starts with is not yet set, nor once one was
-        // refused, which failed the conversation.
-        if self.failed || !self.starting.is_empty() {
+        // refused, which failed the conversation; nor while the agent is going back, since
+        // what is said next is said from where it went back to.
+        if self.failed || !self.starting.is_empty() || self.goes_back() {
             return Vec::new();
         }
         let Some((number, mut message)) = self.queued.pop_front() else {
@@ -684,10 +705,12 @@ impl Client {
             .and_then(Value::as_str)
             .is_some_and(|outcome| STEER_TAKEN.contains(&outcome));
         if !taken {
+            let said = number.unwrap_or_default();
             let number = self.number();
             let params = json!({ "sessionId": self.session, "prompt": blocks });
             let prompt = wire::request(number, "session/prompt", params);
             self.queued.push_front((number, prompt));
+            self.said_as.insert(number, said);
         }
         self.next_turn()
     }
@@ -696,7 +719,9 @@ impl Client {
     /// failed as what it asks: a rate limit, a sign-in, an error the agent's service gave, which
     /// the agent will not get past by itself.
     fn turn_ended(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
-        self.turn = None;
+        if let Some(turn) = self.turn.take() {
+            self.said_as.remove(&turn);
+        }
         let mut outs: Vec<Out> = answer.err().map(failure).into_iter().collect();
         let said = std::mem::take(&mut self.said);
         if let Some(said) = shortened(&said, SAID_MOST_CHARS) {
@@ -755,9 +780,25 @@ impl Client {
             }
             // What it said before it went on working is not what it ended its turn with.
             Some("tool_call") if !self.replaying => self.said.clear(),
+            Some(PLACE) if !self.replaying => return self.placed(update),
             _ => {}
         }
         Vec::new()
+    }
+
+    /// The agent named a place in the conversation. One it can go back to, named in a turn,
+    /// is before what the person said in that turn: the log notes the place with the number
+    /// of the request it holds those words by, for the app to offer going back to it.
+    fn placed(&self, update: &Value) -> Vec<Out> {
+        let goes_back = update.pointer("/capabilities/rewind");
+        let place = update.get("cursorId").and_then(Value::as_str);
+        let (Some(turn), Some(place), true) =
+            (self.turn, place, goes_back.is_some_and(Value::is_object))
+        else {
+            return Vec::new();
+        };
+        let said = self.said_as.get(&turn).copied().unwrap_or(turn);
+        vec![Out::Note(json!({ "back": { "to": place, "said": said } }))]
     }
 
     /// An agent the agent started was announced, or says how it stands now. Every field but its
@@ -957,6 +998,33 @@ impl Client {
         let mut turn = self.next_turn();
         turn.extend(outs);
         turn
+    }
+
+    /// Whether the agent has been asked to go back and has not answered.
+    fn goes_back(&self) -> bool {
+        self.waiting.values().any(|asked| *asked == Asked::Back)
+    }
+
+    /// Has the agent go back to `place`, one it named, between turns: it forgets what was
+    /// said from there on. What the person says meanwhile waits for it, and is said from
+    /// there. Nothing while it works, while something said waits, or while it is going back.
+    fn back(&mut self, place: &str) -> Vec<Out> {
+        let between = self.turn.is_none() && self.queued.is_empty() && self.steering.is_empty();
+        let (Some(session), true, false) = (&self.session, between, self.goes_back()) else {
+            return Vec::new();
+        };
+        let params = json!({ "sessionId": session, "cursorId": place });
+        vec![Out::Send(self.request(Asked::Back, GO_BACK, params))]
+    }
+
+    /// The agent answered going back: it did, or the log notes why not, in its words, and the
+    /// conversation is as it was. What the person said meanwhile is said either way.
+    fn gone_back(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let mut outs: Vec<Out> = answer.err().map(failure).into_iter().collect();
+        // What it said before the place it went back to is not what it ends its next turn with.
+        self.said.clear();
+        outs.extend(self.next_turn());
+        outs
     }
 
     fn set(&mut self, method: &str, mut params: Value) -> Vec<Out> {

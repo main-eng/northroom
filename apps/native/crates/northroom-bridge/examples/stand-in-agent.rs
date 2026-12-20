@@ -36,6 +36,10 @@
 //! key's is refused; set to `signed-in` it has the two and is signed in already. It tells of
 //! the account it is signed in to with (`auth/status_update`) and signs out of it when asked
 //! (`logout`), after which it takes nothing said until it is signed in to again.
+//! To an app that takes them it names the place before each thing said after the first
+//! (`cursor_update`), and goes back to one when asked (`session/rewind`, as Claude's adapter
+//! does): it forgets what was said from there on, which `recall` has it say back. It does not
+//! go back to before something said with `pinned` in it.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -59,6 +63,8 @@ struct Agent {
     opened: u64,
     /// The folders the conversation open now works in besides the session's.
     folders: Vec<String>,
+    /// What the person said in each turn of the conversation open now, which it goes back in.
+    remembers: Vec<String>,
     /// The turn `steer` began, which runs on its own thread.
     long: Arc<Mutex<Long>>,
 }
@@ -82,6 +88,9 @@ struct Shows {
     notices: bool,
     compactions: bool,
     switches: bool,
+    /// The places a conversation can go back to, and going back to one.
+    places: bool,
+    goes_back: bool,
 }
 
 impl Shows {
@@ -94,6 +103,8 @@ impl Shows {
             notices: has("/session/notices"),
             compactions: has("/session/compaction"),
             switches: has("/session/configOptions/boolean"),
+            places: has("/session/cursors"),
+            goes_back: has("/session/rewind"),
         }
     }
 }
@@ -146,6 +157,8 @@ impl Ways {
         }
     }
 }
+/// What the id of the place before a turn begins with, the turn's number after it.
+const BEFORE_TURN: &str = "before:turn-";
 /// The most letters of what was said that are said back.
 const SAID_BACK_MOST: usize = 200;
 
@@ -174,6 +187,7 @@ fn main() {
         ways,
         opened: 0,
         folders: Vec::new(),
+        remembers: Vec::new(),
         long: Arc::default(),
     };
     for line in std::io::stdin().lock().lines() {
@@ -412,6 +426,7 @@ impl Agent {
             }
             Some("session/new") => {
                 self.folders = folders(params);
+                self.remembers.clear();
                 self.opened += 1;
                 let session = format!("stand-in-{}", self.opened);
                 answer(
@@ -432,6 +447,7 @@ impl Agent {
                 update(commands());
             }
             Some("session/prompt") => self.prompted(id, params),
+            Some("session/rewind") => self.go_back(&id, params),
             Some("_session/steering") => self.steered(&id, params),
             Some("session/set_config_option") => self.set(&id, params),
             // An agent it started is stopped on its own; the conversation's stop ends its turn.
@@ -535,6 +551,7 @@ impl Agent {
             .iter()
             .filter(|block| kind(block).as_deref() == Some("resource_link"))
             .count();
+        self.place(&text);
         said_first(&text, self.shows);
         if text.contains("question") {
             update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t2",
@@ -577,24 +594,85 @@ impl Agent {
         } else if asks_receipt(&text) {
             // A receipt is the last an agent says in its turn (the `receipt` skill).
             answer(&id, json!({ "stopReason": "end_turn" }));
+        } else if text.contains("recall") {
+            self.recall();
+            answer(&id, json!({ "stopReason": "end_turn" }));
         } else {
-            update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t0",
-                "title": "Read notes.md", "kind": "read", "status": "completed",
-                "rawInput": { "file_path": "/work/notes.md" },
-                "content": [{ "type": "content", "content": { "type": "text",
-                    "text": "```\n1\t# Notes\n2\tBuy paint.\n```" } }] }));
-            // Something said at length is not said back whole.
-            let said: String = text.chars().take(SAID_BACK_MOST).collect();
-            words(&format!("You said: {said}"));
-            words(&format!(
-                " ({pictures} pictures, {links} links, {} model, {} effort)",
-                self.model, self.effort
-            ));
-            if !self.folders.is_empty() {
-                words(&format!(" I also work in {}.", self.folders.join(" and ")));
-            }
+            self.say_back(&text, pictures, links);
             answer(&id, json!({ "stopReason": "end_turn" }));
         }
+    }
+
+    /// Says what the person said before this turn, of what it remembers.
+    fn recall(&self) {
+        let before = &self.remembers[..self.remembers.len().saturating_sub(1)];
+        words(&match before {
+            [] => "You said nothing before this.".to_owned(),
+            before => format!("Before this you said: {}.", before.join("; ")),
+        });
+    }
+
+    /// Answers `text` as it answers anything: a step, then the words said back with how many
+    /// `pictures` and `links` came with them, what it is set to and the folders it works in.
+    fn say_back(&self, text: &str, pictures: usize, links: usize) {
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t0",
+            "title": "Read notes.md", "kind": "read", "status": "completed",
+            "rawInput": { "file_path": "/work/notes.md" },
+            "content": [{ "type": "content", "content": { "type": "text",
+                "text": "```\n1\t# Notes\n2\tBuy paint.\n```" } }] }));
+        // Something said at length is not said back whole.
+        let said: String = text.chars().take(SAID_BACK_MOST).collect();
+        words(&format!("You said: {said}"));
+        words(&format!(
+            " ({pictures} pictures, {links} links, {} model, {} effort)",
+            self.model, self.effort
+        ));
+        if !self.folders.is_empty() {
+            words(&format!(" I also work in {}.", self.folders.join(" and ")));
+        }
+    }
+
+    /// Remembers that the person said `text` in a turn, and names the place before it for an
+    /// app that takes places, as Claude's adapter does: none before the first thing said,
+    /// which has nothing before it to go back to, nor before a command.
+    fn place(&mut self, text: &str) {
+        self.remembers.push(text.to_owned());
+        let turn = self.remembers.len();
+        if !self.shows.places || turn < 2 || text.trim_start().starts_with('/') {
+            return;
+        }
+        let mut can = json!({ "fork": {} });
+        if self.shows.goes_back {
+            can["rewind"] = json!({});
+        }
+        update(json!({ "sessionUpdate": "cursor_update",
+            "cursorId": format!("{BEFORE_TURN}{turn}"), "capabilities": can,
+            "anchor": { "type": "user_message", "messageId": format!("said-{turn}"),
+                "position": "before" } }));
+    }
+
+    /// Goes back to the place `params` names: what was said from that turn on is forgotten.
+    /// Refused as Claude's adapter refuses, for a place it did not name, and for one before
+    /// something said with "pinned" in it.
+    fn go_back(&mut self, id: &Value, params: &Value) {
+        let place = params["cursorId"].as_str().unwrap_or("");
+        let turn = place.strip_prefix(BEFORE_TURN);
+        let turn = turn.and_then(|turn| turn.parse::<usize>().ok());
+        let Some(turn) = turn.filter(|turn| (2..=self.remembers.len()).contains(turn)) else {
+            return refuse(
+                id,
+                -32602,
+                &format!("Cursor {place} is not a rewind position"),
+            );
+        };
+        if self.waits.is_some() || self.remembers[turn - 1].contains("pinned") {
+            let why = "The conversation was not rewound: the stand-in could not resume at \
+                the cursor. Try again.";
+            return refuse(id, -32603, why);
+        }
+        self.remembers.truncate(turn - 1);
+        update(json!({ "sessionUpdate": "session_rewound", "cursorId": place }));
+        answer(id, json!({}));
     }
 
     /// The bridge answered the request for leave, or the questions.

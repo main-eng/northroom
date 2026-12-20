@@ -57,15 +57,21 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
     // None of the protocol's services that act for the agent is offered: only questions,
-    // as a form, the agents it starts shown each in a session of its own, and what it would
-    // send only to an app that shows it.
+    // as a form, the agents it starts shown each in a session of its own, what it would
+    // send only to an app that shows it, and the places a conversation goes back to.
     assert_eq!(
         hello["params"]["clientCapabilities"],
         json!({
             "elicitation": { "form": {} },
             "subagents": {},
             "plan": {},
-            "session": { "notices": {}, "compaction": {}, "configOptions": { "boolean": {} } },
+            "session": {
+                "notices": {},
+                "compaction": {},
+                "configOptions": { "boolean": {} },
+                "cursors": {},
+                "rewind": {},
+            },
         })
     );
     assert!(!client.takes_pictures());
@@ -213,6 +219,126 @@ fn what_an_agent_refuses_to_take_into_its_turn_waits_for_the_turn_to_end() {
     };
     assert_eq!(finished, "activity=finished");
     assert_eq!(again["params"]["prompt"][0]["text"], "Use the 2020 folder");
+}
+
+/// The agent names the place `place`, which it can go back to when `goes_back`.
+fn place(place: &str, goes_back: bool) -> Value {
+    let mut can = json!({ "fork": {} });
+    if goes_back {
+        can["rewind"] = json!({});
+    }
+    update(
+        json!({ "sessionUpdate": "cursor_update", "cursorId": place, "capabilities": can,
+        "anchor": { "type": "user_message", "messageId": "m", "position": "before" } }),
+    )
+}
+
+fn notes(outs: &[Out]) -> Vec<&Value> {
+    outs.iter()
+        .filter_map(|out| match out {
+            Out::Note(note) => Some(note),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_place_the_agent_can_go_back_to_is_noted_with_what_was_said_there() {
+    let mut client = open();
+    // Between turns a place is before nothing the person said.
+    assert!(client.heard(&place("before:m1", true)).is_empty());
+    let outs = client.say(words("Sort the receipts"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    // One it can only branch from is not one to go back to.
+    assert!(client.heard(&place("after:m1", false)).is_empty());
+    let outs = client.heard(&place("before:m2", true));
+    assert_eq!(
+        notes(&outs),
+        [&json!({ "back": { "to": "before:m2", "said": prompt["id"] } })]
+    );
+}
+
+#[test]
+fn a_place_before_what_was_said_into_a_turn_is_noted_with_the_request_the_log_holds() {
+    let (mut client, prompt) = open_steering();
+    let steer = sent(&client.say(words("Use the 2020 folder"))).clone();
+    client.heard(&answer(&prompt, json!({ "stopReason": "end_turn" })));
+    // Not taken into the turn, it is a turn of its own by a request the log does not hold.
+    let outs = client.heard(&answer(&steer, json!({ "outcome": "promptRequired" })));
+    let Some(Out::Deliver(turn)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    assert_ne!(turn["id"], steer["id"]);
+    let outs = client.heard(&place("before:m2", true));
+    assert_eq!(
+        notes(&outs),
+        [&json!({ "back": { "to": "before:m2", "said": steer["id"] } })]
+    );
+    // The next turn is noted by its own request again.
+    client.heard(&answer(turn, json!({ "stopReason": "end_turn" })));
+    let outs = client.say(words("And 2021"));
+    let Some(Out::Deliver(next)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&place("before:m3", true));
+    assert_eq!(
+        notes(&outs),
+        [&json!({ "back": { "to": "before:m3", "said": next["id"] } })]
+    );
+}
+
+#[test]
+fn going_back_is_asked_between_turns_and_what_is_said_meanwhile_waits_for_it() {
+    let mut client = open();
+    let outs = client.say(words("Sort the receipts"));
+    let Some(Out::Deliver(prompt)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    let back = Order::Back("before:m2".to_owned());
+    // Not in a turn.
+    assert!(client.told(&back).is_empty());
+    client.heard(&answer(prompt, json!({ "stopReason": "end_turn" })));
+    let outs = client.told(&back);
+    let asked = sent(&outs).clone();
+    assert_eq!(asked["method"], "session/rewind");
+    assert_eq!(
+        asked["params"],
+        json!({ "sessionId": "theirs", "cursorId": "before:m2" })
+    );
+    // Not twice at once.
+    assert!(client.told(&back).is_empty());
+    // What the person says now is said from where the agent went back to.
+    let outs = client.say(words("Sort them by year"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
+    let outs = client.heard(&answer(&asked, json!({})));
+    let [Out::Deliver(again), Out::Report(working)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(again["params"]["prompt"][0]["text"], "Sort them by year");
+    assert_eq!(working, "activity=working");
+}
+
+#[test]
+fn an_agent_that_does_not_go_back_says_why_and_the_conversation_goes_on() {
+    let mut client = open();
+    let asked = sent(&client.told(&Order::Back("before:m2".to_owned()))).clone();
+    let outs = client.say(words("Sort them by year"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
+    let why = "Session theirs was not rewound: a background task is running.";
+    let outs = client.heard(&refuse(&asked, -32603, why));
+    let [Out::Note(note), Out::Deliver(said), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note["error"]["text"], why);
+    assert_eq!(said["params"]["prompt"][0]["text"], "Sort them by year");
+    // It can be asked again.
+    client.heard(&answer(said, json!({ "stopReason": "end_turn" })));
+    assert_eq!(
+        sent(&client.told(&Order::Back("before:m2".to_owned())))["method"],
+        "session/rewind"
+    );
 }
 
 #[test]

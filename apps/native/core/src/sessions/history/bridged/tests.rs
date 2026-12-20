@@ -1760,3 +1760,157 @@ fn the_account_is_the_one_the_agent_tells_of_until_the_person_is_signed_out() {
     assert_eq!(read.live().account, None);
     assert!(!read.live().signs_out);
 }
+
+/// The agent names the place `place`, which it can go back to when `goes_back`.
+fn place(place: &str, goes_back: bool) -> Value {
+    let can = if goes_back {
+        json!({ "fork": {}, "rewind": {} })
+    } else {
+        Value::Null
+    };
+    update(json!({ "sessionUpdate": "cursor_update", "cursorId": place, "capabilities": can }))
+}
+
+fn said_text(id: u64, text: &str) -> Value {
+    prompt(id, json!([{ "type": "text", "text": text }]))
+}
+
+/// A log of three things said and answered, with a place noted before the second and the
+/// third.
+fn said_thrice() -> (tempfile::TempDir, Log) {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    for (id, text) in [(3, "First"), (4, "Second"), (5, "Third")] {
+        log.sent(&said_text(id, text));
+        if id > 3 {
+            let to = format!("before:m{id}");
+            log.got(&place(&to, true));
+            log.note(&json!({ "back": { "to": to, "said": id } }));
+        }
+        log.got(&step(&format!("t{id}"), &format!("Read {text}.md")));
+        log.got(&chunk(&format!("{text} done.")));
+        log.got(&json!({ "id": id, "result": { "stopReason": "end_turn" } }));
+    }
+    (folder, log)
+}
+
+#[test]
+fn the_agent_can_go_back_to_before_what_the_bridge_notes_a_place_for() {
+    let (folder, mut log) = said_thrice();
+    let read = reading(&folder);
+    // Each thing said is followed by a step and an answer: the second is part 3.
+    assert_eq!(read.parts()[3], you("Second"));
+    let places: Vec<Option<&str>> = (0..9).map(|part| read.log().back_to(part)).collect();
+    let mut wanted = vec![None; 9];
+    (wanted[3], wanted[6]) = (Some("before:m4"), Some("before:m5"));
+    assert_eq!(places, wanted);
+    // One the agent says it goes back to no longer is one no more.
+    log.got(&place("before:m5", false));
+    let read = reading(&folder);
+    assert_eq!(read.log().back_to(6), None);
+    assert_eq!(read.log().back_to(3), Some("before:m4"));
+    // Nor is any once it compacted its context: it holds what was said only as a summary.
+    log.got(&update(json!({ "sessionUpdate": "compaction_update",
+        "compactionId": "c1", "status": "in_progress" })));
+    assert_eq!(reading(&folder).log().back_to(3), Some("before:m4"));
+    log.got(&update(json!({ "sessionUpdate": "compaction_update",
+        "compactionId": "c1", "status": "completed" })));
+    assert_eq!(reading(&folder).log().back_to(3), None);
+}
+
+#[test]
+fn once_the_agent_went_back_what_was_said_from_there_on_is_read_no_longer() {
+    let (folder, mut log) = said_thrice();
+    log.sent(&json!({ "id": 6, "method": "session/rewind",
+        "params": { "sessionId": "theirs", "cursorId": "before:m4" } }));
+    // Said while the agent goes back, it is said from there.
+    log.sent(&said_text(7, "Second, another way"));
+    let asked = reading(&folder);
+    assert_eq!(asked.parts().len(), 10);
+    assert_eq!(asked.replaced(), 0);
+
+    log.got(&update(
+        json!({ "sessionUpdate": "session_rewound", "cursorId": "before:m4" }),
+    ));
+    log.got(&json!({ "id": 6, "result": {} }));
+    let went = reading(&folder);
+    assert_eq!(
+        went.parts(),
+        [
+            you("First"),
+            did(&["Read First.md"]),
+            Part::Said {
+                text: "First done.".to_owned()
+            },
+            did(&["Went back to here. Changes to files were kept."]),
+            you("Second, another way"),
+        ]
+    );
+    // Who shows the parts begins again, and the places that went with them are none.
+    assert_eq!(went.replaced(), 1);
+    assert_eq!((0..9).find_map(|part| went.log().back_to(part)), None);
+
+    // The turn that follows is read as any, with its place before what was said in it.
+    log.got(&place("before:m7", true));
+    log.note(&json!({ "back": { "to": "before:m7", "said": 7 } }));
+    log.got(&step("t7", "Read Second.md"));
+    log.got(&chunk("Done another way."));
+    log.got(&json!({ "id": 7, "result": { "stopReason": "end_turn" } }));
+    let read = reading(&folder);
+    assert_eq!(read.log().back_to(4), Some("before:m7"));
+    assert_eq!(
+        read.parts()[5..],
+        [
+            did(&["Read Second.md"]),
+            Part::Said {
+                text: "Done another way.".to_owned()
+            },
+        ]
+    );
+}
+
+#[test]
+fn an_agent_that_does_not_go_back_leaves_the_conversation_as_it_was() {
+    let (folder, mut log) = said_thrice();
+    log.sent(&json!({ "id": 6, "method": "session/rewind",
+        "params": { "sessionId": "theirs", "cursorId": "before:m4" } }));
+    log.got(&json!({ "id": 6, "error": { "code": -32603, "message": "Not rewound." } }));
+    log.note(&json!({ "error": { "text": "Not rewound.", "code": -32603 } }));
+    let read = reading(&folder);
+    assert_eq!(read.parts().len(), 10);
+    assert_eq!(read.parts()[9], did(&["Not rewound."]));
+    assert_eq!(read.replaced(), 0);
+    assert_eq!(read.log().back_to(3), Some("before:m4"));
+    // A later answer with the same number, another bridge's, goes back nowhere.
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.got(&json!({ "id": 6, "result": {} }));
+    assert_eq!(reading(&folder).parts().len(), 10);
+}
+
+#[test]
+fn an_earlier_conversation_said_again_has_the_places_its_agent_names() {
+    let (folder, mut log) = kept();
+    log.note(&json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+    log.note(&json!({ "earlier": { "session": "theirs" } }));
+    log.sent(&json!({ "id": 5, "method": "session/load",
+        "params": { "sessionId": "theirs", "cwd": "/work", "mcpServers": [] } }));
+    let said = |text: &str| {
+        update(json!({ "sessionUpdate": "user_message_chunk",
+            "content": { "type": "text", "text": text } }))
+    };
+    log.got(&said("First"));
+    log.got(&chunk("First done."));
+    log.got(&said("Second"));
+    // Each place follows the words it is before.
+    log.got(&place("before:m2", true));
+    log.got(&chunk("Second done."));
+    log.got(&place("after:m2", false));
+    log.got(&json!({ "id": 5, "result": {} }));
+    let read = reading(&folder);
+    assert_eq!(read.parts()[3], you("Second"));
+    let places: Vec<Option<&str>> = (0..5).map(|part| read.log().back_to(part)).collect();
+    assert_eq!(places, [None, None, None, Some("before:m2"), None]);
+    // Begun anew, the agent's conversation is another: its places went with the one before.
+    log.note(&json!({ "anew": true }));
+    assert_eq!(reading(&folder).log().back_to(3), None);
+}

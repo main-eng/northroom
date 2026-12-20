@@ -18,7 +18,8 @@ use super::footer;
 use super::gap::{self, Gap, Over, Settled};
 use super::layout::Looks;
 use super::layout::{
-    attached_row, column, gap_line, latest_button, lay_out, tray, tray_agent_at, tray_lines,
+    attached_row, column, edit_line, gap_line, latest_button, lay_out, tray, tray_agent_at,
+    tray_lines,
 };
 use super::layout::{status_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
 use super::mentions;
@@ -26,7 +27,7 @@ use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
 use super::skills;
-use super::view::{CopyAt, SourceAt, Unfolded, View};
+use super::view::{CopyAt, EditAt, SourceAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
@@ -173,6 +174,10 @@ pub(super) struct OnScreen {
     judged: Option<usize>,
     /// The gap check's line over the message box (`gap`).
     gap: Gap,
+    /// While the person says anew something they said, from when they press the button
+    /// beside it until they send what the box holds or end it: what the bridge is ordered as
+    /// they send it, before the words, so the conversation is as it was before them.
+    editing: Option<Order>,
 }
 
 /// The line under a message box as it shows (`footer`): its marks, and the words of it a press
@@ -228,6 +233,7 @@ impl OnScreen {
             waits: None,
             judged: None,
             gap: Gap::default(),
+            editing: None,
         }
     }
 
@@ -382,6 +388,58 @@ impl OnScreen {
         }
         self.lent.remove(&button.part);
         true
+    }
+
+    // MARK: Saying something anew
+
+    /// The button that edits what the person said at `y` of the view last shown, while the
+    /// agent is not `working` and asks nothing, and the conversation can be as it was before
+    /// those words (`goes_back`).
+    pub fn edit_button(&self, y: f64, working: bool) -> Option<EditAt> {
+        if working || !self.live.asks.is_empty() {
+            return None;
+        }
+        let reading = unless_read(self.reading.as_ref()?)?;
+        let log = reading.log();
+        let button = self.view.edit_at(log.parts(), y)?;
+        goes_back(log, button.part).map(|_| button)
+    }
+
+    /// A press at (`x`, `y`) of the view last shown, `x` from the column's left edge, on the
+    /// button that edits what the person said: those words, for the message box to hold. They
+    /// are being said anew from then on: the line over the box says so, and nothing of the
+    /// conversation changes until they are sent (`take_edit`) or it is ended (`end_edit`).
+    pub fn edit(&mut self, (x, y): (f64, f64), working: bool) -> Option<String> {
+        let button = self.edit_button(y, working)?;
+        if !inside(&button.square, x, y) {
+            return None;
+        }
+        let (order, words) = {
+            let reading = unless_read(self.reading.as_ref()?)?;
+            let log = reading.log();
+            let Some(Part::You { text }) = log.parts().get(button.part) else {
+                return None;
+            };
+            (goes_back(log, button.part)?, text.clone())
+        };
+        self.editing = Some(order);
+        Some(words)
+    }
+
+    /// Whether something the person said is being said anew.
+    pub fn edits(&self) -> bool {
+        self.editing.is_some()
+    }
+
+    /// The person ended the editing: nothing is said anew. True when something was.
+    pub fn end_edit(&mut self) -> bool {
+        self.editing.take().is_some()
+    }
+
+    /// The words being said anew are sent: what the bridge is ordered first, so the
+    /// conversation is as it was before them. None while nothing is said anew.
+    pub fn take_edit(&mut self) -> Option<Order> {
+        self.editing.take()
     }
 
     /// What the button that copies code block `code` of part `part`, or the answer the part
@@ -607,7 +665,7 @@ impl OnScreen {
         self.view = View::led(LEAD);
         self.unplaced = true;
         self.lent.clear();
-        (self.waits, self.judged) = (None, None);
+        (self.waits, self.judged, self.editing) = (None, None, None);
     }
 
     /// Takes in that the parts at `changed` are other than when they were laid out, which
@@ -872,21 +930,30 @@ impl OnScreen {
         self.gap.look(folder, ceiling);
     }
 
-    /// Whether the gap check's line shows, as last settled.
+    /// Whether a line shows over the message box: the one that says something said is edited
+    /// (`edit`), else the gap check's, as last settled.
     pub fn gap_shows(&self) -> bool {
-        self.gap.shows().is_some()
+        self.editing.is_some() || self.gap.shows().is_some()
     }
 
-    /// The marks of the gap check's line at `line`, from the view's top left corner, while it
-    /// shows.
+    /// The marks of the line over the message box at `line`, from the view's top left corner,
+    /// while one shows: that something said is edited, else the gap check's.
     pub fn gap_marks(&self, line: Frame) -> Option<Lent> {
+        if self.editing.is_some() {
+            let words = strings::text(interface_language(), strings::key::SESSIONS_EDIT_LINE);
+            return Some(Lent::of(&edit_line(words, line, &mut typeset::measure)));
+        }
         let offer = self.gap.shows()?;
         Some(Lent::of(&gap_line(offer, line, &mut typeset::measure)))
     }
 
     /// The person took the gap check's line: what the message box holds then, `typed` with
-    /// the line's sentence after it. `None` while the line does not show.
+    /// the line's sentence after it. `None` while the line does not show, or says that
+    /// something said is edited.
     pub fn take_gap(&mut self, typed: &str) -> Option<String> {
+        if self.editing.is_some() {
+            return None;
+        }
         self.gap.take(typed)
     }
 
@@ -1117,6 +1184,19 @@ pub(super) fn opened(
         looks,
         sources: sources.clone(),
     }
+}
+
+/// What the bridge is ordered for the conversation of `log` to be as it was before what the
+/// person said in part `part`: the agent goes back to the place it named before those words;
+/// or, before the first thing said in a log read from its start, a new conversation begins,
+/// which is what there was before it. None for words neither is so of.
+fn goes_back(log: &Log, part: usize) -> Option<Order> {
+    if let Some(place) = log.back_to(part) {
+        return Some(Order::Back(place.to_owned()));
+    }
+    let said = |part: &Part| matches!(part, Part::You { .. });
+    let first = log.parts().iter().position(said) == Some(part);
+    (first && log.from_start()).then_some(Order::Fresh)
 }
 
 /// What the person said in `parts` `back` times before the last thing they said.
@@ -1694,6 +1774,117 @@ mod tests {
             "sessionId": child, "title": title, "capabilities": { "cancel": {} },
             "state": { "state": "running" } }),
         )
+    }
+
+    /// A reading of a conversation through the bridge in which the person said three things
+    /// and was answered each time, the agent naming a place before the second and the third.
+    fn said_thrice() -> (tempfile::TempDir, Read) {
+        const ID: &str = "3f2a6c1e-0b7d-4e55-9a41-c91d2f6e8b10";
+        let folder = tempfile::tempdir().expect("folder");
+        let file = northroom_bridge::log::file(folder.path(), ID);
+        let mut log = northroom_bridge::log::Log::open(&file).expect("log");
+        log.note(&serde_json::json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+        for (id, text) in [
+            (3, "Paint the hall"),
+            (4, "Paint it green"),
+            (5, "And the door"),
+        ] {
+            log.sent(
+                &serde_json::json!({ "id": id, "method": "session/prompt", "params": {
+                "sessionId": "theirs", "prompt": [{ "type": "text", "text": text }] } }),
+            );
+            if id > 3 {
+                let to = format!("before:m{id}");
+                log.note(&serde_json::json!({ "back": { "to": to, "said": id } }));
+            }
+            log.got(&update_of(
+                "theirs",
+                serde_json::json!({ "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Done." } }),
+            ));
+            log.got(&serde_json::json!({ "id": id, "result": { "stopReason": "end_turn" } }));
+        }
+        let mut reading = Reading::bridged(folder.path(), ID).expect("a log");
+        reading.catch_up();
+        (folder, Arc::new(Mutex::new(reading)))
+    }
+
+    #[test]
+    fn what_the_person_said_is_said_anew_from_the_button_beside_it() {
+        let (_folder, reading) = said_thrice();
+        let mut shown = on_screen_with(&reading);
+        let room = (1000.0, 600.0);
+        let tops: Vec<f64> = {
+            let showing = shown.show(room, 0.0, false);
+            showing.parts.iter().map(|(top, _)| *top).collect()
+        };
+        assert_eq!(tops.len(), 6);
+        let level = |part: usize| tops[part] + 12.0;
+        // Level with what the agent said there is no button; level with each thing the
+        // person said there is one, left of its words.
+        assert_eq!(shown.edit_button(level(1), false), None);
+        let buttons: Vec<EditAt> = [0, 2, 4]
+            .into_iter()
+            .map(|part| shown.edit_button(level(part), false).expect("a button"))
+            .collect();
+        assert_eq!(
+            buttons.iter().map(|at| at.part).collect::<Vec<_>>(),
+            [0, 2, 4]
+        );
+        // None while the agent works.
+        assert_eq!(shown.edit_button(level(2), true), None);
+        let on = |button: &EditAt| (button.square.x + 4.0, button.square.y + 4.0);
+
+        // A press beside the button is no press on it; one on it gives the words to say anew,
+        // and nothing of the conversation changes yet.
+        assert_eq!(shown.edit((2.0, level(2)), false), None);
+        assert!(!shown.edits() && !shown.gap_shows());
+        let words = shown.edit(on(&buttons[1]), false);
+        assert_eq!(words.as_deref(), Some("Paint it green"));
+        assert!(shown.edits() && shown.gap_shows());
+        assert_eq!(shown.with_parts(<[Part]>::len), Some(6));
+        // The line over the box says so, and is not the gap check's to take.
+        assert_eq!(shown.take_gap("Paint it blue"), None);
+        // Ended, nothing is said anew.
+        assert!(shown.end_edit());
+        assert!(!shown.edits() && !shown.gap_shows());
+        assert_eq!(shown.take_edit(), None);
+
+        // Sent, the agent first goes back to the place it named before those words.
+        shown.edit(on(&buttons[2]), false);
+        assert_eq!(shown.take_edit(), Some(Order::Back("before:m5".to_owned())));
+        assert!(!shown.edits());
+        // Before the first thing said the agent names no place: a new conversation begins.
+        assert_eq!(
+            shown.edit(on(&buttons[0]), false).as_deref(),
+            Some("Paint the hall")
+        );
+        assert_eq!(shown.take_edit(), Some(Order::Fresh));
+    }
+
+    #[test]
+    fn only_words_the_conversation_can_be_as_it_was_before_are_said_anew() {
+        // An agent that names no place: only before the first thing said is there a way.
+        let (_folder, reading) =
+            bridged(&[serde_json::json!({ "id": 3, "result": { "stopReason": "end_turn" } })]);
+        {
+            let reading = reading.relock();
+            let log = reading.log();
+            assert_eq!(goes_back(log, 0), Some(Order::Fresh));
+            assert_eq!(goes_back(log, 1), None);
+        }
+        let mut shown = on_screen_with(&reading);
+        let level = shown.show((1000.0, 600.0), 0.0, false).parts[0].0 + 12.0;
+        assert!(shown.edit_button(level, false).is_some());
+        // Not while the agent asks something.
+        shown.live.asks.push(crate::sessions::history::Ask {
+            request: serde_json::json!(7),
+            title: "Delete old receipts".to_owned(),
+            wants: Wants::Leave(Vec::new()),
+            step: None,
+            by: None,
+        });
+        assert_eq!(shown.edit_button(level, false), None);
     }
 
     #[test]

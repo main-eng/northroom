@@ -80,6 +80,14 @@ pub struct CopyAt {
     pub square: Frame,
 }
 
+/// The button in view that edits something the person said: its part, and its square, `y`
+/// from the view's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditAt {
+    pub part: usize,
+    pub square: Frame,
+}
+
 /// The button in view that shows a diagram's source, or its diagram again: the code block's
 /// part and its place among the part's code blocks, its square, `y` from the view's top, and
 /// how the block shows now.
@@ -439,6 +447,26 @@ impl View {
             }
         }
         None
+    }
+
+    /// The button that edits what the person said at `y` of the view last shown, from its
+    /// top: beside the words the pointer is level with, when those are the person's.
+    pub fn edit_at(&self, parts: &[Part], y: f64) -> Option<EditAt> {
+        let in_view = &self.shown.parts;
+        let at = in_view[in_view.iter().rposition(|at| at.top <= y)?];
+        let laid = self.laid.get(&at.part)?;
+        let said = matches!(parts.get(at.part), Some(Part::You { .. }));
+        if !said || y >= at.top + laid.height {
+            return None;
+        }
+        let square = super::layout::edit_button(laid)?;
+        Some(EditAt {
+            part: at.part,
+            square: Frame {
+                y: square.y + at.top,
+                ..square
+            },
+        })
     }
 
     /// The buttons that copy at (`x`, `y`) of the view last shown, `x` from the column's left

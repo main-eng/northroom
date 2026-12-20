@@ -429,6 +429,75 @@ fn a_cleared_conversation_goes_on_as_a_new_one_of_the_agent_s() {
 }
 
 #[test]
+fn a_conversation_goes_back_to_before_something_said_and_on_from_there() {
+    let kept = kept();
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    for said in ["Paint the hall", "Paint it green", "Paint it pinned"] {
+        bridge.say(said, &[]);
+        bridge.reported("activity=finished");
+    }
+    let lines = logged(kept.path(), &conversation);
+    // The agent named a place before each thing said after the first, which the log notes
+    // with the request that said it.
+    let places: Vec<(&Value, &Value)> = lines
+        .iter()
+        .filter_map(|line| {
+            Some((
+                line.pointer("/note/back/to")?,
+                line.pointer("/note/back/said")?,
+            ))
+        })
+        .collect();
+    let said_by = |text: &str| {
+        let said = lines
+            .iter()
+            .find(|line| line.pointer("/sent/params/prompt/0/text") == Some(&json!(text)));
+        said.expect("said")["sent"]["id"].clone()
+    };
+    assert_eq!(
+        places,
+        [
+            (&json!("before:turn-2"), &said_by("Paint it green")),
+            (&json!("before:turn-3"), &said_by("Paint it pinned")),
+        ]
+    );
+
+    // It goes back to before the second, and what is said meanwhile is said from there.
+    bridge.order(&Order::Back("before:turn-2".to_owned()));
+    bridge.say("recall", &[]);
+    bridge.reported("activity=finished");
+    // One it does not go back to leaves the conversation as it was, and says why.
+    bridge.say("Paint it pinned", &[]);
+    bridge.reported("activity=finished");
+    bridge.order(&Order::Back("before:turn-3".to_owned()));
+    bridge.say("recall", &[]);
+    bridge.reported("activity=finished");
+    // A bridge that noted something its agent refused ends saying so, as it does for a turn
+    // that failed.
+    bridge.end();
+
+    let lines = logged(kept.path(), &conversation);
+    let recalled: Vec<&str> = lines
+        .iter()
+        .filter_map(|line| line.pointer("/got/params/update/content/text")?.as_str())
+        .filter(|said| said.contains("Before this"))
+        .collect();
+    assert_eq!(
+        recalled,
+        [
+            "Before this you said: Paint the hall.",
+            "Before this you said: Paint the hall; recall; Paint it pinned.",
+        ]
+    );
+    let refused = lines
+        .iter()
+        .filter_map(|line| line.pointer("/note/error/text")?.as_str());
+    assert_eq!(refused.filter(|why| why.contains("not rewound")).count(), 1);
+}
+
+#[test]
 fn a_conversation_starts_with_the_options_it_was_asked_to_and_again_when_taken_up() {
     let kept = kept();
     let starts_with = [SETS, "model=fast", SETS, "effort=high"];

@@ -20,6 +20,9 @@
 //! - `{"sign-in":"chat-gpt"}`: the person picked this of the agent's ways of signing in to
 //!   it, by the agent's id for the way, which the bridge listed for them.
 //! - `{"sign-out":true}`: the agent is to sign the person out of their account.
+//! - `{"back":"before:6f1c…"}`: the conversation is to go back to before something the person
+//!   said, by the agent's id for that place (`client`, `session/rewind`): the agent forgets
+//!   what was said from there on, and leaves every file as it is.
 
 //!
 //! The line is written so that a shell would do nothing with it (`inert`): the bridge shares
@@ -61,6 +64,8 @@ pub enum Order {
     /// Sign in to the agent this way, by the agent's id for it.
     SignIn(String),
     SignOut,
+    /// Go back to before something the person said, by the agent's id for that place.
+    Back(String),
 }
 
 impl Order {
@@ -84,6 +89,7 @@ impl Order {
             Self::Fresh => json!({ "fresh": true }),
             Self::SignIn(way) => json!({ "sign-in": way }),
             Self::SignOut => json!({ "sign-out": true }),
+            Self::Back(place) => json!({ "back": place }),
         };
         format!("\n{}\n", inert(&said.to_string()))
     }
@@ -105,6 +111,7 @@ impl Order {
             "fresh" => Some(Self::Fresh),
             "sign-in" => Some(Self::SignIn(given.as_str()?.to_owned())),
             "sign-out" => Some(Self::SignOut),
+            "back" => Some(Self::Back(given.as_str()?.to_owned())),
             _ => None,
         }
     }
@@ -203,6 +210,7 @@ mod tests {
             Order::Fresh,
             Order::SignIn("chat-gpt".to_owned()),
             Order::SignOut,
+            Order::Back("before:6f1c-4e2a".to_owned()),
         ];
         for order in orders {
             let line = order.line();

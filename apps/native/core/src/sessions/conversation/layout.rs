@@ -87,6 +87,11 @@ const GAP_APART: f64 = 6.0;
 const GAP_RIGHT_IN: f64 = 8.0;
 /// The key that takes the line, as the key cap on it names it.
 const GAP_KEY: &str = "Tab";
+/// The key that ends the editing of something said, as the key cap on the line that says it
+/// is edited names it.
+const EDIT_KEY: &str = "Esc";
+/// How far left of what the person said the button that edits it is.
+const EDIT_BESIDE: f64 = 6.0;
 /// The tiles over the message box, one for each file attached to the next thing said: how
 /// tall each is (a picture's is square), how wide a file's that is not a picture is, the room
 /// between two and under the last row, their corners, the room inside a file's left of its
@@ -302,6 +307,16 @@ pub fn source_button(ground: Frame) -> Frame {
 /// copies an answer.
 pub fn copy_mark(square: Frame) -> Frame {
     centred(square, COPY_MARK)
+}
+
+/// Where the button that edits what the person said goes in a part of theirs laid out as
+/// `laid`: its square from the part's corner, left of the bubble and level with its first
+/// line. None where the column has no room left of the bubble.
+pub fn edit_button(laid: &Laid) -> Option<Frame> {
+    let (_, bubble) = laid.marks.first()?;
+    let x = bubble.x - EDIT_BESIDE - COPY;
+    let level = bubble.y + ASKED_IN.1 + BODY.1 / 2.0;
+    (x >= 0.0).then(|| frame(x, level - COPY / 2.0, COPY, COPY))
 }
 
 /// Whether part `at` of `parts` is what the agent said last in a turn: words of its, with
@@ -1324,20 +1339,10 @@ pub fn gap_line(
     line: Frame,
     measure: &mut Measure,
 ) -> Vec<(Mark, Frame)> {
-    let middle = line.y + GAP / 2.0;
-    let mark_x = line.x + BUTTON_IN + (BUTTON - GAP_GLYPH) / 2.0;
-    let glyph = frame(mark_x, middle - GAP_GLYPH / 2.0, GAP_GLYPH, GAP_GLYPH);
-    let mut marks = vec![(
-        Mark::Glyph {
-            frame: glyph,
-            icon: Glyph::CheckSquare,
-            color: Token::MutedForeground.into(),
-        },
-        glyph,
-    )];
-    let key = gap_key(line, measure, &mut marks);
+    let mut marks = vec![over_mark(Glyph::CheckSquare, line)];
+    let key = key_cap(GAP_KEY, line, measure, &mut marks);
     let quiet = Font::sans(STEP.0, Font::REGULAR);
-    let top = middle - STEP.1 / 2.0;
+    let top = line.y + (GAP - STEP.1) / 2.0;
     let end = key.x - GAP_APART;
     let x = line.x + BUTTON_IN + BUTTON + BUTTON_BESIDE;
     let x = gap_words(&offer.lead, quiet, (x, top, end), measure, &mut marks);
@@ -1346,6 +1351,38 @@ pub fn gap_line(
         gap_words(tail, quiet, (x, top, end), measure, &mut marks);
     }
     marks
+}
+
+/// What the line over the box at `line` draws while something the person said is edited
+/// (`OnScreen::edit`): from its left, at the box's own mark and words, a pencil and `words`,
+/// which say what sending does; at its right, the key that ends the editing in a key cap.
+/// Words with no room before the key cap where the line is narrow are cut short.
+pub fn edit_line(words: &str, line: Frame, measure: &mut Measure) -> Vec<(Mark, Frame)> {
+    let mut marks = vec![over_mark(Glyph::PencilSimple, line)];
+    let key = key_cap(EDIT_KEY, line, measure, &mut marks);
+    let quiet = Font::sans(STEP.0, Font::REGULAR);
+    let top = line.y + (GAP - STEP.1) / 2.0;
+    let x = line.x + BUTTON_IN + BUTTON + BUTTON_BESIDE;
+    let end = key.x - GAP_APART;
+    gap_words(words, quiet, (x, top, end), measure, &mut marks);
+    marks
+}
+
+/// The mark a line over the box at `line` begins with: `icon`, over the box's own mark.
+fn over_mark(icon: Glyph, line: Frame) -> (Mark, Frame) {
+    let mark_x = line.x + BUTTON_IN + (BUTTON - GAP_GLYPH) / 2.0;
+    let glyph = frame(
+        mark_x,
+        line.y + (GAP - GAP_GLYPH) / 2.0,
+        GAP_GLYPH,
+        GAP_GLYPH,
+    );
+    let mark = Mark::Glyph {
+        frame: glyph,
+        icon,
+        color: Token::MutedForeground.into(),
+    };
+    (mark, glyph)
 }
 
 /// The most of `room` words may take on one line, leaving what a line set by `button_line`
@@ -1407,12 +1444,12 @@ fn gap_code(
     x + ground.width + GAP_APART
 }
 
-/// The key cap at the right end of the gap check's line at `line`, pushed onto `marks`: its
-/// square.
-fn gap_key(line: Frame, measure: &mut Measure, marks: &mut Vec<(Mark, Frame)>) -> Frame {
+/// The key cap that names `key` at the right end of a line over the box at `line`, pushed
+/// onto `marks`: its square.
+fn key_cap(key: &str, line: Frame, measure: &mut Measure, marks: &mut Vec<(Mark, Frame)>) -> Frame {
     let (size, height) = GAP_KEY_TYPE;
     let font = Font::sans(size, Font::REGULAR);
-    let wide = width_of(GAP_KEY, font, measure);
+    let wide = width_of(key, font, measure);
     let cap_wide = wide + GAP_KEY_IN * 2.0;
     let cap_tall = height + 2.0;
     let cap = frame(
@@ -1435,7 +1472,7 @@ fn gap_key(line: Frame, measure: &mut Measure, marks: &mut Vec<(Mark, Frame)>) -
         cap,
     ));
     let words = Mark::Line {
-        text: GAP_KEY.to_owned(),
+        text: key.to_owned(),
         font,
         color: Token::MutedForeground.into(),
         x: cap.x + GAP_KEY_IN,
@@ -1772,6 +1809,47 @@ mod tests {
         let bare = message_box(1000.0, 600.0, 1, &[], true).with_gap();
         let line = bare.gap.expect("the line");
         assert_eq!((bare.top(), bare.over), (line.y, line.y - MESSAGE_OVER));
+    }
+
+    #[test]
+    fn what_was_asked_is_edited_from_a_button_at_its_left_and_a_line_over_the_box_says_so() {
+        let asked = Part::You {
+            text: "Sort the receipts".to_owned(),
+        };
+        let laid = lay_out(&asked, &Opened::plainly(false), 600.0, "en", &mut measure);
+        let bubble = laid.marks[0].1;
+        // Left of the bubble, level with its first line.
+        let square = edit_button(&laid).expect("a button");
+        assert_eq!(square.x + square.width + EDIT_BESIDE, bubble.x);
+        assert_eq!(square.y + square.height / 2.0, ASKED_IN.1 + BODY.1 / 2.0);
+        // A bubble with no room at its left has none.
+        let narrow = lay_out(&asked, &Opened::plainly(false), 100.0, "en", &mut measure);
+        assert_eq!(edit_button(&narrow), None);
+
+        // The line over the box: a pencil, the words where the box's begin, the key last.
+        let boxed = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let line = boxed.gap.expect("the line");
+        let marks = edit_line("Editing an earlier message.", line, &mut measure);
+        let texts: Vec<(&str, f64)> = marks
+            .iter()
+            .filter_map(|(mark, frame)| match mark {
+                Mark::Line { text, .. } => Some((text.as_str(), frame.x)),
+                _ => None,
+            })
+            .collect();
+        let [(key, key_x), (words, words_x)] = texts.as_slice() else {
+            panic!("{texts:?}");
+        };
+        assert_eq!((*key, *words), (EDIT_KEY, "Editing an earlier message."));
+        assert_eq!(*words_x, boxed.words.x);
+        assert!(words_x < key_x);
+        assert!(matches!(
+            marks[0].0,
+            Mark::Glyph {
+                icon: Glyph::PencilSimple,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -433,6 +433,25 @@ pub struct Log {
     /// The id the agent gave what it is saying in its last part, when it gave one: words with
     /// another id are another message, a part of their own.
     saying: Option<String>,
+    /// The requests the bridge gave the agent what the person said by, each by its number
+    /// with the part that holds those words (`bridged::back`).
+    said_by: BTreeMap<u64, usize>,
+    /// The parts that hold something the person said which the agent can go back to before,
+    /// each with the agent's id for that place.
+    backs: BTreeMap<usize, String>,
+    /// The agent is asked to go back, and has not answered.
+    going: Option<Going>,
+    /// The log was too long to read from its beginning: its first part is not the first of
+    /// the conversation.
+    begins_later: bool,
+}
+
+/// The agent is asked to go back: by which request of the bridge's, and the parts that go
+/// once it says it did, from the one it goes back to before up to those there were then.
+struct Going {
+    request: serde_json::Value,
+    from: usize,
+    to: usize,
 }
 
 impl Log {
@@ -444,6 +463,19 @@ impl Log {
     /// passes the first of `bridged::FULL_TOLD` until it is under it again or compacted.
     pub fn context_full(&self) -> Option<u64> {
         self.filled
+    }
+
+    /// The agent's id for the place before what the person said in part `part`, when it can
+    /// go back to it: the conversation is then as it was before those words, and every file
+    /// as it is now.
+    pub fn back_to(&self, part: usize) -> Option<&str> {
+        self.backs.get(&part).map(String::as_str)
+    }
+
+    /// Whether the first thing the person said in the log is the first they said in the
+    /// conversation: before it a new conversation is what there was.
+    pub fn from_start(&self) -> bool {
+        !self.begins_later
     }
 
     /// An empty log to follow this one, its changes counted on from this one's: who has taken
@@ -666,6 +698,7 @@ impl Reading {
                 return;
             };
             self.read = from + end as u64 + 1;
+            self.held.log.begins_later = true;
         }
         while let Some(lines) = whole_lines(&mut file, self.read, PIECE_BYTES) {
             self.read_lines(&lines);

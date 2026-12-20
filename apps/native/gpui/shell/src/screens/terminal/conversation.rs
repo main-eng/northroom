@@ -65,22 +65,22 @@ use northroom_core::glyph::Glyph;
 use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, CopyButton, Dictating, Footer, FooterWord, GapLine, Latest,
-    Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton,
+    Answered, Buttons, Commands, CopyButton, Dictating, EditButton, Footer, FooterWord, GapLine,
+    Latest, Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton,
     conversation_answer, conversation_approve, conversation_attach, conversation_attach_picture,
     conversation_attached, conversation_awaits, conversation_begins, conversation_buttons,
     conversation_command, conversation_commands, conversation_copied, conversation_copy,
     conversation_copy_buttons, conversation_detach, conversation_dictation, conversation_draft,
-    conversation_dragged, conversation_edge_scroll, conversation_find, conversation_find_asks,
-    conversation_find_end, conversation_find_next, conversation_footer, conversation_gap,
-    conversation_gap_take, conversation_keep_draft, conversation_latest, conversation_message,
-    conversation_message_asks, conversation_next_mode, conversation_picks_files,
-    conversation_picks_files_with, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
-    conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
-    conversation_show_other, conversation_shown, conversation_source_button, conversation_stop,
-    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
-    conversation_verdict_at,
+    conversation_dragged, conversation_edge_scroll, conversation_edit, conversation_edit_button,
+    conversation_end_edit, conversation_find, conversation_find_asks, conversation_find_end,
+    conversation_find_next, conversation_footer, conversation_gap, conversation_gap_take,
+    conversation_keep_draft, conversation_latest, conversation_message, conversation_message_asks,
+    conversation_next_mode, conversation_picks_files, conversation_picks_files_with,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
+    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
+    conversation_select_all, conversation_sends_back, conversation_show_other, conversation_shown,
+    conversation_source_button, conversation_stop, conversation_to_latest, conversation_tray,
+    conversation_tray_point, conversation_tray_press, conversation_verdict_at,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -160,6 +160,9 @@ pub struct Shown {
     /// How the diagram the pointer is on shows, and where its button is, as last drawn: the
     /// button shows its source, or its diagram again.
     sourced: Option<(Diagram, f64, f64)>,
+    /// Where the button that edits what the person said is, as last drawn, and whether the
+    /// pointer was on it: it shows while the pointer is level with those words.
+    edit: Option<(f64, f64, bool)>,
     /// What Up put in the message box from what the person said before, and how many times
     /// before the last: Up again goes further back, Down forward, while the box holds it.
     recalled: Option<(usize, String)>,
@@ -299,6 +302,7 @@ impl Shown {
             copies: Vec::new(),
             copied: None,
             sourced: None,
+            edit: None,
             recalled: None,
             finder,
             finds,
@@ -517,6 +521,7 @@ impl Shown {
             paint_part(&shown.working, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
             self.paint_source(number, bounds, window, cx);
+            self.paint_edit(number, bounds, window, cx);
             self.paint_verdict(number, bounds, window);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
@@ -600,6 +605,55 @@ impl Shown {
     ) -> Option<(Diagram, f64, f64)> {
         self.source_at(number, at, bounds)
             .map(|button| (button.shows, button.square.x, button.square.y))
+    }
+
+    /// The button that edits what the person said level with window point `at` of the
+    /// conversation at `bounds`: none while selecting, or off the conversation.
+    fn edit_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<EditButton> {
+        if self.selecting || !kit::core::contains(&bounds, at) {
+            return None;
+        }
+        conversation_edit_button(number, within(at, bounds).1)
+    }
+
+    /// Where the button that edits what the person said level with `at` is, and whether `at`
+    /// is on it, to tell when either changed.
+    fn edited_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<(f64, f64, bool)> {
+        let button = self.edit_at(number, at, bounds)?;
+        let on = kit::core::contains(&placed(&button.square, bounds), at);
+        Some((button.square.x, button.square.y, on))
+    }
+
+    /// Draws the button that edits what the person said, a pencil at the left of their words,
+    /// while the pointer is level with them; on a ground while the pointer is on it.
+    fn paint_edit(
+        &mut self,
+        number: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = self.pointer;
+        let button = self.edit_at(number, at, bounds);
+        let square = button.as_ref().map(|button| placed(&button.square, bounds));
+        let lit = square.filter(|square| kit::core::contains(square, at));
+        self.edit = button
+            .as_ref()
+            .map(|button| (button.square.x, button.square.y, lit.is_some()));
+        if let Some(button) = button {
+            let mark = placed(&button.mark, bounds);
+            paint_quiet(Glyph::PencilSimple, mark, lit, window, cx);
+        }
     }
 
     /// Draws the button beside the one that copies a diagram's block, while the pointer is on
@@ -699,12 +753,12 @@ impl Shown {
         self.say(number, cx)
     }
 
-    /// Escape in the message box: it puts the list over the box away; else, while a receipt
-    /// waits on the person and the box is empty, sends it back (`send_back`); else takes out
-    /// what sending back put in, while the box holds only that; else stops the agent. True when
-    /// what is drawn changed.
+    /// Escape in the message box: it puts the list over the box away; else ends the editing
+    /// of something said (`end_edit`); else, while a receipt waits on the person and the box
+    /// is empty, sends it back (`send_back`); else takes out what sending back put in, while
+    /// the box holds only that; else stops the agent. True when what is drawn changed.
     pub fn escaped(&mut self, number: u64, cx: &mut App) -> bool {
-        if self.put_list_away() {
+        if self.put_list_away() || self.end_edit(number, cx) {
             return true;
         }
         let typed = self.message.read(cx).editing.content.clone();
@@ -774,7 +828,9 @@ impl Shown {
         // The tray over the message box is under the conversation, from the same corner.
         let tray = conversation_tray_point(number, x, y);
         let inside = kit::core::contains(&bounds, at);
-        let presses = tray.presses || (inside && conversation_presses(number, x, y));
+        let edit = self.edited_at(number, at, bounds);
+        let on_edit = edit.is_some_and(|(_, _, on)| on);
+        let presses = tray.presses || on_edit || (inside && conversation_presses(number, x, y));
         let copies = |buttons: &[CopyButton]| -> Vec<Copies> {
             buttons.iter().map(|button| button.copies).collect()
         };
@@ -783,6 +839,7 @@ impl Shown {
         let changed = tray.changed
             || presses != self.presses
             || now_copies != copies(&self.copies)
+            || edit != self.edit
             || sourced;
         self.presses = presses;
         changed
@@ -831,6 +888,10 @@ impl Shown {
             return false;
         }
         if conversation_show_other(number, x, y) {
+            return true;
+        }
+        if let Some(words) = conversation_edit(number, x, y) {
+            self.edit_words(number, &words, cx);
             return true;
         }
         if let Some((copies, text)) = conversation_copy(number, x, y) {
@@ -981,6 +1042,34 @@ impl Shown {
     /// Where the gap check's line is in the screen at `frame`, in the window, while it shows.
     pub fn gap_square(&self, frame: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         self.gap.as_ref().map(|gap| placed(&gap.square, frame))
+    }
+
+    /// The button beside something the person said was pressed: the box holds those `words`,
+    /// the caret after them, to be changed and sent. The line over the box says they are
+    /// being said anew, and what that does once sent.
+    fn edit_words(&mut self, number: u64, words: &str, cx: &mut App) {
+        self.put_typed(number, words, cx);
+        self.message.update(cx, |field, cx| {
+            let end = field.editing.content.len();
+            field.editing.selected = end..end;
+            cx.notify();
+        });
+    }
+
+    /// Ends the editing of something the person said, when they are: the words go from the
+    /// box, and the conversation is as it was. True when something was edited.
+    fn end_edit(&mut self, number: u64, cx: &mut App) -> bool {
+        if !conversation_end_edit(number) {
+            return false;
+        }
+        self.put_typed(number, "", cx);
+        true
+    }
+
+    /// A press on the line over the box does what its key does: it ends the editing of
+    /// something said while the line says so, else takes the gap check's line.
+    pub fn press_line(&mut self, number: u64, cx: &mut App) -> bool {
+        self.end_edit(number, cx) || self.take_gap(number, cx)
     }
 
     /// In how many milliseconds the window is to be drawn again for the gap check's line to

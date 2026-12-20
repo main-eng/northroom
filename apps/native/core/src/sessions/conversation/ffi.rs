@@ -509,7 +509,14 @@ pub fn conversation_say(number: u64, text: &str) -> bool {
     let Some(order) = order.flatten() else {
         return false;
     };
-    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+    // Words said anew are said from where the conversation was before them: the bridge is
+    // ordered that first, and holds the words until the agent has gone back.
+    let anew = match order {
+        Order::Say { .. } => screen::shown(number, screen::OnScreen::take_edit).flatten(),
+        _ => None,
+    };
+    let ordered = |order: &Order| with_shown(number, |terminal| terminal.order(order)).is_some();
+    if !anew.iter().all(ordered) || !ordered(&order) {
         return false;
     }
     screen::shown(number, |shown| shown.said(&order));
@@ -974,6 +981,66 @@ pub fn conversation_copy_buttons(number: u64, x: f64, y: f64) -> Vec<CopyButton>
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// The button that edits something the person said, shown while the pointer is level with
+/// those words: beside them, at their left.
+pub struct EditButton {
+    /// Its square and where its mark is drawn, from the view's top left corner.
+    pub square: NrRect,
+    pub mark: NrRect,
+}
+
+/// The button that edits what the person said at `y` of the conversation terminal `number`
+/// shows, from the view's top: while the agent rests and asks nothing, beside words the
+/// conversation can be as it was before (`OnScreen::edit_button`).
+pub fn conversation_edit_button(number: u64, y: f64) -> Option<EditButton> {
+    let working = screen::works(number);
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        let button = shown.edit_button(y, working)?;
+        let square = crate::board::Frame {
+            x: button.square.x + left,
+            ..button.square
+        };
+        Some(EditButton {
+            square: rect(square),
+            mark: rect(layout::copy_mark(square)),
+        })
+    })
+    .flatten()
+}
+
+/// A press at (`x`, `y`) of the conversation terminal `number` shows, from the view's top left
+/// corner, on the button that edits what the person said: those words, which the message box
+/// is to hold. From then on they are being said anew (`conversation_edits`): the line over
+/// the box says so, and sending what the box holds has the conversation go back to before
+/// them first. Every file stays as it is. `None` when the press is on no such button.
+pub fn conversation_edit(number: u64, x: f64, y: f64) -> Option<String> {
+    let working = screen::works(number);
+    let words = screen::shown(number, |shown| {
+        let left = shown.left();
+        shown.edit((x - left, y), working)
+    })
+    .flatten()?;
+    screen::stir();
+    Some(words)
+}
+
+/// Whether something the person said in the conversation terminal `number` shows is being
+/// said anew.
+pub fn conversation_edits(number: u64) -> bool {
+    screen::shown(number, |shown| shown.edits()) == Some(true)
+}
+
+/// Ends the editing of what the person said in the conversation terminal `number` shows:
+/// nothing is said anew, and the conversation is as it was. True when something was edited.
+pub fn conversation_end_edit(number: u64) -> bool {
+    let ended = screen::shown(number, screen::OnScreen::end_edit) == Some(true);
+    if ended {
+        screen::stir();
+    }
+    ended
 }
 
 /// The button that shows a diagram's source, or its diagram again, while the pointer is on the

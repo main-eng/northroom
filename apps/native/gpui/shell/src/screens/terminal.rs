@@ -393,10 +393,10 @@ impl Terminal {
         self.pressed_control(window, cx);
     }
 
-    /// The gap check's line over the message box was pressed: its sentence is added to what is
-    /// typed, and the keys stay with the box.
+    /// The line over the message box was pressed: the gap check's sentence is added to what
+    /// is typed, or the editing of something said ends, and the keys stay with the box.
     fn press_gap(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.take_gap(self.shown, cx);
+        self.conversation.press_line(self.shown, cx);
         self.pressed_control(window, cx);
     }
 

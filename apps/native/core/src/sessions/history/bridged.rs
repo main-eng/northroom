@@ -8,6 +8,7 @@
 mod account;
 mod agents;
 mod asked;
+mod back;
 mod plans;
 mod steps;
 
@@ -75,7 +76,10 @@ fn sent_by_bridge(sent: &Value, held: &mut Held) {
     if method.is_some_and(|method| PROMPTS.contains(&method)) {
         if let Some(text) = prompted(sent) {
             said(text, held);
+            back::said(sent.get("id"), &mut held.log);
         }
+    } else if method == Some(back::GOES_BACK) {
+        back::asked(sent, &mut held.log);
     } else if let Some(opens) =
         method.filter(|method| TAKES_UP.contains(method) || *method == BEGINS)
     {
@@ -175,6 +179,7 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
                 held.again = None;
             }
             went(got, held);
+            back::answered(got, held);
             answered(&got["result"], held);
         }
     }
@@ -284,6 +289,7 @@ fn updated_here(update: &Value, held: &mut Held) {
         Some("available_commands_update") => lists(update, held),
         Some("config_option_update") => set_options(update, held),
         Some("current_mode_update") => in_mode(text_at(update, "/currentModeId"), held),
+        Some(back::PLACE) => back::placed(update, held),
         _ => {}
     }
 }
@@ -303,6 +309,7 @@ fn of_log(update: &Value, log: &mut Log) -> bool {
         Some("compaction_update") => {
             steps::compacted(update, log);
             emptied(update, log);
+            back::compacted(update, log);
         }
         Some("compaction_summary_chunk") => steps::summed_up(update, log),
         Some("plan") => plans::listed(update, log),
@@ -570,7 +577,8 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 /// A note of the bridge's the person should see is a step: that the agent's program is being
 /// fetched, that the agent is being signed in to or the person was signed out of it, that the
 /// conversation could not be taken up and was begun anew, that an earlier one is taken up,
-/// and what failed. That the person cleared the conversation, or took up an earlier one, puts
+/// and what failed. A place the agent can go back to is kept with what was said there
+/// (`back::noted`). That the person cleared the conversation, or took up an earlier one, puts
 /// the one shown by (`leave`). The ways of signing in it lists are asked of the person
 /// (`account::asked`).
 fn noted(note: &Value, held: &mut Held) {
@@ -584,6 +592,9 @@ fn noted(note: &Value, held: &mut Held) {
     }
     if let Some(ways) = note.pointer("/sign-in/ways") {
         return account::asked(note, ways, held);
+    }
+    if let Some(place) = note.get("back") {
+        return back::noted(place, &mut held.log);
     }
     let step = signing_noted(note, held).or_else(|| conversation_noted(note, held));
     if let Some(step) = step {
@@ -613,6 +624,8 @@ fn conversation_noted(note: &Value, held: &mut Held) -> Option<String> {
         return Some(strings::format(language, key, &[("name", name)]));
     }
     if note.get("anew").is_some() {
+        // Its places were in the conversation that could not be taken up.
+        back::forgotten(&mut held.log);
         return Some(strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned());
     }
     if note.get("earlier").is_some() {
@@ -641,6 +654,7 @@ fn begun(held: &mut Held) {
         held.live.revision += 1;
     }
     stay(held);
+    back::begun(&mut held.log);
     (held.again, held.log.thinks) = (None, None);
     held.log.plans.clear();
     agents::gone(held);
