@@ -1,0 +1,42 @@
+{
+  "name": "Axolotl",
+  "strength": 93,
+  "light": {
+    "background": "#E0F6EF",
+    "foreground": "#15383F",
+    "accent": "#A33961",
+    "cta": "#A33961",
+    "needsYou": "#A33961",
+    "finished": "#406341",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0A232D",
+    "foreground": "#E3F9F5",
+    "accent": "#FFAACE",
+    "cta": "#FFAACE",
+    "needsYou": "#FFAACE",
+    "finished": "#A6DE9F",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

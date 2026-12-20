@@ -1,0 +1,42 @@
+{
+  "name": "Deco City",
+  "strength": 89,
+  "light": {
+    "background": "#FBF4E0",
+    "foreground": "#163B30",
+    "accent": "#126146",
+    "cta": "#126146",
+    "needsYou": "#A63725",
+    "finished": "#226252",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#021B16",
+    "foreground": "#FFE8B4",
+    "accent": "#ECC269",
+    "cta": "#ECC269",
+    "needsYou": "#FFAC65",
+    "finished": "#91DAC2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

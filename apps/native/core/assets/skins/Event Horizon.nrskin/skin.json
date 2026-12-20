@@ -1,0 +1,42 @@
+{
+  "name": "Event Horizon",
+  "strength": 94,
+  "light": {
+    "background": "#F8F1E6",
+    "foreground": "#271A12",
+    "accent": "#874109",
+    "cta": "#874109",
+    "needsYou": "#A63725",
+    "finished": "#00636D",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0E0C0E",
+    "foreground": "#F8E6CD",
+    "accent": "#FFBD6B",
+    "cta": "#FFBD6B",
+    "needsYou": "#FFAC65",
+    "finished": "#60EED8",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

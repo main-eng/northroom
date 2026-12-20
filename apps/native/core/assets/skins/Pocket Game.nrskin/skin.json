@@ -1,0 +1,42 @@
+{
+  "name": "Pocket Game",
+  "strength": 92,
+  "light": {
+    "background": "#F3F0FF",
+    "foreground": "#282149",
+    "accent": "#6041AE",
+    "cta": "#6041AE",
+    "needsYou": "#A63725",
+    "finished": "#146153",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#190F37",
+    "foreground": "#F1E8FF",
+    "accent": "#FF9DCD",
+    "cta": "#FF9DCD",
+    "needsYou": "#FFAC65",
+    "finished": "#B2E688",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/PressStart2P.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

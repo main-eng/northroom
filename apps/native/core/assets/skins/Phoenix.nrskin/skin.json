@@ -1,0 +1,42 @@
+{
+  "name": "Phoenix",
+  "strength": 92,
+  "light": {
+    "background": "#FFF3D9",
+    "foreground": "#391F18",
+    "accent": "#A12B10",
+    "cta": "#A12B10",
+    "needsYou": "#A12B10",
+    "finished": "#1E5842",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#170E0E",
+    "foreground": "#FFECD7",
+    "accent": "#FFA83D",
+    "cta": "#FFA83D",
+    "needsYou": "#FFA83D",
+    "finished": "#8FD9BD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

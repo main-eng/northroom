@@ -1,0 +1,42 @@
+{
+  "name": "Sunken Palace",
+  "strength": 90,
+  "light": {
+    "background": "#ECFBFB",
+    "foreground": "#132F4B",
+    "accent": "#8C406A",
+    "cta": "#8C406A",
+    "needsYou": "#A63725",
+    "finished": "#095F64",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#081A36",
+    "foreground": "#E2F7FF",
+    "accent": "#FFADF1",
+    "cta": "#FFADF1",
+    "needsYou": "#FFAC65",
+    "finished": "#77DECD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

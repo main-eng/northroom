@@ -1,0 +1,42 @@
+{
+  "name": "Tidecaller",
+  "strength": 93,
+  "light": {
+    "background": "#E3F7F9",
+    "foreground": "#132B41",
+    "accent": "#036679",
+    "cta": "#036679",
+    "needsYou": "#A63725",
+    "finished": "#095F64",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#081929",
+    "foreground": "#EBFBFF",
+    "accent": "#56EFDC",
+    "cta": "#56EFDC",
+    "needsYou": "#FFAC65",
+    "finished": "#77DECD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

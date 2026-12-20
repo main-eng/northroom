@@ -61,6 +61,15 @@ pub struct Placed {
     pub page_line: bool,
 }
 
+fn page_width(width: f64) -> f64 {
+    (width - 2.0 * PAGE_SIDE).clamp(PAGE_MIN, PAGE_MAX)
+}
+
+/// How much width a control in an unlabelled row can use in a window this wide.
+pub fn row_width(width: f64) -> f64 {
+    page_width(width) - 2.0 * INSET
+}
+
 /// Lays out `page` in a `width` by `height` settings window, with control sizes in
 /// `Page::controls` order.
 pub fn window(
@@ -71,7 +80,7 @@ pub fn window(
     measure: &mut Measure,
 ) -> Window {
     let column = Rect::new(0.0, 0.0, width, height);
-    let content = (width - 2.0 * PAGE_SIDE).clamp(PAGE_MIN, PAGE_MAX);
+    let content = page_width(width);
     let page = lay_out(page, content, sizes, measure);
     Window {
         column,

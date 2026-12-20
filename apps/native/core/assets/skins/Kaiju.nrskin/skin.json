@@ -1,0 +1,42 @@
+{
+  "name": "Kaiju",
+  "strength": 92,
+  "light": {
+    "background": "#F8EACD",
+    "foreground": "#162E39",
+    "accent": "#9B2E1F",
+    "cta": "#9B2E1F",
+    "needsYou": "#9B2E1F",
+    "finished": "#165C56",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#091E29",
+    "foreground": "#EDECE0",
+    "accent": "#FF774D",
+    "cta": "#FF774D",
+    "needsYou": "#FF774D",
+    "finished": "#86EAD5",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Bangers.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

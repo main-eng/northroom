@@ -1,0 +1,42 @@
+{
+  "name": "Orbitals",
+  "strength": 89,
+  "light": {
+    "background": "#FAF4E7",
+    "foreground": "#2B2222",
+    "accent": "#994338",
+    "cta": "#994338",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#171819",
+    "foreground": "#FFF0DA",
+    "accent": "#F09160",
+    "cta": "#F09160",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

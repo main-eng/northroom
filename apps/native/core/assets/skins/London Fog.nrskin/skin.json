@@ -1,0 +1,42 @@
+{
+  "name": "London Fog",
+  "strength": 94,
+  "light": {
+    "background": "#F4EFE8",
+    "foreground": "#1C302F",
+    "accent": "#A01F20",
+    "cta": "#A01F20",
+    "needsYou": "#A01F20",
+    "finished": "#005F4B",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0E2226",
+    "foreground": "#FFEBC8",
+    "accent": "#FF786D",
+    "cta": "#FF786D",
+    "needsYou": "#FF786D",
+    "finished": "#92E6CE",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

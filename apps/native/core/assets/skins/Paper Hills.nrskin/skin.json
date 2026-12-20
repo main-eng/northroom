@@ -1,0 +1,42 @@
+{
+  "name": "Paper Hills",
+  "strength": 86,
+  "light": {
+    "background": "#FBF2E9",
+    "foreground": "#4C2D2B",
+    "accent": "#A24130",
+    "cta": "#A24130",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#1C1729",
+    "foreground": "#F7DFCF",
+    "accent": "#F59B7C",
+    "cta": "#F59B7C",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

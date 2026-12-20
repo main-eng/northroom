@@ -1,0 +1,42 @@
+{
+  "name": "Ronin",
+  "strength": 92,
+  "light": {
+    "background": "#F8EDD9",
+    "foreground": "#302823",
+    "accent": "#A12C22",
+    "cta": "#A12C22",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#15171D",
+    "foreground": "#FBEFDD",
+    "accent": "#FF8466",
+    "cta": "#FF8466",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Wicket",
+  "strength": 92,
+  "light": {
+    "background": "#F6F4DE",
+    "foreground": "#193B2F",
+    "accent": "#902837",
+    "cta": "#902837",
+    "needsYou": "#A63725",
+    "finished": "#26653E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101F22",
+    "foreground": "#F3F2E1",
+    "accent": "#E8BE5E",
+    "cta": "#E8BE5E",
+    "needsYou": "#FFAC65",
+    "finished": "#9CE7A0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Ink Peaks",
+  "strength": 82,
+  "light": {
+    "background": "#F7F3EC",
+    "foreground": "#282B2F",
+    "accent": "#785331",
+    "cta": "#785331",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#1C242C",
+    "foreground": "#E8ECEE",
+    "accent": "#DAC094",
+    "cta": "#DAC094",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

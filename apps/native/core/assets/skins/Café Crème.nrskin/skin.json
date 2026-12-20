@@ -1,0 +1,42 @@
+{
+  "name": "Café Crème",
+  "strength": 90,
+  "light": {
+    "background": "#FDECE7",
+    "foreground": "#401F29",
+    "accent": "#9B3349",
+    "cta": "#9B3349",
+    "needsYou": "#9B3349",
+    "finished": "#406341",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#2B1828",
+    "foreground": "#FFE7DA",
+    "accent": "#F6B296",
+    "cta": "#F6B296",
+    "needsYou": "#F6B296",
+    "finished": "#A6DE9F",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

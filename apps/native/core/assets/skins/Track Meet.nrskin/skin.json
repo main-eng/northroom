@@ -1,0 +1,42 @@
+{
+  "name": "Track Meet",
+  "strength": 92,
+  "light": {
+    "background": "#E7F0FF",
+    "foreground": "#172744",
+    "accent": "#163FC5",
+    "cta": "#163FC5",
+    "needsYou": "#A63725",
+    "finished": "#145C5D",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101731",
+    "foreground": "#E6F0FF",
+    "accent": "#82B0FF",
+    "cta": "#82B0FF",
+    "needsYou": "#FFAC65",
+    "finished": "#83DACC",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

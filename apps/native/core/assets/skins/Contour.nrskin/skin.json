@@ -1,0 +1,42 @@
+{
+  "name": "Contour",
+  "strength": 85,
+  "light": {
+    "background": "#F1F5EC",
+    "foreground": "#1B3A35",
+    "accent": "#1C645D",
+    "cta": "#1C645D",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#08211E",
+    "foreground": "#D9F0DE",
+    "accent": "#7FDAC6",
+    "cta": "#7FDAC6",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

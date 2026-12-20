@@ -1,0 +1,42 @@
+{
+  "name": "Hummingbird",
+  "strength": 91,
+  "light": {
+    "background": "#FFF6E1",
+    "foreground": "#193125",
+    "accent": "#00655E",
+    "cta": "#00655E",
+    "needsYou": "#A63725",
+    "finished": "#116059",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#08212A",
+    "foreground": "#F9F5D5",
+    "accent": "#FF8E7A",
+    "cta": "#FF8E7A",
+    "needsYou": "#FFAC65",
+    "finished": "#81DCC3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

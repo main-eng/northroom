@@ -1,0 +1,42 @@
+{
+  "name": "Glasshouse",
+  "strength": 89,
+  "light": {
+    "background": "#F3F6E5",
+    "foreground": "#162E1D",
+    "accent": "#286038",
+    "cta": "#286038",
+    "needsYou": "#A63725",
+    "finished": "#3D682E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0D1C19",
+    "foreground": "#E8EFD3",
+    "accent": "#EBCC7C",
+    "cta": "#EBCC7C",
+    "needsYou": "#FFAC65",
+    "finished": "#A7D189",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

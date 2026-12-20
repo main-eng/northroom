@@ -1,0 +1,42 @@
+{
+  "name": "Rooftop Watch",
+  "strength": 94,
+  "light": {
+    "background": "#F1F4F6",
+    "foreground": "#1D293B",
+    "accent": "#BC370F",
+    "cta": "#BC370F",
+    "needsYou": "#BC370F",
+    "finished": "#0E5D4F",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0D182B",
+    "foreground": "#EDF3F9",
+    "accent": "#FF905A",
+    "cta": "#FF905A",
+    "needsYou": "#FF905A",
+    "finished": "#83E3C3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,7 +1,7 @@
 //! Appearance settings: whether the light or dark theme applies, and each theme's colours and
 //! contrast, edited independently. Saved in the settings file and fed to the theme kernel.
 
-use crate::settings::page::{Control, Page, Row, Section, SkinTile};
+use crate::settings::page::{Control, Page, Row, Section, SkinPicture, SkinTile};
 use crate::skin::{self, picture::Palette, Skin};
 use crate::strings::{self, key, Key};
 use crate::theme::{
@@ -40,213 +40,9 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
     ("pink", key::APPEARANCE_ACCENT_PINK, Some("#D64B97")),
 ];
 
-/// A preset's values for one mode: background, foreground, accent, contrast.
-type PresetColors = (&'static str, &'static str, &'static str, f64);
+mod presets;
+pub use presets::PRESETS;
 
-/// Presets in dropdown order: id, name key, light values, dark values. Those after Terminal
-/// are the published palettes of the themes they are named for.
-pub const PRESETS: [(&str, Key, PresetColors, PresetColors); 15] = [
-    (
-        "northroom",
-        key::APPEARANCE_PRESET_NORTHROOM,
-        ("#FAFAFB", "#111113", "#111113", 50.0),
-        ("#111111", "#EEEEF0", "#EEEEF0", 50.0),
-    ),
-    (
-        "terminal",
-        key::APPEARANCE_PRESET_TERMINAL,
-        ("#F1F9F3", "#101911", "#30A054", 50.0),
-        ("#0B110D", "#DFECE1", "#30A054", 50.0),
-    ),
-    (
-        "nord",
-        key::APPEARANCE_PRESET_NORD,
-        ("#ECEFF4", "#2E3440", "#5E81AC", 50.0),
-        ("#2E3440", "#D8DEE9", "#88C0D0", 50.0),
-    ),
-    (
-        "rose-pine",
-        key::APPEARANCE_PRESET_ROSE_PINE,
-        ("#FAF4ED", "#575279", "#907AA9", 50.0),
-        ("#191724", "#E0DEF4", "#C4A7E7", 50.0),
-    ),
-    (
-        "gruvbox",
-        key::APPEARANCE_PRESET_GRUVBOX,
-        ("#FBF1C7", "#3C3836", "#D65D0E", 50.0),
-        ("#282828", "#EBDBB2", "#FE8019", 50.0),
-    ),
-    (
-        "solarized",
-        key::APPEARANCE_PRESET_SOLARIZED,
-        ("#FDF6E3", "#586E75", "#268BD2", 50.0),
-        ("#002B36", "#93A1A1", "#268BD2", 50.0),
-    ),
-    (
-        "github",
-        key::APPEARANCE_PRESET_GITHUB,
-        ("#FFFFFF", "#1F2328", "#0969DA", 50.0),
-        ("#0D1117", "#F0F6FC", "#1F6FEB", 50.0),
-    ),
-    (
-        "one-dark-pro",
-        key::APPEARANCE_PRESET_ONE_DARK_PRO,
-        ("#FAFAFB", "#111113", "#4D78CC", 50.0),
-        ("#282C34", "#ABB2BF", "#4D78CC", 50.0),
-    ),
-    (
-        "dracula",
-        key::APPEARANCE_PRESET_DRACULA,
-        ("#FFFBEB", "#1F1F1F", "#644AC9", 50.0),
-        ("#282A36", "#F8F8F2", "#BD93F9", 50.0),
-    ),
-    (
-        "ayu",
-        key::APPEARANCE_PRESET_AYU,
-        ("#FCFCFC", "#5C6166", "#F29718", 50.0),
-        ("#10141C", "#BFBDB6", "#E6B450", 50.0),
-    ),
-    (
-        "night-owl",
-        key::APPEARANCE_PRESET_NIGHT_OWL,
-        ("#FBFBFB", "#403F53", "#2AA298", 50.0),
-        ("#011627", "#D6DEEB", "#7E57C2", 50.0),
-    ),
-    (
-        "tokyo-night",
-        key::APPEARANCE_PRESET_TOKYO_NIGHT,
-        ("#E6E7ED", "#343B59", "#2959AA", 50.0),
-        ("#1A1B26", "#A9B1D6", "#3D59A1", 50.0),
-    ),
-    (
-        "synthwave-84",
-        key::APPEARANCE_PRESET_SYNTHWAVE_84,
-        ("#FAFAFB", "#111113", "#F97E72", 50.0),
-        ("#262335", "#FFFFFF", "#F97E72", 50.0),
-    ),
-    (
-        "cobalt2",
-        key::APPEARANCE_PRESET_COBALT2,
-        ("#FAFAFB", "#111113", "#FFC600", 50.0),
-        ("#193549", "#FFFFFF", "#FFC600", 50.0),
-    ),
-    (
-        "catppuccin",
-        key::APPEARANCE_PRESET_CATPPUCCIN,
-        ("#EFF1F5", "#4C4F69", "#8839EF", 50.0),
-        ("#1E1E2E", "#CDD6F4", "#CBA6F7", 50.0),
-    ),
-];
-
-/// The sixteen named terminal colours of a theme: xterm's, `#RRGGBB` each in the ANSI order.
-type AnsiColors = [&'static str; 16];
-
-/// The terminal's colours each preset's makers publish for it, for its light and dark themes, in
-/// the presets' order: `None` keeps xterm's (Northroom and Terminal) and `Some(&[])` derives them
-/// from the theme (Nord, and the developer themes that publish no light theme or no full terminal
-/// palette). From Nord's and Rosé Pine's Alacritty themes, Solarized's README and Gruvbox's Vim
-/// colours; the developer themes' from their VS Code themes' `terminal.ansi*` colours (GitHub's
-/// v6.7.0 package, One Dark Pro, Dracula and its light Alucard from the Cursor port, Ayu, Night
-/// Owl, Tokyo Night, Cobalt2, Catppuccin's v3.19.0 package; all MIT).
-pub const PRESET_TERMINALS: [(PresetTerminal, PresetTerminal); 15] = [
-    (None, None),
-    (None, None),
-    (Some(&[]), Some(&NORD)),
-    (Some(&ROSE_PINE_DAWN), Some(&ROSE_PINE)),
-    (Some(&GRUVBOX_LIGHT), Some(&GRUVBOX_DARK)),
-    (Some(&SOLARIZED), Some(&SOLARIZED)),
-    (Some(&GITHUB_LIGHT), Some(&GITHUB_DARK)),
-    (Some(&[]), Some(&ONE_DARK_PRO)),
-    (Some(&ALUCARD), Some(&DRACULA)),
-    (Some(&AYU_LIGHT), Some(&AYU_DARK)),
-    (Some(&NIGHT_OWL_LIGHT), Some(&NIGHT_OWL)),
-    (Some(&TOKYO_NIGHT_LIGHT), Some(&TOKYO_NIGHT)),
-    (Some(&[]), Some(&[])),
-    (Some(&[]), Some(&COBALT2)),
-    (Some(&CATPPUCCIN_LATTE), Some(&CATPPUCCIN_MOCHA)),
-];
-const NORD: AnsiColors = [
-    "#3B4252", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#88C0D0", "#E5E9F0",
-    "#4C566A", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#8FBCBB", "#ECEFF4",
-];
-const ROSE_PINE: AnsiColors = [
-    "#26233A", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
-    "#6E6A86", "#EB6F92", "#31748F", "#F6C177", "#9CCFD8", "#C4A7E7", "#EBBCBA", "#E0DEF4",
-];
-const ROSE_PINE_DAWN: AnsiColors = [
-    "#F2E9E1", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
-    "#9893A5", "#B4637A", "#286983", "#EA9D34", "#56949F", "#907AA9", "#D7827E", "#575279",
-];
-const GRUVBOX_DARK: AnsiColors = [
-    "#282828", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#A89984",
-    "#928374", "#FB4934", "#B8BB26", "#FABD2F", "#83A598", "#D3869B", "#8EC07C", "#EBDBB2",
-];
-const GRUVBOX_LIGHT: AnsiColors = [
-    "#FBF1C7", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#7C6F64",
-    "#928374", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#3C3836",
-];
-const GITHUB_LIGHT: AnsiColors = [
-    "#1F2328", "#CF222E", "#116329", "#4D2D00", "#0969DA", "#8250DF", "#1B7C83", "#59636E",
-    "#393F46", "#A40E26", "#1A7F37", "#633C01", "#218BFF", "#A475F9", "#3192AA", "#818B98",
-];
-const GITHUB_DARK: AnsiColors = [
-    "#656C76", "#FF7B72", "#3FB950", "#D29922", "#58A6FF", "#BE8FFF", "#39C5CF", "#D1D7E0",
-    "#9198A1", "#FFA198", "#56D364", "#E3B341", "#79C0FF", "#D2A8FF", "#56D4DD", "#F0F6FC",
-];
-const ONE_DARK_PRO: AnsiColors = [
-    "#3F4451", "#E05561", "#8CC265", "#D18F52", "#4AA5F0", "#C162DE", "#42B3C2", "#D7DAE0",
-    "#4F5666", "#FF616E", "#A5E075", "#F0A45D", "#4DC4FF", "#DE73FF", "#4CD1E0", "#E6E6E6",
-];
-const ALUCARD: AnsiColors = [
-    "#FFFBEB", "#CB3A2A", "#14710A", "#846E15", "#644AC9", "#A3144D", "#036A96", "#1F1F1F",
-    "#6C664B", "#D74C3D", "#198D0C", "#9E841A", "#7862D0", "#BF185A", "#047FB4", "#2C2B31",
-];
-const DRACULA: AnsiColors = [
-    "#21222C", "#FF5555", "#50FA7B", "#F1FA8C", "#BD93F9", "#FF79C6", "#8BE9FD", "#F8F8F2",
-    "#6272A4", "#FF6E6E", "#69FF94", "#FFFFA5", "#D6ACFF", "#FF92DF", "#A4FFFF", "#FFFFFF",
-];
-const AYU_LIGHT: AnsiColors = [
-    "#000000", "#F06B6C", "#6CBF43", "#E7A100", "#21A1E2", "#A176CB", "#4ABC96", "#C7C7C7",
-    "#686868", "#F07171", "#86B300", "#EBA400", "#22A4E6", "#A37ACC", "#4CBF99", "#D1D1D1",
-];
-const AYU_DARK: AnsiColors = [
-    "#1B1F29", "#F06B73", "#70BF56", "#FDB04C", "#4FBFFF", "#D0A1FF", "#93E2C8", "#C7C7C7",
-    "#686868", "#F07178", "#AAD94C", "#FFB454", "#59C2FF", "#D2A6FF", "#95E6CB", "#FFFFFF",
-];
-const NIGHT_OWL_LIGHT: AnsiColors = [
-    "#403F53", "#DE3D3B", "#08916A", "#E0AF02", "#288ED7", "#D6438A", "#2AA298", "#93A1A1",
-    "#403F53", "#DE3D3B", "#08916A", "#DAAA01", "#288ED7", "#D6438A", "#2AA298", "#93A1A1",
-];
-const NIGHT_OWL: AnsiColors = [
-    "#011627", "#EF5350", "#22DA6E", "#C5E478", "#82AAFF", "#C792EA", "#21C7A8", "#FFFFFF",
-    "#575656", "#EF5350", "#22DA6E", "#FFEB95", "#82AAFF", "#C792EA", "#7FDBCA", "#FFFFFF",
-];
-const TOKYO_NIGHT_LIGHT: AnsiColors = [
-    "#343B58", "#8C4351", "#33635C", "#8F5E15", "#2959AA", "#7B43BA", "#006C86", "#707280",
-    "#343B58", "#8C4351", "#33635C", "#8F5E15", "#2959AA", "#7B43BA", "#006C86", "#707280",
-];
-const TOKYO_NIGHT: AnsiColors = [
-    "#363B54", "#F7768E", "#73DACA", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#787C99",
-    "#363B54", "#F7768E", "#73DACA", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#ACB0D0",
-];
-const COBALT2: AnsiColors = [
-    "#000000", "#FF628C", "#3AD900", "#FFC600", "#0088FF", "#FB94FF", "#80FCFF", "#FFFFFF",
-    "#0050A4", "#FF628C", "#3AD900", "#FFC600", "#0088FF", "#FB94FF", "#80FCFF", "#FFFFFF",
-];
-const CATPPUCCIN_LATTE: AnsiColors = [
-    "#5C5F77", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#ACB0BE",
-    "#6C6F85", "#DE293E", "#49AF3D", "#EEA02D", "#456EFF", "#FE85D8", "#2D9FA8", "#BCC0CC",
-];
-const CATPPUCCIN_MOCHA: AnsiColors = [
-    "#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#A6ADC8",
-    "#585B70", "#F37799", "#89D88B", "#EBD391", "#74A8FC", "#F2AEDE", "#6BD7CA", "#BAC2DE",
-];
-const SOLARIZED: AnsiColors = [
-    "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
-    "#002B36", "#CB4B16", "#586E75", "#657B83", "#839496", "#6C71C4", "#93A1A1", "#FDF6E3",
-];
-/// One theme's entry in `PRESET_TERMINALS`.
-pub type PresetTerminal = Option<&'static [&'static str]>;
 /// A theme's `terminal` that derives its colours from the theme's own.
 pub const THEME_TERMINAL: &str = "theme";
 
@@ -335,28 +131,26 @@ impl ThemeChoice {
     /// Applies a preset's colours and name. Every shipped preset uses a monochrome call to
     /// action in its text colour, and the state colours its theme gives.
     pub fn apply_preset(&mut self, preset: &str, mode: Mode) -> bool {
-        let Some(index) = PRESETS.iter().position(|(id, ..)| *id == preset) else {
+        let Some(preset) = PRESETS.iter().find(|each| each.id == preset) else {
             return false;
         };
-        let (id, _, light, dark) = PRESETS[index];
-        let terminal = match mode {
-            Mode::Light => PRESET_TERMINALS[index].0,
-            Mode::Dark => PRESET_TERMINALS[index].1,
+        let (colors, terminal) = match mode {
+            Mode::Light => (preset.light, preset.terminal.0),
+            Mode::Dark => (preset.dark, preset.terminal.1),
         };
         self.terminal = match terminal {
             None => Vec::new(),
             Some([]) => vec![THEME_TERMINAL.to_owned()],
             Some(named) => named.iter().map(|hex| (*hex).to_owned()).collect(),
         };
-        let (background, foreground, accent, contrast) =
-            if mode == Mode::Light { light } else { dark };
+        let (background, foreground, accent, contrast) = colors;
         self.background = background.to_owned();
         self.foreground = foreground.to_owned();
         self.accent_color = accent.to_owned();
         self.cta_color = foreground.to_owned();
         self.contrast = contrast;
         self.set_status(&Status::default());
-        self.preset = id.to_owned();
+        self.preset = preset.id.to_owned();
         self.accent_preset = accent_for_color(accent, foreground).to_owned();
         true
     }
@@ -682,13 +476,17 @@ impl Settings {
 
     /// The skin `id` when it is a folder: one the app ships with a picture (`skin::shipped`), or
     /// the person's own.
-    fn folder_skin_of(&self, id: &str) -> Option<Skin> {
+    pub(crate) fn folder_skin_of(&self, id: &str) -> Option<Skin> {
         if id.is_empty() || skin::is_shipped(id) {
             return None;
         }
         let folder = self.skins_folder()?;
         if skin::shipped::is_shipped(id) {
             return skin::shipped::skin(&folder, id);
+        }
+        // A personal id is a single folder name, just as it appears in the gallery.
+        if Path::new(id).file_name()?.to_str()? != id {
+            return None;
         }
         skin::read(&folder.join(id))
     }
@@ -792,13 +590,34 @@ fn is_on(sounds: &bool) -> bool {
 }
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
-const ACCENT_SELECT_WIDTH: f64 = 128.0;
+const ACCENT_SELECT_WIDTH: f64 = 144.0;
 /// Options of the theme control, in order.
 const CHOICES: [(Choice, Key); 3] = [
     (Choice::Light, key::ACCOUNT_THEME_LIGHT),
     (Choice::Dark, key::ACCOUNT_THEME_DARK),
     (Choice::System, key::ACCOUNT_THEME_SYSTEM),
 ];
+
+/// A personal skin can borrow any illustrated theme's style. Keep the same collection
+/// order as the gallery and mark the chosen style at both levels of the menu.
+pub(crate) fn group_styles(menu: &mut crate::menus::Menu, language: &str) {
+    use crate::menus::{Check, Entry, Menu};
+    let options = std::mem::take(&mut menu.entries);
+    let group = |entry: &Entry| skin::shipped::collection(&entry.id);
+    for styles in options.chunk_by(|a, b| group(a) == group(b)) {
+        let Some(key) = group(&styles[0]) else {
+            // None, or a style the app no longer ships.
+            menu.entries.extend_from_slice(styles);
+            continue;
+        };
+        let title = strings::text(language, key);
+        let mut collection = Entry::submenu(title, Menu::new(title, styles.to_vec()));
+        if styles.iter().any(|entry| entry.check == Check::On) {
+            collection.check = Check::On;
+        }
+        menu.entries.push(collection);
+    }
+}
 
 /// Whether `value` is a valid theme colour: `#` and six hex digits.
 fn well_formed(value: &str) -> bool {
@@ -815,7 +634,7 @@ impl Settings {
         let mut theme = Section::new(say(key::ACCOUNT_THEME_LABEL));
         let shown = self.shown_choice();
         theme.rows.push(
-            Row::new(say(key::ACCOUNT_THEME_LABEL)).with(Control::Theme {
+            Row::new(say(key::APPEARANCE_DISPLAY_MODE)).with(Control::Theme {
                 action: THEME_ACTION.to_owned(),
                 labels: CHOICES
                     .iter()
@@ -827,10 +646,17 @@ impl Settings {
                     .expect("every choice is offered"),
             }),
         );
+        // The gallery already has the active skin's description. Reuse it for the other
+        // controls as well, without unpacking it again on every settings refresh.
+        let mut skins = skin::list(self.skins_folder().as_deref(), language);
+        skins.sort_by_key(|each| !skin::shipped::is_shipped(&each.id));
+        let selected = skins
+            .iter()
+            .find(|each| each.id == self.skin && each.folder.is_some());
         theme
             .rows
-            .push(Row::new("").with(self.skins_control(language)));
-        if let Some(chosen) = self.folder_skin().filter(Skin::has_picture) {
+            .push(Row::new("").with(self.skins_control(language, &skins)));
+        if let Some(chosen) = selected.filter(|chosen| chosen.has_picture()) {
             theme.rows.push(
                 Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
                     action: PICTURE_ACTION.to_owned(),
@@ -838,17 +664,17 @@ impl Settings {
                 }),
             );
         }
-        if let Some(chosen) = self.own_skin() {
+        if let Some(chosen) = selected.filter(|chosen| !skin::shipped::is_shipped(&chosen.id)) {
             theme.rows.push(
-                Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(&chosen, language)),
+                Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(chosen, language)),
             );
         }
-        if self.folder_skin().is_some_and(|chosen| chosen.has_sounds()) {
+        if selected.is_some_and(Skin::has_sounds) {
             theme
                 .rows
                 .push(Row::new(say(key::APPEARANCE_SOUNDS)).with(self.sounds_control(language)));
         }
-        let words = match skin::fonts::standing(self.folder_skin().as_ref()) {
+        let words = match skin::fonts::standing(selected) {
             skin::fonts::Standing::InUse => None,
             skin::fonts::Standing::NextStart => Some(key::APPEARANCE_FONTS_NEXT_START),
             skin::fonts::Standing::Refused => Some(key::APPEARANCE_FONTS_REFUSED),
@@ -860,11 +686,13 @@ impl Settings {
         }
         page.sections.push(theme);
         page.sections.push(self.mode_section(
+            selected,
             Mode::Light,
             say(key::APPEARANCE_LIGHT_THEME),
             language,
         ));
         page.sections.push(self.mode_section(
+            selected,
             Mode::Dark,
             say(key::APPEARANCE_DARK_THEME),
             language,
@@ -876,7 +704,13 @@ impl Settings {
     /// one, with the colour each stands for, beside the colour itself), the call to action,
     /// the background, the text and the contrast. A theme that is none of the named presets
     /// or accents shows the custom choice, listed last.
-    fn mode_section(&self, mode: Mode, label: &str, language: &str) -> Section {
+    fn mode_section(
+        &self,
+        selected: Option<&Skin>,
+        mode: Mode,
+        label: &str,
+        language: &str,
+    ) -> Section {
         let say = |key: Key| strings::text(language, key);
         let theme = self.theme_of(mode);
         let action = |field: &str| {
@@ -897,17 +731,17 @@ impl Settings {
 
         let mut presets: Vec<_> = PRESETS
             .iter()
-            .map(|(id, name, ..)| crate::settings::page::Choice {
-                id: (*id).to_owned(),
-                name: say(*name).to_owned(),
+            .map(|preset| crate::settings::page::Choice {
+                id: preset.id.to_owned(),
+                name: say(preset.name).to_owned(),
                 swatch: None,
             })
             .collect();
-        // A theme a skin of the person's coloured lists that skin, by its name.
-        if let Some(own) = self.folder_skin().filter(|own| own.id == theme.preset) {
+        // A mode using a skin's palette names that skin in the preset menu.
+        if let Some(own) = selected.filter(|own| own.id == theme.preset) {
             presets.push(crate::settings::page::Choice {
-                id: own.id,
-                name: own.name,
+                id: own.id.clone(),
+                name: own.name.clone(),
                 swatch: None,
             });
         }
@@ -962,13 +796,12 @@ impl Settings {
     }
 
     /// Every skin as a tile in the colours it gives the theme shown, the one in use ringed.
-    fn skins_control(&self, language: &str) -> Control {
+    fn skins_control(&self, language: &str, skins: &[Skin]) -> Control {
         let mode = if self.showing_dark {
             Mode::Dark
         } else {
             Mode::Light
         };
-        let skins = skin::list(self.skins_folder().as_deref(), language);
         let in_use = match self.skin.as_str() {
             "" => self.theme_of(mode).preset.as_str(),
             chosen => chosen,
@@ -976,7 +809,10 @@ impl Settings {
         Control::Skins {
             action: SKIN_ACTION.to_owned(),
             selected: skins.iter().position(|each| each.id == in_use),
-            tiles: skins.iter().map(|each| tile(each, mode)).collect(),
+            tiles: skins
+                .iter()
+                .map(|each| tile(each, mode, language))
+                .collect(),
             add: strings::text(language, key::APPEARANCE_SKIN_FROM_PICTURE).to_owned(),
         }
     }
@@ -1089,9 +925,10 @@ impl Settings {
 
     /// The sound the skin in use plays at `moment`, when the person lets sounds play.
     pub fn sound(&self, moment: skin::Moment) -> Option<PathBuf> {
-        self.folder_skin()
-            .filter(|_| self.sounds)
-            .and_then(|chosen| chosen.sound(moment))
+        if !self.sounds {
+            return None;
+        }
+        self.folder_skin()?.sound(moment)
     }
 
     /// Chooses the theme at the index `value` names, as `CHOICES` lists them.
@@ -1155,7 +992,23 @@ impl Settings {
 }
 
 /// `each` as its tile shows it in `mode`: the colours its theme derives, over its picture.
-fn tile(each: &Skin, mode: Mode) -> SkinTile {
+fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
+    if let Some(group) = skin::shipped::collection(&each.id) {
+        // Both modes of a bundled skin name their own colours. Only the backdrop and
+        // outline show while the picture loads. No terminal miniature is needed.
+        let colors = each.colors(mode);
+        return SkinTile {
+            collection: strings::text(language, group),
+            id: each.id.clone(),
+            name: each.name.clone(),
+            background: colors.background.clone(),
+            foreground: colors.foreground.clone(),
+            accent: colors.accent.clone(),
+            needs_you: colors.needs_you.clone(),
+            terminal: Default::default(),
+            picture: Some(SkinPicture::Bundled(mode)),
+        };
+    }
     let mut theme = ThemeChoice::shipped(mode);
     if each.folder.is_none() {
         theme.apply_preset(&each.id, mode);
@@ -1177,16 +1030,32 @@ fn tile(each: &Skin, mode: Mode) -> SkinTile {
             },
         )
     };
+    let picture = each.picture(mode);
+    let terminal = derived
+        .as_ref()
+        .filter(|_| picture.is_none())
+        .map(crate::terminal::Palette::from_theme);
+    let group = if each.folder.is_none() {
+        key::APPEARANCE_COLLECTION_COLORS
+    } else {
+        key::APPEARANCE_COLLECTION_YOURS
+    };
     SkinTile {
+        collection: strings::text(language, group),
         id: each.id.clone(),
         name: each.name.clone(),
         background: hex(|t| t.background, &theme.background),
         foreground: hex(|t| t.foreground, &theme.foreground),
         accent: hex(|t| t.primary, &theme.accent_color),
         needs_you: hex(|t| t.statuses.needs_you, &theme.foreground),
-        picture: each
-            .picture(mode)
-            .map(|path| path.to_string_lossy().into_owned()),
+        terminal: [2, 3, 4, 5].map(|index| {
+            let ink = crate::terminal::cells::Colour::Indexed(index);
+            terminal
+                .and_then(|palette| palette.text_on_ground(ink, false))
+                .map(|c| format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b))
+                .unwrap_or_else(|| theme.foreground.clone())
+        }),
+        picture: picture.map(|path| SkinPicture::File(path.to_string_lossy().into_owned())),
     }
 }
 
@@ -1507,22 +1376,62 @@ mod tests {
 
     #[test]
     fn the_developer_themes_bring_their_makers_colours_and_terminal_palettes() {
-        let index = |id: &str| PRESETS.iter().position(|(each, ..)| *each == id).expect(id);
+        let index = |id: &str| PRESETS.iter().position(|each| each.id == id).expect(id);
         let dracula = index("dracula");
-        assert_eq!(PRESETS[dracula].3, ("#282A36", "#F8F8F2", "#BD93F9", 50.0));
-        let (light, dark) = PRESET_TERMINALS[dracula];
+        assert_eq!(
+            PRESETS[dracula].dark,
+            ("#282A36", "#F8F8F2", "#BD93F9", 50.0)
+        );
+        let (light, dark) = PRESETS[dracula].terminal;
         assert_eq!(dark.expect("Dracula's")[1], "#FF5555");
         assert_eq!(light.expect("Alucard's").len(), 16);
         // A theme with no light one of its own, or no whole palette, derives what it lacks.
         let synthwave = index("synthwave-84");
-        assert_eq!(PRESET_TERMINALS[synthwave], (Some(&[][..]), Some(&[][..])));
+        assert_eq!(PRESETS[synthwave].terminal, (Some(&[][..]), Some(&[][..])));
         assert!(
-            PRESETS.iter().all(|(id, ..)| *id != "shades-of-purple"),
+            PRESETS.iter().all(|preset| preset.id != "shades-of-purple"),
             "its licence"
         );
         let mut settings = Settings::default();
         assert!(settings.act("appearance.dark.preset", "catppuccin"));
         assert_eq!(settings.dark.background, "#1E1E2E");
+    }
+
+    #[test]
+    fn borrowed_styles_keep_gallery_order_and_a_tick_at_both_levels() {
+        use crate::menus::{Check, Entry, Menu};
+        let plain = Entry::item("", "None");
+        let mut entries = vec![plain.clone()];
+        for id in skin::shipped::ids() {
+            let mut child = Entry::item(id, skin::shipped::name(id).expect("theme"));
+            if id == "koi-pond" {
+                child.check = Check::On;
+            }
+            entries.push(child);
+        }
+        let mut menu = Menu::new("", entries);
+        group_styles(&mut menu, "en");
+        assert_eq!(menu.entries[0], plain);
+        let nature = &menu.entries[1];
+        assert_eq!(nature.title, "Nature");
+        assert_eq!(nature.check, Check::On);
+        assert!(menu.entries[2..].iter().all(|e| e.check == Check::Off));
+        let children: Vec<_> = menu
+            .entries
+            .iter()
+            .filter_map(|e| e.submenu.as_ref())
+            .flat_map(|m| &m.entries)
+            .collect();
+        assert!(children
+            .iter()
+            .map(|e| e.id.as_str())
+            .eq(skin::shipped::ids()));
+        let active: Vec<_> = children
+            .iter()
+            .filter(|e| e.check == Check::On)
+            .map(|e| e.title.as_str())
+            .collect();
+        assert_eq!(active, ["Koi Pond"]);
     }
 
     #[test]
@@ -1650,7 +1559,7 @@ mod tests {
                 swatch: Some("#EEEEF0".into())
             }
         );
-        assert_eq!((choices[*selected].id.as_str(), *width), ("neutral", 128.0));
+        assert_eq!((choices[*selected].id.as_str(), *width), ("neutral", 144.0));
         assert_eq!(
             accent.controls[1],
             Control::Color {
@@ -1702,7 +1611,7 @@ mod tests {
         );
         assert_eq!(
             settings.page("en").sections[0].rows[0].label,
-            crate::strings::text("en", key::ACCOUNT_THEME_LABEL)
+            crate::strings::text("en", key::APPEARANCE_DISPLAY_MODE)
         );
         let english = choices_named(&settings.page("en"));
         let names: Vec<&str> = english.iter().map(|choice| choice.name.as_str()).collect();
@@ -1723,7 +1632,24 @@ mod tests {
                 "Tokyo Night",
                 "SynthWave ’84",
                 "Cobalt2",
-                "Catppuccin"
+                "Catppuccin",
+                "High Contrast",
+                "Graphite",
+                "Newsprint",
+                "Espresso",
+                "Sage",
+                "Fog",
+                "Oyster",
+                "Fjord",
+                "Amethyst",
+                "Ultramarine",
+                "Tangerine",
+                "Black Cherry",
+                "Mint Chip",
+                "Amber CRT",
+                "Phosphor",
+                "Bubblegum",
+                "Electric",
             ]
         );
     }
@@ -2008,6 +1934,91 @@ mod tests {
     }
 
     #[test]
+    fn high_contrast_uses_the_full_text_range_in_both_modes() {
+        use crate::theme::{contrast_ratio, derive};
+        for mode in [Mode::Light, Mode::Dark] {
+            let mut colors = ThemeChoice::shipped(mode);
+            assert!(colors.apply_preset("high-contrast", mode));
+            let theme = derive(&colors.appearance(), mode).expect("theme");
+            let ratio = contrast_ratio(theme.foreground, theme.background);
+            assert!(ratio >= 18.0, "{mode:?} {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn every_shipped_look_keeps_its_labels_and_terminal_inks_legible_in_both_modes() {
+        use crate::terminal::{cells::Colour, Palette};
+        use crate::theme::{contrast_ratio, derive, srgb8_to_oklch};
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        for each in skin::list(settings.skins_folder().as_deref(), "en") {
+            assert!(settings.choose_skin(&each.id));
+            for (mode, worst) in [(Mode::Light, [0; 3]), (Mode::Dark, [255; 3])] {
+                let mut look = settings.theme_of(mode).appearance();
+                // More severe than even the brightest lamp or darkest patch in a scene.
+                look.picture = each.picture(mode).map(|_| Backdrop {
+                    worst,
+                    strength: 100.0,
+                });
+                let theme = derive(&look, mode).expect("theme");
+                let ground = theme.veil.map_or(theme.background, |veil| veil.ground);
+                let check = |ink, base, floor, part| {
+                    let ratio = contrast_ratio(ink, base);
+                    assert!(ratio >= floor, "{} {mode:?} {part} {ratio:.2}", each.id);
+                };
+                check(theme.foreground, ground, 7.0, "text");
+                check(theme.muted_foreground, ground, 4.5, "muted");
+                check(theme.cta_foreground, theme.cta, 4.5, "button");
+                check(theme.primary_foreground, theme.primary, 4.5, "accent label");
+                check(
+                    theme.statuses.needs_you_foreground,
+                    theme.statuses.needs_you,
+                    4.5,
+                    "status label",
+                );
+                let palette = Palette::from_theme(&theme);
+                for index in 0..16 {
+                    let ink = palette
+                        .text_on_ground(Colour::Indexed(index), false)
+                        .expect("ink");
+                    check(
+                        srgb8_to_oklch([ink.r, ink.g, ink.b]),
+                        ground,
+                        4.5,
+                        "terminal",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gallery_reuses_the_active_description_and_shares_only_a_named_skin() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[("Ink.nrskin", "{}")]);
+        let personal = settings.skins_folder().expect("skins").join("Ink.nrskin");
+        assert!(settings.folder_skin_of("Ink.nrskin").is_some());
+        assert!(settings
+            .folder_skin_of(personal.to_str().expect("path"))
+            .is_none());
+        assert!(settings.folder_skin_of("./Ink.nrskin").is_none());
+        assert!(settings.folder_skin_of("northroom").is_none());
+
+        assert!(settings.choose_skin("koi-pond"));
+        let chosen = settings.folder_skin().expect("Koi Pond");
+        let file = chosen.picture(Mode::Light).expect("day scene");
+        std::fs::remove_file(&file).expect("simulate a lost picture");
+        let page = settings.page("en");
+        let (tiles, active) = skins_of(&page);
+        assert_eq!(tiles[active.expect("active")].id, "koi-pond");
+        assert!(page.controls().any(|c| c.action() == PICTURE_ACTION));
+        assert!(page.controls().any(|c| c.action() == SOUNDS_ACTION));
+        assert!(!file.exists(), "a refresh never needs to unpack scenes");
+        assert!(settings.folder_skin_of("koi-pond").is_some());
+        assert!(file.exists(), "a share gets a complete folder");
+    }
+
+    #[test]
     fn the_tiles_list_every_skin_in_the_colours_it_gives_with_the_one_in_use_ringed() {
         let folder = tempfile::tempdir().expect("folder");
         let mut settings = with_skins(
@@ -2021,15 +2032,21 @@ mod tests {
         let (tiles, selected) = skins_of(&settings.page("en"));
         let shipped = crate::skin::shipped::ids().count();
         assert_eq!(tiles.len(), PRESETS.len() + shipped + 1);
-        assert_eq!(selected, Some(0), "Northroom's own until another is chosen");
+        assert_eq!(
+            selected,
+            Some(shipped),
+            "Northroom's own until another is chosen"
+        );
+        assert_eq!(tiles[shipped].id, "northroom");
+        assert!(tiles[..shipped].iter().all(|tile| tile.picture.is_some()));
+        let nord = tiles.iter().find(|tile| tile.id == "nord").expect("Nord");
+        assert_eq!(nord.terminal[0], "#a3be8c", "Nord's own terminal green");
         let ink = tiles.last().expect("the person's skin");
         assert_eq!(ink.name, "Ink");
         assert_eq!(ink.background, "#101820");
-        assert!(ink
-            .picture
-            .as_deref()
-            .is_some_and(|path| path.ends_with("p.png")));
-        assert!(tiles[0].picture.is_none());
+        assert_eq!(ink.collection, "Yours");
+        assert!(matches!(&ink.picture,Some(SkinPicture::File(path)) if path.ends_with("p.png")));
+        assert!(tiles[shipped].picture.is_none());
         assert!(settings.choose_skin("Ink.nrskin"));
         let page = settings.page("en");
         assert_eq!(skins_of(&page).1, Some(PRESETS.len() + shipped));
@@ -2048,6 +2065,8 @@ mod tests {
             .any(|row| row.label == "Picture"));
         assert!(settings.choose_skin("solarized"));
         let page = settings.page("en");
+        let (tiles, active) = skins_of(&page);
+        assert_eq!(tiles[active.expect("selected preset")].id, "solarized");
         assert!(!page.sections[0]
             .rows
             .iter()

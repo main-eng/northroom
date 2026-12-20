@@ -1,0 +1,42 @@
+{
+  "name": "Mountain Rail",
+  "strength": 93,
+  "light": {
+    "background": "#EFF6E9",
+    "foreground": "#193429",
+    "accent": "#095C43",
+    "cta": "#095C43",
+    "needsYou": "#095C43",
+    "finished": "#365E49",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0C1930",
+    "foreground": "#E2EDF4",
+    "accent": "#F6BF77",
+    "cta": "#F6BF77",
+    "needsYou": "#F6BF77",
+    "finished": "#ACDA98",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

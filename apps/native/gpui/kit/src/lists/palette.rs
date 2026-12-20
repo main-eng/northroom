@@ -311,7 +311,14 @@ fn paint_row(window: &mut Window, cx: &mut App, row: &PartsRow) {
 
 /// Draws the empty tab's hint (`commands::Hint`): "Search" and the palette's key cap, the words
 /// in the text colour while the pointer is `over` them, as a link lights.
-pub fn paint_hint(window: &mut Window, cx: &mut App, hint: &Hint, over: bool) {
+/// Over a picture the hint needs an opaque ground of its own.
+pub fn paint_hint(window: &mut Window, cx: &mut App, hint: &Hint, over: bool, picture: bool) {
+    if picture {
+        let frame = hint.frame.bounds();
+        let base = if over { Token::Accent } else { Token::Panel };
+        rounded(window, frame, color(base), 9.0);
+        stroke(window, frame, color(Token::Border), 9.0, 1.0);
+    }
     let ink = over.then(|| color(Token::Foreground));
     hint.words.draw(window, cx, Point::default(), ink);
     key_cap(window, cx, &hint.key);

@@ -1,0 +1,42 @@
+{
+  "name": "Coral Reef",
+  "strength": 94,
+  "light": {
+    "background": "#E2F8F7",
+    "foreground": "#083846",
+    "accent": "#006977",
+    "cta": "#006977",
+    "needsYou": "#A63725",
+    "finished": "#095F64",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#05202F",
+    "foreground": "#D1F2FB",
+    "accent": "#51E4E8",
+    "cta": "#51E4E8",
+    "needsYou": "#FFAC65",
+    "finished": "#77DECD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

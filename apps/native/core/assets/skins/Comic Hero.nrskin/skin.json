@@ -12,7 +12,7 @@
     "accent": "#FF3352",
     "cta": "#FFE14D",
     "finished": "#FFE14D",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/bar-night.svg",
       "sidebar": "materials/dots-night.svg"
@@ -24,7 +24,7 @@
     "accent": "#E0153A",
     "cta": "#FFE14D",
     "finished": "#B8860B",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/bar-day.svg",
       "sidebar": "materials/dots-day.svg"

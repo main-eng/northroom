@@ -1,0 +1,42 @@
+{
+  "name": "Wild Mustang",
+  "strength": 92,
+  "light": {
+    "background": "#F7ECDC",
+    "foreground": "#372422",
+    "accent": "#85401D",
+    "cta": "#85401D",
+    "needsYou": "#85401D",
+    "finished": "#365E49",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#281D25",
+    "foreground": "#F8EADD",
+    "accent": "#FAB472",
+    "cta": "#FAB472",
+    "needsYou": "#FAB472",
+    "finished": "#ACDA98",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

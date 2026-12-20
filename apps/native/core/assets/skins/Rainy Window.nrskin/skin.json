@@ -8,7 +8,7 @@
     "cta": "#FFCF8A",
     "needsYou": "#FFCF8A",
     "finished": "#9FD8B0",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/frosted-night.svg",
       "sidebar": "materials/slate-night.svg"
@@ -26,7 +26,7 @@
     "cta": "#2C4A6E",
     "needsYou": "#A8661A",
     "finished": "#2F7A55",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/frosted-day.svg",
       "sidebar": "materials/slate-day.svg"

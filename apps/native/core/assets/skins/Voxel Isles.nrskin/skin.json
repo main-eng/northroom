@@ -1,0 +1,42 @@
+{
+  "name": "Voxel Isles",
+  "strength": 94,
+  "light": {
+    "background": "#EBF6F8",
+    "foreground": "#12364C",
+    "accent": "#046670",
+    "cta": "#046670",
+    "needsYou": "#A63725",
+    "finished": "#146153",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#091E32",
+    "foreground": "#DDF1FA",
+    "accent": "#70E4E9",
+    "cta": "#70E4E9",
+    "needsYou": "#FFAC65",
+    "finished": "#B2E688",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/PressStart2P.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

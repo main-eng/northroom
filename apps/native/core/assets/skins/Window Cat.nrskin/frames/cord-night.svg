@@ -1,1 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 32" width="10" height="32"><path d="M5 0L4.49 1L4.01 2L3.56 3L3.16 4L2.84 5L2.6 6L2.45 7L2.4 8L2.45 9L2.6 10L2.84 11L3.16 12L3.56 13L4.01 14L4.49 15L5 16L5.51 17L5.99 18L6.44 19L6.84 20L7.16 21L7.4 22L7.55 23L7.6 24L7.55 25L7.4 26L7.16 27L6.84 28L6.44 29L5.99 30L5.51 31L5 32" stroke="#b07a26" stroke-width="2.4" fill="none"/><path d="M5 0L5.51 1L5.99 2L6.44 3L6.84 4L7.16 5L7.4 6L7.55 7L7.6 8L7.55 9L7.4 10L7.16 11L6.84 12L6.44 13L5.99 14L5.51 15L5 16L4.49 17L4.01 18L3.56 19L3.16 20L2.84 21L2.6 22L2.45 23L2.4 24L2.45 25L2.6 26L2.84 27L3.16 28L3.56 29L4.01 30L4.49 31L5 32" stroke="#e8b04a" stroke-width="2.4" fill="none"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="6" height="60" viewBox="0 0 6 60">
+  <g transform="matrix(0 1 1 0 0 0)" fill="none" stroke-linecap="round">
+    <path d="M0 4H20C24 4 26 1 30 1S36 4 40 4H60" stroke="#b37542" stroke-width="1.25"/>
+    <path d="M20 4C24 4 26 5 30 5S36 1 40 1" stroke="#f9c782" stroke-width="1.25"/>
+  </g>
+</svg>

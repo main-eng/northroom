@@ -1,0 +1,42 @@
+{
+  "name": "Panda Grove",
+  "strength": 91,
+  "light": {
+    "background": "#F5F1E0",
+    "foreground": "#21392E",
+    "accent": "#335A45",
+    "cta": "#335A45",
+    "needsYou": "#A63725",
+    "finished": "#315B36",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#122626",
+    "foreground": "#E4F1E6",
+    "accent": "#A7D7B8",
+    "cta": "#A7D7B8",
+    "needsYou": "#FFAC65",
+    "finished": "#98DEAF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Sky Courier",
+  "strength": 94,
+  "light": {
+    "background": "#E3F7FC",
+    "foreground": "#112C48",
+    "accent": "#B3382C",
+    "cta": "#B3382C",
+    "needsYou": "#A63725",
+    "finished": "#145C5D",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#091B39",
+    "foreground": "#EFFAFF",
+    "accent": "#85CAFF",
+    "cta": "#85CAFF",
+    "needsYou": "#FFAC65",
+    "finished": "#83DACC",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

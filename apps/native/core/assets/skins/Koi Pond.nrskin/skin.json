@@ -1,0 +1,42 @@
+{
+  "name": "Koi Pond",
+  "strength": 92,
+  "light": {
+    "background": "#F5F2E8",
+    "foreground": "#163836",
+    "accent": "#B03B19",
+    "cta": "#B03B19",
+    "needsYou": "#A63725",
+    "finished": "#095F64",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0D1C31",
+    "foreground": "#F9ECD8",
+    "accent": "#FFA46C",
+    "cta": "#FFA46C",
+    "needsYou": "#FFAC65",
+    "finished": "#77DECD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

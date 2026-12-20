@@ -1,0 +1,42 @@
+{
+  "name": "Riviera",
+  "strength": 92,
+  "light": {
+    "background": "#FFF6E7",
+    "foreground": "#1B3459",
+    "accent": "#B03747",
+    "cta": "#B03747",
+    "needsYou": "#A63725",
+    "finished": "#095F64",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0E1B39",
+    "foreground": "#FCE3C7",
+    "accent": "#FFA885",
+    "cta": "#FFA885",
+    "needsYou": "#FFAC65",
+    "finished": "#77DECD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Pumpkin Lane",
+  "strength": 93,
+  "light": {
+    "background": "#FDF1E1",
+    "foreground": "#3D2524",
+    "accent": "#A04411",
+    "cta": "#A04411",
+    "needsYou": "#A63725",
+    "finished": "#3B5C5F",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#231831",
+    "foreground": "#FFECD3",
+    "accent": "#FFA148",
+    "cta": "#FFA148",
+    "needsYou": "#FFAC65",
+    "finished": "#95D4D2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

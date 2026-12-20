@@ -1,0 +1,42 @@
+{
+  "name": "Diwali",
+  "strength": 92,
+  "light": {
+    "background": "#FFF1DB",
+    "foreground": "#44283E",
+    "accent": "#A03949",
+    "cta": "#A03949",
+    "needsYou": "#A03949",
+    "finished": "#00654C",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#171436",
+    "foreground": "#FCEBDB",
+    "accent": "#FFC065",
+    "cta": "#FFC065",
+    "needsYou": "#FFC065",
+    "finished": "#84DDAC",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

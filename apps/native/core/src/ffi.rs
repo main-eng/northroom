@@ -544,14 +544,7 @@ pub unsafe extern "C" fn nr_terminal_attach_file(id: *const c_char, view: NrTerm
 /// The terminal colours of the theme in effect: its ground, text and accent surface, the
 /// colour of a session that needs the person to mark what a find matched, and its sixteen.
 fn terminal_palette() -> Palette {
-    let theme = app().theme.relock();
-    Palette::on(
-        oklch_to_srgb8(theme.background),
-        oklch_to_srgb8(theme.foreground),
-        oklch_to_srgb8(theme.accent),
-    )
-    .marking_found(oklch_to_srgb8(theme.statuses.needs_you))
-    .named(theme.terminal)
+    Palette::from_theme(&app().theme.relock())
 }
 
 /// Shows `session` in `view`, starting its shell in its folder when none runs, and returns the
@@ -2813,7 +2806,7 @@ pub(crate) fn opened_html_path() -> String {
     let path = opened_file().map(|(_, _, path)| path).filter(|path| {
         matches!(
             crate::workspace::read_file(path),
-            crate::workspace::FileRead::Html(_)
+            crate::workspace::FileRead::Html
         )
     });
     path.map(|path| path.to_string_lossy().into_owned())
@@ -4694,6 +4687,9 @@ pub struct NrTerminalPiece {
 #[repr(C)]
 pub struct NrTerminalFrame {
     pub background: NrColor,
+    /// The blinking cursor's cell even in its off phase, so the picture stays still.
+    /// All zeros for a cursor that does not blink.
+    pub blinking_cursor: [f32; 4],
     pub pieces: *const NrTerminalPiece,
     pub count: usize,
     pub text: NrText,
@@ -4784,6 +4780,11 @@ pub unsafe extern "C" fn nr_terminal_frame(number: u64, out: *mut NrTerminalFram
     // SAFETY: the caller passes storage for one frame.
     unsafe {
         out.write(NrTerminalFrame {
+            blinking_cursor: if frame.blinking {
+                frame.cursor_rect
+            } else {
+                [0.0; 4]
+            },
             background: ink_color(crate::terminal::frame::Ink {
                 rgb: frame.background,
                 alpha: sheet,

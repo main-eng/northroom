@@ -165,6 +165,15 @@ pub fn settings_page() -> crate::settings::page::Page {
     crate::ffi::with_appearance(|settings| settings.page(language))
 }
 
+/// Keep the style dropdown in the same collections as the gallery.
+pub fn settings_menu(action: &str, mut menu: crate::menus::Menu) -> crate::menus::Menu {
+    use crate::settings::appearance;
+    if action == appearance::STYLE_ACTION {
+        appearance::group_styles(&mut menu, crate::ffi::interface_language());
+    }
+    menu
+}
+
 /// A native control's size as the shell measured it.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -375,13 +384,7 @@ pub unsafe extern "C" fn nr_skin_frame(name: *const c_char) -> crate::ffi::NrTex
 pub unsafe extern "C" fn nr_skin_folder(id: *const c_char) -> crate::ffi::NrText {
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
-    let folder = crate::ffi::with_appearance(|settings| {
-        let skins = settings.skins_folder()?;
-        crate::skin::list(Some(&skins), "en")
-            .into_iter()
-            .find(|skin| skin.id == id)?
-            .folder
-    });
+    let folder = crate::ffi::with_appearance(|settings| settings.folder_skin_of(&id)?.folder);
     crate::ffi::lend(
         folder
             .map(|folder| folder.to_string_lossy().into_owned())

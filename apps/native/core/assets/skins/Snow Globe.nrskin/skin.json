@@ -1,0 +1,42 @@
+{
+  "name": "Snow Globe",
+  "strength": 92,
+  "light": {
+    "background": "#F6F4EC",
+    "foreground": "#2A3447",
+    "accent": "#2E5684",
+    "cta": "#2E5684",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101F34",
+    "foreground": "#F4F2EC",
+    "accent": "#F6C986",
+    "cta": "#F6C986",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

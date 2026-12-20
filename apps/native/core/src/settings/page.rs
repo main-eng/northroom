@@ -109,8 +109,8 @@ pub enum Control {
     Color { action: String, hex: String },
     /// 0 to 100; `act` is handed each value as it is dragged.
     Slider { action: String, value: f64 },
-    /// The skins as tiles, the one in use ringed, then a tile that makes a skin of a picture
-    /// (`add` names it); `act` is handed a skin's id, or `MAKE_SKIN` for the last tile.
+    /// Skins grouped by collection, with the active tile ringed. A press returns a
+    /// skin's id, or `MAKE_SKIN` for the button labelled `add`.
     Skins {
         action: String,
         tiles: Vec<SkinTile>,
@@ -119,21 +119,31 @@ pub enum Control {
     },
 }
 
-/// The value `Control::Skins` hands back for its last tile: the shell asks for a picture and
-/// hands it to `app_ffi::nr_skin_from_picture`.
+/// The shell asks for a picture and hands it to `app_ffi::nr_skin_from_picture`.
 pub const MAKE_SKIN: &str = "picture";
 
 /// One skin as its tile shows it: its name, and the colours it gives the mode in use, each
 /// `#rrggbb`, over its picture when it has one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinTile {
+    /// A single run of tiles with this label makes up a collection.
+    pub collection: &'static str,
     pub id: String,
     pub name: String,
     pub background: String,
     pub foreground: String,
     pub accent: String,
     pub needs_you: String,
-    pub picture: Option<String>,
+    /// Green, yellow, blue and magenta as terminal text against the preview's background.
+    pub terminal: [String; 4],
+    pub picture: Option<SkinPicture>,
+}
+
+/// The gallery can read a shipped scene before its folder exists.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SkinPicture {
+    Bundled(crate::theme::Mode),
+    File(String),
 }
 
 impl Control {

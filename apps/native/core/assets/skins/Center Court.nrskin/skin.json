@@ -1,0 +1,42 @@
+{
+  "name": "Center Court",
+  "strength": 92,
+  "light": {
+    "background": "#EDF9E9",
+    "foreground": "#0D392B",
+    "accent": "#126243",
+    "cta": "#126243",
+    "needsYou": "#A63725",
+    "finished": "#26653E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#031E19",
+    "foreground": "#E5F7DF",
+    "accent": "#DBF562",
+    "cta": "#DBF562",
+    "needsYou": "#FFAC65",
+    "finished": "#9CE7A0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

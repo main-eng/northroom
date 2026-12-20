@@ -1,0 +1,42 @@
+{
+  "name": "Star Bridge",
+  "strength": 94,
+  "light": {
+    "background": "#E9F5FE",
+    "foreground": "#132C41",
+    "accent": "#006482",
+    "cta": "#006482",
+    "needsYou": "#A63725",
+    "finished": "#00636D",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0B192B",
+    "foreground": "#E2F9FF",
+    "accent": "#60D9ED",
+    "cta": "#60D9ED",
+    "needsYou": "#FFAC65",
+    "finished": "#60EED8",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Orbitron.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

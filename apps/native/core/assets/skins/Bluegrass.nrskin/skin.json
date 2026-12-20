@@ -1,0 +1,42 @@
+{
+  "name": "Bluegrass",
+  "strength": 91,
+  "light": {
+    "background": "#FCEDDA",
+    "foreground": "#342927",
+    "accent": "#884525",
+    "cta": "#884525",
+    "needsYou": "#884525",
+    "finished": "#1B6351",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#191C2B",
+    "foreground": "#F8E9CE",
+    "accent": "#F3AB5C",
+    "cta": "#F3AB5C",
+    "needsYou": "#F3AB5C",
+    "finished": "#8DD4CE",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Tree Frog",
+  "strength": 94,
+  "light": {
+    "background": "#EFFADA",
+    "foreground": "#203915",
+    "accent": "#246016",
+    "cta": "#246016",
+    "needsYou": "#A63725",
+    "finished": "#116059",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#06251E",
+    "foreground": "#E4FFD7",
+    "accent": "#9CE776",
+    "cta": "#9CE776",
+    "needsYou": "#FFAC65",
+    "finished": "#81DCC3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

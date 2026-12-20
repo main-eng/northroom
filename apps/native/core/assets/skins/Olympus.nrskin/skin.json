@@ -1,0 +1,42 @@
+{
+  "name": "Olympus",
+  "strength": 94,
+  "light": {
+    "background": "#FFF6E8",
+    "foreground": "#302536",
+    "accent": "#8A4717",
+    "cta": "#8A4717",
+    "needsYou": "#8A4717",
+    "finished": "#1E5842",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#111831",
+    "foreground": "#FEF3DB",
+    "accent": "#F4C678",
+    "cta": "#F4C678",
+    "needsYou": "#F4C678",
+    "finished": "#8FD9BD",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

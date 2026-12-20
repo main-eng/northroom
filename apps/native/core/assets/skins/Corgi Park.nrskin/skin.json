@@ -1,0 +1,42 @@
+{
+  "name": "Corgi Park",
+  "strength": 93,
+  "light": {
+    "background": "#EDF7E4",
+    "foreground": "#19372B",
+    "accent": "#A33515",
+    "cta": "#A33515",
+    "needsYou": "#A63725",
+    "finished": "#315B36",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101B36",
+    "foreground": "#FFF3D6",
+    "accent": "#FBB45E",
+    "cta": "#FBB45E",
+    "needsYou": "#FFAC65",
+    "finished": "#98DEAF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

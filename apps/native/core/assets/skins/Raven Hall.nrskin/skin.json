@@ -1,0 +1,42 @@
+{
+  "name": "Raven Hall",
+  "strength": 93,
+  "light": {
+    "background": "#F4F0EA",
+    "foreground": "#2D2837",
+    "accent": "#784744",
+    "cta": "#784744",
+    "needsYou": "#A63725",
+    "finished": "#3B5C5F",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#1C1B29",
+    "foreground": "#EBE9F8",
+    "accent": "#D4B2ED",
+    "cta": "#D4B2ED",
+    "needsYou": "#FFAC65",
+    "finished": "#95D4D2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

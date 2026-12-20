@@ -1,0 +1,42 @@
+{
+  "name": "Steel Giant",
+  "strength": 94,
+  "light": {
+    "background": "#EAF4FC",
+    "foreground": "#142F43",
+    "accent": "#B3451D",
+    "cta": "#B3451D",
+    "needsYou": "#B3451D",
+    "finished": "#216548",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#082032",
+    "foreground": "#EBF1EE",
+    "accent": "#F99653",
+    "cta": "#F99653",
+    "needsYou": "#F99653",
+    "finished": "#7BE6AF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Audiowide.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

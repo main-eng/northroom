@@ -1,0 +1,42 @@
+{
+  "name": "Jade Sentinel",
+  "strength": 90,
+  "light": {
+    "background": "#F8F5DA",
+    "foreground": "#293321",
+    "accent": "#476420",
+    "cta": "#476420",
+    "needsYou": "#A63725",
+    "finished": "#116059",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0B2223",
+    "foreground": "#F9F8DD",
+    "accent": "#FFD273",
+    "cta": "#FFD273",
+    "needsYou": "#FFAC65",
+    "finished": "#81DCC3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -73,6 +73,9 @@ The Mac a review runs on never runs this code.
 
 ### What the person sees and does
 
+- Text that reads on a plain page but disappears over a picture or a coloured button. Check
+  the final background in both modes, including the terminal's named colours and a cursor
+  blinking on an otherwise empty line.
 - Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
   Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
   selection).
@@ -82,6 +85,9 @@ The Mac a review runs on never runs this code.
   (1.6.1).
 - A failure that hides what was showing. A link that fails keeps the page (1.8.0).
 - A press lands where the thing shows, after scrolling and clipping (1.8.0).
+- A filtered or paged list must use the item shown for both selecting and sharing. Check the
+  last partial page, keep the arrows in place and switch appearance while browsing another collection.
+- A select that clips its longest label after accounting for its swatch and caret.
 - A choice made in one place, undone when the settings file is next read (1.13.0).
 
 ### Disk and processes

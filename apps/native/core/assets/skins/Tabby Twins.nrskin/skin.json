@@ -1,0 +1,42 @@
+{
+  "name": "Tabby Twins",
+  "strength": 92,
+  "light": {
+    "background": "#FBF2E9",
+    "foreground": "#3D252F",
+    "accent": "#98334E",
+    "cta": "#98334E",
+    "needsYou": "#A63725",
+    "finished": "#315B36",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#211526",
+    "foreground": "#FEF6E4",
+    "accent": "#F9B36D",
+    "cta": "#F9B36D",
+    "needsYou": "#FFAC65",
+    "finished": "#98DEAF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

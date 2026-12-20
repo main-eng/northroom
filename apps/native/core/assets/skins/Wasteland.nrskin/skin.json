@@ -1,0 +1,42 @@
+{
+  "name": "Wasteland",
+  "strength": 91,
+  "light": {
+    "background": "#F9F5DA",
+    "foreground": "#1E362B",
+    "accent": "#6C5005",
+    "cta": "#6C5005",
+    "needsYou": "#A63725",
+    "finished": "#116059",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101F21",
+    "foreground": "#EDF6DB",
+    "accent": "#F0D664",
+    "cta": "#F0D664",
+    "needsYou": "#FFAC65",
+    "finished": "#81DCC3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

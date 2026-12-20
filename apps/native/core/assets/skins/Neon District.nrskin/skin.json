@@ -8,7 +8,7 @@
     "cta": "#00E5FF",
     "needsYou": "#FF2BD6",
     "finished": "#00E5FF",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/metal-bar.svg",
       "sidebar": "materials/metal-panel.svg"
@@ -23,10 +23,10 @@
     "background": "#F1EEF6",
     "foreground": "#1A1030",
     "accent": "#C0158F",
-    "cta": "#00849A",
+    "cta": "#006F83",
     "needsYou": "#C0158F",
     "finished": "#00788C",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/carbon-bar.svg",
       "sidebar": "materials/carbon-panel.svg"

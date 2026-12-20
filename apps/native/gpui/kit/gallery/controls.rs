@@ -14,6 +14,7 @@ use kit::controls::button::{Button, Look, Words};
 use kit::controls::input::{Field, Placeholder};
 use kit::controls::picker::{Picker, Swatch};
 use kit::controls::select::{Choice, Select, Swatch as Dot};
+use kit::controls::skins::Skins;
 use kit::controls::slider::Slider;
 use kit::controls::theme_choice::ThemeChoice;
 use kit::controls::{Drawn, Frame};
@@ -26,9 +27,9 @@ use kit::theme::{self, Token, color};
 use northroom_core::app_ffi::{settings_page, settings_window};
 use northroom_core::dialog::layout::Size;
 use northroom_core::settings::page::Control;
-use northroom_core::settings::page::layout::PageLayout;
+use northroom_core::settings::page::layout::{PageLayout, row_width};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 static INTER: &[u8] = include_bytes!("../../../core/assets/fonts/Inter-latin.woff2");
 static GEIST_MONO: &[u8] = include_bytes!("../../../core/assets/fonts/GeistMono-latin.woff2");
@@ -51,12 +52,13 @@ pub fn owns(name: &str) -> bool {
 /// Runs `scenes` (every one when none is named), saving their pictures in `folder`, then quits.
 pub fn run(folder: PathBuf, scenes: Vec<String>) {
     let theme = std::env::var("KIT_THEME").unwrap_or_else(|_| "dark".to_owned());
-    let colours = theme_colours(&theme);
     std::fs::create_dir_all(folder.join("drive/workspace")).expect("the gallery's folder is made");
     let place = |name: &str| folder.join(name).to_string_lossy().into_owned();
     // Run as a scripted app with its own theme and folders.
     let settings = [
-        ("NR_THEME", colours.to_owned()),
+        // Follow the simulated system mode. A fixed NR_THEME skips the isolated
+        // settings folder and would leave out the illustrated collections.
+        ("NR_THEME", String::new()),
         ("NR_NO_TERMINAL", "1".to_owned()),
         ("NR_PREVIEW_SILENT", "1".to_owned()),
         ("NR_WORKSPACE", place("drive/workspace")),
@@ -104,14 +106,6 @@ pub fn run(folder: PathBuf, scenes: Vec<String>) {
     });
 }
 
-/// The `NR_THEME` value for `theme`: name, background, ink colours and contrast.
-fn theme_colours(theme: &str) -> &'static str {
-    match theme {
-        "light" => "light,#fafafb,#111113,#111113,#111113,50",
-        _ => "dark,#111111,#eeeef0,#eeeef0,#eeeef0,50",
-    }
-}
-
 /// Opens the window for scene `name`, saves it once drawn, and closes it.
 async fn show(name: &str, folder: &Path, cx: &mut AsyncApp) {
     if shows_settings(name) {
@@ -133,6 +127,15 @@ async fn show(name: &str, folder: &Path, cx: &mut AsyncApp) {
     cx.background_executor()
         .timer(Duration::from_millis(300))
         .await;
+    // The first draw starts the visible thumbnails. Let their workers finish before
+    // the final draw, even for an offscreen window without a refresh event.
+    let _ = cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx));
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while kit::lists::thumbs::reading() > 0 && Instant::now() < deadline {
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
     let path = folder.join(format!("{name}.png"));
     let _ = cx.update_window(handle.into(), |_, window, cx| {
         save_window_picture(window, cx, &path);
@@ -184,7 +187,7 @@ fn save_window_picture(window: &mut Window, cx: &mut App, path: &Path) {
 // MARK: The core's descriptions
 
 /// A settings control as a kit view (none for words), with the size it takes.
-fn build(control: &Control, cx: &mut Context<Stage>) -> ((f32, f32), Option<AnyView>) {
+fn build(control: &Control, room: f32, cx: &mut Context<Stage>) -> ((f32, f32), Option<AnyView>) {
     {
         match control {
             Control::Words { text } => (
@@ -240,8 +243,8 @@ fn build(control: &Control, cx: &mut Context<Stage>) -> ((f32, f32), Option<AnyV
                 add,
                 ..
             } => {
-                let skins = kit::controls::skins::Skins::new(tiles.clone(), *selected, add.clone());
-                let size = skins.size();
+                let mut skins = Skins::new(tiles.clone(), *selected, add.clone());
+                let size = skins.fit(room);
                 (size, Some(cx.new(|_| skins).into()))
             }
         }
@@ -294,30 +297,17 @@ impl Stage {
     /// The settings page as the core lays it out, with kit controls.
     fn settings(cx: &mut Context<Self>) -> Self {
         let mut stage = Self::new();
-        stage.settings_page(cx);
+        stage.settings_page(false, cx);
         stage
     }
 
     /// Lays out the settings page, adds its controls, and returns them with their frames.
     fn settings_page(
         &mut self,
+        show_accent: bool,
         cx: &mut Context<Self>,
     ) -> Vec<(Control, Bounds<Pixels>, Option<AnyView>)> {
         let page = settings_page();
-        let controls: Vec<Control> = page.controls().cloned().collect();
-        // Each control as a kit view, with the size it takes.
-        let mut built: Vec<(Control, (f32, f32), Option<AnyView>)> = Vec::new();
-        for control in controls {
-            let (size, view) = build(&control, cx);
-            built.push((control, size, view));
-        }
-        let sizes: Vec<Size> = built
-            .iter()
-            .map(|(_, (width, height), _)| Size {
-                width: f64::from(*width),
-                height: f64::from(*height),
-            })
-            .collect();
         let content = nr_window_layout(
             f64::from(WINDOW.0),
             f64::from(WINDOW.1),
@@ -327,9 +317,24 @@ impl Stage {
             true,
         )
         .content;
+        let room = row_width(content.width) as f32;
+        let controls: Vec<Control> = page.controls().cloned().collect();
+        // Each control as a kit view, with the size it takes.
+        let mut built: Vec<(Control, (f32, f32), Option<AnyView>)> = Vec::new();
+        for control in controls {
+            let (size, view) = build(&control, room, cx);
+            built.push((control, size, view));
+        }
+        let sizes: Vec<Size> = built
+            .iter()
+            .map(|(_, (width, height), _)| Size {
+                width: f64::from(*width),
+                height: f64::from(*height),
+            })
+            .collect();
         let laid = settings_window(&page, content.width, content.height, &sizes);
         let column = laid.column.bounds();
-        let pane = point(
+        let mut pane = point(
             px(content.x as f32)
                 + column.origin.x
                 + px(laid.document.x as f32)
@@ -346,6 +351,16 @@ impl Stage {
             controls: placements,
             ..
         } = laid.page;
+        if show_accent {
+            // Scroll the accent swatch into view regardless of the number of gallery rows.
+            let index = page
+                .controls()
+                .position(|c| matches!(c, Control::Color { .. }))
+                .expect("Appearance has the accent's swatch");
+            pane.y = pane
+                .y
+                .min(px(WINDOW.1 / 3.0 - placements[index].frame.y as f32));
+        }
         self.add_page_ground(&boxes, &dividers, &lines, pane);
         let mut placed_controls = Vec::new();
         for ((control, _, view), placed) in built.into_iter().zip(placements) {
@@ -436,6 +451,8 @@ impl Stage {
             control.update(cx, |choice, cx| choice.place(at, cx));
         } else if let Ok(control) = view.clone().downcast::<Swatch>() {
             control.update(cx, |swatch, cx| swatch.place(at, cx));
+        } else if let Ok(control) = view.clone().downcast::<Skins>() {
+            control.update(cx, |skins, cx| skins.place(at, cx));
         } else if let Ok(control) = view.clone().downcast::<Slider>() {
             control.update(cx, |slider, cx| slider.place(at, cx));
         }
@@ -445,7 +462,7 @@ impl Stage {
     /// showing channel fields when `channels`.
     fn picker(channels: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut stage = Self::new();
-        let controls = stage.settings_page(cx);
+        let controls = stage.settings_page(true, cx);
         let (hex, swatch) = controls
             .iter()
             .find_map(|(control, _, view)| match control {

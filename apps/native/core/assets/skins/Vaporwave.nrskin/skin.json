@@ -1,0 +1,42 @@
+{
+  "name": "Vaporwave",
+  "strength": 92,
+  "light": {
+    "background": "#FCEFFF",
+    "foreground": "#311C49",
+    "accent": "#A4196A",
+    "cta": "#A4196A",
+    "needsYou": "#A4196A",
+    "finished": "#275A48",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#190C32",
+    "foreground": "#F5E4FF",
+    "accent": "#FF90D5",
+    "cta": "#FF90D5",
+    "needsYou": "#FF90D5",
+    "finished": "#91F6BD",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Audiowide.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

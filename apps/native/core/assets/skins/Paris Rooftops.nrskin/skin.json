@@ -1,0 +1,42 @@
+{
+  "name": "Paris Rooftops",
+  "strength": 91,
+  "light": {
+    "background": "#FDF1E7",
+    "foreground": "#2F2D4D",
+    "accent": "#803E58",
+    "cta": "#803E58",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#111B38",
+    "foreground": "#FFF2E1",
+    "accent": "#FFC982",
+    "cta": "#FFC982",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

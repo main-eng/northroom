@@ -1,0 +1,42 @@
+{
+  "name": "Kart Club",
+  "strength": 93,
+  "light": {
+    "background": "#FEF0DE",
+    "foreground": "#3D2F28",
+    "accent": "#026167",
+    "cta": "#026167",
+    "needsYou": "#026167",
+    "finished": "#216548",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#1F1721",
+    "foreground": "#FFECD8",
+    "accent": "#61DBD1",
+    "cta": "#61DBD1",
+    "needsYou": "#61DBD1",
+    "finished": "#7BE6AF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

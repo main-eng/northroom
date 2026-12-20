@@ -1,0 +1,42 @@
+{
+  "name": "Fresh Powder",
+  "strength": 93,
+  "light": {
+    "background": "#EFF6FF",
+    "foreground": "#132D49",
+    "accent": "#B04D09",
+    "cta": "#B04D09",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0D2036",
+    "foreground": "#E4F1FF",
+    "accent": "#FF923C",
+    "cta": "#FF923C",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

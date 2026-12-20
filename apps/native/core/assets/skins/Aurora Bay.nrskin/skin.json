@@ -1,0 +1,42 @@
+{
+  "name": "Aurora Bay",
+  "strength": 94,
+  "light": {
+    "background": "#EBF5FB",
+    "foreground": "#102342",
+    "accent": "#075D72",
+    "cta": "#075D72",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#071524",
+    "foreground": "#DBF5FA",
+    "accent": "#6DEEB6",
+    "cta": "#6DEEB6",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

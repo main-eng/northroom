@@ -1,0 +1,42 @@
+{
+  "name": "Floating Market",
+  "strength": 93,
+  "light": {
+    "background": "#ECF5E0",
+    "foreground": "#1A3029",
+    "accent": "#98441C",
+    "cta": "#98441C",
+    "needsYou": "#A63725",
+    "finished": "#116059",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0D242E",
+    "foreground": "#FFEFE3",
+    "accent": "#FFB652",
+    "cta": "#FFB652",
+    "needsYou": "#FFAC65",
+    "finished": "#81DCC3",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

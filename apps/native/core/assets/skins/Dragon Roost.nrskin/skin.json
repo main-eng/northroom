@@ -1,0 +1,42 @@
+{
+  "name": "Dragon Roost",
+  "strength": 93,
+  "light": {
+    "background": "#FFF2E4",
+    "foreground": "#422025",
+    "accent": "#9B301B",
+    "cta": "#9B301B",
+    "needsYou": "#9B301B",
+    "finished": "#34588C",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#270F1C",
+    "foreground": "#FFE6CA",
+    "accent": "#FF9E59",
+    "cta": "#FF9E59",
+    "needsYou": "#FF9E59",
+    "finished": "#9ECCE9",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

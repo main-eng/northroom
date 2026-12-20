@@ -7,18 +7,68 @@ never a skin's: every skin works with every version. The rules are ADR-0027 in `
 the code is `apps/native/core/src/skin/`. Anyone, or any agent, can make one: a skin is a folder
 of plain files, and nothing in it runs, so a skin from a stranger is safe to open.
 
-## The quickest skin
+## Choosing a look
 
-Settings ▸ Appearance ▸ **From a picture…** makes a skin of any picture: a folder holding a copy
-of it and a `skin.json` naming it. Its colours are read from the picture, which shows sharp
-below the last words of a terminal or a conversation. Everything below makes more of it.
+Open **Settings ▸ Appearance**. Browse a collection, then click a tile to apply its light
+and dark versions together. Switch modes to see each version or choose **System** to
+follow the computer. A tick marks the current theme. Click its name below the tiles to
+return to it from any collection. Use the arrows to browse longer collections.
+
+The 168 illustrated themes come in 15 collections. Travel, Animals, Games, Fantasy,
+Sports and Abstract have two pages each.
+
+| Collection   | Themes                                                                                                    |
+| ------------ | --------------------------------------------------------------------------------------------------------- |
+| Nature       | Aurora Bay, Koi Pond, Red Canyon, Whale Song, Ink Peaks, Maple Path, Savanna, Wildflower                  |
+| Travel · 1   | Riviera, Sakura Station, Deco City, Cape Light, Desert Sky, Courtyard, Mountain Rail, Balloon Fair        |
+| Travel · 2   | New York, London Fog, Paris Rooftops, Carnival, Floating Market, Santorini, Great Wall, Pink City         |
+| Cozy         | Lo-fi Study, Bookshop Pup, Rainy Window, Snow Cabin, Window Cat, Vinyl Hour, Glasshouse, Café Crème       |
+| Animals · 1  | Fox Den, Panda Grove, Coral Reef, Moon Owl, Ice Shelf, Bunny Garden, Axolotl, Wild Mustang                |
+| Animals · 2  | Corgi Park, Shark Reef, Tiger Trail, Tree Frog, Highland Calf, Snow Leopard, Hummingbird, Tabby Twins     |
+| Anime        | Sky Courier, Ronin, Moon Bakery, Night Runner, Star Weaver, Thunder Fist, Lantern Street, Moss Keeper     |
+| Games · 1    | Arcade, Voxel Isles, Dungeon Key, Star Racer, Kart Club, Critters, Farm Life, Last Boss                   |
+| Games · 2    | Battle Drop, Wasteland, Retro Future, Checkmate, Pinball, Dice Tower, Pocket Game, Rally Stage            |
+| Fantasy · 1  | Kingdom, Dragon Roost, Spirit Forest, High Seas, Comic Hero, Spellbound, Pixel Quest, Lost Valley         |
+| Fantasy · 2  | Viking Hall, Olympus, Desert Kings, Elven Glade, Phoenix, Sunken Palace, Gothic Spires, Dark Academia     |
+| Heroes       | Solar Wing, Slipstream, Rooftop Watch, Tidecaller, Dark Matter, Jade Sentinel, Secret Agent, Paper Knight |
+| Mystery      | Noir, Raven Hall, Clockwork, Deep Below, Night Shift, Specter, Crimson Mask, Kaiju                        |
+| Sports · 1   | Matchday, Grand Prix, Hoops, Surf Break, Ballpark, Fresh Powder, Center Court, Fairway                    |
+| Sports · 2   | Gridiron, Ice Rink, Wicket, Fight Night, Velodrome, Kickflip, Summit, Track Meet                          |
+| Music        | Blue Note, Soundcheck, Concert Hall, After Hours, Pop Star, Block Party, Backstage, Bluegrass             |
+| Seasons      | Snow Globe, Pumpkin Lane, Lantern Festival, Diwali, Marigold, Summer Cove, Spring Picnic, Midnight Bloom  |
+| Future       | Neon District, Lunar Outpost, Deep Space, Steel Giant, Synthwave, Cloud Port, Circuit Lab, Star Sail      |
+| Space        | Event Horizon, Red Planet, First Contact, Lift Off, Gravity, Star Bridge, Solar Wind, Alien Garden        |
+| Abstract · 1 | Paper Hills, Prism, Contour, Ring Theory, Silk, Bauhaus, Blueprint, Frequency                             |
+| Abstract · 2 | Chrome, Vaporwave, Tessera, Orbitals, Terrazzo, Opaline, Midcentury, Still Water                          |
+
+**Colors** has four pages of presets without pictures. Each tile previews a terminal in the
+preset's own colours.
+
+| Page | Presets                                                                                   |
+| ---- | ----------------------------------------------------------------------------------------- |
+| 1    | Northroom, Terminal, Nord, Rosé Pine, Gruvbox, Solarized, GitHub, One Dark Pro            |
+| 2    | Dracula, Ayu, Night Owl, Tokyo Night, SynthWave ’84, Cobalt2, Catppuccin, High Contrast   |
+| 3    | Graphite, Newsprint, Espresso, Sage, Fog, Oyster, Fjord, Amethyst                         |
+| 4    | Ultramarine, Tangerine, Black Cherry, Mint Chip, Amber CRT, Phosphor, Bubblegum, Electric |
+
+Try High Contrast for stronger separation between panels, Graphite for a neutral workspace
+or Newsprint for warmer paper. Use the **Light theme** and **Dark theme** controls below
+the gallery to adjust the two modes independently. For example, you can choose Newsprint
+during the day and Graphite at night. Choosing another tile sets both modes again.
+
+Choose **From a picture…** in any collection to make a skin. Northroom copies the picture
+into a new folder, writes a `skin.json` naming it and takes the colours from the picture.
+Your own skins appear together under **Yours**. Under **Style**, choose a collection and
+a theme to borrow its frames, materials, icons, marks, heading and sounds. Choose **None**
+to remove the borrowed style. **Picture** adjusts how much of the image shows. **Sounds**
+turns the notifications on or off.
 
 ## Where skins live
 
 In the `skins` folder beside the settings file: `~/.config/northroom/skins` on a Mac. Each skin
-is a folder named `<name>.nrskin`. The skins Northroom ships are written out in
-`skins/.shipped`; to change one, copy its folder into `skins` under another name, since the app
-writes its own again. A skin's folder shows in Settings ▸ Appearance as a tile as soon as it is
+is a folder named `<name>.nrskin`. When you choose, borrow or share a built-in skin, Northroom
+writes a complete copy in `skins/.shipped`. To change one, copy its folder into
+`skins` under another name. Northroom repairs its own copies. A skin's folder shows in Settings ▸ Appearance as a tile as soon as it is
 there, even before its `skin.json` is finished.
 
 ```
@@ -80,11 +130,11 @@ each: their colours, and a picture, materials or frames of their own.
 - **Colours** are `#RRGGBB`: `background`, `foreground`, `accent`, `cta` (the filled buttons,
   the accent when left out), `contrast` (0 to 100, 50 the usual ladder), and a session's four
   states, `needsYou`, `finished`, `working` and `idle`. `terminal` may list the terminal's
-  sixteen colours in the ANSI order. Northroom moves any colour that would not read: text to
-  7:1, muted text to 4.5:1, a state's colour to 3:1 against what it is drawn on. Pick the
-  colours you mean; you can't make an unreadable skin.
-- **`strength`** (0 to 100) is how much of the picture shows below the words; the person's
-  Picture slider takes its place once they move it.
+  sixteen colours in ANSI order. Northroom aims for 7:1 contrast for body text, 4.5:1 for
+  secondary text, button labels and named terminal colours on the page, and 3:1 for state marks.
+  Programs still receive the exact terminal colours you picked.
+- **`strength`** (0 to 100) controls how much of the picture shows in open areas. Moving the
+  Picture slider overrides this value.
 - Every file is named from the skin's folder, and a name that leads out of it (`../x`, `/x`)
   names nothing.
 
@@ -92,9 +142,14 @@ each: their colours, and a picture, materials or frames of their own.
 
 A picture file (anything the system reads: PNG, JPEG, HEIC, WebP) or a scene in vectors, an SVG
 of at most 4 MB, drawn at the window's size so it is sharp on any screen. It covers the window,
-cut to fill it, centred. Where there are words the veil over it is as thick as the words need;
-below the last of them it is as thin as `strength` asks. Keep what matters in the lower half and
-toward the right: a terminal's words start at the top left.
+centred and cropped to fill it. An empty tab shows it at the chosen strength. So does the space
+below and beside terminal output and between a conversation and its message box. Behind words
+the picture fades to at most one fifth of that strength. A setting of 90 shows up to 18 percent
+of the picture behind text.
+
+For a day and night pair, set `light.picture` and `dark.picture` separately. Put the subject a
+little right of centre and below the middle. This keeps it clear of the sidebar and the first
+few lines of a terminal. Leave room at the edges for narrow windows.
 
 ## Materials
 
@@ -148,10 +203,10 @@ give them strong shapes and an outline.
 `fonts.interface` takes Inter's place for every word, `fonts.code` Geist Mono's for code in
 pages and conversations, and `fonts.heading` is for the names of the session list's groups
 alone. Each is a TrueType or WOFF2 file of at most 32 MB with TrueType outlines (a face of
-PostScript outlines can't be drawn), and each takes effect at the app's next start, since every
-word on screen was measured in the face it was laid out in. Settings says when one waits for the
-next start or can't be drawn. A face you didn't make needs a licence that lets you pass it on:
-put it beside the face, as `fonts/OFL.txt`.
+PostScript outlines can't be drawn). The heading face of a built-in skin or style switches
+immediately. Your own font files take effect the next time Northroom starts. Settings says when
+a face is waiting or can't be drawn. For a face you didn't make, include a licence that lets
+you pass it on. Put it beside the face as `fonts/OFL.txt`.
 
 ## Sounds
 
@@ -163,9 +218,11 @@ Settings ▸ Appearance ▸ Sounds. Only a Mac plays them yet.
 
 ## Sharing
 
-A skin's folder is one file to Finder, AirDrop and Mail. Press its tile in Settings ▸ Appearance
-with the secondary button (Control-click) to open the share sheet. Whoever receives it
-double-clicks it: Northroom copies it into their skins folder and puts it on.
+On a Mac, Control-click an illustrated or personal skin in **Settings ▸ Appearance** to
+open the share sheet. Finder, AirDrop and Mail treat the folder as one file. A built-in
+illustration can be shared before you select it. Its pictures, fonts, licence and sounds
+travel with it. When the recipient double-clicks the file, Northroom makes its own copy
+and applies it. Colour presets have no folder to send.
 
 ## What is refused
 
@@ -180,5 +237,5 @@ code: no CSS, no scripts.
 Ask an agent in a Northroom session, giving it this page: "Make me a skin called Night Market:
 lantern-lit stalls by night, a wooden sidebar, a paper lantern for needs-you." It writes the
 folder in the skins folder, and the tile shows as it works. Choose the skin again in Settings to
-see new glyphs and marks; new faces show at the next start. An agent can draw a scene, glyphs and
-marks in vectors; a painted scene needs a picture you bring.
+see new glyphs and marks; new faces show at the next start. An agent can draw scenes, glyphs and
+marks in vectors or use pictures you supply or create.

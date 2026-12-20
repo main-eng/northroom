@@ -1,0 +1,42 @@
+{
+  "name": "Fairway",
+  "strength": 92,
+  "light": {
+    "background": "#F2F7E7",
+    "foreground": "#223821",
+    "accent": "#355E1A",
+    "cta": "#355E1A",
+    "needsYou": "#A63725",
+    "finished": "#26653E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#12251F",
+    "foreground": "#E9F1DA",
+    "accent": "#B3DB69",
+    "cta": "#B3DB69",
+    "needsYou": "#FFAC65",
+    "finished": "#9CE7A0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

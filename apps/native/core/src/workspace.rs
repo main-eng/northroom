@@ -622,7 +622,9 @@ pub fn is_code_extension(extension: &str) -> bool {
 /// Document packages: folders on disk that Finder and the app list as one file.
 pub(crate) const DOCUMENT_PACKAGE_EXTENSIONS: [&str; 4] = ["rtfd", "pages", "numbers", "key"];
 
-/// The largest file read as text.
+/// The largest file read as text. The text view holds all of a file, splits all of it into
+/// lines and reads it again after each change, so what each change costs grows with the file.
+/// An HTML page is not held to it: the web view reads the file itself (`FileRead::Html`).
 pub const TEXT_PREVIEW_MAX_BYTES: u64 = 1024 * 1024;
 
 /// How a plain file is read, for its card and its view. Kinds are tried in the order below, so
@@ -637,14 +639,15 @@ pub enum FileRead {
     /// A file drawn as pages (`deck::Kind`) up to its kind's `max_bytes`, by name: its pages
     /// when opened.
     Deck,
+    /// An HTML page, by name (`is_html`), of any size: run live when selected or opened, glyph
+    /// and name on its card. The web view reads the file, so nothing of it is read here.
+    Html,
     /// A SQLite database, by contents (`database::is_database`): tables when opened. The
     /// string is the top of its first table for the card (empty when there is no table or it is
     /// unreadable).
     Database(String),
-    /// Text: a page-style card and its own view when opened.
+    /// Text up to `TEXT_PREVIEW_MAX_BYTES`: a page-style card and its own view when opened.
     Text(String),
-    /// An HTML page: run live when selected or opened, glyph and name on its card.
-    Html(String),
     /// Anything else: glyph and name, opened in its own application.
     External,
 }
@@ -656,7 +659,7 @@ impl FileRead {
     pub fn shows_system_thumbnail(&self) -> bool {
         match self {
             FileRead::Workbook | FileRead::Deck | FileRead::External => true,
-            FileRead::Media(_) | FileRead::Text(_) | FileRead::Html(_) | FileRead::Database(_) => {
+            FileRead::Media(_) | FileRead::Html | FileRead::Text(_) | FileRead::Database(_) => {
                 false
             }
         }
@@ -683,7 +686,7 @@ pub fn read_file(path: &Path) -> FileRead {
     if crate::sheets::database::is_database(path) {
         return FileRead::Database(crate::sheets::database::card_text(path));
     }
-    read_text_preview(path, stat.len())
+    read_text(path, stat.len()).map_or(FileRead::External, FileRead::Text)
 }
 
 /// A folder listed as a file (`Shape::File`): a document package the app draws shows as pages;
@@ -706,11 +709,14 @@ fn read_folder_as_file(path: &Path, stat: &fs::Metadata) -> FileRead {
     }
 }
 
-/// How `path`, `length_bytes` long, is read by name alone: media, PDF, a document drawn as pages
-/// or a workbook. `None` when the name decides nothing.
+/// How `path`, `length_bytes` long, is read by name alone: media, PDF, a document drawn as
+/// pages, a workbook or an HTML page. `None` when the name decides nothing.
 fn read_by_name(path: &Path, length_bytes: u64) -> Option<FileRead> {
     if let Some(media) = media_of_file(path) {
         return Some(FileRead::Media(media));
+    }
+    if is_html(path) {
+        return Some(FileRead::Html);
     }
     read_document(path, length_bytes)
 }
@@ -742,30 +748,21 @@ fn read_document(path: &Path, length_bytes: u64) -> Option<FileRead> {
     })
 }
 
-/// Reads `path`, `length_bytes` long, as text or a live page when small enough, NUL-free and
-/// valid UTF-8; otherwise external.
-fn read_text_preview(path: &Path, length_bytes: u64) -> FileRead {
+/// The text of `path`, `length_bytes` long, when it is at most `TEXT_PREVIEW_MAX_BYTES`,
+/// NUL-free and valid UTF-8.
+fn read_text(path: &Path, length_bytes: u64) -> Option<String> {
     if length_bytes > TEXT_PREVIEW_MAX_BYTES {
-        return FileRead::External;
+        return None;
     }
-    let Ok(bytes) = fs::read(path) else {
-        return FileRead::External;
-    };
+    let bytes = fs::read(path).ok()?;
     if bytes.len() as u64 > TEXT_PREVIEW_MAX_BYTES || bytes.contains(&0) {
-        return FileRead::External;
+        return None;
     }
-    let Ok(text) = String::from_utf8(bytes) else {
-        return FileRead::External;
-    };
-    if is_html(path) {
-        FileRead::Html(text)
-    } else {
-        FileRead::Text(text)
-    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Whether `path` is named as an HTML file, which runs as a live page (`page::host`), here
-/// and on a paired phone (`remote::live`).
+/// and on a paired phone (`remote::live`), whatever its size or encoding.
 pub fn is_html(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -776,21 +773,16 @@ pub fn is_html(path: &Path) -> bool {
 /// what a file shown another way (a page, a picture, a table) says as its source.
 pub fn read_raw_text(path: &Path) -> Option<String> {
     let stat = fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
-    match read_text_preview(path, stat.len()) {
-        FileRead::Text(text) | FileRead::Html(text) => Some(text),
-        FileRead::Media(_)
-        | FileRead::Workbook
-        | FileRead::Deck
-        | FileRead::Database(_)
-        | FileRead::External => None,
-    }
+    read_text(path, stat.len())
 }
 
 /// The text of `path` when it opens as text (`FileRead::Text` or `Html`): at most
 /// `TEXT_PREVIEW_MAX_BYTES`, NUL-free, valid UTF-8, and not a PDF, media or workbook by name.
+/// An HTML page larger than that still runs live; it only has no text to show.
 pub fn read_text_file(path: &Path) -> Option<String> {
     match read_file(path) {
-        FileRead::Text(text) | FileRead::Html(text) => Some(text),
+        FileRead::Text(text) => Some(text),
+        FileRead::Html => read_raw_text(path),
         FileRead::Media(_)
         | FileRead::Workbook
         | FileRead::Deck
@@ -2963,7 +2955,7 @@ mod tests {
         );
         assert_eq!(
             read_file(&write("Card.html", b"<h1>A</h1>")),
-            FileRead::Html("<h1>A</h1>".to_owned())
+            FileRead::Html
         );
         assert_eq!(
             read_text_file(&root.path().join("Card.html")).as_deref(),
@@ -2983,10 +2975,38 @@ mod tests {
                 FileRead::External
             }
         );
+        assert_eq!(read_file(&write("scenes.html", b"<p>")), FileRead::Html);
+    }
+
+    #[test]
+    fn an_html_page_runs_live_whatever_its_size_or_encoding() {
+        let root = tempfile::tempdir().expect("root");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).expect("write");
+            path
+        };
+        // A plan with its screenshots inline is well over the text limit.
+        let mut large = b"<!doctype html><p>".to_vec();
+        large.resize(TEXT_PREVIEW_MAX_BYTES as usize * 2, b'a');
+        let large = write("Plan.html", &large);
+        assert_eq!(read_file(&large), FileRead::Html);
+        assert!(!read_file(&large).shows_system_thumbnail());
         assert_eq!(
-            read_file(&write("scenes.html", b"<p>")),
-            FileRead::Html("<p>".to_owned())
+            read_text_file(&large),
+            None,
+            "too large for the text view, so not shown as text"
         );
+        assert_eq!(read_raw_text(&large), None);
+        // The web view decodes what the page says it is written in.
+        let latin = write("Latin.HTM", b"<meta charset=\"windows-1252\"><p>caf\xE9");
+        assert_eq!(read_file(&latin), FileRead::Html);
+        assert_eq!(read_text_file(&latin), None, "not UTF-8");
+        let wide = write("Wide.html", b"\xFF\xFE<\0p\0>\0");
+        assert_eq!(read_file(&wide), FileRead::Html);
+        // Text of the same size by another name is still beyond the text view.
+        let log = write("run.log", &vec![b'a'; TEXT_PREVIEW_MAX_BYTES as usize + 1]);
+        assert_eq!(read_file(&log), FileRead::External);
     }
 
     #[test]

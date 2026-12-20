@@ -1,0 +1,42 @@
+{
+  "name": "Fox Den",
+  "strength": 91,
+  "light": {
+    "background": "#F1F5FB",
+    "foreground": "#242E47",
+    "accent": "#99502A",
+    "cta": "#99502A",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#142239",
+    "foreground": "#EDF5FE",
+    "accent": "#FFA563",
+    "cta": "#FFA563",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

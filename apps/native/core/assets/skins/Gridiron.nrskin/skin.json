@@ -1,0 +1,42 @@
+{
+  "name": "Gridiron",
+  "strength": 91,
+  "light": {
+    "background": "#EFF4E8",
+    "foreground": "#223521",
+    "accent": "#814024",
+    "cta": "#814024",
+    "needsYou": "#A63725",
+    "finished": "#26653E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101D2C",
+    "foreground": "#F2EFDF",
+    "accent": "#F9B675",
+    "cta": "#F9B675",
+    "needsYou": "#FFAC65",
+    "finished": "#9CE7A0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

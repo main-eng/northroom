@@ -1,0 +1,42 @@
+{
+  "name": "Silk",
+  "strength": 84,
+  "light": {
+    "background": "#FFF2F5",
+    "foreground": "#41253B",
+    "accent": "#8A3471",
+    "cta": "#8A3471",
+    "needsYou": "#8A3471",
+    "finished": "#406341",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#26122E",
+    "foreground": "#F6E2F4",
+    "accent": "#F29FCA",
+    "cta": "#F29FCA",
+    "needsYou": "#F29FCA",
+    "finished": "#A6DE9F",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

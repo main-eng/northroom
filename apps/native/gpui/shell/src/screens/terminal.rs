@@ -248,15 +248,16 @@ impl Terminal {
         let cell = self.cell(window);
         // SAFETY: the core lends `count` pieces until its next `nr_terminal_frame`.
         let pieces = unsafe { std::slice::from_raw_parts(lent.pieces, lent.count) };
-        // Below its last line the skin's picture shows (ADR-0027).
-        let ends = px(drawn_to(pieces, window.scale_factor()));
-        kit::backdrop::open(
-            window,
-            Bounds::from_corners(
-                point(bounds.origin.x, bounds.origin.y + ends),
-                bounds.bottom_right(),
-            ),
-        );
+        // Text runs name cells, fills name pixels. Leave both on the protected ground.
+        if lent.background.alpha < 1.0 {
+            let ink = drawn_to(
+                pieces,
+                lent.blinking_cursor,
+                cell.width,
+                window.scale_factor(),
+            );
+            kit::backdrop::open(window, bounds, ink);
+        }
         let text = kit::core::text(&lent.text);
         let placed = Placed {
             origin: bounds.origin,
@@ -1149,17 +1150,28 @@ extern "C" fn frame_changed() {
 
 // MARK: Drawing
 
-/// Where a frame's pieces land: the view's origin in the window, and the core's pixels per
-/// point.
-/// How far below the grid's top, in points at `scale` pixels to a point, its last text or fill
-/// ends: nothing of the frame is drawn under it.
-fn drawn_to(pieces: &[NrTerminalPiece], scale: f32) -> f32 {
-    pieces
-        .iter()
-        .map(|piece| (piece.y + piece.height) / scale)
-        .fold(0.0, f32::max)
+/// The extent in points of every run, fill and cursor block, relative to the pane.
+fn drawn_to(
+    pieces: &[NrTerminalPiece],
+    cursor: [f32; 4],
+    cell: f32,
+    scale: f32,
+) -> gpui::Size<Pixels> {
+    let [x, y, w, h] = cursor;
+    let mut right = x + w;
+    let mut bottom = y + h;
+    for piece in pieces {
+        let width = match piece.kind {
+            NrTerminalPieceKind::Fill => piece.width,
+            NrTerminalPieceKind::Text => cell * piece.cells as f32,
+        };
+        right = right.max(piece.x + width);
+        bottom = bottom.max(piece.y + piece.height);
+    }
+    size(px((right / scale).ceil()), px((bottom / scale).ceil()))
 }
 
+/// Where a frame's pieces land: the view's origin in the window, and the core's pixels per point.
 struct Placed {
     origin: Point<Pixels>,
     scale: f32,
@@ -1782,6 +1794,15 @@ mod tests {
     }
 
     #[test]
+    fn blinking_on_an_empty_line_does_not_move_the_veil() {
+        let cursor = [0.0, 34.0, 10.0, 34.0];
+        let block = piece(NrTerminalPieceKind::Fill, 34.0, 34.0);
+        let off = drawn_to(&[], cursor, 10.0, 2.0);
+        assert_eq!(off, size(px(5.0), px(34.0)));
+        assert_eq!(off, drawn_to(&[block], cursor, 10.0, 2.0));
+    }
+
+    #[test]
     fn the_picture_shows_from_where_the_last_line_or_fill_ends() {
         let pieces = [
             piece(NrTerminalPieceKind::Text, 0.0, 34.0),
@@ -1789,8 +1810,18 @@ mod tests {
             piece(NrTerminalPieceKind::Fill, 34.0, 34.0),
             piece(NrTerminalPieceKind::Text, 34.0, 30.0),
         ];
-        assert_eq!(drawn_to(&pieces, 2.0), 34.0);
-        // A frame with nothing drawn shows the picture from the top.
-        assert_eq!(drawn_to(&[], 2.0), 0.0);
+        assert_eq!(
+            drawn_to(&pieces, [0.0; 4], 18.0, 2.0),
+            size(px(9.0), px(34.0))
+        );
+        let mut run = piece(NrTerminalPieceKind::Text, 0.0, 34.0);
+        run.x = 17.0;
+        run.width = 0.0;
+        run.cells = 5;
+        assert_eq!(drawn_to(&[run], [0.0; 4], 18.0, 2.0).width, px(54.0));
+        let mut fill = piece(NrTerminalPieceKind::Fill, 0.0, 34.0);
+        fill.x = 91.0;
+        assert_eq!(drawn_to(&[fill], [0.0; 4], 18.0, 2.0).width, px(51.0));
+        assert_eq!(drawn_to(&[], [0.0; 4], 18.0, 2.0), gpui::Size::default());
     }
 }

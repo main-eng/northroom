@@ -1,0 +1,42 @@
+{
+  "name": "Bunny Garden",
+  "strength": 92,
+  "light": {
+    "background": "#FFF4E2",
+    "foreground": "#402D25",
+    "accent": "#824126",
+    "cta": "#824126",
+    "needsYou": "#A63725",
+    "finished": "#315B36",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#291D23",
+    "foreground": "#FDF0DF",
+    "accent": "#FDB47F",
+    "cta": "#FDB47F",
+    "needsYou": "#FFAC65",
+    "finished": "#98DEAF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Fredoka-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Backstage",
+  "strength": 91,
+  "light": {
+    "background": "#F4F4F4",
+    "foreground": "#222222",
+    "accent": "#404040",
+    "cta": "#404040",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#131313",
+    "foreground": "#EAEAEA",
+    "accent": "#C8C8C8",
+    "cta": "#C8C8C8",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

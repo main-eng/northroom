@@ -8,7 +8,7 @@
     "cta": "#FFD23F",
     "needsYou": "#FF5A6E",
     "finished": "#5AD04A",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/brick-night.svg",
       "sidebar": "materials/dungeon-night.svg"
@@ -23,10 +23,10 @@
     "background": "#EEF7FF",
     "foreground": "#14213D",
     "accent": "#2F80D9",
-    "cta": "#2E9E3E",
+    "cta": "#20762D",
     "needsYou": "#D93A4E",
     "finished": "#2E8B3A",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/brick-day.svg",
       "sidebar": "materials/stone-day.svg"

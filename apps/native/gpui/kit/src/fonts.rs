@@ -18,7 +18,7 @@ use northroom_core::Relock;
 use northroom_core::text::typeface::{SLANT, Slot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 /// The non-default weights the screens use. 650 is a plain-text file's title when read as a page
 /// (`page::layout::lay_out_document`).
@@ -37,13 +37,43 @@ pub const SKIN_INTERFACE: &str = "Northroom Skin";
 pub const SKIN_CODE: &str = "Northroom Skin Mono";
 pub const SKIN_HEADING: &str = "Northroom Skin Heading";
 
-/// The family of the skin's heading face, once it is in use.
-static HEADING_FAMILY: Mutex<Option<&'static str>> = Mutex::new(None);
+/// GPUI keeps the faces it registers. Give each bundled heading its own family,
+/// bounded by the shipped list, and only build it when a heading first needs it.
+struct HeadingFace {
+    family: String,
+    registered: OnceLock<bool>,
+}
 
-/// The family the session list's headings are drawn in when the skin brings a face for them
-/// (`skin_at_start`); `None` keeps them in the interface face.
-pub fn heading_family() -> Option<&'static str> {
-    *HEADING_FAMILY.relock()
+static HEADINGS: LazyLock<BTreeMap<&str, HeadingFace>> = LazyLock::new(|| {
+    northroom_core::skin::shipped::heading_sources()
+        .map(|source| {
+            (
+                source,
+                HeadingFace {
+                    family: format!("{SKIN_HEADING} {source}"),
+                    registered: OnceLock::new(),
+                },
+            )
+        })
+        .collect()
+});
+
+/// The session list sets these words at paint time. A skin switch can change
+/// their face immediately without invalidating the core's document layouts.
+pub fn heading_family(cx: &gpui::App) -> Option<&'static str> {
+    use northroom_core::skin::fonts::{Heading, shown_heading};
+    match shown_heading()? {
+        Heading::Personal => Some(SKIN_HEADING),
+        Heading::Bundled { source, bytes } => {
+            let face = HEADINGS.get(source)?;
+            let used = face.registered.get_or_init(|| {
+                register_heading(bytes, &face.family, |fonts| {
+                    cx.text_system().add_fonts(fonts).is_ok()
+                })
+            });
+            used.then_some(face.family.as_str())
+        }
+    }
 }
 
 /// The family of each slot's skin face, once it is in use.
@@ -125,22 +155,28 @@ fn slot_family(slot: Slot) -> (&'static str, Vec<f32>) {
     }
 }
 
-/// Puts the skin's heading face in place as the app starts: built as its other faces are, in a
-/// family of its own, at the one weight headings are drawn in. GPUI sets the headings in it
-/// (`text::PlatformFace`), so the core never measures it. One that cannot be built or registered
-/// is left out and the headings keep the interface face.
+/// A heading uses a single upright weight, set by GPUI alone.
+fn register_heading(
+    bytes: &[u8],
+    family: &str,
+    mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+) -> bool {
+    let built = std::panic::catch_unwind(|| {
+        let mut tables = true_type_tables(bytes)?;
+        tables.entry(tag(b"gvar")).or_insert_with(no_variations);
+        Some(instance(&tables, 400.0, family, "W400", 0.0))
+    });
+    match built {
+        Ok(Some(face)) => register(vec![Cow::Owned(face)]),
+        _ => false,
+    }
+}
+
 fn heading_at_start(
     face: northroom_core::skin::fonts::Named,
-    mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+    register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) {
-    let bytes = face.bytes;
-    let built = std::panic::catch_unwind(move || skin_faces(&bytes, SKIN_HEADING, &[400.0]));
-    let used = match built {
-        Ok(Some((_, faces))) => register(faces),
-        _ => false,
-    };
-    if used {
-        *HEADING_FAMILY.relock() = Some(SKIN_HEADING);
+    if register_heading(&face.bytes, SKIN_HEADING, register) {
         northroom_core::skin::fonts::heading_in_use(face.path);
     } else {
         eprintln!(
@@ -151,17 +187,19 @@ fn heading_at_start(
     }
 }
 
+/// Only TrueType outlines can be instanced. Leave PostScript outlines (CFF) out.
+fn true_type_tables(file: &[u8]) -> Option<BTreeMap<u32, Vec<u8>>> {
+    let tables = any_tables(file)?;
+    tables.contains_key(&tag(b"glyf")).then_some(tables)
+}
+
 /// The faces GPUI is given for a skin's face `file` (OpenType with TrueType outlines, or WOFF2) in
 /// `family` at `weights`, and the OpenType file the core sets text from. A variable face is instanced at each
 /// weight the screens use, as Inter is; a static one is given at its one weight. Every weight
 /// gets a slanted italic. `None` for a file without a table directory; one without TrueType
 /// outlines panics, which the caller catches.
 fn skin_faces(file: &[u8], family: &str, weights: &[f32]) -> Option<SkinFaces> {
-    let mut tables = any_tables(file)?;
-    // Only TrueType outlines are instanced; a face of PostScript outlines (CFF) is left out.
-    if !tables.contains_key(&tag(b"glyf")) {
-        return None;
-    }
+    let mut tables = true_type_tables(file)?;
     let open_type = northroom_core::text::woff2::open_type(
         &tables
             .iter()
@@ -1318,9 +1356,9 @@ mod tests {
         let (family, weights) = slot_family(Slot::Code);
         let (_, code) = skin_faces(GEIST_MONO, family, &weights).expect("Geist Mono, from WOFF2");
         assert_eq!(code.len(), 2);
-        // A heading face is built at its one weight, a roman and an italic.
-        let (_, heading) = skin_faces(&inter, SKIN_HEADING, &[400.0]).expect("a heading face");
-        assert_eq!(heading.len(), 2);
+        // Session headings need only one upright face.
+        assert!(register_heading(&inter, SKIN_HEADING, |faces| faces.len() == 1));
+        assert!(!register_heading(&[], SKIN_HEADING, |_| true));
         // A face without TrueType outlines, and files that are no face.
         let mut tables = any_tables(&inter).expect("tables");
         tables.remove(&tag(b"glyf"));

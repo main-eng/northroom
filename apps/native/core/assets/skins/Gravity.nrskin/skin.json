@@ -1,0 +1,42 @@
+{
+  "name": "Gravity",
+  "strength": 94,
+  "light": {
+    "background": "#EBF6FB",
+    "foreground": "#182842",
+    "accent": "#A7420D",
+    "cta": "#A7420D",
+    "needsYou": "#A63725",
+    "finished": "#145C5D",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0B1431",
+    "foreground": "#EBF5FF",
+    "accent": "#FF9855",
+    "cta": "#FF9855",
+    "needsYou": "#FFAC65",
+    "finished": "#83DACC",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

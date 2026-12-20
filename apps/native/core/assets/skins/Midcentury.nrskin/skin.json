@@ -1,0 +1,42 @@
+{
+  "name": "Midcentury",
+  "strength": 91,
+  "light": {
+    "background": "#FAF0D9",
+    "foreground": "#242C27",
+    "accent": "#9F3819",
+    "cta": "#9F3819",
+    "needsYou": "#A63725",
+    "finished": "#226252",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#172324",
+    "foreground": "#FAEFD8",
+    "accent": "#F8AE61",
+    "cta": "#F8AE61",
+    "needsYou": "#FFAC65",
+    "finished": "#91DAC2",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Mali-SemiBold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

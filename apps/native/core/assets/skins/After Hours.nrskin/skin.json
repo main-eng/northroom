@@ -1,0 +1,42 @@
+{
+  "name": "After Hours",
+  "strength": 94,
+  "light": {
+    "background": "#ECEFFC",
+    "foreground": "#2F2345",
+    "accent": "#8535AE",
+    "cta": "#8535AE",
+    "needsYou": "#8535AE",
+    "finished": "#115A67",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#100F25",
+    "foreground": "#F8EAFF",
+    "accent": "#EB85FF",
+    "cta": "#EB85FF",
+    "needsYou": "#EB85FF",
+    "finished": "#66E9DF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Orbitron.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

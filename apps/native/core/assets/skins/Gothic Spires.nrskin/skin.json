@@ -1,0 +1,42 @@
+{
+  "name": "Gothic Spires",
+  "strength": 90,
+  "light": {
+    "background": "#F8F1E1",
+    "foreground": "#2F2020",
+    "accent": "#891829",
+    "cta": "#891829",
+    "needsYou": "#A63725",
+    "finished": "#3B5C5F",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#140D14",
+    "foreground": "#FAE6EC",
+    "accent": "#FF7481",
+    "cta": "#FF7481",
+    "needsYou": "#FFAC65",
+    "finished": "#95D4D2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

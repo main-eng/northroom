@@ -1,0 +1,42 @@
+{
+  "name": "High Seas",
+  "strength": 93,
+  "light": {
+    "background": "#F6F4E9",
+    "foreground": "#153746",
+    "accent": "#0D5D72",
+    "cta": "#0D5D72",
+    "needsYou": "#0D5D72",
+    "finished": "#34588C",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0A1A27",
+    "foreground": "#FBEED9",
+    "accent": "#E4B981",
+    "cta": "#E4B981",
+    "needsYou": "#E4B981",
+    "finished": "#9ECCE9",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

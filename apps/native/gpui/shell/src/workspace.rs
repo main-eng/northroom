@@ -358,6 +358,7 @@ impl Workspace {
             tab.x, tab.y, tab.width, tab.height,
         ));
         let frame = hint.frame.bounds();
+        let room = rect(tab);
         let workspace = cx.entity();
         let hint = canvas(
             move |_, window, _| window.insert_hitbox(frame, HitboxBehavior::Normal),
@@ -366,7 +367,8 @@ impl Workspace {
                 if pointed {
                     window.set_cursor_style(CursorStyle::PointingHand, &over);
                 }
-                kit::lists::palette::paint_hint(window, cx, &hint, pointed);
+                let picture = kit::backdrop::open(window, room, Default::default());
+                kit::lists::palette::paint_hint(window, cx, &hint, pointed, picture);
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left

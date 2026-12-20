@@ -1,14 +1,14 @@
 //! A skin's faces (ADR-0027): the files its `skin.json` names for the interface, for code and for
 //! headings (`"fonts": { "interface": "fonts/X.ttf", "code": "fonts/Y.otf", "heading": … }`), in
-//! its own folder. They
-//! are read as the app starts, before anything is laid out, since every word on screen was
-//! measured in the face it was laid out in; a skin chosen later brings its faces at the next
-//! start, as a new drive does (ADR-0014). The shell proves each face can be drawn and the core
-//! that it can be set (`text::typeface::use_skin_face`); one that fails either is left out and
-//! the app's own is used.
+//! its own folder. Personal files are loaded at startup, before any layout uses them.
+//! The shell proves each face can be drawn and the core that it can be set. The platform
+//! alone measures the session headings as it paints them, so the app can switch between
+//! its own limited set of heading faces with the rest of the skin.
 
 use super::{FaceRole, Skin};
+use crate::Relock;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// A face file larger than this is left out: a whole family is a few megabytes.
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
@@ -43,24 +43,55 @@ pub fn at_start() -> AtStart {
     AtStart {
         interface: read(skin.face(FaceRole::Interface)),
         code: read(skin.face(FaceRole::Code)),
-        heading: read(skin.face(FaceRole::Heading)),
+        heading: if super::shipped::heading(&skin).is_some() {
+            None
+        } else {
+            read(skin.face(FaceRole::Heading))
+        },
     }
 }
 
 /// Faces a skin named that could not be drawn or set as the app started.
-static REFUSED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// The file the heading face in use came from, which the platform sets alone.
-static HEADING: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static HEADING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// The platform can draw a personal face loaded at startup or one of the
+/// app's own. No other file is read or registered when changing skins.
+#[derive(Clone, Copy)]
+pub enum Heading {
+    Personal,
+    Bundled {
+        source: &'static str,
+        bytes: &'static [u8],
+    },
+}
+
+static SHOWN: Mutex<Option<Heading>> = Mutex::new(None);
+
+fn heading(skin: &Skin) -> Option<Heading> {
+    super::shipped::heading(skin).or_else(|| {
+        let path = skin.face(FaceRole::Heading)?;
+        (HEADING.relock().as_ref() == Some(&path)).then_some(Heading::Personal)
+    })
+}
+
+pub(super) fn show(skin: Option<&Skin>) {
+    *SHOWN.relock() = skin.and_then(heading);
+}
+
+/// The heading face to use now. A plain preset clears the previous skin's face.
+pub fn shown_heading() -> Option<Heading> {
+    *SHOWN.relock()
+}
 
 /// Notes that the platform put the heading face from `path` in place as the app started.
 pub fn heading_in_use(path: PathBuf) {
-    use crate::Relock;
     *HEADING.relock() = Some(path);
 }
 
 /// Notes that the face at `path` could not be used.
 pub fn refused(path: PathBuf) {
-    use crate::Relock;
     REFUSED.relock().push(path);
 }
 
@@ -74,7 +105,6 @@ pub enum Standing {
 
 /// How the faces `skin` names stand.
 pub fn standing(skin: Option<&Skin>) -> Standing {
-    use crate::Relock;
     let named = [
         skin.and_then(|skin| skin.face(FaceRole::Interface)),
         skin.and_then(|skin| skin.face(FaceRole::Code)),
@@ -90,14 +120,13 @@ pub fn standing(skin: Option<&Skin>) -> Standing {
     }
 }
 
-/// Whether the faces `skin` names are the ones in use, which they become only at a start.
+/// Whether all requested faces can be used without restarting.
 pub fn in_use(skin: Option<&Skin>) -> bool {
     use crate::text::typeface::{skin_face_source, Slot};
-    use crate::Relock;
     let wanted = |role: FaceRole| skin.and_then(|skin| skin.face(role));
     wanted(FaceRole::Interface) == skin_face_source(Slot::Interface)
         && wanted(FaceRole::Code) == skin_face_source(Slot::Code)
-        && wanted(FaceRole::Heading) == *HEADING.relock()
+        && (wanted(FaceRole::Heading).is_none() || skin.and_then(heading).is_some())
 }
 
 #[cfg(test)]
@@ -146,6 +175,28 @@ mod tests {
         refused(folder.join("fonts/Broken.ttf"));
         assert_eq!(standing(Some(&named)), Standing::Refused);
         assert_eq!(standing(None), Standing::InUse);
+    }
+
+    #[test]
+    fn bundled_headings_follow_the_skin_and_style_and_yield_to_a_personal_face() {
+        let folder = tempfile::tempdir().expect("folder");
+        for id in crate::skin::shipped::ids() {
+            let bundled = crate::skin::shipped::skin(folder.path(), id).expect("shipped skin");
+            assert_eq!(standing(Some(&bundled)), Standing::InUse, "{id}");
+            let Some(Heading::Bundled { source: face, .. }) = heading(&bundled) else {
+                panic!("{id} needs an embedded heading");
+            };
+            assert!(crate::skin::shipped::heading_sources().any(|source| source == face));
+            let mut own = skin(folder.path(), "");
+            own.style = Some(Box::new(bundled));
+            assert!(
+                matches!(heading(&own), Some(Heading::Bundled { source, bytes }) if source == face && !bytes.is_empty())
+            );
+            own.described.fonts.heading = "fonts/Mine.ttf".to_owned();
+            assert!(heading(&own).is_none());
+            assert_eq!(standing(Some(&own)), Standing::NextStart);
+        }
+        assert!(heading(&Skin::default()).is_none());
     }
 
     #[test]

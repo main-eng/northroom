@@ -282,10 +282,8 @@ const DARK_LADDER: Ladder = Ladder {
 const CONTRAST_NEUTRAL: f64 = 50.0;
 const FOREGROUND_MINIMUM_RATIO: f64 = 7.0;
 const MUTED_FOREGROUND_MINIMUM_RATIO: f64 = 4.5;
-/// A fill keeps a paper label at or above this contrast ratio and switches to ink below it.
-const ACCENT_LABEL_MINIMUM_RATIO: f64 = 3.5;
-/// The call-to-action keeps its paper label down to this lower floor.
-const CTA_PAPER_LABEL_MINIMUM_RATIO: f64 = 2.5;
+/// Text on a button or status mark has the same floor as a secondary label.
+const LABEL_MINIMUM_RATIO: f64 = 4.5;
 const MINIMUM_SURFACE_LIGHTNESS: f64 = 0.1;
 const MAXIMUM_SURFACE_LIGHTNESS: f64 = 0.99;
 /// Borders are body text at this alpha.
@@ -695,9 +693,9 @@ pub fn derive(appearance: &Appearance, mode: Mode) -> Option<Theme> {
         h: background.h,
     };
     let primary = hex_to_oklch(&appearance.accent_color)?;
-    let primary_foreground = label_on(primary, paper, ink, ACCENT_LABEL_MINIMUM_RATIO);
+    let primary_foreground = label_on(primary, paper, ink);
     let cta = hex_to_oklch(&appearance.cta_color)?;
-    let cta_foreground = label_on(cta, paper, ink, CTA_PAPER_LABEL_MINIMUM_RATIO);
+    let cta_foreground = label_on(cta, paper, ink);
     let statuses = Statuses::derive(
         &appearance.status,
         &Given {
@@ -779,6 +777,9 @@ const FINISHED_CHROMA: f64 = 0.42;
 
 /// How many steps the veil takes from the ground the person asks for to an opaque one.
 const VEIL_STEPS: u32 = 100;
+/// Even a picture with a dark average can have fine, bright lines between letters. Limit its
+/// contribution behind type, leaving the open scene below at the strength the person chose.
+const MAX_BEHIND_TEXT: f64 = 0.20;
 /// The title bar's own ground over the veil, so the tabs read a shade apart from what they show.
 const TITLE_BAR_VEIL: f64 = 0.35;
 
@@ -793,28 +794,27 @@ pub struct Veil {
 }
 
 impl Veil {
-    /// As little ground as the person asks for, and more where text could not otherwise reach
-    /// its floor by going the way it already goes: lighter in the dark theme, darker in the light
-    /// one (`text_extreme`).
+    /// Follow the slider on both surfaces. Under text, keep the picture quiet and add
+    /// more ground if even the lightest or darkest text would fall short of its floor.
     fn over(picture: Backdrop, background: Oklch, text_extreme: Oklch) -> Self {
         let shown = if picture.strength.is_finite() {
             (picture.strength / 100.0).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let wanted = 1.0 - shown;
+        let under_text = shown * MAX_BEHIND_TEXT;
         (0..=VEIL_STEPS)
-            .map(|step| wanted + shown * f64::from(step) / f64::from(VEIL_STEPS))
+            .map(|step| 1.0 - under_text * (1.0 - f64::from(step) / f64::from(VEIL_STEPS)))
             .map(|alpha| Self {
                 alpha,
                 ground: veiled(background, picture.worst, alpha),
-                scene: wanted,
+                scene: 1.0 - shown,
             })
             .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
             .unwrap_or(Self {
                 alpha: 1.0,
                 ground: background,
-                scene: wanted,
+                scene: 1.0 - shown,
             })
     }
 }
@@ -919,12 +919,7 @@ impl Statuses {
         };
         Self {
             needs_you,
-            needs_you_foreground: label_on(
-                needs_you,
-                given.paper,
-                given.ink,
-                CTA_PAPER_LABEL_MINIMUM_RATIO,
-            ),
+            needs_you_foreground: label_on(needs_you, given.paper, given.ink),
             finished: standing_out(&chosen.finished, calmer),
             working: standing_out(&chosen.working, given.foreground),
             idle: standing_out(&chosen.idle, given.muted_foreground),
@@ -946,13 +941,13 @@ fn signal(accent: Oklch, mode: Mode) -> Oklch {
     }
 }
 
-/// Label colour on `fill`: paper when it reaches `minimum_ratio`, else ink.
-fn label_on(fill: Oklch, paper: Oklch, ink: Oklch, minimum_ratio: f64) -> Oklch {
-    if contrast_ratio(paper, fill) >= minimum_ratio {
-        paper
-    } else {
-        ink
-    }
+/// Keep the theme's paper or ink wherever possible. Midtones sometimes need pure
+/// white or black to clear the floor without changing the chosen fill.
+fn label_on(fill: Oklch, paper: Oklch, ink: Oklch) -> Oklch {
+    [paper, ink, WHITE]
+        .into_iter()
+        .find(|label| contrast_ratio(*label, fill) >= LABEL_MINIMUM_RATIO)
+        .unwrap_or(BLACK)
 }
 
 /// Red for a destructive action, in every theme.
@@ -1130,6 +1125,18 @@ mod token_tests {
     }
 
     #[test]
+    fn even_a_midtone_fill_keeps_a_legible_label() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = with_accent("#777777", mode);
+            for level in 0..=255 {
+                let fill = super::srgb8_to_oklch([level; 3]);
+                let label = super::label_on(fill, theme.paper, theme.ink);
+                assert!(contrast_ratio(label, fill) >= 4.5, "{mode:?} {level}");
+            }
+        }
+    }
+
+    #[test]
     fn the_monochrome_look_keeps_amber_for_a_session_that_needs_the_person() {
         let dark = derive(&Appearance::shipped(Mode::Dark), Mode::Dark).expect("shipped");
         // Unchanged on the dark ground, where amber already stands out.
@@ -1225,7 +1232,8 @@ mod token_tests {
 
     #[test]
     fn every_state_stands_out_from_the_grounds_its_mark_is_drawn_on() {
-        for (id, _, light, dark) in crate::settings::appearance::PRESETS {
+        for preset in crate::settings::appearance::PRESETS {
+            let (id, light, dark) = (preset.id, preset.light, preset.dark);
             assert_states_stand_out(&preset_theme(light, Mode::Light), id);
             assert_states_stand_out(&preset_theme(dark, Mode::Dark), id);
         }
@@ -1284,10 +1292,10 @@ mod token_tests {
 
     #[test]
     fn over_a_picture_one_veil_shows_as_much_of_it_as_text_allows() {
-        // A dim picture: the veil is as thin as asked.
-        let dim = over([40, 30, 60], 45.0, Mode::Dark);
+        // Turning down the picture also dims it under the words.
+        let dim = over([40, 30, 60], 12.0, Mode::Dark);
         let veil = dim.veil.expect("a veil");
-        assert!((veil.alpha - 0.55).abs() < 1e-9);
+        assert!((veil.alpha - 0.976).abs() < 1e-9);
         assert_eq!(dim.token(Token::Ground).1, veil.alpha);
         assert_eq!(
             dim.token(Token::Sheet).1,
@@ -1308,6 +1316,15 @@ mod token_tests {
         // The light theme's text darkens: a dark spot is what holds its veil.
         let light = over([20, 20, 20], 45.0, Mode::Light);
         assert!(light.veil.expect("a veil").alpha > 0.55);
+    }
+
+    #[test]
+    fn detail_in_a_picture_never_competes_with_type_even_on_a_quiet_ground() {
+        for (mode, worst) in [(Mode::Light, [240; 3]), (Mode::Dark, [20; 3])] {
+            let veil = over(worst, 100.0, mode).veil.expect("picture");
+            assert!(veil.alpha >= 1.0 - super::MAX_BEHIND_TEXT);
+            assert_eq!(veil.scene, 0.0);
+        }
     }
 
     #[test]
@@ -1361,7 +1378,8 @@ mod token_tests {
 
     #[test]
     fn colours_derived_for_the_terminal_keep_their_hues_and_stand_out_from_the_ground() {
-        for (id, _, light, dark) in crate::settings::appearance::PRESETS {
+        for preset in crate::settings::appearance::PRESETS {
+            let (id, light, dark) = (preset.id, preset.light, preset.dark);
             for (colors, mode) in [(light, Mode::Light), (dark, Mode::Dark)] {
                 let theme = preset_theme(colors, mode);
                 let named = theme.terminal.expect("derived");

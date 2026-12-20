@@ -2,13 +2,13 @@
   "name": "Kingdom",
   "strength": 90,
   "dark": {
-    "background": "#130E0A",
+    "background": "#101825",
     "foreground": "#F3E6C8",
     "accent": "#E2B44F",
     "cta": "#D9A441",
     "needsYou": "#F2C35E",
     "finished": "#C9A66B",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/stone-night.svg",
       "sidebar": "materials/oak.svg"
@@ -26,7 +26,7 @@
     "cta": "#8F2D2A",
     "needsYou": "#9B2F2F",
     "finished": "#8A6A3A",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/stone-day.svg",
       "sidebar": "materials/parchment.svg"

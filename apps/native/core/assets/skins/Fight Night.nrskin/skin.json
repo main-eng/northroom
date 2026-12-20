@@ -1,0 +1,42 @@
+{
+  "name": "Fight Night",
+  "strength": 92,
+  "light": {
+    "background": "#F8EFEC",
+    "foreground": "#382228",
+    "accent": "#A91B21",
+    "cta": "#A91B21",
+    "needsYou": "#A91B21",
+    "finished": "#216548",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#1B1317",
+    "foreground": "#F9E7E5",
+    "accent": "#FF6754",
+    "cta": "#FF6754",
+    "needsYou": "#FF6754",
+    "finished": "#7BE6AF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Bangers.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

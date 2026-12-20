@@ -1,0 +1,42 @@
+{
+  "name": "Opaline",
+  "strength": 86,
+  "light": {
+    "background": "#F1F6FF",
+    "foreground": "#2E2850",
+    "accent": "#55459A",
+    "cta": "#55459A",
+    "needsYou": "#55459A",
+    "finished": "#226355",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#181731",
+    "foreground": "#F6F0FF",
+    "accent": "#BBABFF",
+    "cta": "#BBABFF",
+    "needsYou": "#BBABFF",
+    "finished": "#8CEBDB",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/ZenMaruGothic-Bold.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

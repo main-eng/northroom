@@ -1,468 +1,140 @@
-//! The skins the app ships with pictures (ADR-0027): original themes drawn for Northroom, each
-//! with its scenes, materials, frames, marks, glyphs, heading face and sounds. They are kept in
-//! the app and written out as skin folders in `skins/.shipped` the first time they are listed or
-//! put on, so each is read as any other skin is. A file there that is missing, or not the size the
-//! app's is, is written again, so a later version's art reaches everyone, and a skin the app no
-//! longer ships is taken out of the folder (`retire`); to change one, copy its folder into `skins`
-//! under another name.
+//! Northroom's illustrated themes (ADR-0027). The gallery reads the embedded descriptions
+//! and only the pictures on screen. Choosing or sharing a skin writes a complete, independent
+//! .nrskin folder in skins/.shipped. To customise one, copy that folder under another name.
 
-use super::{read, Skin, EXTENSION};
+mod catalog;
+use super::{Described, Skin, EXTENSION, FILE};
+use crate::strings::Key;
+use crate::theme::Mode;
+use catalog::SHIPPED;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-/// The folder in `skins` the shipped skins are written to; it is no skin of its own, since its
-/// name does not end `.nrskin`.
 pub const FOLDER: &str = ".shipped";
-
-/// One file of a shipped skin: its path in the skin's folder and its bytes.
 type File = (&'static str, &'static [u8]);
 
-macro_rules! shipped_file {
-    ($skin:literal, $path:literal) => {
-        (
-            $path,
-            include_bytes!(concat!("../../assets/skins/", $skin, ".nrskin/", $path)),
-        )
-    };
+struct Bundle {
+    id: &'static str,
+    name: &'static str,
+    collection: Key,
+    heading_source: &'static str,
+    files: &'static [File],
 }
 
-/// Each shipped skin: its id, the name of its folder, and its files.
-const SHIPPED: [(&str, &str, &[File]); 12] = [
-    (
-        "kingdom",
-        "Kingdom",
-        &[
-            shipped_file!("Kingdom", "fonts/Cinzel.ttf"),
-            shipped_file!("Kingdom", "fonts/OFL.txt"),
-            shipped_file!("Kingdom", "frames/knot-day.svg"),
-            shipped_file!("Kingdom", "frames/knot-night.svg"),
-            shipped_file!("Kingdom", "frames/rule-day.svg"),
-            shipped_file!("Kingdom", "frames/rule-night.svg"),
-            shipped_file!("Kingdom", "frames/studs-day.svg"),
-            shipped_file!("Kingdom", "frames/studs-night.svg"),
-            shipped_file!("Kingdom", "icons/file.svg"),
-            shipped_file!("Kingdom", "icons/fileText.svg"),
-            shipped_file!("Kingdom", "icons/folder.svg"),
-            shipped_file!("Kingdom", "icons/folderOpen.svg"),
-            shipped_file!("Kingdom", "icons/image.svg"),
-            shipped_file!("Kingdom", "icons/terminalWindow.svg"),
-            shipped_file!("Kingdom", "marks/finished.svg"),
-            shipped_file!("Kingdom", "marks/idle.svg"),
-            shipped_file!("Kingdom", "marks/needs-you.svg"),
-            shipped_file!("Kingdom", "marks/working-1.svg"),
-            shipped_file!("Kingdom", "marks/working-2.svg"),
-            shipped_file!("Kingdom", "marks/working-3.svg"),
-            shipped_file!("Kingdom", "marks/working-4.svg"),
-            shipped_file!("Kingdom", "materials/oak.svg"),
-            shipped_file!("Kingdom", "materials/parchment.svg"),
-            shipped_file!("Kingdom", "materials/stone-day.svg"),
-            shipped_file!("Kingdom", "materials/stone-night.svg"),
-            shipped_file!("Kingdom", "scenes/day.svg"),
-            shipped_file!("Kingdom", "scenes/night.svg"),
-            shipped_file!("Kingdom", "skin.json"),
-            shipped_file!("Kingdom", "sounds/bell.m4a"),
-            shipped_file!("Kingdom", "sounds/horn.m4a"),
-        ],
-    ),
-    (
-        "matchday",
-        "Matchday",
-        &[
-            shipped_file!("Matchday", "fonts/OFL.txt"),
-            shipped_file!("Matchday", "fonts/Oswald.ttf"),
-            shipped_file!("Matchday", "frames/centre.svg"),
-            shipped_file!("Matchday", "frames/stripe.svg"),
-            shipped_file!("Matchday", "frames/trim.svg"),
-            shipped_file!("Matchday", "icons/file.svg"),
-            shipped_file!("Matchday", "icons/fileText.svg"),
-            shipped_file!("Matchday", "icons/folder.svg"),
-            shipped_file!("Matchday", "icons/folderOpen.svg"),
-            shipped_file!("Matchday", "icons/image.svg"),
-            shipped_file!("Matchday", "icons/terminalWindow.svg"),
-            shipped_file!("Matchday", "marks/finished.svg"),
-            shipped_file!("Matchday", "marks/idle.svg"),
-            shipped_file!("Matchday", "marks/needs-you.svg"),
-            shipped_file!("Matchday", "marks/working.svg"),
-            shipped_file!("Matchday", "materials/bar-day.svg"),
-            shipped_file!("Matchday", "materials/bar-night.svg"),
-            shipped_file!("Matchday", "materials/mesh-day.svg"),
-            shipped_file!("Matchday", "materials/mesh-night.svg"),
-            shipped_file!("Matchday", "scenes/day.svg"),
-            shipped_file!("Matchday", "scenes/night.svg"),
-            shipped_file!("Matchday", "skin.json"),
-            shipped_file!("Matchday", "sounds/cheer.m4a"),
-            shipped_file!("Matchday", "sounds/whistle.m4a"),
-        ],
-    ),
-    (
-        "comic-hero",
-        "Comic Hero",
-        &[
-            shipped_file!("Comic Hero", "fonts/Bangers.ttf"),
-            shipped_file!("Comic Hero", "fonts/OFL.txt"),
-            shipped_file!("Comic Hero", "frames/burst.svg"),
-            shipped_file!("Comic Hero", "frames/gutter.svg"),
-            shipped_file!("Comic Hero", "frames/ink.svg"),
-            shipped_file!("Comic Hero", "icons/file.svg"),
-            shipped_file!("Comic Hero", "icons/fileText.svg"),
-            shipped_file!("Comic Hero", "icons/folder.svg"),
-            shipped_file!("Comic Hero", "icons/folderOpen.svg"),
-            shipped_file!("Comic Hero", "icons/image.svg"),
-            shipped_file!("Comic Hero", "icons/terminalWindow.svg"),
-            shipped_file!("Comic Hero", "marks/finished.svg"),
-            shipped_file!("Comic Hero", "marks/idle.svg"),
-            shipped_file!("Comic Hero", "marks/needs-you.svg"),
-            shipped_file!("Comic Hero", "marks/working.svg"),
-            shipped_file!("Comic Hero", "materials/bar-day.svg"),
-            shipped_file!("Comic Hero", "materials/bar-night.svg"),
-            shipped_file!("Comic Hero", "materials/dots-day.svg"),
-            shipped_file!("Comic Hero", "materials/dots-night.svg"),
-            shipped_file!("Comic Hero", "scenes/day.svg"),
-            shipped_file!("Comic Hero", "scenes/night.svg"),
-            shipped_file!("Comic Hero", "skin.json"),
-            shipped_file!("Comic Hero", "sounds/tada.m4a"),
-            shipped_file!("Comic Hero", "sounds/zap.m4a"),
-        ],
-    ),
-    (
-        "sakura-station",
-        "Sakura Station",
-        &[
-            shipped_file!("Sakura Station", "fonts/OFL.txt"),
-            shipped_file!("Sakura Station", "fonts/ZenMaruGothic-Bold.ttf"),
-            shipped_file!("Sakura Station", "frames/blossoms-day.svg"),
-            shipped_file!("Sakura Station", "frames/blossoms-night.svg"),
-            shipped_file!("Sakura Station", "frames/branch-day.svg"),
-            shipped_file!("Sakura Station", "frames/branch-night.svg"),
-            shipped_file!("Sakura Station", "frames/petals-day.svg"),
-            shipped_file!("Sakura Station", "frames/petals-night.svg"),
-            shipped_file!("Sakura Station", "icons/file.svg"),
-            shipped_file!("Sakura Station", "icons/fileText.svg"),
-            shipped_file!("Sakura Station", "icons/folder.svg"),
-            shipped_file!("Sakura Station", "icons/folderOpen.svg"),
-            shipped_file!("Sakura Station", "icons/image.svg"),
-            shipped_file!("Sakura Station", "icons/terminalWindow.svg"),
-            shipped_file!("Sakura Station", "marks/finished.svg"),
-            shipped_file!("Sakura Station", "marks/idle.svg"),
-            shipped_file!("Sakura Station", "marks/needs-you.svg"),
-            shipped_file!("Sakura Station", "marks/working.svg"),
-            shipped_file!("Sakura Station", "materials/lacquer-bar.svg"),
-            shipped_file!("Sakura Station", "materials/lacquer.svg"),
-            shipped_file!("Sakura Station", "materials/washi-bar.svg"),
-            shipped_file!("Sakura Station", "materials/washi.svg"),
-            shipped_file!("Sakura Station", "scenes/day.svg"),
-            shipped_file!("Sakura Station", "scenes/night.svg"),
-            shipped_file!("Sakura Station", "skin.json"),
-            shipped_file!("Sakura Station", "sounds/crossing.m4a"),
-            shipped_file!("Sakura Station", "sounds/wind-chime.m4a"),
-        ],
-    ),
-    (
-        "spirit-forest",
-        "Spirit Forest",
-        &[
-            shipped_file!("Spirit Forest", "fonts/KiwiMaru-Medium.ttf"),
-            shipped_file!("Spirit Forest", "fonts/OFL.txt"),
-            shipped_file!("Spirit Forest", "frames/sprig-day.svg"),
-            shipped_file!("Spirit Forest", "frames/sprig-night.svg"),
-            shipped_file!("Spirit Forest", "frames/vine-day.svg"),
-            shipped_file!("Spirit Forest", "frames/vine-night.svg"),
-            shipped_file!("Spirit Forest", "frames/vine-side-day.svg"),
-            shipped_file!("Spirit Forest", "frames/vine-side-night.svg"),
-            shipped_file!("Spirit Forest", "icons/file.svg"),
-            shipped_file!("Spirit Forest", "icons/fileText.svg"),
-            shipped_file!("Spirit Forest", "icons/folder.svg"),
-            shipped_file!("Spirit Forest", "icons/folderOpen.svg"),
-            shipped_file!("Spirit Forest", "icons/image.svg"),
-            shipped_file!("Spirit Forest", "icons/terminalWindow.svg"),
-            shipped_file!("Spirit Forest", "marks/finished.svg"),
-            shipped_file!("Spirit Forest", "marks/idle.svg"),
-            shipped_file!("Spirit Forest", "marks/needs-you.svg"),
-            shipped_file!("Spirit Forest", "marks/working.svg"),
-            shipped_file!("Spirit Forest", "materials/bark-day.svg"),
-            shipped_file!("Spirit Forest", "materials/bark-night.svg"),
-            shipped_file!("Spirit Forest", "materials/moss-day.svg"),
-            shipped_file!("Spirit Forest", "materials/moss-night.svg"),
-            shipped_file!("Spirit Forest", "scenes/day.svg"),
-            shipped_file!("Spirit Forest", "scenes/night.svg"),
-            shipped_file!("Spirit Forest", "skin.json"),
-            shipped_file!("Spirit Forest", "sounds/chime.m4a"),
-            shipped_file!("Spirit Forest", "sounds/knock.m4a"),
-        ],
-    ),
-    (
-        "neon-district",
-        "Neon District",
-        &[
-            shipped_file!("Neon District", "fonts/OFL.txt"),
-            shipped_file!("Neon District", "fonts/Orbitron.ttf"),
-            shipped_file!("Neon District", "frames/chip-day.svg"),
-            shipped_file!("Neon District", "frames/chip-night.svg"),
-            shipped_file!("Neon District", "frames/line-day.svg"),
-            shipped_file!("Neon District", "frames/line-night.svg"),
-            shipped_file!("Neon District", "frames/rail-day.svg"),
-            shipped_file!("Neon District", "frames/rail-night.svg"),
-            shipped_file!("Neon District", "icons/file.svg"),
-            shipped_file!("Neon District", "icons/fileText.svg"),
-            shipped_file!("Neon District", "icons/folder.svg"),
-            shipped_file!("Neon District", "icons/folderOpen.svg"),
-            shipped_file!("Neon District", "icons/image.svg"),
-            shipped_file!("Neon District", "icons/terminalWindow.svg"),
-            shipped_file!("Neon District", "marks/finished.svg"),
-            shipped_file!("Neon District", "marks/idle.svg"),
-            shipped_file!("Neon District", "marks/needs-you.svg"),
-            shipped_file!("Neon District", "marks/working.svg"),
-            shipped_file!("Neon District", "materials/carbon-bar.svg"),
-            shipped_file!("Neon District", "materials/carbon-panel.svg"),
-            shipped_file!("Neon District", "materials/metal-bar.svg"),
-            shipped_file!("Neon District", "materials/metal-panel.svg"),
-            shipped_file!("Neon District", "scenes/day.svg"),
-            shipped_file!("Neon District", "scenes/night.svg"),
-            shipped_file!("Neon District", "skin.json"),
-            shipped_file!("Neon District", "sounds/ping.m4a"),
-            shipped_file!("Neon District", "sounds/sweep.m4a"),
-        ],
-    ),
-    (
-        "deep-space",
-        "Deep Space",
-        &[
-            shipped_file!("Deep Space", "fonts/Exo2.ttf"),
-            shipped_file!("Deep Space", "fonts/OFL.txt"),
-            shipped_file!("Deep Space", "frames/orbit-day.svg"),
-            shipped_file!("Deep Space", "frames/orbit-night.svg"),
-            shipped_file!("Deep Space", "frames/ruler-day.svg"),
-            shipped_file!("Deep Space", "frames/ruler-night.svg"),
-            shipped_file!("Deep Space", "frames/seam-day.svg"),
-            shipped_file!("Deep Space", "frames/seam-night.svg"),
-            shipped_file!("Deep Space", "icons/file.svg"),
-            shipped_file!("Deep Space", "icons/fileText.svg"),
-            shipped_file!("Deep Space", "icons/folder.svg"),
-            shipped_file!("Deep Space", "icons/folderOpen.svg"),
-            shipped_file!("Deep Space", "icons/image.svg"),
-            shipped_file!("Deep Space", "icons/terminalWindow.svg"),
-            shipped_file!("Deep Space", "marks/finished.svg"),
-            shipped_file!("Deep Space", "marks/idle.svg"),
-            shipped_file!("Deep Space", "marks/needs-you.svg"),
-            shipped_file!("Deep Space", "marks/working-1.svg"),
-            shipped_file!("Deep Space", "marks/working-2.svg"),
-            shipped_file!("Deep Space", "marks/working-3.svg"),
-            shipped_file!("Deep Space", "marks/working-4.svg"),
-            shipped_file!("Deep Space", "marks/working-5.svg"),
-            shipped_file!("Deep Space", "marks/working-6.svg"),
-            shipped_file!("Deep Space", "marks/working-7.svg"),
-            shipped_file!("Deep Space", "marks/working-8.svg"),
-            shipped_file!("Deep Space", "materials/hull-bar-night.svg"),
-            shipped_file!("Deep Space", "materials/hull-night.svg"),
-            shipped_file!("Deep Space", "materials/panel-bar-day.svg"),
-            shipped_file!("Deep Space", "materials/panel-day.svg"),
-            shipped_file!("Deep Space", "scenes/day.svg"),
-            shipped_file!("Deep Space", "scenes/night.svg"),
-            shipped_file!("Deep Space", "skin.json"),
-            shipped_file!("Deep Space", "sounds/beep.m4a"),
-            shipped_file!("Deep Space", "sounds/warp.m4a"),
-        ],
-    ),
-    (
-        "synthwave",
-        "Synthwave",
-        &[
-            shipped_file!("Synthwave", "fonts/Audiowide.ttf"),
-            shipped_file!("Synthwave", "fonts/OFL.txt"),
-            shipped_file!("Synthwave", "frames/stripes-day.svg"),
-            shipped_file!("Synthwave", "frames/stripes-night.svg"),
-            shipped_file!("Synthwave", "frames/stripes-v-day.svg"),
-            shipped_file!("Synthwave", "frames/stripes-v-night.svg"),
-            shipped_file!("Synthwave", "frames/sun-day.svg"),
-            shipped_file!("Synthwave", "frames/sun-night.svg"),
-            shipped_file!("Synthwave", "icons/file.svg"),
-            shipped_file!("Synthwave", "icons/fileText.svg"),
-            shipped_file!("Synthwave", "icons/folder.svg"),
-            shipped_file!("Synthwave", "icons/folderOpen.svg"),
-            shipped_file!("Synthwave", "icons/image.svg"),
-            shipped_file!("Synthwave", "icons/terminalWindow.svg"),
-            shipped_file!("Synthwave", "marks/finished.svg"),
-            shipped_file!("Synthwave", "marks/idle.svg"),
-            shipped_file!("Synthwave", "marks/needs-you.svg"),
-            shipped_file!("Synthwave", "marks/working.svg"),
-            shipped_file!("Synthwave", "materials/grid-bar-day.svg"),
-            shipped_file!("Synthwave", "materials/grid-bar-night.svg"),
-            shipped_file!("Synthwave", "materials/grid-day.svg"),
-            shipped_file!("Synthwave", "materials/grid-night.svg"),
-            shipped_file!("Synthwave", "scenes/day.svg"),
-            shipped_file!("Synthwave", "scenes/night.svg"),
-            shipped_file!("Synthwave", "skin.json"),
-            shipped_file!("Synthwave", "sounds/arp.m4a"),
-            shipped_file!("Synthwave", "sounds/stab.m4a"),
-        ],
-    ),
-    (
-        "pixel-quest",
-        "Pixel Quest",
-        &[
-            shipped_file!("Pixel Quest", "fonts/OFL.txt"),
-            shipped_file!("Pixel Quest", "fonts/PressStart2P.ttf"),
-            shipped_file!("Pixel Quest", "frames/heart-day.svg"),
-            shipped_file!("Pixel Quest", "frames/heart-night.svg"),
-            shipped_file!("Pixel Quest", "frames/pillar-day.svg"),
-            shipped_file!("Pixel Quest", "frames/pillar-night.svg"),
-            shipped_file!("Pixel Quest", "frames/trim-day.svg"),
-            shipped_file!("Pixel Quest", "frames/trim-night.svg"),
-            shipped_file!("Pixel Quest", "icons/file.svg"),
-            shipped_file!("Pixel Quest", "icons/fileText.svg"),
-            shipped_file!("Pixel Quest", "icons/folder.svg"),
-            shipped_file!("Pixel Quest", "icons/folderOpen.svg"),
-            shipped_file!("Pixel Quest", "icons/image.svg"),
-            shipped_file!("Pixel Quest", "icons/terminalWindow.svg"),
-            shipped_file!("Pixel Quest", "marks/finished.svg"),
-            shipped_file!("Pixel Quest", "marks/idle.svg"),
-            shipped_file!("Pixel Quest", "marks/needs-you.svg"),
-            shipped_file!("Pixel Quest", "marks/working-1.svg"),
-            shipped_file!("Pixel Quest", "marks/working-2.svg"),
-            shipped_file!("Pixel Quest", "marks/working-3.svg"),
-            shipped_file!("Pixel Quest", "marks/working-4.svg"),
-            shipped_file!("Pixel Quest", "materials/brick-day.svg"),
-            shipped_file!("Pixel Quest", "materials/brick-night.svg"),
-            shipped_file!("Pixel Quest", "materials/dungeon-night.svg"),
-            shipped_file!("Pixel Quest", "materials/stone-day.svg"),
-            shipped_file!("Pixel Quest", "scenes/day.svg"),
-            shipped_file!("Pixel Quest", "scenes/night.svg"),
-            shipped_file!("Pixel Quest", "skin.json"),
-            shipped_file!("Pixel Quest", "sounds/coin.m4a"),
-            shipped_file!("Pixel Quest", "sounds/fanfare.m4a"),
-        ],
-    ),
-    (
-        "rainy-window",
-        "Rainy Window",
-        &[
-            shipped_file!("Rainy Window", "fonts/Lora.ttf"),
-            shipped_file!("Rainy Window", "fonts/OFL.txt"),
-            shipped_file!("Rainy Window", "frames/drop-day.svg"),
-            shipped_file!("Rainy Window", "frames/drop-night.svg"),
-            shipped_file!("Rainy Window", "frames/wood-bar-day.svg"),
-            shipped_file!("Rainy Window", "frames/wood-bar-night.svg"),
-            shipped_file!("Rainy Window", "frames/wood-side-day.svg"),
-            shipped_file!("Rainy Window", "frames/wood-side-night.svg"),
-            shipped_file!("Rainy Window", "icons/file.svg"),
-            shipped_file!("Rainy Window", "icons/fileText.svg"),
-            shipped_file!("Rainy Window", "icons/folder.svg"),
-            shipped_file!("Rainy Window", "icons/folderOpen.svg"),
-            shipped_file!("Rainy Window", "icons/image.svg"),
-            shipped_file!("Rainy Window", "icons/terminalWindow.svg"),
-            shipped_file!("Rainy Window", "marks/finished.svg"),
-            shipped_file!("Rainy Window", "marks/idle.svg"),
-            shipped_file!("Rainy Window", "marks/needs-you.svg"),
-            shipped_file!("Rainy Window", "marks/working.svg"),
-            shipped_file!("Rainy Window", "materials/frosted-day.svg"),
-            shipped_file!("Rainy Window", "materials/frosted-night.svg"),
-            shipped_file!("Rainy Window", "materials/slate-day.svg"),
-            shipped_file!("Rainy Window", "materials/slate-night.svg"),
-            shipped_file!("Rainy Window", "scenes/day.svg"),
-            shipped_file!("Rainy Window", "scenes/night.svg"),
-            shipped_file!("Rainy Window", "skin.json"),
-            shipped_file!("Rainy Window", "sounds/drip.m4a"),
-            shipped_file!("Rainy Window", "sounds/thunder-chime.m4a"),
-        ],
-    ),
-    (
-        "lo-fi-study",
-        "Lo-fi Study",
-        &[
-            shipped_file!("Lo-fi Study", "fonts/Mali-SemiBold.ttf"),
-            shipped_file!("Lo-fi Study", "fonts/OFL.txt"),
-            shipped_file!("Lo-fi Study", "frames/eq-day.svg"),
-            shipped_file!("Lo-fi Study", "frames/eq-night.svg"),
-            shipped_file!("Lo-fi Study", "frames/lights-day.svg"),
-            shipped_file!("Lo-fi Study", "frames/lights-night.svg"),
-            shipped_file!("Lo-fi Study", "frames/pins-day.svg"),
-            shipped_file!("Lo-fi Study", "frames/pins-night.svg"),
-            shipped_file!("Lo-fi Study", "icons/file.svg"),
-            shipped_file!("Lo-fi Study", "icons/fileText.svg"),
-            shipped_file!("Lo-fi Study", "icons/folder.svg"),
-            shipped_file!("Lo-fi Study", "icons/folderOpen.svg"),
-            shipped_file!("Lo-fi Study", "icons/image.svg"),
-            shipped_file!("Lo-fi Study", "icons/terminalWindow.svg"),
-            shipped_file!("Lo-fi Study", "marks/finished.svg"),
-            shipped_file!("Lo-fi Study", "marks/idle.svg"),
-            shipped_file!("Lo-fi Study", "marks/needs-you.svg"),
-            shipped_file!("Lo-fi Study", "marks/working.svg"),
-            shipped_file!("Lo-fi Study", "materials/cork-day.svg"),
-            shipped_file!("Lo-fi Study", "materials/cork-night.svg"),
-            shipped_file!("Lo-fi Study", "materials/wood-day.svg"),
-            shipped_file!("Lo-fi Study", "materials/wood-night.svg"),
-            shipped_file!("Lo-fi Study", "scenes/day.svg"),
-            shipped_file!("Lo-fi Study", "scenes/night.svg"),
-            shipped_file!("Lo-fi Study", "skin.json"),
-            shipped_file!("Lo-fi Study", "sounds/keys.m4a"),
-            shipped_file!("Lo-fi Study", "sounds/vinyl-chord.m4a"),
-        ],
-    ),
-    (
-        "window-cat",
-        "Window Cat",
-        &[
-            shipped_file!("Window Cat", "fonts/Fredoka-Medium.ttf"),
-            shipped_file!("Window Cat", "fonts/OFL.txt"),
-            shipped_file!("Window Cat", "frames/cable-day.svg"),
-            shipped_file!("Window Cat", "frames/cable-night.svg"),
-            shipped_file!("Window Cat", "frames/cord-day.svg"),
-            shipped_file!("Window Cat", "frames/cord-night.svg"),
-            shipped_file!("Window Cat", "frames/yarn-day.svg"),
-            shipped_file!("Window Cat", "frames/yarn-night.svg"),
-            shipped_file!("Window Cat", "icons/file.svg"),
-            shipped_file!("Window Cat", "icons/fileText.svg"),
-            shipped_file!("Window Cat", "icons/folder.svg"),
-            shipped_file!("Window Cat", "icons/folderOpen.svg"),
-            shipped_file!("Window Cat", "icons/image.svg"),
-            shipped_file!("Window Cat", "icons/terminalWindow.svg"),
-            shipped_file!("Window Cat", "marks/finished.svg"),
-            shipped_file!("Window Cat", "marks/idle.svg"),
-            shipped_file!("Window Cat", "marks/needs-you.svg"),
-            shipped_file!("Window Cat", "marks/working.svg"),
-            shipped_file!("Window Cat", "materials/sill-day.svg"),
-            shipped_file!("Window Cat", "materials/sill-night.svg"),
-            shipped_file!("Window Cat", "materials/wool-day.svg"),
-            shipped_file!("Window Cat", "materials/wool-night.svg"),
-            shipped_file!("Window Cat", "scenes/day.svg"),
-            shipped_file!("Window Cat", "scenes/night.svg"),
-            shipped_file!("Window Cat", "skin.json"),
-            shipped_file!("Window Cat", "sounds/mrrp.m4a"),
-            shipped_file!("Window Cat", "sounds/purr-chime.m4a"),
-        ],
-    ),
-];
+impl Bundle {
+    fn file(&self, named: &str) -> Option<File> {
+        self.files.iter().find(|(path, _)| *path == named).copied()
+    }
 
-/// Whether `id` names one of the skins the app ships with a picture.
+    fn folder(&self, skins: &Path) -> PathBuf {
+        skins
+            .join(FOLDER)
+            .join(format!("{}.{EXTENSION}", self.name))
+    }
+}
+
+fn find(id: &str) -> Option<&'static Bundle> {
+    SHIPPED.iter().find(|skin| skin.id == id)
+}
+
 pub fn is_shipped(id: &str) -> bool {
-    SHIPPED.iter().any(|(each, ..)| *each == id)
+    find(id).is_some()
 }
 
-/// The name of the shipped skin `id`.
 pub fn name(id: &str) -> Option<&'static str> {
+    Some(find(id)?.name)
+}
+
+pub fn collection(id: &str) -> Option<Key> {
+    Some(find(id)?.collection)
+}
+
+pub fn ids() -> impl Iterator<Item = &'static str> {
+    SHIPPED.iter().map(|skin| skin.id)
+}
+
+/// The original source folders identify the faces. Several skins can use one
+/// registration without relying on coincidentally identical filenames.
+pub fn heading_sources() -> impl Iterator<Item = &'static str> {
     SHIPPED
         .iter()
-        .find(|(each, ..)| *each == id)
-        .map(|(_, name, _)| *name)
+        .filter(|b| b.heading_source == b.name)
+        .map(|b| b.heading_source)
 }
 
-/// The ids of the shipped skins, in their order.
-pub fn ids() -> impl Iterator<Item = &'static str> {
-    SHIPPED.iter().map(|(id, ..)| *id)
+type Library = Vec<(&'static Bundle, Described)>;
+static LIBRARY: LazyLock<Library> = LazyLock::new(|| {
+    SHIPPED
+        .iter()
+        .filter_map(|bundle| {
+            let (_, bytes) = bundle.file(FILE)?;
+            let described = serde_json::from_slice(bytes).ok()?;
+            Some((bundle, described))
+        })
+        .collect()
+});
+
+/// Paths identify the files a selection will write. A preview never opens those paths.
+pub(super) fn listed(skins: &Path) -> impl Iterator<Item = Skin> + '_ {
+    LIBRARY.iter().map(|(bundle, described)| Skin {
+        id: bundle.id.to_owned(),
+        name: bundle.name.to_owned(),
+        folder: Some(bundle.folder(skins)),
+        described: described.clone(),
+        style: None,
+    })
+}
+
+/// The visible tiles' worker reads these bytes directly, even on a read-only disk.
+pub fn scene(id: &str, mode: Mode) -> Option<File> {
+    let (bundle, described) = LIBRARY.iter().find(|(bundle, _)| bundle.id == id)?;
+    let colors = match mode {
+        Mode::Dark => &described.dark,
+        Mode::Light => &described.light,
+    };
+    let named = &colors.drawn.picture;
+    bundle.file(if named.is_empty() {
+        &described.drawn.picture
+    } else {
+        named
+    })
+}
+
+/// The heading named by a shipped skin, including one borrowed as a style. Only
+/// embedded files get a live family. A person's own heading takes precedence.
+pub(super) fn heading(skin: &Skin) -> Option<super::fonts::Heading> {
+    let source = if skin.inside(&skin.described.fonts.heading).is_some() {
+        skin
+    } else {
+        skin.style.as_deref()?
+    };
+    let bundle = find(&source.id)?;
+    let (_, bytes) = bundle.file(&source.described.fonts.heading)?;
+    Some(super::fonts::Heading::Bundled {
+        source: bundle.heading_source,
+        bytes,
+    })
 }
 
 /// Takes out of `skins/.shipped` every folder that is no skin the app ships now: one an earlier
 /// version wrote out. The folder is the app's own; a person's copies live beside it.
 pub fn retire(skins: &Path) {
-    let shipped: Vec<String> = SHIPPED
-        .iter()
-        .map(|(_, name, _)| format!("{name}.{EXTENSION}"))
-        .collect();
-    let Ok(entries) = std::fs::read_dir(skins.join(FOLDER)) else {
+    let cache = skins.join(FOLDER);
+    if !std::fs::symlink_metadata(&cache).is_ok_and(|found| found.is_dir()) {
+        return;
+    }
+    static KNOWN: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
+        SHIPPED
+            .iter()
+            .map(|skin| format!("{}.{EXTENSION}", skin.name))
+            .collect()
+    });
+    let Ok(entries) = std::fs::read_dir(cache) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if shipped.contains(&name) {
+        if KNOWN.contains(&name) {
             continue;
         }
         // A link is taken away itself, never what it points at.
@@ -476,42 +148,155 @@ pub fn retire(skins: &Path) {
     }
 }
 
-/// The shipped skin `id`, its folder written out in `skins` where it is not as the app has it.
+/// Put a complete skin on disk for use, copying and sharing. A missing file is repaired.
 pub fn skin(skins: &Path, id: &str) -> Option<Skin> {
-    let (id, name, files) = SHIPPED.iter().find(|(each, ..)| *each == id)?;
-    let folder = skins.join(FOLDER).join(format!("{name}.{EXTENSION}"));
-    for (path, bytes) in *files {
+    let bundle = find(id)?;
+    let folder = bundle.folder(skins);
+    // Check the cache directories too. An extracted link in place of a subfolder
+    // must never redirect the repair of a bundled asset into a personal folder.
+    directory(folder.parent()?)?;
+    directory(&folder)?;
+    let mut checked = std::collections::HashSet::new();
+    for (path, bytes) in bundle.files {
+        let parent = Path::new(path).parent()?;
+        if !parent.as_os_str().is_empty() && checked.insert(parent) {
+            directory(&folder.join(parent))?;
+        }
         write_if_changed(&folder.join(path), bytes)?;
     }
-    let mut skin = read(&folder)?;
-    skin.id = (*id).to_owned();
+    let mut skin = super::read(&folder)?;
+    skin.id = bundle.id.to_owned();
     Some(skin)
+}
+
+fn directory(path: &Path) -> Option<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) => found.is_dir().then_some(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(path).ok()
+        }
+        Err(_) => None,
+    }
 }
 
 /// A file up to this size is compared byte for byte; a larger one (a picture) by its size.
 const COMPARED: usize = 64 * 1024;
 
-fn write_if_changed(at: &PathBuf, bytes: &[u8]) -> Option<()> {
-    // A link where a shipped file goes is taken away, not written through: writing through it
-    // would change whatever file it points at.
-    if std::fs::symlink_metadata(at).is_ok_and(|found| found.file_type().is_symlink()) {
+fn write_if_changed(at: &Path, bytes: &[u8]) -> Option<()> {
+    if let Ok(found) = std::fs::symlink_metadata(at) {
+        if found.is_file()
+            && found.len() == bytes.len() as u64
+            && (bytes.len() > COMPARED
+                || super::file_at_most(at, COMPARED as u64).is_some_and(|kept| kept == bytes))
+        {
+            return Some(());
+        }
+        // Unlink stale cache files, including links, without writing through them.
         std::fs::remove_file(at).ok()?;
     }
-    let kept = if bytes.len() <= COMPARED {
-        std::fs::read(at).is_ok_and(|kept| kept == bytes)
-    } else {
-        std::fs::metadata(at).is_ok_and(|kept| kept.len() == bytes.len() as u64)
-    };
-    if !kept {
-        std::fs::create_dir_all(at.parent()?).ok()?;
-        std::fs::write(at, bytes).ok()?;
-    }
-    Some(())
+    use std::io::Write;
+    std::fs::File::create_new(at).ok()?.write_all(bytes).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_gallery_entry_has_one_identity_and_both_of_its_own_scenes() {
+        use std::collections::HashSet;
+        let folder = tempfile::tempdir().expect("temporary skins");
+        let mut ids: HashSet<_> = crate::settings::appearance::PRESETS
+            .iter()
+            .map(|preset| preset.id)
+            .collect();
+        let mut names = HashSet::new();
+        let mut groups = HashSet::new();
+        let mut previous = None;
+        assert_eq!(LIBRARY.len(), SHIPPED.len(), "every description parses");
+        for (bundle, description) in LIBRARY.iter() {
+            let id = bundle.id;
+            assert!(ids.insert(id), "{id} collides with another skin or preset");
+            assert!(
+                names.insert(bundle.name.to_lowercase()),
+                "{id} reuses a folder"
+            );
+            assert_eq!(description.name, bundle.name);
+            let original = SHIPPED
+                .iter()
+                .find(|b| b.name == bundle.heading_source)
+                .expect("original face");
+            assert_eq!(original.heading_source, original.name);
+            let font = &description.fonts.heading;
+            assert!(
+                original.file(font).is_some() && original.file(font) == bundle.file(font),
+                "{id} heading"
+            );
+            assert!(description.style.is_empty(), "bundled skins stand alone");
+            if previous != Some(bundle.collection) {
+                assert!(
+                    groups.insert(bundle.collection.name()),
+                    "{id} would split its collection"
+                );
+                previous = Some(bundle.collection);
+            }
+            let day = scene(id, Mode::Light).expect("light scene");
+            let night = scene(id, Mode::Dark).expect("dark scene");
+            assert!(day.1 != night.1, "{id} needs both modes");
+            let mut paths = HashSet::new();
+            for (file, bytes) in bundle.files {
+                assert!(paths.insert(file) && !bytes.is_empty(), "{id} {file}");
+                assert!(
+                    Path::new(file).components().count() <= 2,
+                    "{id} {file} has a deeper directory"
+                );
+            }
+            for required in [
+                "fonts/OFL.txt",
+                "icons/folder.svg",
+                "icons/file.svg",
+                "marks/idle.svg",
+                "marks/needs-you.svg",
+                "marks/finished.svg",
+            ] {
+                assert!(bundle.file(required).is_some(), "{id} {required}");
+            }
+            assert!(bundle
+                .files
+                .iter()
+                .any(|(file, _)| file.starts_with("marks/working")));
+            assert!(
+                bundle.file(&description.sounds.finished).is_some(),
+                "{id} completion"
+            );
+            assert!(
+                bundle.file(&description.sounds.needs_you).is_some(),
+                "{id} notice"
+            );
+        }
+        assert_eq!(listed(folder.path()).count(), SHIPPED.len());
+        assert!(!folder.path().join(FOLDER).exists());
+    }
+
+    #[test]
+    fn one_choice_unpacks_only_that_skin_and_travels_with_its_shared_files() {
+        let folder = tempfile::tempdir().expect("sender");
+        let other = tempfile::tempdir().expect("receiver");
+        let chosen = skin(folder.path(), "koi-pond").expect("bundled choice");
+        let source = chosen.folder.as_deref().expect("its folder");
+        let entries = std::fs::read_dir(folder.path().join(FOLDER)).expect("gallery cache");
+        assert_eq!(entries.count(), 1);
+        let received = super::super::install(other.path(), source).expect("copy");
+        let imported = super::super::read(&other.path().join(received)).expect("the copy");
+        let bundle = find(&chosen.id).expect("the bundled data");
+        for (path, bytes) in bundle.files {
+            let actual = std::fs::read(imported.inside(path).expect("inside")).expect("present");
+            assert!(
+                actual == *bytes,
+                "{path} changed or missing from the shared skin"
+            );
+        }
+    }
 
     #[test]
     fn a_shipped_skin_is_written_out_once_and_again_when_a_file_goes_missing() {
@@ -575,6 +360,27 @@ mod tests {
         assert!(!retired.exists(), "an earlier version's");
         assert!(own.exists(), "the person's own");
         assert!(skins.path().join(FOLDER).join("Kingdom.nrskin").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_cache_path_never_redirects_a_repair_or_retirement() {
+        let skins = tempfile::tempdir().expect("skins");
+        let personal = tempfile::tempdir().expect("personal");
+        let kept = personal.path().join("Private.nrskin");
+        std::fs::create_dir(&kept).expect("personal folder");
+        let cache = skins.path().join(FOLDER);
+        std::os::unix::fs::symlink(personal.path(), &cache).expect("linked cache");
+        retire(skins.path());
+        assert!(kept.is_dir());
+        assert!(skin(skins.path(), "koi-pond").is_none());
+        std::fs::remove_file(&cache).expect("unlink");
+        let folder = cache.join("Koi Pond.nrskin");
+        std::fs::create_dir_all(&folder).expect("cache");
+        std::os::unix::fs::symlink(personal.path(), folder.join("scenes")).expect("linked art");
+        assert!(skin(skins.path(), "koi-pond").is_none());
+        assert!(!personal.path().join("day.webp").exists());
+        assert!(kept.is_dir());
     }
 
     #[cfg(unix)]

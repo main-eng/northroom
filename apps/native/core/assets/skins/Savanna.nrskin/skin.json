@@ -1,0 +1,42 @@
+{
+  "name": "Savanna",
+  "strength": 93,
+  "light": {
+    "background": "#FFF1CF",
+    "foreground": "#341F23",
+    "accent": "#914417",
+    "cta": "#914417",
+    "needsYou": "#914417",
+    "finished": "#365E49",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#2C1026",
+    "foreground": "#FFE3C5",
+    "accent": "#FFAB60",
+    "cta": "#FFAB60",
+    "needsYou": "#FFAB60",
+    "finished": "#ACDA98",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

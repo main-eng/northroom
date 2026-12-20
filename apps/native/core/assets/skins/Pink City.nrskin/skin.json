@@ -1,0 +1,42 @@
+{
+  "name": "Pink City",
+  "strength": 88,
+  "light": {
+    "background": "#FDEEDC",
+    "foreground": "#3E2025",
+    "accent": "#9E3323",
+    "cta": "#9E3323",
+    "needsYou": "#A63725",
+    "finished": "#226252",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#281328",
+    "foreground": "#FFEADD",
+    "accent": "#FFA46F",
+    "cta": "#FFA46F",
+    "needsYou": "#FFAC65",
+    "finished": "#91DAC2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

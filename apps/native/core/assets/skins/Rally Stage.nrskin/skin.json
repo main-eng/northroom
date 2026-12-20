@@ -1,0 +1,42 @@
+{
+  "name": "Rally Stage",
+  "strength": 90,
+  "light": {
+    "background": "#EBF4FB",
+    "foreground": "#1E2941",
+    "accent": "#9C430F",
+    "cta": "#9C430F",
+    "needsYou": "#9C430F",
+    "finished": "#216548",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#10142D",
+    "foreground": "#FFECCE",
+    "accent": "#FFB050",
+    "cta": "#FFB050",
+    "needsYou": "#FFB050",
+    "finished": "#7BE6AF",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

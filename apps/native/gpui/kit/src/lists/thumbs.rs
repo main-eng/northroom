@@ -12,8 +12,8 @@ use crate::svg_picture::Drawn;
 use gpui::{
     App, Bounds, Corners, Hsla, Pixels, RenderImage, SharedString, TransformationMatrix, Window,
 };
-use northroom_core::Relock;
 use northroom_core::ffi::nr_entry_path;
+use northroom_core::{Relock, theme::Mode};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -45,6 +45,8 @@ fn kept<T>(action: impl FnOnce(&mut Kept) -> T) -> T {
 enum Source {
     /// The image file itself.
     Image,
+    /// A bundled scene. The job's path holds its stable skin id.
+    Skin(Mode),
     /// A video frame at this many milliseconds; 0 is the first frame.
     VideoFrame { at_millis: u64 },
     /// The system thumbnail (Quick Look, the Windows shell), when the core says the file has
@@ -60,6 +62,7 @@ impl Source {
     fn tag(self) -> String {
         match self {
             Source::Image => "image".to_owned(),
+            Source::Skin(mode) => format!("skin-{mode:?}"),
             Source::VideoFrame { at_millis } => format!("video@{at_millis}"),
             Source::System => "system".to_owned(),
             Source::Diagram => "diagram".to_owned(),
@@ -69,7 +72,7 @@ impl Source {
     /// The reader queue for this source.
     fn queue(self) -> &'static Queue {
         match self {
-            Source::Image => &PICTURES,
+            Source::Image | Source::Skin(_) => &PICTURES,
             Source::VideoFrame { .. } => &VIDEOS,
             Source::System => &SYSTEM,
             Source::Diagram => &DIAGRAMS,
@@ -170,6 +173,7 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
             crate::svg_picture::diagram(&drawing.svg, Drawn::Long(job.pixels))
         }
         Source::Image => crate::platform::image_thumbnail(&job.path, job.pixels),
+        Source::Skin(mode) => read_skin(&job.path, mode, job.pixels),
         Source::VideoFrame { at_millis } => {
             crate::platform::video_still(&job.path, at_millis as f64 / 1000.0, job.pixels)
         }
@@ -190,6 +194,49 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
     #[cfg(not(target_os = "macos"))]
     let read = read_job();
     read.map(|pixels| (pixels.width, pixels.height, pixels.bgra))
+}
+
+/// Only built-in artwork takes this path. Each raster is upright sRGB, and each SVG is
+/// self-contained. Match the display conversion used for full-sized scenes.
+fn read_skin(id: &str, mode: Mode, pixels: u32) -> Option<crate::platform::Pixels> {
+    let (file, bytes) = northroom_core::skin::shipped::scene(id, mode)?;
+    let mut picture = if crate::svg_picture::is_svg(file) {
+        crate::svg_picture::drawn(std::str::from_utf8(bytes).ok()?, Drawn::Long(pixels))?
+    } else {
+        let rgba = image::load_from_memory(bytes)
+            .ok()?
+            .thumbnail(pixels, pixels)
+            .into_rgba8();
+        let (width, height) = rgba.dimensions();
+        let mut bgra = rgba.into_raw();
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        crate::platform::Pixels {
+            width,
+            height,
+            bgra,
+        }
+    };
+    crate::display::convert(
+        &mut picture.bgra,
+        picture.width,
+        picture.height,
+        4,
+        [2, 1, 0],
+    );
+    Some(picture)
+}
+
+/// A thumbnail in the same queue and with the same lifetime as a personal picture.
+pub fn skin_scene(id: &str, mode: Mode, pixels: u32) -> Option<Arc<RenderImage>> {
+    let source = Source::Skin(mode);
+    read_into_slot(
+        format!("{id}:{pixels}:{}", source.tag()),
+        || Some(id.to_owned()),
+        pixels,
+        source,
+    )
 }
 
 /// File `id`'s picture at most `pixels` (a video's first frame when `video`). `None` while
@@ -495,4 +542,39 @@ fn logo(name: &str, pixels: f32, cx: &App) -> Option<Arc<RenderImage>> {
         });
     DRAWN_LOGOS.with(|logos| logos.borrow_mut().insert(key, drawn.clone()));
     drawn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_modes_decode_directly_from_bundled_jpeg_webp_and_svg() {
+        for id in ["kingdom", "koi-pond", "prism"] {
+            let read = |mode| {
+                let picture = read_skin(id, mode, 164).expect("thumbnail");
+                assert_eq!(picture.width, 164, "{id}");
+                assert!(
+                    (102..=103).contains(&picture.height),
+                    "{id} height {}",
+                    picture.height
+                );
+                assert_eq!(
+                    picture.bgra.len(),
+                    (picture.width * picture.height * 4) as usize
+                );
+                assert!(
+                    picture
+                        .bgra
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|pixel| pixel[3] > 0)
+                );
+                picture.bgra
+            };
+            assert!(read(Mode::Light) != read(Mode::Dark), "{id}");
+        }
+        assert!(read_skin("unknown", Mode::Light, 164).is_none());
+    }
 }

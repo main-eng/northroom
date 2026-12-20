@@ -403,13 +403,13 @@ pub fn folder_beside(settings_file: &Path) -> Option<PathBuf> {
     settings_file.parent().map(|parent| parent.join(FOLDER))
 }
 
-/// Every skin: the presets in their order, the skins the app ships with pictures (written out in
-/// `folder`, `shipped`), then the folders in `folder`, by name.
+/// The presets in order, descriptions of the illustrated skins, then personal folders by
+/// name. A bundled skin is written when used or shared, never just to list it.
 pub fn list(folder: Option<&Path>, language: &str) -> Vec<Skin> {
     let mut skins = shipped(language);
     if let Some(folder) = folder {
         shipped::retire(folder);
-        skins.extend(shipped::ids().filter_map(|id| shipped::skin(folder, id)));
+        skins.extend(shipped::listed(folder));
     }
     let mut own: Vec<Skin> = folder
         .and_then(|folder| std::fs::read_dir(folder).ok())
@@ -427,7 +427,7 @@ pub fn list(folder: Option<&Path>, language: &str) -> Vec<Skin> {
 fn shipped(language: &str) -> Vec<Skin> {
     PRESETS
         .iter()
-        .map(|(id, name, light, dark)| {
+        .map(|preset| {
             let colors =
                 |(background, foreground, accent, contrast): (&str, &str, &str, f64)| Colors {
                     background: background.to_owned(),
@@ -438,12 +438,12 @@ fn shipped(language: &str) -> Vec<Skin> {
                     ..Colors::default()
                 };
             Skin {
-                id: (*id).to_owned(),
-                name: crate::strings::text(language, *name).to_owned(),
+                id: preset.id.to_owned(),
+                name: crate::strings::text(language, preset.name).to_owned(),
                 folder: None,
                 described: Described {
-                    light: colors(*light),
-                    dark: colors(*dark),
+                    light: colors(preset.light),
+                    dark: colors(preset.dark),
                     ..Described::default()
                 },
                 style: None,
@@ -454,7 +454,7 @@ fn shipped(language: &str) -> Vec<Skin> {
 
 /// Whether `id` names a preset the app ships.
 pub fn is_shipped(id: &str) -> bool {
-    PRESETS.iter().any(|(preset, ..)| *preset == id)
+    PRESETS.iter().any(|preset| preset.id == id)
 }
 
 /// The skin in the folder `path` (`<name>.nrskin`). A folder whose `skin.json` is missing or
@@ -486,8 +486,7 @@ pub fn read(path: &Path) -> Option<Skin> {
     })
 }
 
-/// A skin sent to the person is copied in up to this many bytes, files and folders deep: the
-/// shipped ones are a few hundred kilobytes, their faces most of it.
+/// A skin sent to the person is copied in up to this many bytes, files and folders deep.
 const INSTALL_MOST_BYTES: u64 = 64 * 1024 * 1024;
 const INSTALL_MOST_FILES: usize = 2_000;
 const INSTALL_MOST_DEPTH: usize = 6;
@@ -634,7 +633,7 @@ static SHOWN: Mutex<Option<PathBuf>> = Mutex::new(None);
 static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(None);
 
 /// Puts `chosen` on in `mode`, or a preset's look for none (`ffi::apply_appearance`): its picture
-/// behind the window, its materials, and its glyphs and marks.
+/// behind the window, its materials, its heading face and its glyphs and marks.
 pub fn show(chosen: Option<&Skin>, mode: Mode) {
     show_picture(chosen.and_then(|chosen| chosen.picture(mode)));
     *SHOWN_MATERIALS.relock() = Some(
@@ -643,6 +642,7 @@ pub fn show(chosen: Option<&Skin>, mode: Mode) {
             .filter_map(|surface| Some((surface, chosen?.material(mode, surface)?)))
             .collect(),
     );
+    fonts::show(chosen);
     art::show(chosen, mode);
 }
 
@@ -700,22 +700,13 @@ mod tests {
         let shipped = shipped::ids().count();
         assert_eq!(names.len(), PRESETS.len() + shipped + 2);
         assert_eq!(names[0], "Northroom");
-        assert_eq!(
-            &names[PRESETS.len()..PRESETS.len() + shipped],
-            [
-                "Kingdom",
-                "Matchday",
-                "Comic Hero",
-                "Sakura Station",
-                "Spirit Forest",
-                "Neon District",
-                "Deep Space",
-                "Synthwave",
-                "Pixel Quest",
-                "Rainy Window",
-                "Lo-fi Study",
-                "Window Cat"
-            ]
+        let built_in: Vec<_> = shipped::ids()
+            .map(|id| shipped::name(id).unwrap())
+            .collect();
+        assert_eq!(&names[PRESETS.len()..PRESETS.len() + shipped], built_in);
+        assert!(
+            !folder.path().join(shipped::FOLDER).exists(),
+            "browsing unpacks no themes"
         );
         assert_eq!(&names[PRESETS.len() + shipped..], ["Aurora", "Zen"]);
         assert!(skins[..PRESETS.len()]

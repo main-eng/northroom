@@ -1,0 +1,42 @@
+{
+  "name": "Snow Cabin",
+  "strength": 94,
+  "light": {
+    "background": "#F4F8FE",
+    "foreground": "#1D2F49",
+    "accent": "#1A547A",
+    "cta": "#1A547A",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#101A32",
+    "foreground": "#E2ECFF",
+    "accent": "#FDB977",
+    "cta": "#FDB977",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

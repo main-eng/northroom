@@ -1,0 +1,42 @@
+{
+  "name": "Noir",
+  "strength": 94,
+  "light": {
+    "background": "#F0F1F2",
+    "foreground": "#212529",
+    "accent": "#34383B",
+    "cta": "#34383B",
+    "needsYou": "#A63725",
+    "finished": "#2C655A",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#181719",
+    "foreground": "#EFEFEE",
+    "accent": "#C7C9C6",
+    "cta": "#C7C9C6",
+    "needsYou": "#FFAC65",
+    "finished": "#A5D0C0",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

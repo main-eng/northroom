@@ -1,0 +1,42 @@
+{
+  "name": "Kickflip",
+  "strength": 93,
+  "light": {
+    "background": "#EDF5FD",
+    "foreground": "#152C4A",
+    "accent": "#924413",
+    "cta": "#924413",
+    "needsYou": "#924413",
+    "finished": "#165C56",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#171A2E",
+    "foreground": "#F6EEDF",
+    "accent": "#FFBB69",
+    "cta": "#FFBB69",
+    "needsYou": "#FFBB69",
+    "finished": "#86EAD5",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Audiowide.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

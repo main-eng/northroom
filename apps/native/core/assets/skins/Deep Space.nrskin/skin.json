@@ -8,7 +8,7 @@
     "cta": "#14B8A6",
     "needsYou": "#FFB020",
     "finished": "#2DD4BF",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/hull-bar-night.svg",
       "sidebar": "materials/hull-night.svg"
@@ -23,10 +23,10 @@
     "background": "#EEF2FB",
     "foreground": "#0B1030",
     "accent": "#6A2FD6",
-    "cta": "#0F8F82",
+    "cta": "#087164",
     "needsYou": "#B86A00",
-    "finished": "#0F8F82",
-    "picture": "scenes/day.svg",
+    "finished": "#087164",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/panel-bar-day.svg",
       "sidebar": "materials/panel-day.svg"

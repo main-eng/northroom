@@ -1,0 +1,42 @@
+{
+  "name": "Arcade",
+  "strength": 94,
+  "light": {
+    "background": "#E5EFFC",
+    "foreground": "#242246",
+    "accent": "#B8254C",
+    "cta": "#B8254C",
+    "needsYou": "#A63725",
+    "finished": "#146153",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#120E29",
+    "foreground": "#F6EAF8",
+    "accent": "#FF5D97",
+    "cta": "#FF5D97",
+    "needsYou": "#FFAC65",
+    "finished": "#B2E688",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Audiowide.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

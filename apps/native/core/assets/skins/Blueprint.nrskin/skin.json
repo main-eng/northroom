@@ -1,0 +1,42 @@
+{
+  "name": "Blueprint",
+  "strength": 83,
+  "light": {
+    "background": "#EDF5FF",
+    "foreground": "#193054",
+    "accent": "#144F9E",
+    "cta": "#144F9E",
+    "needsYou": "#A63725",
+    "finished": "#166756",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0B2346",
+    "foreground": "#E0F0FF",
+    "accent": "#73C1FF",
+    "cta": "#73C1FF",
+    "needsYou": "#FFAC65",
+    "finished": "#82E5BB",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

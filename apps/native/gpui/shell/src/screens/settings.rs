@@ -28,7 +28,7 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::text::{draw_line, width};
 use kit::theme::{self, Face, Token, color};
-use northroom_core::app_ffi::{settings_page, settings_window};
+use northroom_core::app_ffi::{settings_menu, settings_page, settings_window};
 use northroom_core::dialog::layout::Size;
 use northroom_core::settings::page::layout::{PageLayout, Window as Laid};
 use northroom_core::settings::page::{Control, Page};
@@ -193,6 +193,7 @@ impl Settings {
                 }
             }
             skins::Picked::FromPicture => self.skin_from_picture(window, cx),
+            skins::Picked::Resized => self.lay_out(cx),
             skins::Picked::Share(index, at) => {
                 if let Some(id) = ids.get(*index) {
                     share_skin(id, *at, window);
@@ -239,6 +240,8 @@ impl Settings {
                     &select,
                     window,
                     move |_, select, _: &Opened, _, cx| {
+                        let select = select.read(cx);
+                        let menu = settings_menu(&action, select.menu());
                         let settings = cx.entity();
                         let action = action.clone();
                         let run: Run = Rc::new(move |entry, window, cx| {
@@ -247,9 +250,8 @@ impl Settings {
                                 settings.act(&action, &id, true, window, cx)
                             });
                         });
-                        let select = select.read(cx);
                         cx.emit(Ask::Choices {
-                            menu: select.menu(),
+                            menu,
                             at: select.menu_origin(),
                             run,
                         });
@@ -306,7 +308,6 @@ impl Settings {
             } => {
                 let ids: Vec<String> = tiles.iter().map(|tile| tile.id.clone()).collect();
                 let skins = Skins::new(tiles, selected, add);
-                let size = skins.size();
                 let skins = cx.new(|_| skins);
                 self.events.push(cx.subscribe_in(
                     &skins,
@@ -315,13 +316,20 @@ impl Settings {
                         settings.skins_picked(picked, &ids, &action, window, cx)
                     },
                 ));
-                (View::Skins(skins), size)
+                (View::Skins(skins), (0., 0.))
             }
         }
     }
 
     /// Lays the page out from its controls' sizes and places them.
     fn lay_out(&mut self, cx: &mut Context<Self>) {
+        let room =
+            northroom_core::settings::page::layout::row_width(f64::from(self.frame.size.width));
+        for built in &mut self.built {
+            if let View::Skins(view) = &built.view {
+                built.size = view.update(cx, |skins, _| skins.fit(room as f32));
+            }
+        }
         let sizes: Vec<Size> = self
             .built
             .iter()
@@ -523,9 +531,17 @@ impl Screen for Settings {
         let controls: Vec<Control> = page.controls().cloned().collect();
         self.page = page;
         self.events.clear();
-        self.built = Vec::new();
+        let previous = std::mem::take(&mut self.built)
+            .into_iter()
+            .find_map(|built| match built.view {
+                View::Skins(view) => Some(view),
+                _ => None,
+            });
         for control in controls {
             let (view, size) = self.build(control, window, cx);
+            if let (View::Skins(next), Some(old)) = (&view, &previous) {
+                next.update(cx, |skins, cx| skins.resume(old.read(cx)));
+            }
             self.built.push(Built {
                 view,
                 size,

@@ -3,7 +3,7 @@
 //! colours and the spot text is worst over (`nr_skin_picture_read`), and at the window's size, to
 //! show sharp. The window's ground lays a veil over it thick enough for text anywhere
 //! (`hosted::ground`); a view that knows where its text ends lets the picture show below it,
-//! under the scene's own thin veil (`open`).
+//! and beside it under the scene's own thin veil (`open`).
 //!
 //! A picture file is decoded with the system's decoders (ADR-0004), which give pixels in the
 //! window's colour space (Display P3 on a Mac); the core reads them as sRGB, so a picture's colours
@@ -15,7 +15,7 @@ use crate::nr::{nr_skin_picture, nr_skin_picture_read};
 use crate::platform::Pixels as Read;
 use crate::svg_picture::Drawn as SvgDrawn;
 use crate::theme::Token;
-use gpui::{Bounds, Pixels, RenderImage, Window, px};
+use gpui::{Bounds, BoxShadow, ContentMask, Pixels, RenderImage, Size, Window, point, px};
 use northroom_core::Relock;
 use std::sync::{Arc, Mutex};
 
@@ -26,8 +26,12 @@ const SHOWN_LEAST: u32 = 1024;
 const SHOWN_MOST: u32 = 4096;
 /// It is read again once the window has grown this much past the size it was read at.
 const SHOWN_GROWTH: f32 = 1.25;
-/// Where a view's text ends, the veil thins from the text's to the scene's over this many points.
-pub const FADE: f32 = 56.0;
+/// The veil fades like a soft shadow. Begin the falloff beyond the text, so even the last
+/// character rests on the full ground.
+const BLUR: f32 = 58.0;
+const SPREAD: f32 = BLUR * 2.35;
+/// The distance over which a conversation clears above and below the picture.
+const FADE: f32 = 148.0;
 
 /// What a reader finished.
 struct Arrived {
@@ -214,55 +218,100 @@ pub(crate) fn read_picture(path: &str, drawn: SvgDrawn) -> Option<Picture> {
     })
 }
 
-/// Lets the skin's picture show in `region` of the window, where a view has drawn no text and
-/// will draw none: the picture as the ground drew it, under the scene's veil (`Token::Scene`),
-/// which thickens to the text's over the region's first `FADE` points so the text's ground does
-/// not end at a line. Nothing without a picture. Call while painting, after the window's ground
-/// and before what the view draws over the region.
-pub fn open(window: &mut Window, region: Bounds<Pixels>) {
+/// Show the picture at its chosen strength outside the rectangle of words at the top
+/// left of a pane. An empty tab has no words. Return whether the scene is showing, so the
+/// tab can give its search hint a ground of its own.
+pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> bool {
     let Some((picture, area)) = state(|state| Some((state.image.clone()?, state.area?))) else {
-        return;
+        return false;
     };
-    let region = region.intersect(&area);
-    if crate::core::is_empty(&region) {
-        return;
+    let scene = crate::theme::color(Token::Scene);
+    if scene.a >= 1.0 {
+        return false;
     }
     let Some(covered) = crate::draw::covering(&picture, area) else {
-        return;
+        return false;
     };
+    let ink = Bounds {
+        origin: pane.origin,
+        size: words,
+    }
+    .intersect(&pane);
     let ground = crate::theme::color(Token::Ground);
-    let scene = crate::theme::color(Token::Scene);
-    let (fading, clear) = fade_and_rest(region, FADE);
-    for part in crate::hosted::around(region) {
+    // The two veils have the same hue. Only add the difference on top of the scene.
+    let additional = extra_opacity(ground.a, scene.a);
+    let shadow = BoxShadow {
+        color: ground.alpha(additional),
+        offset: Default::default(),
+        blur_radius: px(BLUR),
+        spread_radius: px(SPREAD),
+        inset: false,
+    };
+    let parts = blank_parts(pane, ink)
+        .into_iter()
+        .map(|room| room.intersect(&area))
+        .filter(|room| !crate::core::is_empty(room))
+        .flat_map(crate::hosted::around);
+    for part in parts {
         let _ = window.paint_image(part, covered, Default::default(), picture.clone(), 0, false);
+        crate::draw::fill(window, part, scene);
+        if !crate::core::is_empty(&ink) {
+            window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+                window.paint_drop_shadows(
+                    ink,
+                    gpui::Corners::all(px(BLUR)),
+                    std::slice::from_ref(&shadow),
+                );
+            });
+        }
     }
-    let gradient = gpui::linear_gradient(
-        180.0,
-        gpui::linear_color_stop(ground, 0.0),
-        gpui::linear_color_stop(scene, 1.0),
-    );
-    for part in crate::hosted::around(fading) {
-        // The gradient runs over the whole fade, whatever part of it shows.
-        window.with_content_mask(Some(gpui::ContentMask { bounds: part }), |window| {
-            window.paint_quad(gpui::fill(fading, gradient));
-        });
-    }
-    crate::hosted::paint_around(window, clear, scene);
+    true
 }
 
-/// `region` split into its first `fade` points and the rest; a region shorter than the fade is all
-/// fade.
-fn fade_and_rest(region: Bounds<Pixels>, fade: f32) -> (Bounds<Pixels>, Bounds<Pixels>) {
-    let fade = px(fade).min(region.size.height);
-    let fading = Bounds {
-        origin: region.origin,
-        size: gpui::size(region.size.width, fade),
-    };
-    let clear = Bounds {
-        origin: gpui::point(region.origin.x, region.origin.y + fade),
-        size: gpui::size(region.size.width, region.size.height - fade),
-    };
-    (fading, clear)
+/// Between the conversation and the message box the scene meets words on both
+/// edges. As the gap closes, fade out the whole scene so no bright strip remains.
+pub fn between(window: &mut Window, room: Bounds<Pixels>) {
+    if crate::core::is_empty(&room) || !open(window, room, Size::default()) {
+        return;
+    }
+    let ground = crate::theme::color(Token::Ground);
+    let extra = extra_opacity(ground.a, crate::theme::color(Token::Scene).a);
+    let height = (room.size.height / 2.0).min(px(FADE));
+    let middle = extra * (1.0 - f32::from(height) / FADE);
+    for (top, angle) in [(room.top(), 180.0), (room.bottom() - height, 0.0)] {
+        let band = Bounds {
+            origin: point(room.left(), top),
+            size: gpui::size(room.size.width, height),
+        };
+        let gradient = gpui::linear_gradient(
+            angle,
+            gpui::linear_color_stop(ground.alpha(extra), 0.0),
+            gpui::linear_color_stop(ground.alpha(middle), 1.0),
+        );
+        for part in crate::hosted::around(band) {
+            window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
+                window.paint_quad(gpui::fill(band, gradient));
+            });
+        }
+    }
+}
+
+/// The window already drew the ground under the words. Redraw only the rest, in two
+/// disjoint rectangles so no pixel gets a double veil.
+fn blank_parts(pane: Bounds<Pixels>, ink: Bounds<Pixels>) -> [Bounds<Pixels>; 2] {
+    let below = point(pane.origin.x, ink.bottom());
+    let beside = point(ink.right(), pane.origin.y);
+    [
+        Bounds::from_corners(below, pane.bottom_right()),
+        Bounds::from_corners(beside, point(pane.right(), ink.bottom())),
+    ]
+}
+
+fn extra_opacity(ground: f32, scene: f32) -> f32 {
+    if ground <= scene {
+        return 0.0;
+    }
+    (ground - scene) / (1.0 - scene)
 }
 
 #[cfg(test)]
@@ -279,23 +328,36 @@ mod tests {
     }
 
     #[test]
-    fn the_veil_thins_over_the_region_s_first_points_and_is_the_scene_s_below() {
-        let region = Bounds {
-            origin: point(px(10.0), px(100.0)),
-            size: size(px(300.0), px(200.0)),
+    fn the_picture_opens_below_and_beside_text_without_overlap() {
+        let pane = Bounds {
+            origin: point(px(240.0), px(42.0)),
+            size: size(px(900.0), px(640.0)),
         };
-        let (fading, clear) = fade_and_rest(region, 56.0);
-        assert_eq!(fading.origin, region.origin);
-        assert_eq!(fading.size, size(px(300.0), px(56.0)));
-        assert_eq!(clear.origin, point(px(10.0), px(156.0)));
-        assert_eq!(clear.size, size(px(300.0), px(144.0)));
-        // A region shorter than the fade is all fade.
-        let short = Bounds {
-            size: size(px(300.0), px(20.0)),
-            ..region
+        let ink = Bounds {
+            origin: pane.origin,
+            size: size(px(330.0), px(72.0)),
         };
-        let (fading, clear) = fade_and_rest(short, 56.0);
-        assert_eq!(fading, short);
-        assert!(crate::core::is_empty(&clear));
+        let [below, beside] = blank_parts(pane, ink);
+        assert_eq!(below.origin, point(px(240.0), px(114.0)));
+        assert_eq!(below.size, size(px(900.0), px(568.0)));
+        assert_eq!(beside.origin, point(px(570.0), px(42.0)));
+        assert_eq!(beside.size, size(px(570.0), px(72.0)));
+        let empty = Bounds {
+            origin: pane.origin,
+            size: Default::default(),
+        };
+        assert_eq!(blank_parts(pane, empty)[0], pane);
+        assert!(blank_parts(pane, pane).iter().all(crate::core::is_empty));
+    }
+
+    #[test]
+    fn the_edge_of_the_scene_meets_the_text_ground_at_every_strength() {
+        for strength in 0..=100 {
+            let shown = strength as f32 / 100.0;
+            let (ground, scene) = (1.0 - shown * 0.2, 1.0 - shown);
+            let extra = extra_opacity(ground, scene);
+            assert!((0.0..=1.0).contains(&extra));
+            assert!((scene + (1.0 - scene) * extra - ground).abs() < 1e-6);
+        }
     }
 }

@@ -200,6 +200,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_appearance_option_fits_with_its_swatch_and_caret() {
+        use northroom_core::settings::{appearance::Settings, page::Control};
+        let page = Settings::default().page("en");
+        let mut checked = 0;
+        for control in page.controls() {
+            let Control::Select { choices, width, .. } = control else {
+                continue;
+            };
+            for item in choices {
+                let choice = Choice {
+                    id: item.id.clone(),
+                    name: item.name.clone(),
+                    swatch: item.swatch.as_ref().map(|_| Swatch {
+                        color: Hsla::default(),
+                    }),
+                };
+                let needed = Select::new(vec![choice], 0).fitted_width();
+                assert!(
+                    f64::from(needed) <= *width,
+                    "{} needs {needed}, given {width}",
+                    item.name
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    #[test]
     fn its_menu_ticks_the_chosen_choice_and_is_as_wide_as_the_select() {
         let choice = |id: &str| Choice {
             id: id.to_owned(),

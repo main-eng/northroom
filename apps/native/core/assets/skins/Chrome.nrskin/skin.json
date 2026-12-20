@@ -1,0 +1,42 @@
+{
+  "name": "Chrome",
+  "strength": 91,
+  "light": {
+    "background": "#EFF2FC",
+    "foreground": "#1D2443",
+    "accent": "#514A9F",
+    "cta": "#514A9F",
+    "needsYou": "#514A9F",
+    "finished": "#226355",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0B0D1B",
+    "foreground": "#EDF1FF",
+    "accent": "#B4C3FF",
+    "cta": "#B4C3FF",
+    "needsYou": "#B4C3FF",
+    "finished": "#8CEBDB",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Ring Theory",
+  "strength": 89,
+  "light": {
+    "background": "#F8F3E7",
+    "foreground": "#292624",
+    "accent": "#885B27",
+    "cta": "#885B27",
+    "needsYou": "#A63725",
+    "finished": "#226252",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#151518",
+    "foreground": "#F5EDDB",
+    "accent": "#DDB677",
+    "cta": "#DDB677",
+    "needsYou": "#FFAC65",
+    "finished": "#91DAC2",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -8,7 +8,7 @@
     "cta": "#FFD34E",
     "needsYou": "#FF2E88",
     "finished": "#FFD34E",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/grid-bar-night.svg",
       "sidebar": "materials/grid-night.svg"
@@ -26,7 +26,7 @@
     "cta": "#D61F72",
     "needsYou": "#D61F72",
     "finished": "#B86E00",
-    "picture": "scenes/day.svg",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/grid-bar-day.svg",
       "sidebar": "materials/grid-day.svg"

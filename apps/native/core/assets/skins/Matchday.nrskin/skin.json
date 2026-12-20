@@ -13,7 +13,7 @@
     "cta": "#39D36E",
     "needsYou": "#FFD23F",
     "finished": "#39D36E",
-    "picture": "scenes/night.svg",
+    "picture": "scenes/night.jpg",
     "materials": {
       "titleBar": "materials/bar-night.svg",
       "sidebar": "materials/mesh-night.svg"
@@ -22,11 +22,11 @@
   "light": {
     "background": "#F6F9F5",
     "foreground": "#0E1A12",
-    "accent": "#1E8F4A",
-    "cta": "#1E8F4A",
+    "accent": "#15753E",
+    "cta": "#15753E",
     "needsYou": "#B88600",
-    "finished": "#1E8F4A",
-    "picture": "scenes/day.svg",
+    "finished": "#15753E",
+    "picture": "scenes/day.jpg",
     "materials": {
       "titleBar": "materials/bar-day.svg",
       "sidebar": "materials/mesh-day.svg"

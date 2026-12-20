@@ -9,7 +9,7 @@
 //! sixteen, are its choice and stay as it chose them.
 
 use super::cells::{rgb, Cell, Colour, Rgb};
-use crate::theme::{oklch_to_srgb8, raise_contrast, srgb8_to_oklch};
+use crate::theme::{oklch_to_srgb8, raise_contrast, srgb8_to_oklch, Oklch, Theme};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
@@ -82,16 +82,51 @@ const LIGHT_GROUND_ANSI: [Rgb; 16] = [
 /// text.
 const LIGHT_GROUND_MIN_BRIGHTNESS: f32 = 0.5;
 
+fn xterm(background: [u8; 3]) -> [Rgb; 16] {
+    let brightness = (0.2126 * f32::from(background[0])
+        + 0.7152 * f32::from(background[1])
+        + 0.0722 * f32::from(background[2]))
+        / 255.0;
+    if brightness >= LIGHT_GROUND_MIN_BRIGHTNESS {
+        LIGHT_GROUND_ANSI
+    } else {
+        DARK_GROUND_ANSI
+    }
+}
+
 impl Palette {
+    /// The terminal and its preview share the same palette. A program still sees the exact
+    /// colours the theme names. Its text must also read over the veiled picture.
+    pub fn from_theme(theme: &Theme) -> Self {
+        Self::build(
+            oklch_to_srgb8(theme.background),
+            oklch_to_srgb8(theme.foreground),
+            oklch_to_srgb8(theme.accent),
+            theme.terminal,
+            theme.veil.map(|veil| veil.ground),
+        )
+        .marking_found(oklch_to_srgb8(theme.statuses.needs_you))
+    }
+
     pub fn on(background: [u8; 3], foreground: [u8; 3], selection: [u8; 3]) -> Self {
-        let brightness = (0.2126 * f32::from(background[0])
-            + 0.7152 * f32::from(background[1])
-            + 0.0722 * f32::from(background[2]))
-            / 255.0;
-        let ansi = if brightness >= LIGHT_GROUND_MIN_BRIGHTNESS {
-            LIGHT_GROUND_ANSI
-        } else {
-            DARK_GROUND_ANSI
+        Self::build(background, foreground, selection, None, None)
+    }
+
+    fn build(
+        background: [u8; 3],
+        foreground: [u8; 3],
+        selection: [u8; 3],
+        named: Option<[[u8; 3]; 16]>,
+        picture: Option<Oklch>,
+    ) -> Self {
+        let ground = srgb8_to_oklch(background);
+        let ansi = match named {
+            Some(colours) => colours.map(|[r, g, b]| rgb(r, g, b)),
+            None => xterm(background),
+        };
+        let on_ground = match picture {
+            Some(veiled) => readable(ansi, &[ground, veiled]),
+            None => readable(ansi, &[ground]),
         };
         let background = rgb(background[0], background[1], background[2]);
         let selection = rgb(selection[0], selection[1], selection[2]);
@@ -101,7 +136,7 @@ impl Palette {
             selection,
             found: selection,
             ansi,
-            on_ground: readable(ansi, background),
+            on_ground,
         }
     }
 
@@ -109,19 +144,6 @@ impl Palette {
     pub fn marking_found(self, [red, green, blue]: [u8; 3]) -> Self {
         Self {
             found: rgb(red, green, blue),
-            ..self
-        }
-    }
-
-    /// The palette with the skin's sixteen named colours, when it names them.
-    pub fn named(self, colours: Option<[[u8; 3]; 16]>) -> Self {
-        let Some(colours) = colours else {
-            return self;
-        };
-        let ansi = colours.map(|[red, green, blue]| rgb(red, green, blue));
-        Self {
-            ansi,
-            on_ground: readable(ansi, self.background),
             ..self
         }
     }
@@ -208,13 +230,11 @@ pub struct Inks {
     pub ground: Option<Rgb>,
 }
 
-/// `ansi` as text on `ground`: each colour that reads there at `TEXT_MINIMUM_RATIO` as it is,
-/// and each that does not moved by its lightness alone, its hue kept, until it does.
-fn readable(ansi: [Rgb; 16], ground: Rgb) -> [Rgb; 16] {
-    let ground = srgb8_to_oklch([ground.r, ground.g, ground.b]);
+/// Keep legible colours as given. Move the others by lightness until they read on every ground.
+fn readable(ansi: [Rgb; 16], grounds: &[Oklch]) -> [Rgb; 16] {
     ansi.map(|colour| {
         let given = srgb8_to_oklch([colour.r, colour.g, colour.b]);
-        match raise_contrast(given, &[ground], TEXT_MINIMUM_RATIO) {
+        match raise_contrast(given, grounds, TEXT_MINIMUM_RATIO) {
             (_, false) => colour,
             (moved, true) => {
                 let [red, green, blue] = oklch_to_srgb8(moved);
@@ -267,14 +287,25 @@ mod tests {
     fn a_skin_s_named_colours_replace_xterm_s() {
         let mut named = [[0u8; 3]; 16];
         named[1] = [0xbf, 0x61, 0x6a];
-        let palette = Palette::on([0x2e, 0x34, 0x40], [0xd8, 0xde, 0xe9], [0x40, 0x48, 0x58]);
-        let skinned = palette.named(Some(named));
+        let palette = |colours| {
+            Palette::build(
+                [0x2e, 0x34, 0x40],
+                [0xd8, 0xde, 0xe9],
+                [0x40, 0x48, 0x58],
+                colours,
+                None,
+            )
+        };
+        let skinned = palette(Some(named));
         assert_eq!(
             skinned.resolve(Colour::Indexed(1), false),
             Some(rgb(0xbf, 0x61, 0x6a))
         );
-        assert_eq!(skinned.background, palette.background);
-        assert_eq!(palette.named(None), palette);
+        assert_eq!(skinned.background, palette(None).background);
+        assert_ne!(
+            skinned.queried(Queried::Indexed(1)),
+            palette(None).queried(Queried::Indexed(1))
+        );
     }
 
     /// The WCAG contrast of `text` on `ground`.
@@ -288,14 +319,22 @@ mod tests {
     /// Every ground the app ships a terminal palette for, with that palette: xterm's on each
     /// preset's ground, and each maker's own on its theme's.
     fn shipped() -> Vec<Palette> {
-        use crate::settings::appearance::{PRESETS, PRESET_TERMINALS};
+        use crate::settings::appearance::PRESETS;
         let bytes = |hex: &str| {
             let colour = crate::theme::hex_to_oklch(hex).expect("a colour");
             crate::theme::oklch_to_srgb8(colour)
         };
         let each = |(background, foreground, ..): (&str, &str, &str, f64),
                     named: Option<&[&str]>| {
-            let palette = Palette::on(bytes(background), bytes(foreground), [0, 0, 0]);
+            let palette = |colours| {
+                Palette::build(
+                    bytes(background),
+                    bytes(foreground),
+                    [0, 0, 0],
+                    colours,
+                    None,
+                )
+            };
             let named = named.filter(|named| named.len() == 16).map(|named| {
                 let mut colours = [[0u8; 3]; 16];
                 for (slot, hex) in colours.iter_mut().zip(named) {
@@ -303,13 +342,15 @@ mod tests {
                 }
                 colours
             });
-            [palette, palette.named(named)]
+            [palette(None), palette(named)]
         };
         PRESETS
             .iter()
-            .zip(PRESET_TERMINALS)
-            .flat_map(|((_, _, light, dark), (light_named, dark_named))| {
-                [each(*light, light_named), each(*dark, dark_named)]
+            .flat_map(|preset| {
+                [
+                    each(preset.light, preset.terminal.0),
+                    each(preset.dark, preset.terminal.1),
+                ]
             })
             .flatten()
             .collect()
@@ -328,6 +369,36 @@ mod tests {
                     "colour {index} on {:?} reads at {ratio:.2}",
                     palette.background
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn named_text_reads_over_the_picture_without_changing_the_programs_colours() {
+        use crate::theme::{derive, Appearance, Backdrop, Mode, TerminalColors};
+        for (mode, worst) in [(Mode::Light, [0; 3]), (Mode::Dark, [255; 3])] {
+            let appearance = Appearance {
+                picture: Some(Backdrop {
+                    worst,
+                    strength: 100.0,
+                }),
+                terminal: TerminalColors::Named([[118, 118, 118]; 16]),
+                ..Appearance::shipped(mode)
+            };
+            let theme = derive(&appearance, mode).expect("theme");
+            let palette = Palette::from_theme(&theme);
+            let [r, g, b] = oklch_to_srgb8(theme.veil.expect("picture").ground);
+            for index in 0..16 {
+                assert_eq!(palette.queried(Queried::Indexed(index)), rgb(118, 118, 118));
+                let text = palette
+                    .text_on_ground(Colour::Indexed(index), false)
+                    .expect("text");
+                for ground in [palette.background, rgb(r, g, b)] {
+                    assert!(
+                        contrast(text, ground) >= TEXT_MINIMUM_RATIO,
+                        "{mode:?} {index}"
+                    );
+                }
             }
         }
     }

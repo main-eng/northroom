@@ -1,0 +1,42 @@
+{
+  "name": "Moss Keeper",
+  "strength": 93,
+  "light": {
+    "background": "#EBF4D9",
+    "foreground": "#193626",
+    "accent": "#376525",
+    "cta": "#376525",
+    "needsYou": "#A63725",
+    "finished": "#3D682E",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#0C231F",
+    "foreground": "#E8F7DD",
+    "accent": "#EAB25F",
+    "cta": "#EAB25F",
+    "needsYou": "#FFAC65",
+    "finished": "#A7D189",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

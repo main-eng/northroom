@@ -517,7 +517,7 @@ fn paint_heading(
     let x = left + layout.icon as f32 + TILE_INSET;
     let room = layout.caret as f32 + 12.0 - x + left;
     // In the skin's heading face when it brings one (ADR-0027), set by the platform.
-    if let Some(family) = crate::fonts::heading_family() {
+    if let Some(family) = crate::fonts::heading_family(cx) {
         let heading = crate::text::PlatformFace {
             family,
             size: HEADING_POINTS,

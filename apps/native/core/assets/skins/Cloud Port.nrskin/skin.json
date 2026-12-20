@@ -1,0 +1,42 @@
+{
+  "name": "Cloud Port",
+  "strength": 92,
+  "light": {
+    "background": "#FCF2ED",
+    "foreground": "#432F4E",
+    "accent": "#85502E",
+    "cta": "#85502E",
+    "needsYou": "#A63725",
+    "finished": "#226252",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#201934",
+    "foreground": "#F8E6DB",
+    "accent": "#F1BC76",
+    "cta": "#F1BC76",
+    "needsYou": "#FFAC65",
+    "finished": "#91DAC2",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Blue Note",
+  "strength": 93,
+  "light": {
+    "background": "#F5F1E6",
+    "foreground": "#0A3444",
+    "accent": "#815B0B",
+    "cta": "#815B0B",
+    "needsYou": "#815B0B",
+    "finished": "#1B6351",
+    "picture": "scenes/day.webp",
+    "materials": {
+      "titleBar": "materials/title-day.svg",
+      "sidebar": "materials/sidebar-day.svg"
+    }
+  },
+  "dark": {
+    "background": "#091C2C",
+    "foreground": "#F0FAEC",
+    "accent": "#FFCB54",
+    "cta": "#FFCB54",
+    "needsYou": "#FFCB54",
+    "finished": "#8DD4CE",
+    "picture": "scenes/night.webp",
+    "materials": {
+      "titleBar": "materials/title-night.svg",
+      "sidebar": "materials/sidebar-night.svg"
+    }
+  },
+  "frames": {
+    "titleBar": "frames/rule.svg",
+    "sidebar": "frames/rail.svg",
+    "divider": "frames/divider.svg"
+  },
+  "fonts": {
+    "heading": "fonts/Lora.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  }
+}
