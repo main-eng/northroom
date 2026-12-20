@@ -413,6 +413,10 @@ pub struct Settings {
     /// then the skin's own (`Skin::strength`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<f64>,
+    /// Whether a skin's sounds play as a session comes to need the person or finishes
+    /// (`skin::Sounds`): on until the person turns them off.
+    #[serde(default = "sounds_on", skip_serializing_if = "is_on")]
+    pub sounds: bool,
     /// The skin was chosen before its picture was read, so its colours follow the reading.
     #[serde(skip)]
     awaiting_picture: bool,
@@ -435,6 +439,7 @@ impl Default for Settings {
             dark: ThemeChoice::shipped(Mode::Dark),
             skin: String::new(),
             picture: None,
+            sounds: true,
             awaiting_picture: false,
             showing_dark: false,
             path: None,
@@ -648,6 +653,18 @@ pub const THEME_ACTION: &str = "appearance.theme";
 pub const SKIN_ACTION: &str = "appearance.skin";
 /// How much of the skin's picture shows, 0 to 100.
 pub const PICTURE_ACTION: &str = "appearance.picture";
+/// Whether a skin's sounds play: `SOUNDS_ON` or `SOUNDS_OFF`.
+pub const SOUNDS_ACTION: &str = "appearance.sounds";
+const SOUNDS_ON: &str = "on";
+const SOUNDS_OFF: &str = "off";
+
+fn sounds_on() -> bool {
+    true
+}
+
+fn is_on(sounds: &bool) -> bool {
+    *sounds
+}
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
 const ACCENT_SELECT_WIDTH: f64 = 128.0;
@@ -695,6 +712,11 @@ impl Settings {
                     value: self.picture.unwrap_or_else(|| chosen.strength()),
                 }),
             );
+        }
+        if self.folder_skin().is_some_and(|chosen| chosen.has_sounds()) {
+            theme
+                .rows
+                .push(Row::new(say(key::APPEARANCE_SOUNDS)).with(self.sounds_control(language)));
         }
         let words = match skin::fonts::standing(self.folder_skin().as_ref()) {
             skin::fonts::Standing::InUse => None,
@@ -839,6 +861,7 @@ impl Settings {
             THEME_ACTION => self.choose_listed(value),
             SKIN_ACTION => self.choose_skin(value),
             PICTURE_ACTION => self.show_picture(value),
+            SOUNDS_ACTION => self.let_sounds_play(value),
             _ => self.set_theme_field(action, value),
         }
     }
@@ -852,6 +875,44 @@ impl Settings {
             }
             _ => false,
         }
+    }
+
+    /// The Sounds row's choice: on or off.
+    fn sounds_control(&self, language: &str) -> Control {
+        let choice = |id: &str, key: Key| crate::settings::page::Choice {
+            id: id.to_owned(),
+            name: strings::text(language, key).to_owned(),
+            swatch: None,
+        };
+        Control::select(
+            SOUNDS_ACTION,
+            true,
+            vec![
+                choice(SOUNDS_ON, key::APPEARANCE_SOUNDS_ON),
+                choice(SOUNDS_OFF, key::APPEARANCE_SOUNDS_OFF),
+            ],
+            if self.sounds { SOUNDS_ON } else { SOUNDS_OFF },
+            PRESET_SELECT_WIDTH,
+        )
+    }
+
+    /// Lets a skin's sounds play, or not, as `value` (`SOUNDS_ON`, `SOUNDS_OFF`) says.
+    fn let_sounds_play(&mut self, value: &str) -> bool {
+        let plays = match value {
+            SOUNDS_ON => true,
+            SOUNDS_OFF => false,
+            _ => return false,
+        };
+        let changed = self.sounds != plays;
+        self.sounds = plays;
+        changed
+    }
+
+    /// The sound the skin in use plays at `moment`, when the person lets sounds play.
+    pub fn sound(&self, moment: skin::Moment) -> Option<PathBuf> {
+        self.folder_skin()
+            .filter(|_| self.sounds)
+            .and_then(|chosen| chosen.sound(moment))
     }
 
     /// Chooses the theme at the index `value` names, as `CHOICES` lists them.
@@ -898,13 +959,15 @@ impl Settings {
             || self.light != read.light
             || self.dark != read.dark
             || self.skin != read.skin
-            || self.picture != read.picture;
+            || self.picture != read.picture
+            || self.sounds != read.sounds;
         if differs {
             self.theme = read.theme;
             self.light = read.light;
             self.dark = read.dark;
             self.skin = read.skin;
             self.picture = read.picture;
+            self.sounds = read.sounds;
             // A skin put on as the file was read may still wait for its picture's colours.
             self.awaiting_picture = read.awaiting_picture;
         }
@@ -1262,6 +1325,36 @@ pub mod picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skin_s_sounds_play_until_the_person_turns_them_off() {
+        let folder = tempfile::tempdir().expect("folder");
+        let settings_file = folder.path().join("settings.json");
+        let skin = folder.path().join(skin::FOLDER).join("Horn.nrskin");
+        std::fs::create_dir_all(&skin).expect("skin");
+        std::fs::write(
+            skin.join(skin::FILE),
+            r#"{ "name": "Horn", "sounds": { "needsYou": "horn.wav" } }"#,
+        )
+        .expect("skin.json");
+        let mut settings = Settings::open(&settings_file);
+        assert!(settings.choose_skin("Horn.nrskin"));
+        assert_eq!(
+            settings.sound(skin::Moment::NeedsYou),
+            Some(skin.join("horn.wav"))
+        );
+        assert_eq!(settings.sound(skin::Moment::Finished), None);
+        assert!(settings.act(SOUNDS_ACTION, SOUNDS_OFF));
+        assert!(!settings.act(SOUNDS_ACTION, SOUNDS_OFF), "already off");
+        assert!(!settings.act(SOUNDS_ACTION, "loud"));
+        assert_eq!(settings.sound(skin::Moment::NeedsYou), None);
+        // Kept in the file only once turned off, and read back so.
+        settings.save().expect("saved");
+        let written = std::fs::read_to_string(&settings_file).expect("written");
+        assert!(written.contains("\"sounds\": false"), "{written}");
+        assert!(!Settings::open(&settings_file).sounds);
+        assert!(Settings::default().sounds);
+    }
 
     #[test]
     fn the_appearance_page_offers_the_theme_then_each_modes_colours() {

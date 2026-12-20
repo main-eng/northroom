@@ -344,6 +344,9 @@ pub struct SessionNotice {
 pub struct SessionNews {
     pub notices: Vec<SessionNotice>,
     pub withdrawn: Vec<String>,
+    /// The skin's sound to play once for the notices: its needs-you sound when one of them needs
+    /// the person, else its finished one, while the person lets sounds play (ADR-0027).
+    pub sound: Option<std::path::PathBuf>,
 }
 
 /// What changed for the person since the last call (`sessions::Watch`). `at_window` says
@@ -374,8 +377,18 @@ pub fn session_news(at_window: bool) -> SessionNews {
         return SessionNews {
             notices: Vec::new(),
             withdrawn,
+            sound: None,
         };
     }
+    let calls = states
+        .iter()
+        .any(|(id, activity)| *activity == Activity::NeedsYou && news.told.contains(id));
+    let moment = if calls {
+        crate::skin::Moment::NeedsYou
+    } else {
+        crate::skin::Moment::Finished
+    };
+    let sound = crate::ffi::with_appearance(|settings| settings.sound(moment));
     let language = crate::ffi::interface_language();
     let notices = running_now()
         .into_iter()
@@ -386,7 +399,11 @@ pub fn session_news(at_window: bool) -> SessionNews {
             title: sessions::heading_of(&session),
         })
         .collect();
-    SessionNews { notices, withdrawn }
+    SessionNews {
+        notices,
+        withdrawn,
+        sound,
+    }
 }
 
 /// What the agent of session `id` said as its last turn ended, as it wrote it.

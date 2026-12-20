@@ -21,8 +21,8 @@ struct Kept {
     revision: u64,
     /// Each SVG parsed, by its key: `None` for one drawn in a single colour, or that won't parse.
     art: HashMap<SharedString, Option<Arc<usvg::Tree>>>,
-    /// Each drawing made, by its key, pixels across and turn step.
-    drawn: HashMap<(SharedString, u32, u16), Option<Arc<RenderImage>>>,
+    /// Each drawing made, by its key, pixels across and down, and turn step.
+    drawn: HashMap<(SharedString, Pixels2, u16), Option<Arc<RenderImage>>>,
     /// Drawings of an earlier revision, whose atlas slots the next frame frees.
     retired: Vec<Arc<RenderImage>>,
 }
@@ -66,12 +66,16 @@ pub fn paint(
     let Some(tree) = tree(key, svg) else {
         return false;
     };
-    let across = (f32::from(bounds.size.width) * window.scale_factor()).round() as u32;
+    let scale = window.scale_factor();
+    let pixels = (
+        (f32::from(bounds.size.width) * scale).round() as u32,
+        (f32::from(bounds.size.height) * scale).round() as u32,
+    );
     let step = turn_step(turns);
     let drawn = kept(|kept| {
         kept.drawn
-            .entry((key.clone(), across, step))
-            .or_insert_with(|| draw(&tree, across, step))
+            .entry((key.clone(), pixels, step))
+            .or_insert_with(|| draw(&tree, pixels, step))
             .clone()
     });
     let Some(drawn) = drawn else {
@@ -126,27 +130,30 @@ fn is_colour(paint: &usvg::Paint) -> bool {
     }
 }
 
-/// `tree` drawn `across` pixels square at turn `step`, in the window's colours.
-fn draw(tree: &usvg::Tree, across: u32, step: u16) -> Option<Arc<RenderImage>> {
-    if across == 0 {
+/// `tree` drawn `width` × `height` pixels at turn `step`, as large as fits and centred, in the
+/// window's colours.
+fn draw(tree: &usvg::Tree, (width, height): Pixels2, step: u16) -> Option<Arc<RenderImage>> {
+    if width == 0 || height == 0 {
         return None;
     }
     let size = tree.size();
-    let side = across as f32;
-    let scale = side / size.width().max(size.height());
+    let (across, down) = (width as f32, height as f32);
+    let scale = (across / size.width()).min(down / size.height());
     let degrees = 360.0 * f32::from(step) / f32::from(TURN_STEPS);
-    let middle = side / 2.0;
-    let transform = tiny_skia::Transform::from_rotate_at(degrees, middle, middle)
+    let transform = tiny_skia::Transform::from_rotate_at(degrees, across / 2.0, down / 2.0)
         .pre_translate(
-            (side - size.width() * scale) / 2.0,
-            (side - size.height() * scale) / 2.0,
+            (across - size.width() * scale) / 2.0,
+            (down - size.height() * scale) / 2.0,
         )
         .pre_scale(scale, scale);
-    let mut canvas = tiny_skia::Pixmap::new(across, across)?;
+    let mut canvas = tiny_skia::Pixmap::new(width, height)?;
     resvg::render(tree, transform, &mut canvas.as_mut());
     let bgra = crate::svg_picture::straight_bgra(canvas.take());
-    crate::display::image(across, across, bgra)
+    crate::display::image(width, height, bgra)
 }
+
+/// A drawing's size in pixels, across and down.
+type Pixels2 = (u32, u32);
 
 #[cfg(test)]
 mod tests {

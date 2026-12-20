@@ -339,6 +339,39 @@ pub fn badge_dock(count: usize) {
     }
 }
 
+/// The sound playing now, kept so it plays to its end, and released as the next one starts.
+static PLAYING: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
+/// Plays the sound file at `path` (any kind the system reads) once, at the system's alert
+/// volume, in place of one still playing. Nothing for a file it can't read.
+pub fn play_sound(path: &str) {
+    use northroom_core::Relock;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2::{class, msg_send};
+    let named = cf_string(path);
+    // SAFETY: called on the main thread; the path is a CFString, toll-free bridged to the
+    // NSString NSSound reads. The sound kept in `PLAYING` is one this function retained by making
+    // it, released once, when the next takes its place.
+    unsafe {
+        let sound: *mut AnyObject = msg_send![class!(NSSound), alloc];
+        let sound: *mut AnyObject = msg_send![
+            sound,
+            initWithContentsOfFile: named as *mut AnyObject,
+            byReference: Bool::YES
+        ];
+        CFRelease(named);
+        let mut playing = PLAYING.relock();
+        let was = std::mem::replace(&mut *playing, sound as usize) as *mut AnyObject;
+        if !was.is_null() {
+            let _: () = msg_send![was, stop];
+            let _: () = msg_send![was, release];
+        }
+        if !sound.is_null() {
+            let _: Bool = msg_send![sound, play];
+        }
+    }
+}
+
 /// Moves a check's window off every screen, `width` by `height` points and behind all other
 /// windows, so it never covers the user's windows or takes their clicks.
 ///

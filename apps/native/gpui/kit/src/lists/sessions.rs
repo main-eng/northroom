@@ -515,6 +515,24 @@ fn paint_heading(
         Token::MutedForeground
     });
     let x = left + layout.icon as f32 + TILE_INSET;
+    let room = layout.caret as f32 + 12.0 - x + left;
+    // In the skin's heading face when it brings one (ADR-0027), set by the platform.
+    if let Some(family) = crate::fonts::heading_family() {
+        let heading = crate::text::PlatformFace {
+            family,
+            size: HEADING_POINTS,
+        };
+        let (ascent, descent) = heading.metrics(cx);
+        let baseline = top + 3.0 + (16.0 + ascent - descent) / 2.0;
+        let clip = Bounds {
+            origin: gpui::point(gpui::px(x), gpui::px(top)),
+            size: gpui::size(gpui::px(room.max(0.0)), gpui::px(22.0)),
+        };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            heading.paint(window, cx, &shown.words, ink, x, baseline);
+        });
+        return;
+    }
     draw_line(
         window,
         cx,
@@ -524,10 +542,14 @@ fn paint_heading(
         x,
         top + 3.0,
         16.0,
-        layout.caret as f32 + 12.0 - x + left,
+        room,
         None,
     );
 }
+
+/// A heading in the skin's heading face is set at this size, a display face reading small at the
+/// list's own 11 points.
+const HEADING_POINTS: f32 = 14.0;
 
 /// Draws a row's glyph in `slot`, or with none the mark of the terminal it stands for.
 fn paint_mark(

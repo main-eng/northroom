@@ -35,6 +35,16 @@ fn font_tables(file: &[u8]) -> BTreeMap<u32, Vec<u8>> {
 /// The families a skin's faces are given (ADR-0027), so they never meet a face the system has.
 pub const SKIN_INTERFACE: &str = "Northroom Skin";
 pub const SKIN_CODE: &str = "Northroom Skin Mono";
+pub const SKIN_HEADING: &str = "Northroom Skin Heading";
+
+/// The family of the skin's heading face, once it is in use.
+static HEADING_FAMILY: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// The family the session list's headings are drawn in when the skin brings a face for them
+/// (`skin_at_start`); `None` keeps them in the interface face.
+pub fn heading_family() -> Option<&'static str> {
+    *HEADING_FAMILY.relock()
+}
 
 /// The family of each slot's skin face, once it is in use.
 static SKIN_FAMILIES: Mutex<[Option<&'static str>; 2]> = Mutex::new([None, None]);
@@ -58,8 +68,9 @@ pub fn skin_at_start(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) 
             continue;
         };
         let bytes = face.bytes;
+        let (family, weights) = slot_family(slot);
         let Ok(Some((open_type, faces))) =
-            std::panic::catch_unwind(move || skin_faces(&bytes, slot))
+            std::panic::catch_unwind(move || skin_faces(&bytes, family, &weights))
         else {
             eprintln!("the skin's face {} could not be drawn", face.path.display());
             northroom_core::skin::fonts::refused(face.path);
@@ -71,20 +82,57 @@ pub fn skin_at_start(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) 
         if !used {
             northroom_core::skin::fonts::refused(path);
         } else {
-            SKIN_FAMILIES.relock()[slot as usize] = Some(match slot {
-                Slot::Interface => SKIN_INTERFACE,
-                Slot::Code => SKIN_CODE,
-            });
+            SKIN_FAMILIES.relock()[slot as usize] = Some(family);
         }
+    }
+    if let Some(face) = named.heading {
+        heading_at_start(face, register);
+    }
+}
+
+/// The family a skin's face in `slot` is given, and the weights it is built at.
+fn slot_family(slot: Slot) -> (&'static str, Vec<f32>) {
+    match slot {
+        Slot::Interface => (
+            SKIN_INTERFACE,
+            std::iter::once(400.0).chain(WEIGHTS).collect(),
+        ),
+        Slot::Code => (SKIN_CODE, vec![400.0]),
+    }
+}
+
+/// Puts the skin's heading face in place as the app starts: built as its other faces are, in a
+/// family of its own, at the one weight headings are drawn in. GPUI sets the headings in it
+/// (`text::PlatformFace`), so the core never measures it. One that cannot be built or registered
+/// is left out and the headings keep the interface face.
+fn heading_at_start(
+    face: northroom_core::skin::fonts::Named,
+    mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+) {
+    let bytes = face.bytes;
+    let built = std::panic::catch_unwind(move || skin_faces(&bytes, SKIN_HEADING, &[400.0]));
+    let used = match built {
+        Ok(Some((_, faces))) => register(faces),
+        _ => false,
+    };
+    if used {
+        *HEADING_FAMILY.relock() = Some(SKIN_HEADING);
+        northroom_core::skin::fonts::heading_in_use(face.path);
+    } else {
+        eprintln!(
+            "the skin's heading face {} could not be drawn",
+            face.path.display()
+        );
+        northroom_core::skin::fonts::refused(face.path);
     }
 }
 
 /// The faces GPUI is given for a skin's face `file` (OpenType with TrueType outlines, or WOFF2) in
-/// `slot`, and the OpenType file the core sets text from. A variable face is instanced at each
+/// `family` at `weights`, and the OpenType file the core sets text from. A variable face is instanced at each
 /// weight the screens use, as Inter is; a static one is given at its one weight. Every weight
 /// gets a slanted italic. `None` for a file without a table directory; one without TrueType
 /// outlines panics, which the caller catches.
-fn skin_faces(file: &[u8], slot: Slot) -> Option<SkinFaces> {
+fn skin_faces(file: &[u8], family: &str, weights: &[f32]) -> Option<SkinFaces> {
     let mut tables = any_tables(file)?;
     // Only TrueType outlines are instanced; a face of PostScript outlines (CFF) is left out.
     if !tables.contains_key(&tag(b"glyf")) {
@@ -98,16 +146,10 @@ fn skin_faces(file: &[u8], slot: Slot) -> Option<SkinFaces> {
     );
     // A static face varies nothing: an empty variation table lets it be instanced as it is.
     tables.entry(tag(b"gvar")).or_insert_with(no_variations);
-    let (family, weights): (&str, Vec<f32>) = match slot {
-        Slot::Interface => (
-            SKIN_INTERFACE,
-            std::iter::once(400.0).chain(WEIGHTS).collect(),
-        ),
-        Slot::Code => (SKIN_CODE, vec![400.0]),
-    };
     let slant = SLANT as f32;
     let faces = weights
-        .into_iter()
+        .iter()
+        .copied()
         .flat_map(|weight| {
             [
                 instance(&tables, weight, family, &format!("W{weight}"), 0.0),
@@ -1239,16 +1281,21 @@ mod tests {
     fn a_skin_face_of_truetype_outlines_is_built_at_every_weight_and_one_of_cff_is_not() {
         let inter =
             northroom_core::text::woff2::open_type(&northroom_core::text::woff2::tables(INTER));
+        let (family, weights) = slot_family(Slot::Interface);
         let (open_type, faces) =
-            skin_faces(&inter, Slot::Interface).expect("Inter as a skin's face");
+            skin_faces(&inter, family, &weights).expect("Inter as a skin's face");
         assert_eq!(open_type, inter);
         assert_eq!(
             faces.len(),
             2 * (1 + WEIGHTS.len()),
             "a roman and an italic of each weight"
         );
-        let (_, code) = skin_faces(GEIST_MONO, Slot::Code).expect("Geist Mono, from WOFF2");
+        let (family, weights) = slot_family(Slot::Code);
+        let (_, code) = skin_faces(GEIST_MONO, family, &weights).expect("Geist Mono, from WOFF2");
         assert_eq!(code.len(), 2);
+        // A heading face is built at its one weight, a roman and an italic.
+        let (_, heading) = skin_faces(&inter, SKIN_HEADING, &[400.0]).expect("a heading face");
+        assert_eq!(heading.len(), 2);
         // A face without TrueType outlines, and files that are no face.
         let mut tables = any_tables(&inter).expect("tables");
         tables.remove(&tag(b"glyf"));
@@ -1258,7 +1305,7 @@ mod tests {
                 .map(|(name, data)| (name.to_be_bytes(), data.clone()))
                 .collect(),
         );
-        assert!(skin_faces(&cff, Slot::Interface).is_none());
+        assert!(skin_faces(&cff, SKIN_INTERFACE, &[400.0]).is_none());
         assert!(any_tables(b"not a font at all").is_none());
         assert!(any_tables(&inter[..inter.len() / 2]).is_none());
     }

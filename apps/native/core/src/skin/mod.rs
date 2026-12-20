@@ -120,9 +120,9 @@ impl Surfaces {
     }
 }
 
-/// A skin's frames, each an SVG drawn where nothing else is, in the room each part already has
-/// (`frame`): along the title bar's foot, down the sidebar's edge, on the line above the sessions
-/// list, and in each corner of what shows beside the sidebar.
+/// A skin's frames, each an SVG drawn where no words are, in the room each part already has
+/// (`art::frame`): along the title bar's foot, down the sidebar's edge, and on the line above the
+/// sessions list.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Frames {
@@ -132,8 +132,6 @@ pub struct Frames {
     pub sidebar: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub divider: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub corner: String,
 }
 
 impl Frames {
@@ -181,24 +179,29 @@ pub enum Frame {
     Sidebar,
     /// Centred on the line above the sessions list.
     Divider,
-    /// In the top left corner of what shows beside the sidebar, and turned into the others.
-    Corner,
 }
 
 impl Frame {
-    pub const ALL: [Frame; 4] = [
-        Frame::TitleBar,
-        Frame::Sidebar,
-        Frame::Divider,
-        Frame::Corner,
-    ];
+    pub const ALL: [Frame; 3] = [Frame::TitleBar, Frame::Sidebar, Frame::Divider];
+
+    /// The frame as the shell names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Frame::TitleBar => "title-bar",
+            Frame::Sidebar => "sidebar",
+            Frame::Divider => "divider",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Frame> {
+        Self::ALL.into_iter().find(|frame| frame.name() == name)
+    }
 
     fn of(self, frames: &Frames) -> &String {
         match self {
             Frame::TitleBar => &frames.title_bar,
             Frame::Sidebar => &frames.sidebar,
             Frame::Divider => &frames.divider,
-            Frame::Corner => &frames.corner,
         }
     }
 }
@@ -331,6 +334,13 @@ impl Skin {
     /// The frame drawn at `frame` in `mode`.
     pub fn frame(&self, mode: Mode, frame: Frame) -> Option<PathBuf> {
         self.drawn(mode, |drawn| frame.of(&drawn.frames))
+    }
+
+    /// Whether the skin names a sound for either moment.
+    pub fn has_sounds(&self) -> bool {
+        [Moment::NeedsYou, Moment::Finished]
+            .into_iter()
+            .any(|moment| self.sound(moment).is_some())
     }
 
     /// The sound played at `moment`.
@@ -497,7 +507,7 @@ pub fn show(chosen: Option<&Skin>, mode: Mode) {
             .filter_map(|surface| Some((surface, chosen?.material(mode, surface)?)))
             .collect(),
     );
-    art::show(chosen.and_then(|chosen| chosen.folder.as_deref()));
+    art::show(chosen, mode);
 }
 
 /// The material the skin in use lays on `surface`.
@@ -650,7 +660,7 @@ mod tests {
             "Kingdom.nrskin",
             r##"{ "name": "Kingdom", "picture": "night.svg",
                  "materials": { "titleBar": "stone.svg", "sidebar": "oak.svg" },
-                 "frames": { "corner": "corner.svg", "divider": "../out.svg" },
+                 "frames": { "titleBar": "crenels.svg", "divider": "../out.svg" },
                  "light": { "background": "#F7EED6", "picture": "day.svg",
                             "materials": { "sidebar": "parchment.svg" } },
                  "fonts": { "heading": "fonts/Cinzel.ttf" },
@@ -672,11 +682,11 @@ mod tests {
             Some(path.join("stone.svg"))
         );
         assert_eq!(
-            skin.frame(Mode::Light, Frame::Corner),
-            Some(path.join("corner.svg"))
+            skin.frame(Mode::Light, Frame::TitleBar),
+            Some(path.join("crenels.svg"))
         );
         assert_eq!(skin.frame(Mode::Dark, Frame::Divider), None, "outside");
-        assert_eq!(skin.frame(Mode::Dark, Frame::TitleBar), None);
+        assert_eq!(skin.frame(Mode::Dark, Frame::Sidebar), None);
         assert_eq!(skin.described.fonts.heading, "fonts/Cinzel.ttf");
         assert_eq!(skin.sound(Moment::NeedsYou), Some(path.join("horn.wav")));
         assert_eq!(skin.sound(Moment::Finished), None, "outside");

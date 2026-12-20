@@ -8,7 +8,9 @@
 //! an SVG, or one that would draw a picture from another file, is left out, and the app's own is
 //! drawn in its place.
 
+use super::{Frame, Skin};
 use crate::glyph::{Glyph, MediaGlyph};
+use crate::theme::Mode;
 use crate::Relock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,29 +33,48 @@ const SVG_WITHIN: usize = 2048;
 struct Art {
     /// The skin folder these were read from; `None` before one is.
     folder: Option<PathBuf>,
+    /// The frame files read, in the mode they were read for.
+    framed: HashMap<Frame, PathBuf>,
     icons: HashMap<String, Arc<str>>,
     marks: HashMap<&'static str, Vec<Arc<str>>>,
+    frames: HashMap<Frame, Arc<str>>,
 }
 
 static ART: Mutex<Option<Art>> = Mutex::new(None);
 /// Goes up each time the art changes, so a shell drops what it kept of the last.
 static REVISION: AtomicU64 = AtomicU64::new(0);
 
-/// Reads the glyphs and marks of the skin in `folder`, or none for a preset, when it is not the
-/// folder read before. Returns whether they changed.
-pub fn show(folder: Option<&Path>) -> bool {
+/// Reads the glyphs, marks and `mode`'s frames of `chosen`, or none for a preset, when they are not
+/// the ones read before. Returns whether they changed.
+pub fn show(chosen: Option<&Skin>, mode: Mode) -> bool {
+    let folder = chosen.and_then(|chosen| chosen.folder.as_deref());
+    let framed: HashMap<Frame, PathBuf> = Frame::ALL
+        .into_iter()
+        .filter_map(|frame| Some((frame, chosen?.frame(mode, frame)?)))
+        .collect();
     let mut art = ART.relock();
     let kept = art.get_or_insert_with(Art::default);
-    if kept.folder.as_deref() == folder {
+    if kept.folder.as_deref() == folder && kept.framed == framed {
         return false;
     }
+    let frames = framed
+        .iter()
+        .filter_map(|(frame, path)| Some((*frame, scene_svg(path)?)))
+        .collect();
     *kept = Art {
         folder: folder.map(Path::to_path_buf),
+        framed,
         icons: folder.map(read_icons).unwrap_or_default(),
         marks: folder.map(read_marks).unwrap_or_default(),
+        frames,
     };
     REVISION.fetch_add(1, Ordering::AcqRel);
     true
+}
+
+/// The skin's SVG for `frame` in the mode it was last shown in.
+pub fn frame(frame: Frame) -> Option<Arc<str>> {
+    ART.relock().as_ref()?.frames.get(&frame).cloned()
 }
 
 /// How many times the art has changed.
@@ -196,11 +217,25 @@ mod tests {
     /// The folder glyph, the working frames and the finished frames read.
     type Shown = (Option<Arc<str>>, Vec<Arc<str>>, Vec<Arc<str>>);
 
+    /// A skin in `folder` that names nothing but what its folders hold.
+    fn skin_in(folder: &Path) -> Skin {
+        Skin {
+            id: "Test.nrskin".to_owned(),
+            name: "Test".to_owned(),
+            folder: Some(folder.to_path_buf()),
+            described: super::super::Described::default(),
+        }
+    }
+
     /// The art read from `folder`. The caller holds `ALONE`, since the art is the app's one.
     fn shown(folder: &Path) -> Shown {
         let before = revision();
-        assert!(show(Some(folder)));
-        assert!(!show(Some(folder)), "the same folder is read once");
+        let skin = skin_in(folder);
+        assert!(show(Some(&skin), Mode::Dark));
+        assert!(
+            !show(Some(&skin), Mode::Dark),
+            "the same folder is read once"
+        );
         assert!(revision() > before);
         (icon("folder"), frames("working"), frames("finished"))
     }
@@ -225,8 +260,41 @@ mod tests {
         assert_eq!(finished.len(), 1);
         assert!(icon("not-a-glyph").is_none());
         assert!(frames("idle").is_empty());
-        assert!(show(None));
+        assert!(show(None, Mode::Dark));
         assert!(icon("folder").is_none(), "a preset has none");
+    }
+
+    #[test]
+    fn a_skin_s_frames_are_the_mode_s_own_where_it_names_them() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        let open = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 36 8\">";
+        std::fs::write(
+            folder.path().join("gold.svg"),
+            format!("{open}<g id=\"gold\"/></svg>"),
+        )
+        .expect("frame");
+        std::fs::write(
+            folder.path().join("ink.svg"),
+            format!("{open}<g id=\"ink\"/></svg>"),
+        )
+        .expect("frame");
+        let mut skin = skin_in(folder.path());
+        skin.described.drawn.frames.title_bar = "gold.svg".to_owned();
+        skin.described.light.drawn.frames.title_bar = "ink.svg".to_owned();
+        skin.described.drawn.frames.divider = "../outside.svg".to_owned();
+        assert!(show(Some(&skin), Mode::Dark));
+        assert!(frame(Frame::TitleBar).is_some_and(|svg| svg.contains("gold")));
+        assert!(frame(Frame::Divider).is_none(), "outside the folder");
+        let before = revision();
+        assert!(
+            show(Some(&skin), Mode::Light),
+            "the light frames are others"
+        );
+        assert!(revision() > before);
+        assert!(frame(Frame::TitleBar).is_some_and(|svg| svg.contains("ink")));
+        assert!(show(None, Mode::Light));
+        assert!(frame(Frame::TitleBar).is_none());
     }
 
     #[test]

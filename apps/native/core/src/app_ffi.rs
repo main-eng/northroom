@@ -350,6 +350,23 @@ pub unsafe extern "C" fn nr_skin_mark(state: *const c_char, frame: u32) -> crate
     )
 }
 
+/// The skin's SVG for the frame `name` (`skin::Frame::name`) in the mode shown; empty when it has
+/// none.
+///
+/// # Safety
+/// `name` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_frame(name: *const c_char) -> crate::ffi::NrText {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let name = unsafe { text_of(name) };
+    crate::ffi::lend(
+        crate::skin::Frame::named(&name)
+            .and_then(crate::skin::art::frame)
+            .map(|svg| svg.to_string())
+            .unwrap_or_default(),
+    )
+}
+
 /// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).
 /// Returns whether it did, in which case every view redraws.
 ///

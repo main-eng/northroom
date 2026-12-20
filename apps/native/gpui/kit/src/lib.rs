@@ -8,6 +8,7 @@ pub mod core;
 pub mod display;
 pub mod draw;
 pub mod fonts;
+pub mod frames;
 pub mod hosted;
 pub mod hosted_input;
 pub mod icons;

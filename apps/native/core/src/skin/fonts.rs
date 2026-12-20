@@ -1,5 +1,6 @@
-//! A skin's faces (ADR-0027): the files its `skin.json` names for the interface and for code
-//! (`"fonts": { "interface": "fonts/X.ttf", "code": "fonts/Y.otf" }`), in its own folder. They
+//! A skin's faces (ADR-0027): the files its `skin.json` names for the interface, for code and for
+//! headings (`"fonts": { "interface": "fonts/X.ttf", "code": "fonts/Y.otf", "heading": … }`), in
+//! its own folder. They
 //! are read as the app starts, before anything is laid out, since every word on screen was
 //! measured in the face it was laid out in; a skin chosen later brings its faces at the next
 //! start, as a new drive does (ADR-0014). The shell proves each face can be drawn and the core
@@ -23,6 +24,8 @@ pub struct Named {
 pub struct AtStart {
     pub interface: Option<Named>,
     pub code: Option<Named>,
+    /// For headings alone, set by the platform (`kit::fonts::heading_family`).
+    pub heading: Option<Named>,
 }
 
 /// The faces of the skin the settings file has on, read as the app starts.
@@ -40,6 +43,7 @@ pub fn at_start() -> AtStart {
     AtStart {
         interface: read(face_path(&skin, &skin.described.fonts.interface)),
         code: read(face_path(&skin, &skin.described.fonts.code)),
+        heading: read(face_path(&skin, &skin.described.fonts.heading)),
     }
 }
 
@@ -56,6 +60,14 @@ pub fn face_path(skin: &Skin, named: &str) -> Option<PathBuf> {
 
 /// Faces a skin named that could not be drawn or set as the app started.
 static REFUSED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// The file the heading face in use came from, which the platform sets alone.
+static HEADING: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Notes that the platform put the heading face from `path` in place as the app started.
+pub fn heading_in_use(path: PathBuf) {
+    use crate::Relock;
+    *HEADING.relock() = Some(path);
+}
 
 /// Notes that the face at `path` could not be used.
 pub fn refused(path: PathBuf) {
@@ -77,6 +89,7 @@ pub fn standing(skin: Option<&Skin>) -> Standing {
     let named = [
         skin.and_then(|skin| face_path(skin, &skin.described.fonts.interface)),
         skin.and_then(|skin| face_path(skin, &skin.described.fonts.code)),
+        skin.and_then(|skin| face_path(skin, &skin.described.fonts.heading)),
     ];
     let refused = REFUSED.relock();
     if named.iter().flatten().any(|path| refused.contains(path)) {
@@ -91,9 +104,11 @@ pub fn standing(skin: Option<&Skin>) -> Standing {
 /// Whether the faces `skin` names are the ones in use, which they become only at a start.
 pub fn in_use(skin: Option<&Skin>) -> bool {
     use crate::text::typeface::{skin_face_source, Slot};
+    use crate::Relock;
     let wanted = |named: fn(&Skin) -> &str| skin.and_then(|skin| face_path(skin, named(skin)));
     wanted(|skin| &skin.described.fonts.interface) == skin_face_source(Slot::Interface)
         && wanted(|skin| &skin.described.fonts.code) == skin_face_source(Slot::Code)
+        && wanted(|skin| &skin.described.fonts.heading) == *HEADING.relock()
 }
 
 #[cfg(test)]
@@ -146,6 +161,12 @@ mod tests {
         assert!(
             !in_use(Some(&skin(folder, "fonts/Zen.ttf"))),
             "until the next start"
+        );
+        let mut heading = skin(folder, "");
+        heading.described.fonts.heading = "fonts/Cinzel.ttf".to_owned();
+        assert!(
+            !in_use(Some(&heading)),
+            "a heading face waits for the next start"
         );
     }
 }

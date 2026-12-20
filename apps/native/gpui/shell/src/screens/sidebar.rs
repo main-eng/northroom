@@ -431,14 +431,22 @@ impl Render for Sidebar {
             // they need (ADR-0027).
             .child(
                 canvas(
-                    move |_, _, cx| grounding.read(cx).frame,
-                    |_, frame, window, _| {
-                        kit::materials::lay(window, northroom_core::skin::Surface::Sidebar, frame);
+                    move |_, _, cx| {
+                        let sidebar = grounding.read(cx);
+                        (sidebar.frame, sidebar.line(cx))
+                    },
+                    |_, (frame, line), window, cx| {
+                        use northroom_core::skin::{Frame, Surface};
+                        kit::materials::lay(window, Surface::Sidebar, frame);
                         kit::draw::fill(
                             window,
                             frame,
                             kit::theme::color(kit::theme::Token::Sidebar),
                         );
+                        kit::frames::paint(window, cx, Frame::Sidebar, frame);
+                        if let Some(line) = line {
+                            kit::frames::paint(window, cx, Frame::Divider, line);
+                        }
                     },
                 )
                 .absolute()

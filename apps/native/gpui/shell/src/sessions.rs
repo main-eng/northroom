@@ -33,6 +33,11 @@ pub fn tell(window: &Window, cx: &mut App) {
     for entry in &news.withdrawn {
         cx.dismiss_system_notification(entry).detach();
     }
+    // The skin's sound for what came to wait, while the person lets sounds play (ADR-0027).
+    #[cfg(target_os = "macos")]
+    if let Some(sound) = &news.sound {
+        kit::platform::play_sound(&sound.to_string_lossy());
+    }
     for notice in news.notices {
         cx.show_system_notification(SystemNotification {
             tag: notice.entry.into(),
