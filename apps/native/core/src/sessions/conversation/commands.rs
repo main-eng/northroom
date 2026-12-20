@@ -35,6 +35,16 @@ const RESUME: &str = "resume";
 /// What begins a new conversation in place of the one open.
 const CLEAR: &str = "clear";
 
+/// What the list over the box offers for what is typed in the box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offers {
+    /// What the agent takes by name, or the files, that it could be.
+    Listed,
+    /// Nothing: Escape put that away until something more is typed. What the agent asks still
+    /// shows.
+    PutAway,
+}
+
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {

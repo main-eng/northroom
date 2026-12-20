@@ -4,8 +4,8 @@
 //! with the places in them a press acts on (`hit`) and the words found in them (`find`). `screen` holds the ones on screen and
 //! keeps them read; `commands` is the list over the message box, of what the agent takes by
 //! name and of the choices it gives with what it asks, `questions` is how the questions it
-//! asks are answered there, and `mentions` how a file is named there. A shell asks for what
-//! to draw through `ffi`.
+//! asks are answered there, `mentions` how a file is named there, and `gap` the line over it
+//! that offers a way to check a change. A shell asks for what to draw through `ffi`.
 //!
 //! A session is a conversation when the bridge runs its agent, and a terminal otherwise
 //! (ADR-0005). What the person says, picks and sets is ordered of the bridge
@@ -14,6 +14,7 @@
 pub mod commands;
 pub mod ffi;
 pub mod find;
+mod gap;
 pub mod hit;
 pub mod layout;
 mod mentions;

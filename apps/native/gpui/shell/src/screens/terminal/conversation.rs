@@ -22,6 +22,12 @@
 //! is said to the agent with Return (`conversation_say`), and Escape is pressed in the
 //! terminal, which is how an agent is stopped.
 //!
+//! Over the box, while what is typed asks for a change to code that names no way to check it in
+//! a folder that has tests or a benchmark, is the gap check's line, "Add a check: `cargo
+//! test`" (`conversation_gap`): a press on it, or Tab, adds its sentence to the end of what is
+//! typed (`conversation_gap_take`). It shows once the person stops typing, so the window is
+//! drawn again then (`Shown::again_in_ms`).
+//!
 //! Under a receipt the agent handed in last, while it waits on the person, are its buttons,
 //! Approve and Send back, lit under the pointer (`conversation_verdict_at`). While they show and
 //! the box is empty, Return approves it (`conversation_approve`) and Escape sends it back:
@@ -58,14 +64,15 @@ use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, CopyButton, Dictating, Latest, Listed, Message, PartShown,
-    Pressed, Sends, conversation_answer, conversation_approve, conversation_attach,
-    conversation_attach_picture, conversation_attached, conversation_awaits, conversation_begins,
-    conversation_buttons, conversation_command, conversation_commands, conversation_copied,
-    conversation_copy, conversation_copy_buttons, conversation_detach, conversation_dictation,
-    conversation_draft, conversation_dragged, conversation_edge_scroll, conversation_find,
-    conversation_find_asks, conversation_find_end, conversation_find_next, conversation_keep_draft,
-    conversation_latest, conversation_message, conversation_message_asks, conversation_picks_files,
+    Answered, Buttons, Commands, CopyButton, Dictating, GapLine, Latest, Listed, Message, Offers,
+    Over, PartShown, Pressed, Sends, conversation_answer, conversation_approve,
+    conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
+    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
+    conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
+    conversation_dictation, conversation_draft, conversation_dragged, conversation_edge_scroll,
+    conversation_find, conversation_find_asks, conversation_find_end, conversation_find_next,
+    conversation_gap, conversation_gap_take, conversation_keep_draft, conversation_latest,
+    conversation_message, conversation_message_asks, conversation_picks_files,
     conversation_picks_files_with, conversation_pressed, conversation_presses,
     conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
     conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
@@ -95,6 +102,8 @@ pub enum Control {
     Sends,
     /// Goes to the conversation's end, over its bottom while the view is far from there.
     Latest,
+    /// The gap check's line over the box, which adds its sentence to what is typed.
+    Gap,
 }
 
 /// What saying what is in the message box, or a press, did.
@@ -169,6 +178,10 @@ pub struct Shown {
     /// The list was opened by the button at the box's left: what it lists for, in place of
     /// what is typed in the box, which stays as it is.
     menu: Option<String>,
+    /// The gap check's line over the box, as the core last settled it, and in how many
+    /// milliseconds it is to be settled again though nothing else changes (0 for none).
+    gap: Option<GapLine>,
+    gap_again_ms: u32,
     /// The microphone's key is down, so letting it go is the microphone's too.
     key_down: bool,
     /// The last press found the person has not let the app use the microphone: the next one
@@ -287,6 +300,8 @@ impl Shown {
             buttons: None,
             over: None,
             menu: None,
+            gap: None,
+            gap_again_ms: 0,
             key_down: false,
             refused: false,
         }
@@ -316,11 +331,20 @@ impl Shown {
 
     /// Puts the message box where the core places it in the screen at `frame`. Its lines are
     /// counted at the width it is given, so it is as tall as what is typed in the same draw.
-    pub fn place_message(&self, number: u64, frame: Bounds<Pixels>, cx: &mut App) {
+    /// The gap check's line is settled first, once a draw, since the box and what is over it
+    /// are placed with it or without it.
+    pub fn place_message(&mut self, number: u64, frame: Bounds<Pixels>, cx: &mut App) {
         let wide = conversation_message(number, extent(frame), 1).words.width as f32;
         self.message.update(cx, |field, _| {
             field.words.size.width = px(wide);
         });
+        let lines = self.message.read(cx).line_count();
+        let over = match self.menu {
+            Some(_) => Over::List,
+            None => Over::Nothing,
+        };
+        let gap = conversation_gap(number, extent(frame), lines, over);
+        (self.gap, self.gap_again_ms) = (gap.line, gap.again_in_ms);
         let placed = self.message_place(number, frame, cx);
         let (at, words) = (
             in_window(placed.frame, frame),
@@ -777,6 +801,8 @@ impl Shown {
                 let latest = self.latest.as_ref()?;
                 (&latest.disc, &latest.hint)
             }
+            // Its words say what it does.
+            Control::Gap => return None,
         };
         Some((placed(square, frame), hint.clone()))
     }
@@ -857,6 +883,54 @@ impl Shown {
             }
             Some(Sends::Rests) | None => Said::Nothing,
         }
+    }
+
+    // MARK: The gap check's line
+
+    /// Where the gap check's line is in the screen at `frame`, in the window, while it shows.
+    pub fn gap_square(&self, frame: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        self.gap.as_ref().map(|gap| placed(&gap.square, frame))
+    }
+
+    /// In how many milliseconds the window is to be drawn again for the gap check's line to
+    /// show, once the person has stopped typing; 0 for no such time.
+    pub fn again_in_ms(&self) -> u32 {
+        self.gap_again_ms
+    }
+
+    /// Draws the gap check's line in the screen at `frame`, on a ground while the pointer is
+    /// over it, as the box's controls light.
+    pub fn paint_gap(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(gap) = &self.gap else {
+            return;
+        };
+        if self.over == Some(Control::Gap) {
+            let ground = kit::theme::mixed(Token::Foreground, 0.08);
+            kit::draw::rounded(window, placed(&gap.square, frame), ground, CONTROL_RADIUS);
+        }
+        paint_part(&gap.marks(), frame.origin, extent(frame).1, window, cx);
+    }
+
+    /// Takes the gap check's line: its sentence is added to the end of what is typed in the
+    /// box of terminal `number`, all of which stays as it is, with the caret after it. True
+    /// when the line showed.
+    pub fn take_gap(&mut self, number: u64, cx: &mut App) -> bool {
+        let typed = self.message.read(cx).editing.content.clone();
+        let Some(text) = conversation_gap_take(number, &typed) else {
+            return false;
+        };
+        self.gap = None;
+        // It goes from under the pointer, which is told nothing of that.
+        if self.over == Some(Control::Gap) {
+            self.over = None;
+        }
+        self.put_typed(number, &text, cx);
+        self.message.update(cx, |field, cx| {
+            let end = field.editing.content.len();
+            field.editing.selected = end..end;
+            cx.notify();
+        });
+        true
     }
 
     /// What the button of the system's file picker says while files to attach are picked.
@@ -1378,15 +1452,18 @@ impl Shown {
         conversation_attach_picture(number, bytes, ending)
     }
 
-    /// The list for what is typed in the message box now: what the agent asks, or its
-    /// commands unless Escape put those away.
+    /// The list for what is typed in the message box now: its commands or the files it could
+    /// name, unless Escape put those away, else what the agent asks.
     fn commands(&self, number: u64, screen: Bounds<Pixels>, cx: &App) -> Option<Commands> {
         let field = self.message.read(cx);
         let lines = field.line_count();
         let typed = self.menu.as_ref().unwrap_or(&field.editing.content);
+        let offers = match self.dismissed {
+            true => Offers::PutAway,
+            false => Offers::Listed,
+        };
         let at = (self.lit, self.first);
-        conversation_commands(number, typed, at, extent(screen), lines)
-            .filter(|list| list.asked || !self.dismissed)
+        conversation_commands(number, (typed, offers), at, extent(screen), lines)
     }
 
     /// Whether the list of commands shows over the message box.
@@ -1419,11 +1496,13 @@ impl Shown {
     }
 
     /// Tab while the list of commands shows: the row lit is typed out, with room after it
-    /// for what it is given. False when no list shows.
+    /// for what it is given. With no list, it takes the gap check's line, which never shows
+    /// under one. False when it does neither.
     pub fn complete(&mut self, number: u64, cx: &mut App) -> bool {
         let typed = self.listed_for(cx);
         match self.lit_row(number, &typed) {
             Some(row) => self.complete_row(number, &row, cx),
+            None if !self.lists() => self.take_gap(number, cx),
             None => false,
         }
     }

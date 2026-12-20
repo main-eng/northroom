@@ -11,10 +11,11 @@
 //! and what it reports of the session (`terminal::activity`) draws the window again, which
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
-use super::commands::{self, Listed, Lists};
+use super::commands::{self, Listed, Lists, Offers};
 use super::find;
+use super::gap::{self, Gap, Over, Settled};
 use super::layout::{
-    attached_row, column, latest_button, lay_out, tray, tray_agent_at, tray_lines,
+    attached_row, column, gap_line, latest_button, lay_out, tray, tray_agent_at, tray_lines,
 };
 use super::layout::{working_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
 use super::mentions;
@@ -116,8 +117,9 @@ pub(super) struct OnScreen {
     /// How many times the log was put in the place of the one shown (`Reading::replaced`),
     /// as the view last took in.
     replaced_seen: u64,
-    /// The folder its session was started in, once a file was named in its message box,
-    /// and the folder last listed for one, with what is in it.
+    /// The folder its session was started in, once a file was named in its message box or
+    /// its checks were looked for (`gap`), and the folder last listed for a file's name, with
+    /// what is in it.
     folder: Option<std::path::PathBuf>,
     listed: Option<(std::path::PathBuf, Vec<mentions::Entry>)>,
     /// The top of a list of answers. The conversation ends above it.
@@ -165,6 +167,8 @@ pub(super) struct OnScreen {
     /// How many parts the conversation had when the person approved the receipt that ended
     /// it: its buttons are gone until the approval is read back.
     judged: Option<usize>,
+    /// The gap check's line over the message box (`gap`).
+    gap: Gap,
 }
 
 /// The tray over a message box as it shows: its marks, drawn from the column's left edge and
@@ -212,6 +216,7 @@ impl OnScreen {
             tray_presses: Vec::new(),
             waits: None,
             judged: None,
+            gap: Gap::default(),
         }
     }
 
@@ -423,8 +428,8 @@ impl OnScreen {
         self.folder.is_none()
     }
 
-    /// Files named in the message box are looked for from `folder`, which the session was
-    /// started in.
+    /// Files named in the message box, and the checks of the gap check's line, are looked for
+    /// from `folder`, which the session was started in.
     pub fn named_from(&mut self, folder: std::path::PathBuf) {
         self.folder = Some(folder);
     }
@@ -548,11 +553,22 @@ impl OnScreen {
 
     /// The list over a message box whose top is `bottom` under the view's, row `lit` lit and
     /// the list scrolled from `first` (`commands::lay_out`): what `typed` in the box could be
-    /// of what the agent takes by name, else the choices the agent gives with what it asks.
+    /// of what the agent takes by name or the files it could name, as it `offers`; else the
+    /// choices the agent gives with what it asks. While the agent asks something, a command or
+    /// a file's name being typed is listed in place of the answers, and they are back once
+    /// nothing is listed for it: once it is typed out, or Escape put the list away.
     /// The list owns its marks through paint, even if the conversation changes.
-    pub fn menu(&mut self, typed: &str, lit: usize, first: usize, bottom: f64) -> Option<Menu> {
-        let commanding = commands::being_typed(typed).is_some();
-        let asks = self.live.asks.first().filter(|_| !commanding);
+    pub fn menu(
+        &mut self,
+        (typed, offers): (&str, Offers),
+        (lit, first): (usize, usize),
+        bottom: f64,
+    ) -> Option<Menu> {
+        let offered = match offers {
+            Offers::Listed => self.offers(typed).0,
+            Offers::PutAway => Vec::new(),
+        };
+        let asks = self.live.asks.first().filter(|_| offered.is_empty());
         let request = asks.map(|ask| &ask.request);
         let (lit, first) = if self.displayed_request.as_ref() == request {
             (lit, first)
@@ -590,7 +606,7 @@ impl OnScreen {
         };
         let found = match asked {
             Some(_) => found,
-            None => Some(self.offers(typed).0),
+            None => Some(offered),
         };
         let asked = asked.is_some();
         let laid = found.and_then(|found| {
@@ -645,6 +661,7 @@ impl OnScreen {
         if let Order::Say { .. } = order {
             self.draft.clear();
             self.attached.clear();
+            self.gap.said();
         }
         self.view.go_to_end();
         self.lively_until = Instant::now() + LINGER;
@@ -677,6 +694,73 @@ impl OnScreen {
         }
         self.working = line.map(|(mark, _)| Lent::of(&[mark]));
         self.showing()
+    }
+
+    // MARK: The gap check
+
+    /// Keeps `text` as what is typed in the message box and not said yet, which changed at
+    /// `now` when it is other than it was.
+    pub fn keep_draft(&mut self, text: &str, now: Instant) {
+        if self.draft != text {
+            text.clone_into(&mut self.draft);
+            self.gap.typed(text, now);
+        }
+    }
+
+    /// Words heard are about to be put in the message box (ADR-0022).
+    pub fn heard(&mut self) {
+        self.gap.heard();
+    }
+
+    /// Settles what the gap check's line does at `now` (`Gap::settle`), with `over` what the
+    /// shell shows over the box. Everything else that wants the room over the box comes first:
+    /// what the agent asks, a list of commands or files for what is typed, the list the
+    /// button opened, and a receipt being sent back, whose next receipt says what was checked.
+    /// The tray and the tiles stand over the line.
+    pub fn settle_gap(&mut self, over: Over, now: Instant) -> Settled {
+        let language = interface_language();
+        let typing = commands::being_typed(&self.draft).is_some()
+            || mentions::being_typed(&self.draft).is_some();
+        let sent_back = strings::text(language, strings::key::SESSIONS_RECEIPT_SENT_BACK);
+        let taken = typing
+            || !self.live.asks.is_empty()
+            || over == Over::List
+            || self.draft.starts_with(sent_back);
+        let room = if taken {
+            gap::Room::Taken
+        } else {
+            gap::Room::Free
+        };
+        self.gap.settle(room, now, language)
+    }
+
+    /// The folder the session was started in is looked in for its checks, never above
+    /// `ceiling`, the folder of the drive, on the reading thread; with none, nothing is found.
+    pub fn look_for_checks(&mut self, ceiling: Option<std::path::PathBuf>) {
+        let Some(folder) = self.folder.clone() else {
+            self.gap.nowhere();
+            return;
+        };
+        let ceiling = ceiling.unwrap_or_else(|| folder.clone());
+        self.gap.look(folder, ceiling);
+    }
+
+    /// Whether the gap check's line shows, as last settled.
+    pub fn gap_shows(&self) -> bool {
+        self.gap.shows().is_some()
+    }
+
+    /// The marks of the gap check's line at `line`, from the view's top left corner, while it
+    /// shows.
+    pub fn gap_marks(&self, line: Frame) -> Option<Lent> {
+        let offer = self.gap.shows()?;
+        Some(Lent::of(&gap_line(offer, line, &mut typeset::measure)))
+    }
+
+    /// The person took the gap check's line: what the message box holds then, `typed` with
+    /// the line's sentence after it. `None` while the line does not show.
+    pub fn take_gap(&mut self, typed: &str) -> Option<String> {
+        self.gap.take(typed)
     }
 
     // MARK: The tray
@@ -1135,8 +1219,23 @@ fn read_on() {
     }
 }
 
+/// Looks in the folders of the conversations on screen whose gap check wants their checks
+/// (`gap::find`), and has the window drawn again for each.
+fn look_for_checks() {
+    let wanted: Vec<(u64, (std::path::PathBuf, std::path::PathBuf))> = on_screen()
+        .iter_mut()
+        .filter_map(|(number, shown)| Some((*number, shown.gap.take_wanted()?)))
+        .collect();
+    for (number, (folder, ceiling)) in wanted {
+        let found = gap::find(&folder, &ceiling);
+        shown(number, |shown| shown.gap.found(found));
+        crate::terminal::draw_again();
+    }
+}
+
 /// True while any conversation on screen is still to be caught up again.
 fn catch_all_up() -> bool {
+    look_for_checks();
     let watched: Vec<(u64, Watched)> = on_screen()
         .iter()
         .map(|(number, shown)| {
@@ -1767,7 +1866,7 @@ mod tests {
             by: None,
         });
         shown.across = 500.0;
-        let menu = shown.menu("", 1, 0, 400.0).unwrap();
+        let menu = shown.menu(("", Offers::Listed), (1, 0), 400.0).unwrap();
         assert_eq!((menu.lit, menu.rows.len()), (0, 2));
         assert_eq!(
             shown.answer(0, "").1,
@@ -1785,7 +1884,150 @@ mod tests {
         );
         shown.live.asks[0].request = 2.into();
         assert_eq!(shown.answer(1, "").1, None);
-        assert_eq!(shown.menu("", 1, 0, 400.0).unwrap().lit, 0);
+        assert_eq!(
+            shown.menu(("", Offers::Listed), (1, 0), 400.0).unwrap().lit,
+            0
+        );
+    }
+
+    /// A conversation whose agent asks which file, answered by one it offers or in words, in
+    /// a session started in a folder that holds `notes.md`.
+    fn asking_which_file(folder: &std::path::Path) -> OnScreen {
+        use crate::sessions::history::{Ask, Pick, Question, Takes, Typed};
+        fs::write(folder.join("notes.md"), "").expect("a file");
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        shown.named_from(folder.to_path_buf());
+        shown.across = 500.0;
+        shown.live.asks.push(Ask {
+            request: 7.into(),
+            title: "Which file?".into(),
+            wants: Wants::Answers(vec![Question {
+                field: "file".into(),
+                text: "Which file?".into(),
+                picks: vec![Pick {
+                    value: "none".into(),
+                    name: "Neither".into(),
+                    about: String::new(),
+                }],
+                many: false,
+                typed: Some(Typed {
+                    field: "file_custom".into(),
+                    takes: Takes::Words,
+                }),
+            }]),
+            step: None,
+            by: None,
+        });
+        shown
+    }
+
+    #[test]
+    fn a_file_s_name_typed_while_the_agent_asks_lists_the_files_until_it_is_typed_out() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut shown = asking_which_file(folder.path());
+        let listed = |shown: &mut OnScreen, typed: &str, offers: Offers| {
+            let menu = shown.menu((typed, offers), (0, 0), 400.0).expect("a list");
+            (menu.asked, menu.rows.len())
+        };
+        assert_eq!(listed(&mut shown, "", Offers::Listed), (true, 1));
+        // The files in place of the answers, and no answer goes from a row of them.
+        assert_eq!(listed(&mut shown, "see @no", Offers::Listed), (false, 1));
+        assert_eq!(shown.offers("see @no").0[0].name, "notes.md");
+        assert_eq!(shown.answer(0, "see @no"), (Picked::Nothing, None));
+        // A name nothing is like, or the list put away with Escape, leaves the question.
+        assert_eq!(listed(&mut shown, "see @zzz", Offers::Listed), (true, 2));
+        assert_eq!(listed(&mut shown, "see @no", Offers::PutAway), (true, 2));
+        // Typed out, the question is back with what is typed as an answer of its own.
+        let typed = "see @notes.md ";
+        assert_eq!(listed(&mut shown, typed, Offers::Listed), (true, 2));
+        let (picked, order) = shown.answer(1, typed);
+        assert_eq!(picked, Picked::Next { in_words: true });
+        assert_eq!(
+            order,
+            Some(Order::Reply {
+                request: 7.into(),
+                content: Some(serde_json::json!({ "file_custom": "see @notes.md" })),
+            })
+        );
+    }
+
+    #[test]
+    fn a_command_typed_while_the_agent_asks_is_listed_and_put_away_the_same_way() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let mut shown = asking_which_file(folder.path());
+        shown.live.commands.push(crate::sessions::history::Command {
+            name: "review".to_owned(),
+            about: String::new(),
+            input: false,
+        });
+        let asked = |shown: &mut OnScreen, typed: &str, offers: Offers| {
+            shown
+                .menu((typed, offers), (0, 0), 400.0)
+                .map(|menu| menu.asked)
+        };
+        assert_eq!(asked(&mut shown, "/rev", Offers::Listed), Some(false));
+        assert_eq!(asked(&mut shown, "/rev", Offers::PutAway), Some(true));
+        // With nothing asked, a list put away is no list.
+        shown.live.asks.clear();
+        assert_eq!(asked(&mut shown, "/rev", Offers::PutAway), None);
+        assert_eq!(asked(&mut shown, "/rev", Offers::Listed), Some(false));
+    }
+
+    #[test]
+    fn the_gap_line_gives_way_to_what_the_agent_asks_a_list_and_a_receipt_sent_back() {
+        let folder = tempfile::tempdir().expect("a folder");
+        fs::write(folder.path().join("test_parser.py"), "").expect("a test");
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        shown.named_from(folder.path().to_path_buf());
+        let start = Instant::now();
+        let ask = "fix the crash when a session ends";
+        shown.keep_draft(ask, start);
+        assert_eq!(shown.settle_gap(Over::Nothing, start), Settled::Look);
+        shown.look_for_checks(Some(folder.path().to_path_buf()));
+        let (from, ceiling) = shown.gap.take_wanted().expect("a look");
+        shown.gap.found(gap::find(&from, &ceiling));
+        let after = start + gap::PAUSE;
+        assert_eq!(shown.settle_gap(Over::Nothing, after), Settled::Shows);
+        assert!(shown.gap_shows());
+        // The list the button at the box's left opened.
+        assert_eq!(shown.settle_gap(Over::List, after), Settled::Nothing);
+        assert!(!shown.gap_shows());
+        // A file's name or a command being typed, whose list may show.
+        for typed in [format!("{ask} @no"), "/review the crash fix".to_owned()] {
+            shown.keep_draft(&typed, after);
+            assert_eq!(
+                shown.settle_gap(Over::Nothing, after + gap::PAUSE),
+                Settled::Nothing
+            );
+        }
+        // A receipt sent back, whose next receipt says what was checked.
+        shown.keep_draft(&format!("Sent back: {ask}"), after);
+        assert_eq!(
+            shown.settle_gap(Over::Nothing, after + gap::PAUSE),
+            Settled::Nothing
+        );
+        // What the agent asks.
+        let mut asked = asking_which_file(folder.path());
+        asked.gap = shown.gap.clone();
+        asked.keep_draft(ask, after);
+        assert_eq!(
+            asked.settle_gap(Over::Nothing, after + gap::PAUSE),
+            Settled::Nothing
+        );
+        // With nothing else there, it is back.
+        shown.keep_draft(ask, after);
+        assert_eq!(
+            shown.settle_gap(Over::Nothing, after + gap::PAUSE),
+            Settled::Shows
+        );
+        let taken = shown.take_gap(ask).expect("its sentence");
+        assert!(taken.starts_with(&format!("{ask}\nCheck: run `python3 -m pytest`")));
+        // Said while it shows, it was passed over; said after it was taken, it was not.
+        shown.said(&Order::Say {
+            text: taken,
+            files: Vec::new(),
+        });
+        assert!(!shown.gap_shows());
     }
 
     #[test]
@@ -1811,7 +2053,7 @@ mod tests {
             step: None,
             by: None,
         });
-        assert!(shown.menu("", 0, 0, 308.0).is_some());
+        assert!(shown.menu(("", Offers::Listed), (0, 0), 308.0).is_some());
         let list = shown.asked_under.expect("the list's top");
         assert!(list < 300.0 - 60.0, "{list}");
         let asked = shown.show((1000.0, 300.0), offset, false);
@@ -1821,7 +2063,7 @@ mod tests {
         // A list of the agent's commands takes none, and once it is answered the room is
         // the conversation's again.
         shown.live.asks.clear();
-        let _ = shown.menu("", 0, 0, 308.0);
+        let _ = shown.menu(("", Offers::Listed), (0, 0), 308.0);
         assert_eq!(shown.asked_under, None);
         assert_eq!(shown.show((1000.0, 300.0), offset, false).view, 300.0);
     }

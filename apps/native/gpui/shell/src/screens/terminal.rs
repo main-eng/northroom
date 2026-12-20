@@ -232,7 +232,7 @@ impl Terminal {
             cx.notify();
         }
         if shows {
-            self.blink = None;
+            self.blink_after(self.conversation.again_in_ms(), cx);
             return;
         }
         window.set_cursor_style(self.pointer_style(), hitbox);
@@ -271,7 +271,9 @@ impl Terminal {
         }
     }
 
-    /// Draws again in `milliseconds` for the cursor's blink; 0 for no redraw.
+    /// Draws again in `milliseconds`: for the cursor's blink, or while the conversation shows
+    /// for the gap check's line, which shows once the person has stopped typing. 0 for no
+    /// redraw.
     fn blink_after(&mut self, milliseconds: u32, cx: &mut Context<Self>) {
         if milliseconds == 0 {
             self.blink = None;
@@ -377,6 +379,13 @@ impl Terminal {
     /// on the box under it. The keys go to the box, where the list is stepped through.
     fn press_lists(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.press_lists();
+        self.pressed_control(window, cx);
+    }
+
+    /// The gap check's line over the message box was pressed: its sentence is added to what is
+    /// typed, and the keys stay with the box.
+    fn press_gap(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.take_gap(self.shown, cx);
         self.pressed_control(window, cx);
     }
 
@@ -1493,6 +1502,26 @@ impl Render for Terminal {
                     )
             });
         let dictates = microphone.is_some();
+        // The gap check's line over the box, settled as the box was placed.
+        let gap = message
+            .as_ref()
+            .and_then(|_| self.conversation.gap_square(frame))
+            .map(|square| {
+                let screen = terminal.clone();
+                Self::control("gap", Control::Gap, square, cx)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_gap))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |_, (), window, cx| {
+                                screen.update(cx, |screen, cx| {
+                                    screen.conversation.paint_gap(frame, window, cx);
+                                });
+                            },
+                        )
+                        .size_full(),
+                    )
+            });
         // The buttons at the box's ends, found once what was heard is in the box.
         let buttons = message.as_ref().map(|_| {
             let (lists, sends) = self.conversation.buttons(self.shown, frame, cx);
@@ -1601,6 +1630,7 @@ impl Render for Terminal {
             .child(
                 kit::controls::at_window_frames(frame)
                     .children(message)
+                    .children(gap)
                     .children(microphone)
                     .children(buttons.into_iter().flatten())
                     .children(latest)

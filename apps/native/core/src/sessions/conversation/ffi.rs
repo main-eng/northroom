@@ -3,6 +3,7 @@
 //! picks and sets is ordered of the bridge that runs the session's agent, through the
 //! session's terminal (`Terminal::order`).
 
+use super::gap::Settled;
 use super::hit::Target;
 use super::layout::{self, message_box, Judgement, OnTray};
 use super::questions::Picked;
@@ -13,6 +14,12 @@ use crate::ffi::{paths_of, with_shown, NrRect};
 use crate::glyph::Glyph;
 use crate::page::inline::is_safe_link;
 use northroom_bridge::order::Order;
+use std::time::Instant;
+
+/// What the list over a message box offers for what is typed (`commands::Offers`), and what
+/// the shell shows over the box that the gap check's line gives way to (`gap::Over`).
+pub use super::commands::Offers;
+pub use super::gap::Over;
 
 /// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
 /// thread of the shell's own, as many at once as are drawn; on a Mac.
@@ -121,14 +128,85 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
     }
 }
 
-/// The message box of terminal `number` as it is laid out everywhere: with the row over it
-/// when something is attached, the tray over that while agents its agent started work
-/// (ADR-0026), and the microphone when the app dictates (ADR-0022).
+/// The message box of terminal `number` as it is laid out everywhere: with the gap check's
+/// line over it while that shows, as last settled (`conversation_gap`), the row of what is
+/// attached over that, the tray over those while agents its agent started work (ADR-0026),
+/// and the microphone when the app dictates (ADR-0022).
 fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
-    let over = screen::shown(number, |shown| (shown.tiles(), shown.tray_lines()));
-    let (tiles, tray) = over.unwrap_or_default();
-    message_box(width, height, lines, &tiles, dictates).with_tray(tray)
+    let over = screen::shown(number, |shown| {
+        (shown.tiles(), shown.tray_lines(), shown.gap_shows())
+    });
+    let (tiles, tray, gap) = over.unwrap_or_default();
+    let message = message_box(width, height, lines, &tiles, dictates);
+    let message = if gap { message.with_gap() } else { message };
+    message.with_tray(tray)
+}
+
+/// The gap check's line over a message box (`gap`), while it shows.
+pub struct GapLine {
+    /// Own the marks across the call that draws them.
+    marks: Lent,
+    /// Where it is, from the view's top left corner: a press in it adds its sentence to what
+    /// is typed (`conversation_gap_take`).
+    pub square: NrRect,
+}
+
+impl GapLine {
+    /// Draw from the view's top left corner while this line is held.
+    pub fn marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.marks)
+    }
+}
+
+/// What the gap check's line over a message box does now.
+pub struct GapShown {
+    pub line: Option<GapLine>,
+    /// In how many milliseconds it is to be asked for again, since it will show then though
+    /// nothing else changes: the person stopped typing. 0 for no such time.
+    pub again_in_ms: u32,
+}
+
+/// Settles the gap check's line over the message box of terminal `number` in a view `width` ×
+/// `height` whose box holds `lines` lines, while the shell shows `over` over the box, and
+/// lays it out: the box and what is over it are laid out with it, or without it, until this
+/// is asked again. Asked once a draw, before the box is placed.
+pub fn conversation_gap(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: usize,
+    over: Over,
+) -> GapShown {
+    let settled = screen::shown(number, |shown| shown.settle_gap(over, Instant::now()));
+    if settled == Some(Settled::Look) {
+        look_for_checks(number);
+    }
+    let again_in_ms = match settled {
+        Some(Settled::Later(wait)) => u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1),
+        Some(Settled::Nothing | Settled::Look | Settled::Shows) | None => 0,
+    };
+    let line = placed(number, width, height, lines).gap.and_then(|square| {
+        let marks = screen::shown(number, |shown| shown.gap_marks(square)).flatten()?;
+        let square = rect(square);
+        Some(GapLine { marks, square })
+    });
+    GapShown { line, again_in_ms }
+}
+
+/// Has the reading thread look in the folder the session of terminal `number` was started in
+/// for its checks, never above the drive's folder.
+fn look_for_checks(number: u64) {
+    know_folder(number);
+    let ceiling = crate::ffi::with_columns(|columns| columns.workspace().root().to_path_buf());
+    screen::shown(number, |shown| shown.look_for_checks(ceiling));
+    screen::stir();
+}
+
+/// The person took the gap check's line over the message box of terminal `number`, which holds
+/// `typed`: what the box holds then, all of `typed` with the line's sentence after it. `None`
+/// while the line does not show.
+pub fn conversation_gap_take(number: u64, typed: &str) -> Option<String> {
+    screen::shown(number, |shown| shown.take_gap(typed)).flatten()
 }
 
 /// The microphone of a message box, and what the dictation does for the box now.
@@ -167,6 +245,10 @@ pub fn conversation_dictation(
     let message = placed(number, width, height, lines);
     let square = message.microphone?;
     let (state, hears, heard) = crate::dictation::ffi::shown(number);
+    if heard.as_ref().is_some_and(|heard| !heard.words.is_empty()) {
+        // The gap check's line shows for words heard without waiting for a pause.
+        screen::shown(number, screen::OnScreen::heard);
+    }
     let language = crate::ffi::interface_language();
     let says = |key| crate::strings::text(language, key).to_owned();
     let (bars, faint) = match state {
@@ -386,11 +468,12 @@ impl Commands {
 }
 
 /// The list over the message box of terminal `number`, in a view `width` × `height` whose
-/// box holds `typed` in `lines` lines, with row `lit` lit and the list scrolled from `first`.
-/// `None` while no command is being typed or none is like it, and the agent asks nothing.
+/// box holds `typed` in `lines` lines, with what it `offers` for that, row `lit` lit and the
+/// list scrolled from `first`. `None` while no command or file's name is being typed or none
+/// is like it, and the agent asks nothing.
 pub fn conversation_commands(
     number: u64,
-    typed: &str,
+    (typed, offers): (&str, Offers),
     (lit, first): (usize, usize),
     (width, height): (f64, f64),
     lines: usize,
@@ -398,7 +481,7 @@ pub fn conversation_commands(
     let bottom = placed(number, width, height, lines).top();
     name_from(number, typed);
     screen::shown(number, |shown| {
-        let menu = shown.menu(typed, lit, first, bottom)?;
+        let menu = shown.menu((typed, offers), (lit, first), bottom)?;
         Some(Commands {
             marks: menu.lent,
             rows: menu.rows.iter().map(|row| rect(*row)).collect(),
@@ -450,12 +533,17 @@ pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Li
     })
 }
 
-/// Tells the conversation of terminal `number` the folder its session was started in, once,
-/// when a file's name is being typed in `typed`: files are named from there.
+/// Tells the conversation of terminal `number` the folder its session was started in when a
+/// file's name is being typed in `typed`: files are named from there.
 fn name_from(number: u64, typed: &str) {
-    if super::mentions::being_typed(typed).is_none() {
-        return;
+    if super::mentions::being_typed(typed).is_some() {
+        know_folder(number);
     }
+}
+
+/// Tells the conversation of terminal `number` the folder its session was started in, once:
+/// files are named from there, and its checks are found from there (`gap`).
+fn know_folder(number: u64) {
     if screen::shown(number, |shown| shown.names_from_nowhere()) != Some(true) {
         return;
     }
@@ -583,7 +671,7 @@ pub fn conversation_draft(number: u64) -> String {
 
 /// Keeps `text` as what is typed in the message box of terminal `number`.
 pub fn conversation_keep_draft(number: u64, text: &str) {
-    screen::shown(number, |shown| text.clone_into(&mut shown.draft));
+    screen::shown(number, |shown| shown.keep_draft(text, Instant::now()));
 }
 
 /// Has the agent of terminal `number` stop what it does, and every agent it started.

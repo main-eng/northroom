@@ -68,6 +68,21 @@ const BUTTON: f64 = 28.0;
 const BUTTON_IN: f64 = 8.0;
 const BUTTONS_APART: f64 = 4.0;
 const BUTTON_BESIDE: f64 = 6.0;
+/// The gap check's line over the message box (`gap`): how tall it is and the room between it
+/// and the box, its corners as a control's, its mark's side, the type of its words and of its
+/// key, the room inside the ground of its command and of its key, and the room between its
+/// parts and inside its right end.
+const GAP: f64 = 24.0;
+const GAP_OVER: f64 = 4.0;
+const GAP_RADIUS: f64 = 6.0;
+const GAP_GLYPH: f64 = 13.0;
+const GAP_KEY_TYPE: (f64, f64) = (11.0, 16.0);
+const GAP_CODE_IN: f64 = 5.0;
+const GAP_KEY_IN: f64 = 5.0;
+const GAP_APART: f64 = 6.0;
+const GAP_RIGHT_IN: f64 = 8.0;
+/// The key that takes the line, as the key cap on it names it.
+const GAP_KEY: &str = "Tab";
 /// The tiles over the message box, one for each file attached to the next thing said: how
 /// tall each is (a picture's is square), how wide a file's that is not a picture is, the room
 /// between two and under the last row, their corners, the room inside a file's left of its
@@ -1115,6 +1130,8 @@ pub struct MessageBox {
     pub microphone: Option<Frame>,
     /// The rows of tiles over it that show what is attached, when something is.
     pub attached: Option<Frame>,
+    /// The gap check's line between it and those, while the line shows (`gap`).
+    pub gap: Option<Frame>,
     /// The tray over those, while agents the conversation's agent started work (ADR-0026).
     pub tray: Option<Frame>,
     /// The height left over it and what is over it for the conversation.
@@ -1125,8 +1142,28 @@ impl MessageBox {
     /// The top of the box, or of what is over it: what lists something over the box ends
     /// above this.
     pub fn top(&self) -> f64 {
-        let row = self.attached.map_or(self.frame.y, |row| row.y);
+        let line = self.gap.map_or(self.frame.y, |gap| gap.y);
+        let row = self.attached.map_or(line, |row| row.y);
         self.tray.map_or(row, |tray| tray.y)
+    }
+
+    /// The box with the gap check's line over it (`gap`), under the tiles of what is attached,
+    /// which go up to make room: the line is about the words in the box, so it is next to
+    /// them. The conversation ends over it.
+    pub fn with_gap(self) -> Self {
+        let y = (self.frame.y - GAP_OVER - GAP).max(0.0);
+        let gap = frame(self.frame.x, y, self.frame.width, GAP);
+        let attached = self.attached.map(|row| Frame {
+            y: (y - TILES_UNDER - row.height).max(0.0),
+            ..row
+        });
+        let over = attached.map_or(y, |row| row.y);
+        Self {
+            gap: Some(gap),
+            attached,
+            over: (over - MESSAGE_OVER).max(0.0),
+            ..self
+        }
     }
 
     /// The box with the tray of `lines` lines over it and over the tiles of what is attached,
@@ -1186,9 +1223,142 @@ pub fn message_box(
         says,
         microphone,
         attached,
+        gap: None,
         tray: None,
         over: (over - MESSAGE_OVER).max(0.0),
     }
+}
+
+/// What the gap check's line at `line` draws for `offer` (`gap::Offer`): from its left, at the
+/// box's own mark and words, a ticked box, its words, the command in the code face on the
+/// ground code has, and the words after it; at its right, the key that takes it in a key cap.
+/// What has no room before the key cap where the line is narrow is cut short, or left out.
+pub fn gap_line(
+    offer: &super::gap::Offer,
+    line: Frame,
+    measure: &mut Measure,
+) -> Vec<(Mark, Frame)> {
+    let middle = line.y + GAP / 2.0;
+    let mark_x = line.x + BUTTON_IN + (BUTTON - GAP_GLYPH) / 2.0;
+    let glyph = frame(mark_x, middle - GAP_GLYPH / 2.0, GAP_GLYPH, GAP_GLYPH);
+    let mut marks = vec![(
+        Mark::Glyph {
+            frame: glyph,
+            icon: Glyph::CheckSquare,
+            color: Token::MutedForeground.into(),
+        },
+        glyph,
+    )];
+    let key = gap_key(line, measure, &mut marks);
+    let quiet = Font::sans(STEP.0, Font::REGULAR);
+    let top = middle - STEP.1 / 2.0;
+    let end = key.x - GAP_APART;
+    let x = line.x + BUTTON_IN + BUTTON + BUTTON_BESIDE;
+    let x = gap_words(&offer.lead, quiet, (x, top, end), measure, &mut marks);
+    let x = gap_code(&offer.command, (x, top, end), measure, &mut marks);
+    if let Some(tail) = &offer.tail {
+        gap_words(tail, quiet, (x, top, end), measure, &mut marks);
+    }
+    marks
+}
+
+/// The most of `room` words may take on one line, leaving what a line set by `button_line`
+/// takes past them.
+fn words_room(room: f64) -> f64 {
+    (room - 2.0).floor()
+}
+
+/// Pushes onto `marks` words of the gap check's line in `font`, their corner at (`x`, `top`),
+/// cut short before `end`, unless there is no room for them: where what follows them begins.
+fn gap_words(
+    text: &str,
+    font: Font,
+    (x, top, end): (f64, f64, f64),
+    measure: &mut Measure,
+    marks: &mut Vec<(Mark, Frame)>,
+) -> f64 {
+    let wide = width_of(text, font, measure).min(words_room(end - x));
+    if wide <= 0.0 {
+        return end;
+    }
+    marks.push(button_line(
+        text,
+        font,
+        Token::MutedForeground,
+        (x, top),
+        wide,
+    ));
+    x + wide + GAP_APART
+}
+
+/// Pushes onto `marks` the command of the gap check's line in the code face, on the ground
+/// code has, its corner at (`x`, `top`) and cut short before `end`, unless there is no room
+/// for it: where what follows it begins.
+fn gap_code(
+    command: &str,
+    (x, top, end): (f64, f64, f64),
+    measure: &mut Measure,
+    marks: &mut Vec<(Mark, Frame)>,
+) -> f64 {
+    let code = Font::mono(STEP.0);
+    let wide = width_of(command, code, measure).min(words_room(end - x - GAP_CODE_IN * 2.0));
+    if wide <= 0.0 {
+        return end;
+    }
+    let ground = frame(x, top - 1.0, wide + 1.0 + GAP_CODE_IN * 2.0, STEP.1 + 2.0);
+    let ink = Ink::of(Token::Muted);
+    let radius = GAP_RADIUS - 2.0;
+    marks.push((
+        Mark::Fill {
+            frame: ground,
+            radius,
+            ink,
+        },
+        ground,
+    ));
+    let at = (x + GAP_CODE_IN, top);
+    marks.push(button_line(command, code, Token::Foreground, at, wide));
+    x + ground.width + GAP_APART
+}
+
+/// The key cap at the right end of the gap check's line at `line`, pushed onto `marks`: its
+/// square.
+fn gap_key(line: Frame, measure: &mut Measure, marks: &mut Vec<(Mark, Frame)>) -> Frame {
+    let (size, height) = GAP_KEY_TYPE;
+    let font = Font::sans(size, Font::REGULAR);
+    let wide = width_of(GAP_KEY, font, measure);
+    let cap_wide = wide + GAP_KEY_IN * 2.0;
+    let cap_tall = height + 2.0;
+    let cap = frame(
+        line.x + line.width - GAP_RIGHT_IN - cap_wide,
+        line.y + (GAP - cap_tall) / 2.0,
+        cap_wide,
+        cap_tall,
+    );
+    let border = Ink {
+        paint: Token::Foreground.into(),
+        opacity: 0.1,
+    };
+    marks.push((
+        Mark::Stroke {
+            frame: cap,
+            radius: GAP_RADIUS - 2.0,
+            ink: border,
+            width: 1.0,
+        },
+        cap,
+    ));
+    let words = Mark::Line {
+        text: GAP_KEY.to_owned(),
+        font,
+        color: Token::MutedForeground.into(),
+        x: cap.x + GAP_KEY_IN,
+        top: cap.y + 1.0,
+        line_height: height,
+        max_width: wide.ceil() + 1.0,
+    };
+    marks.push((words, frame(cap.x + GAP_KEY_IN, cap.y + 1.0, wide, height)));
+    cap
 }
 
 /// What is drawn in the button that lists what the box takes; and on the ground of the one
@@ -1463,6 +1633,102 @@ mod tests {
         let plain = message_box(1000.0, 600.0, 1, &[], false).with_tray(1);
         let tray = plain.tray.expect("a tray");
         assert_eq!(tray.y + tray.height + TILES_UNDER, plain.frame.y);
+    }
+
+    #[test]
+    fn the_gap_line_hugs_the_box_under_what_is_attached_and_the_tray() {
+        let attached = [Attached::File("notes.md".to_owned())];
+        let with = message_box(1000.0, 600.0, 1, &attached, true);
+        let lined = with.with_gap();
+        let line = lined.gap.expect("the line");
+        // Nothing in the box moves.
+        assert_eq!(
+            (lined.frame, lined.words, lined.says),
+            (with.frame, with.words, with.says)
+        );
+        assert_eq!(
+            (line.x, line.width, line.height),
+            (with.frame.x, with.frame.width, GAP)
+        );
+        assert_eq!(line.y + GAP + GAP_OVER, with.frame.y);
+        // The tiles go up over it, the tray over them, and the conversation ends over all.
+        let row = lined.attached.expect("a row");
+        assert_eq!(row.height, with.attached.expect("a row").height);
+        assert_eq!(row.y + row.height + TILES_UNDER, line.y);
+        assert_eq!(lined.over, row.y - MESSAGE_OVER);
+        let trayed = lined.with_tray(2);
+        let tray = trayed.tray.expect("a tray");
+        assert_eq!(tray.y + tray.height + TILES_UNDER, row.y);
+        assert_eq!((trayed.top(), trayed.gap), (tray.y, Some(line)));
+        // With nothing attached, what lists over the box and the conversation end over it.
+        let bare = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let line = bare.gap.expect("the line");
+        assert_eq!((bare.top(), bare.over), (line.y, line.y - MESSAGE_OVER));
+    }
+
+    #[test]
+    fn the_gap_line_names_its_check_beside_the_box_s_words_with_its_key_at_its_end() {
+        let offer = super::super::gap::Offer {
+            lead: "Add a check:".to_owned(),
+            command: "python3 bench.py".to_owned(),
+            tail: Some("+ tests".to_owned()),
+            adds: String::new(),
+        };
+        let boxed = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let line = boxed.gap.expect("the line");
+        let marks = gap_line(&offer, line, &mut measure);
+        let texts: Vec<(&str, f64)> = marks
+            .iter()
+            .filter_map(|(mark, frame)| match mark {
+                Mark::Line { text, .. } => Some((text.as_str(), frame.x)),
+                _ => None,
+            })
+            .collect();
+        let at = |words: &str| {
+            texts
+                .iter()
+                .find(|(text, _)| *text == words)
+                .map(|(_, x)| *x)
+        };
+        // Its words begin where the box's do, then the command, the rest, and the key last.
+        assert_eq!(at("Add a check:"), Some(boxed.words.x));
+        let (lead, command) = (at("Add a check:").unwrap(), at("python3 bench.py").unwrap());
+        let (tail, key) = (at("+ tests").unwrap(), at(GAP_KEY).unwrap());
+        assert!(lead < command && command < tail && tail < key, "{texts:?}");
+        assert!(marks.iter().any(|(mark, _)| matches!(
+            mark,
+            Mark::Glyph {
+                icon: Glyph::CheckSquare,
+                ..
+            }
+        )));
+        let inside = |frame: &Frame| {
+            frame.x >= line.x
+                && frame.x + frame.width <= line.x + line.width + 0.5
+                && frame.y >= line.y
+                && frame.y + frame.height <= line.y + line.height
+        };
+        assert!(marks.iter().all(|(_, frame)| inside(frame)), "{marks:?}");
+        // Narrow, the words are cut short before the key.
+        let narrow = Frame {
+            width: 220.0,
+            ..line
+        };
+        let cut = gap_line(&offer, narrow, &mut measure);
+        let key = cut
+            .iter()
+            .find(|(mark, _)| matches!(mark, Mark::Stroke { .. }))
+            .expect("the key")
+            .1;
+        let words = cut
+            .iter()
+            .filter(|(mark, _)| matches!(mark, Mark::Line { text, .. } if text != GAP_KEY));
+        assert!(
+            words
+                .into_iter()
+                .all(|(_, frame)| frame.x + frame.width <= key.x),
+            "{cut:?}"
+        );
     }
 
     #[test]
