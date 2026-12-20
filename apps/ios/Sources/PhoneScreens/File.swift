@@ -28,6 +28,8 @@ struct FileScreen: View {
                 TableView(file: item.id, sheets: sheets)
             } else if case .running(let page) = phone.lived[item.id] {
                 LivePageView(page: page)
+            } else if typedAsLaidOut {
+                PageEditor(item: item)
             } else if phone.fetches[item.id] != nil {
                 fetched
             } else {
@@ -71,6 +73,8 @@ struct FileScreen: View {
                 phone.openLive(item.id)
                 return
             }
+            // A page is typed in as it is laid out, from the blocks the computer reads.
+            if typedAsLaidOut { return }
             // A page is text; any other file may hold text about itself.
             if item.kind != "page" { phone.askHeld(of: item.id) }
             if FileScreen.fetchedKinds.contains(item.kind) {
@@ -91,6 +95,10 @@ struct FileScreen: View {
         .onChange(of: phone.lived[item.id]) { _, lived in
             if lived == .refused { phone.fetch(item) }
         }
+        // A page the computer reads into no blocks is typed in as it is written.
+        .onChange(of: phone.typedPages[item.id]?.refused) { _, refused in
+            if refused == true { phone.fetch(item) }
+        }
         .onDisappear {
             phone.closeLive(item.id)
             phone.discardChanges(of: item.id)
@@ -98,6 +106,12 @@ struct FileScreen: View {
             phone.discardPages(of: item.id)
             phone.discardTable(of: item.id)
         }
+    }
+
+    /// Whether the file is a page typed in as it is laid out: the computer reads pages into
+    /// blocks, and did not say this one is none.
+    private var typedAsLaidOut: Bool {
+        item.kind == "page" && phone.typesPages && phone.typedPages[item.id]?.refused != true
     }
 
     @ViewBuilder private var fetched: some View {

@@ -86,6 +86,9 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"fetch","live":"<live>","request":3,"url":"nr://files/a.html","range":"bytes=0-99"}` | Pass a request the live page's web view made, numbered by the device. `range` is its `Range` header, absent when it has none. Answered with `fetched`. |
 | `{"type":"fetch-more","live":"<live>","request":3,"from":1048576}` | Ask for the rest of the body a `fetched` began, from byte `from`. Answered with `fetched`. |
 | `{"type":"close-live","live":"<live>"}` | The live page left the screen. |
+| `{"type":"blocks","file":"<id>","revision":3}` | Ask for a page (Markdown) as blocks to type in where they are laid out (see Typing in a page). With `revision`, the revision the device has: the blocks are left out when the page is as it was then. Answered with `blocks` or `no-blocks`. This and the two below are only for a computer whose `can` lists `blocks`. |
+| `{"type":"edit-blocks","file":"<id>","batch":4,"steps":[…]}` | Batch `batch` of the steps typed in the page, numbered by the device from 1. Answered with `blocks`. |
+| `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -125,6 +128,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"no-live","file":"<id>"}`                                                                                                          | The file is no HTML file of the drive, and runs as no live page.                                                                                                                                                                                                                                                                                       |
 | `{"type":"fetched","live":"<live>","request":3,"status":200,"headers":{…},"from":0,"size":1204,"data":"…"}`                                 | A piece of the answer to a request: `status` and `headers` in the first piece only, then bytes of the body from `from`, as base64, at most 1 MiB a message, and the whole body's `size`.                                                                                                                                                               |
 | `{"type":"live-changed","live":"<live>","reload":true}`                                                                                     | Something the live page read changed: with `reload` a file of its folder, so the page loads again; otherwise a database it asked, so the device runs the page's `told`.                                                                                                                                                                                |
+| `{"type":"blocks","file":"<id>","revision":4,"title":"…","titled":true,"blocks":[…],"batch":4,"landing":{…},"undo":true,"redo":false}`      | The page as blocks at `revision` (see Typing in a page): absent when it is as it was at the revision the device has. `batch` and `landing` come after an `edit-blocks`.                                                                                                                                                                                |
+| `{"type":"no-blocks","file":"<id>"}`                                                                                                        | The file is no page of the drive that may be typed in, or could not be read as one.                                                                                                                                                                                                                                                                    |
 
 A session:
 
@@ -318,6 +323,96 @@ back: a device sets what was there before.
 - A quarter turn of a picture or a film (`turn`).
 - Any other text file is read with `read` and written whole with `write`, with `was` so a
   newer version on the computer is not written over.
+
+## Typing in a page
+
+A computer whose `can` lists `blocks` reads a page (a Markdown file) into its blocks as its own
+page view does, and a device types in the page where it is laid out: headings, paragraphs,
+lists, to-dos, quotes, code and tables' cells. The device reads no Markdown and writes none:
+it sends what the person did as steps, and the computer makes each step by its page editor's
+own code, on the Markdown the words stand for, and writes the file.
+
+A block, as `blocks` lists it:
+
+```json
+{
+  "id": "a1b2c3d4",
+  "kind": "todo",
+  "indent": 1,
+  "checked": false,
+  "text": "Call Maya",
+  "marks": [{ "from": 5, "to": 9, "bold": true }]
+}
+```
+
+- `kind` is `paragraph`, `heading` (with `level`, 1 to 3), `bullet`, `numbered` (with
+  `number`, the number it shows), `todo` (with `checked`), `quote`, `code` (with `language`
+  when it names one), `html`, `divider`, `table`, `media` (with `caption`) or `player`. A list
+  item has `indent`, how many levels in it is (0 to 4). A kind a device does not know is shown
+  by its `text`, if any.
+- `text` is the words as they show, the Markdown's marks left out; a `code` or `html` block's
+  is its source as written. `marks` are runs over the words, `from` and `to` in UTF-16 units:
+  `bold`, `italic`, `strike` and `code` are true when present, `link` is where a link leads
+  (a device opens only web and mail addresses, as the computer does), and `image` marks the
+  words a picture says it shows, in its place.
+- A table has `rows` of cells, the first row its headings, each `{"text","marks"}`.
+- `id` names the block in steps. It lasts while the computer keeps the page open for the
+  device; the blocks of a change someone else made come with new ones.
+
+A step, as `steps` lists them, in the order they were taken, each on the blocks as the step
+before left them; offsets are UTF-16 units of the words as they show:
+
+```json
+{ "do": "type", "block": "a1b2c3d4", "from": 9, "to": 9, "text": " today" }
+{ "do": "type", "block": "e5f6a7b8", "cell": [1, 0], "from": 0, "to": 3, "text": "Tea" }
+{ "do": "split", "block": "a1b2c3d4", "from": 4, "to": 4, "new": "n7c1-1" }
+{ "do": "join", "block": "a1b2c3d4" }
+{ "do": "tick", "block": "a1b2c3d4" }
+{ "do": "turn", "block": "a1b2c3d4", "into": "heading-2" }
+{ "do": "indent", "block": "a1b2c3d4", "out": true }
+{ "do": "title", "from": 0, "to": 4, "text": "Plans" }
+{ "do": "undo" }
+{ "do": "redo" }
+```
+
+- `type` types `text` over `from..to` of a block's words, or of a table's cell. Typed letters
+  go in after the letter before them, inside its marks, as a text view gives typing the look
+  of the letter before the caret; at the very start, inside the first letter's. What is typed
+  is Markdown: `**word**` typed by hand becomes bold once it closes, and `# `, `- `, `1. `,
+  `[] `, `> ` or a fence typed at a line's start turns the line, as on the computer.
+- `split` is Return with `from..to` chosen. The block it makes is named `new`, a name the
+  device chose that is no computer's id (a computer's ids are eight hex digits), so later steps
+  can name it before the computer answers. A list goes on as a list; an empty list item leaves
+  the list instead; Return at the very start of a line opens a line above it, which is then
+  the one named `new`.
+- `join` is Backspace at a block's start: a list item first comes out a level, then out of the
+  list, a heading or quote becomes plain words, and plain words join the block above.
+- `turn` makes the block `paragraph`, `heading-1` to `heading-3`, `bullet`, `numbered`, `todo`,
+  `quote`, `code`, `divider` or `table`, as the computer's `/` menu does; `indent` is Tab, or
+  Shift-Tab with `out`; `title` types over the page's title where `titled` says the file
+  states one.
+- `undo` takes back the last batch that changed the page, and `redo` makes it again. Each is
+  alone in its batch. A change someone else made to the file forgets every step before it, as
+  on the computer.
+- A step that names no block of the page, or a block that takes no such step, does nothing.
+
+The computer writes the page as its own view does: only while the file holds what the page
+last read or wrote. When someone else wrote the file meanwhile, it merges the two block by
+block (`page::merge`) before it makes the batch; the blocks both still hold keep their ids. A
+batch whose number the computer has made already, sent again after the link came back, is not
+made again. The answer to a batch carries `landing`, where the step left the caret.
+
+A device shows each step at once and sends them a batch at a time: Northroom's phone sends
+typing a second after it pauses, as the computer saves, and Return, Backspace at a line's
+start, a tick, a turn and an undo at once. It takes the computer's blocks in place of its own
+whenever nothing it typed is still on its way, so a step it showed a little differently shows
+as the computer made it a moment later. While a page is open and nothing is on its way, it asks
+every two seconds with its `revision`, and is sent the blocks only when the page changed.
+
+The computer keeps up to eight pages open for each device, by the device's key, so a link that
+ends and comes back finds them; one more lets the one used longest ago go. A computer from
+before sends no `blocks` in `can`, and a device reads the page with `read` and writes it with
+`write`, as it did.
 
 ## What was said in a session
 
@@ -537,6 +632,8 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - Claude Code's history is looked for under `~/.claude`; one kept elsewhere
   (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.
+- A page's batch on its way when the computer's Northroom starts again names blocks the new
+  one never gave: it does nothing, and the device takes the page as it is, without that typing.
 - A live page's web view on a phone can't switch WebRTC off as the computer's can, so the
   computer's first script takes its constructors from every window of the page before the
   page can reach it. Code the page runs inside the very call that makes a frame with an

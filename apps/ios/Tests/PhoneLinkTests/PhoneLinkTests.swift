@@ -363,4 +363,42 @@ struct PhoneLinkTests {
         let hello = try Link.framed(Ask.hello.encoded())
         #expect(Array(hello.prefix(4)) == [0, 0, 0, UInt8(Ask.hello.encoded().count)])
     }
+
+    /// A page is typed in as the blocks the computer reads it into, by steps it makes itself.
+    @Test func aPagesBlocksAndStepsAreTheJSONTheComputerReadsAndWrites() throws {
+        let edit = Ask.editBlocks(
+            file: "f1", batch: 2,
+            steps: [
+                .type(block: "a1", cell: BlockCell(row: 1, column: 0), from: 0, to: 2, text: "x"),
+                .split(block: "a1", from: 1, to: 1, new: "n1"), .indent(block: "a1", out: true),
+                .undo,
+            ])
+        let sent = try #require(
+            JSONSerialization.jsonObject(with: edit.encoded()) as? [String: Any])
+        #expect(sent["type"] as? String == "edit-blocks")
+        #expect(sent["batch"] as? Int == 2)
+        let steps = try #require(sent["steps"] as? [[String: Any]])
+        #expect(steps[0]["cell"] as? [Int] == [1, 0])
+        #expect(steps[1]["new"] as? String == "n1")
+        #expect(steps[2]["out"] as? Bool == true)
+        #expect(steps[3]["do"] as? String == "undo")
+        #expect(text(.blocks(file: "f1", revision: 3)) == #"{"file":"f1","revision":3,"type":"blocks"}"#)
+        #expect(text(.closeBlocks(file: "f1")) == #"{"file":"f1","type":"close-blocks"}"#)
+        let told = Data(
+            #"{"type":"blocks","file":"f1","revision":4,"title":"Plan","titled":true,"blocks":[{"id":"a1","kind":"todo","indent":1,"checked":true,"text":"Done it","marks":[{"from":0,"to":4,"bold":true}]},{"id":"b2","kind":"table","rows":[[{"text":"Item"}]]},{"id":"c3","kind":"sketch"}],"batch":2,"landing":{"block":"a1","at":4},"undo":true,"redo":false}"#
+                .utf8)
+        guard case .blocks("f1", let page)? = Tell(told) else {
+            Issue.record("a page's blocks")
+            return
+        }
+        #expect(page.revision == 4 && page.titled && page.batch == 2 && page.undo && !page.redo)
+        let blocks = try #require(page.blocks)
+        #expect(blocks[0].kind == .todo && blocks[0].indent == 1 && blocks[0].checked == true)
+        let done = Words(text: "Done it", marks: [WordMark(from: 0, to: 4, bold: true)])
+        #expect(blocks[0].words == done)
+        #expect(blocks[1].rows?[0][0].text == "Item")
+        #expect(blocks[2].kind == .unknown)
+        #expect(page.landing == Landed(block: "a1", at: 4))
+        #expect(Tell(Data(#"{"type":"no-blocks","file":"f1"}"#.utf8)) == .noBlocks(file: "f1"))
+    }
 }

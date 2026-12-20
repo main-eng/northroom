@@ -5,10 +5,12 @@
 //! This module holds the rules: which device may connect (`devices`, `pairing`), what each
 //! message means (`protocol`, written down for other people's devices in `docs/phone-link.md`),
 //! what a watched terminal looks like (`screen`), what a file's pages and tables look like (`pages`, `tables`),
+//! how a page (Markdown) is typed in as it is laid out (`blocks`),
 //! how an HTML file runs as a live page in a device's web view (`live`) and what to answer (`service`). `northroom-link`
 //! only carries the bytes.
 
 pub mod app;
+pub mod blocks;
 pub mod bytes;
 pub mod change;
 pub mod code;

@@ -68,6 +68,14 @@ public enum Ask: Equatable, Sendable {
     case fetchMore(live: String, request: Int, from: Int)
     /// Closes live page `live`.
     case closeLive(live: String)
+    /// Asks for the page (Markdown) `file` as blocks to type in where they are laid out; with
+    /// `revision`, the revision this device has, so the blocks come only when they changed.
+    /// Only of a computer whose `can` lists `blocks`.
+    case blocks(file: String, revision: Int? = nil)
+    /// Sends batch `batch` of the steps typed in the page `file`, numbered here from 1.
+    case editBlocks(file: String, batch: Int, steps: [BlockStep])
+    /// Says this device left the page `file`.
+    case closeBlocks(file: String)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -168,6 +176,15 @@ public enum Ask: Equatable, Sendable {
         case .fetchMore(let live, let request, let from):
             fields = ["type": "fetch-more", "live": live, "request": request, "from": from]
         case .closeLive(let live): fields = ["type": "close-live", "live": live]
+        case .blocks(let file, let revision):
+            var blocks: [String: Any] = ["type": "blocks", "file": file]
+            blocks["revision"] = revision
+            fields = blocks
+        case .editBlocks(let file, let batch, let steps):
+            fields = [
+                "type": "edit-blocks", "file": file, "batch": batch, "steps": steps.map(\.fields),
+            ]
+        case .closeBlocks(let file): fields = ["type": "close-blocks", "file": file]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -739,6 +756,10 @@ public enum Tell: Equatable, Sendable {
     /// Something live page `live` read changed: with `reload` a file, so the page loads again;
     /// otherwise a database it asked, so its `told` is run.
     case liveChanged(live: String, reload: Bool)
+    /// The page (Markdown) `file` as blocks.
+    case blocks(file: String, PageBlocks)
+    /// `file` is no page of the drive that may be typed in.
+    case noBlocks(file: String)
 
     private struct Wire: Decodable {
         var type: String
@@ -860,6 +881,12 @@ public enum Tell: Equatable, Sendable {
         case ("live-changed", _, _):
             guard let live = wire.live else { return nil }
             self = .liveChanged(live: live, reload: wire.reload ?? false)
+        case ("blocks", _, _):
+            guard let file = wire.file, let page = PageBlocks(data) else { return nil }
+            self = .blocks(file: file, page)
+        case ("no-blocks", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noBlocks(file: file)
         default:
             guard let change = Tell.change(wire) else { return nil }
             self = change

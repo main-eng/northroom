@@ -160,6 +160,10 @@ public final class Phone {
     var pageWidths: [PageKey: Double] = [:]
     /// The item each fetched file is, to fetch it again after a change.
     var fetched: [String: Item] = [:]
+    /// The pages (Markdown) typed in as they are laid out, by file.
+    public internal(set) var typedPages: [String: PageModel] = [:]
+    /// The wait for typing to pause in each page, after which what was typed goes.
+    @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
     private let keep = Keep()
     private var link: Link?
@@ -334,6 +338,7 @@ public final class Phone {
             resumeFetches()
             resumeLive()
             resumeChanges()
+            resumeTypedPages()
             Task { await self.checkFollowed() }
             Notices.shared.phone = self
             await tellNotices()
@@ -472,6 +477,8 @@ public final class Phone {
         case .noLive(let file) where lived[file] == .opening: lived[file] = .refused
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
+        case .blocks(let file, let page): tookBlocks(page, of: file)
+        case .noBlocks(let file): typedPages[file]?.refused = true
         default: takeChange(tell)
         }
     }

@@ -939,6 +939,16 @@ impl History {
         true
     }
 
+    /// Whether there is a change to take back.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether there is a change taken back to make again.
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     /// Forgets every step, for when the file changed on disk.
     pub fn clear(&mut self) {
         self.undo.clear();

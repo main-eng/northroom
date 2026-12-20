@@ -1,0 +1,80 @@
+import Foundation
+import PhoneLink
+
+/// Pages (Markdown) typed in as they are laid out (`PageModel`): what goes to the computer and
+/// when, and what it answers.
+extension Phone {
+    /// Whether the computer reads a page into blocks to type in where they are laid out; one
+    /// from before has a page typed in as it is written.
+    public var typesPages: Bool { can.contains("blocks") }
+
+    /// How often an open page asks whether its file changed while nothing typed here is on its
+    /// way, as a session's history is asked for while it works.
+    static let pageLook: Duration = .seconds(2)
+
+    /// The page `file`, asked for when it is not open here yet.
+    public func openTypedPage(_ file: String) -> PageModel {
+        if let page = typedPages[file] { return page }
+        let page = PageModel(file: file)
+        typedPages[file] = page
+        send(.blocks(file: file))
+        return page
+    }
+
+    /// A step was taken in `file`: a step that changes the page's shape goes at once, typing
+    /// once it pauses.
+    public func stepped(in file: String) {
+        guard let page = typedPages[file] else { return }
+        pagePauses[file]?.cancel()
+        if page.hasBatch(paused: false) {
+            sendBatches(of: file, paused: false)
+            return
+        }
+        pagePauses[file] = Task { [weak self] in
+            try? await Task.sleep(for: PageModel.pause)
+            guard !Task.isCancelled else { return }
+            self?.sendBatches(of: file, paused: true)
+        }
+    }
+
+    /// Sends what is waiting in `file` that is due.
+    func sendBatches(of file: String, paused: Bool) {
+        guard let page = typedPages[file] else { return }
+        while page.hasBatch(paused: paused), let (batch, steps) = page.nextBatch() {
+            send(.editBlocks(file: file, batch: batch, steps: steps))
+        }
+    }
+
+    /// Asks whether the page `file` changed, when nothing typed here is on its way.
+    public func lookAgain(at file: String) {
+        guard let page = typedPages[file], let revision = page.revision,
+            page.unanswered().isEmpty, !page.hasBatch(paused: true)
+        else { return }
+        send(.blocks(file: file, revision: revision))
+    }
+
+    /// The page `file` left the screen: what was typed goes, and the computer lets it go.
+    public func closeTypedPage(_ file: String) {
+        pagePauses.removeValue(forKey: file)?.cancel()
+        sendBatches(of: file, paused: true)
+        typedPages[file] = nil
+        send(.closeBlocks(file: file))
+    }
+
+    func tookBlocks(_ page: PageBlocks, of file: String) {
+        typedPages[file]?.take(page)
+    }
+
+    /// The link is open again: what was on its way to each page is sent again, which the
+    /// computer makes once, and each page is asked for as it is now.
+    func resumeTypedPages() {
+        for (file, page) in typedPages {
+            for (batch, steps) in page.unanswered() {
+                send(.editBlocks(file: file, batch: batch, steps: steps))
+            }
+            sendBatches(of: file, paused: true)
+            // All of it: a computer that started again has the page anew, with new names.
+            send(.blocks(file: file))
+        }
+    }
+}

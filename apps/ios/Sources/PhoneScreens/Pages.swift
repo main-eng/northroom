@@ -203,6 +203,37 @@ enum Faces {
         return .custom(mono ? Faces.mono : sans, fixedSize: size).weight(Weight.named(weight))
     }
 
+    #if canImport(UIKit)
+        /// The face for text typed in a page: the app's own, at `weight` along its axis of
+        /// weights, or the system's where the app's files are missing.
+        static func uiFont(size: Double, weight: Double, mono: Bool) -> UIFont {
+            guard carried else {
+                let system = UIFont.Weight(rawValue: (weight - 400) / 500)
+                return mono
+                    ? .monospacedSystemFont(ofSize: size, weight: system)
+                    : .systemFont(ofSize: size, weight: system)
+            }
+            let variation = UIFontDescriptor.AttributeName(
+                rawValue: kCTFontVariationAttribute as String)
+            let descriptor = UIFontDescriptor(fontAttributes: [
+                .name: mono ? Faces.mono : sans, variation: [weightAxis: weight],
+            ])
+            return UIFont(descriptor: descriptor, size: size)
+        }
+
+        /// `font` leaning as slanted text does: the app's faces have no italic of their own, so
+        /// it is drawn at an angle, as the computer draws it.
+        static func slanted(_ font: UIFont) -> UIFont {
+            let lean = CGAffineTransform(a: 1, b: 0, c: slant, d: 1, tx: 0, ty: 0)
+            return UIFont(descriptor: font.fontDescriptor.withMatrix(lean), size: font.pointSize)
+        }
+
+        /// The tag of a variable face's axis of weights (`wght`).
+        private static let weightAxis = 0x7767_6874
+        /// How far slanted text leans: about twelve degrees.
+        private static let slant = 0.21
+    #endif
+
     /// How far text `size` large rises above and falls below its baseline.
     static func rise(size: Double, mono: Bool) -> (ascent: Double, descent: Double) {
         let face =

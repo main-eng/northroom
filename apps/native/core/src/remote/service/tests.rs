@@ -27,6 +27,8 @@ struct FakeDesk {
     pages: RefCell<HashMap<String, PathBuf>>,
     /// The skin's look, when the desk has one to tell.
     look: RefCell<Option<crate::remote::protocol::Looks>>,
+    /// The pages (Markdown) a device may type in, by id.
+    page_files: RefCell<HashMap<String, PathBuf>>,
 }
 
 impl FakeDesk {
@@ -99,6 +101,16 @@ impl Desk for FakeDesk {
 
     fn live(&self, file: &str) -> Option<PathBuf> {
         self.pages.borrow().get(file).cloned()
+    }
+
+    fn page_path(&self, file: &str) -> Option<PathBuf> {
+        self.page_files.borrow().get(file).cloned()
+    }
+
+    fn write_page(&self, file: &str, text: &str) -> bool {
+        let path = self.page_files.borrow().get(file).cloned();
+        self.done.borrow_mut().push(format!("write page {file}"));
+        path.is_some_and(|path| std::fs::write(path, text).is_ok())
     }
 
     fn import(&self, name: &str, bytes: &[u8]) -> Option<String> {
@@ -1057,7 +1069,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","compose"]}"#)
     );
 }
 
@@ -1583,3 +1595,74 @@ fn a_live_page_that_reloads_is_told_with_the_other_changes_and_goes_with_its_lin
         "a new link runs none of the old one's pages: {out:?}"
     );
 }
+
+#[test]
+fn a_page_is_typed_in_as_blocks_and_a_batch_sent_again_on_a_new_link_is_made_once() {
+    let mut fixture = fixture(&[]);
+    let path = fixture._folder.path().join("Notes.md");
+    std::fs::write(&path, "First line\n").unwrap();
+    fixture
+        .desk
+        .page_files
+        .borrow_mut()
+        .insert("notes".into(), path.clone());
+    fixture.paired(1);
+    let out = fixture.ask(1, r#"{"type":"blocks","file":"notes"}"#);
+    let [Out::Tell(
+        1,
+        Tell::Blocks {
+            revision: 1,
+            blocks: Some(blocks),
+            ..
+        },
+    )] = out.as_slice()
+    else {
+        panic!("the page's blocks: {out:?}");
+    };
+    let id = blocks[0].id.clone();
+    let edit = format!(
+        r#"{{"type":"edit-blocks","file":"notes","batch":1,"steps":[{{"do":"type","block":"{id}","from":10,"to":10,"text":", typed"}}]}}"#
+    );
+    let out = fixture.ask(1, &edit);
+    assert!(matches!(
+        out.as_slice(),
+        [Out::Tell(
+            1,
+            Tell::Blocks {
+                batch: Some(1),
+                undo: true,
+                ..
+            }
+        )]
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "First line, typed\n"
+    );
+    // The link ends and comes back: the batch the device sent again is not made again.
+    fixture.service.closed(1, &fixture.desk);
+    fixture.service.opened(2, PHONE);
+    fixture.ask(2, r#"{"type":"hello"}"#);
+    fixture.ask(2, &edit);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "First line, typed\n"
+    );
+    let writes = fixture
+        .desk
+        .done()
+        .iter()
+        .filter(|done| done.starts_with("write page"))
+        .count();
+    assert_eq!(writes, 1);
+    // A file that is no page is said to be none.
+    let out = fixture.ask(2, r#"{"type":"blocks","file":"other"}"#);
+    assert!(matches!(
+        out.as_slice(),
+        [Out::Tell(2, Tell::NoBlocks { .. })]
+    ));
+    assert!(fixture
+        .ask(2, r#"{"type":"close-blocks","file":"notes"}"#)
+        .is_empty());
+}
+

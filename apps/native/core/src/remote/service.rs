@@ -3,6 +3,7 @@
 //! are checked without a network or a terminal.
 
 use crate::deck::Origin;
+use crate::remote::blocks::{PageFiles, Sent, Unread};
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
 use crate::remote::live::{Fetch, Live};
@@ -139,6 +140,49 @@ pub trait Desk {
     fn live(&self, _file: &str) -> Option<PathBuf> {
         None
     }
+    /// Where the page (Markdown) `file` of the drive is, when a device may type in it.
+    fn page_path(&self, _file: &str) -> Option<PathBuf> {
+        None
+    }
+    /// Writes `text` as the whole of the page `file`. False when it could not.
+    fn write_page(&self, _file: &str, _text: &str) -> bool {
+        false
+    }
+}
+
+/// The pages of a desk, as a device types in them (`remote::blocks`).
+struct DeskPages<'a>(&'a dyn Desk);
+
+impl PageFiles for DeskPages<'_> {
+    fn page_path(&self, file: &str) -> Option<PathBuf> {
+        self.0.page_path(file)
+    }
+
+    fn write_page(&self, file: &str, text: &str) -> bool {
+        self.0.write_page(file, text)
+    }
+}
+
+/// What a device is told of the page `file` it asked for, after batch `batch` when it sent one.
+fn blocks_told(file: String, read: Result<Sent, Unread>, batch: Option<u64>) -> Tell {
+    match read {
+        Ok(sent) => Tell::Blocks {
+            file,
+            revision: sent.revision,
+            title: sent.title,
+            titled: sent.titled,
+            blocks: sent.blocks,
+            batch,
+            landing: sent.landing,
+            undo: sent.undo,
+            redo: sent.redo,
+        },
+        Err(Unread::NoPage) => Tell::NoBlocks { file },
+        Err(error) => {
+            eprintln!("a device's page {file} was not opened: {error}");
+            Tell::NoBlocks { file }
+        }
+    }
 }
 
 /// Parts of what was said in a session (`sessions::history`).
@@ -268,6 +312,8 @@ pub struct Service {
     /// What each session was doing when notices were last looked for (`notices`); `None`
     /// until the first look, which tells of nothing.
     told: Told,
+    /// The pages each device types in, by its key, so a link that comes back finds them.
+    pages: crate::remote::blocks::Pages,
 }
 
 /// `running` as devices are told it, in the order the sessions list shows.
@@ -521,6 +567,7 @@ impl Service {
             links: HashMap::new(),
             carry: Arc::new(|_, _| {}),
             told: Told::default(),
+            pages: crate::remote::blocks::Pages::default(),
         }
     }
 
@@ -557,6 +604,7 @@ impl Service {
     /// Forgets the device with `key` and ends its links.
     pub fn forget(&mut self, key: &Key, desk: &dyn Desk) -> std::io::Result<Vec<Out>> {
         self.devices.forget(key)?;
+        self.pages.forget(key);
         let ended: Vec<u64> = self
             .links
             .iter()
@@ -896,6 +944,9 @@ impl Service {
             | Ask::Fetch { .. }
             | Ask::FetchMore { .. }
             | Ask::CloseLive { .. }) => self.answer_live(link, live, desk),
+            page @ (Ask::Blocks { .. } | Ask::EditBlocks { .. } | Ask::CloseBlocks { .. }) => {
+                self.answer_blocks(link, page, desk)
+            }
             other => answer_change(other, desk)
                 .map(|tell| Out::Tell(link, tell))
                 .into_iter()
@@ -936,6 +987,30 @@ impl Service {
             _ => return Vec::new(),
         };
         vec![out]
+    }
+
+    /// Does what `link`'s device asked of a page it types in as it is laid out.
+    fn answer_blocks(&mut self, link: u64, ask: Ask, desk: &dyn Desk) -> Vec<Out> {
+        let Some(device) = self.links.get(&link).map(|linked| linked.peer) else {
+            return Vec::new();
+        };
+        let files = DeskPages(desk);
+        let (file, read, batch) = match ask {
+            Ask::Blocks { file, revision } => {
+                let read = self.pages.look(device, &file, revision, &files);
+                (file, read, None)
+            }
+            Ask::EditBlocks { file, batch, steps } => {
+                let read = self.pages.edit(device, &file, batch, &steps, &files);
+                (file, read, Some(batch))
+            }
+            Ask::CloseBlocks { file } => {
+                self.pages.close(device, &file);
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        };
+        vec![Out::Tell(link, blocks_told(file, read, batch))]
     }
 
     fn follows(&self, link: u64, session: &str) -> bool {

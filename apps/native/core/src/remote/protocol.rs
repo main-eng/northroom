@@ -3,6 +3,7 @@
 //! change an older device can't read takes the link's next protocol number
 //! (`northroom_link::PROTOCOL`).
 
+use crate::remote::blocks::{Landed, Shown, Step};
 use crate::remote::change::{Field, Why};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
@@ -260,6 +261,25 @@ pub enum Ask {
     },
     /// The device closed live page `live`.
     CloseLive { live: String },
+    /// The page (Markdown) `file` as blocks to type in where they are laid out
+    /// (`remote::blocks`). With `revision`, the revision the device has: the blocks are left
+    /// out when the page is as it was then. Answered with `blocks`, or `no-blocks` when it is no
+    /// page of the drive that may be typed in. This and the two asks below are only for a
+    /// computer whose `can` lists `blocks`.
+    Blocks {
+        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+    },
+    /// Batch `batch` of the steps typed in the page `file`, numbered by the device from 1.
+    /// Answered with `blocks`.
+    EditBlocks {
+        file: String,
+        batch: u64,
+        steps: Vec<Step>,
+    },
+    /// The device left the page `file`.
+    CloseBlocks { file: String },
 }
 
 /// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
@@ -333,7 +353,7 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "compose",
+    "live", "resolve", "answer", "blocks", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -776,6 +796,27 @@ pub enum Tell {
     /// Something live page `live` read changed: with `reload` a file of its folder, so the
     /// page loads again; otherwise a database it asked, so the device runs `live`'s `told`.
     LiveChanged { live: String, reload: bool },
+    /// The page (Markdown) `file` as blocks, at `revision`: its title, typed in when the file
+    /// states it (`titled`), and its blocks, left out when the page is as it was at the revision
+    /// the device said it has. After an `edit-blocks`, `batch` is the batch it answers and
+    /// `landing` where the caret goes. `undo` and `redo` say whether a change of the device's
+    /// can be taken back or made again.
+    Blocks {
+        file: String,
+        revision: u64,
+        title: String,
+        titled: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        blocks: Option<Vec<Shown>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        batch: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        landing: Option<Landed>,
+        undo: bool,
+        redo: bool,
+    },
+    /// `file` is no page of the drive that may be typed in.
+    NoBlocks { file: String },
 }
 
 impl Tell {

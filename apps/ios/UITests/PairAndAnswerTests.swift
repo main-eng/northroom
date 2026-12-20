@@ -703,3 +703,98 @@ final class LivePageTests: XCTestCase {
         add(picture)
     }
 }
+
+/// The phone's own views of files against a running Northroom whose drive is a copy of the
+/// sample files: a page typed in as it is laid out and its changes taken back three steps, and
+/// a terminal's colours. Needs what `ChangeTests` needs.
+final class NativeViewsTests: XCTestCase {
+    @MainActor
+    func testFilesAreShownAndTypedInAsOnTheComputer() throws {
+        guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
+            let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+
+        typeInAPage(app)
+        terminalColours(app)
+    }
+
+    @MainActor
+    private func typeInAPage(_ app: XCUIApplication) {
+        show(["Documents", "Launch plan"], in: app)
+        let intro = words("Harbor Monthly sends fresh coffee", in: app)
+        XCTAssertTrue(intro.waitForExistence(timeout: 20), "the page is laid out as blocks")
+        sleep(1)
+        keep("page 1 before")
+        intro.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.92)).tap()
+        app.typeText(" Typed on the phone.")
+        keep("page 2 typing")
+        let card = words("Write the welcome card", in: app)
+        XCTAssertTrue(card.exists, "a to-do's words are typed in")
+        app.buttons["Hide Keyboard"].tap()
+        for _ in 0..<6 where !card.isHittable { app.swipeUp() }
+        card.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
+        app.typeText("\nOrder the stickers")
+        sleep(2)
+        app.buttons.matching(NSPredicate(format: "label == 'To-do'")).element(boundBy: 2).tap()
+        sleep(4)
+        keep("page 3 saved")
+        for _ in 0..<3 {
+            app.navigationBars.buttons["Undo"].tap()
+            sleep(2)
+        }
+        keep("page 4 three steps back")
+        back(2, in: app)
+    }
+
+    @MainActor
+    private func terminalColours(_ app: XCUIApplication) {
+        app.buttons["Inbox"].tap()
+        more(in: app).tap()
+        app.buttons["New Terminal"].tap()
+        let terminal = app.otherElements["Terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 15))
+        sleep(2)
+        terminal.tap()
+        app.typeText(
+            "clear; for n in 0 1 2 3 4 5 6 7; do printf '\\033[3%sm colour %s \\033[9%sm bright %s\\033[0m\\n' $n $n $n $n; done\n"
+        )
+        sleep(3)
+        keep("terminal colours")
+    }
+
+    /// The text view whose words hold `text`.
+    @MainActor
+    private func words(_ text: String, in app: XCUIApplication) -> XCUIElement {
+        app.textViews.matching(NSPredicate(format: "value CONTAINS %@", text)).firstMatch
+    }
+
+    @MainActor
+    private func show(_ names: [String], in app: XCUIApplication) {
+        for name in names {
+            let row = app.cells.staticTexts[name]
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "\(name) is listed")
+            row.tap()
+        }
+    }
+
+    @MainActor
+    private func back(_ times: Int, in app: XCUIApplication) {
+        for _ in 0..<times { app.navigationBars.buttons.firstMatch.tap() }
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}

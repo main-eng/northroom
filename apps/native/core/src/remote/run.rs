@@ -459,6 +459,23 @@ impl Desk for AppDesk {
         (crate::workspace::is_html(&path) && path.is_file()).then_some(path)
     }
 
+    fn page_path(&self, file: &str) -> Option<PathBuf> {
+        let path = changeable_path(file)?;
+        let name = path.file_name()?.to_string_lossy();
+        // A page is a file named as one: its title is its name without the page's extension.
+        let page = crate::workspace::format_title(&name).len() < name.len();
+        (page && path.is_file()).then_some(path)
+    }
+
+    fn write_page(&self, file: &str, text: &str) -> bool {
+        let written = crate::ffi::write_file(file, text.as_bytes());
+        if written {
+            // A view of the page here follows it, off the shell's thread.
+            crate::notify_changed();
+        }
+        written
+    }
+
     fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece> {
         if let Some(picture) = picture {
             let bytes = self.picture_of(file, picture)?;
