@@ -459,6 +459,14 @@ impl Desk for AppDesk {
         (crate::workspace::is_html(&path) && path.is_file()).then_some(path)
     }
 
+    fn source(&self, file: &str) -> Option<Stamp> {
+        let path = path_of(file)?;
+        if !crate::remote::change::shows_source(&path) {
+            return None;
+        }
+        Stamp::of(&path)
+    }
+
     fn page_path(&self, file: &str) -> Option<PathBuf> {
         let path = changeable_path(file)?;
         let name = path.file_name()?.to_string_lossy();

@@ -116,11 +116,13 @@ PNG using `xcrun simctl addmedia`. This test sends the first image to the scratc
 `ChangeTests` changes files, so give it a Northroom whose drive is a copy of the sample files
 (`NR_WORKSPACE`), never the drive you work in. `TEST_RUNNER_NR_TOUCH=0.3,0.228` is where it
 touches the document's page, as shares of the screen. `NativeViewsTests` needs the same: it
-types in `Documents/Launch plan.md` as it is laid out and takes three steps back, and shows a
-terminal's colours.
+types in `Documents/Launch plan.md` as it is laid out and takes three steps back, shows a table of
+delimited text and an SVG as their source, changes a cell three times and takes the three back,
+and shows a terminal's colours.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \
   -project Northroom.xcodeproj -scheme Northroom \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
+

@@ -3008,19 +3008,16 @@ fn source_text(path: &Path) -> Option<String> {
 /// picture drawn from text (SVG), a 3D model written as text, a table of delimited text,
 /// contacts and events are text; a photograph or a workbook is not.
 pub(crate) fn opened_as_text() -> Option<bool> {
-    use crate::workspace::{read_file, text_form, FileRead, TextForm};
     // A session has the one view.
     if session_in_front().is_some() {
         return None;
     }
-    let (id, title, path) = opened_file()?;
+    let (id, _, path) = opened_file()?;
     if SHOWN_AS_TEXT.relock().contains(&id) {
         return Some(true);
     }
-    let plain = matches!(read_file(&path), FileRead::Text(_))
-        && text_form(&title) != TextForm::Table
-        && crate::deck::Kind::of_name(&title).is_none();
-    (!plain && source_text(&path).is_some()).then_some(false)
+    let own_view = crate::remote::change::has_own_view(&path);
+    (own_view && source_text(&path).is_some()).then_some(false)
 }
 
 /// The session the window shows, when it shows one: of sessions tiled together, the one with

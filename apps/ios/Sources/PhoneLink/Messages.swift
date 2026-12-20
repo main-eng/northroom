@@ -76,6 +76,9 @@ public enum Ask: Equatable, Sendable {
     case editBlocks(file: String, batch: Int, steps: [BlockStep])
     /// Says this device left the page `file`.
     case closeBlocks(file: String)
+    /// Asks whether `file` is text with a view of its own, to show as its source. Only of a
+    /// computer whose `can` lists `source`.
+    case source(file: String)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -185,6 +188,7 @@ public enum Ask: Equatable, Sendable {
                 "type": "edit-blocks", "file": file, "batch": batch, "steps": steps.map(\.fields),
             ]
         case .closeBlocks(let file): fields = ["type": "close-blocks", "file": file]
+        case .source(let file): fields = ["type": "source", "file": file]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -760,6 +764,11 @@ public enum Tell: Equatable, Sendable {
     case blocks(file: String, PageBlocks)
     /// `file` is no page of the drive that may be typed in.
     case noBlocks(file: String)
+    /// `file` is text with a view of its own, shown as its source as on the computer; it is as
+    /// `Stamp` says now.
+    case source(file: String, Stamp)
+    /// `file` has no source to show apart from its view.
+    case noSource(file: String)
 
     private struct Wire: Decodable {
         var type: String
@@ -887,6 +896,12 @@ public enum Tell: Equatable, Sendable {
         case ("no-blocks", _, _):
             guard let file = wire.file else { return nil }
             self = .noBlocks(file: file)
+        case ("source", _, _):
+            guard let file = wire.file, let size = wire.size, let changed = wire.changed else { return nil }
+            self = .source(file: file, Stamp(size: size, changed: changed))
+        case ("no-source", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noSource(file: file)
         default:
             guard let change = Tell.change(wire) else { return nil }
             self = change

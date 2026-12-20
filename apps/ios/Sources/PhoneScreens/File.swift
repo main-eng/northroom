@@ -11,6 +11,8 @@ struct FileScreen: View {
     @Environment(Phone.self) private var phone
 
     @State private var sharing = false
+    /// Whether the file shows as its source (View ▸ Show Source on the computer).
+    @State private var asSource = false
 
     /// The kinds this device shows from the file's own bytes, with nothing to ask first.
     private static let fetchedKinds: Set<String> = ["video", "audio", "page"]
@@ -22,7 +24,9 @@ struct FileScreen: View {
 
     var body: some View {
         Group {
-            if case .pages(let width, let height, let count) = phone.paged[item.id] {
+            if asSource {
+                SourceText(item: item)
+            } else if case .pages(let width, let height, let count) = phone.paged[item.id] {
                 PagesView(file: item.id, pageWidth: width, pageHeight: height, count: count)
             } else if case .sheets(let sheets) = phone.tabled[item.id] {
                 TableView(file: item.id, sheets: sheets)
@@ -43,7 +47,7 @@ struct FileScreen: View {
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
         .toolbar {
-            ChangeButtons(item: item)
+            ChangeButtons(item: item, asSource: $asSource)
             ToolbarItem(placement: .secondaryAction) {
                 if case .ready(let url) = phone.fetches[item.id] {
                     ShareLink(item: url).disabled(phone.saves[item.id] == .saving)
@@ -70,13 +74,18 @@ struct FileScreen: View {
         }
         .task {
             if FileScreen.isWebPage(item), phone.runsLivePages {
+                phone.askSource(of: item.id)
                 phone.openLive(item.id)
                 return
             }
             // A page is typed in as it is laid out, from the blocks the computer reads.
             if typedAsLaidOut { return }
-            // A page is text; any other file may hold text about itself.
-            if item.kind != "page" { phone.askHeld(of: item.id) }
+            // A page is text; any other file may hold text about itself, or be text with a
+            // view of its own.
+            if item.kind != "page" {
+                phone.askHeld(of: item.id)
+                phone.askSource(of: item.id)
+            }
             if FileScreen.fetchedKinds.contains(item.kind) {
                 phone.fetch(item)
             } else {
@@ -125,6 +134,27 @@ struct FileScreen: View {
                 .padding(40)
         case nil: ProgressView()
         }
+    }
+}
+
+/// A file that is text with a view of its own, shown as its text to type in: its source, as
+/// View ▸ Show Source shows it on the computer. It is written a second after typing stops,
+/// only while the computer's file is as it was read.
+private struct SourceText: View {
+    let item: Item
+    @Environment(Phone.self) private var phone
+
+    var body: some View {
+        Group {
+            switch phone.fetches[item.id] {
+            case .ready(let url): TextFile(item: item, url: url, isPage: false).id(url)
+            case .failed:
+                ContentUnavailableView(
+                    "Can't read this file", systemImage: "exclamationmark.triangle")
+            default: ProgressView()
+            }
+        }
+        .task { if phone.fetches[item.id] == nil { phone.fetch(item) } }
     }
 }
 

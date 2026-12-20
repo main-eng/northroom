@@ -144,12 +144,14 @@ public final class Phone {
     public internal(set) var fields: [PageKey: [FormField]] = [:]
     /// The text each open file holds though it is not text, once the computer has said.
     public internal(set) var held: [String: HeldText] = [:]
-    /// The last change each file took here, to take back.
-    public internal(set) var lastChange: [String: Made] = [:]
+    /// The changes each file took here, oldest first, to take back one after another.
+    public internal(set) var madeHere: [String: [Made]] = [:]
+    /// The changes taken back in each file, the last taken back last, to make again.
+    public internal(set) var takenBack: [String: [Made]] = [:]
     /// How the last save of each text file typed in here went.
     public internal(set) var saves: [String: Save] = [:]
-    /// The change each file was asked to take and has not answered.
-    var pending: [String: Made] = [:]
+    /// The change each file was asked to take and has not answered, and which way.
+    var pending: [String: (made: Made, way: Way)] = [:]
     /// Each file as the computer last said it is, for the next write.
     var stamps: [String: Stamp] = [:]
     /// The text typed in each file while an earlier save of it is on its way.
@@ -160,6 +162,9 @@ public final class Phone {
     var pageWidths: [PageKey: Double] = [:]
     /// The item each fetched file is, to fetch it again after a change.
     var fetched: [String: Item] = [:]
+    /// The files open here that are text with a view of their own, which show as their source
+    /// too, and how each was when the computer said so.
+    public internal(set) var sources: [String: Stamp] = [:]
     /// The pages (Markdown) typed in as they are laid out, by file.
     public internal(set) var typedPages: [String: PageModel] = [:]
     /// The wait for typing to pause in each page, after which what was typed goes.
@@ -479,6 +484,10 @@ public final class Phone {
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         case .blocks(let file, let page): tookBlocks(page, of: file)
         case .noBlocks(let file): typedPages[file]?.refused = true
+        case .source(let file, let stamp):
+            sources[file] = stamp
+            stamps[file] = stamp
+        case .noSource(let file): sources[file] = nil
         default: takeChange(tell)
         }
     }

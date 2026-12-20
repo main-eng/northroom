@@ -705,8 +705,9 @@ final class LivePageTests: XCTestCase {
 }
 
 /// The phone's own views of files against a running Northroom whose drive is a copy of the
-/// sample files: a page typed in as it is laid out and its changes taken back three steps, and
-/// a terminal's colours. Needs what `ChangeTests` needs.
+/// sample files: a page typed in as it is laid out and its changes taken back three steps, a
+/// file with a view of its own shown as its source, a table's cell changed three times and
+/// taken back three times, and a terminal's colours. Needs what `ChangeTests` needs.
 final class NativeViewsTests: XCTestCase {
     @MainActor
     func testFilesAreShownAndTypedInAsOnTheComputer() throws {
@@ -723,6 +724,8 @@ final class NativeViewsTests: XCTestCase {
         app.buttons["Files"].tap()
 
         typeInAPage(app)
+        showSources(app)
+        takeBackThreeChanges(app)
         terminalColours(app)
     }
 
@@ -751,6 +754,55 @@ final class NativeViewsTests: XCTestCase {
             sleep(2)
         }
         keep("page 4 three steps back")
+        back(2, in: app)
+    }
+
+    @MainActor
+    private func showSources(_ app: XCUIApplication) {
+        show(["Spreadsheets", "Price list.csv"], in: app)
+        XCTAssertTrue(app.staticTexts["cell 1 1"].waitForExistence(timeout: 15), "the table shows")
+        let source = app.buttons["Show Source"]
+        XCTAssertTrue(source.waitForExistence(timeout: 10), "delimited text has a source")
+        source.tap()
+        XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 15), "its source is typed in")
+        sleep(1)
+        keep("source 1 delimited text")
+        app.buttons["Hide Source"].tap()
+        XCTAssertTrue(app.staticTexts["cell 1 1"].waitForExistence(timeout: 15), "the table again")
+        back(2, in: app)
+        show(["Pictures", "Logo.svg"], in: app)
+        XCTAssertTrue(app.buttons["Show Source"].waitForExistence(timeout: 15), "an SVG has a source")
+        app.buttons["Show Source"].tap()
+        XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 15))
+        sleep(1)
+        keep("source 2 svg")
+        back(2, in: app)
+    }
+
+    @MainActor
+    private func takeBackThreeChanges(_ app: XCUIApplication) {
+        show(["Spreadsheets", "Price list.csv"], in: app)
+        let cell = app.staticTexts["cell 1 1"]
+        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        for name in ["Dawn Tide", "Noon Tide", "Dusk Tide"] {
+            cell.tap()
+            let value = app.buttons["field 1"]
+            XCTAssertTrue(value.waitForExistence(timeout: 10), "the row opens whole")
+            value.tap()
+            let field = app.textFields["type over"]
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            type(name, over: field, in: app)
+            XCTAssertTrue(wait(for: cell, toSay: name), "the cell says \(name)")
+        }
+        keep("undo 1 three changes")
+        for name in ["Noon Tide", "Dawn Tide", "Morning Tide"] {
+            app.buttons["Undo"].tap()
+            XCTAssertTrue(wait(for: cell, toSay: name), "taken back to \(name)")
+        }
+        keep("undo 2 three steps back")
+        app.buttons["Redo"].tap()
+        XCTAssertTrue(wait(for: cell, toSay: "Dawn Tide"), "made again")
+        keep("undo 3 one made again")
         back(2, in: app)
     }
 
@@ -791,6 +843,21 @@ final class NativeViewsTests: XCTestCase {
     }
 
     @MainActor
+    private func type(_ text: String, over field: XCUIElement, in app: XCUIApplication) {
+        let held = (field.value as? String) ?? ""
+        field.tap()
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count + 2))
+        app.typeText(text + "\n")
+    }
+
+    @MainActor
+    private func wait(for element: XCUIElement, toSay text: String) -> Bool {
+        let says = NSPredicate(format: "label == %@", text)
+        return XCTWaiter().wait(for: [expectation(for: says, evaluatedWith: element)], timeout: 15)
+            == .completed
+    }
+
+    @MainActor
     private func keep(_ name: String) {
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         picture.name = name
@@ -798,3 +865,4 @@ final class NativeViewsTests: XCTestCase {
         add(picture)
     }
 }
+

@@ -79,7 +79,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"set-field","file":"<id>","page":0,"field":2,"text":"…"}` | Fill in a field of a PDF's form that a `marks` listed: `text` for a text field, or `"checked":true` or `false` for a check box. |
 | `{"type":"held","file":"<id>"}` | Ask for the text a file holds though it is not text. Answered with `held`. |
 | `{"type":"set-held","file":"<id>","text":"…"}` | Make the file hold `text` in that text's place, the rest of the file as it was. |
-| `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn. |
+| `{"type":"turn","file":"<id>","clockwise":true}` | Turn a picture or a film a quarter turn: to the right, or to the left when `clockwise` is false. |
 | `{"type":"notify","token":"<hex>","sandbox":false,"key":"<64 hex>"}` | Send this device notices while it is not connected (see Notices). With no `token`, send none. Answered with `notifying`. Only for a computer whose `can` lists `notify`. |
 | `{"type":"history","session":"<id>","count":40}` | Ask what was said in a session (see What was said in a session): its newest `count` parts (at most 100), or with `"before":<part>` the ones just before that part, or with `"from":<part>` the ones from that part on. With `"agent":"<id>"`, the log of an agent the session's agent started, which is kept no more (ADR-0026): always answered with a `no-history` that names the same `agent`. Otherwise answered with `history` or `no-history`. Only for a computer whose `can` lists `history`. |
 | `{"type":"live","file":"<id>"}` | Run an HTML file a `list` gave as a live page whose web view is on the device (see Live pages). Answered with `live`, or `no-live` when it is no HTML file of the drive. Only for a computer whose `can` lists `live`. |
@@ -89,6 +89,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"blocks","file":"<id>","revision":3}` | Ask for a page (Markdown) as blocks to type in where they are laid out (see Typing in a page). With `revision`, the revision the device has: the blocks are left out when the page is as it was then. Answered with `blocks` or `no-blocks`. This and the two below are only for a computer whose `can` lists `blocks`. |
 | `{"type":"edit-blocks","file":"<id>","batch":4,"steps":[…]}` | Batch `batch` of the steps typed in the page, numbered by the device from 1. Answered with `blocks`. |
 | `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
+| `{"type":"source","file":"<id>"}` | Ask whether a file is text with a view of its own, to show as its source (see Changing a file). Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -130,6 +131,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"live-changed","live":"<live>","reload":true}`                                                                                     | Something the live page read changed: with `reload` a file of its folder, so the page loads again; otherwise a database it asked, so the device runs the page's `told`.                                                                                                                                                                                |
 | `{"type":"blocks","file":"<id>","revision":4,"title":"…","titled":true,"blocks":[…],"batch":4,"landing":{…},"undo":true,"redo":false}`      | The page as blocks at `revision` (see Typing in a page): absent when it is as it was at the revision the device has. `batch` and `landing` come after an `edit-blocks`.                                                                                                                                                                                |
 | `{"type":"no-blocks","file":"<id>"}`                                                                                                        | The file is no page of the drive that may be typed in, or could not be read as one.                                                                                                                                                                                                                                                                    |
+| `{"type":"source","file":"<id>","size":1204,"changed":1766188800000}`                                                                       | The file is text with a view of its own, shown as its source on the device as on the computer; it is this size, written then, for the `was` of a `write`.                                                                                                                                                                                              |
+| `{"type":"no-source","file":"<id>"}`                                                                                                        | The file has no source to show apart from its view: it is shown as its text anyway, or is not text.                                                                                                                                                                                                                                                    |
 
 A session:
 
@@ -320,9 +323,19 @@ back: a device sets what was there before.
   a Matroska film says of itself, as labelled lines; a binary model's JSON, header or name;
   and the words of a Keynote, Pages or Numbers document, a line a paragraph. A device sends
   the whole text back with its change.
-- A quarter turn of a picture or a film (`turn`).
+- A quarter turn of a picture or a film (`turn`), either way.
 - Any other text file is read with `read` and written whole with `write`, with `was` so a
   newer version on the computer is not written over.
+- A file that is text with a view of its own (an HTML page, an SVG, delimited text, a 3D model
+  written as text, contacts and events) is shown as its source as the computer's View ▸ Show
+  Source shows it: the computer says which files are (`source`, answered with the file's `size`
+  and `changed` for the `was` of a `write`), and the device reads and writes the text as any
+  text file's. A file shown as its text anyway, a page and a file that is not text are
+  answered with `no-source`.
+
+Northroom's phone takes back as many of the changes it made as the person asks, the last first,
+and makes them again, each by setting what was there or what it made; a change the file no
+longer takes, because it was changed since, is let go.
 
 ## Typing in a page
 

@@ -1,3 +1,4 @@
+import Combine
 import PhoneLink
 import SwiftUI
 
@@ -53,10 +54,13 @@ struct TypeOverBar: View {
     }
 }
 
-/// What a file's toolbar offers to change it: take the last change back, turn a picture or a
-/// film, and the text the file holds about itself.
+/// What a file's toolbar offers to change it: take changes back and make them again, turn a
+/// picture or a film either way, show a file that is text as its source, and the text the file
+/// holds about itself.
 struct ChangeButtons: ToolbarContent {
     let item: Item
+    /// Whether the file shows as its source, as View ▸ Show Source shows it on the computer.
+    @Binding var asSource: Bool
     @Environment(Phone.self) private var phone
 
     private var turns: Bool {
@@ -73,13 +77,38 @@ struct ChangeButtons: ToolbarContent {
                 }
                 .accessibilityLabel("Undo")
             }
-            if turns {
+            if phone.canMakeAgain(in: item.id) {
                 Button {
-                    phone.turn(item.id)
+                    phone.makeAgain(in: item.id)
+                } label: {
+                    Image(systemName: "arrow.uturn.forward")
+                }
+                .accessibilityLabel("Redo")
+            }
+            if turns {
+                // A touch turns right, as it did; held, it offers either way, as the computer's
+                // View menu does.
+                Menu {
+                    Button("Rotate Left", systemImage: "rotate.left") {
+                        phone.turn(item.id, clockwise: false)
+                    }
+                    Button("Rotate Right", systemImage: "rotate.right") { phone.turn(item.id) }
                 } label: {
                     Image(systemName: "rotate.right")
+                } primaryAction: {
+                    phone.turn(item.id)
                 }
                 .accessibilityLabel("Rotate")
+            }
+            if phone.sources[item.id] != nil {
+                Button {
+                    asSource.toggle()
+                    if !asSource { phone.showAgain(item.id) }
+                } label: {
+                    Image(systemName: "chevron.left.forwardslash.chevron.right")
+                        .symbolVariant(asSource ? .circle.fill : .none)
+                }
+                .accessibilityLabel(asSource ? "Hide Source" : "Show Source")
             }
             if case .text(let text, let labelled) = phone.held[item.id] {
                 Button {
@@ -207,16 +236,19 @@ struct TextFile: View {
                     Button(typingIn ? "Done" : "Edit") { typingIn.toggle() }
                 }
             }
+            if phone.canWrite, !isPage || typingIn {
+                ToolbarItemGroup(placement: .primaryAction) { TypingHistory() }
+            }
         }
         .task {
             guard kept == nil else { return }
             text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             kept = text
         }
-        // Written once the typing has stopped for a moment.
+        // Written a second after the typing stops, as the computer's own views save.
         .task(id: text) {
             guard kept != nil, text != kept else { return }
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .seconds(1))
             if !Task.isCancelled { save() }
         }
         .onDisappear { save() }
@@ -248,4 +280,38 @@ struct TextFile: View {
         case .saving, .saved, nil: EmptyView()
         }
     }
+}
+
+/// Undo and redo for words typed in a text view, as many steps as the system's text view keeps,
+/// each step saved as any typing is.
+private struct TypingHistory: View {
+    @Environment(\.undoManager) private var undoManager
+    /// Counts changes to what can be undone, so the buttons are drawn again.
+    @State private var steps = 0
+
+    var body: some View {
+        let _ = steps
+        Button {
+            undoManager?.undo()
+        } label: {
+            Image(systemName: "arrow.uturn.backward")
+        }
+        .accessibilityLabel("Undo")
+        .disabled(undoManager?.canUndo != true)
+        Button {
+            undoManager?.redo()
+        } label: {
+            Image(systemName: "arrow.uturn.forward")
+        }
+        .accessibilityLabel("Redo")
+        .disabled(undoManager?.canRedo != true)
+        // Only what changes the steps: a checkpoint comes at every turn of the run loop, and
+        // drawing again on it would draw again for ever.
+        .onReceive(TypingHistory.changes) { _ in steps += 1 }
+    }
+
+    /// What tells that the steps to undo or redo changed.
+    private static let changes = Publishers.MergeMany(
+        [.NSUndoManagerDidCloseUndoGroup, .NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange]
+            .map { NotificationCenter.default.publisher(for: $0) })
 }

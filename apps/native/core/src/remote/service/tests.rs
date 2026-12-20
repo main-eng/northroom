@@ -107,6 +107,13 @@ impl Desk for FakeDesk {
         self.page_files.borrow().get(file).cloned()
     }
 
+    fn source(&self, file: &str) -> Option<Stamp> {
+        (file == "logo").then_some(Stamp {
+            size: 120,
+            changed: 1_700_000_000_000,
+        })
+    }
+
     fn write_page(&self, file: &str, text: &str) -> bool {
         let path = self.page_files.borrow().get(file).cloned();
         self.done.borrow_mut().push(format!("write page {file}"));
@@ -1069,7 +1076,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","compose"]}"#)
     );
 }
 
@@ -1666,3 +1673,20 @@ fn a_page_is_typed_in_as_blocks_and_a_batch_sent_again_on_a_new_link_is_made_onc
         .is_empty());
 }
 
+#[test]
+fn a_file_with_a_view_of_its_own_is_said_to_have_a_source_and_as_it_is_now() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let told = |out: Vec<Out>| match out.as_slice() {
+        [Out::Tell(1, tell)] => String::from_utf8(tell.encoded()).unwrap(),
+        other => panic!("expected one message: {other:?}"),
+    };
+    assert_eq!(
+        told(fixture.ask(1, r#"{"type":"source","file":"logo"}"#)),
+        r#"{"type":"source","file":"logo","size":120,"changed":1700000000000}"#
+    );
+    assert_eq!(
+        told(fixture.ask(1, r#"{"type":"source","file":"notes"}"#)),
+        r#"{"type":"no-source","file":"notes"}"#
+    );
+}

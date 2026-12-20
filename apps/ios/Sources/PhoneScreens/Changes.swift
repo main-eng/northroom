@@ -23,26 +23,22 @@ public struct Typing: Equatable, Sendable {
     public var sending = false
 }
 
-/// A change a file took here, kept to take it back.
+/// A change a file took here, kept to take it back and to make it again, as many steps back
+/// as were made, as the computer's views undo and redo.
 public enum Made: Equatable, Sendable {
     case typed(Typing.Target, before: String, after: String)
     case ticked(page: Int, field: Int, before: Bool)
     case turned(clockwise: Bool)
-    /// The last change, taken back: there is nothing to take back after it. `turned` when it
-    /// was a turn.
-    case takenBack(turned: Bool)
 
     /// Whether the change moved what a picture or a film shows, so its file is brought again.
     var turns: Bool {
-        switch self {
-        case .turned, .takenBack(turned: true): true
-        default: false
-        }
+        if case .turned = self { true } else { false }
     }
+}
 
-    var isTakenBack: Bool {
-        if case .takenBack = self { true } else { false }
-    }
+/// Which way a change on its way goes: made, taken back, or made again after it was taken back.
+enum Way {
+    case making, takingBack, makingAgain
 }
 
 /// The text a file holds though it is not text.
@@ -109,7 +105,7 @@ extension Phone {
         typed.sending = true
         typed.refused = nil
         typing = typed
-        pending[typed.file] = .typed(typed.target, before: before, after: text)
+        pending[typed.file] = (.typed(typed.target, before: before, after: text), .making)
         let file = typed.file
         send(Phone.ask(typed.target, in: file, saying: text)) { [weak self] why in
             // Without a link, `resumeChanges` lets it go once there is one, to be sent again.
@@ -134,33 +130,62 @@ extension Phone {
     /// Ticks or clears a check box of a PDF's form.
     public func tick(_ field: FormField, on page: Int, of file: String) {
         guard canChange, pending[file] == nil, let checked = field.checked else { return }
-        pending[file] = .ticked(page: page, field: field.field, before: checked)
-        send(.setField(file: file, page: page, field: field.field, text: nil, checked: !checked))
+        let made = Made.ticked(page: page, field: field.field, before: checked)
+        pending[file] = (made, .making)
+        send(Phone.ask(made, in: file, back: false))
     }
 
-    /// Turns a picture or a film a quarter turn clockwise.
-    public func turn(_ file: String) {
+    /// Turns a picture or a film a quarter turn, clockwise (Rotate Right) or not (Rotate Left).
+    public func turn(_ file: String, clockwise: Bool = true) {
         guard canChange, pending[file] == nil else { return }
-        pending[file] = .turned(clockwise: true)
-        send(.turn(file: file, clockwise: true))
+        pending[file] = (.turned(clockwise: clockwise), .making)
+        send(.turn(file: file, clockwise: clockwise))
     }
 
-    /// Takes back the last change `file` took here.
+    /// Takes back the last change `file` took here that is not taken back yet.
     public func takeBack(in file: String) {
-        guard pending[file] == nil, let last = lastChange[file] else { return }
-        switch last {
-        case .typed(let target, let before, _): send(Phone.ask(target, in: file, saying: before))
+        guard pending[file] == nil, let last = madeHere[file]?.popLast() else { return }
+        pending[file] = (last, .takingBack)
+        send(Phone.ask(last, in: file, back: true))
+    }
+
+    /// Makes again the last change taken back in `file`.
+    public func makeAgain(in file: String) {
+        guard pending[file] == nil, let last = takenBack[file]?.popLast() else { return }
+        pending[file] = (last, .makingAgain)
+        send(Phone.ask(last, in: file, back: false))
+    }
+
+    /// What asks the computer to make `made` again, or with `back` to take it back: by setting
+    /// what was there, as there is no message to undo.
+    private static func ask(_ made: Made, in file: String, back: Bool) -> Ask {
+        switch made {
+        case .typed(let target, let before, let after):
+            Phone.ask(target, in: file, saying: back ? before : after)
         case .ticked(let page, let field, let before):
-            send(.setField(file: file, page: page, field: field, text: nil, checked: before))
-        case .turned(let clockwise): send(.turn(file: file, clockwise: !clockwise))
-        case .takenBack: return
+            .setField(
+                file: file, page: page, field: field, text: nil, checked: back ? before : !before)
+        case .turned(let clockwise): .turn(file: file, clockwise: back != clockwise)
         }
-        pending[file] = .takenBack(turned: last.turns)
     }
 
     /// Whether `file` took a change here that can be taken back.
     public func canTakeBack(in file: String) -> Bool {
-        lastChange[file].map { !$0.isTakenBack } ?? false
+        !(madeHere[file] ?? []).isEmpty
+    }
+
+    /// Whether a change taken back in `file` can be made again.
+    public func canMakeAgain(in file: String) -> Bool {
+        !(takenBack[file] ?? []).isEmpty
+    }
+
+    /// Whether the computer says which files show as their source.
+    public var showsSources: Bool { can.contains("source") }
+
+    /// Asks whether `file` is text with a view of its own. `sources` gains the answer.
+    public func askSource(of file: String) {
+        guard showsSources else { return }
+        send(.source(file: file))
     }
 
     /// Asks for the text `file` holds though it is not text. `held` gains the answer.
@@ -173,7 +198,9 @@ extension Phone {
     public func discardChanges(of file: String) {
         if typing?.file == file { typing = nil }
         held[file] = nil
-        lastChange[file] = nil
+        sources[file] = nil
+        madeHere[file] = nil
+        takenBack[file] = nil
         pending[file] = nil
         fetched[file] = nil
         // A save on its way is let finish, with what was typed after it.
@@ -286,13 +313,23 @@ extension Phone {
     }
 
     private func changed(_ file: String) {
-        let made = pending.removeValue(forKey: file)
-        if let made { lastChange[file] = made }
+        let change = pending.removeValue(forKey: file)
+        if let (made, way) = change {
+            switch way {
+            case .making:
+                madeHere[file, default: []].append(made)
+                takenBack[file] = nil
+            case .takingBack: takenBack[file, default: []].append(made)
+            case .makingAgain: madeHere[file, default: []].append(made)
+            }
+        }
         if typing?.file == file { typing = nil }
-        refresh(file, turned: made?.turns ?? false)
+        refresh(file, turned: change?.made.turns ?? false)
     }
 
     private func unchanged(_ file: String, why: String) {
+        // A change taken back or made again that the file no longer takes is let go: the file
+        // is not as it left it.
         pending[file] = nil
         if var typed = typing, typed.file == file, typed.sending {
             typed.sending = false
@@ -301,6 +338,12 @@ extension Phone {
         } else {
             notice = Phone.words(for: why)
         }
+    }
+
+    /// Asks again for everything shown of `file`, which changed where this device shows it in
+    /// another way (its source).
+    public func showAgain(_ file: String) {
+        refresh(file, turned: false)
     }
 
     /// Asks again for everything shown of `file`, which has changed. A file shown from this

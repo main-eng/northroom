@@ -280,6 +280,11 @@ pub enum Ask {
     },
     /// The device left the page `file`.
     CloseBlocks { file: String },
+    /// Whether `file` is text with a view of its own (an HTML page, an SVG, delimited text, a
+    /// 3D model written as text, contacts and events), which the device may show as its source,
+    /// read with `read` and written with `write`, as View ▸ Show Source does on the computer.
+    /// Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`.
+    Source { file: String },
 }
 
 /// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
@@ -353,7 +358,7 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "compose",
+    "live", "resolve", "answer", "blocks", "source", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -817,6 +822,16 @@ pub enum Tell {
     },
     /// `file` is no page of the drive that may be typed in.
     NoBlocks { file: String },
+    /// `file` is text with a view of its own, shown as its source on the device as on the
+    /// computer: it is this size, written at this time, for the `was` of the device's `write`.
+    Source {
+        file: String,
+        size: u64,
+        changed: u64,
+    },
+    /// `file` has no source to show apart from its view: it is shown as its text anyway, or is
+    /// not text.
+    NoSource { file: String },
 }
 
 impl Tell {

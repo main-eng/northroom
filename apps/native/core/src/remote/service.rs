@@ -148,6 +148,11 @@ pub trait Desk {
     fn write_page(&self, _file: &str, _text: &str) -> bool {
         false
     }
+    /// How `file` is now, when it is text with a view of its own that a device may show as its
+    /// source (`remote::change::shows_source`); `None` for any other file.
+    fn source(&self, _file: &str) -> Option<Stamp> {
+        None
+    }
 }
 
 /// The pages of a desk, as a device types in them (`remote::blocks`).
@@ -551,6 +556,14 @@ fn answer_change(ask: Ask, desk: &dyn Desk) -> Option<Tell> {
             }
         }
         Ask::SetHeld { file, text } => changed(file, Some(Change::Held { text }), desk),
+        Ask::Source { file } => match desk.source(&file) {
+            Some(stamp) => Tell::Source {
+                file,
+                size: stamp.size,
+                changed: stamp.changed,
+            },
+            None => Tell::NoSource { file },
+        },
         Ask::Turn { file, clockwise } => changed(file, Some(Change::Turn { clockwise }), desk),
         // Every other ask is answered where it is matched (`Service::answer`).
         _ => return None,

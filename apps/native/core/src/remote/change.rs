@@ -329,6 +329,28 @@ fn with_field(path: &Path, page: usize, field: usize, value: &Value) -> Result<M
         .ok_or(Why::Value)
 }
 
+/// Whether the file at `path` is shown by a view of its own rather than as its text: an HTML
+/// page, a picture drawn from text (SVG), delimited text, a 3D model written as text, contacts
+/// and events, and every file that is not text. View ▸ Show Source shows such a file another way
+/// (`ffi::opened_as_text`); a file shown as its text has no other way to be shown.
+pub fn has_own_view(path: &Path) -> bool {
+    use crate::workspace::{read_file, text_form, FileRead, TextForm};
+    let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
+        return false;
+    };
+    let plain = matches!(read_file(path), FileRead::Text(_))
+        && text_form(&name) != TextForm::Table
+        && crate::deck::Kind::of_name(&name).is_none();
+    !plain
+}
+
+/// Whether the file at `path` is text with a view of its own, which a device shows as its
+/// source as the computer does by View ▸ Show Source: read with `read` and written whole with
+/// `write`. What a file that is not text holds as text is `held_text`'s.
+pub fn shows_source(path: &Path) -> bool {
+    has_own_view(path) && crate::workspace::read_raw_text(path).is_some()
+}
+
 /// The text the file at `path` holds that is typed in though the file is not text (a sound's
 /// tags, a font's names, a film's title, a model's notes, an Apple document's words:
 /// `ffi::HoldsText`), and whether it is labelled lines, a fact of the file a line.
@@ -454,6 +476,27 @@ mod tests {
         assert_eq!(held_text(&path), None);
         assert_eq!(fields(&path, 0, 1.0), []);
         assert!(!holds_runs(&path));
+    }
+
+    #[test]
+    fn text_with_a_view_of_its_own_shows_its_source_and_text_shown_as_text_has_none() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        for name in ["Page.html", "Logo.svg", "Prices.csv", "People.vcf"] {
+            assert!(shows_source(&file(name, b"text")), "{name} has a source");
+        }
+        for (name, bytes) in [
+            ("notes.txt", b"text".as_slice()),
+            ("Plan.md", b"# Plan"),
+            ("main.rs", b"fn main() {}"),
+            ("photo.png", b"\x89PNG\0\0"),
+        ] {
+            assert!(!shows_source(&file(name, bytes)), "{name} has none");
+        }
     }
 
     #[test]
