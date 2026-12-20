@@ -1286,11 +1286,15 @@ mod tests {
             .spawn()
             .expect("sleep");
         let group = i32::try_from(sleeping.id()).expect("a process id");
-        shared.works_in(Some(group), shell);
-        let named = shared.program.relock().name().map(str::to_owned);
+        // The process can be visible before its command line is. Look again as the
+        // terminal does while the program starts.
+        let named = waits_for(|| {
+            shared.works_in(Some(group), shell);
+            shared.program.relock().name() == Some("sleep")
+        });
         sleeping.kill().expect("stopped");
         sleeping.wait().expect("ended");
-        assert_eq!(named.as_deref(), Some("sleep"));
+        assert!(named, "the foreground program was never named sleep");
         assert_eq!(
             shared.folders.relock().last(),
             Some(&here),
