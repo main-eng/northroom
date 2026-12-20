@@ -1441,6 +1441,10 @@ static ARRIVALS: std::sync::Mutex<Arrivals> = std::sync::Mutex::new(Arrivals::ne
 pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
     // SAFETY: the caller passes a NUL-terminated string.
     let path = PathBuf::from(unsafe { text_of(path) });
+    // A skin sent to the person is put on, not opened as a folder (ADR-0027).
+    if let Some(refusal) = crate::app_ffi::open_skin(&path) {
+        return lend(refusal);
+    }
     if app().columns.relock().is_none() {
         *WAITING_PATH.relock() = Some(path);
         return lend(String::new());

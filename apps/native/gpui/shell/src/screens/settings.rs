@@ -176,6 +176,31 @@ impl Settings {
         .detach();
     }
 
+    /// Does what a press on the skins' tiles asks: puts a skin on, makes one of a picture, or
+    /// shares one.
+    fn skins_picked(
+        &mut self,
+        picked: &skins::Picked,
+        ids: &[String],
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match picked {
+            skins::Picked::Skin(index) => {
+                if let Some(id) = ids.get(*index) {
+                    self.act(action, id, true, window, cx);
+                }
+            }
+            skins::Picked::FromPicture => self.skin_from_picture(window, cx),
+            skins::Picked::Share(index, at) => {
+                if let Some(id) = ids.get(*index) {
+                    share_skin(id, *at, window);
+                }
+            }
+        }
+    }
+
     /// Builds the view for `control`, wired to the core, and returns its size.
     fn build(
         &mut self,
@@ -286,13 +311,8 @@ impl Settings {
                 self.events.push(cx.subscribe_in(
                     &skins,
                     window,
-                    move |settings, _, picked: &skins::Picked, window, cx| match picked {
-                        skins::Picked::Skin(index) => {
-                            if let Some(id) = ids.get(*index) {
-                                settings.act(&action, id, true, window, cx);
-                            }
-                        }
-                        skins::Picked::FromPicture => settings.skin_from_picture(window, cx),
+                    move |settings, _, picked: &skins::Picked, window, cx| {
+                        settings.skins_picked(picked, &ids, &action, window, cx)
                     },
                 ));
                 (View::Skins(skins), size)
@@ -592,4 +612,20 @@ impl Render for Settings {
             )
             .children(self.picker.clone())
     }
+}
+
+/// Opens the share sheet for the skin `id`'s folder, which the system sends as one file, pointing
+/// at `at`; nothing for a preset, which has no folder.
+fn share_skin(id: &str, at: gpui::Point<Pixels>, window: &Window) {
+    let named = kit::core::c(id);
+    // SAFETY: a NUL-terminated id.
+    let folder = kit::core::text(&unsafe { kit::nr::nr_skin_folder(named.as_ptr()) });
+    if folder.is_empty() {
+        return;
+    }
+    let anchor = gpui::Bounds {
+        origin: at,
+        size: gpui::size(gpui::px(1.0), gpui::px(1.0)),
+    };
+    crate::effects::share(&[std::path::PathBuf::from(folder)], anchor, window);
 }

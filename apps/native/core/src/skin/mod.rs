@@ -486,6 +486,85 @@ pub fn read(path: &Path) -> Option<Skin> {
     })
 }
 
+/// A skin sent to the person is copied in up to this many bytes, files and folders deep: the
+/// shipped ones are a few hundred kilobytes, their faces most of it.
+const INSTALL_MOST_BYTES: u64 = 64 * 1024 * 1024;
+const INSTALL_MOST_FILES: usize = 2_000;
+const INSTALL_MOST_DEPTH: usize = 6;
+
+/// Installs the skin folder at `path`, one sent to the person and opened, in `skins` under a free
+/// name (`Castle.nrskin`, `Castle 2.nrskin`), and returns its id. Only plain files and folders
+/// are copied: a link is left behind, never followed, and a skin past the limits is refused, so a
+/// stranger's skin can neither reach outside itself nor fill the disk.
+pub fn install(skins: &Path, path: &Path) -> std::io::Result<String> {
+    let found = std::fs::symlink_metadata(path)?;
+    if !found.is_dir() || path.extension().is_none_or(|ending| ending != EXTENSION) {
+        return Err(std::io::Error::other("not a skin folder"));
+    }
+    let mut files = Vec::new();
+    gather(path, Path::new(""), 0, &mut files)?;
+    let bytes: u64 = files.iter().map(|(_, length)| length).sum();
+    if files.len() > INSTALL_MOST_FILES || bytes > INSTALL_MOST_BYTES {
+        return Err(std::io::Error::other(
+            "the skin is larger than a skin may be",
+        ));
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(str::trim)
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or("Skin");
+    std::fs::create_dir_all(skins)?;
+    let target = (1..)
+        .map(|count| match count {
+            1 => skins.join(format!("{stem}.{EXTENSION}")),
+            _ => skins.join(format!("{stem} {count}.{EXTENSION}")),
+        })
+        .find(|candidate| !candidate.exists())
+        .expect("a free name");
+    // Copied beside the skins and moved into place, so a skin half copied never lists.
+    let beside = skins.join(format!(".{stem}.installing"));
+    let _ = std::fs::remove_dir_all(&beside);
+    for (inner, _) in &files {
+        let to = beside.join(inner);
+        std::fs::create_dir_all(to.parent().unwrap_or(&beside))?;
+        std::fs::copy(path.join(inner), to)?;
+    }
+    std::fs::create_dir_all(&beside)?;
+    std::fs::rename(&beside, &target)?;
+    Ok(target
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default())
+}
+
+/// The plain files under `folder` (at `inner` from the skin's top, `depth` folders down), each
+/// with its length. A link or anything else is skipped; a skin too deep is refused.
+fn gather(
+    folder: &Path,
+    inner: &Path,
+    depth: usize,
+    files: &mut Vec<(PathBuf, u64)>,
+) -> std::io::Result<()> {
+    if depth > INSTALL_MOST_DEPTH || files.len() > INSTALL_MOST_FILES {
+        return Err(std::io::Error::other(
+            "the skin is deeper than a skin may be",
+        ));
+    }
+    for entry in std::fs::read_dir(folder.join(inner))? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let at = inner.join(entry.file_name());
+        if kind.is_dir() {
+            gather(folder, &at, depth + 1, files)?;
+        } else if kind.is_file() {
+            files.push((at, entry.metadata()?.len()));
+        }
+    }
+    Ok(())
+}
+
 /// Gives the person's skin in `folder` the style of the shipped skin `style` (`Described::style`),
 /// or none, by writing its `skin.json` again with every other key as it was.
 pub fn set_style(folder: &Path, style: Option<&str>) -> std::io::Result<()> {
@@ -843,6 +922,33 @@ mod tests {
             !kept.contains("style") && kept.contains("shell.svg"),
             "{kept}"
         );
+    }
+
+    #[test]
+    fn a_skin_sent_to_the_person_is_copied_in_beside_any_of_its_name_without_its_links() {
+        let folder = tempfile::tempdir().expect("folder");
+        let sent = write_skin(folder.path(), "Castle.nrskin", r#"{ "name": "Castle" }"#);
+        std::fs::create_dir_all(sent.join("marks")).expect("marks");
+        std::fs::write(sent.join("marks/idle.svg"), "<svg/>").expect("mark");
+        let skins = folder.path().join(FOLDER);
+        assert_eq!(install(&skins, &sent).expect("installed"), "Castle.nrskin");
+        assert_eq!(install(&skins, &sent).expect("again"), "Castle 2.nrskin");
+        let installed = read(&skins.join("Castle.nrskin")).expect("a skin");
+        assert_eq!(installed.name, "Castle");
+        assert!(skins.join("Castle.nrskin/marks/idle.svg").exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", sent.join("hosts.svg")).expect("link");
+            let id = install(&skins, &sent).expect("again");
+            assert!(
+                !skins.join(id).join("hosts.svg").exists(),
+                "a link is left behind"
+            );
+        }
+        let not_a_skin = folder.path().join("Castle");
+        std::fs::create_dir_all(&not_a_skin).expect("folder");
+        assert!(install(&skins, &not_a_skin).is_err());
+        assert!(!skins.join(".Castle.installing").exists());
     }
 
     #[test]

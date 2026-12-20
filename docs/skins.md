@@ -161,6 +161,12 @@ window, and once for any number told together. Any file the system plays (M4A, W
 keep each under a second and a half, and quiet at its start. The person turns them off in
 Settings ▸ Appearance ▸ Sounds. Only a Mac plays them yet.
 
+## Sharing
+
+A skin's folder is one file to Finder, AirDrop and Mail. Press its tile in Settings ▸ Appearance
+with the secondary button (Control-click) to open the share sheet. Whoever receives it
+double-clicks it: Northroom copies it into their skins folder and puts it on.
+
 ## What is refused
 
 So a skin from anyone stays safe and quick, a file is left out, and Northroom's own used in its

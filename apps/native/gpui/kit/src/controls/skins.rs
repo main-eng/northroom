@@ -39,6 +39,8 @@ fn face() -> Face {
 pub enum Picked {
     Skin(usize),
     FromPicture,
+    /// A skin's tile was pressed with the secondary button, at a window point: share it.
+    Share(usize, gpui::Point<gpui::Pixels>),
 }
 
 #[derive(Clone)]
@@ -242,6 +244,16 @@ impl Render for Skins {
                             cx.emit(Picked::Skin(index));
                         }
                         _ => {}
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|skins, event: &MouseDownEvent, _, cx| {
+                    if let Some(index) = skins.index(event.position)
+                        && index < skins.tiles.len()
+                    {
+                        cx.emit(Picked::Share(index, event.position));
                     }
                 }),
             )

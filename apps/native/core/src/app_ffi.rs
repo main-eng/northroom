@@ -367,6 +367,54 @@ pub unsafe extern "C" fn nr_skin_frame(name: *const c_char) -> crate::ffi::NrTex
     )
 }
 
+/// The folder of the skin `id`, for the shell to share it; empty for a preset or none.
+///
+/// # Safety
+/// `id` is NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn nr_skin_folder(id: *const c_char) -> crate::ffi::NrText {
+    // SAFETY: the caller passes a NUL-terminated string.
+    let id = unsafe { text_of(id) };
+    let folder = crate::ffi::with_appearance(|settings| {
+        let skins = settings.skins_folder()?;
+        crate::skin::list(Some(&skins), "en")
+            .into_iter()
+            .find(|skin| skin.id == id)?
+            .folder
+    });
+    crate::ffi::lend(
+        folder
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
+}
+
+/// A skin folder another program asked the app to open (a double click on a `.nrskin` sent to
+/// the person): installed in the skins folder and put on. `None` for a path that is no skin, which
+/// opens as any other; else what refused it, empty when it was put on.
+pub(crate) fn open_skin(path: &std::path::Path) -> Option<String> {
+    if path.extension()? != crate::skin::EXTENSION || !path.is_dir() {
+        return None;
+    }
+    let mut refusal = String::new();
+    crate::ffi::change_appearance(|settings| {
+        let Some(skins) = settings.skins_folder() else {
+            return false;
+        };
+        // One already among the person's skins is put on as it is.
+        let installed = match path.parent() == Some(skins.as_path()) {
+            true => path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            false => crate::skin::install(&skins, path)
+                .map_err(|error| refusal = error.to_string())
+                .ok(),
+        };
+        installed.is_some_and(|id| settings.choose_skin(&id))
+    });
+    Some(refusal)
+}
+
 /// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).
 /// Returns whether it did, in which case every view redraws.
 ///
