@@ -21,8 +21,9 @@
 //!   app's lists, marks and notifications need nothing new.
 //! - **The app orders** (`order`) by writing a JSON object a line to the terminal: what the
 //!   person said, which of the agent's choices they picked, an option they changed, or to stop.
-//! - **The app says what the conversation starts with** in the bridge's arguments (`SETS`):
-//!   options of the agent's, set before anything is said in a conversation the bridge opens.
+//! - **The app says what the conversation starts with** in the bridge's arguments: options of
+//!   the agent's (`SETS`), set before anything is said in a conversation the bridge opens, and
+//!   folders besides the session's that the agent works in too (`ADDS`), named as it opens.
 //!
 //! Only macOS and Linux have a bridge. On Windows this crate holds only the two sides' words.
 
@@ -53,3 +54,6 @@ pub const RESUMES: &str = "--resumes";
 /// The argument before an option of the agent's that its conversation starts with, as the
 /// option's id, `=` and the value it is set to (`--sets mode=plan`); once for each option.
 pub const SETS: &str = "--sets";
+/// The argument before a folder the agent works in besides the session's, by its whole path
+/// (`--adds /Users/me/notes`); once for each folder.
+pub const ADDS: &str = "--adds";

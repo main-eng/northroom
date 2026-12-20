@@ -739,7 +739,7 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     // A known agent asked for by its plain command, or with flags that only choose what its
     // conversation has options for, is run by the app's bridge (ADR-0021).
     let asked = app().run_at_start.relock().remove(id);
-    let asked = asked.map(|command| crate::sessions::bridge::through(&command));
+    let asked = asked.map(|command| crate::sessions::bridge::through(&command, &directory));
     let first = resume.or(asked).map(|command| command.trim().to_owned());
     let by_shell = runs_first(HOST_SHELL, &shell);
     let launch = build_launch(&directory, &environment, &shell, &session);

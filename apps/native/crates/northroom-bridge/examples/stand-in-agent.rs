@@ -26,6 +26,8 @@
 //! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one.
 //! `mermaid` has it say a flowchart and a sequence diagram in Mermaid, the flowchart written a
 //! piece every half second as an agent writes one, then a diagram that cannot be drawn.
+//! Opened with folders besides the session's (`additionalDirectories`), it says which after
+//! each thing it says back.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
@@ -47,6 +49,8 @@ struct Agent {
     signed_out: bool,
     /// How many conversations it has opened anew: each is named by its number.
     opened: u64,
+    /// The folders the conversation open now works in besides the session's.
+    folders: Vec<String>,
     /// The turn `steer` began, which runs on its own thread.
     long: Arc<Mutex<Long>>,
 }
@@ -114,6 +118,7 @@ fn main() {
         waits: None,
         signed_out: std::env::var_os(SIGNS_IN).is_some(),
         opened: 0,
+        folders: Vec::new(),
         long: Arc::default(),
     };
     for line in std::io::stdin().lock().lines() {
@@ -348,6 +353,7 @@ impl Agent {
             Some("session/new") if self.signed_out => say(&json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32000, "message": "Authentication required" } })),
             Some("session/new") => {
+                self.folders = folders(params);
                 self.opened += 1;
                 let session = format!("stand-in-{}", self.opened);
                 answer(
@@ -359,6 +365,7 @@ impl Agent {
             Some("session/list") => answer(&id, earlier()),
             Some("session/close") => answer(&id, json!({})),
             Some("session/load") => {
+                self.folders = folders(params);
                 update(json!({ "sessionUpdate": "user_message_chunk",
                     "content": { "type": "text", "text": "What was said before?" } }));
                 words("Said before.");
@@ -506,6 +513,9 @@ impl Agent {
                 " ({pictures} pictures, {links} links, {} model, {} effort)",
                 self.model, self.effort
             ));
+            if !self.folders.is_empty() {
+                words(&format!(" I also work in {}.", self.folders.join(" and ")));
+            }
             answer(&id, json!({ "stopReason": "end_turn" }));
         }
     }
@@ -872,6 +882,15 @@ fn questions() -> Value {
     } })
 }
 
+/// The folders a conversation opened with `params` works in besides the session's.
+fn folders(params: &Value) -> Vec<String> {
+    let named = params["additionalDirectories"].as_array();
+    let named = named.into_iter().flatten();
+    named
+        .filter_map(|folder| folder.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn hello(signs_in: bool) -> Value {
     let ways = if signs_in {
         json!([{ "id": "stand-in.example", "name": "Stand-in",
@@ -882,7 +901,7 @@ fn hello(signs_in: bool) -> Value {
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
-            "sessionCapabilities": { "list": {}, "close": {} } },
+            "sessionCapabilities": { "list": {}, "close": {}, "additionalDirectories": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
         "authMethods": ways,
         "_meta": { "steering": { "supported": true } },
@@ -900,13 +919,13 @@ fn earlier() -> Value {
     ] })
 }
 
+/// What it takes by name: two commands, and two skills named as Codex's adapter names one, with
+/// the mark Codex's own program calls a skill by.
 fn commands() -> Value {
     json!({ "sessionUpdate": "available_commands_update", "availableCommands": [
         { "name": "review", "description": "Review the changes" },
         { "name": "plan", "description": "Plan the work", "input": { "hint": "what to plan" } },
-    ] })
-}
-/// What it takes by name: two commands, and two skills named as Codex's adapter names one, with
-/// the mark Codex's own program calls a skill by.
         { "name": "$tidy-notes", "description": "Tidy the notes in a folder" },
         { "name": "$release-notes", "description": "Write the notes for a release" },
+    ] })
+}

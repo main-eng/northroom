@@ -38,7 +38,7 @@ fn words(text: &str) -> Vec<Value> {
 
 /// A conversation opened anew with an agent that takes pictures.
 fn open() -> Client {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "promptCapabilities": { "image": true },
     } });
@@ -52,7 +52,7 @@ fn open() -> Client {
 
 #[test]
 fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
-    let (client, first) = Client::begin("/work", None, Vec::new());
+    let (client, first) = Client::begin("/work", None, StartsWith::default());
     let hello = sent(&first);
     assert_eq!(hello["method"], "initialize");
     assert_eq!(hello["params"]["protocolVersion"], 1);
@@ -106,7 +106,7 @@ fn what_is_said_is_given_to_the_agent_and_its_turn_reported() {
 
 #[test]
 fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     // Said while the agent still starts: kept in the log now, given once it is open.
     let outs = client.say(words("First"));
     assert!(matches!(outs.as_slice(), [Out::Keep(_)]));
@@ -135,7 +135,7 @@ fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
 /// A conversation opened anew with an agent that takes what is said in the middle of its turn,
 /// as Claude's and Codex's adapters say they do, with a turn begun.
 fn open_steering() -> (Client, Value) {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {},
         "_meta": { "steering": { "supported": true } } });
     let new = client.heard(&answer(sent(&first), can));
@@ -413,7 +413,8 @@ fn what_the_bridge_does_not_offer_is_refused() {
 #[test]
 fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
     let taken_up = |can: Value| {
-        let (mut client, first) = Client::begin("/work", Some("theirs".to_owned()), Vec::new());
+        let (mut client, first) =
+            Client::begin("/work", Some("theirs".to_owned()), StartsWith::default());
         let outs = client.heard(&answer(sent(&first), json!({ "agentCapabilities": can })));
         (client, outs)
     };
@@ -465,7 +466,7 @@ fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_pr
         json!({"sessionId":""}),
         json!({"sessionId":"  "}),
     ] {
-        let (mut client, first) = Client::begin("/work", None, Vec::new());
+        let (mut client, first) = Client::begin("/work", None, StartsWith::default());
         let new = client.heard(&answer(sent(&first), json!({})));
         let outs = client.heard(&answer(sent(&new), missing.clone()));
         assert!(matches!(outs.as_slice(), [Out::Note(_)]));
@@ -488,7 +489,7 @@ fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_pr
 
 #[test]
 fn a_conversation_that_can_t_be_opened_has_failed() {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     let new = client.heard(&answer(sent(&first), json!({})));
     let outs = client.heard(&refuse(sent(&new), -32000, "Authentication required"));
     assert_eq!(
@@ -570,7 +571,7 @@ fn a_request_for_leave_the_agent_takes_back_is_no_longer_asked() {
 /// A conversation opened anew with an agent that lists its earlier conversations and says
 /// one again when it is taken up, and the request for the list.
 fn open_with_earlier() -> (Client, Value) {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "loadSession": true,
         "sessionCapabilities": { "list": {}, "resume": {} },
@@ -678,7 +679,7 @@ fn a_cleared_conversation_is_a_new_one_in_place_of_the_one_open() {
 
 #[test]
 fn the_conversation_left_is_closed_by_an_agent_that_closes_one() {
-    let (mut client, first) = Client::begin("/work", None, Vec::new());
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": {
         "sessionCapabilities": { "close": {} },
     } });
@@ -723,7 +724,8 @@ fn a_conversation_that_can_t_be_cleared_is_still_the_one_open() {
 /// A conversation begun with an agent that has these ways of signing in, as far as its
 /// first try to open, which the agent refuses for want of a sign-in.
 fn not_signed_in(ways: Value, resumes: Option<&str>) -> (Client, Vec<Out>) {
-    let (mut client, first) = Client::begin("/work", resumes.map(str::to_owned), Vec::new());
+    let (mut client, first) =
+        Client::begin("/work", resumes.map(str::to_owned), StartsWith::default());
     let can = json!({ "protocolVersion": 1, "authMethods": ways,
         "agentCapabilities": { "loadSession": true } });
     let open = client.heard(&answer(sent(&first), can));
@@ -790,7 +792,8 @@ fn picking_among_several_ways_of_signing_in_is_left_to_the_person() {
 
 #[test]
 fn a_conversation_refused_for_another_reason_is_not_a_sign_in() {
-    let (mut client, first) = Client::begin("/work", Some("earlier".to_owned()), Vec::new());
+    let (mut client, first) =
+        Client::begin("/work", Some("earlier".to_owned()), StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true },
         "authMethods": [{ "id": "grok.com", "name": "Grok" }] });
     let load = client.heard(&answer(sent(&first), can));
@@ -972,7 +975,8 @@ fn agents_at_work_in_a_conversation_cleared_are_stopped_and_hold_the_session_no_
 
 #[test]
 fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
-    let (mut client, first) = Client::begin("/work", Some("before".to_owned()), Vec::new());
+    let (mut client, first) =
+        Client::begin("/work", Some("before".to_owned()), StartsWith::default());
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
     let load = client.heard(&answer(sent(&first), can));
     assert_eq!(sent(&load)["method"], "session/load");
@@ -987,6 +991,10 @@ fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
 fn begin_with_options() -> (Client, Vec<Out>) {
     let set = |option: &str, value: &str| (option.to_owned(), value.to_owned());
     let starts_with = vec![set("mode", "plan"), set("model", "smart")];
+    let starts_with = StartsWith {
+        sets: starts_with,
+        adds: Vec::new(),
+    };
     let (mut client, first) = Client::begin("/work", None, starts_with);
     let new = client.heard(&answer(sent(&first), json!({})));
     (client, new)
@@ -1043,8 +1051,11 @@ fn an_option_the_agent_refuses_to_start_with_fails_the_conversation() {
 
 #[test]
 fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
-    let (mut client, first) =
-        Client::begin("/work", None, vec![("mode".to_owned(), "plan".to_owned())]);
+    let starts_with = StartsWith {
+        sets: vec![("mode".to_owned(), "plan".to_owned())],
+        adds: Vec::new(),
+    };
+    let (mut client, first) = Client::begin("/work", None, starts_with);
     let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } });
     let new = client.heard(&answer(sent(&first), can));
     let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
@@ -1091,4 +1102,64 @@ fn a_conversation_cleared_or_taken_up_starts_with_the_same_options() {
         mode["params"],
         json!({ "sessionId": "earlier", "configId": "mode", "value": "plan" })
     );
+}
+
+/// A conversation that starts with two folders added, with an agent that says what `can`.
+fn begin_with_folders(can: Value) -> (Client, Vec<Out>) {
+    let starts_with = StartsWith {
+        sets: Vec::new(),
+        adds: vec!["/Users/me/My notes".to_owned(), "/b".to_owned()],
+    };
+    let (mut client, first) = Client::begin("/work", None, starts_with);
+    let outs = client.heard(&answer(sent(&first), can));
+    (client, outs)
+}
+
+#[test]
+fn every_conversation_is_opened_in_the_folders_added_to_it() {
+    let can = json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true,
+        "sessionCapabilities": { "additionalDirectories": {} } } });
+    let (mut client, new) = begin_with_folders(can);
+    let new = sent(&new);
+    assert_eq!(new["method"], "session/new");
+    let folders = json!(["/Users/me/My notes", "/b"]);
+    assert_eq!(
+        new["params"],
+        json!({ "cwd": "/work", "mcpServers": [], "additionalDirectories": folders })
+    );
+    client.heard(&answer(new, json!({ "sessionId": "theirs" })));
+    // An earlier one taken up, and a new one begun in its place, are opened in them too.
+    let outs = client.told(&Order::Earlier("old".to_owned()));
+    let [Out::Note(_), Out::Send(load)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(load["params"]["sessionId"], "old");
+    assert_eq!(load["params"]["additionalDirectories"], folders);
+    client.heard(&answer(load, json!({})));
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(fresh)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(fresh["params"]["additionalDirectories"], folders);
+
+    // With none added, an agent is told of none.
+    let (mut plain, first) = Client::begin("/work", None, StartsWith::default());
+    let new = plain.heard(&answer(sent(&first), json!({})));
+    assert_eq!(
+        sent(&new)["params"],
+        json!({ "cwd": "/work", "mcpServers": [] })
+    );
+}
+
+#[test]
+fn an_agent_that_works_in_one_folder_only_opens_no_conversation_with_one_added() {
+    let (client, outs) = begin_with_folders(json!({ "protocolVersion": 1 }));
+    assert_eq!(
+        outs,
+        [Out::Note(json!({ "error": {
+            "text": "The agent can't start with a folder added: it works in one folder only.",
+            "code": null,
+        } }))]
+    );
+    assert!(client.failed());
 }

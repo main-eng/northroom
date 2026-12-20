@@ -1,7 +1,7 @@
 //! The bridge as it runs: it starts the agent, then passes on what the agent says and what
 //! the app orders, one thing at a time, until either is gone.
 
-use crate::client::{Client, Out};
+use crate::client::{Client, Out, StartsWith};
 use crate::log::{self, Log};
 use crate::order::Order;
 use crate::registry::Listed;
@@ -19,9 +19,9 @@ pub struct Asked {
     /// The folder it keeps its files in.
     pub keeps_in: PathBuf,
     pub what: What,
-    /// The agent's options the conversation starts with, each by its id and the value it is
-    /// set to, in the order asked.
-    pub sets: Vec<(String, String)>,
+    /// What the conversation starts with: the agent's options that are set, and the folders
+    /// besides the session's that the agent works in.
+    pub starts_with: StartsWith,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,9 +34,11 @@ pub enum What {
 
 /// What `arguments` ask for: `<agent> --keeps-in <folder>` for a new conversation with an
 /// agent, `--resumes <id> --keeps-in <folder>` for one taken up again, each with a
-/// `--sets <option>=<value>` for every option of the agent's it starts with. `None` when they
-/// ask for neither, or for an option to be set without saying which or to what: a conversation
-/// that could not start as asked does not start as something else.
+/// `--sets <option>=<value>` for every option of the agent's it starts with and an
+/// `--adds <folder>` for every folder the agent works in besides the session's. `None` when
+/// they ask for neither, for an option to be set without saying which or to what, or for a
+/// folder not named by its whole path: a conversation that could not start as asked does not
+/// start as something else.
 pub fn asked(arguments: &[String]) -> Option<Asked> {
     let after = |flag: &str| {
         let at = arguments.iter().position(|argument| argument == flag)?;
@@ -55,20 +57,41 @@ pub fn asked(arguments: &[String]) -> Option<Asked> {
     Some(Asked {
         keeps_in,
         what,
-        sets: sets(arguments)?,
+        starts_with: StartsWith {
+            sets: sets(arguments)?,
+            adds: adds(arguments)?,
+        },
     })
+}
+
+/// What follows each `flag` in `arguments`; `None` in the place of one nothing follows.
+fn each_after<'a>(
+    arguments: &'a [String],
+    flag: &'a str,
+) -> impl Iterator<Item = Option<&'a String>> {
+    let said = arguments.iter().enumerate();
+    said.filter(move |(_, argument)| *argument == flag)
+        .map(|(at, _)| arguments.get(at + 1))
+}
+
+/// The folders `arguments` have the agent work in besides the session's: what follows each
+/// `--adds`. `None` when one is not a whole path, from the root: the agent is told folders by
+/// nothing else, and the bridge does not guess what a part of one was meant from.
+fn adds(arguments: &[String]) -> Option<Vec<String>> {
+    each_after(arguments, crate::ADDS)
+        .map(|folder| {
+            folder
+                .filter(|folder| Path::new(folder).is_absolute())
+                .cloned()
+        })
+        .collect()
 }
 
 /// The options `arguments` have the conversation start with: what follows each `--sets`, as
 /// an option's id and its value either side of the first `=`. `None` when one names no option
 /// or no value.
 fn sets(arguments: &[String]) -> Option<Vec<(String, String)>> {
-    let named = arguments
-        .iter()
-        .enumerate()
-        .filter(|(_, argument)| *argument == crate::SETS)
-        .map(|(at, _)| arguments.get(at + 1));
-    named
+    each_after(arguments, crate::SETS)
         .map(|set| {
             let (option, value) = set?.split_once('=')?;
             (!option.is_empty() && !value.is_empty()).then(|| (option.to_owned(), value.to_owned()))
@@ -198,7 +221,11 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     });
 
     let folder = conversation.folder.to_string_lossy().into_owned();
-    let (client, first) = Client::begin(&folder, conversation.theirs.take(), asked.sets.clone());
+    let (client, first) = Client::begin(
+        &folder,
+        conversation.theirs.take(),
+        asked.starts_with.clone(),
+    );
     let mut passing = Passing {
         client,
         log: &mut conversation.log,
@@ -365,7 +392,7 @@ mod tests {
         let begin = asked(&arguments(&["claude-acp", "--keeps-in", "/keeps"])).expect("begin");
         assert_eq!(begin.keeps_in, PathBuf::from("/keeps"));
         assert_eq!(begin.what, What::Begin("claude-acp".to_owned()));
-        assert_eq!(begin.sets, []);
+        assert_eq!(begin.starts_with, StartsWith::default());
         let resume = asked(&arguments(&["--resumes", "3f2a", "--keeps-in", "/keeps"]));
         assert_eq!(
             resume.expect("resume").what,
@@ -388,7 +415,10 @@ mod tests {
         let with = |more: &[&str]| asked(&arguments(&[&begin[..], more].concat()));
         let both = with(&["--sets", "mode=plan", "--sets", "model=a=b"]).expect("both");
         // In the order asked, and a value keeps an `=` of its own.
-        assert_eq!(both.sets, [set("mode", "plan"), set("model", "a=b")]);
+        assert_eq!(
+            both.starts_with.sets,
+            [set("mode", "plan"), set("model", "a=b")]
+        );
         assert_eq!(both.what, What::Begin("claude-acp".to_owned()));
         // One taken up again starts with them too.
         let resume = [
@@ -401,13 +431,43 @@ mod tests {
         ];
         let resume = asked(&arguments(&resume)).expect("resume");
         assert_eq!(resume.what, What::Resume("3f2a".to_owned()));
-        assert_eq!(resume.sets, [set("mode", "plan")]);
+        assert_eq!(resume.starts_with.sets, [set("mode", "plan")]);
         // An option that is not named, or is set to nothing, starts no conversation.
         for wrong in [
             &["--sets"][..],
             &["--sets", "mode"],
             &["--sets", "=plan"],
             &["--sets", "mode="],
+        ] {
+            assert_eq!(with(wrong), None, "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn the_arguments_say_which_folders_the_agent_works_in_besides_the_session_s() {
+        let begin = ["codex-acp", "--keeps-in", "/keeps"];
+        let with = |more: &[&str]| asked(&arguments(&[&begin[..], more].concat()));
+        let two = with(&[
+            "--adds",
+            "/Users/me/My notes",
+            "--sets",
+            "mode=plan",
+            "--adds",
+            "/b",
+        ]);
+        let two = two.expect("two folders");
+        // In the order asked, beside the options, a space in a name and all.
+        assert_eq!(two.starts_with.adds, ["/Users/me/My notes", "/b"]);
+        assert_eq!(two.starts_with.sets.len(), 1);
+        // One taken up again works in them too.
+        let resume = ["--resumes", "3f2a", "--keeps-in", "/keeps", "--adds", "/b"];
+        let resume = asked(&arguments(&resume)).expect("resume");
+        assert_eq!(resume.starts_with.adds, ["/b"]);
+        // A folder not named, or not by its whole path, starts no conversation.
+        for wrong in [
+            &["--adds"][..],
+            &["--adds", "notes"],
+            &["--adds", "~/notes"],
         ] {
             assert_eq!(with(wrong), None, "{wrong:?}");
         }

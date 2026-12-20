@@ -43,6 +43,8 @@ const QUESTIONS: &str = "elicitation/create";
 /// agent says it takes it (`InitializeResponse._meta`).
 const STEER: &str = "_session/steering";
 const STEERS_AT: &str = "/_meta/steering/supported";
+/// Where the agent says it works in folders besides the one a conversation is opened in.
+const ADDS_AT: &str = "/agentCapabilities/sessionCapabilities/additionalDirectories";
 /// What the agent answers a request to steer with when it took what was said: into the turn in
 /// flight, or as a turn it began itself.
 const STEER_TAKEN: [&str; 2] = ["injected", "startedNewTurn"];
@@ -108,15 +110,26 @@ enum Asked {
     Other,
 }
 
+/// What a conversation starts with (`crate::SETS`, `crate::ADDS`): to the agent each one the
+/// bridge opens is new, so each is opened with all of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartsWith {
+    /// The agent's options that are set, each by its id and the value it is set to, in the
+    /// order asked.
+    pub sets: Vec<(String, String)>,
+    /// The folders the agent works in besides the session's, each by its whole path.
+    pub adds: Vec<String>,
+}
+
 /// One conversation with an agent, as far as it has gone.
 pub struct Client {
     /// The folder the agent works in.
     folder: String,
     /// The agent's id for a conversation to take up again, until it has, or could not.
     resumes: Option<String>,
-    /// The agent's options a conversation starts with, each by its id and its value: set as
-    /// each conversation opens, since to the agent each is a new one.
-    starts_with: Vec<(String, String)>,
+    /// What a conversation starts with: its options are set as each conversation opens, and
+    /// each is opened in its folders, since to the agent each is a new one.
+    starts_with: StartsWith,
     /// Those of them asked for and not yet answered, by the request's number. Nothing is said
     /// to the agent until all are: a turn must not begin in another mode than the one asked.
     starting: BTreeMap<u64, (String, String)>,
@@ -165,12 +178,11 @@ pub struct Client {
 
 impl Client {
     /// A conversation in `folder`, begun with what to do first; `resumes` is the agent's id
-    /// for the one to take up again, and `starts_with` the agent's options it starts with,
-    /// each by its id and its value.
+    /// for the one to take up again, and `starts_with` what it starts with.
     pub fn begin(
         folder: &str,
         resumes: Option<String>,
-        starts_with: Vec<(String, String)>,
+        starts_with: StartsWith,
     ) -> (Self, Vec<Out>) {
         let mut client = Self {
             folder: folder.to_owned(),
@@ -350,6 +362,9 @@ impl Client {
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
         self.closes = has("/agentCapabilities/sessionCapabilities/close");
         self.steers = has(STEERS_AT);
+        if !self.starts_with.adds.is_empty() && !has(ADDS_AT) {
+            return self.fail(&takes_no_folders());
+        }
         self.takes_up = [
             ("/agentCapabilities/loadSession", "session/load"),
             (
@@ -368,8 +383,18 @@ impl Client {
         vec![self.open(way)]
     }
 
-    fn open(&mut self, way: Asked) -> Out {
+    /// What every conversation is opened with: the folder the agent works in, no servers of
+    /// the app's, and the folders it works in besides, for an agent told of any.
+    fn opening(&self) -> Value {
         let mut params = json!({ "cwd": self.folder, "mcpServers": [] });
+        if !self.starts_with.adds.is_empty() {
+            params["additionalDirectories"] = json!(self.starts_with.adds);
+        }
+        params
+    }
+
+    fn open(&mut self, way: Asked) -> Out {
+        let mut params = self.opening();
         let method = match way {
             Asked::Resume => "session/resume",
             Asked::Load => "session/load",
@@ -410,7 +435,7 @@ impl Client {
     /// the person says waits until the agent has answered them all (`next_turn`).
     fn start_with(&mut self) -> Vec<Out> {
         let mut outs = Vec::new();
-        for (option, value) in self.starts_with.clone() {
+        for (option, value) in self.starts_with.sets.clone() {
             let params = json!({
                 "sessionId": self.session,
                 "configId": option,
@@ -721,7 +746,8 @@ impl Client {
         let mut outs = self.leave_agents();
         self.before = self.session.take();
         self.resumes = Some(session.to_owned());
-        let params = json!({ "sessionId": session, "cwd": self.folder, "mcpServers": [] });
+        let mut params = self.opening();
+        params["sessionId"] = json!(session);
         outs.push(Out::Note(json!({ "earlier": { "session": session } })));
         outs.push(Out::Send(self.request(Asked::Earlier, method, params)));
         outs
@@ -776,7 +802,7 @@ impl Client {
         };
         let mut outs = self.leave_agents();
         self.before = self.session.take();
-        let params = json!({ "cwd": self.folder, "mcpServers": [] });
+        let params = self.opening();
         outs.push(Out::Note(json!({ "fresh": true })));
         outs.push(Out::Send(self.request(Asked::Fresh, "session/new", params)));
         outs
@@ -975,6 +1001,13 @@ fn failure(error: &Value) -> Out {
         "text": text,
         "code": error.get("code"),
     } }))
+}
+
+/// What is said when folders were to be added for an agent that takes none: no conversation
+/// opens, as the agent's own program does not start with a flag it does not take. Going on
+/// would be a conversation that cannot see what the person said it should.
+fn takes_no_folders() -> Value {
+    json!({ "message": "The agent can't start with a folder added: it works in one folder only." })
 }
 
 /// The error that says the agent refused, with `error`, to start with the option `set`: what
