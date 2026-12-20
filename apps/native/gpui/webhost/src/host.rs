@@ -4,7 +4,7 @@
 //! shown as pictures and receives forwarded input (`Input`).
 
 #[cfg(target_os = "macos")]
-pub use crate::mac::{HtmlPage, Said, decode, png};
+pub use crate::mac::{HtmlPage, SEAL_PROBE, Said, Shown, TabEvent, WebTab, decode, png};
 
 #[cfg(not(target_os = "macos"))]
 pub use crate::elsewhere::{Button, HtmlPage, Input, Modifiers, Said, decode, png};

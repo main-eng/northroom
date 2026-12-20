@@ -331,18 +331,7 @@ fn press_key(key: NrKey, characters: &str, held: Modifiers, window: &mut Window,
 /// drawn since focus moved.
 #[cfg(target_os = "macos")]
 fn page_has_keys(window: &Window, cx: &App) -> bool {
-    let hosting = workspace(window)
-        .read(cx)
-        .opened
-        .as_ref()
-        .is_some_and(|opened| {
-            matches!(opened.kind, NrOpenedViewKind::Html)
-                && opened
-                    .screen
-                    .keys(cx)
-                    .is_some_and(|keys| keys.is_focused(window))
-        });
-    hosting && kit::platform::hosted_has_keys(window)
+    workspace(window).read(cx).page_has_keys(window, cx) && kit::platform::hosted_has_keys(window)
 }
 
 fn key(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {

@@ -486,7 +486,7 @@ pub fn web_view(
 /// Turns off rubber-band scrolling to match every other scroller in the app. The switch is
 /// private WebKit API (`_setRubberBandingEnabled:`, `_WKRectEdgeNone`); without it the view keeps
 /// its rubber band.
-fn hold_at_ends(web_view: &WKWebView) {
+pub(super) fn hold_at_ends(web_view: &WKWebView) {
     let set = objc2::sel!(_setRubberBandingEnabled:);
     // SAFETY: plain WebKit calls on the main thread; the switch takes an `NSUInteger` edge mask,
     // here none.
@@ -496,6 +496,28 @@ fn hold_at_ends(web_view: &WKWebView) {
             let _: () = msg_send![web_view, _setRubberBandingEnabled: 0_usize];
         }
     }
+}
+
+/// A picture of the visible part of `web_view`, for a check that captures the window. WebKit
+/// composites apart from GPUI, so it is asked only then, never on a normal draw.
+pub fn snapshot(web_view: &WKWebView) -> Promise<Option<crate::Picture>> {
+    use objc2_app_kit::NSImage;
+    let (resolver, result) = promise();
+    let once = Once::new(resolver);
+    let finished = RcBlock::new(move |image: *mut NSImage, _: *mut NSError| {
+        // SAFETY: WebKit lends the image for this callback, or passes nil on failure. No
+        // proposed rectangle, graphics context or hints are needed.
+        let pixels = unsafe {
+            image.as_ref().and_then(|image| {
+                image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+            })
+        };
+        once.resolve(pixels.and_then(|image| super::pixels::picture_of(&image)));
+    });
+    // SAFETY: called on the main thread. WebKit copies the block and calls it on the main
+    // thread with the visible portion of the view.
+    unsafe { web_view.takeSnapshotWithConfiguration_completionHandler(None, &finished) };
+    result
 }
 
 pub fn load(web_view: &WKWebView, url: &NSURL) {
@@ -596,6 +618,25 @@ pub fn evaluate(web_view: &WKWebView, script: &str) -> Promise<Said> {
     unsafe {
         web_view.evaluateJavaScript_completionHandler(&NSString::from_str(script), Some(&block))
     };
+    answer
+}
+
+/// Runs `body`, the body of an async function, in the page's own world (where its scripts run,
+/// unlike `first_paint`'s), and resolves with what it returns once its promise settles.
+pub fn evaluate_async(web_view: &WKWebView, body: &str) -> Promise<Said> {
+    let (resolver, answer) = promise();
+    let block = answered(resolver);
+    // SAFETY: WebKit copies the block and runs the script in the page's world.
+    unsafe {
+        let world = objc2_web_kit::WKContentWorld::pageWorld(main_thread());
+        web_view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(body),
+            None,
+            None,
+            &world,
+            Some(&block),
+        );
+    }
     answer
 }
 

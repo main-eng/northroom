@@ -200,6 +200,9 @@ impl Workspace {
         if let Some(opened) = &self.opened {
             opened.screen.reload(window, cx);
         }
+        // The web views of pages no tab shows any more go (ADR-0028).
+        #[cfg(target_os = "macos")]
+        screens::web::keep_only(&northroom_core::web::ffi::web_ids());
         self.bar.update(cx, |bar, cx| bar.reload(window, cx));
         cx.notify();
         true
@@ -494,16 +497,24 @@ impl Workspace {
         }
     }
 
-    /// Whether the open file is a live page whose screen has GPUI focus, so its web view may
-    /// hold AppKit focus.
-    fn page_has_keys(&self, window: &Window, cx: &App) -> bool {
-        self.opened.as_ref().is_some_and(|opened| {
-            matches!(opened.kind, NrOpenedViewKind::Html)
-                && opened
+    /// Whether the open file is a live page or a web page whose screen has GPUI focus on the
+    /// page itself, so its web view may hold AppKit focus.
+    pub fn page_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.opened
+            .as_ref()
+            .is_some_and(|opened| match opened.kind {
+                NrOpenedViewKind::Html => opened
                     .screen
                     .keys(cx)
-                    .is_some_and(|keys| keys.is_focused(window))
-        })
+                    .is_some_and(|keys| keys.is_focused(window)),
+                #[cfg(target_os = "macos")]
+                NrOpenedViewKind::Web => opened
+                    .screen
+                    .view()
+                    .downcast::<screens::web::Web>()
+                    .is_ok_and(|web| web.read(cx).page_has_keys(window)),
+                _ => false,
+            })
     }
 
     /// Logs the first frame once, for window-time and checks.

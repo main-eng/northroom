@@ -37,7 +37,11 @@ pub fn shows(kind: EntryKind, read: Option<&FileRead>) -> Shows {
         EntryKind::File if read.is_some_and(FileRead::shows_system_thumbnail) => {
             Shows::SystemPicture
         }
-        EntryKind::File | EntryKind::Folder | EntryKind::Page | EntryKind::Terminal => Shows::Glyph,
+        EntryKind::File
+        | EntryKind::Folder
+        | EntryKind::Page
+        | EntryKind::Terminal
+        | EntryKind::Web => Shows::Glyph,
     }
 }
 

@@ -31,6 +31,8 @@ pub mod table;
 pub mod terminal;
 pub mod terminals;
 pub mod title_bar;
+#[cfg(target_os = "macos")]
+pub mod web;
 
 use crate::script::probe::Probe;
 use crate::workspace::Workspace;
@@ -218,6 +220,14 @@ pub fn opened(
             cx.new(|cx| details::Details::new(window, cx)),
             "DetailsView",
         ),
+        // A web page (ADR-0028); the core shows one only where web tabs are, on a Mac.
+        #[cfg(target_os = "macos")]
+        NrOpenedViewKind::Web => {
+            let opened = northroom_core::web::ffi::web_opened()?;
+            made(cx.new(|cx| web::Web::new(opened, window, cx)), "WebView")
+        }
+        #[cfg(not(target_os = "macos"))]
+        NrOpenedViewKind::Web => return None,
     })
 }
 

@@ -143,6 +143,8 @@ fn table() -> Table {
     crate::screens::preview::register(&mut table);
     crate::screens::page::register(&mut table);
     crate::screens::terminal::register(&mut table);
+    #[cfg(target_os = "macos")]
+    crate::screens::web::register(&mut table);
     table
 }
 
@@ -248,18 +250,51 @@ const HOSTED_PICTURE_WAIT: Duration = Duration::from_secs(2);
 /// Longest a snapshot waits for the core to draw the pictures of the open deck.
 const DECK_PICTURE_WAIT: Duration = Duration::from_secs(5);
 
+/// The web view a check's picture of the window takes the pixels of: a live page's or a web
+/// page's.
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+#[derive(Clone)]
+enum Hosted {
+    Html(std::rc::Rc<webhost::HtmlPage>),
+    Web(webhost::WebTab),
+}
+
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+impl Hosted {
+    /// The web view the window shows, and where.
+    fn shown(window: &Window, cx: &App) -> Option<(Self, gpui::Bounds<Pixels>)> {
+        if let Some((page, frame)) = crate::screens::html::viewport(window, cx) {
+            return Some((Self::Html(page), frame));
+        }
+        crate::screens::web::viewport(window, cx).map(|(page, frame)| (Self::Web(page), frame))
+    }
+
+    fn snapshot(&self) -> webhost::run::Promise<Option<webhost::Picture>> {
+        match self {
+            Self::Html(page) => page.snapshot(),
+            Self::Web(page) => page.snapshot(),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Html(one), Self::Html(other)) => std::rc::Rc::ptr_eq(one, other),
+            (Self::Web(one), Self::Web(other)) => one.same(other),
+            _ => false,
+        }
+    }
+}
+
 /// Capture the web view just before drawing the frame. A hidden or stalled
 /// page must never hold the script open indefinitely.
 #[cfg(all(target_os = "macos", feature = "pictures"))]
 async fn web_picture(
     handle: WindowHandle<Workspace>,
     cx: &mut AsyncApp,
-) -> Option<(std::rc::Rc<webhost::HtmlPage>, kit::hosted::Picture)> {
+) -> Option<(Hosted, kit::hosted::Picture)> {
     use futures::future::{Either, select};
     let (page, _) = cx
-        .update_window(handle.into(), |_, window, cx| {
-            crate::screens::html::viewport(window, cx)
-        })
+        .update_window(handle.into(), |_, window, cx| Hosted::shown(window, cx))
         .ok()??;
     let deadline = cx.background_executor().timer(HOSTED_PICTURE_WAIT);
     let Either::Left((Some(pixels), _)) = select(page.snapshot(), deadline).await else {
@@ -332,8 +367,8 @@ async fn picture(handle: WindowHandle<Workspace>, path: &str, whole: bool, cx: &
         // The user could have switched tabs while WebKit was taking the picture.
         #[cfg(all(target_os = "macos", feature = "pictures"))]
         let web = web.and_then(|(page, picture)| {
-            let (shown, frame) = crate::screens::html::viewport(window, cx)?;
-            std::rc::Rc::ptr_eq(&page, &shown).then_some((frame, picture))
+            let (shown, frame) = Hosted::shown(window, cx)?;
+            page.same(&shown).then_some((frame, picture))
         });
         save(
             window,

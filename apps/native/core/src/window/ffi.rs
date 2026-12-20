@@ -131,6 +131,8 @@ pub enum NrOpenedViewKind {
     Details,
     /// A presentation's slides.
     Deck,
+    /// A page from the web (ADR-0028).
+    Web,
 }
 
 fn view_kind(view: Option<OpenedView>) -> NrOpenedViewKind {
@@ -144,6 +146,7 @@ fn view_kind(view: Option<OpenedView>) -> NrOpenedViewKind {
         Some(OpenedView::Model) => NrOpenedViewKind::Model,
         Some(OpenedView::Source) => NrOpenedViewKind::Source,
         Some(OpenedView::Details) => NrOpenedViewKind::Details,
+        Some(OpenedView::Web) => NrOpenedViewKind::Web,
     }
 }
 
@@ -158,6 +161,7 @@ fn view_of(kind: NrOpenedViewKind) -> Option<OpenedView> {
         NrOpenedViewKind::Model => OpenedView::Model,
         NrOpenedViewKind::Source => OpenedView::Source,
         NrOpenedViewKind::Details => OpenedView::Details,
+        NrOpenedViewKind::Web => OpenedView::Web,
     })
 }
 
@@ -209,6 +213,7 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
             crate::deck::ffi::opened_deck().is_some() || crate::deck::ffi::opened_locked().is_some()
         }
         OpenedView::Model => !owned(nr_opened_model_path()).is_empty(),
+        OpenedView::Web => crate::web::ffi::opened_location().is_some(),
         OpenedView::Source => {
             matches!(text_form(), Some(TextForm::Source | TextForm::Prose))
         }

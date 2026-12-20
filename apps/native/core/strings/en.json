@@ -172,6 +172,7 @@
   "menu_delete_row": "Delete row",
   "menu_duplicate": "Duplicate",
   "menu_edit": "Edit",
+  "menu_find_in_page": "Find…",
   "menu_end_session": "End Session",
   "menu_end_sessions": "End {count} Sessions",
   "menu_forward": "Forward",
@@ -193,7 +194,9 @@
   "menu_northroom_help": "Northroom Help",
   "menu_open": "Open",
   "menu_open_diagnostic_logs": "Open Diagnostic Logs",
+  "menu_open_in_browser": "Open in Default Browser",
   "menu_open_in_new_tab": "Open in New Tab",
+  "menu_open_location": "Open Location…",
   "menu_open_northroom": "Open Northroom",
   "menu_paste": "Paste",
   "menu_paste_and_match_style": "Paste and Match Style",
@@ -225,6 +228,8 @@
   "menu_view": "View",
   "menu_window": "Window",
   "menu_zoom": "Zoom",
+  "menu_zoom_in": "Zoom In",
+  "menu_zoom_out": "Zoom Out",
   "onboarding_choose": "Choose Folder",
   "onboarding_choose_refused": "Couldn’t open the workspace folder.",
   "onboarding_description": "Choose the folder your work is in.",
@@ -371,5 +376,9 @@
   "update_restart": "Restart and Install",
   "update_unsupported": "Updates require an installed Northroom release.",
   "update_up_to_date": "You're up to date",
-  "update_up_to_date_detail": "Northroom {version} is the latest version available for this device."
+  "update_up_to_date_detail": "Northroom {version} is the latest version available for this device.",
+  "web_address": "Search or enter address",
+  "web_download_failed": "The download failed",
+  "web_downloaded": "Downloaded",
+  "web_untitled": "New Tab"
 }

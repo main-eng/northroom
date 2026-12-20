@@ -104,6 +104,9 @@ pub enum EntryKind {
     /// A session (ADR-0005). No file is one: it is what a tab shows of an open session
     /// (`sessions::open`).
     Terminal,
+    /// A page from the web (ADR-0028). No file is one: it is what a web tab shows
+    /// (`columns::web`).
+    Web,
     Image,
     Video,
     Audio,

@@ -95,6 +95,7 @@ pub fn describe_kind(kind: EntryKind) -> &'static str {
         EntryKind::Folder => "Folder",
         EntryKind::Page => "Page",
         EntryKind::Terminal => "Terminal",
+        EntryKind::Web => "Web Page",
         EntryKind::Image => "Image",
         EntryKind::Video => "Video",
         EntryKind::Audio => "Audio",
@@ -203,6 +204,7 @@ pub fn file_glyph(kind: EntryKind, family: FileFamily) -> Glyph {
     match kind {
         EntryKind::Folder => Glyph::Folder,
         EntryKind::Terminal => Glyph::TerminalWindow,
+        EntryKind::Web => Glyph::Globe,
         EntryKind::Image => Glyph::Image,
         EntryKind::Video => Glyph::FilmStrip,
         EntryKind::Audio => Glyph::MusicNote,

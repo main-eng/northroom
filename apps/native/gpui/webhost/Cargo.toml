@@ -3,7 +3,7 @@ name = "webhost"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "The page host in Rust: live HTML pages and 3D models' stills in the system's web view, off the network"
+description = "The page host in Rust: live HTML pages off the network, and web tabs sealed from the drive, in the system's web view"
 
 [lib]
 name = "webhost"
@@ -24,6 +24,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
     "NSArray",
+    "NSBundle",
     "NSData",
     "NSDate",
     "NSDictionary",
@@ -36,23 +37,31 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSURL",
     "NSURLRequest",
     "NSURLResponse",
+    "NSUUID",
     "NSValue",
     "objc2-core-foundation",
 ] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "std",
+    "block2",
     "NSApplication",
+    "NSEvent",
     "NSGraphics",
     "NSGraphicsContext",
     "NSImage",
     "NSImageRep",
+    "NSOpenPanel",
+    "NSPanel",
     "NSResponder",
+    "NSSavePanel",
     "NSRunningApplication",
     "NSView",
     "NSWindow",
     "objc2-core-foundation",
     "objc2-core-graphics",
 ] }
+# A web tab's download (`WKDownload`) is sent its two messages untyped: that type's feature turns
+# on `objc2-foundation/NSProgress`, which would build GPUI's whole Apple stack again for it.
 objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
@@ -61,14 +70,21 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "WKContentRuleList",
     "WKContentRuleListStore",
     "WKContentWorld",
+    "WKDownloadDelegate",
+    "WKFindConfiguration",
+    "WKFindResult",
     "WKFrameInfo",
     "WKNavigation",
     "WKNavigationAction",
     "WKNavigationDelegate",
+    "WKNavigationResponse",
+    "WKOpenPanelParameters",
     "WKPreferences",
     "WKScriptMessage",
     "WKScriptMessageHandler",
+    "WKSecurityOrigin",
     "WKSnapshotConfiguration",
+    "WKUIDelegate",
     "WKURLSchemeHandler",
     "WKURLSchemeTask",
     "WKUserContentController",
@@ -76,6 +92,7 @@ objc2-web-kit = { version = "0.3.2", default-features = false, features = [
     "WKWebView",
     "WKWebViewConfiguration",
     "WKWebsiteDataStore",
+    "WKWindowFeatures",
 ] }
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"

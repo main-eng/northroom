@@ -56,6 +56,7 @@ pub mod transport;
 pub mod turn;
 pub mod update;
 pub mod usdc;
+pub mod web;
 pub mod window;
 pub mod workspace;
 

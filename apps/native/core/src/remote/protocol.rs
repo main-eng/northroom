@@ -586,7 +586,9 @@ fn kind_word(kind: EntryKind) -> &'static str {
         EntryKind::Image => "image",
         EntryKind::Video => "video",
         EntryKind::Audio => "audio",
-        EntryKind::File => "file",
+        // A web page is no entry of the drive, so it never reaches a device; were it to, it
+        // would read as a file.
+        EntryKind::File | EntryKind::Web => "file",
     }
 }
 

@@ -8,9 +8,16 @@
                  interprets: the same tokens, twelve times slower (a 46,128-character Rust file
                  in 0.58 s against 0.047 s).
 
-     audio-input The microphone, for dictation (ADR-0022, gpui/kit/src/microphone.rs): under
+     audio-input The microphone, for dictation (ADR-0022, gpui/kit/src/microphone.rs) and for a
+                 site in a web tab the person lets have it (ADR-0028): under
                  the hardened runtime the system gives an app without it silence, and never
                  asks the person.
+
+     camera      A site in a web tab the person lets have the camera (ADR-0028). WebKit runs
+                 capture in its own processes but the system holds the app responsible, and an
+                 app under the hardened runtime without it is given no camera and never asked
+                 for one, as audio-input's note says of the microphone. Not yet seen in the
+                 signed app: the owner's first video call in a web tab is the check.
 
      apple-events A program in one of the app's terminals that tells another app what to do:
                  Codex's computer use, a browser tool's Chrome, `open`. The system holds the
@@ -28,6 +35,8 @@
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
   <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <key>com.apple.security.device.camera</key>
   <true/>
   <key>com.apple.security.automation.apple-events</key>
   <true/>

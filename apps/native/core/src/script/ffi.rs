@@ -132,6 +132,7 @@ enum Shell {
     Look(Option<bool>),
     PageReloaded,
     HtmlProbe,
+    WebProbe,
     RightClick {
         x: f64,
         y: f64,
@@ -189,6 +190,8 @@ pub enum NrScriptKind {
     PageReloaded,
     /// Report what the open HTML page shows.
     HtmlProbe,
+    /// Report what the open web page shows and what it can reach of the app (ADR-0028).
+    WebProbe,
     /// A right click at `x`, `y`, tagged `text`, with menu screenshots saved as `name<n>.png`.
     RightClick,
     /// Rest the pointer on row `number` of the last open menu.
@@ -390,6 +393,7 @@ fn handed(shell: Shell) -> Handed {
         Shell::ThemeChanged => H::kind(NrScriptKind::ThemeChanged),
         Shell::PageReloaded => H::kind(NrScriptKind::PageReloaded),
         Shell::HtmlProbe => H::kind(NrScriptKind::HtmlProbe),
+        Shell::WebProbe => H::kind(NrScriptKind::WebProbe),
         Shell::RightClick { x, y, tag, stem } => H {
             x,
             y,
@@ -648,6 +652,11 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         }
         Step::AtNothing(words) => eprintln!("at\tno row named {words}"),
         Step::HtmlProbe => return Shell::HtmlProbe,
+        Step::WebProbe => return Shell::WebProbe,
+        Step::Web(address) => {
+            let address = crate::web::typed(&address).unwrap_or(address);
+            crate::web::ffi::web_open(&address, crate::columns::Opening::Front);
+        }
         Step::RightClick(at) => {
             let tag = format!("rightclick {} {}", at.x as i64, at.y as i64);
             let stem = menu_stem(&format!("{}-menu-", tag.replace(' ', "-"))).unwrap_or_default();

@@ -34,6 +34,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # rustls would pull in ring, which needs a Windows C toolchain.
 ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }
 
+# The web tab's seal (ADR-0028), proved with the system's own web views on the main thread, so
+# it runs as a program of its own, with no test harness.
+[[test]]
+name = "web_seal"
+harness = false
+
 # Embeds the Windows icon and version (`build.rs`). Already in GPUI's tree.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

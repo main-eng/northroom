@@ -4,7 +4,7 @@
 //! (`dialog::keys`). Returned text is borrowed UTF-8,
 //! valid until the next call here that returns the same kind of text.
 
-use crate::columns::Columns;
+use crate::columns::{Columns, WebAsk};
 use crate::dialog::keys::{Dialog, Focus};
 use crate::ffi::{text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText};
 use crate::menus::{self, BarCommand, FolderCommand, Prompt};
@@ -44,7 +44,7 @@ enum Effect {
     OpenDiagnosticLogs,
     /// Open this file in the system's own app for it.
     OpenWithSystem(PathBuf),
-    OpenAddress(&'static str),
+    OpenAddress(String),
     TogglePalette,
     ShowWindow,
     /// Redraw and show a notice explaining what went wrong.
@@ -146,7 +146,7 @@ fn hand_over(effect: Effect) -> NrMenuEffect {
             path.to_string_lossy().into_owned(),
             String::new(),
         ),
-        Effect::OpenAddress(address) => (NrEffect::OpenAddress, address.to_owned(), String::new()),
+        Effect::OpenAddress(address) => (NrEffect::OpenAddress, address, String::new()),
         Effect::TogglePalette => (NrEffect::TogglePalette, String::new(), String::new()),
         Effect::ShowWindow => (NrEffect::ShowWindow, String::new(), String::new()),
         Effect::Toast(title, detail) => (NrEffect::Toast, title.to_owned(), detail),
@@ -243,6 +243,8 @@ fn bar_state<'a>(
         shown_as_text: crate::ffi::opened_as_text(),
         text_is_details: crate::ffi::opened_names_details(),
         turns: crate::ffi::opened_turns().is_some(),
+        web: crate::web::ffi::web_showing().then(|| crate::web::ffi::web_address().is_some()),
+        locates: crate::web::ffi::web_locates(),
         language: language(),
     }
 }
@@ -318,6 +320,7 @@ fn run_bar(command: BarCommand) -> Effect {
                 Effect::Nothing
             }
         }
+        BarCommand::Reload if web_asked(WebAsk::Reload) => Effect::Changed,
         BarCommand::Reload => Effect::Refresh,
         BarCommand::ToggleHiddenFiles => {
             toggle_hidden_files();
@@ -350,9 +353,34 @@ fn run_bar(command: BarCommand) -> Effect {
         }
         BarCommand::OpenDiagnosticLogs => Effect::OpenDiagnosticLogs,
         BarCommand::OpenAcknowledgements => Effect::OpenWithSystem(crate::acknowledgements::file()),
-        BarCommand::OpenHelp => Effect::OpenAddress(menus::HELP_ADDRESS),
+        BarCommand::OpenHelp => Effect::OpenAddress(menus::HELP_ADDRESS.to_owned()),
         BarCommand::ShowWindow => Effect::ShowWindow,
         BarCommand::ShowNextSession => show_next_session(),
+        BarCommand::OpenLocation => {
+            crate::web::ffi::web_open_location();
+            Effect::Changed
+        }
+        BarCommand::FindInPage => web_effect(WebAsk::Find),
+        BarCommand::Zoom { closer: true } => web_effect(WebAsk::Closer),
+        BarCommand::Zoom { closer: false } => web_effect(WebAsk::Farther),
+        BarCommand::OpenInBrowser => {
+            crate::web::ffi::web_address().map_or(Effect::Nothing, Effect::OpenAddress)
+        }
+    }
+}
+
+/// Asks the web page the active tab shows to carry out `ask` (ADR-0028). False when the tab
+/// shows none.
+fn web_asked(ask: WebAsk) -> bool {
+    crate::web::ffi::web_ask(ask)
+}
+
+/// The effect of asking the web page the active tab shows to carry out `ask`.
+fn web_effect(ask: WebAsk) -> Effect {
+    if web_asked(ask) {
+        Effect::Changed
+    } else {
+        Effect::Nothing
     }
 }
 

@@ -129,9 +129,12 @@ cat >"$app/Contents/Info.plist" <<PLIST
   <key>NSRemovableVolumesUsageDescription</key><string>Northroom shows and organises the files in the folder you chose, and runs your terminals there.</string>
   <key>NSNetworkVolumesUsageDescription</key><string>Northroom shows and organises the files in the folder you chose, and runs your terminals there.</string>
   <!-- Dictation (ADR-0022): what the system says the first time a message box's microphone
-       is pressed. A program in one of the app's terminals that records is asked for in these
-       words too. -->
-  <key>NSMicrophoneUsageDescription</key><string>Northroom writes down what you say when you press the microphone in a message box. What you say stays on this Mac.</string>
+       is pressed. A program in one of the app's terminals that records, and a site in a web
+       tab the person lets have the microphone (ADR-0028), are asked for in these words too. -->
+  <key>NSMicrophoneUsageDescription</key><string>Northroom writes down what you say when you press the microphone in a message box, and that stays on this Mac. A website in a web tab hears you only when you allow that site.</string>
+  <!-- A site in a web tab the person lets have the camera, as a video call asks (ADR-0028):
+       WebKit asks for each site first, and the system then asks once for the app. -->
+  <key>NSCameraUsageDescription</key><string>A website in a web tab sees your camera only when you allow that site.</string>
   <!-- A program in one of the app's terminals that controls another app, such as an agent's
        computer use: what the system says when it asks, once for each app (the apple-events
        entitlement in gpui/shell/Northroom.entitlements). -->

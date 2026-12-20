@@ -88,10 +88,12 @@ pub enum Glyph {
     ArrowDown,
     /// Shows or hides the files whose names start with a dot.
     Eye,
+    /// A page from the web: a web tab's (ADR-0028).
+    Globe,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 65] = [
+    pub const ALL: [Glyph; 66] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -157,6 +159,7 @@ impl Glyph {
         Glyph::ArrowUp,
         Glyph::ArrowDown,
         Glyph::Eye,
+        Glyph::Globe,
     ];
 
     /// The name a shell knows the glyph by.
@@ -191,6 +194,7 @@ impl Glyph {
             Glyph::ArrowUp => "arrowUp",
             Glyph::ArrowDown => "arrowDown",
             Glyph::Eye => "eye",
+            Glyph::Globe => "globe",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -243,6 +247,9 @@ impl Glyph {
             Glyph::ArrowRight => r##"<path d="M5 12h14m-7-7l7 7l-7 7"/>"##,
             Glyph::ArrowUp => r##"<path d="m5 12l7-7l7 7m-7 7V5"/>"##,
             Glyph::ArrowDown => r##"<path d="M12 5v14m7-7l-7 7l-7-7"/>"##,
+            Glyph::Globe => {
+                r##"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20a14.5 14.5 0 0 0 0-20M2 12h20"/>"##
+            }
             Glyph::Eye => {
                 r##"<path d="M2.062 12.348a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 19.876 0a1 1 0 0 1 0 .696a10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"##
             }

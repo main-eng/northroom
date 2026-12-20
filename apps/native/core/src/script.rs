@@ -367,6 +367,11 @@ pub enum Step {
     /// `at:` with no name.
     AtNothing(String),
     HtmlProbe,
+    /// `web:<address>`: opens the address in a web tab, as typing it in an address field does
+    /// (ADR-0028).
+    Web(String),
+    /// Reports what the open web page shows, and what it can reach of the app (`webprobe`).
+    WebProbe,
     /// A right click at that point, reporting where the menu opened.
     RightClick(Point),
     /// Rests the pointer on row n of the last open menu.
@@ -411,6 +416,7 @@ const PREFIXED_STEPS: &[(&str, ReadStep)] = &[
     ("menurow:", |row, _| Step::MenuRow(row.parse().unwrap_or(0))),
     ("new:", |kind, _| Step::New(format!("new-{kind}"))),
     ("outside:", |path, _| Step::Outside(path.to_owned())),
+    ("web:", |address, _| Step::Web(address.to_owned())),
     ("preview", |_, text| Step::Preview(PreviewStep::parse(text))),
 ];
 
@@ -465,6 +471,7 @@ impl Step {
             "update:quitwhenready" => Self::UpdateQuitWhenReady,
             "traymenu" => Self::TrayMenu,
             "htmlprobe" => Self::HtmlProbe,
+            "webprobe" => Self::WebProbe,
             "tick" => Self::Tick,
             "retype" => Self::Retype,
             "termfocus" => Self::Terminal(TerminalStep::Focus(true)),
@@ -509,7 +516,7 @@ impl Step {
     pub fn redraws(&self) -> bool {
         !matches!(
             self,
-            Self::Event(_) | Self::At(..) | Self::AtNothing(_) | Self::HtmlProbe
+            Self::Event(_) | Self::At(..) | Self::AtNothing(_) | Self::HtmlProbe | Self::WebProbe
         )
     }
 }

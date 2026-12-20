@@ -1011,7 +1011,7 @@ pub(crate) fn file_kind(kind: EntryKind) -> NrFileKind {
         EntryKind::Image => NrFileKind::Image,
         EntryKind::Video => NrFileKind::Video,
         EntryKind::Audio => NrFileKind::Audio,
-        EntryKind::File => NrFileKind::File,
+        EntryKind::File | EntryKind::Web => NrFileKind::File,
     }
 }
 

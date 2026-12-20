@@ -12,7 +12,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod arrivals;
+mod web;
 pub use arrivals::Arrivals;
+pub use web::{WebAsk, WebShown};
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +97,9 @@ pub struct Opened {
     /// How far down its view was scrolled when last shown, in points, so the tab shows it there
     /// again (`keep_opened_scroll`).
     scroll: f64,
+    /// What a web page shown in place of a file says of itself, as its web view last reported
+    /// it (`Columns::web_reported`): a web tab's, or a web location file's (ADR-0028).
+    pub web: Option<WebShown>,
 }
 
 impl Opened {
@@ -107,6 +112,7 @@ impl Opened {
             together: Vec::new(),
             starts_playing: false,
             scroll: 0.0,
+            web: None,
         }
     }
 }
@@ -122,6 +128,8 @@ struct ClosedTab {
     scroll: f64,
     /// It showed Settings.
     settings: bool,
+    /// It was a web tab showing this address (ADR-0028).
+    web: Option<String>,
 }
 
 /// How many closed tabs Reopen Closed Tab can go back through.
@@ -188,6 +196,8 @@ struct KeptTab {
     scroll: f64,
     /// The tab showed Settings.
     settings: bool,
+    /// The address a web tab showed (ADR-0028).
+    web: Option<String>,
 }
 
 /// A tab's id, unique among the tabs a drive has opened. It stays the same whatever the tab
@@ -389,6 +399,11 @@ pub struct Columns {
     closed: Vec<ClosedTab>,
     /// The sessions open in the drive (`sessions::open`): none is a file.
     sessions: crate::sessions::open::Open,
+    /// How many web tabs have been opened: the next one's id (`web::open_web`).
+    webs_opened: u64,
+    /// What the person asked of the page a web tab shows, by the tab's id, until its view
+    /// carries it out (`take_web_ask`).
+    web_asked: Option<(String, WebAsk)>,
 }
 
 impl Columns {
@@ -426,6 +441,8 @@ impl Columns {
             history: History::default(),
             closed: Vec::new(),
             sessions: crate::sessions::open::Open::default(),
+            webs_opened: 0,
+            web_asked: None,
         };
         columns.sessions =
             crate::sessions::open::Open::read(columns.workspace.metadata_directory());
@@ -516,6 +533,7 @@ impl Columns {
                 opened,
                 scroll: tab.scroll,
                 settings: tab.settings,
+                web: tab.web.filter(|_| crate::web::TABS),
             };
             self.place_tab(closed);
         }
@@ -577,6 +595,7 @@ impl Columns {
             session: session.map(|id| (id, false)),
             scroll: tab.opened.as_ref().map_or(0.0, |opened| opened.scroll),
             settings,
+            web: tab.opened.as_ref().and_then(web::kept_address),
         }
     }
 
@@ -696,11 +715,18 @@ impl Columns {
         self.sessions.get(id).is_some() || self.workspace.place_of(id).is_ok()
     }
 
-    /// Back returns to what the tab showed before. It is unavailable in a tab that has shown
-    /// nothing else, and in Settings.
+    /// Whether `opened`, which a tab showed, is still there to show again: a web page always
+    /// is, since its address is kept with it.
+    fn still_there_of(&mut self, opened: &Opened) -> bool {
+        opened.kind == EntryKind::Web || self.still_there(&opened.id)
+    }
+
+    /// Back returns to what the tab showed before, or in a web page to the page it showed
+    /// before (ADR-0028). It is unavailable in a tab that has shown nothing else, and in
+    /// Settings.
     pub fn can_go_back(&self) -> bool {
         let tab = self.tab();
-        !tab.settings && !tab.past.is_empty()
+        !tab.settings && (!tab.past.is_empty() || web::can_step(tab, WebAsk::Back))
     }
 
     /// Whether the tree is put away, so what a tab shows takes the whole window.
@@ -1096,16 +1122,21 @@ impl Columns {
         self.elsewhere.take()
     }
 
-    /// Forward returns to what Back went back from. It is unavailable in Settings.
+    /// Forward returns to what Back went back from, in a web page first. It is unavailable in
+    /// Settings.
     pub fn can_go_forward(&self) -> bool {
-        !self.tab().settings && !self.tab().future.is_empty()
+        let tab = self.tab();
+        !tab.settings && (!tab.future.is_empty() || web::can_step(tab, WebAsk::Forward))
     }
 
     /// Shows what the tab showed before this. A file or session that has gone since is
     /// skipped.
     pub fn go_back(&mut self) {
+        if self.web_steps(WebAsk::Back) {
+            return;
+        }
         while let Some(before) = self.tab_mut().past.pop() {
-            if !self.still_there(&before.id) {
+            if !self.still_there_of(&before) {
                 continue;
             }
             let tab = self.tab_mut();
@@ -1120,9 +1151,12 @@ impl Columns {
 
     /// Shows what Back went back from. A file or session that has gone since is skipped.
     pub fn go_forward(&mut self) {
-        while self.can_go_forward() {
+        if self.web_steps(WebAsk::Forward) {
+            return;
+        }
+        while !self.tab().settings && !self.tab().future.is_empty() {
             let after = self.tab_mut().future.remove(0);
-            if !self.still_there(&after.id) {
+            if !self.still_there_of(&after) {
                 continue;
             }
             let tab = self.tab_mut();
@@ -1179,7 +1213,8 @@ impl Columns {
         self.tabs.get(index)?.opened.as_ref()
     }
 
-    /// What a tab holds, for its glyph: 0 nothing yet, 3 a file, 5 a terminal, 7 Settings.
+    /// What a tab holds, for its glyph: 0 nothing yet, 3 a file or a web page, 5 a terminal, 7
+    /// Settings.
     pub fn tab_kind(&self, index: usize) -> u32 {
         if self.tabs.get(index).is_some_and(|tab| tab.settings) {
             return 7;
@@ -1302,6 +1337,7 @@ impl Columns {
             together: Vec::new(),
             starts_playing: false,
             scroll: 0.0,
+            web: None,
         });
     }
 
@@ -1311,6 +1347,9 @@ impl Columns {
         use crate::list::Glyph;
         let file = self.tab_file(index);
         let page = file.is_some_and(|opened| opened.kind == EntryKind::Page);
+        if file.is_some_and(|opened| opened.kind == EntryKind::Web) {
+            return Glyph::Globe;
+        }
         if self.tab_kind(index) == 3 {
             if let Some(icon) = file.and_then(|opened| self.workspace.icon(&opened.id, false)) {
                 return icon;
@@ -1462,7 +1501,10 @@ impl Columns {
         self.active = at;
         self.revision += 1;
         self.choose_opened();
-        if let Some(id) = closed.opened.filter(|_| !closed.settings) {
+        if let Some(address) = closed.web.filter(|_| !closed.settings) {
+            let opened = self.web_tab(address);
+            self.show_opened(opened);
+        } else if let Some(id) = closed.opened.filter(|_| !closed.settings) {
             self.show_id(&id);
             if let Some(opened) = self
                 .tab_mut()
@@ -1493,6 +1535,7 @@ impl Columns {
         self.closed.push(ClosedTab {
             at: index,
             scroll: tab.opened.as_ref().map_or(0.0, |opened| opened.scroll),
+            web: tab.opened.as_ref().and_then(web::kept_address),
             opened: tab.opened.map(|opened| opened.id),
             settings: tab.settings,
         });

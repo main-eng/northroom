@@ -331,6 +331,10 @@ pub struct BarState<'a> {
     pub text_is_details: bool,
     /// The open file is a picture or a film that can be turned (`turn::Turns`).
     pub turns: bool,
+    /// The active tab shows a web page (ADR-0028), with its address once it has one.
+    pub web: Option<bool>,
+    /// Open Location… can run: web tabs are shown here and a drive is open.
+    pub locates: bool,
     /// The paired phones, each its key and the name it gave, for the item that forgets one.
     pub phones: &'a [(crate::remote::devices::Key, String)],
     /// The interface language code for the labels.
@@ -382,6 +386,16 @@ pub enum BarCommand {
     ShowWindow,
     /// Goes to the next session waiting for the person (`sessions::next`).
     ShowNextSession,
+    /// Gives the keys to the web page's address field, or opens a web tab (ADR-0028).
+    OpenLocation,
+    /// Opens the find field over the web page.
+    FindInPage,
+    /// Draws the web page a step closer, or farther.
+    Zoom {
+        closer: bool,
+    },
+    /// Opens the web page's address in the system's browser.
+    OpenInBrowser,
 }
 
 /// Where Help → Northroom Help goes.
@@ -395,6 +409,15 @@ pub const SOURCE_KEYS: Shortcut = Shortcut::with('u', COMMAND | OPTION);
 
 /// ⌘L turns a picture left, as in Preview; ⌥⌘L turns it right, since ⌘R reloads.
 pub const TURN_LEFT_KEYS: Shortcut = Shortcut::command('l');
+/// ⌘L is also Open Location…, as in Safari, whenever no picture or film shows to be turned: a
+/// web tab shows neither (ADR-0028).
+pub const OPEN_LOCATION_KEYS: Shortcut = Shortcut::command('l');
+/// ⌘F finds in a web page, as in Safari; a terminal's and a conversation's ⌘F are their own.
+pub const FIND_IN_PAGE_KEYS: Shortcut = Shortcut::command('f');
+/// ⌘= and ⌘- draw a web page closer and farther, as in every browser. ⌘0, their Actual Size,
+/// shows the whole drive here (`space_keys`), so a page comes back by its steps.
+pub const ZOOM_IN_KEYS: Shortcut = Shortcut::command('=');
+pub const ZOOM_OUT_KEYS: Shortcut = Shortcut::command('-');
 pub const TURN_RIGHT_KEYS: Shortcut = Shortcut::with('l', COMMAND | OPTION);
 
 /// The shortcut that jumps to the next session waiting for the person.
@@ -526,6 +549,11 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             say(key::MENU_VIEW),
             [
                 Entry::item("palette", say(key::MENU_SEARCH)).keys(SEARCH_KEYS),
+                web_entry(
+                    Entry::item("open-location", say(key::MENU_OPEN_LOCATION))
+                        .keys(OPEN_LOCATION_KEYS)
+                        .enabled(state.locates && !state.turns),
+                ),
                 Entry::separator(),
                 sidebar,
             ]
@@ -533,6 +561,10 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             .chain([
                 Entry::separator(),
                 Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
+                web_entry(
+                    Entry::item("open-in-browser", say(key::MENU_OPEN_IN_BROWSER))
+                        .enabled(state.web == Some(true)),
+                ),
                 Entry::item("source", say(other_view_words(&state)))
                     .keys(SOURCE_KEYS)
                     .enabled(state.shown_as_text.is_some()),
@@ -568,6 +600,18 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("next-session", say(key::MENU_NEXT_SESSION))
                     .keys(NEXT_SESSION_KEYS)
                     .hidden(),
+                Entry::item("find-in-page", say(key::MENU_FIND_IN_PAGE))
+                    .keys(FIND_IN_PAGE_KEYS)
+                    .enabled(state.web.is_some())
+                    .hidden(),
+                Entry::item("zoom-in", say(key::MENU_ZOOM_IN))
+                    .keys(ZOOM_IN_KEYS)
+                    .enabled(state.web.is_some())
+                    .hidden(),
+                Entry::item("zoom-out", say(key::MENU_ZOOM_OUT))
+                    .keys(ZOOM_OUT_KEYS)
+                    .enabled(state.web.is_some())
+                    .hidden(),
             ])
             .chain(space_keys())
             .collect(),
@@ -575,6 +619,15 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
         window,
         help,
     ]
+}
+
+/// `entry`, an item of web tabs (ADR-0028), hidden where there are none (`web::TABS`).
+fn web_entry(entry: Entry) -> Entry {
+    if crate::web::TABS {
+        entry
+    } else {
+        entry.enabled(false).hidden()
+    }
 }
 
 /// The menu of the menu bar's Northroom icon: each session in `running` waiting for the person
@@ -667,6 +720,11 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "help" => BarCommand::OpenHelp,
         "open" => BarCommand::ShowWindow,
         "next-session" => BarCommand::ShowNextSession,
+        "open-location" => BarCommand::OpenLocation,
+        "find-in-page" => BarCommand::FindInPage,
+        "zoom-in" => BarCommand::Zoom { closer: true },
+        "zoom-out" => BarCommand::Zoom { closer: false },
+        "open-in-browser" => BarCommand::OpenInBrowser,
         _ => return None,
     })
 }
@@ -1635,6 +1693,8 @@ mod tests {
         shown_as_text: None,
         text_is_details: false,
         turns: false,
+        web: None,
+        locates: true,
         phones: &[],
         language: "en",
     };
@@ -1696,18 +1756,66 @@ mod tests {
     }
 
     #[test]
+    fn a_web_tabs_items_are_on_only_where_they_can_act() {
+        let entry = |state: BarState, id: &str| menu_bar(state)[2].find(id).cloned().expect(id);
+        let elsewhere = STATE;
+        let blank = BarState {
+            web: Some(false),
+            ..STATE
+        };
+        let page = BarState {
+            web: Some(true),
+            ..STATE
+        };
+        let picture = BarState {
+            turns: true,
+            ..STATE
+        };
+        assert_eq!(entry(elsewhere, "open-location").enabled, crate::web::TABS);
+        assert!(
+            !entry(picture, "open-location").enabled,
+            "⌘L turns a picture that can be turned"
+        );
+        for id in ["find-in-page", "zoom-in", "zoom-out"] {
+            assert!(!entry(elsewhere, id).enabled, "{id} with no web page");
+            assert!(entry(blank, id).enabled && entry(page, id).enabled, "{id}");
+        }
+        assert!(
+            !entry(blank, "open-in-browser").enabled,
+            "a page with no address yet"
+        );
+        assert_eq!(entry(page, "open-in-browser").enabled, crate::web::TABS);
+        assert_eq!(bar_command("open-location"), Some(BarCommand::OpenLocation));
+        assert_eq!(bar_command("find-in-page"), Some(BarCommand::FindInPage));
+        assert_eq!(
+            bar_command("zoom-out"),
+            Some(BarCommand::Zoom { closer: false })
+        );
+        assert_eq!(
+            bar_command("open-in-browser"),
+            Some(BarCommand::OpenInBrowser)
+        );
+    }
+
+    #[test]
     fn the_menu_bar_lists_every_item_in_order() {
         let bar = menu_bar(STATE);
         let shown: Vec<String> = bar
             .iter()
             .map(|menu| format!("{}: {}", menu.title, titles(menu).join(" | ")))
             .collect();
+        // Web tabs' items show only where there are web tabs (ADR-0028).
+        let view = if crate::web::TABS {
+            "View: Search… | Open Location… | - | Hide Sidebar | - | Reload | Open in Default Browser | Show Source | Rotate Left | Rotate Right | Toggle Full Screen"
+        } else {
+            "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen"
+        };
         assert_eq!(
             shown,
             [
                 "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
-                "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen",
+                view,
                 "Window: Minimize | Zoom | - | Bring All to Front",
                 "Help: Open Diagnostic Logs | Acknowledgments | - | Northroom Help",
             ]
@@ -1869,6 +1977,7 @@ mod tests {
                 "Paste and Match Style v 13",
                 "Select All a 1",
                 "Search… k 1",
+                "Open Location… l 1",
                 "Hide Sidebar s 5",
                 "Reload r 1",
                 "Show Source u 5",
@@ -1883,6 +1992,9 @@ mod tests {
                 "Back [ 1",
                 "Forward ] 1",
                 "Next Session That Needs You u 9",
+                "Find… f 1",
+                "Zoom In = 1",
+                "Zoom Out - 1",
                 "Space 0 0 1",
                 "Space 1 1 1",
                 "Space 2 2 1",

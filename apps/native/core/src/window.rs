@@ -114,11 +114,14 @@ pub enum OpenedView {
     Source,
     /// Any other file: its picture and details.
     Details,
+    /// A page from the web, in a web tab or as a web location file's view (ADR-0028).
+    Web,
 }
 
 impl OpenedView {
     /// The views tried, in order, for a file that is not a terminal.
-    const TRIED: [Self; 6] = [
+    const TRIED: [Self; 7] = [
+        Self::Web,
         Self::Html,
         Self::Page,
         Self::Table,
@@ -127,11 +130,13 @@ impl OpenedView {
         Self::Source,
     ];
 
-    /// The view for an open file of `kind`: the terminal view for a terminal, else the first of
-    /// `TRIED` that `shows` it, else details.
+    /// The view for an open file of `kind`: the terminal view for a terminal, the web view for
+    /// a web tab, else the first of `TRIED` that `shows` it, else details.
     pub fn of(kind: EntryKind, shows: impl Fn(Self) -> bool) -> Self {
-        if kind == EntryKind::Terminal {
-            return Self::Terminal;
+        match kind {
+            EntryKind::Terminal => return Self::Terminal,
+            EntryKind::Web => return Self::Web,
+            _ => {}
         }
         Self::TRIED
             .into_iter()
@@ -139,12 +144,12 @@ impl OpenedView {
             .unwrap_or(Self::Details)
     }
 
-    /// Whether the view takes the keyboard when created: a terminal always, a live page or page
-    /// when the file fills the tab. Beside the sidebar a file leaves the keyboard with the tree,
-    /// whose row stays accented.
+    /// Whether the view takes the keyboard when created: a terminal and a web page always, a
+    /// live page or page when the file fills the tab. Beside the sidebar a file leaves the
+    /// keyboard with the tree, whose row stays accented.
     pub fn takes_keys(self, fills_tab: bool) -> bool {
         match self {
-            Self::Terminal => true,
+            Self::Terminal | Self::Web => true,
             Self::Html | Self::Page => fills_tab,
             Self::Table | Self::Deck | Self::Model | Self::Source | Self::Details => false,
         }
@@ -242,6 +247,13 @@ mod tests {
             OpenedView::of(EntryKind::Terminal, |_| true),
             OpenedView::Terminal
         );
+        assert_eq!(
+            OpenedView::of(EntryKind::Web, |_| false),
+            OpenedView::Web,
+            "a web tab shows its page whatever the views say"
+        );
+        assert!(OpenedView::Web.takes_keys(false));
+        assert_eq!(OpenedView::of(EntryKind::Web, |_| true), OpenedView::Web);
         // The order: live page, page, table, deck, model, source; else details.
         let only = |shown: OpenedView| move |view: OpenedView| view == shown;
         for view in OpenedView::TRIED {
