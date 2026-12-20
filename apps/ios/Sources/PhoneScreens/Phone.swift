@@ -281,6 +281,9 @@ public final class Phone {
         }
         NoticeKey.forget()
         await drop()
+        pagePauses.values.forEach { $0.cancel() }
+        pagePauses = [:]
+        typedPages = [:]
         keep.forget()
         computer = nil
         followed = []
@@ -495,7 +498,7 @@ public final class Phone {
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
         case .liveChanged(let live, let reload): liveViews[live]?.view?.changed(reload: reload)
         case .blocks(let file, let page): tookBlocks(page, of: file)
-        case .noBlocks(let file): typedPages[file]?.refused = true
+        case .noBlocks(let file): refusedBlocks(file)
         case .source(let file, let stamp):
             sources[file] = stamp
             stamps[file] = stamp

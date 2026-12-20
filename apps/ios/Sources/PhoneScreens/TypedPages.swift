@@ -14,7 +14,10 @@ extension Phone {
 
     /// The page `file`, asked for when it is not open here yet.
     public func openTypedPage(_ file: String) -> PageModel {
-        if let page = typedPages[file] { return page }
+        if let page = typedPages[file] {
+            page.closing = false
+            return page
+        }
         let page = PageModel(file: file)
         typedPages[file] = page
         send(.blocks(file: file, grounds: pageGrounds))
@@ -57,12 +60,30 @@ extension Phone {
     public func closeTypedPage(_ file: String) {
         pagePauses.removeValue(forKey: file)?.cancel()
         sendBatches(of: file, paused: true)
-        typedPages[file] = nil
-        send(.closeBlocks(file: file))
+        guard let page = typedPages[file] else { return }
+        page.closing = true
+        finishClosing(page)
     }
 
     func tookBlocks(_ page: PageBlocks, of file: String) {
-        typedPages[file]?.take(page)
+        guard let local = typedPages[file] else { return }
+        local.take(page)
+        finishClosing(local)
+    }
+
+    private func finishClosing(_ page: PageModel) {
+        guard page.closing, page.unanswered().isEmpty, !page.hasBatch(paused: true) else { return }
+        typedPages[page.file] = nil
+        send(.closeBlocks(file: page.file))
+    }
+
+    func refusedBlocks(_ file: String) {
+        guard let page = typedPages[file] else { return }
+        if page.unanswered().isEmpty, !page.hasBatch(paused: true) {
+            page.refused = true
+        } else {
+            notice = "The computer couldn’t save this page. Your changes are still on this phone. Copy them before quitting."
+        }
     }
 
     /// The link is open again: what was on its way to each page is sent again, which the

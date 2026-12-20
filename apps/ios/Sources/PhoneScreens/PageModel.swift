@@ -42,6 +42,8 @@ public final class PageModel {
     public static let pause: Duration = .seconds(1)
 
     public let file: String
+    /// The view closed while the computer still owed an answer.
+    var closing = false
     /// The revision of the computer's page the blocks are of; `nil` until it has come.
     public private(set) var revision: Int?
     public private(set) var title = ""
@@ -458,10 +460,13 @@ public enum TextChange {
         // The change ends at the caret at the latest.
         let inserted = new.count - old.count
         prefix = min(prefix, max(0, caret - max(inserted, 0)))
+        // Different scalars may share either half of a UTF-16 surrogate pair.
+        if prefix > 0, UTF16.isLeadSurrogate(new[prefix - 1]) { prefix -= 1 }
         var suffix = 0
         while suffix < most - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] {
             suffix += 1
         }
+        if suffix > 0, UTF16.isTrailSurrogate(new[new.count - suffix]) { suffix -= 1 }
         let text = String(
             utf16CodeUnits: Array(new[prefix..<(new.count - suffix)]),
             count: new.count - suffix - prefix)

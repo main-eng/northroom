@@ -51,6 +51,11 @@ struct PageModelTests {
         #expect(joined == words)
     }
 
+    @Test func aChangeNeverSplitsASurrogatePair() {
+        #expect(TextChange.between("a😀b", "a😁b", caret: 3) == (1, 3, "😁"))
+        #expect(TextChange.between("😀", "\u{1FA00}", caret: 2) == (0, 2, "\u{1FA00}"))
+    }
+
     @Test func aChangeIsFoundWhereTheCaretSaysWhenItCouldStandInMorePlaces() {
         #expect(TextChange.between("aa", "aaa", caret: 1) == (0, 0, "a"))
         #expect(TextChange.between("aa", "aaa", caret: 3) == (2, 2, "a"))
@@ -84,6 +89,24 @@ struct PageModelTests {
         #expect(page.blocks.map(\.id) == ["a1", "b2"])
         #expect(page.blocks[1].text == "milk and eggsfirst")
         #expect(page.asked == Caret(.words("b2"), at: 13))
+    }
+
+    @MainActor @Test func leavingAPageKeepsTheBatchUntilTheComputerConfirmsIt() {
+        let phone = Phone()
+        let page = opened()
+        phone.typedPages[page.file] = page
+        page.type(at: .words("a1"), from: 0, to: 0, text: "Save ")
+        phone.closeTypedPage(page.file)
+        #expect(phone.typedPages[page.file] === page)
+        #expect(page.unanswered().count == 1)
+        phone.refusedBlocks(page.file)
+        #expect(!page.refused && phone.notice != nil)
+        phone.resumeTypedPages()
+        #expect(page.unanswered().count == 1)
+        let answer = PageBlocks(
+            revision: 2, title: "Notes", titled: true, blocks: page.blocks, batch: 1)
+        phone.tookBlocks(answer, of: page.file)
+        #expect(phone.typedPages[page.file] == nil)
     }
 
     @Test func typingGoesAsOneStepOnceItPausesAndAShapeStepGoesAtOnce() throws {
