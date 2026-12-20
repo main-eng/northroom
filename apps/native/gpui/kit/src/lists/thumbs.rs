@@ -8,6 +8,7 @@
 //! never read.
 
 use crate::core::{c, text};
+use crate::svg_picture::Drawn;
 use gpui::{
     App, Bounds, Corners, Hsla, Pixels, RenderImage, SharedString, TransformationMatrix, Window,
 };
@@ -49,6 +50,9 @@ enum Source {
     /// The system thumbnail (Quick Look, the Windows shell), when the core says the file has
     /// one.
     System,
+    /// A diagram the core drew from its source (`northroom_core::diagram`), its key in hex in
+    /// place of a path, drawn so many pixels wide.
+    Diagram,
 }
 
 impl Source {
@@ -58,6 +62,7 @@ impl Source {
             Source::Image => "image".to_owned(),
             Source::VideoFrame { at_millis } => format!("video@{at_millis}"),
             Source::System => "system".to_owned(),
+            Source::Diagram => "diagram".to_owned(),
         }
     }
 
@@ -67,6 +72,7 @@ impl Source {
             Source::Image => &PICTURES,
             Source::VideoFrame { .. } => &VIDEOS,
             Source::System => &SYSTEM,
+            Source::Diagram => &DIAGRAMS,
         }
     }
 }
@@ -90,6 +96,8 @@ static VIDEOS: Queue = Queue::new(4);
 /// Two readers, so one slow document does not block the next. The system renders thumbnails
 /// out of process.
 static SYSTEM: Queue = Queue::new(2);
+/// Two drawers, so a large diagram does not hold up the next.
+static DIAGRAMS: Queue = Queue::new(2);
 
 impl Queue {
     const fn new(readers: usize) -> Self {
@@ -156,6 +164,11 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
         Source::Image if crate::svg_picture::is_svg(&job.path) => {
             crate::svg_picture::svg_picture(&job.path, job.pixels)
         }
+        // A diagram's source, drawn by the core as an SVG file is drawn here.
+        Source::Image if northroom_core::diagram::is_diagram_file(Path::new(&job.path)) => {
+            let drawing = northroom_core::diagram::file_picture(Path::new(&job.path))?;
+            crate::svg_picture::diagram(&drawing.svg, Drawn::Long(job.pixels))
+        }
         Source::Image => crate::platform::image_thumbnail(&job.path, job.pixels),
         Source::VideoFrame { at_millis } => {
             crate::platform::video_still(&job.path, at_millis as f64 / 1000.0, job.pixels)
@@ -163,6 +176,12 @@ fn read(job: &Job) -> Option<(u32, u32, Vec<u8>)> {
         Source::System => northroom_core::workspace::shows_system_thumbnail(Path::new(&job.path))
             .then(|| crate::platform::system_thumbnail(&job.path, job.pixels))
             .flatten(),
+        Source::Diagram => {
+            let key = u64::from_str_radix(&job.path, 16).ok()?;
+            let drawing = northroom_core::diagram::picture(key)?;
+            let scale = job.pixels as f32 / drawing.width as f32;
+            crate::svg_picture::diagram(&drawing.svg, Drawn::Scale(scale))
+        }
     };
     // Readers never exit, so drain the autorelease pool after each picture, or Image I/O,
     // AVFoundation and Quick Look objects pile up.
@@ -260,6 +279,18 @@ pub fn film_file(path: &str, pixels: u32) -> Option<Arc<RenderImage>> {
         || Some(path.to_owned()),
         pixels,
         source,
+    )
+}
+
+/// The diagram the core drew by `key` (`northroom_core::diagram::picture`, the hex a
+/// `NrMarkKind::Diagram` mark names), drawn `pixels` wide. `None` while it is drawn, or when the
+/// core no longer keeps it. Counts as drawn in the current frame.
+pub fn diagram(key: &str, pixels: u32) -> Option<Arc<RenderImage>> {
+    read_into_slot(
+        format!("{key}:{pixels}:{}", Source::Diagram.tag()),
+        || Some(key.to_owned()),
+        pixels,
+        Source::Diagram,
     )
 }
 

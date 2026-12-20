@@ -13,11 +13,11 @@
 
 use super::find;
 use super::hit::{target, Target};
-use super::layout::{copy_button, ends_turn, scroll_code, Laid, LATEST_FAR};
+use super::layout::{copy_button, ends_turn, scroll_code, source_button, Laid, Looks, LATEST_FAR};
 use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
 use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
-use crate::highlight::Palette;
+use crate::page::layout::Diagram;
 use crate::sessions::history::Part;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,6 +78,17 @@ pub struct CopyAt {
     pub part: usize,
     pub code: Option<usize>,
     pub square: Frame,
+}
+
+/// The button in view that shows a diagram's source, or its diagram again: the code block's
+/// part and its place among the part's code blocks, its square, `y` from the view's top, and
+/// how the block shows now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceAt {
+    pub part: usize,
+    pub code: usize,
+    pub square: Frame,
+    pub shows: Diagram,
 }
 
 /// The words being found, and the match shown, once one is.
@@ -167,9 +178,12 @@ pub struct View {
     finding: Option<Finding>,
     /// A place to bring into view at the next showing: a part, and how far down it.
     reveal: Option<(usize, f64)>,
-    /// What its code blocks were coloured with as last laid out: the palette, and how many
-    /// blocks had been coloured then (`highlight::blocks::done`).
-    coloured: (Option<Palette>, u64),
+    /// How its code showed as last laid out, and how many blocks had been coloured and
+    /// diagrams drawn then (`diagram::made`).
+    coloured: (Option<Looks>, u64),
+    /// The diagrams the person asked to see as their source, by their source's key
+    /// (`diagram::source_key`).
+    sources: BTreeSet<u64>,
 }
 
 impl Default for View {
@@ -190,6 +204,7 @@ impl Default for View {
             finding: None,
             reveal: None,
             coloured: (None, 0),
+            sources: BTreeSet::new(),
         }
     }
 }
@@ -599,15 +614,15 @@ impl View {
             .retain(|&(scrolled, _), _| scrolled != part);
     }
 
-    /// Takes in how code is coloured now: in another `palette` every part with a code block is
-    /// laid out again, and once more blocks are coloured (`done`), each part with a block that
-    /// waited on its colours.
-    pub fn colour(&mut self, palette: Option<Palette>, done: u64) {
+    /// Takes in how code shows now: in other `looks` every part with a code block is laid out
+    /// again, and once more blocks are coloured or diagrams drawn (`done`), each part with a
+    /// block that waited on its colours or its diagram.
+    pub fn colour(&mut self, looks: Option<Looks>, done: u64) {
         let (was, seen) = self.coloured;
         let again: Vec<usize> = self
             .laid
             .iter()
-            .filter(|(_, laid)| match was == palette {
+            .filter(|(_, laid)| match was == looks {
                 true => seen != done && laid.codes.iter().any(|code| code.waiting),
                 false => !laid.codes.is_empty(),
             })
@@ -616,12 +631,48 @@ impl View {
         for part in again {
             self.forget(part);
         }
-        self.coloured = (palette, done);
+        self.coloured = (looks, done);
     }
 
-    /// The palette its code blocks were last laid out with.
-    pub fn palette(&self) -> Option<Palette> {
+    /// How its code showed as last laid out.
+    pub fn looks(&self) -> Option<Looks> {
         self.coloured.0
+    }
+
+    /// The diagrams the person asked to see as their source.
+    pub fn sources(&self) -> &BTreeSet<u64> {
+        &self.sources
+    }
+
+    /// The button at (`x`, `y`) of the view last shown that shows the source of the diagram
+    /// there, or its diagram again: in the block's corner, beside the button that copies it.
+    pub fn source_button(&self, x: f64, y: f64) -> Option<SourceAt> {
+        let found = self.code_at(x, y)?;
+        let shows = self.laid.get(&found.part)?.codes.get(found.code)?.diagram?;
+        Some(SourceAt {
+            part: found.part,
+            code: found.code,
+            square: source_button(found.ground),
+            shows,
+        })
+    }
+
+    /// Shows code block `code` of part `part` as its source, or as its diagram again. Nothing
+    /// stays selected: the part is other marks now. False when it is no diagram.
+    pub fn show_other(&mut self, part: usize, code: usize) -> bool {
+        let Some(found) = self.laid.get(&part).and_then(|laid| laid.codes.get(code)) else {
+            return false;
+        };
+        if found.diagram.is_none() {
+            return false;
+        }
+        let key = crate::diagram::source_key(&found.source);
+        if !self.sources.remove(&key) {
+            self.sources.insert(key);
+        }
+        self.selected = None;
+        self.forget(part);
+        true
     }
 
     /// Has part `part` laid out again when it is next in view: it is another than it was.
@@ -1248,6 +1299,76 @@ mod tests {
             };
             lay_out(part, &opened, 600.0, "en", &mut measure)
         }
+    }
+
+    #[test]
+    fn a_diagram_said_shows_with_a_button_for_its_source_and_back_but_not_while_written() {
+        use crate::sessions::conversation::layout::{lay_out, Looks, Opened};
+        use crate::text::typeset::measure;
+        let ground = [0x1F, 0x1F, 0x22];
+        let looks = Looks {
+            palette: crate::highlight::Palette {
+                look: crate::highlight::Look::Dark,
+                ground,
+            },
+            diagrams: crate::diagram::Colours {
+                look: crate::highlight::Look::Dark,
+                ground,
+                surface: [0x16, 0x16, 0x18],
+                ink: [0xE8, 0xE8, 0xEA],
+                muted: [0x9A, 0x9A, 0xA0],
+                data: [ground; 8],
+            },
+        };
+        let source = "flowchart LR\n  Said --> Drawn";
+        let parts = vec![
+            Part::Said {
+                text: format!("Here:\n\n```mermaid\n{source}\n```\n"),
+            },
+            Part::Said {
+                text: format!("Still writing:\n\n```mermaid\n{source}"),
+            },
+        ];
+        let lay_with = |sources: BTreeSet<u64>| {
+            move |_: usize, part: &Part, unfolded: Unfolded| {
+                let opened = Opened {
+                    looks: Some(looks),
+                    sources: sources.clone(),
+                    ..Opened::plainly(unfolded.listed)
+                };
+                lay_out(part, &opened, 600.0, "en", &mut measure)
+            }
+        };
+        let mut view = View::default();
+        view.show(&parts, (600.0, 2000.0), 0.0, &mut lay_with(BTreeSet::new()));
+        crate::diagram::settle();
+        view.colour(Some(looks), crate::diagram::made());
+        view.show(&parts, (600.0, 2000.0), 0.0, &mut lay_with(BTreeSet::new()));
+        let code = |view: &View, part: usize| view.laid(part).expect("laid out").codes[0].clone();
+        assert_eq!(code(&view, 0).diagram, Some(Diagram::Drawn));
+        // One still being written shows its source, with no button beside the copy button.
+        assert_eq!(code(&view, 1).diagram, None);
+        let tops: Vec<f64> = view.shown.parts.iter().map(|at| at.top).collect();
+        let ground = code(&view, 0).ground;
+        let on = (ground.x + 8.0, tops[0] + ground.y + 8.0);
+        let button = view.source_button(on.0, on.1).expect("a button");
+        assert_eq!(button.shows, Diagram::Drawn);
+        let copy = copy_button(ground);
+        assert!(button.square.x + button.square.width < copy.x && button.square.y == copy.y);
+        let not_drawn = code(&view, 1).ground;
+        assert_eq!(view.source_button(8.0, tops[1] + not_drawn.y + 8.0), None);
+        // Pressed, the diagram shows its source, and pressed again its diagram.
+        assert!(view.show_other(0, 0));
+        view.show(
+            &parts,
+            (600.0, 2000.0),
+            0.0,
+            &mut lay_with(view.sources().clone()),
+        );
+        assert_eq!(code(&view, 0).diagram, Some(Diagram::Source));
+        assert!(view.show_other(0, 0));
+        assert!(view.sources().is_empty());
+        assert!(!view.show_other(1, 0), "no diagram to show");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 
 use crate::board::card::{list_marker, plain, styled, Font, Ink, Mark, Measure, Run, Style, Words};
 use crate::board::Frame;
+use crate::diagram::{self, Colours, Drawing, Drawn};
 use crate::glyph::Glyph;
 use crate::highlight::blocks::{self, Coloured};
 use crate::highlight::{self, Palette};
@@ -15,6 +16,8 @@ use crate::page::inline::{self, Mark as InlineMark, Segment};
 use crate::page::media::{picture_drawn_size, ImageShows};
 use crate::page::{Block, BlockKind};
 use crate::theme::{Paint, Token};
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 /// Pictures are drawn from a thumbnail at most this many pixels on a side.
 const PICTURE_PIXELS: u32 = 2048;
@@ -26,6 +29,13 @@ const RADIUS: f64 = 6.0;
 const CHANGE: &str = "diff";
 /// What begins a line of a change that is none of the file's: a hunk's header.
 const HUNK: &str = "@@";
+/// The room around a diagram inside its block's ground, in points.
+const DIAGRAM_IN: f64 = 16.0;
+/// The line under a code block that says why its diagram is not drawn: its face, its line, and
+/// the room over it.
+const WHY_FONT: Font = Font::sans(12.0, Font::REGULAR);
+const WHY_LINE: f64 = 18.0;
+const WHY_OVER: f64 = 6.0;
 
 /// The input to layout: the open page as last read.
 pub struct Sheet<'a> {
@@ -39,6 +49,15 @@ pub struct Sheet<'a> {
     pub language: &'a str,
     /// How its code blocks are coloured, in the theme in effect; none leaves them plain.
     pub colours: Option<Palette>,
+    /// The colours a code block that names Mermaid is drawn in as its diagram (`diagram`); none
+    /// shows every such block as its source.
+    pub diagrams: Option<Colours>,
+    /// The diagrams shown as their source though they could be drawn, by their source's key
+    /// (`diagram::source_key`): one being typed in, or one the person asked to see as source.
+    pub sources: &'a BTreeSet<u64>,
+    /// The code block an agent is still writing, the last of what it says: it shows its source
+    /// until its fence is closed, so a diagram does not grow and jump with every piece.
+    pub writing: Option<usize>,
 }
 
 /// The space the page is laid out in.
@@ -150,9 +169,20 @@ pub struct CodePlaced {
     pub ground: Frame,
     pub words: usize,
     pub over: f64,
-    /// Its colours are still being made (`highlight::blocks`): it is drawn plain, or its newest
-    /// lines are, until it is laid out again once they are.
+    /// Its colours or its diagram are still being made (`highlight::blocks`, `diagram`): it is
+    /// drawn plain, or its newest lines are, until it is laid out again once they are.
     pub waiting: bool,
+    /// How a block that names Mermaid shows, while it could be drawn as its diagram.
+    pub diagram: Option<Diagram>,
+}
+
+/// How a code block that names Mermaid shows (`diagram`), while it can be drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diagram {
+    /// As its diagram.
+    Drawn,
+    /// As its source, which the person asked to see or is typing in.
+    Source,
 }
 
 /// A block kind's FFI number (`NrPagePlaced::kind`).
@@ -811,9 +841,11 @@ impl PageWriter<'_, '_, '_, '_> {
             }
             BlockKind::Quote { .. } => self.put_quote(index, segments),
             BlockKind::Code { language, text } => {
-                self.put_code(index, text, language.as_deref(), sheet.colours);
+                self.put_code_block(sheet, index, text, language.as_deref());
             }
-            BlockKind::Html { text } => self.put_code(index, text, None, sheet.colours),
+            BlockKind::Html { text } => {
+                self.put_code(index, text, None, sheet.colours);
+            }
             BlockKind::Divider => self.put_divider(block_top),
             BlockKind::Table { rows, .. } => self.put_table(index, rows),
             BlockKind::Media { caption, .. } => {
@@ -963,7 +995,7 @@ impl PageWriter<'_, '_, '_, '_> {
         source: &str,
         language: Option<&str>,
         colours: Option<Palette>,
-    ) {
+    ) -> usize {
         let (side, column, y) = (self.side, self.column, self.y);
         let font = Font::mono(13.0);
         let (runs, waiting) = code_runs(source, language, colours, font);
@@ -991,7 +1023,9 @@ impl PageWriter<'_, '_, '_, '_> {
             words: self.setter.marks.len(),
             over,
             waiting,
+            diagram: None,
         });
+        let placed = self.layout.codes.len() - 1;
         let bounds = frame(words.x, words.top, words.width, height);
         self.setter
             .mark(Mark::PageWords(words), Shown::Always, bounds);
@@ -1006,6 +1040,106 @@ impl PageWriter<'_, '_, '_, '_> {
             ground: Some(Token::Muted),
         });
         self.y += height + 24.0;
+        placed
+    }
+
+    /// A code block, or the diagram it names (`diagram`): drawn once it is made, its source
+    /// meanwhile, and its source with a line under it saying why when it cannot be drawn. One
+    /// the person asked to see as source, is typing in, or an agent is still writing shows its
+    /// source.
+    fn put_code_block(
+        &mut self,
+        sheet: &Sheet,
+        index: usize,
+        source: &str,
+        language: Option<&str>,
+    ) {
+        let colours = sheet.colours;
+        let diagrams = language
+            .filter(|language| diagram::names_mermaid(language))
+            .and(sheet.diagrams);
+        let Some(drawn_in) = diagrams.filter(|_| sheet.writing != Some(index)) else {
+            self.put_code(index, source, language, colours);
+            return;
+        };
+        if sheet.sources.contains(&diagram::source_key(source)) {
+            let placed = self.put_code(index, source, language, colours);
+            self.layout.codes[placed].diagram = Some(Diagram::Source);
+            return;
+        }
+        match diagram::drawn(source, drawn_in) {
+            Drawn::Whole(drawing) => self.put_diagram(index, &drawing),
+            Drawn::Waiting => {
+                let placed = self.put_code(index, source, language, colours);
+                self.layout.codes[placed].waiting = true;
+            }
+            Drawn::Refused(why) => {
+                self.put_code(index, source, language, colours);
+                self.put_why(&why, sheet.language);
+            }
+        }
+    }
+
+    /// A diagram on its block's muted ground, as a code block's, 16 pt in all round, in the
+    /// middle of the column at its own size, or made smaller to fit it.
+    fn put_diagram(&mut self, index: usize, drawing: &Arc<Drawing>) {
+        let (side, column, y) = (self.side, self.column, self.y);
+        let room = column - DIAGRAM_IN * 2.0;
+        let scale = (room / drawing.width).min(1.0);
+        let (width, height) = (drawing.width * scale, drawing.height * scale);
+        let ground = frame(side, y, column, height + DIAGRAM_IN * 2.0);
+        self.setter.mark(
+            fill(ground, RADIUS, Token::Muted, 1.0),
+            Shown::Always,
+            ground,
+        );
+        let shown = frame(side + (column - width) / 2.0, y + DIAGRAM_IN, width, height);
+        self.layout.codes.push(CodePlaced {
+            block: index,
+            ground,
+            words: self.setter.marks.len(),
+            over: 0.0,
+            waiting: false,
+            diagram: Some(Diagram::Drawn),
+        });
+        let key = format!("{:x}", drawing.key);
+        self.setter
+            .mark(Mark::Diagram { frame: shown, key }, Shown::Always, shown);
+        // A press on it types in its source, as on a code block's (`sources`).
+        self.layout.slots.push(Slot {
+            block: index as i64,
+            frame: inset(ground, DIAGRAM_IN),
+            font: Font::mono(13.0),
+            line_height: 20.15,
+            tracking: 0.0,
+            cell: None,
+            caption: false,
+            ground: Some(Token::Muted),
+        });
+        self.y += ground.height;
+    }
+
+    /// The quiet line under a code block whose diagram cannot be drawn, saying why.
+    fn put_why(&mut self, why: &str, language: &str) {
+        let (side, column) = (self.side, self.column);
+        let top = self.y + WHY_OVER;
+        let text = crate::strings::format(
+            language,
+            crate::strings::key::DIAGRAM_NOT_DRAWN,
+            &[("why", why)],
+        );
+        let line = Mark::Line {
+            text,
+            font: WHY_FONT,
+            color: Token::MutedForeground.into(),
+            x: side + 2.0,
+            top,
+            line_height: WHY_LINE,
+            max_width: column - 4.0,
+        };
+        let bounds = frame(side + 2.0, top, column - 4.0, WHY_LINE);
+        self.setter.mark(line, Shown::Always, bounds);
+        self.y = top + WHY_LINE;
     }
 
     /// 21 pt tall, with its line 10 pt down.
@@ -1730,6 +1864,9 @@ mod tests {
             read_only,
             language: "en",
             colours: None,
+            diagrams: None,
+            sources: &BTreeSet::new(),
+            writing: None,
         };
         lay_out(&sheet, ROOM, &mut fixed, shows, players)
     }
@@ -1795,6 +1932,9 @@ mod tests {
                 read_only: false,
                 language: "en",
                 colours: None,
+                diagrams: None,
+                sources: &BTreeSet::new(),
+                writing: None,
             },
             Room {
                 width: 500.0,
@@ -2373,6 +2513,9 @@ mod tests {
             read_only: false,
             language: "en",
             colours: None,
+            diagrams: None,
+            sources: &BTreeSet::new(),
+            writing: None,
         };
         let laid = lay_out_shown(
             &sheet,
@@ -2410,6 +2553,122 @@ mod tests {
         assert_eq!(link_words(&laid, &laid.links[0]), "a link");
     }
 
+    /// Colours a check draws diagrams in.
+    fn diagram_colours() -> Colours {
+        let ground = [0xF2, 0xF2, 0xF3];
+        Colours {
+            look: highlight::Look::Light,
+            ground,
+            surface: [0xFF, 0xFF, 0xFE],
+            ink: [0x1C, 0x1C, 0x1E],
+            muted: [0x6B, 0x6B, 0x70],
+            data: std::array::from_fn(|index| {
+                crate::sheets::chart::data_colour(index, crate::theme::Mode::Light, ground)
+            }),
+        }
+    }
+
+    /// `markdown` laid out as read, its diagrams drawn, but those whose source keys are in
+    /// `sources` or that is still being `writing`.
+    fn laid_with_diagrams(
+        markdown: &str,
+        sources: &BTreeSet<u64>,
+        writing: Option<usize>,
+    ) -> Layout {
+        let page = page(markdown);
+        let sheet = Sheet {
+            title: &page.title,
+            blocks: &page.blocks,
+            segments: &page.segments,
+            numbers: &page.numbers,
+            read_only: false,
+            language: "en",
+            colours: None,
+            diagrams: Some(diagram_colours()),
+            sources,
+            writing,
+        };
+        let mut shows = |_: usize, _: usize| ImageShows::Missing(String::new());
+        let mut players = |_: usize, top: f64, side: f64, _: f64| PlayerPlaced {
+            end: top,
+            frame: frame(side, top, 0.0, 0.0),
+            drawn: false,
+        };
+        lay_out_shown(&sheet, 600.0, &mut fixed, &mut shows, &mut players)
+    }
+
+    #[test]
+    fn a_mermaid_block_shows_its_source_until_its_diagram_is_drawn_then_the_diagram() {
+        let markdown = "```mermaid\nflowchart LR\n  Laid[Laid out] --> Drawn[Drawn]\n```\n";
+        let none = BTreeSet::new();
+        let waiting = laid_with_diagrams(markdown, &none, None);
+        assert!(waiting.codes[0].waiting);
+        assert!(matches!(
+            waiting.marks[waiting.codes[0].words].0,
+            Mark::PageWords(_)
+        ));
+        diagram::settle();
+        let drawn = laid_with_diagrams(markdown, &none, None);
+        let code = drawn.codes[0];
+        assert_eq!((code.diagram, code.waiting), (Some(Diagram::Drawn), false));
+        let (Mark::Diagram { frame: shown, key }, _, _) = &drawn.marks[code.words] else {
+            panic!("no diagram drawn");
+        };
+        let key = u64::from_str_radix(key, 16).expect("a key in hex");
+        let drawing = diagram::picture(key).expect("the drawing it names");
+        // At its own size, or smaller to fit the column, in the middle of its ground.
+        let scale = (shown.width / drawing.width).min(1.0);
+        assert!(shown.width <= 600.0 - DIAGRAM_IN * 2.0);
+        assert!((shown.height - drawing.height * scale).abs() < 0.01);
+        assert_eq!(code.ground.height, shown.height + DIAGRAM_IN * 2.0);
+        assert!(
+            (shown.x + shown.width / 2.0 - (code.ground.x + code.ground.width / 2.0)).abs() < 0.01
+        );
+        // A press on it types in its source, as on any code block.
+        assert!(drawn.slots.iter().any(|slot| slot.block == 0));
+    }
+
+    #[test]
+    fn a_mermaid_block_asked_for_as_source_or_still_written_shows_its_source() {
+        let source = "flowchart TD\n  Asked --> Shown";
+        let markdown = format!("```mermaid\n{source}\n```\n");
+        let none = BTreeSet::new();
+        laid_with_diagrams(&markdown, &none, None);
+        diagram::settle();
+        let asked = BTreeSet::from([diagram::source_key(source)]);
+        let shown = laid_with_diagrams(&markdown, &asked, None);
+        assert_eq!(shown.codes[0].diagram, Some(Diagram::Source));
+        assert!(matches!(
+            shown.marks[shown.codes[0].words].0,
+            Mark::PageWords(_)
+        ));
+        let writing = laid_with_diagrams(&markdown, &none, Some(0));
+        assert_eq!(
+            (writing.codes[0].diagram, writing.codes[0].waiting),
+            (None, false)
+        );
+    }
+
+    #[test]
+    fn a_mermaid_block_that_cannot_be_drawn_shows_its_source_and_one_quiet_line_why() {
+        let markdown = "```mermaid\nflowchart TD\n  A --> \n  B -->-->-- C(((\n```\n\nAfter.\n";
+        let none = BTreeSet::new();
+        laid_with_diagrams(markdown, &none, None);
+        diagram::settle();
+        let laid = laid_with_diagrams(markdown, &none, None);
+        assert_eq!(laid.codes[0].diagram, None);
+        let why = laid.marks.iter().find_map(|(mark, _, frame)| match mark {
+            Mark::Line { text, color, .. } => Some((text.clone(), *color, *frame)),
+            _ => None,
+        });
+        let (text, color, frame) = why.expect("a line saying why");
+        assert!(text.starts_with("Not drawn: "), "{text}");
+        assert_eq!(color, Paint::Theme(Token::MutedForeground));
+        assert!(frame.y > laid.codes[0].ground.y + laid.codes[0].ground.height);
+        // What follows comes after the line.
+        assert!(laid.blocks[1].frame.y >= frame.y + frame.height);
+    }
+
     /// The runs of the code block of `markdown`, shown in `colours`, and whether it waits.
     fn code_coloured(markdown: &str, colours: Option<Palette>) -> (Vec<(String, Paint)>, bool) {
         let page = page(markdown);
@@ -2421,6 +2680,9 @@ mod tests {
             read_only: false,
             language: "en",
             colours,
+            diagrams: None,
+            sources: &BTreeSet::new(),
+            writing: None,
         };
         let mut shows = |_: usize, _: usize| ImageShows::Missing(String::new());
         let mut players = |_: usize, top: f64, side: f64, _: f64| PlayerPlaced {

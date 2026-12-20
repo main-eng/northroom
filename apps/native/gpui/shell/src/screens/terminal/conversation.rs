@@ -62,10 +62,11 @@ use northroom_core::dictation::ffi::{
 };
 use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
+use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, GapLine, Latest, Listed, Message, Offers,
-    Over, PartShown, Pressed, Sends, conversation_answer, conversation_approve,
+    Over, PartShown, Pressed, Sends, SourceButton, conversation_answer, conversation_approve,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
     conversation_begins, conversation_buttons, conversation_command, conversation_commands,
     conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
@@ -76,8 +77,9 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_picks_files_with, conversation_pressed, conversation_presses,
     conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
     conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
-    conversation_shown, conversation_stop, conversation_to_latest, conversation_tray,
-    conversation_tray_point, conversation_tray_press, conversation_verdict_at,
+    conversation_show_other, conversation_shown, conversation_source_button, conversation_stop,
+    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
+    conversation_verdict_at,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -151,6 +153,9 @@ pub struct Shown {
     copies: Vec<CopyButton>,
     /// What a button last copied, and when: the button shows a tick a moment.
     copied: Option<(Copies, f64)>,
+    /// How the diagram the pointer is on shows, and where its button is, as last drawn: the
+    /// button shows its source, or its diagram again.
+    sourced: Option<(Diagram, f64, f64)>,
     /// What Up put in the message box from what the person said before, and how many times
     /// before the last: Up again goes further back, Down forward, while the box holds it.
     recalled: Option<(usize, String)>,
@@ -286,6 +291,7 @@ impl Shown {
             edge_at: None,
             copies: Vec::new(),
             copied: None,
+            sourced: None,
             recalled: None,
             finder,
             finds,
@@ -501,6 +507,7 @@ impl Shown {
             }
             paint_part(&shown.working, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
+            self.paint_source(number, bounds, window, cx);
             self.paint_verdict(number, bounds, window);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
@@ -557,6 +564,59 @@ impl Shown {
         }
         let (x, y) = within(at, bounds);
         conversation_copy_buttons(number, x, y)
+    }
+
+    /// The button that shows the source of the diagram at window point `at` of the
+    /// conversation at `bounds`, or its diagram again: none while selecting, or off it.
+    fn source_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<SourceButton> {
+        if self.selecting || !kit::core::contains(&bounds, at) {
+            return None;
+        }
+        let (x, y) = within(at, bounds);
+        conversation_source_button(number, x, y)
+    }
+
+    /// How the diagram at `at` shows and where its button is, to tell when it changed.
+    fn sourced_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<(Diagram, f64, f64)> {
+        self.source_at(number, at, bounds)
+            .map(|button| (button.shows, button.square.x, button.square.y))
+    }
+
+    /// Draws the button beside the one that copies a diagram's block, while the pointer is on
+    /// it: `</>` shows its source, the picture its diagram again.
+    fn paint_source(
+        &mut self,
+        number: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = self.pointer;
+        let button = self.source_at(number, at, bounds);
+        self.sourced = button
+            .as_ref()
+            .map(|button| (button.shows, button.square.x, button.square.y));
+        let Some(button) = button else {
+            return;
+        };
+        let square = placed(&button.square, bounds);
+        kit::draw::rounded(window, square, color(Token::Muted), CONTROL_RADIUS);
+        let glyph = match button.shows {
+            Diagram::Drawn => Glyph::Code,
+            Diagram::Source => Glyph::Image,
+        };
+        let lit = kit::core::contains(&square, at).then_some(square);
+        paint_quiet(glyph, placed(&button.mark, bounds), lit, window, cx);
     }
 
     /// Draws the buttons that copy what the pointer is on, in the conversation at `bounds`: a
@@ -709,7 +769,11 @@ impl Shown {
             buttons.iter().map(|button| button.copies).collect()
         };
         let now_copies = copies(&self.copies_at(number, at, bounds));
-        let changed = tray.changed || presses != self.presses || now_copies != copies(&self.copies);
+        let sourced = self.sourced_at(number, at, bounds) != self.sourced;
+        let changed = tray.changed
+            || presses != self.presses
+            || now_copies != copies(&self.copies)
+            || sourced;
         self.presses = presses;
         changed
     }
@@ -755,6 +819,9 @@ impl Shown {
         }
         if !kit::core::contains(&bounds, at) {
             return false;
+        }
+        if conversation_show_other(number, x, y) {
+            return true;
         }
         if let Some((copies, text)) = conversation_copy(number, x, y) {
             kit::platform::write_clipboard(&text, cx);

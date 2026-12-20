@@ -49,6 +49,10 @@ exceptions = [
     { crate = "cbindgen", allow = ["MPL-2.0"] },   # runs in GPUI's Mac build script; not shipped
     { crate = "dwrote", allow = ["MPL-2.0"] },     # font-kit's Windows fonts, through GPUI
     { crate = "option-ext", allow = ["MPL-2.0"] }, # font-kit's `dirs`, through GPUI
+    # Servo's CSS parser, through Merman, which reads a diagram's style statements (`diagram`).
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] }, # cssparser's macros; not shipped
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },       # cssparser's numbers written short
     # CDLA-Permissive-2.0 is a data licence for Mozilla's list of root certificates; it asks only
     # that its text goes with the data.
     { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },

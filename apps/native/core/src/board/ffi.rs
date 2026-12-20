@@ -7,7 +7,7 @@ use crate::app;
 use crate::board::card::{Font, Ink, Mark, Run, Words};
 use crate::board::Frame;
 use crate::ffi::{text_of, with_columns, NrRect, NrText};
-use crate::highlight::{blocks, Palette};
+use crate::highlight::Palette;
 use crate::Relock;
 use std::collections::HashMap;
 use std::ffi::c_char;
@@ -162,6 +162,9 @@ pub enum NrMarkKind {
     /// A session's dot inside `frame` in the shape named `text` (`terminal::activity::Sign`),
     /// in `color` at `opacity` of its own opacity.
     Sign,
+    /// A diagram drawn from its source, filling `frame`: the drawing named `text`, the hex of
+    /// its key (`diagram::picture`).
+    Diagram,
 }
 
 /// One mark of a card, drawn in order.
@@ -488,6 +491,12 @@ fn nr_mark(mark: &Mark, runs: &[NrCardRun]) -> NrCardMark {
                 ..blank
             }
         }
+        Mark::Diagram { frame, key } => NrCardMark {
+            kind: NrMarkKind::Diagram,
+            frame: rect(*frame),
+            text: NrText::borrowing(key),
+            ..blank
+        },
         Mark::Image {
             frame,
             id,
@@ -694,8 +703,8 @@ struct LentPage {
     todos: Vec<NrPagePart>,
     media: Vec<NrPagePart>,
     overlay: Option<(LentCard, LentCard)>,
-    /// What its code was coloured with: the palette, and how many blocks had been coloured
-    /// then (`highlight::blocks::done`).
+    /// What its code was coloured with: the palette, and how many blocks had been coloured and
+    /// diagrams drawn then (`diagram::made`).
     coloured: (Option<Palette>, u64),
 }
 
@@ -784,11 +793,11 @@ fn lent_page(layout: crate::page::layout::Layout) -> LentPage {
 }
 
 /// Whether page view `view` is to be laid out again for its code's colours: the theme in effect
-/// colours code otherwise and the page has code, or more blocks have been coloured and one of
-/// its waited on its colours (`highlight::blocks`).
+/// colours code otherwise and the page has code, or more blocks have been coloured or diagrams
+/// drawn and one of its waited on its colours or its diagram (`diagram::made`).
 pub fn page_colours_changed(view: usize) -> bool {
     let palette = Some(Palette::of(&app().theme.relock()));
-    let done = blocks::done();
+    let done = crate::diagram::made();
     pages(|pages| {
         pages.get(&view).is_some_and(|held| {
             let codes = &held.layout.codes;
@@ -870,6 +879,12 @@ pub fn page_layout(
             }
         }
     }
+    // A diagram being typed in shows its source, which the field holds (`Sheet::sources`).
+    let typed_in = match (typed, crate::ffi::page_open_field()) {
+        (Some(text), Some(Field::Block(_))) => Some(crate::diagram::source_key(text)),
+        _ => None,
+    };
+    let sources = typed_in.into_iter().collect();
     let Page {
         title,
         blocks,
@@ -877,6 +892,10 @@ pub fn page_layout(
         numbers,
         ..
     } = page;
+    let (palette, drawn_in) = {
+        let theme = app().theme.relock();
+        (Palette::of(&theme), crate::diagram::Colours::of(&theme))
+    };
     let sheet = Sheet {
         title: &title,
         blocks: &blocks,
@@ -884,9 +903,12 @@ pub fn page_layout(
         numbers: &numbers,
         read_only,
         language: crate::ffi::interface_language(),
-        colours: Some(Palette::of(&app().theme.relock())),
+        colours: Some(palette),
+        diagrams: Some(drawn_in),
+        sources: &sources,
+        writing: None,
     };
-    let coloured = (sheet.colours, blocks::done());
+    let coloured = (sheet.colours, crate::diagram::made());
     let mut show_image = |block: usize, segment: usize| {
         let image = segments[block][segment]
             .image

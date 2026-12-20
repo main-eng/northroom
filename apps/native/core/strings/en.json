@@ -57,6 +57,7 @@
   "columns_folder_unreadable": "Couldn’t open this folder",
   "common_save": "Save",
   "deck_find": "Find",
+  "diagram_not_drawn": "Not drawn: {why}",
   "table_formula_cell": "A formula works this cell out, so it can't be typed over.",
   "table_formula_refused": "A formula that uses this cell can't be worked out here, so the cell can't change. Press Esc.",
   "table_refused": "The file can't hold this in the cell. Change it, or press Esc.",

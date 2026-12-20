@@ -24,6 +24,8 @@
 //! has it tell of an MCP server that failed to start, and `compact` has it say its context is
 //! 92% full and compact it, keeping a summary. Its fast mode is an option turned on and off.
 //! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one.
+//! `mermaid` has it say a flowchart and a sequence diagram in Mermaid, the flowchart written a
+//! piece every half second as an agent writes one, then a diagram that cannot be drawn.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
 //! one way it has.
 
@@ -714,6 +716,9 @@ fn said_at_length_first(said: &str) {
     if asks_receipt(said) {
         words(&receipt(&std::env::temp_dir().join("nr-receipt")));
     }
+    if said.contains("mermaid") {
+        diagrams();
+    }
     if said.contains("code") {
         // An answer longer than a window, with a code block a step: one to select across while
         // it scrolls, and blocks to copy.
@@ -725,6 +730,71 @@ fn said_at_length_first(said: &str) {
         }
     }
 }
+
+/// What `mermaid` has the stand-in say: a flowchart written a piece at a time, as an agent's
+/// words come, so its block is seen while its fence is still open; a sequence diagram; and a
+/// diagram that cannot be drawn, with why.
+fn diagrams() {
+    words("Here is how a file reaches the screen.\n\n");
+    for piece in FLOWCHART.split_inclusive('\n') {
+        words(piece);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    words(SEQUENCE);
+    words(UNDRAWN);
+}
+
+/// The flowchart `mermaid` writes a line at a time.
+const FLOWCHART: &str = "```mermaid
+flowchart LR
+  File[File on the drive] --> Core{Core reads it}
+  Core -->|a format it knows| Types[Northroom's own types]
+  Core -->|anything else| Details[Its details]
+  Types --> Shell[Shell draws the marks]
+  Details --> Shell
+  Shell --> Screen([On screen])
+```
+
+";
+
+/// The sequence diagram `mermaid` says whole.
+const SEQUENCE: &str = "And how a conversation asks for leave:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor You
+  participant App
+  participant Bridge
+  participant Agent
+  You->>App: Fix the failing test
+  App->>Bridge: session/prompt
+  Bridge->>Agent: prompt
+  Agent-->>Bridge: request_permission (edit)
+  Bridge-->>App: Needs you
+  alt allowed
+    You->>App: Allow
+    App->>Bridge: allow_once
+    Bridge->>Agent: outcome
+    Agent-->>App: Finished
+  else denied
+    You->>App: Deny
+    Agent-->>App: Stopped
+  end
+  Note over App,Bridge: The log keeps every message
+```
+
+";
+
+/// A diagram `mermaid` says that cannot be drawn.
+const UNDRAWN: &str = "This one has a mistake in it:
+
+```mermaid
+flowchart TD
+  A[Start] --> B{Ready?
+  B -->|yes| C[[Go
+```
+";
 
 /// Whether what was `said` asks for a receipt: it holds the word `receipt` itself, so "Sort the
 /// receipts" is answered as anything else is.

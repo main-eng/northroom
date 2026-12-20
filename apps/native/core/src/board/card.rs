@@ -253,6 +253,12 @@ pub enum Mark {
         ink: Ink,
         width: f64,
     },
+    /// A diagram drawn from its source (`diagram`), filling `frame`: the drawing the shell
+    /// asks the core for by `key` (`diagram::picture`), written in hex.
+    Diagram {
+        frame: Frame,
+        key: String,
+    },
     /// The picture file `id`, no larger than `pixels` on a side, filling `frame` on a `ground`,
     /// its corners rounded by `radius`.
     Image {

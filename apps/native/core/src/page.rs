@@ -590,6 +590,39 @@ fn code_block(events: &Events<'_>, start: usize, end: usize, kind: &CodeBlockKin
     }
 }
 
+/// Whether `markdown` ends inside a fenced code block whose closing fence is not written yet:
+/// the last of what an agent says while it is still writing a block (`diagram`).
+pub fn ends_in_open_fence(markdown: &str) -> bool {
+    let mut open: Option<(u8, usize)> = None;
+    for (mark, run, rest) in markdown.lines().filter_map(fence_of) {
+        open = match open {
+            // A backtick fence's words hold no backtick; such a line is words.
+            None if mark == b'`' && rest.contains('`') => None,
+            None => Some((mark, run)),
+            Some((opened, length)) if mark == opened && run >= length && rest.trim().is_empty() => {
+                None
+            }
+            still => still,
+        };
+    }
+    open.is_some()
+}
+
+/// The fence `line` is, if it is one: its mark (a backtick or a tilde), how many of them, and
+/// what follows them. A fence is indented three spaces at most.
+fn fence_of(line: &str) -> Option<(u8, usize, &str)> {
+    let fenced = line.trim_start_matches(' ');
+    if line.len() - fenced.len() > 3 {
+        return None;
+    }
+    let mark = *fenced
+        .as_bytes()
+        .first()
+        .filter(|mark| matches!(mark, b'`' | b'~'))?;
+    let run = fenced.bytes().take_while(|byte| *byte == mark).count();
+    (run >= 3).then(|| (mark, run, &fenced[run..]))
+}
+
 /// Markdown in, blocks out. `create_id` names each new block.
 pub fn blocks_from_markdown(markdown: &str, create_id: &mut dyn FnMut() -> String) -> Vec<Block> {
     read_markdown(markdown, create_id).0
@@ -1330,6 +1363,25 @@ pub fn markdown_from_blocks(blocks: &[Block]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fence_left_open_at_the_end_is_a_block_still_being_written() {
+        assert!(ends_in_open_fence(
+            "Here:\n\n```mermaid\nflowchart LR\n  A --> B"
+        ));
+        assert!(ends_in_open_fence("```mermaid\n"));
+        assert!(!ends_in_open_fence(
+            "```mermaid\nflowchart LR\n```\n\nDone."
+        ));
+        assert!(!ends_in_open_fence("````\n```\nstill in\n````"));
+        assert!(ends_in_open_fence("````\n```\nstill in\n```"));
+        assert!(!ends_in_open_fence("~~~\nx\n~~~"));
+        // Indented four spaces it is code, not a fence; a backtick line with backticks after
+        // it is words.
+        assert!(!ends_in_open_fence("    ```\nx"));
+        assert!(!ends_in_open_fence("```a`b"));
+        assert!(!ends_in_open_fence("é ```"));
+    }
 
     fn parse(markdown: &str) -> Vec<BlockKind> {
         let mut next = 0;

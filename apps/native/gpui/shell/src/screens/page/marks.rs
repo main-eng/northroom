@@ -1,7 +1,8 @@
 //! Draws the open page's marks (`NrCardMark`, from `page::layout` and `nr_page_overlay`) the way
 //! card marks draw, without a card: glyphs, lines, text in the browser setting or the page's own
-//! (`Setting::Page`), fills, to-do boxes, outlines, picture files of the drive, and pictures and
-//! films at a path (a conversation's attached files, and what an agent shows it did). Marks are
+//! (`Setting::Page`), fills, to-do boxes, outlines, picture files of the drive, pictures and
+//! films at a path (a conversation's attached files, and what an agent shows it did), and
+//! diagrams the core drew from their source. Marks are
 //! in page points; `origin` is the page's top-left in the window. A session's conversation is
 //! drawn with the same marks (`terminal::conversation`).
 
@@ -129,8 +130,19 @@ pub fn paint(window: &mut Window, cx: &mut App, mark: &NrCardMark, origin: Point
             }
         }
         NrMarkKind::FilmAt => film(window, &text(&mark.text), mark.pixels, frame, radius),
+        NrMarkKind::Diagram => diagram(window, &text(&mark.text), frame),
         NrMarkKind::Oval => kit::draw::oval(window, frame, mark_color(mark)),
         other => panic!("the page lays out no {other:?} mark"),
+    }
+}
+
+/// Draws the diagram the core drew by `key` filling `frame`, drawn as many pixels wide as the
+/// frame is on the screen, so it is as sharp as the words beside it. Nothing shows until it is
+/// drawn, off the window's thread (`thumbs::diagram`).
+fn diagram(window: &mut Window, key: &str, frame: Bounds<Pixels>) {
+    let pixels = (f32::from(frame.size.width) * window.scale_factor()).ceil() as u32;
+    if let Some(image) = thumbs::diagram(key, pixels.max(1)) {
+        cover(window, &image, frame, gpui::Corners::default());
     }
 }
 

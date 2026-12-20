@@ -39,6 +39,9 @@ pub fn start() -> Receiver<()> {
     // A code block's colours, made on the core's own thread (`highlight::blocks`): the window is
     // drawn again to lay the block out in them.
     northroom_core::highlight::blocks::redraw_with(wake);
+    // A diagram, drawn on the core's own thread (`diagram`): the window is drawn again to lay
+    // its block out as the diagram in place of its source.
+    northroom_core::diagram::redraw_with(wake);
     woken
 }
 

@@ -430,18 +430,35 @@ fn entry(name: &str, ink: Ink, at: (f64, f64), width: f64, marks: &mut Vec<Mark>
 
 /// `colour` moved in lightness until it stands out from the ground; as it is where it does.
 fn standing_out(colour: Colour, look: &Look) -> Ink {
+    Ink::Data(stood_out(colour, look))
+}
+
+/// `colour` moved in lightness until it stands out from the look's ground.
+fn stood_out(colour: Colour, look: &Look) -> Colour {
     let given = srgb8_to_oklch([colour.red, colour.green, colour.blue]);
     let (raised, moved) = raise_contrast(given, &[look.ground], DATA_MINIMUM_RATIO);
     if !moved {
-        return Ink::Data(colour);
+        return colour;
     }
     let [red, green, blue] = oklch_to_srgb8(raised);
-    Ink::Data(Colour {
+    Colour {
         red,
         green,
         blue,
         alpha: colour.alpha,
-    })
+    }
+}
+
+/// The app's colour for charts at `index` in `mode`, standing out from `ground` as a series
+/// does: what tells a diagram's data apart too (`diagram`).
+pub(crate) fn data_colour(index: usize, mode: Mode, ground: [u8; 3]) -> [u8; 3] {
+    let look = Look {
+        ground: srgb8_to_oklch(ground),
+        mode,
+        unnamed: "",
+    };
+    let colour = stood_out(palette_colour(index, &look), &look);
+    [colour.red, colour.green, colour.blue]
 }
 
 /// The app's colour for the series or point at `index`, for the look's ground.

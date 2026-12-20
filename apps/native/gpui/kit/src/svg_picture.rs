@@ -108,6 +108,66 @@ pub fn straight_bgra(mut rgba: Vec<u8>) -> Vec<u8> {
     rgba
 }
 
+/// The faces a diagram is drawn in, loaded by the first diagram drawn: the system's, for
+/// letters the app's faces lack, and the app's (`fonts::diagram_faces`), which the families its
+/// words name by their kind are given, so it is drawn in the faces it was measured in.
+static DIAGRAM_FACES: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+
+/// Draws a diagram's SVG `text` (`northroom_core::diagram`) as `drawn` says, in the app's faces,
+/// in the window's colour space with straight alpha. Nothing it names is read. `None` if it
+/// can't be drawn.
+pub fn diagram(text: &str, drawn: Drawn) -> Option<Pixels> {
+    let options = usvg::Options {
+        fontdb: diagram_faces(),
+        // A diagram draws from nothing but itself: a picture its source names by a path or an
+        // address is left out, so no file is read for it, however large or wherever it is.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..usvg::Options::default()
+    };
+    let tree = usvg::Tree::from_str(text, &options).ok()?;
+    let size = tree.size();
+    let scale = match drawn {
+        Drawn::Long(pixels) => pixels as f32 / size.width().max(size.height()),
+        Drawn::Scale(scale) => scale,
+    };
+    let width = (size.width() * scale).round().max(1.0) as u32;
+    let height = (size.height() * scale).round().max(1.0) as u32;
+    let mut canvas = tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut canvas.as_mut(),
+    );
+    // Straight alpha, as GPUI draws a picture: premultiplied, the row a diagram's last pixels
+    // only partly cover was drawn darker than the ground under it.
+    let mut bgra = straight_bgra(canvas.take());
+    crate::display::convert(&mut bgra, width, height, 4, [2, 1, 0]);
+    Some(Pixels {
+        width,
+        height,
+        bgra,
+    })
+}
+
+fn diagram_faces() -> Arc<usvg::fontdb::Database> {
+    DIAGRAM_FACES
+        .get_or_init(|| {
+            // The app's faces first, so its Inter is found before one the system has.
+            let mut faces = usvg::fontdb::Database::new();
+            for face in crate::fonts::diagram_faces() {
+                faces.load_font_data(face);
+            }
+            faces.load_system_fonts();
+            faces.set_sans_serif_family(crate::fonts::family(false));
+            faces.set_monospace_family(crate::fonts::family(true));
+            Arc::new(faces)
+        })
+        .clone()
+}
+
 fn system_faces() -> Arc<usvg::fontdb::Database> {
     SYSTEM_FACES
         .get_or_init(|| {
@@ -116,4 +176,19 @@ fn system_faces() -> Arc<usvg::fontdb::Database> {
             Arc::new(faces)
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_diagram_reads_no_picture_it_names_by_a_path() {
+        // Read, `/dev/zero` would never end.
+        let named = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10" width="20" height="10"><rect width="20" height="10" fill="#202020"/><image href="/dev/zero" width="20" height="10"/></svg>"##;
+        let drawn = diagram(named, Drawn::Scale(2.0)).expect("drawn without the picture");
+        assert_eq!((drawn.width, drawn.height), (40, 20));
+        // Straight alpha: the ground it was drawn on, as it is.
+        assert_eq!(drawn.bgra[3], 255);
+    }
 }

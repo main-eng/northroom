@@ -5,10 +5,12 @@
 
 use super::screen::opened;
 use super::view::{Unfolded, View};
-use crate::highlight::{blocks, Look, Palette};
-use crate::sessions::conversation::layout::lay_out;
+use crate::diagram::Colours;
+use crate::highlight::{Look, Palette};
+use crate::sessions::conversation::layout::{lay_out, Looks};
 use crate::sessions::history::{Part, Reading};
 use crate::text::typeset::measure;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -21,11 +23,27 @@ const MOVED: f64 = 160.0;
 /// How many of the parts that took longest to lay out are named.
 const SLOWEST: usize = 6;
 
-/// Code coloured as the dark theme colours it, on its muted ground.
-const COLOURS: Option<Palette> = Some(Palette {
-    look: Look::Dark,
-    ground: [0x18, 0x1E, 0x1A],
-});
+/// Code coloured and diagrams drawn as the dark theme shows them, on their muted ground.
+fn looks() -> Option<Looks> {
+    let ground = [0x18, 0x1E, 0x1A];
+    let diagrams = Colours {
+        look: Look::Dark,
+        ground,
+        surface: [0x10, 0x14, 0x11],
+        ink: [0xE6, 0xEA, 0xE7],
+        muted: [0x9A, 0xA0, 0x9C],
+        data: std::array::from_fn(|index| {
+            crate::sheets::chart::data_colour(index, crate::theme::Mode::Dark, ground)
+        }),
+    };
+    Some(Looks {
+        palette: Palette {
+            look: Look::Dark,
+            ground,
+        },
+        diagrams,
+    })
+}
 
 /// What kind of part `part` is and how much it holds.
 fn sized(part: &Part) -> String {
@@ -86,15 +104,21 @@ fn a_real_conversation_is_read_and_laid_out() {
     let mut slowest: Vec<(f64, String)> = Vec::new();
     let mut lay = |at: usize, part: &Part, unfolded: Unfolded| {
         laid += 1;
-        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
+        let opened = opened(
+            reading.log(),
+            at,
+            unfolded,
+            (None, None),
+            (looks(), &BTreeSet::new()),
+        );
         let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         slowest.push((took, format!("part {at}: {}", sized(part))));
         laid
     };
     let mut view = View::default();
-    view.colour(COLOURS, blocks::done());
+    view.colour(looks(), crate::diagram::made());
     let (first, offset) = timed(|| view.show(reading.parts(), ROOM, 0.0, &mut lay).offset);
-    let (settled, ()) = timed(blocks::settle);
+    let (settled, ()) = timed(crate::highlight::blocks::settle);
     // Scrolled through once as blocks come into view, plain until their colours are made, then
     // again with every block coloured.
     let (plainly, top) = scrolled(
@@ -102,8 +126,8 @@ fn a_real_conversation_is_read_and_laid_out() {
         &mut |view, wanted| view.show(reading.parts(), ROOM, wanted, &mut lay).offset,
         offset,
     );
-    blocks::settle();
-    view.colour(COLOURS, blocks::done());
+    crate::highlight::blocks::settle();
+    view.colour(looks(), crate::diagram::made());
     let (coloured, top) = scrolled(
         &mut view,
         &mut |view, wanted| view.show(reading.parts(), ROOM, wanted, &mut lay).offset,
@@ -157,10 +181,16 @@ fn colour_all(reading: &Reading) {
             listed: true,
             steps: &steps,
         };
-        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
+        let opened = opened(
+            reading.log(),
+            at,
+            unfolded,
+            (None, None),
+            (looks(), &BTreeSet::new()),
+        );
         lay_out(part, &opened, ROOM.0, "en", &mut measure);
     }
-    blocks::settle();
+    crate::highlight::blocks::settle();
 }
 
 /// Sets every line of the words `marks` draw, as a shell sets them to draw them.
@@ -194,7 +224,13 @@ fn every_step_of_a_real_conversation_is_opened() {
             listed: true,
             steps: &steps,
         };
-        let opened = opened(reading.log(), at, unfolded, (None, None), COLOURS);
+        let opened = opened(
+            reading.log(),
+            at,
+            unfolded,
+            (None, None),
+            (looks(), &BTreeSet::new()),
+        );
         let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         let (drawn_in, lines) = timed(|| set_all(&laid.marks));
         times.push((

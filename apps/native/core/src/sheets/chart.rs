@@ -18,6 +18,8 @@
 pub mod drawing;
 pub mod layout;
 
+pub(crate) use layout::data_colour;
+
 use super::formula;
 use super::workbook::{format_number, js_number, DateSystem};
 use crate::deck::pptx::{read_paint, Paint, Palette};

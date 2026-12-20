@@ -100,6 +100,13 @@ ignore = "0.4.35"
 # built from its C source by onig_sys; without bindgen). A pure-Rust engine reads `\G`, possessive
 # and atomic groups and Oniguruma's classes differently, and the colours would no longer be shiki's.
 onig = { version = "6.5.3", default-features = false }
+# Mermaid diagrams drawn from their source (`diagram`): Merman (MIT or Apache-2.0), Mermaid's own
+# parsers and layouts written again in Rust against pinned Mermaid releases, as Zed draws them.
+# On 289 diagrams it drew 287 (Mermaid's own refused one), and 57 of 60 looked at read as
+# Mermaid's; mermaid-rs-renderer drew 26 of the 60 right and the owner's own flowcharts in
+# 14 to 118 ms (`Plans/2026-12-19-mermaid-comparison.html`). Its compact SVG and every family;
+# Mermaid's own SVG for diagrams that style themselves or put HTML in labels; its Shoal layout.
+merman = { version = "=0.13.1", default-features = false, features = ["all-diagrams", "svg", "native-compact", "layout-shoal", "parity-svg"] }
 
 # Each platform's GPU backend: Metal on a Mac, Direct3D 12 on Windows, Vulkan on Linux (the
 # GPUI shell's Windows and Linux builds, ADR "One GPUI shell for Mac, Windows and Linux").

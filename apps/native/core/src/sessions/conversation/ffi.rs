@@ -893,6 +893,49 @@ pub fn conversation_copy_buttons(number: u64, x: f64, y: f64) -> Vec<CopyButton>
     .unwrap_or_default()
 }
 
+/// The button that shows a diagram's source, or its diagram again, while the pointer is on the
+/// diagram's block: in the block's corner, beside the button that copies it.
+pub struct SourceButton {
+    /// Its square and where its mark is drawn, from the view's top left corner.
+    pub square: NrRect,
+    pub mark: NrRect,
+    /// How the block shows now: as its diagram, whose button shows the source, or as its
+    /// source, whose button shows the diagram.
+    pub shows: crate::page::layout::Diagram,
+}
+
+/// The button at (`x`, `y`) of the conversation terminal `number` shows, from the view's top left
+/// corner, that shows the diagram the pointer is on as its source, or as its diagram again.
+pub fn conversation_source_button(number: u64, x: f64, y: f64) -> Option<SourceButton> {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        let button = shown.source_button(x - left, y)?;
+        let across = |frame: crate::board::Frame| {
+            rect(crate::board::Frame {
+                x: frame.x + left,
+                ..frame
+            })
+        };
+        Some(SourceButton {
+            square: across(button.square),
+            mark: across(layout::copy_mark(button.square)),
+            shows: button.shows,
+        })
+    })
+    .flatten()
+}
+
+/// A press at (`x`, `y`) of the conversation terminal `number` shows, from the view's top left
+/// corner: on the button beside a diagram's, it shows as its source, or as its diagram again.
+/// True when it did, and the conversation is drawn again.
+pub fn conversation_show_other(number: u64, x: f64, y: f64) -> bool {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        shown.show_other(x - left, y)
+    })
+    .unwrap_or(false)
+}
+
 /// What the button that copies at (`x`, `y`) of the conversation terminal `number` shows
 /// copies.
 fn copy_at(number: u64, x: f64, y: f64) -> Option<(usize, Option<usize>)> {

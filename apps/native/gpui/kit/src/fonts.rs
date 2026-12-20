@@ -49,6 +49,28 @@ pub fn heading_family() -> Option<&'static str> {
 /// The family of each slot's skin face, once it is in use.
 static SKIN_FAMILIES: Mutex<[Option<&'static str>; 2]> = Mutex::new([None, None]);
 
+/// The shipped faces' files as GPUI was given them (`faces`), for the faces a diagram is drawn in.
+static SHIPPED: Mutex<Option<(&'static [u8], &'static [u8])>> = Mutex::new(None);
+/// The skin's faces as GPUI was given them, once they are in use, for the same.
+static SKIN_DRAWN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// The faces a diagram's SVG is drawn in (`svg_picture::diagram`), as OpenType: Inter at the
+/// weights a diagram's words take, Geist Mono, and a skin's faces when they are in use, with the
+/// families its words name by their kind given to them (`family`).
+pub fn diagram_faces() -> Vec<Vec<u8>> {
+    let mut faces = Vec::new();
+    if let Some((inter, mono)) = *SHIPPED.relock() {
+        let tables = font_tables(inter);
+        faces.extend(
+            [400.0, 600.0, 700.0]
+                .map(|weight| instance(&tables, weight, "Inter", &format!("W{weight}"), 0.0)),
+        );
+        faces.push(write(&font_tables(mono)));
+    }
+    faces.extend(SKIN_DRAWN.relock().iter().cloned());
+    faces
+}
+
 /// The family words are drawn in: a skin's face in place of Inter or Geist Mono, when one is in
 /// use (`skin_at_start`).
 pub fn family(mono: bool) -> &'static str {
@@ -77,12 +99,14 @@ pub fn skin_at_start(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) 
             continue;
         };
         let path = face.path;
+        let drawn: Vec<Vec<u8>> = faces.iter().map(|face| face.to_vec()).collect();
         let used = register(faces)
             && northroom_core::text::typeface::use_skin_face(slot, open_type, path.clone());
         if !used {
             northroom_core::skin::fonts::refused(path);
         } else {
             SKIN_FAMILIES.relock()[slot as usize] = Some(family);
+            SKIN_DRAWN.relock().extend(drawn);
         }
     }
     if let Some(face) = named.heading {
@@ -197,6 +221,7 @@ fn any_tables(file: &[u8]) -> Option<BTreeMap<u32, Vec<u8>>> {
 /// each file is rewritten, and Inter's default instance is made static too so its named
 /// instances don't show up as extra faces.
 pub fn faces(inter: &'static [u8], mono: &'static [u8]) -> Vec<Cow<'static, [u8]>> {
+    *SHIPPED.relock() = Some((inter, mono));
     let tables = font_tables(inter);
     let mono_tables = font_tables(mono);
     let shipped = if cfg!(target_os = "macos") {

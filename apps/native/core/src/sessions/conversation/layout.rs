@@ -13,9 +13,12 @@ pub use agents::{titled, tray, tray_agent_at, tray_lines, OnTray, Tray, TRAY_LIN
 
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
+use crate::diagram::Colours;
 use crate::glyph::Glyph;
 use crate::highlight::Palette;
-use crate::page::layout::{lay_out_shown_under, Layout, Linked, PlayerPlaced, Sheet, Shown};
+use crate::page::layout::{
+    lay_out_shown_under, Diagram, Layout, Linked, PlayerPlaced, Sheet, Shown,
+};
 use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
 use crate::sessions::history::Part;
@@ -23,7 +26,7 @@ use crate::strings;
 use crate::theme::Token;
 use crate::workspace::{media_of_extension, Media};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -224,9 +227,12 @@ pub struct Code {
     pub words: usize,
     pub over: f64,
     pub knob: Option<usize>,
-    /// Its colours are still being made: its part is laid out again once they are
-    /// (`View::colour`).
+    /// Its colours or its diagram are still being made: its part is laid out again once they
+    /// are (`View::colour`).
     pub waiting: bool,
+    /// How a block that names Mermaid shows, while it can be drawn: the button beside the one
+    /// that copies shows the other (`source_button`).
+    pub diagram: Option<Diagram>,
 }
 
 /// Where the knob of the bar along the bottom of a code block on `ground` is, its lines
@@ -280,6 +286,16 @@ pub fn copy_button(ground: Frame) -> Frame {
         COPY,
         COPY,
     )
+}
+
+/// The square of the button that shows a diagram's source, or its diagram again, on the
+/// block's `ground`: left of the button that copies it.
+pub fn source_button(ground: Frame) -> Frame {
+    let copy = copy_button(ground);
+    Frame {
+        x: copy.x - COPY_IN - COPY,
+        ..copy
+    }
 }
 
 /// Where the mark is drawn in that button's square, or in the square of the button that
@@ -337,8 +353,29 @@ pub struct Opened {
     /// and it asks nothing. A receipt in it waits on the person, with the buttons that judge
     /// it under it (`Verdict`).
     pub awaits: bool,
-    /// How its code blocks are coloured, in the theme in effect; none leaves them plain.
-    pub colours: Option<Palette>,
+    /// How its code shows, in the theme in effect; none leaves it plain and its diagrams as
+    /// their source.
+    pub looks: Option<Looks>,
+    /// The diagrams the person asked to see as their source, by their source's key
+    /// (`diagram::source_key`).
+    pub sources: BTreeSet<u64>,
+}
+
+/// How code in what was said shows in a theme: its colours, and its diagrams' (`diagram`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Looks {
+    pub palette: Palette,
+    pub diagrams: Colours,
+}
+
+impl Looks {
+    /// How code shows in `theme`.
+    pub fn of(theme: &crate::theme::Theme) -> Self {
+        Self {
+            palette: Palette::of(theme),
+            diagrams: Colours::of(theme),
+        }
+    }
 }
 
 impl Opened {
@@ -349,7 +386,8 @@ impl Opened {
             holds: BTreeMap::new(),
             answer: false,
             awaits: false,
-            colours: None,
+            looks: None,
+            sources: BTreeSet::new(),
         }
     }
 }
@@ -482,13 +520,7 @@ fn said(
             false => drawn.end + PICTURES_OVER,
         };
         let next = match piece {
-            Piece::Words(words) => markdown(
-                words,
-                (0.0, top),
-                (width, opened.colours),
-                language,
-                measure,
-            ),
+            Piece::Words(words) => markdown(words, (0.0, top), width, opened, language, measure),
             Piece::Pictures(pictures) => pictures_drawn(&pictures, top, width, &mut files),
         };
         drawn.follow(next);
@@ -922,11 +954,14 @@ impl Drawn {
 
 /// The Markdown `text` as blocks in a column `width` wide, the first `top` under its corner,
 /// with `side` kept clear at either side of them. A code block whose lines reach past it has
-/// the knob of the bar that scrolls them, drawn last. Its code is coloured in `colours`.
+/// the knob of the bar that scrolls them, drawn last. Its code shows as `opened` has it look: a
+/// diagram drawn, unless the person asked for its source or its fence is still open, as the
+/// agent's last words are while it writes them (`page::ends_in_open_fence`).
 fn markdown(
     text: &str,
     (side, top): (f64, f64),
-    (width, colours): (f64, Option<Palette>),
+    width: f64,
+    opened: &Opened,
     language: &str,
     measure: &mut Measure,
 ) -> Drawn {
@@ -935,6 +970,9 @@ fn markdown(
         blocks += 1;
         format!("said-{blocks}")
     });
+    let writing = crate::page::ends_in_open_fence(text)
+        .then(|| page.blocks.len().checked_sub(1))
+        .flatten();
     let sheet = Sheet {
         title: &page.title,
         blocks: &page.blocks,
@@ -942,7 +980,10 @@ fn markdown(
         numbers: &page.numbers,
         read_only: false,
         language,
-        colours,
+        colours: opened.looks.map(|looks| looks.palette),
+        diagrams: opened.looks.map(|looks| looks.diagrams),
+        sources: &opened.sources,
+        writing,
     };
     // A picture in the words is not fetched or read: its words stand for it. A paragraph of
     // pictures on this computer was cut out first and is drawn as its pictures (`pieces`). A
@@ -986,6 +1027,7 @@ fn markdown(
             over: code.over,
             knob,
             waiting: code.waiting,
+            diagram: code.diagram,
         });
     }
     Drawn {
@@ -1098,7 +1140,7 @@ fn did(
         top += line;
         if let Some(Some(held)) = holds {
             let under = (HELD_SIDE, top + HELD_OVER);
-            let drawn = markdown(held, under, (width, opened.colours), language, measure);
+            let drawn = markdown(held, under, width, opened, language, measure);
             top = drawn.end + HELD_UNDER;
             // Its marks follow those before them: a code block's places move on with them.
             let before = marks.len();

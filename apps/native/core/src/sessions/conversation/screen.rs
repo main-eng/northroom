@@ -15,6 +15,7 @@ use super::commands::{self, Listed, Lists, Offers};
 use super::export;
 use super::find;
 use super::gap::{self, Gap, Over, Settled};
+use super::layout::Looks;
 use super::layout::{
     attached_row, column, gap_line, latest_button, lay_out, tray, tray_agent_at, tray_lines,
 };
@@ -23,12 +24,11 @@ use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
-use super::view::{CopyAt, Unfolded, View};
+use super::view::{CopyAt, SourceAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::highlight::{blocks, Palette};
 use crate::sessions::history::SWITCHED_ON;
 use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wants};
 use crate::strings;
@@ -37,7 +37,7 @@ use crate::terminal::agent::Agent;
 use crate::text::typeset;
 use crate::Relock;
 use northroom_bridge::order::Order;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -258,9 +258,9 @@ impl OnScreen {
         let (across, asked, waits) = (self.across, self.asked_step(), self.waits);
         let reading = unless_read(self.reading.as_ref()?)?;
         let log = reading.log();
-        let colours = self.view.palette();
+        let looks = (self.view.looks(), self.view.sources());
         let copied = self.view.copied(log.parts(), &mut |at, part, unfolded| {
-            let opened = opened(log, at, unfolded, (asked, waits), colours);
+            let opened = opened(log, at, unfolded, (asked, waits), looks);
             lay_out(part, &opened, across, language, &mut typeset::measure)
         });
         (!copied.is_empty()).then_some(copied)
@@ -313,9 +313,9 @@ impl OnScreen {
         let log = reading.log();
         let parts = log.parts();
         let view = &self.view;
-        let colours = view.palette();
+        let looks = (view.looks(), view.sources());
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
-            let opened = opened(log, at, unfolded, (asked, waits), colours);
+            let opened = opened(log, at, unfolded, (asked, waits), looks);
             lay_out(part, &opened, across, language, &mut typeset::measure)
         };
         let found = find::next(parts, &query, (from, older), &mut |at| {
@@ -350,6 +350,29 @@ impl OnScreen {
             self.lent.remove(&code.part);
         }
         moved
+    }
+
+    /// The button at (`x`, `y`) of the view last shown, `x` from the column's left edge, that
+    /// shows the diagram there as its source, or as its diagram again (`View::source_button`).
+    pub fn source_button(&self, x: f64, y: f64) -> Option<SourceAt> {
+        self.view.source_button(x, y)
+    }
+
+    /// A press at (`x`, `y`) of the view last shown, `x` from the column's left edge: on the
+    /// button that shows a diagram's source, the diagram shows as its source, or as its diagram
+    /// again. True when it did: its part is laid out and lent again.
+    pub fn show_other(&mut self, x: f64, y: f64) -> bool {
+        let Some(button) = self.view.source_button(x, y) else {
+            return false;
+        };
+        let square = button.square;
+        let on = (square.x..square.x + square.width).contains(&x)
+            && (square.y..square.y + square.height).contains(&y);
+        if !on || !self.view.show_other(button.part, button.code) {
+            return false;
+        }
+        self.lent.remove(&button.part);
+        true
     }
 
     /// What the button that copies code block `code` of part `part`, or the answer the part
@@ -945,13 +968,14 @@ impl OnScreen {
     fn lay_out(&mut self, reading: &Reading, room: Room, wanted: f64) {
         let language = interface_language();
         let (asked, waits) = (self.asked_step(), self.waits);
-        let colours = crate::started().map(|app| Palette::of(&app.theme.relock()));
-        self.view.colour(colours, blocks::done());
+        let looks = crate::started().map(|app| Looks::of(&app.theme.relock()));
+        self.view.colour(looks, crate::diagram::made());
+        let sources = self.view.sources().clone();
         let mut laid_again = Vec::new();
         let log = reading.log();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
-            let opened = opened(log, at, unfolded, (asked, waits), colours);
+            let opened = opened(log, at, unfolded, (asked, waits), (looks, &sources));
             lay_out(part, &opened, room.0, language, &mut typeset::measure)
         };
         self.view.show(log.parts(), room, wanted, lay);
@@ -1008,7 +1032,7 @@ pub(super) fn opened(
     at: usize,
     unfolded: Unfolded,
     (asked, waits): (Option<(usize, usize)>, Option<usize>),
-    colours: Option<Palette>,
+    (looks, sources): (Option<Looks>, &BTreeSet<u64>),
 ) -> Opened {
     let asked = asked.filter(|(part, _)| *part == at).map(|(_, step)| step);
     let shows = |step: usize| asked == Some(step) || unfolded.steps.contains(&step);
@@ -1021,7 +1045,8 @@ pub(super) fn opened(
         holds: holds.collect(),
         answer: super::layout::ends_turn(log.parts(), at),
         awaits: waits == Some(at),
-        colours,
+        looks,
+        sources: sources.clone(),
     }
 }
 

@@ -14,6 +14,7 @@ pub mod commands;
 pub mod compound;
 pub mod deck;
 pub mod diagnostics;
+pub mod diagram;
 pub mod dialog;
 pub mod dictation;
 mod digest;

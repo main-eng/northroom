@@ -364,12 +364,14 @@ pub(crate) fn decodes_still(extension: &str) -> bool {
 }
 
 /// The media type for this extension (lowercase, no dot); `None` otherwise. A picture is any
-/// decodable still, plus SVG, which is drawn separately. `.ts` is far more often TypeScript than
+/// decodable still, plus SVG and a Mermaid diagram's source (`diagram`), which are drawn
+/// separately. `.ts` is far more often TypeScript than
 /// a transport stream, so it is never media. `.mka` is Matroska audio; `.mkv` and `.webm` are
 /// video by name, which `media_of_file` refines.
 pub fn media_of_extension(extension: &str) -> Option<Media> {
     match extension {
         "svg" => Some(Media::Image),
+        diagram if crate::diagram::EXTENSIONS.contains(&diagram) => Some(Media::Image),
         still if decodes_still(still) => Some(Media::Image),
         "mp4" | "m4v" | "mov" | "qt" | "mkv" | "webm" | "ogv" | "m2ts" => Some(Media::Video),
         "mp3" | "wav" | "m4a" | "ogg" | "opus" | "aac" | "adts" | "flac" | "mka" => {
