@@ -975,13 +975,13 @@ mod tests {
     fn an_address_typed_in_search_opens_in_a_web_tab_first_and_words_do_not() {
         let mut palette = Palette::open(list());
         palette.search(" docs.rs/serde ");
-        let first = palette.rows().first().expect("a row");
         if crate::web::TABS {
+            let first = palette.rows().first().expect("a web row");
             assert_eq!(web_of(&first.id), Some("https://docs.rs/serde"));
             assert_eq!(first.title, "docs.rs/serde");
             assert_eq!(first.glyph, Glyph::Globe);
         } else {
-            assert_eq!(web_of(&first.id), None, "no web tabs where none are shown");
+            assert!(palette.rows().iter().all(|row| web_of(&row.id).is_none()));
         }
         for words in ["rust", "settings", "file:///etc/hosts"] {
             palette.search(words);

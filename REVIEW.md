@@ -70,6 +70,8 @@ The Mac a review runs on never runs this code.
 - Windows' hidden mark and dot-names are different rules (1.10.0: AppData).
 - `cfg(target_os = …)` code the Mac never compiles, and features CI never builds
   (`northroom-scribe --features program`: run its Clippy and tests locally).
+- A feature offered on one system may add the only search result. Check for an empty list
+  on the others before assuming that a first row exists.
 - A test that fails early on one platform hides its later asserts there. Before tagging, read
   every new test for file names, path separators and clocks (1.6.1).
 
