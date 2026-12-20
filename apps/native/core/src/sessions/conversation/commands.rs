@@ -198,7 +198,7 @@ fn ago(written: &str, now: SystemTime) -> String {
 
 /// The seconds from the start of 1970 to the time `written`, a date and time in universal
 /// time (`2026-12-09T15:00:00Z`, with or without parts of a second). `None` for anything else.
-fn seconds(written: &str) -> Option<u64> {
+pub(super) fn seconds(written: &str) -> Option<u64> {
     let digits = |range: std::ops::Range<usize>| written.get(range)?.parse::<u64>().ok();
     let marks = written.as_bytes();
     let shaped = marks.get(4) == Some(&b'-')
@@ -220,7 +220,7 @@ fn seconds(written: &str) -> Option<u64> {
 }
 
 /// The days from the start of 1970 to the day `day` of `month` in `year`.
-fn days(year: u64, month: u64, day: u64) -> u64 {
+pub(super) fn days(year: u64, month: u64, day: u64) -> u64 {
     // Counted in years that begin in March, so a leap day is the last of its year.
     let year = if month < 3 { year - 1 } else { year };
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
@@ -620,7 +620,7 @@ fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::history::{Command, Kind, Value};
+    use crate::sessions::history::{Command, Kind, Role, Value};
     use crate::text::typeset::measure;
 
     fn value(id: &str, name: &str, about: &str) -> Value {
@@ -655,6 +655,7 @@ mod tests {
                         value("smart", "Smart", ""),
                     ],
                     kind: Kind::Choice,
+                    role: Role::Other,
                 },
                 Setting {
                     id: "effort".to_owned(),
@@ -662,10 +663,12 @@ mod tests {
                     current: "high".to_owned(),
                     values: vec![value("low", "Low", ""), value("high", "High", "")],
                     kind: Kind::Choice,
+                    role: Role::Other,
                 },
             ],
             asks: Vec::new(),
             earlier: Vec::new(),
+            limits: Vec::new(),
             revision: 1,
         }
     }

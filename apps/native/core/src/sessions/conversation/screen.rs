@@ -14,6 +14,7 @@
 use super::commands::{self, Listed, Lists, Offers};
 use super::export;
 use super::find;
+use super::footer;
 use super::gap::{self, Gap, Over, Settled};
 use super::layout::Looks;
 use super::layout::{
@@ -172,6 +173,13 @@ pub(super) struct OnScreen {
     judged: Option<usize>,
     /// The gap check's line over the message box (`gap`).
     gap: Gap,
+}
+
+/// The line under a message box as it shows (`footer`): its marks, and the words of it a press
+/// acts on, both from the view's top left corner.
+pub(super) struct FooterShown {
+    pub lent: Lent,
+    pub words: Vec<footer::Word>,
 }
 
 /// The tray over a message box as it shows: its marks, drawn from the column's left edge and
@@ -460,6 +468,40 @@ impl OnScreen {
     fn names_skill(&self) -> bool {
         skills::being_typed(&self.draft)
             .is_some_and(|(_, name)| !skills::matching(&self.live, name).is_empty())
+    }
+
+    // MARK: The line under the box
+
+    /// Whether the line under the message box shows now (`footer::shows`): the box is laid
+    /// out over it then.
+    pub fn footer_shows(&self) -> bool {
+        footer::shows(&self.live, seconds_now())
+    }
+
+    /// The line under the message box, laid out at `line` from the view's top left corner
+    /// (`footer::lay_out`), in the person's own time zone.
+    pub fn footer(&self, line: Frame) -> Option<FooterShown> {
+        let at = (seconds_now(), &crate::list::local as footer::Zone);
+        let language = interface_language();
+        let laid = footer::lay_out(&self.live, line, at, language, &mut typeset::measure)?;
+        Some(FooterShown {
+            lent: Lent::of(&laid.marks),
+            words: laid.words,
+        })
+    }
+
+    /// The order that sets the agent's mode to the next of its values (`footer::next_value`),
+    /// when it has a mode with another value.
+    pub fn next_mode(&self) -> Option<Order> {
+        let mode = footer::mode(&self.live)?;
+        Some(set_to(mode, footer::next_value(mode)?))
+    }
+
+    /// An order that sets an option was just given to the bridge: the log is caught up for a
+    /// moment, since the agent answers with what the option is set to now, and the view stays
+    /// where it is.
+    pub fn set(&mut self) {
+        self.lively_until = Instant::now() + LINGER;
     }
 
     /// Whether the folder files are named from is still to be told (`named_from`).
@@ -1077,6 +1119,11 @@ fn in_tray(agents: Vec<Sub>, now: u64) -> Vec<Sub> {
 }
 
 /// Now, in milliseconds since 1970, as the bridge's log says when (`northroom_bridge::log::AT`).
+/// The time now in whole seconds since 1970.
+fn seconds_now() -> i64 {
+    i64::try_from(now() / 1000).unwrap_or(i64::MAX)
+}
+
 fn now() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     u64::try_from(since.unwrap_or_default().as_millis()).unwrap_or(u64::MAX)
@@ -1856,6 +1903,7 @@ mod tests {
                 })
                 .collect(),
             kind,
+            role: crate::sessions::history::Role::Other,
         };
         shown.live.settings = vec![
             option("fast", Kind::Switch, &[SWITCHED_ON, SWITCHED_OFF]),

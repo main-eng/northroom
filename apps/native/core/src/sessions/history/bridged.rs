@@ -11,6 +11,7 @@ mod plans;
 mod steps;
 
 use super::{did, Command, Earlier, Held, Kind, Leaving, Log, Part, Setting, Value as Offered};
+use super::{Limit, Role, Stands, LIMIT_NEAR_PERCENT};
 use super::{STEP_MOST_CHARS, TEXT_MOST_CHARS};
 use super::{SWITCHED_OFF, SWITCHED_ON};
 use crate::sessions::shortened;
@@ -25,6 +26,9 @@ const WITHDRAWN: &str = "$/cancel_request";
 /// by.
 const TAKES_UP: [&str; 2] = ["session/load", "session/resume"];
 const BEGINS: &str = "session/new";
+/// The notice an agent tells how the limits of the person's plan stand by (Claude's and
+/// Codex's adapters, 2026-12-20; a draft of the protocol's).
+const LIMITS: &str = "quota/status_update";
 /// The requests that give the agent what the person said: as a turn, or into the turn it is in
 /// (`northroom_bridge::client`, Claude's and Codex's adapters' own request).
 const PROMPTS: [&str; 2] = ["session/prompt", "_session/steering"];
@@ -161,6 +165,7 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
         Some("session/request_permission") => asked::leave(got, held),
         Some(asked::QUESTIONS) => asked::questions(got, held),
         Some(WITHDRAWN) => settle(held, got.pointer("/params/requestId")),
+        Some(LIMITS) => limited(&got["params"], held),
         Some(_) => {}
         None => {
             // Answered either way, the earlier conversation has been said again.
@@ -171,6 +176,49 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
             answered(&got["result"], held);
         }
     }
+}
+
+/// Takes in how the agent says the limits of the person's plan stand: every meter of every
+/// pool it tells of, in its order, in place of those it told of before.
+fn limited(params: &Value, held: &mut Held) {
+    let mut limits: Vec<Limit> = Vec::new();
+    for pool in list_at(params, "/pools") {
+        for meter in list_at(pool, "/meters") {
+            limits.extend(limit(pool, meter, &limits));
+        }
+    }
+    if limits != held.live.limits {
+        held.live.limits = limits;
+        held.live.revision += 1;
+    }
+}
+
+/// One meter of a pool as a limit. It is called what the agent calls the meter, or what it
+/// calls the pool when a limit `told` of already has the meter's name: Claude's adapter calls
+/// the week's limit of the plan and the week's limit of one model both "Weekly limit". `None`
+/// for one called nothing.
+fn limit(pool: &Value, meter: &Value, told: &[Limit]) -> Option<Limit> {
+    let named = |name: &&str| !name.is_empty() && !told.iter().any(|limit| limit.name == *name);
+    let name = [text_at(meter, "/label"), text_at(pool, "/label")]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(named)?;
+    let used = meter.pointer("/usedPercent").and_then(Value::as_f64);
+    // Never a hundred until it is: 99.6 of a limit is not all of it.
+    let used_percent = used.map(|used| used.clamp(0.0, 100.0).floor() as u8);
+    let stands = match (text_at(meter, "/status"), used_percent) {
+        (Some("exceeded"), _) | (_, Some(100)) => Stands::Reached,
+        (Some("warning"), _) => Stands::Near,
+        (_, Some(used)) if used >= LIMIT_NEAR_PERCENT => Stands::Near,
+        _ => Stands::Free,
+    };
+    Some(Limit {
+        name: name.to_owned(),
+        used_percent,
+        resets: text_at(meter, "/resetsAt").unwrap_or("").to_owned(),
+        stands,
+    })
 }
 
 /// An answer of the agent's: the options and modes it has when it gives them, as it does
@@ -413,7 +461,19 @@ fn setting(option: &Value) -> Option<Setting> {
         current: current.unwrap_or("").to_owned(),
         values,
         kind,
+        role: role(text_at(option, "/category")),
     })
+}
+
+/// What an option chooses, by the `category` the protocol gives it. One with none, or one of
+/// an agent's own, is the agent's to explain.
+fn role(category: Option<&str>) -> Role {
+    match category {
+        Some("model") => Role::Model,
+        Some("thought_level") => Role::Effort,
+        Some("mode") => Role::Mode,
+        Some(_) | None => Role::Other,
+    }
 }
 
 /// The values an option set to one of them lists: plainly, or in groups of them.
@@ -484,6 +544,7 @@ fn set_modes(modes: &Value, held: &mut Held) {
         current: text_at(modes, "/currentModeId").unwrap_or("").to_owned(),
         values,
         kind: Kind::Mode,
+        role: Role::Mode,
     });
 }
 

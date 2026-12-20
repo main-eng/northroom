@@ -5,7 +5,7 @@
 
 use super::gap::Settled;
 use super::hit::Target;
-use super::layout::{self, message_box, Judgement, OnTray};
+use super::layout::{self, message_box, message_box_over_footer, Judgement, OnTray};
 use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
@@ -20,6 +20,9 @@ use std::time::Instant;
 /// the shell shows over the box that the gap check's line gives way to (`gap::Over`).
 pub use super::commands::Offers;
 pub use super::gap::Over;
+/// What an option of the agent's chooses (`history::Role`), of what the line under a message
+/// box names.
+pub use crate::sessions::history::Role;
 
 /// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
 /// thread of the shell's own, as many at once as are drawn; on a Mac.
@@ -131,16 +134,96 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
 /// The message box of terminal `number` as it is laid out everywhere: with the gap check's
 /// line over it while that shows, as last settled (`conversation_gap`), the row of what is
 /// attached over that, the tray over those while agents its agent started work (ADR-0026),
-/// and the microphone when the app dictates (ADR-0022).
+/// the microphone when the app dictates (ADR-0022), and the line under it while the agent says
+/// what it is set to (`footer`).
 fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
     let over = screen::shown(number, |shown| {
-        (shown.tiles(), shown.tray_lines(), shown.gap_shows())
+        let over = (shown.tiles(), shown.tray_lines(), shown.gap_shows());
+        (over, shown.footer_shows())
     });
-    let (tiles, tray, gap) = over.unwrap_or_default();
-    let message = message_box(width, height, lines, &tiles, dictates);
+    let ((tiles, tray, gap), footed) = over.unwrap_or_default();
+    let message = match footed {
+        true => message_box_over_footer(width, height, lines, &tiles, dictates),
+        false => message_box(width, height, lines, &tiles, dictates),
+    };
     let message = if gap { message.with_gap() } else { message };
     message.with_tray(tray)
+}
+
+/// One word of the line under a message box that a press acts on (`footer::Word`).
+pub struct FooterWord {
+    /// Where it is, from the view's top left corner.
+    pub square: NrRect,
+    /// Which of the agent's options it is the value of.
+    pub role: Role,
+    /// What it says when the pointer rests on it: what the option is, and for the mode, the
+    /// keys that change it.
+    pub hint: String,
+    /// What the list over the box is opened with by a press on it, as if typed: the option's
+    /// name, so the list is its values.
+    pub lists: String,
+}
+
+/// The line under a message box (`footer`): what the agent is set to, and how a limit of the
+/// person's plan stands once it is nearly used up.
+pub struct Footer {
+    /// Own the marks across the call that draws them.
+    marks: Lent,
+    pub words: Vec<FooterWord>,
+}
+
+impl Footer {
+    /// Draw from the view's top left corner while this line is held.
+    pub fn marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.marks)
+    }
+}
+
+/// The line under the message box of terminal `number` in a view `width` × `height` whose box
+/// holds `lines` lines. `None` while the agent says nothing the line shows.
+pub fn conversation_footer(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: usize,
+) -> Option<Footer> {
+    let line = placed(number, width, height, lines).footer?;
+    let shown = screen::shown(number, |shown| shown.footer(line)).flatten()?;
+    let language = crate::ffi::interface_language();
+    let word = |word: super::footer::Word| {
+        let hint = match word.role {
+            Role::Model => crate::strings::key::SESSIONS_FOOTER_MODEL,
+            Role::Effort => crate::strings::key::SESSIONS_FOOTER_EFFORT,
+            Role::Mode => crate::strings::key::SESSIONS_FOOTER_MODE,
+            Role::Other => crate::strings::key::SESSIONS_MESSAGE_LISTS,
+        };
+        FooterWord {
+            square: rect(word.square),
+            role: word.role,
+            hint: crate::strings::text(language, hint).to_owned(),
+            lists: format!("{}{} ", super::commands::BEGINS, word.option),
+        }
+    };
+    Some(Footer {
+        marks: shown.lent,
+        words: shown.words.into_iter().map(word).collect(),
+    })
+}
+
+/// Sets the mode of the agent of terminal `number` to the next of its values, as Shift-Tab
+/// does in the agents' own programs. False when it has no mode with another value, or the
+/// terminal shows no conversation.
+pub fn conversation_next_mode(number: u64) -> bool {
+    let order = screen::shown(number, |shown| shown.next_mode()).flatten();
+    let Some(order) = order else {
+        return false;
+    };
+    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+        return false;
+    }
+    screen::shown(number, |shown| shown.set());
+    screen::stir();
+    true
 }
 
 /// The gap check's line over a message box (`gap`), while it shows.

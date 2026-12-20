@@ -1,4 +1,4 @@
-use super::super::{Kind, Live, Part, Reading, Takes, Wants};
+use super::super::{Kind, Limit, Live, Part, Reading, Role, Stands, Takes, Wants};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -1559,4 +1559,115 @@ fn words_of_another_message_are_a_part_of_their_own() {
             text("One has finished.")
         ]
     );
+}
+
+#[test]
+fn an_option_s_role_is_what_the_protocol_s_category_says_it_chooses() {
+    let (folder, mut log) = kept();
+    let values = json!([{ "value": "a" }, { "value": "b" }]);
+    let option = |id: &str, category: Value| json!({ "id": id, "category": category, "type": "select", "options": values });
+    let options = json!([
+        option("model", json!("model")),
+        option("reasoning_effort", json!("thought_level")),
+        option("mode", json!("mode")),
+        option("collaboration_mode", json!("collaboration_mode")),
+        option("agent", Value::Null),
+    ]);
+    log.got(&json!({ "id": 2, "result": { "configOptions": options } }));
+    let read = reading(&folder);
+    let roles: Vec<Role> = read.live().settings.iter().map(|set| set.role).collect();
+    assert_eq!(
+        roles,
+        [
+            Role::Model,
+            Role::Effort,
+            Role::Mode,
+            Role::Other,
+            Role::Other
+        ]
+    );
+    // An agent with modes alone has them as its mode.
+    let (folder, mut log) = kept();
+    log.got(
+        &json!({ "id": 2, "result": { "modes": { "currentModeId": "plan",
+        "availableModes": [{ "id": "plan" }, { "id": "build" }] } } }),
+    );
+    assert_eq!(reading(&folder).live().settings[0].role, Role::Mode);
+}
+
+#[test]
+fn the_limits_of_the_plan_are_as_the_agent_last_said_they_stand() {
+    let (folder, mut log) = kept();
+    let limits = |params: Value| json!({ "method": "quota/status_update", "params": params });
+    // As Claude's adapter sent them, 2026-12-20: two meters and a pool's meter of the same
+    // name, one meter that says nothing of how much is used, and a pool with none.
+    log.got(&limits(json!({ "pools": [
+        { "label": "Plan usage", "poolId": "plan", "state": "available", "meters": [
+            { "label": "Weekly limit", "meterId": "seven_day", "window": "P7D",
+              "resetsAt": "2026-12-22T22:00:00.000Z", "status": "warning", "usedPercent": 80.9 },
+            { "label": "Weekly limit (overage included)", "status": "ok", "usedPercent": 38 },
+        ] },
+        { "label": "Fable weekly", "meters": [
+            { "label": "Weekly limit", "resetsAt": "2026-12-22T22:00:00.000Z" },
+        ] },
+        { "label": "Extra usage", "meters": [], "state": "unavailable" },
+    ] })));
+    let read = reading(&folder);
+    let limit = |name: &str, used_percent: Option<u8>, resets: &str, stands: Stands| Limit {
+        name: name.to_owned(),
+        used_percent,
+        resets: resets.to_owned(),
+        stands,
+    };
+    let week = "2026-12-22T22:00:00.000Z";
+    assert_eq!(
+        read.live().limits,
+        [
+            limit("Weekly limit", Some(80), week, Stands::Near),
+            limit(
+                "Weekly limit (overage included)",
+                Some(38),
+                "",
+                Stands::Free
+            ),
+            limit("Fable weekly", None, week, Stands::Free),
+        ]
+    );
+    let told = read.live().revision;
+
+    // The next notice takes their place: used up by what the agent says or by its number,
+    // near by its number alone, and never a hundred until it is.
+    log.got(&limits(json!({ "pools": [{ "label": "Usage", "meters": [
+        { "label": "5-hour limit", "status": "exceeded", "usedPercent": 100 },
+        { "label": "Weekly limit", "usedPercent": 99.6 },
+        { "label": "Monthly limit", "usedPercent": 100.0 },
+        { "label": "  ", "usedPercent": 100 },
+    ] }] })));
+    let read = reading(&folder);
+    let stands: Vec<(&str, Option<u8>, Stands)> = read
+        .live()
+        .limits
+        .iter()
+        .map(|limit| (limit.name.as_str(), limit.used_percent, limit.stands))
+        .collect();
+    assert_eq!(
+        stands,
+        [
+            ("5-hour limit", Some(100), Stands::Reached),
+            ("Weekly limit", Some(99), Stands::Near),
+            ("Monthly limit", Some(100), Stands::Reached),
+            // A meter called nothing is called what its pool is.
+            ("Usage", Some(100), Stands::Reached),
+        ]
+    );
+    assert!(read.live().revision > told);
+    // Said again as it stands, nothing has changed.
+    let told = read.live().revision;
+    log.got(&limits(json!({ "pools": [{ "label": "Usage", "meters": [
+        { "label": "5-hour limit", "status": "exceeded", "usedPercent": 100 },
+        { "label": "Weekly limit", "usedPercent": 99.6 },
+        { "label": "Monthly limit", "usedPercent": 100.0 },
+        { "label": "  ", "usedPercent": 100 },
+    ] }] })));
+    assert_eq!(reading(&folder).live().revision, told);
 }

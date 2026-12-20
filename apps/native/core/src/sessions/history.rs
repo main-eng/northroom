@@ -192,7 +192,50 @@ pub struct Setting {
     pub current: String,
     pub values: Vec<Value>,
     pub kind: Kind,
+    pub role: Role,
 }
+
+/// What an option of the agent's chooses, of what the line under the message box names
+/// (`conversation::footer`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// The model that answers.
+    Model,
+    /// How hard it thinks.
+    Effort,
+    /// The mode it works in: what it does without asking.
+    Mode,
+    /// Anything else, which the list over the box offers and the line does not name.
+    Other,
+}
+
+/// A limit of the person's plan with the agent's maker (a week's use, five hours' use), as the
+/// agent last said it stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limit {
+    /// What the agent calls it.
+    pub name: String,
+    /// How much of it is used, of a hundred, where the agent says.
+    pub used_percent: Option<u8>,
+    /// When it starts over, as the agent writes it (a date and time, ISO 8601); nothing when
+    /// the agent does not say.
+    pub resets: String,
+    pub stands: Stands,
+}
+
+/// How a limit stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stands {
+    /// Far from used up.
+    Free,
+    /// Nearly used up: the agent says so, or `LIMIT_NEAR_PERCENT` of it is used.
+    Near,
+    /// Used up: the agent takes nothing more until it starts over.
+    Reached,
+}
+
+/// How much of a limit is used, of a hundred, when it is nearly used up.
+pub const LIMIT_NEAR_PERCENT: u8 = 80;
 
 /// How an option of the agent's is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -327,6 +370,8 @@ pub struct Live {
     /// The agent's earlier conversations as it listed them when this one opened, the newest
     /// first.
     pub earlier: Vec<Earlier>,
+    /// The limits of the person's plan, as the agent last said they stand, in its order.
+    pub limits: Vec<Limit>,
     /// Counts each change to these, so who keeps a copy knows when it is another.
     pub revision: u64,
 }

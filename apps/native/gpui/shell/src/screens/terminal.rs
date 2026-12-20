@@ -332,7 +332,8 @@ impl Terminal {
             // person, and with neither goes to the agent.
             FieldKey::Escape => self.conversation.escaped(self.shown, cx),
             FieldKey::Tab => self.conversation.complete(self.shown, cx),
-            FieldKey::BackTab => false,
+            // As in the agents' own programs, Shift-Tab goes to the agent's next mode.
+            FieldKey::BackTab => conversation::Shown::next_mode(self.shown),
         };
         if changed {
             cx.notify();
@@ -396,6 +397,13 @@ impl Terminal {
     /// typed, and the keys stay with the box.
     fn press_gap(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.take_gap(self.shown, cx);
+        self.pressed_control(window, cx);
+    }
+
+    /// The word at `index` of the line under the message box was pressed: the values of its
+    /// option are listed over the box, where the keys go to step through them.
+    fn press_option(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.conversation.press_option(index);
         self.pressed_control(window, cx);
     }
 
@@ -1550,6 +1558,23 @@ impl Render for Terminal {
                         .size_full(),
                     )
             });
+        // The words of the line under the box that a press acts on, drawn with the conversation.
+        let options = message.as_ref().map(|_| {
+            let words = self
+                .conversation
+                .footer_words(frame)
+                .into_iter()
+                .enumerate();
+            words.map(|(index, (name, square))| {
+                Self::control(name, Control::Option(index), square, cx).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |screen, _: &MouseDownEvent, window, cx| {
+                        screen.press_option(index, window, cx);
+                    }),
+                )
+            })
+        });
+        let options: Vec<_> = options.into_iter().flatten().collect();
         // The buttons at the box's ends, found once what was heard is in the box.
         let buttons = message.as_ref().map(|_| {
             let (lists, sends) = self.conversation.buttons(self.shown, frame, cx);
@@ -1661,6 +1686,7 @@ impl Render for Terminal {
                     .children(gap)
                     .children(microphone)
                     .children(buttons.into_iter().flatten())
+                    .children(options)
                     .children(latest)
                     .children(finder),
             )

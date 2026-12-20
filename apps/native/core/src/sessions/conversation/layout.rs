@@ -1191,6 +1191,8 @@ pub struct MessageBox {
     pub gap: Option<Frame>,
     /// The tray over those, while agents the conversation's agent started work (ADR-0026).
     pub tray: Option<Frame>,
+    /// The line under it, while the agent says what the line shows (`footer`).
+    pub footer: Option<Frame>,
     /// The height left over it and what is over it for the conversation.
     pub over: f64,
 }
@@ -1282,7 +1284,34 @@ pub fn message_box(
         attached,
         gap: None,
         tray: None,
+        footer: None,
         over: (over - MESSAGE_OVER).max(0.0),
+    }
+}
+
+/// The message box (`message_box`) with the line under it that says what the agent is set to
+/// (`footer`): the box and what is over it are higher by the room the line takes of what was
+/// under the box.
+pub fn message_box_over_footer(
+    width: f64,
+    height: f64,
+    lines: usize,
+    attached: &[Attached],
+    dictates: bool,
+) -> MessageBox {
+    let room = super::footer::OVER + super::footer::LINE + super::footer::UNDER;
+    let higher = (room - MESSAGE_UNDER).max(0.0);
+    let message = message_box(width, height - higher, lines, attached, dictates);
+    let under = message.frame.y + message.frame.height + super::footer::OVER;
+    let line = frame(
+        message.frame.x,
+        under,
+        message.frame.width,
+        super::footer::LINE,
+    );
+    MessageBox {
+        footer: Some(line),
+        ..message
     }
 }
 

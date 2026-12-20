@@ -23,7 +23,10 @@
 //! to an app that does not): `plan` has it write a plan out (`plan_update` as Markdown), `notice`
 //! has it tell of an MCP server that failed to start, and `compact` has it say its context is
 //! 92% full and compact it, keeping a summary. Its fast mode is an option turned on and off.
-//! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one.
+//! `limit` has its turn end on its plan's rate limit, as Claude's adapter ends one, after it
+//! tells that a five-hour limit is used up until two hours on; `quota` has it tell that a
+//! week's limit is 81% used (`quota/status_update`, as Claude's and Codex's adapters tell it).
+//! It has a mode, as an agent's adapter has: Manual, Plan or Auto.
 //! `mermaid` has it say a flowchart and a sequence diagram in Mermaid, the flowchart written a
 //! piece every half second as an agent writes one, then a diagram that cannot be drawn.
 //! Opened with folders besides the session's (`additionalDirectories`), it says which after
@@ -40,6 +43,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 struct Agent {
     model: String,
     effort: String,
+    mode: String,
     fast: bool,
     /// What the app said it shows, of what an agent sends only to an app that does.
     shows: Shows,
@@ -113,6 +117,7 @@ fn main() {
     let mut agent = Agent {
         model: "smart".to_owned(),
         effort: "medium".to_owned(),
+        mode: "default".to_owned(),
         fast: false,
         shows: Shows::default(),
         waits: None,
@@ -406,6 +411,12 @@ impl Agent {
                 { "value": "high", "name": "High" },
               ] },
             self.fast_option(),
+            { "id": "mode", "name": "Mode", "category": "mode", "type": "select",
+              "currentValue": self.mode, "options": [
+                { "value": "default", "name": "Manual" },
+                { "value": "plan", "name": "Plan" },
+                { "value": "auto", "name": "Auto" },
+              ] },
         ])
     }
 
@@ -437,6 +448,7 @@ impl Agent {
             }
             Some("model") => self.model = value,
             Some("effort") => self.effort = value,
+            Some("mode") => self.mode = value,
             Some("fast") => self.fast = params["value"] == json!(true) || value == "on",
             _ => {}
         }
@@ -594,6 +606,20 @@ impl Agent {
     }
 }
 
+/// How the limits of the plan stand, when what was `said` asks for them: one nearly used up
+/// for "quota", and one used up besides for "limit".
+fn said_limits(said: &str) {
+    if said.contains("quota") {
+        limits(json!([WEEK.meter(81.4, "warning")]));
+    }
+    if said.contains("limit") {
+        limits(json!([
+            FIVE_HOURS.meter(100.0, "exceeded"),
+            WEEK.meter(81.4, "warning")
+        ]));
+    }
+}
+
 /// What some words in what was `said` have the stand-in do before it answers.
 fn said_first(said: &str, shows: Shows) {
     if said.contains("title") {
@@ -627,8 +653,68 @@ fn said_first(said: &str, shows: Shows) {
     if said.contains("full") {
         update(json!({ "sessionUpdate": "usage_update", "used": 850_000, "size": 1_000_000 }));
     }
+    said_limits(said);
     told_first(said, shows);
     said_at_length_first(said);
+}
+
+/// A limit of the plan the stand-in tells of: what it is called, the window it is over as the
+/// protocol writes one, and how long from now it starts over.
+struct Meter {
+    label: &'static str,
+    window: &'static str,
+    starts_over_in_seconds: u64,
+}
+
+const FIVE_HOURS: Meter = Meter {
+    label: "5-hour limit",
+    window: "PT5H",
+    starts_over_in_seconds: 2 * 3600,
+};
+const WEEK: Meter = Meter {
+    label: "Weekly limit",
+    window: "P7D",
+    starts_over_in_seconds: 2 * 86_400,
+};
+
+impl Meter {
+    /// The meter as an agent tells of it, `used` of a hundred and standing as `status` says.
+    fn meter(&self, used: f64, status: &str) -> Value {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.map_or(0, |now| now.as_secs()) + self.starts_over_in_seconds;
+        // On the hour, as a plan's limits start over.
+        let at = at - at % 3600;
+        json!({ "label": self.label, "meterId": self.window, "window": self.window,
+            "resetsAt": written(at), "status": status, "usedPercent": used })
+    }
+}
+
+/// Tells how the plan's limits stand, as Claude's and Codex's adapters tell it: `meters` in
+/// the plan's pool, and a pool with none.
+fn limits(meters: Value) {
+    say(
+        &json!({ "jsonrpc": "2.0", "method": "quota/status_update", "params": { "pools": [
+        { "poolId": "plan", "label": "Plan usage", "state": "available", "meters": meters },
+        { "poolId": "extra_usage", "label": "Extra usage", "state": "unavailable", "meters": [] },
+    ] } }),
+    );
+}
+
+/// The moment `seconds` after the start of 1970 as the protocol writes one, in universal time
+/// (`2026-12-22T22:00:00.000Z`).
+fn written(seconds: u64) -> String {
+    let (days, of_day) = (seconds / 86_400, seconds % 86_400);
+    // The days since 1970 as a date, counted in years that begin in March.
+    let shifted = days + 719_468;
+    let (era, of_era) = (shifted / 146_097, shifted % 146_097);
+    let year_of_era = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = (shifted_month + 2) % 12 + 1;
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (of_day / 3600, of_day % 3600 / 60, of_day % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.000Z")
 }
 
 /// What some words in what was `said` have the stand-in tell first of what an agent sends only

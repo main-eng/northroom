@@ -16,6 +16,7 @@ pub mod commands;
 mod export;
 pub mod ffi;
 pub mod find;
+mod footer;
 mod gap;
 pub mod hit;
 pub mod layout;

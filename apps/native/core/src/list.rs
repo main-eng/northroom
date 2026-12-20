@@ -84,6 +84,11 @@ pub fn clock_of(hour: u32, minute: u32) -> String {
     )
 }
 
+/// A day of a year not far off, with no year: "Jan 5". `month` counts from 0.
+pub fn month_day(month: usize, day: u32) -> String {
+    format!("{} {day}", MONTHS[month.min(11)])
+}
+
 /// A day and time as Finder says it: "Oct 10, 2026 at 3:58 PM". `month` counts from 0.
 pub fn dated(month: usize, day: u32, year: i64, clock: &str) -> String {
     format!("{} {day}, {year} at {clock}", MONTHS[month.min(11)])

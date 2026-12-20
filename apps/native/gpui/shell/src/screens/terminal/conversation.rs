@@ -65,15 +65,16 @@ use northroom_core::glyph::Glyph;
 use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, CopyButton, Dictating, GapLine, Latest, Listed, Message, Offers,
-    Over, PartShown, Pressed, Sends, SourceButton, conversation_answer, conversation_approve,
-    conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
-    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
-    conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
-    conversation_dictation, conversation_draft, conversation_dragged, conversation_edge_scroll,
-    conversation_find, conversation_find_asks, conversation_find_end, conversation_find_next,
-    conversation_gap, conversation_gap_take, conversation_keep_draft, conversation_latest,
-    conversation_message, conversation_message_asks, conversation_picks_files,
+    Answered, Buttons, Commands, CopyButton, Dictating, Footer, FooterWord, GapLine, Latest,
+    Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton,
+    conversation_answer, conversation_approve, conversation_attach, conversation_attach_picture,
+    conversation_attached, conversation_awaits, conversation_begins, conversation_buttons,
+    conversation_command, conversation_commands, conversation_copied, conversation_copy,
+    conversation_copy_buttons, conversation_detach, conversation_dictation, conversation_draft,
+    conversation_dragged, conversation_edge_scroll, conversation_find, conversation_find_asks,
+    conversation_find_end, conversation_find_next, conversation_footer, conversation_gap,
+    conversation_gap_take, conversation_keep_draft, conversation_latest, conversation_message,
+    conversation_message_asks, conversation_next_mode, conversation_picks_files,
     conversation_picks_files_with, conversation_pressed, conversation_presses,
     conversation_put_away, conversation_recalled, conversation_refer, conversation_released,
     conversation_say, conversation_scroll_code, conversation_select_all, conversation_sends_back,
@@ -106,6 +107,9 @@ pub enum Control {
     Latest,
     /// The gap check's line over the box, which adds its sentence to what is typed.
     Gap,
+    /// A word of the line under the box, by its place among the line's words: one of the
+    /// agent's options, whose values a press lists.
+    Option(usize),
 }
 
 /// What saying what is in the message box, or a press, did.
@@ -187,6 +191,9 @@ pub struct Shown {
     /// milliseconds it is to be settled again though nothing else changes (0 for none).
     gap: Option<GapLine>,
     gap_again_ms: u32,
+    /// The line under the box, as the core last laid it out: what the agent is set to, and a
+    /// limit of the person's plan once it is nearly used up.
+    footer: Option<Footer>,
     /// The microphone's key is down, so letting it go is the microphone's too.
     key_down: bool,
     /// The last press found the person has not let the app use the microphone: the next one
@@ -308,6 +315,7 @@ impl Shown {
             menu: None,
             gap: None,
             gap_again_ms: 0,
+            footer: None,
             key_down: false,
             refused: false,
         }
@@ -351,6 +359,7 @@ impl Shown {
         };
         let gap = conversation_gap(number, extent(frame), lines, over);
         (self.gap, self.gap_again_ms) = (gap.line, gap.again_in_ms);
+        self.footer = conversation_footer(number, extent(frame), lines);
         let placed = self.message_place(number, frame, cx);
         let (at, words) = (
             in_window(placed.frame, frame),
@@ -520,6 +529,7 @@ impl Shown {
         self.scroller.paint_bar(window, bounds, moment);
         self.paint_attached(number, screen, corner, window, cx);
         self.paint_tray(number, screen, corner, window, cx);
+        self.paint_footer(screen, window, cx);
         self.paint_commands(list, screen, corner, window, cx);
         let pointer = if self.presses {
             CursorStyle::PointingHand
@@ -880,6 +890,10 @@ impl Shown {
             }
             // Its words say what it does.
             Control::Gap => return None,
+            Control::Option(index) => {
+                let word = self.footer.as_ref()?.words.get(index)?;
+                (&word.square, &word.hint)
+            }
         };
         Some((placed(square, frame), hint.clone()))
     }
@@ -1008,6 +1022,64 @@ impl Shown {
             cx.notify();
         });
         true
+    }
+
+    // MARK: The line under the box
+
+    /// Each word of the line under the box that a press acts on, in the line's order: the
+    /// name of its element, which no two words share, and where it is in the screen at
+    /// `frame`, in the window.
+    pub fn footer_words(&self, frame: Bounds<Pixels>) -> Vec<(&'static str, Bounds<Pixels>)> {
+        let words = self.footer.iter().flat_map(|footer| &footer.words);
+        let named = |word: &FooterWord| {
+            let name = match word.role {
+                Role::Model => "model",
+                Role::Effort => "effort",
+                Role::Mode => "mode",
+                Role::Other => "option",
+            };
+            (name, placed(&word.square, frame))
+        };
+        words.map(named).collect()
+    }
+
+    /// Draws the line under the box in the screen at `frame`, the word the pointer is over or
+    /// whose values are listed on a ground, as the box's controls light.
+    fn paint_footer(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(footer) = &self.footer else {
+            return;
+        };
+        let lit = footer.words.iter().enumerate().filter(|(index, word)| {
+            self.over == Some(Control::Option(*index)) || self.menu.as_ref() == Some(&word.lists)
+        });
+        for (_, word) in lit {
+            let ground = kit::theme::mixed(Token::Foreground, 0.08);
+            kit::draw::rounded(window, placed(&word.square, frame), ground, CONTROL_RADIUS);
+        }
+        paint_part(&footer.marks(), frame.origin, extent(frame).1, window, cx);
+    }
+
+    /// The word at `index` of the line under the box was pressed: the values of its option
+    /// are listed over the box, as typing the option's command lists them, or put away again.
+    pub fn press_option(&mut self, index: usize) {
+        let Some(word) = self
+            .footer
+            .as_ref()
+            .and_then(|footer| footer.words.get(index))
+        else {
+            return;
+        };
+        self.menu = match self.menu.as_ref() == Some(&word.lists) {
+            true => None,
+            false => Some(word.lists.clone()),
+        };
+        (self.lit, self.first, self.dismissed) = (0, 0, false);
+    }
+
+    /// Shift-Tab in the message box: the agent of terminal `number` is set to the next of its
+    /// modes, as the key does in the agents' own programs. True when it has one to go to.
+    pub fn next_mode(number: u64) -> bool {
+        conversation_next_mode(number)
     }
 
     /// What the button of the system's file picker says while files to attach are picked.
