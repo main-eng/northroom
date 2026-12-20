@@ -104,7 +104,7 @@ read, is answered with `refused` and the link closes.
 | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `{"type":"welcome","host":"<computer's name>","version":"<its Northroom's>","can":["end","start-in","write","change","history"]}`           | The device may stay. `can` lists the messages the computer takes beyond the first set; a computer that sends no `can` is from before there were any, and takes none of them.                                                                                                                                                                           |
 | `{"type":"refused","why":"not-paired"}`                                                                                                     | The device may not, and the link closes. `why` is `not-paired`, `wrong-code` or `not-understood`.                                                                                                                                                                                                                                                      |
-| `{"type":"look","light":{…},"dark":{…}}` | The skin's colours (ADR-0027) for the device's light and dark looks: each `{"accent","needsYou","finished","working","idle"}`, `#rrggbb`. Sent before the first `sessions` and whenever the skin changes. A device that does not know it passes it by. |
+| `{"type":"look","light":{…},"dark":{…}}`                                                                                                    | The skin's colours (ADR-0027) for the device's light and dark looks: each `{"accent","needsYou","finished","working","idle"}`, `#rrggbb`. Sent before the first `sessions` and whenever the skin changes. A device that does not know it passes it by.                                                                                                 |
 | `{"type":"sessions","sessions":[…]}`                                                                                                        | Every open terminal, most urgent first, a shell at its prompt as `idle`. Sent after `hello` and whenever it changes.                                                                                                                                                                                                                                   |
 | `{"type":"screen","session":"<id>","screen":{…}}`                                                                                           | The watched terminal's screen. Sent after `watch` and whenever it changes.                                                                                                                                                                                                                                                                             |
 | `{"type":"gone","session":"<id>"}`                                                                                                          | The watched session ended.                                                                                                                                                                                                                                                                                                                             |
@@ -137,14 +137,14 @@ read, is answered with `refused` and the link closes.
 | `{"type":"no-blocks","file":"<id>"}`                                                                                                        | The file is no page of the drive that may be typed in, or could not be read as one.                                                                                                                                                                                                                                                                    |
 | `{"type":"source","file":"<id>","size":1204,"changed":1766188800000}`                                                                       | The file is text with a view of its own, shown as its source on the device as on the computer; it is this size, written then, for the `was` of a `write`.                                                                                                                                                                                              |
 | `{"type":"no-source","file":"<id>"}`                                                                                                        | The file has no source to show apart from its view: it is shown as its text anyway, or is not text.                                                                                                                                                                                                                                                    |
-| `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}` | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours). |
-| `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"marks":[…]}` | What the chart draws laid out this size, back to front (see Charts). |
-| `{"type":"no-chart","file":"<id>","sheet":0,"chart":1}` | The sheet has no such chart. |
-| `{"type":"model","file":"<id>","still":"<base64 PNG>"}` | The file is a 3D model and this is its still; with `"drawing":true` in place of `still` it is being drawn, so ask again; with neither it cannot be drawn. |
-| `{"type":"no-model","file":"<id>"}` | The file is no 3D model. |
-| `{"type":"scene","file":"<id>","from":0,"size":1638692,"data":"…"}` | Bytes of the model made ready to draw from `from`, as base64, at most 1 MiB a message, and the whole's `size`. |
-| `{"type":"no-scene","file":"<id>"}` | The file is no 3D model, or cannot be drawn. |
-| `{"type":"no-colours","file":"<id>"}` | The file is no text the computer colours: a kind with no grammar, too long, or not text. |
+| `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}`                                                                       | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours).                                                                                                                                                                                                                                        |
+| `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"marks":[…]}`                                                   | What the chart draws laid out this size, back to front (see Charts).                                                                                                                                                                                                                                                                                   |
+| `{"type":"no-chart","file":"<id>","sheet":0,"chart":1}`                                                                                     | The sheet has no such chart.                                                                                                                                                                                                                                                                                                                           |
+| `{"type":"model","file":"<id>","still":"<base64 PNG>"}`                                                                                     | The file is a 3D model and this is its still; with `"drawing":true` in place of `still` it is being drawn, so ask again; with neither it cannot be drawn.                                                                                                                                                                                              |
+| `{"type":"no-model","file":"<id>"}`                                                                                                         | The file is no 3D model.                                                                                                                                                                                                                                                                                                                               |
+| `{"type":"scene","file":"<id>","from":0,"size":1638692,"data":"…"}`                                                                         | Bytes of the model made ready to draw from `from`, as base64, at most 1 MiB a message, and the whole's `size`.                                                                                                                                                                                                                                         |
+| `{"type":"no-scene","file":"<id>"}`                                                                                                         | The file is no 3D model, or cannot be drawn.                                                                                                                                                                                                                                                                                                           |
+| `{"type":"no-colours","file":"<id>"}`                                                                                                       | The file is no text the computer colours: a kind with no grammar, too long, or not text.                                                                                                                                                                                                                                                               |
 
 A session:
 
@@ -510,8 +510,22 @@ until it reads there at 4.5:1, as it does for its own grounds; both looks come i
 A device holds no grammar: the computer's languages and themes are its own.
 
 ```json
-{ "light": { "inks": ["#cf222e", "#1f2328"], "runs": [[2, 0, 1], [7, 1]] },
-  "dark":  { "inks": ["#ff7b72", "#e6edf3"], "runs": [[2, 0, 1], [7, 1]] } }
+{
+  "light": {
+    "inks": ["#cf222e", "#1f2328"],
+    "runs": [
+      [2, 0, 1],
+      [7, 1]
+    ]
+  },
+  "dark": {
+    "inks": ["#ff7b72", "#e6edf3"],
+    "runs": [
+      [2, 0, 1],
+      [7, 1]
+    ]
+  }
+}
 ```
 
 - Each look's `runs` cover the whole text end to end, each `[length, ink]` or
