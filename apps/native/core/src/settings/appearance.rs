@@ -45,7 +45,7 @@ type PresetColors = (&'static str, &'static str, &'static str, f64);
 
 /// Presets in dropdown order: id, name key, light values, dark values. Those after Terminal
 /// are the published palettes of the themes they are named for.
-pub const PRESETS: [(&str, Key, PresetColors, PresetColors); 6] = [
+pub const PRESETS: [(&str, Key, PresetColors, PresetColors); 15] = [
     (
         "northroom",
         key::APPEARANCE_PRESET_NORTHROOM,
@@ -82,6 +82,60 @@ pub const PRESETS: [(&str, Key, PresetColors, PresetColors); 6] = [
         ("#FDF6E3", "#586E75", "#268BD2", 50.0),
         ("#002B36", "#93A1A1", "#268BD2", 50.0),
     ),
+    (
+        "github",
+        key::APPEARANCE_PRESET_GITHUB,
+        ("#FFFFFF", "#1F2328", "#0969DA", 50.0),
+        ("#0D1117", "#F0F6FC", "#1F6FEB", 50.0),
+    ),
+    (
+        "one-dark-pro",
+        key::APPEARANCE_PRESET_ONE_DARK_PRO,
+        ("#FAFAFB", "#111113", "#4D78CC", 50.0),
+        ("#282C34", "#ABB2BF", "#4D78CC", 50.0),
+    ),
+    (
+        "dracula",
+        key::APPEARANCE_PRESET_DRACULA,
+        ("#FFFBEB", "#1F1F1F", "#644AC9", 50.0),
+        ("#282A36", "#F8F8F2", "#BD93F9", 50.0),
+    ),
+    (
+        "ayu",
+        key::APPEARANCE_PRESET_AYU,
+        ("#FCFCFC", "#5C6166", "#F29718", 50.0),
+        ("#10141C", "#BFBDB6", "#E6B450", 50.0),
+    ),
+    (
+        "night-owl",
+        key::APPEARANCE_PRESET_NIGHT_OWL,
+        ("#FBFBFB", "#403F53", "#2AA298", 50.0),
+        ("#011627", "#D6DEEB", "#7E57C2", 50.0),
+    ),
+    (
+        "tokyo-night",
+        key::APPEARANCE_PRESET_TOKYO_NIGHT,
+        ("#E6E7ED", "#343B59", "#2959AA", 50.0),
+        ("#1A1B26", "#A9B1D6", "#3D59A1", 50.0),
+    ),
+    (
+        "synthwave-84",
+        key::APPEARANCE_PRESET_SYNTHWAVE_84,
+        ("#FAFAFB", "#111113", "#F97E72", 50.0),
+        ("#262335", "#FFFFFF", "#F97E72", 50.0),
+    ),
+    (
+        "cobalt2",
+        key::APPEARANCE_PRESET_COBALT2,
+        ("#FAFAFB", "#111113", "#FFC600", 50.0),
+        ("#193549", "#FFFFFF", "#FFC600", 50.0),
+    ),
+    (
+        "catppuccin",
+        key::APPEARANCE_PRESET_CATPPUCCIN,
+        ("#EFF1F5", "#4C4F69", "#8839EF", 50.0),
+        ("#1E1E2E", "#CDD6F4", "#CBA6F7", 50.0),
+    ),
 ];
 
 /// The sixteen named terminal colours of a theme: xterm's, `#RRGGBB` each in the ANSI order.
@@ -89,15 +143,27 @@ type AnsiColors = [&'static str; 16];
 
 /// The terminal's colours each preset's makers publish for it, for its light and dark themes, in
 /// the presets' order: `None` keeps xterm's (Northroom and Terminal) and `Some(&[])` derives them
-/// from the theme (Nord, which publishes no light theme). From Nord's and Rosé Pine's Alacritty
-/// themes, Solarized's README and Gruvbox's Vim colours.
-pub const PRESET_TERMINALS: [(PresetTerminal, PresetTerminal); 6] = [
+/// from the theme (Nord, and the developer themes that publish no light theme or no full terminal
+/// palette). From Nord's and Rosé Pine's Alacritty themes, Solarized's README and Gruvbox's Vim
+/// colours; the developer themes' from their VS Code themes' `terminal.ansi*` colours (GitHub's
+/// v6.7.0 package, One Dark Pro, Dracula and its light Alucard from the Cursor port, Ayu, Night
+/// Owl, Tokyo Night, Cobalt2, Catppuccin's v3.19.0 package; all MIT).
+pub const PRESET_TERMINALS: [(PresetTerminal, PresetTerminal); 15] = [
     (None, None),
     (None, None),
     (Some(&[]), Some(&NORD)),
     (Some(&ROSE_PINE_DAWN), Some(&ROSE_PINE)),
     (Some(&GRUVBOX_LIGHT), Some(&GRUVBOX_DARK)),
     (Some(&SOLARIZED), Some(&SOLARIZED)),
+    (Some(&GITHUB_LIGHT), Some(&GITHUB_DARK)),
+    (Some(&[]), Some(&ONE_DARK_PRO)),
+    (Some(&ALUCARD), Some(&DRACULA)),
+    (Some(&AYU_LIGHT), Some(&AYU_DARK)),
+    (Some(&NIGHT_OWL_LIGHT), Some(&NIGHT_OWL)),
+    (Some(&TOKYO_NIGHT_LIGHT), Some(&TOKYO_NIGHT)),
+    (Some(&[]), Some(&[])),
+    (Some(&[]), Some(&COBALT2)),
+    (Some(&CATPPUCCIN_LATTE), Some(&CATPPUCCIN_MOCHA)),
 ];
 const NORD: AnsiColors = [
     "#3B4252", "#BF616A", "#A3BE8C", "#EBCB8B", "#81A1C1", "#B48EAD", "#88C0D0", "#E5E9F0",
@@ -118,6 +184,62 @@ const GRUVBOX_DARK: AnsiColors = [
 const GRUVBOX_LIGHT: AnsiColors = [
     "#FBF1C7", "#CC241D", "#98971A", "#D79921", "#458588", "#B16286", "#689D6A", "#7C6F64",
     "#928374", "#9D0006", "#79740E", "#B57614", "#076678", "#8F3F71", "#427B58", "#3C3836",
+];
+const GITHUB_LIGHT: AnsiColors = [
+    "#1F2328", "#CF222E", "#116329", "#4D2D00", "#0969DA", "#8250DF", "#1B7C83", "#59636E",
+    "#393F46", "#A40E26", "#1A7F37", "#633C01", "#218BFF", "#A475F9", "#3192AA", "#818B98",
+];
+const GITHUB_DARK: AnsiColors = [
+    "#656C76", "#FF7B72", "#3FB950", "#D29922", "#58A6FF", "#BE8FFF", "#39C5CF", "#D1D7E0",
+    "#9198A1", "#FFA198", "#56D364", "#E3B341", "#79C0FF", "#D2A8FF", "#56D4DD", "#F0F6FC",
+];
+const ONE_DARK_PRO: AnsiColors = [
+    "#3F4451", "#E05561", "#8CC265", "#D18F52", "#4AA5F0", "#C162DE", "#42B3C2", "#D7DAE0",
+    "#4F5666", "#FF616E", "#A5E075", "#F0A45D", "#4DC4FF", "#DE73FF", "#4CD1E0", "#E6E6E6",
+];
+const ALUCARD: AnsiColors = [
+    "#FFFBEB", "#CB3A2A", "#14710A", "#846E15", "#644AC9", "#A3144D", "#036A96", "#1F1F1F",
+    "#6C664B", "#D74C3D", "#198D0C", "#9E841A", "#7862D0", "#BF185A", "#047FB4", "#2C2B31",
+];
+const DRACULA: AnsiColors = [
+    "#21222C", "#FF5555", "#50FA7B", "#F1FA8C", "#BD93F9", "#FF79C6", "#8BE9FD", "#F8F8F2",
+    "#6272A4", "#FF6E6E", "#69FF94", "#FFFFA5", "#D6ACFF", "#FF92DF", "#A4FFFF", "#FFFFFF",
+];
+const AYU_LIGHT: AnsiColors = [
+    "#000000", "#F06B6C", "#6CBF43", "#E7A100", "#21A1E2", "#A176CB", "#4ABC96", "#C7C7C7",
+    "#686868", "#F07171", "#86B300", "#EBA400", "#22A4E6", "#A37ACC", "#4CBF99", "#D1D1D1",
+];
+const AYU_DARK: AnsiColors = [
+    "#1B1F29", "#F06B73", "#70BF56", "#FDB04C", "#4FBFFF", "#D0A1FF", "#93E2C8", "#C7C7C7",
+    "#686868", "#F07178", "#AAD94C", "#FFB454", "#59C2FF", "#D2A6FF", "#95E6CB", "#FFFFFF",
+];
+const NIGHT_OWL_LIGHT: AnsiColors = [
+    "#403F53", "#DE3D3B", "#08916A", "#E0AF02", "#288ED7", "#D6438A", "#2AA298", "#93A1A1",
+    "#403F53", "#DE3D3B", "#08916A", "#DAAA01", "#288ED7", "#D6438A", "#2AA298", "#93A1A1",
+];
+const NIGHT_OWL: AnsiColors = [
+    "#011627", "#EF5350", "#22DA6E", "#C5E478", "#82AAFF", "#C792EA", "#21C7A8", "#FFFFFF",
+    "#575656", "#EF5350", "#22DA6E", "#FFEB95", "#82AAFF", "#C792EA", "#7FDBCA", "#FFFFFF",
+];
+const TOKYO_NIGHT_LIGHT: AnsiColors = [
+    "#343B58", "#8C4351", "#33635C", "#8F5E15", "#2959AA", "#7B43BA", "#006C86", "#707280",
+    "#343B58", "#8C4351", "#33635C", "#8F5E15", "#2959AA", "#7B43BA", "#006C86", "#707280",
+];
+const TOKYO_NIGHT: AnsiColors = [
+    "#363B54", "#F7768E", "#73DACA", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#787C99",
+    "#363B54", "#F7768E", "#73DACA", "#E0AF68", "#7AA2F7", "#BB9AF7", "#7DCFFF", "#ACB0D0",
+];
+const COBALT2: AnsiColors = [
+    "#000000", "#FF628C", "#3AD900", "#FFC600", "#0088FF", "#FB94FF", "#80FCFF", "#FFFFFF",
+    "#0050A4", "#FF628C", "#3AD900", "#FFC600", "#0088FF", "#FB94FF", "#80FCFF", "#FFFFFF",
+];
+const CATPPUCCIN_LATTE: AnsiColors = [
+    "#5C5F77", "#D20F39", "#40A02B", "#DF8E1D", "#1E66F5", "#EA76CB", "#179299", "#ACB0BE",
+    "#6C6F85", "#DE293E", "#49AF3D", "#EEA02D", "#456EFF", "#FE85D8", "#2D9FA8", "#BCC0CC",
+];
+const CATPPUCCIN_MOCHA: AnsiColors = [
+    "#45475A", "#F38BA8", "#A6E3A1", "#F9E2AF", "#89B4FA", "#F5C2E7", "#94E2D5", "#A6ADC8",
+    "#585B70", "#F37799", "#89D88B", "#EBD391", "#74A8FC", "#F2AEDE", "#6BD7CA", "#BAC2DE",
 ];
 const SOLARIZED: AnsiColors = [
     "#073642", "#DC322F", "#859900", "#B58900", "#268BD2", "#D33682", "#2AA198", "#EEE8D5",
@@ -1384,6 +1506,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_developer_themes_bring_their_makers_colours_and_terminal_palettes() {
+        let index = |id: &str| PRESETS.iter().position(|(each, ..)| *each == id).expect(id);
+        let dracula = index("dracula");
+        assert_eq!(PRESETS[dracula].3, ("#282A36", "#F8F8F2", "#BD93F9", 50.0));
+        let (light, dark) = PRESET_TERMINALS[dracula];
+        assert_eq!(dark.expect("Dracula's")[1], "#FF5555");
+        assert_eq!(light.expect("Alucard's").len(), 16);
+        // A theme with no light one of its own, or no whole palette, derives what it lacks.
+        let synthwave = index("synthwave-84");
+        assert_eq!(PRESET_TERMINALS[synthwave], (Some(&[][..]), Some(&[][..])));
+        assert!(
+            PRESETS.iter().all(|(id, ..)| *id != "shades-of-purple"),
+            "its licence"
+        );
+        let mut settings = Settings::default();
+        assert!(settings.act("appearance.dark.preset", "catppuccin"));
+        assert_eq!(settings.dark.background, "#1E1E2E");
+    }
+
+    #[test]
     fn the_person_s_own_skin_takes_a_shipped_skin_s_style_and_lets_it_go() {
         let folder = tempfile::tempdir().expect("folder");
         let settings_file = folder.path().join("settings.json");
@@ -1487,7 +1629,7 @@ mod tests {
                 choices[*selected].id.as_str(),
                 *width
             ),
-            ("appearance.dark.preset", 6, "northroom", 160.0)
+            ("appearance.dark.preset", PRESETS.len(), "northroom", 160.0)
         );
         let accent = &page.sections[2].rows[0];
         let Control::Select {
@@ -1543,7 +1685,7 @@ mod tests {
                 choices[*selected].id.as_str(),
                 choices[*selected].name.as_str()
             ),
-            (7, "custom", "Custom")
+            (PRESETS.len() + 1, "custom", "Custom")
         );
         let Control::Select {
             choices, selected, ..
@@ -1572,7 +1714,16 @@ mod tests {
                 "Nord",
                 "Rosé Pine",
                 "Gruvbox",
-                "Solarized"
+                "Solarized",
+                "GitHub",
+                "One Dark Pro",
+                "Dracula",
+                "Ayu",
+                "Night Owl",
+                "Tokyo Night",
+                "SynthWave ’84",
+                "Cobalt2",
+                "Catppuccin"
             ]
         );
     }
