@@ -213,6 +213,35 @@ fn grouped(mut scored: Vec<(u32, Command)>) -> Vec<Command> {
 
 /// The start of a file's or folder's command id, before its path.
 const FILE_ID: &str = "file:";
+/// The start of the command id that opens a web address in a web tab, before the address.
+const WEB_ID: &str = "web:";
+
+/// The row that opens what is typed in a web tab, first, when it reads as a web address
+/// (`web::typed_address`) where web tabs are (ADR-0028): Search ⌘K then opens a page as an
+/// address field does. Words are not searched for on the web from here: every query would
+/// grow a row nobody asked for.
+fn web_row(query: &str, language: &str) -> Option<Command> {
+    if !crate::web::TABS {
+        return None;
+    }
+    let address = crate::web::typed_address(query)?;
+    let group = strings::text(language, key::PALETTE_GROUP_WEB);
+    let mut row = Command::new(
+        &format!("{WEB_ID}{address}"),
+        query.trim(),
+        group,
+        &[],
+        "",
+        Glyph::Globe,
+    );
+    row.detail = strings::text(language, key::PALETTE_OPEN_WEB).to_owned();
+    Some(row)
+}
+
+/// The address a web row's command (`web_row`) opens.
+pub fn web_of(id: &str) -> Option<&str> {
+    id.strip_prefix(WEB_ID)
+}
 
 /// The path a file's or folder's command (`Files`) opens.
 pub fn file_of(id: &str) -> Option<&Path> {
@@ -400,7 +429,11 @@ impl Palette {
         if let Some(files) = &mut self.files {
             scored.extend(files.scored(&self.query));
         }
-        grouped(scored)
+        let mut rows = grouped(scored);
+        if let Some(web) = web_row(&self.query, crate::ffi::interface_language()) {
+            rows.insert(0, web);
+        }
+        rows
     }
 
     /// Ranks again when enough more files arrived since the last ranking (`Files::grew`).
@@ -936,6 +969,27 @@ mod tests {
             .into_iter()
             .map(|command| command.id)
             .collect()
+    }
+
+    #[test]
+    fn an_address_typed_in_search_opens_in_a_web_tab_first_and_words_do_not() {
+        let mut palette = Palette::open(list());
+        palette.search(" docs.rs/serde ");
+        let first = palette.rows().first().expect("a row");
+        if crate::web::TABS {
+            assert_eq!(web_of(&first.id), Some("https://docs.rs/serde"));
+            assert_eq!(first.title, "docs.rs/serde");
+            assert_eq!(first.glyph, Glyph::Globe);
+        } else {
+            assert_eq!(web_of(&first.id), None, "no web tabs where none are shown");
+        }
+        for words in ["rust", "settings", "file:///etc/hosts"] {
+            palette.search(words);
+            assert!(
+                palette.rows().iter().all(|row| web_of(&row.id).is_none()),
+                "{words} is no address"
+            );
+        }
     }
 
     #[test]

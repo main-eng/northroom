@@ -112,14 +112,11 @@ impl Web {
         });
         let focus = cx.focus_handle();
         kit::hosted_input::follow_focus(page.view(), &focus, window, cx);
-        let address_keys = address.focus_handle(cx);
         let heard = vec![
             cx.subscribe_in(&address, window, Self::address_key),
             cx.subscribe_in(&address, window, Self::address_sent),
             cx.subscribe_in(&finder, window, Self::find_key),
             cx.subscribe_in(&finder, window, Self::find_typed),
-            cx.on_focus(&address_keys, window, |web, _, cx| web.typing(true, cx)),
-            cx.on_blur(&address_keys, window, |web, _, cx| web.typing(false, cx)),
         ];
         let ground = kit::theme::stated(Token::Panel);
         let host = kit::hosted::HostedView::plain(
@@ -191,6 +188,17 @@ impl Web {
         let host = core::web_shows(&self.shown.address);
         self.address
             .update(cx, |field, cx| field.set_content(&host, cx));
+    }
+
+    /// The address field shows the whole address to type over while it has the keys, and the
+    /// host again once it gives them up, however they came or went (a press, ⌘L, Escape, the
+    /// page pressed). Read as the view draws.
+    fn follow_keys(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let has = self.address.read(cx).is_focused(window);
+        let typing = self.address.read(cx).align == Align::Left;
+        if has != typing {
+            self.typing(has, cx);
+        }
     }
 
     /// The address field took the keys (`true`) or gave them up.
@@ -325,6 +333,7 @@ impl Web {
             WebAsk::Address => {
                 let keys = self.address.focus_handle(cx);
                 window.focus(&keys, cx);
+                self.typing(true, cx);
             }
             WebAsk::Find => {
                 self.finding = true;
@@ -534,7 +543,8 @@ impl Screen for Web {
 }
 
 impl Render for Web {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_keys(window, cx);
         let laid = self.layout();
         let web = cx.entity();
         let shows = self.page_shows();

@@ -444,7 +444,7 @@ impl Deck {
             && !self.dragged(event.position)
             && !self.press_field(event.position, window, cx)
         {
-            self.follow_link(event.position, cx);
+            self.follow_link(event.position, event.modifiers.alt, cx);
         }
         self.pressed_at = None;
         if self.down.release(now()) {
@@ -729,9 +729,10 @@ impl Deck {
         }
     }
 
-    /// Follows the link at window point `at`: a web or mail address opens in the browser, a
-    /// page of the document scrolls into view.
-    fn follow_link(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    /// Follows the link at window point `at`: a web address opens in a web tab, or with ⌥
+    /// (`elsewhere`) in the browser, a mail address in the mail app, and a page of the document
+    /// scrolls into view.
+    fn follow_link(&mut self, at: Point<Pixels>, elsewhere: bool, cx: &mut Context<Self>) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
@@ -740,7 +741,11 @@ impl Deck {
             northroom_core::deck::ffi::link_at(index, frame, self.local(at))
         });
         match hit {
-            Some(Target::Address(address)) => cx.open_url(&address),
+            Some(Target::Address(address)) => {
+                if kit::platform::follow_address(&address, elsewhere, cx) {
+                    cx.emit(Ask::Changed);
+                }
+            }
             Some(Target::Page(number)) => {
                 if let Some(slide) = page.slides.get(number) {
                     self.down.scroll_to(slide.y as f32);

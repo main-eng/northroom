@@ -12,7 +12,8 @@
 //! place of the grid (`conversation`). The terminal stays attached under it and takes the keys.
 //!
 //! With ⌘ held (Control elsewhere) the link, address or path under the pointer is underlined
-//! and a press opens it (`terminal::links`); ⌘F finds in the grid's text (`find`).
+//! and a press opens it (`terminal::links`): a web address in a web tab, or with ⌥ also held in
+//! the browser (`kit::platform::follow_address`); ⌘F finds in the grid's text (`find`).
 
 mod conversation;
 mod find;
@@ -870,7 +871,11 @@ impl Terminal {
             Pressed::Nothing => {}
             Pressed::Changed | Pressed::SendBack(_) => cx.notify(),
             Pressed::Opened => cx.emit(Ask::Changed),
-            Pressed::Address(address) => kit::platform::open_address(&address, cx),
+            Pressed::Address(address) => {
+                if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
+                    cx.emit(Ask::Changed);
+                }
+            }
         }
     }
 
@@ -920,7 +925,8 @@ impl Terminal {
     }
 
     /// A single left press with ⌘ held (Control elsewhere) on a link, an address or a path
-    /// that exists opens it: a file in a tab, an address on the web. True when it opened
+    /// that exists opens it: a file in a tab, an address in a web tab, or with ⌥ also held in
+    /// the browser. True when it opened
     /// something, so neither the press nor its release is the terminal's.
     fn open_link(
         &mut self,
@@ -935,7 +941,11 @@ impl Terminal {
         match terminal_open_link(self.shown, self.pixel(event.position, window), held) {
             Opened::Nothing => return false,
             Opened::File => cx.emit(Ask::Changed),
-            Opened::Address(address) => kit::platform::open_address(&address, cx),
+            Opened::Address(address) => {
+                if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
+                    cx.emit(Ask::Changed);
+                }
+            }
         }
         self.opened_link = true;
         true

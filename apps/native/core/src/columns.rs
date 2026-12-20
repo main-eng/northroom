@@ -2247,16 +2247,16 @@ impl Columns {
     }
 
     /// Looks again at what tab `tab` shows: a file that has gone closes, and one renamed is
-    /// called by its new name.
+    /// called by its new name. A session and a web page are no file of the drive, and stay.
     fn refresh_tab(&mut self, tab: usize) {
-        let Some(id) = self.tabs[tab]
+        let Some((id, kind)) = self.tabs[tab]
             .opened
             .as_ref()
-            .map(|opened| opened.id.clone())
+            .map(|opened| (opened.id.clone(), opened.kind))
         else {
             return;
         };
-        if self.sessions.get(&id).is_some() {
+        if kind == EntryKind::Web || self.sessions.get(&id).is_some() {
             return;
         }
         let placed = self.workspace.place_of(&id);

@@ -296,6 +296,17 @@ mod tests {
     }
 
     #[test]
+    fn a_web_tab_stays_when_the_drive_is_listed_again() {
+        let (_root, _metadata, mut columns) = columns();
+        columns.open_web(Some("https://example.com/"), Opening::Front);
+        columns.refresh().expect("listed again");
+        assert!(
+            columns.web_shown().is_some(),
+            "a web page is no file of the drive that could have gone"
+        );
+    }
+
+    #[test]
     fn open_location_asks_the_page_in_use_else_opens_a_web_tab() {
         let (_root, _metadata, mut columns) = columns();
         columns.open_location();

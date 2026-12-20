@@ -761,6 +761,9 @@ pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
         show_session(session)
     } else if let Some(path) = crate::commands::file_of(&id) {
         open_found(path)
+    } else if let Some(address) = crate::commands::web_of(&id) {
+        crate::web::ffi::web_open(address, crate::columns::Opening::Front);
+        Effect::Changed
     } else {
         menus::palette_command(&id).map_or(Effect::Nothing, run_bar)
     })

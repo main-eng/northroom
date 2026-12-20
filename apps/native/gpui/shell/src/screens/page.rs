@@ -1261,7 +1261,9 @@ impl Page {
         }
         let at = self.in_page(event.position);
         if let Some(address) = self.link_pressed(event, at, cx) {
-            kit::platform::open_address(&address, cx);
+            if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
+                cx.emit(Ask::Changed);
+            }
             return;
         }
         let press = self.press_at(at, cx);
