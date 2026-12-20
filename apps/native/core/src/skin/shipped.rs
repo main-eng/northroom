@@ -130,6 +130,14 @@ pub fn is_shipped(id: &str) -> bool {
     SHIPPED.iter().any(|(each, ..)| *each == id)
 }
 
+/// The name of the shipped skin `id`.
+pub fn name(id: &str) -> Option<&'static str> {
+    SHIPPED
+        .iter()
+        .find(|(each, ..)| *each == id)
+        .map(|(_, name, _)| *name)
+}
+
 /// The ids of the shipped skins, in their order.
 pub fn ids() -> impl Iterator<Item = &'static str> {
     SHIPPED.iter().map(|(id, ..)| *id)

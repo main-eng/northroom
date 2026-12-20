@@ -231,6 +231,11 @@ pub struct Described {
     pub fonts: Fonts,
     #[serde(skip_serializing_if = "Sounds::is_empty")]
     pub sounds: Sounds,
+    /// A skin the app ships (`shipped::ids`) whose materials, frames, glyphs, marks, faces and
+    /// sounds this one takes where it names none of its own, keeping its own colours and picture:
+    /// a picture of the person's in Kingdom's style.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub style: String,
 }
 
 /// The sounds a skin plays as a session comes to need the person or finishes, each a short file
@@ -248,6 +253,14 @@ impl Sounds {
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// What a skin's face is for (`Fonts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceRole {
+    Interface,
+    Code,
+    Heading,
 }
 
 /// A moment a skin's sound marks.
@@ -280,14 +293,16 @@ impl Fonts {
 }
 
 /// A skin the person can choose.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skin {
-    /// A preset's id, or the folder's name (`Sakura Dusk.nrskin`).
+    /// A preset's id, or the folder's name (`Kingdom.nrskin`).
     pub id: String,
     pub name: String,
     /// `None` for a preset the app ships.
     pub folder: Option<PathBuf>,
     pub described: Described,
+    /// The shipped skin it takes its style from (`Described::style`), as read with it.
+    pub style: Option<Box<Skin>>,
 }
 
 impl Skin {
@@ -303,8 +318,9 @@ impl Skin {
         inside.then(|| folder.join(path))
     }
 
-    /// What `pick` takes of what the skin draws in `mode`: the mode's own, else the skin's for both.
-    fn drawn(&self, mode: Mode, pick: impl Fn(&Drawn) -> &String) -> Option<PathBuf> {
+    /// What `pick` takes of what the skin draws in `mode`: the mode's own, else the skin's for both,
+    /// else its style's.
+    fn drawn(&self, mode: Mode, pick: impl Fn(&Drawn) -> &String + Copy) -> Option<PathBuf> {
         let own = pick(&self.colors(mode).drawn);
         let named = if own.is_empty() {
             pick(&self.described.drawn)
@@ -312,6 +328,7 @@ impl Skin {
             own
         };
         self.inside(named)
+            .or_else(|| self.style.as_ref()?.drawn(mode, pick))
     }
 
     /// The picture behind the window in `mode`, when the skin names one inside its own folder.
@@ -343,13 +360,25 @@ impl Skin {
             .any(|moment| self.sound(moment).is_some())
     }
 
-    /// The sound played at `moment`.
+    /// The sound played at `moment`: the skin's own, else its style's.
     pub fn sound(&self, moment: Moment) -> Option<PathBuf> {
         let sounds = &self.described.sounds;
         self.inside(match moment {
             Moment::NeedsYou => &sounds.needs_you,
             Moment::Finished => &sounds.finished,
         })
+        .or_else(|| self.style.as_ref()?.sound(moment))
+    }
+
+    /// The face for `role`: the skin's own, else its style's.
+    pub fn face(&self, role: FaceRole) -> Option<PathBuf> {
+        let fonts = &self.described.fonts;
+        self.inside(match role {
+            FaceRole::Interface => &fonts.interface,
+            FaceRole::Code => &fonts.code,
+            FaceRole::Heading => &fonts.heading,
+        })
+        .or_else(|| self.style.as_ref()?.face(role))
     }
 
     /// How much of the picture shows when the person has not said, 0 to 100.
@@ -417,6 +446,7 @@ fn shipped(language: &str) -> Vec<Skin> {
                     dark: colors(*dark),
                     ..Described::default()
                 },
+                style: None,
             }
         })
         .collect()
@@ -440,12 +470,38 @@ pub fn read(path: &Path) -> Option<Skin> {
         "" => path.file_stem()?.to_string_lossy().into_owned(),
         named => named.to_owned(),
     };
+    // A style is a skin the app ships, written out beside the person's: never one of theirs, so
+    // no skin takes its style from another that takes its own from it.
+    let style = Some(described.style.as_str())
+        .filter(|style| shipped::is_shipped(style))
+        .zip(path.parent())
+        .and_then(|(style, skins)| shipped::skin(skins, style))
+        .map(Box::new);
     Some(Skin {
         id: path.file_name()?.to_str()?.to_owned(),
         name,
         folder: Some(path.to_path_buf()),
         described,
+        style,
     })
+}
+
+/// Gives the person's skin in `folder` the style of the shipped skin `style` (`Described::style`),
+/// or none, by writing its `skin.json` again with every other key as it was.
+pub fn set_style(folder: &Path, style: Option<&str>) -> std::io::Result<()> {
+    let file = folder.join(FILE);
+    let mut kept: serde_json::Map<String, serde_json::Value> = file_at_most(&file, MOST_DESCRIBED)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    match style {
+        Some(style) => kept.insert("style".to_owned(), style.into()),
+        None => kept.remove("style"),
+    };
+    let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
+    // Written beside it and moved into place, so a reader never meets half a file.
+    let beside = folder.join(format!(".{FILE}.new"));
+    std::fs::write(&beside, written)?;
+    std::fs::rename(&beside, &file)
 }
 
 /// Makes a skin of the picture at `picture` in `folder`: a new `<stem>.nrskin` holding a copy of
@@ -695,16 +751,108 @@ mod tests {
         assert!(skin.has_picture());
     }
 
+    /// Every key in `value`, as a path from its top (`dark.materials.sidebar`).
+    fn key_paths(value: &serde_json::Value, prefix: &str, paths: &mut Vec<String>) {
+        if let serde_json::Value::Object(map) = value {
+            for (key, inner) in map {
+                let path = format!("{prefix}{key}");
+                key_paths(inner, &format!("{path}."), paths);
+                paths.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn the_guide_names_only_keys_a_skin_has_and_glyphs_the_app_has() {
+        let guide = include_str!("../../../../../docs/skins.md");
+        let example = guide
+            .split("```json")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the guide's skin.json");
+        let written: serde_json::Value = serde_json::from_str(example).expect("JSON");
+        let described: Described = serde_json::from_value(written.clone()).expect("a skin");
+        let read = serde_json::to_value(&described).expect("written again");
+        let (mut named, mut kept) = (Vec::new(), Vec::new());
+        key_paths(&written, "", &mut named);
+        key_paths(&read, "", &mut kept);
+        for path in named {
+            assert!(
+                kept.contains(&path),
+                "the guide names {path}, which no skin has"
+            );
+        }
+        let listed = guide
+            .split("The names:")
+            .nth(1)
+            .and_then(|rest| rest.split("Draw on").next())
+            .expect("the guide's glyph names");
+        let glyphs: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+        assert!(glyphs.len() > 80, "{}", glyphs.len());
+        for name in glyphs {
+            assert!(
+                crate::glyph::Glyph::named(name).is_some()
+                    || crate::glyph::MediaGlyph::named(name).is_some(),
+                "the guide names a glyph {name} the app has none of"
+            );
+        }
+    }
+
+    #[test]
+    fn a_skin_in_a_style_takes_what_it_names_none_of_from_the_shipped_skin() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = write_skin(
+            folder.path(),
+            "Beach.nrskin",
+            r##"{ "name": "Beach", "picture": "beach.jpg", "style": "kingdom",
+                 "frames": { "divider": "shell.svg" } }"##,
+        );
+        let skin = read(&path).expect("a skin");
+        let style = skin.style.as_deref().expect("Kingdom");
+        assert_eq!(style.name, "Kingdom");
+        assert_eq!(
+            skin.picture(Mode::Dark),
+            Some(path.join("beach.jpg")),
+            "its own"
+        );
+        assert_eq!(
+            skin.frame(Mode::Dark, Frame::Divider),
+            Some(path.join("shell.svg"))
+        );
+        assert_eq!(
+            skin.frame(Mode::Dark, Frame::TitleBar),
+            style.frame(Mode::Dark, Frame::TitleBar)
+        );
+        assert!(skin
+            .material(Mode::Light, Surface::Sidebar)
+            .is_some_and(|material| material.ends_with("materials/parchment.svg")));
+        assert_eq!(skin.sound(Moment::NeedsYou), style.sound(Moment::NeedsYou));
+        assert!(skin
+            .face(FaceRole::Heading)
+            .is_some_and(|face| face.exists()));
+        assert!(
+            skin.colors(Mode::Dark).accent.is_empty(),
+            "the colours stay its picture's"
+        );
+        // A style that names no shipped skin, or the person's own, is none.
+        set_style(&path, Some("Beach.nrskin")).expect("written");
+        assert!(read(&path).expect("a skin").style.is_none());
+        set_style(&path, None).expect("written");
+        let kept = std::fs::read_to_string(path.join(FILE)).expect("written");
+        assert!(
+            !kept.contains("style") && kept.contains("shell.svg"),
+            "{kept}"
+        );
+    }
+
     #[test]
     fn a_strength_out_of_range_is_held_to_it() {
         let skin = |strength: Option<f64>| Skin {
-            id: String::new(),
-            name: String::new(),
-            folder: None,
             described: Described {
                 strength,
                 ..Described::default()
             },
+            ..Skin::default()
         };
         assert_eq!(skin(Some(140.0)).strength(), 100.0);
         assert_eq!(skin(Some(-1.0)).strength(), 0.0);

@@ -41,6 +41,8 @@
   "appearance_status": "Status colors",
   "appearance_status_custom": "Custom",
   "appearance_status_theme": "From the theme",
+  "appearance_style": "Style",
+  "appearance_style_none": "None",
   "chart_series": "Series {number}",
   "columns_empty_folder": "Empty folder",
   "columns_folder_unreadable": "Couldn’t open this folder",

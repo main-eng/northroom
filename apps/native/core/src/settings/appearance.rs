@@ -653,6 +653,9 @@ pub const THEME_ACTION: &str = "appearance.theme";
 pub const SKIN_ACTION: &str = "appearance.skin";
 /// How much of the skin's picture shows, 0 to 100.
 pub const PICTURE_ACTION: &str = "appearance.picture";
+/// The style of the person's own skin (`skin::Described::style`): a shipped skin's id, or empty
+/// for none.
+pub const STYLE_ACTION: &str = "appearance.style";
 /// Whether a skin's sounds play: `SOUNDS_ON` or `SOUNDS_OFF`.
 pub const SOUNDS_ACTION: &str = "appearance.sounds";
 const SOUNDS_ON: &str = "on";
@@ -711,6 +714,11 @@ impl Settings {
                     action: PICTURE_ACTION.to_owned(),
                     value: self.picture.unwrap_or_else(|| chosen.strength()),
                 }),
+            );
+        }
+        if let Some(chosen) = self.own_skin() {
+            theme.rows.push(
+                Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(&chosen, language)),
             );
         }
         if self.folder_skin().is_some_and(|chosen| chosen.has_sounds()) {
@@ -862,6 +870,7 @@ impl Settings {
             SKIN_ACTION => self.choose_skin(value),
             PICTURE_ACTION => self.show_picture(value),
             SOUNDS_ACTION => self.let_sounds_play(value),
+            STYLE_ACTION => self.style_own_skin(value),
             _ => self.set_theme_field(action, value),
         }
     }
@@ -875,6 +884,54 @@ impl Settings {
             }
             _ => false,
         }
+    }
+
+    /// Gives the person's own skin in use the style of the shipped skin `value`, or none for an
+    /// empty one, in its `skin.json`. Whether it did.
+    fn style_own_skin(&mut self, value: &str) -> bool {
+        let style = (!value.is_empty()).then_some(value);
+        if style.is_some_and(|style| !skin::shipped::is_shipped(style)) {
+            return false;
+        }
+        let Some(folder) = self.own_skin().and_then(|chosen| chosen.folder) else {
+            return false;
+        };
+        match skin::set_style(&folder, style) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("the skin's style was not kept: {error}");
+                false
+            }
+        }
+    }
+
+    /// The skin in use when it is the person's own, not one the app ships.
+    fn own_skin(&self) -> Option<Skin> {
+        self.folder_skin()
+            .filter(|chosen| !skin::shipped::is_shipped(&chosen.id))
+    }
+
+    /// The Style row's choice: none, or one of the skins the app ships.
+    fn style_control(chosen: &Skin, language: &str) -> Control {
+        let mut choices = vec![crate::settings::page::Choice {
+            id: String::new(),
+            name: strings::text(language, key::APPEARANCE_STYLE_NONE).to_owned(),
+            swatch: None,
+        }];
+        choices.extend(skin::shipped::ids().filter_map(|id| {
+            Some(crate::settings::page::Choice {
+                id: id.to_owned(),
+                name: skin::shipped::name(id)?.to_owned(),
+                swatch: None,
+            })
+        }));
+        Control::select(
+            STYLE_ACTION,
+            true,
+            choices,
+            &chosen.described.style,
+            PRESET_SELECT_WIDTH,
+        )
     }
 
     /// The Sounds row's choice: on or off.
@@ -1325,6 +1382,36 @@ pub mod picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_person_s_own_skin_takes_a_shipped_skin_s_style_and_lets_it_go() {
+        let folder = tempfile::tempdir().expect("folder");
+        let settings_file = folder.path().join("settings.json");
+        let skin = folder.path().join(skin::FOLDER).join("Beach.nrskin");
+        std::fs::create_dir_all(&skin).expect("skin");
+        std::fs::write(
+            skin.join(skin::FILE),
+            r#"{ "name": "Beach", "picture": "beach.jpg" }"#,
+        )
+        .expect("skin.json");
+        let mut settings = Settings::open(&settings_file);
+        assert!(settings.choose_skin("Beach.nrskin"));
+        assert!(settings.act(STYLE_ACTION, "matchday"));
+        let styled = settings.folder_skin().expect("its folder");
+        assert_eq!(
+            styled.style.map(|style| style.name),
+            Some("Matchday".to_owned())
+        );
+        assert!(
+            !settings.act(STYLE_ACTION, "Beach.nrskin"),
+            "no shipped skin"
+        );
+        assert!(settings.act(STYLE_ACTION, ""));
+        assert!(settings.folder_skin().expect("its folder").style.is_none());
+        // A skin the app ships takes no style.
+        assert!(settings.choose_skin("kingdom"));
+        assert!(!settings.act(STYLE_ACTION, "matchday"));
+    }
 
     #[test]
     fn a_skin_s_sounds_play_until_the_person_turns_them_off() {

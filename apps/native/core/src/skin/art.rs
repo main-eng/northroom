@@ -33,6 +33,8 @@ const SVG_WITHIN: usize = 2048;
 struct Art {
     /// The skin folder these were read from; `None` before one is.
     folder: Option<PathBuf>,
+    /// The folder of the skin it takes its style from, whose glyphs and marks fill its gaps.
+    styled: Option<PathBuf>,
     /// The frame files read, in the mode they were read for.
     framed: HashMap<Frame, PathBuf>,
     icons: HashMap<String, Arc<str>>,
@@ -48,24 +50,32 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 /// the ones read before. Returns whether they changed.
 pub fn show(chosen: Option<&Skin>, mode: Mode) -> bool {
     let folder = chosen.and_then(|chosen| chosen.folder.as_deref());
+    let styled = chosen.and_then(|chosen| chosen.style.as_ref()?.folder.as_deref());
     let framed: HashMap<Frame, PathBuf> = Frame::ALL
         .into_iter()
         .filter_map(|frame| Some((frame, chosen?.frame(mode, frame)?)))
         .collect();
     let mut art = ART.relock();
     let kept = art.get_or_insert_with(Art::default);
-    if kept.folder.as_deref() == folder && kept.framed == framed {
+    if kept.folder.as_deref() == folder && kept.styled.as_deref() == styled && kept.framed == framed
+    {
         return false;
     }
     let frames = framed
         .iter()
         .filter_map(|(frame, path)| Some((*frame, scene_svg(path)?)))
         .collect();
+    // The skin's own take the place of its style's, name by name.
+    let mut icons = styled.map(read_icons).unwrap_or_default();
+    icons.extend(folder.map(read_icons).unwrap_or_default());
+    let mut marks = styled.map(read_marks).unwrap_or_default();
+    marks.extend(folder.map(read_marks).unwrap_or_default());
     *kept = Art {
         folder: folder.map(Path::to_path_buf),
+        styled: styled.map(Path::to_path_buf),
         framed,
-        icons: folder.map(read_icons).unwrap_or_default(),
-        marks: folder.map(read_marks).unwrap_or_default(),
+        icons,
+        marks,
         frames,
     };
     REVISION.fetch_add(1, Ordering::AcqRel);
@@ -223,7 +233,7 @@ mod tests {
             id: "Test.nrskin".to_owned(),
             name: "Test".to_owned(),
             folder: Some(folder.to_path_buf()),
-            described: super::super::Described::default(),
+            ..Skin::default()
         }
     }
 

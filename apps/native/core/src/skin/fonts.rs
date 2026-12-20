@@ -7,8 +7,8 @@
 //! that it can be set (`text::typeface::use_skin_face`); one that fails either is left out and
 //! the app's own is used.
 
-use super::Skin;
-use std::path::{Component, Path, PathBuf};
+use super::{FaceRole, Skin};
+use std::path::PathBuf;
 
 /// A face file larger than this is left out: a whole family is a few megabytes.
 const MOST_BYTES: u64 = 32 * 1024 * 1024;
@@ -41,21 +41,10 @@ pub fn at_start() -> AtStart {
         Some(Named { path, bytes })
     };
     AtStart {
-        interface: read(face_path(&skin, &skin.described.fonts.interface)),
-        code: read(face_path(&skin, &skin.described.fonts.code)),
-        heading: read(face_path(&skin, &skin.described.fonts.heading)),
+        interface: read(skin.face(FaceRole::Interface)),
+        code: read(skin.face(FaceRole::Code)),
+        heading: read(skin.face(FaceRole::Heading)),
     }
-}
-
-/// The path of the face `named` in `skin`'s folder; `None` for none, or for a name that leads out
-/// of the folder.
-pub fn face_path(skin: &Skin, named: &str) -> Option<PathBuf> {
-    let folder = skin.folder.as_ref()?;
-    let inside = !named.is_empty()
-        && Path::new(named)
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)));
-    inside.then(|| folder.join(named))
 }
 
 /// Faces a skin named that could not be drawn or set as the app started.
@@ -87,9 +76,9 @@ pub enum Standing {
 pub fn standing(skin: Option<&Skin>) -> Standing {
     use crate::Relock;
     let named = [
-        skin.and_then(|skin| face_path(skin, &skin.described.fonts.interface)),
-        skin.and_then(|skin| face_path(skin, &skin.described.fonts.code)),
-        skin.and_then(|skin| face_path(skin, &skin.described.fonts.heading)),
+        skin.and_then(|skin| skin.face(FaceRole::Interface)),
+        skin.and_then(|skin| skin.face(FaceRole::Code)),
+        skin.and_then(|skin| skin.face(FaceRole::Heading)),
     ];
     let refused = REFUSED.relock();
     if named.iter().flatten().any(|path| refused.contains(path)) {
@@ -105,16 +94,17 @@ pub fn standing(skin: Option<&Skin>) -> Standing {
 pub fn in_use(skin: Option<&Skin>) -> bool {
     use crate::text::typeface::{skin_face_source, Slot};
     use crate::Relock;
-    let wanted = |named: fn(&Skin) -> &str| skin.and_then(|skin| face_path(skin, named(skin)));
-    wanted(|skin| &skin.described.fonts.interface) == skin_face_source(Slot::Interface)
-        && wanted(|skin| &skin.described.fonts.code) == skin_face_source(Slot::Code)
-        && wanted(|skin| &skin.described.fonts.heading) == *HEADING.relock()
+    let wanted = |role: FaceRole| skin.and_then(|skin| skin.face(role));
+    wanted(FaceRole::Interface) == skin_face_source(Slot::Interface)
+        && wanted(FaceRole::Code) == skin_face_source(Slot::Code)
+        && wanted(FaceRole::Heading) == *HEADING.relock()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::skin::{Described, Fonts};
+    use std::path::Path;
 
     fn skin(folder: &Path, interface: &str) -> Skin {
         Skin {
@@ -128,6 +118,7 @@ mod tests {
                 },
                 ..Described::default()
             },
+            style: None,
         }
     }
 
@@ -135,11 +126,15 @@ mod tests {
     fn a_face_is_named_inside_the_skin_s_folder_or_not_at_all() {
         let folder = Path::new("/skins/Ink.nrskin");
         assert_eq!(
-            face_path(&skin(folder, "fonts/Zen.ttf"), "fonts/Zen.ttf"),
+            skin(folder, "fonts/Zen.ttf").face(FaceRole::Interface),
             Some(folder.join("fonts/Zen.ttf"))
         );
         for named in ["", "../Zen.ttf", "/Library/Fonts/Zen.ttf"] {
-            assert_eq!(face_path(&skin(folder, named), named), None, "{named}");
+            assert_eq!(
+                skin(folder, named).face(FaceRole::Interface),
+                None,
+                "{named}"
+            );
         }
     }
 
