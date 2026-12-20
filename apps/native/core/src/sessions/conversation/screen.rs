@@ -24,6 +24,7 @@ use super::mentions;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
+use super::skills;
 use super::view::{CopyAt, SourceAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
@@ -438,16 +439,27 @@ impl OnScreen {
     }
 
     /// What the list offers for what is typed in the message box: what the agent takes by
-    /// name that it could be (`commands::matching`), else the files it could name
-    /// (`mentions`), with where in `typed` the name begins.
+    /// name that it could be (`commands::matching`), else the skills of the agent's
+    /// (`skills`) or the files (`mentions`) it could name, with where in `typed` the name
+    /// begins.
     pub fn offers(&mut self, typed: &str) -> (Vec<Listed>, Option<usize>) {
         if commands::being_typed(typed).is_some() {
             return (commands::listed(&self.live, typed), None);
+        }
+        if let Some((at, name)) = skills::being_typed(typed) {
+            return (skills::matching(&self.live, name), Some(at));
         }
         let Some((at, path)) = mentions::being_typed(typed) else {
             return (Vec::new(), None);
         };
         (self.files(path), Some(at))
+    }
+
+    /// Whether what is typed in the message box and not said yet ends with the start of a
+    /// skill's name that the agent has one for.
+    fn names_skill(&self) -> bool {
+        skills::being_typed(&self.draft)
+            .is_some_and(|(_, name)| !skills::matching(&self.live, name).is_empty())
     }
 
     /// Whether the folder files are named from is still to be told (`named_from`).
@@ -772,13 +784,14 @@ impl OnScreen {
 
     /// Settles what the gap check's line does at `now` (`Gap::settle`), with `over` what the
     /// shell shows over the box. Everything else that wants the room over the box comes first:
-    /// what the agent asks, a list of commands or files for what is typed, the list the
+    /// what the agent asks, a list of commands, skills or files for what is typed, the list the
     /// button opened, and a receipt being sent back, whose next receipt says what was checked.
     /// The tray and the tiles stand over the line.
     pub fn settle_gap(&mut self, over: Over, now: Instant) -> Settled {
         let language = interface_language();
         let typing = commands::being_typed(&self.draft).is_some()
-            || mentions::being_typed(&self.draft).is_some();
+            || mentions::being_typed(&self.draft).is_some()
+            || self.names_skill();
         let sent_back = strings::text(language, strings::key::SESSIONS_RECEIPT_SENT_BACK);
         let taken = typing
             || !self.live.asks.is_empty()
@@ -2032,6 +2045,38 @@ mod tests {
                 content: Some(serde_json::json!({ "file_custom": "see @notes.md" })),
             })
         );
+    }
+
+    #[test]
+    fn a_skill_is_offered_after_its_own_mark_wherever_it_is_typed() {
+        let mut shown = OnScreen::of((Agent::Codex, "c".to_owned()));
+        let command = |name: &str| crate::sessions::history::Command {
+            name: name.to_owned(),
+            about: String::new(),
+            input: false,
+        };
+        shown.live.commands = vec![command("review"), command("$tidy-notes")];
+        let offered = |shown: &mut OnScreen, typed: &str| {
+            let (rows, at) = shown.offers(typed);
+            let rows: Vec<String> = rows.into_iter().filter_map(|row| row.calls).collect();
+            (rows, at)
+        };
+        // After its mark, with where the name begins: picking it types it there.
+        let tidy = vec!["$tidy-notes".to_owned()];
+        assert_eq!(offered(&mut shown, "$"), (tidy.clone(), Some(0)));
+        assert_eq!(offered(&mut shown, "now $ti"), (tidy, Some(4)));
+        assert_eq!(offered(&mut shown, "now $zzz"), (Vec::new(), Some(4)));
+        // Not among the commands, and a command is not among the skills.
+        let (commands, at) = shown.offers("/");
+        assert!(commands.iter().all(|row| !row.name.starts_with('$')));
+        assert!(commands.iter().any(|row| row.name == "review"));
+        assert_eq!(at, None);
+        // The gap check's line gives its room to the list, and to no list that does not show.
+        let now = Instant::now();
+        shown.keep_draft("add a test to the parser and $ti", now);
+        assert!(shown.names_skill());
+        shown.keep_draft("add a test to the parser for $5", now);
+        assert!(!shown.names_skill());
     }
 
     #[test]

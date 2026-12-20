@@ -21,7 +21,11 @@
 //! The first row is the message box's own, `attach`: it has the app ask which files go with
 //! the next thing said. The button at the box's left end lists the same rows, for a person
 //! who would rather not type the mark. An agent with a command by that name keeps its own.
+//!
+//! What an agent names with a mark of its own is not listed here: a skill is called by that
+//! mark, wherever it is typed (`skills`).
 
+use super::skills;
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
 use crate::sessions::history::{Choice, Earlier, Live, Setting};
@@ -88,8 +92,9 @@ fn said_command(said: &str) -> Option<(&str, &str)> {
     (!name.is_empty() && !name.contains(BEGINS)).then_some((name, given.trim()))
 }
 
-/// Everything the agent takes by name: its options, each with the value it has, then its
-/// commands, but for one named as an option is.
+/// Everything the agent takes by name after the mark that begins a command: its options, each
+/// with the value it has, then its commands, but for one named as an option is and for its
+/// skills, which their own mark calls (`skills`).
 fn known(live: &Live) -> Vec<Listed> {
     let options = live.settings.iter().map(|setting| {
         let current = setting
@@ -133,7 +138,7 @@ fn known(live: &Live) -> Vec<Listed> {
     let commands = live
         .commands
         .iter()
-        .filter(|command| !is_option(&command.name));
+        .filter(|command| !is_option(&command.name) && !skills::is_one(command));
     let commands = commands.map(|command| Listed {
         name: command.name.clone(),
         about: command.about.clone(),
@@ -579,15 +584,15 @@ fn answer_row(answer: &Listed, row: Frame, wide: f64) -> Vec<(Mark, Frame)> {
 }
 
 /// A command's row: its name with the mark that begins one, then what it is for. A row
-/// called by something other than its name (an earlier conversation) is its name alone, with
-/// more of the row.
+/// called by something other than its name (an earlier conversation, a file) is its name
+/// alone, with more of the row; and one called by its name as it stands (a skill, which has a
+/// mark of its own) is that name, in the room a command's has.
 fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] {
-    let (name, name_wide) = match command.calls {
+    let as_command = (across * NAME_SHARE).min(NAME_MOST);
+    let (name, name_wide) = match &command.calls {
+        Some(calls) if *calls == command.name => (command.name.clone(), as_command),
         Some(_) => (command.name.clone(), across * TITLE_SHARE),
-        None => (
-            format!("{BEGINS}{}", command.name),
-            (across * NAME_SHARE).min(NAME_MOST),
-        ),
+        None => (format!("{BEGINS}{}", command.name), as_command),
     };
     let about_x = WORDS_IN + AROUND + name_wide + NAME_GAP;
     let about_wide = (across - about_x - WORDS_IN - AROUND).max(0.0);
@@ -699,6 +704,56 @@ mod tests {
         assert_eq!(names(&matching(&live, "/RE")), ["review", "remodel"]);
         assert!(matching(&live, "/zzz").is_empty());
         assert!(matching(&live, "review").is_empty());
+    }
+
+    #[test]
+    fn a_skill_is_not_listed_as_a_command_and_its_row_is_its_name_with_its_own_mark() {
+        let mut live = live();
+        live.commands.push(Command {
+            name: "$tidy-notes".to_owned(),
+            about: "Tidy the notes in a folder".to_owned(),
+            input: false,
+        });
+        assert_eq!(
+            names(&matching(&live, "/")),
+            ["model", "effort", "clear", "export", "review", "remodel"]
+        );
+        assert!(matching(&live, "/$").is_empty());
+        assert!(matching(&live, "/tidy").is_empty());
+        // Its row, as `skills` lists it: its name as it stands, in the room a command's has.
+        let skill = Listed {
+            name: "$tidy-notes".to_owned(),
+            about: "Tidy the notes in a folder".to_owned(),
+            asks: false,
+            calls: Some("$tidy-notes".to_owned()),
+        };
+        let row = Frame {
+            x: AROUND,
+            y: 0.0,
+            width: 600.0 - AROUND * 2.0,
+            height: ROW,
+        };
+        let [(name, _), (about, _)] = command_row(&skill, row, 600.0);
+        let [(command, _), _] = command_row(&matching(&live, "/rev")[0], row, 600.0);
+        let (
+            Mark::Line {
+                text, max_width, ..
+            },
+            Mark::Line { x, .. },
+        ) = (name, about)
+        else {
+            panic!("a row is two lines");
+        };
+        let Mark::Line {
+            max_width: as_command,
+            ..
+        } = command
+        else {
+            panic!("a row is two lines");
+        };
+        assert_eq!(text, "$tidy-notes");
+        assert!((max_width - as_command).abs() < 0.01);
+        assert!(x < 600.0 * TITLE_SHARE);
     }
 
     #[test]

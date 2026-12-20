@@ -906,3 +906,7 @@ fn commands() -> Value {
         { "name": "plan", "description": "Plan the work", "input": { "hint": "what to plan" } },
     ] })
 }
+/// What it takes by name: two commands, and two skills named as Codex's adapter names one, with
+/// the mark Codex's own program calls a skill by.
+        { "name": "$tidy-notes", "description": "Tidy the notes in a folder" },
+        { "name": "$release-notes", "description": "Write the notes for a release" },

@@ -24,6 +24,7 @@ pub mod questions;
 pub mod readings;
 mod screen;
 pub mod select;
+mod skills;
 #[cfg(test)]
 mod timed;
 pub mod view;

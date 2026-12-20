@@ -26,11 +26,7 @@ pub fn being_typed(typed: &str) -> Option<(usize, &str)> {
         .then(|| typed.rfind(QUOTE))
         .flatten();
     let Some(quote) = open else {
-        let space = typed
-            .char_indices()
-            .rev()
-            .find(|(_, letter)| letter.is_whitespace());
-        let word = space.map_or(0, |(at, space)| at + space.len_utf8());
+        let word = last_word(typed);
         return typed[word..].strip_prefix(BEGINS).map(|path| (word, path));
     };
     // The mark is the letter before the quote, when it is one: any other letter there may be
@@ -42,6 +38,16 @@ pub fn being_typed(typed: &str) -> Option<(usize, &str)> {
         .is_none_or(char::is_whitespace);
     let path = &typed[quote + QUOTE.len_utf8()..];
     begins_a_word.then_some((at, path))
+}
+
+/// Where the word `typed` ends with begins: after its last space, and at its end when it ends
+/// with one.
+pub fn last_word(typed: &str) -> usize {
+    let space = typed
+        .char_indices()
+        .rev()
+        .find(|(_, letter)| letter.is_whitespace());
+    space.map_or(0, |(at, space)| at + space.len_utf8())
 }
 
 /// One file or folder in a folder.
