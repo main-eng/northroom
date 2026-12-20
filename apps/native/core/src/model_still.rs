@@ -229,15 +229,27 @@ impl Stills {
     /// The PNG still for the current version of the model at `path`. `None` while it renders, when
     /// it fails, and when the file cannot be read. A still not on disk becomes a want.
     pub fn picture(&mut self, path: &Path, now: Instant) -> Option<PathBuf> {
+        match self.still(path, now) {
+            Still::Drawn(file) => Some(file),
+            Still::Drawing | Still::Undrawn => None,
+        }
+    }
+
+    /// Where the still for the current version of the model at `path` stands: drawn, being
+    /// drawn, or not to be drawn. A still not on disk becomes a want.
+    pub fn still(&mut self, path: &Path, now: Instant) -> Still {
         let model = self.model(path, now);
-        let (version, on_disk) = (model.version.clone()?, model.on_disk);
-        if on_disk {
-            return Some(self.file_of(&version));
+        let Some(version) = model.version.clone() else {
+            return Still::Undrawn;
+        };
+        if model.on_disk {
+            return Still::Drawn(self.file_of(&version));
         }
-        if !self.failed.contains(&version) {
-            self.want(version, now);
+        if self.failed.contains(&version) {
+            return Still::Undrawn;
         }
-        None
+        self.want(version, now);
+        Still::Drawing
     }
 
     fn want(&mut self, version: Version, now: Instant) {
@@ -418,6 +430,24 @@ pub fn picture(path: &Path) -> Option<PathBuf> {
     with(|stills| stills.picture(path, Instant::now())).flatten()
 }
 
+/// Where a model's still stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Still {
+    /// Drawn, as the PNG at this path.
+    Drawn(PathBuf),
+    /// Being drawn, or waiting to be: ask again.
+    Drawing,
+    /// Not to be drawn until the file changes: drawing it failed, or it cannot be read. Under
+    /// test, where nothing is kept, no still is.
+    Undrawn,
+}
+
+/// Where the still of the 3D model at `path` stands (`Stills::still`), for a paired device,
+/// which shows a model's still as it opens.
+pub fn still(path: &Path) -> Still {
+    with(|stills| stills.still(path, Instant::now())).unwrap_or(Still::Undrawn)
+}
+
 /// `version` was drawn as `png` (`Stills::drawn`). A write failure is logged and the model is
 /// not retried until the file changes.
 fn drawn(version: &Version, png: &[u8]) {
@@ -485,6 +515,25 @@ mod tests {
         let path = folder.join(name);
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn a_still_is_drawing_until_drawn_and_one_that_failed_is_undrawn_until_its_file_changes() {
+        let folder = tempfile::tempdir().unwrap();
+        let chair = model(folder.path(), "Chair.glb", b"glTF one");
+        let mut stills = Stills::new(&folder.path().join("caches"));
+        let start = Instant::now();
+        assert_eq!(stills.still(&chair, start), Still::Drawing);
+        let version = stills.next_wanted(start).expect("wanted");
+        stills.failed(&version);
+        assert_eq!(stills.still(&chair, start), Still::Undrawn);
+        let gone = folder.path().join("Gone.glb");
+        assert_eq!(stills.still(&gone, start), Still::Undrawn);
+        let table = model(folder.path(), "Table.glb", b"glTF two");
+        assert_eq!(stills.still(&table, start), Still::Drawing);
+        let version = stills.next_wanted(start).expect("wanted");
+        stills.drawn(&version, b"png").unwrap();
+        assert!(matches!(stills.still(&table, start), Still::Drawn(file) if file.is_file()));
     }
 
     #[test]

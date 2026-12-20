@@ -866,7 +866,7 @@ final class NativeViewsTests: XCTestCase {
     }
 }
 
-/// Code in its colours and a workbook's charts, as the computer draws them.
+/// Code in its colours, a workbook's charts and a 3D model turned, as the computer draws them.
 /// Needs what `ChangeTests` needs, with `Documents/Code notes.md` (code blocks) and
 /// `Spreadsheets/Charts.xlsx` (a workbook with charts) beside the sample files. With
 /// `TEST_RUNNER_NR_STAND_IN=1` and a Northroom whose `claude` is the stand-in agent, it also asks
@@ -911,9 +911,42 @@ final class ColoursChartsModelsTests: XCTestCase {
         keep("charts")
         back(2, in: app)
 
+        turnAModel(app)
         if given["NR_STAND_IN"] == "1" { codeSaid(app) }
     }
 
+    /// A model alone: its still, then turned by a drag.
+    @MainActor
+    func testAModelIsTurnedByADrag() throws {
+        guard let link = ProcessInfo.processInfo.environment["NR_PAIR_LINK"],
+            let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+        turnAModel(app)
+    }
+
+    @MainActor
+    private func turnAModel(_ app: XCUIApplication) {
+        show(["3D", "Mug and saucer.glb"], in: app)
+        // Its still shows at once and stands until the model's first frame, drawn here, is up.
+        let turning = app.otherElements["turning"]
+        XCTAssertTrue(turning.waitForExistence(timeout: 40), "the model is drawn here")
+        sleep(2)
+        keep("model-before")
+        turning.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.5)).press(
+            forDuration: 0.05,
+            thenDragTo: turning.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.6)))
+        sleep(2)
+        keep("model-after")
+        back(2, in: app)
+    }
 
     /// The stand-in agent's answer of code, in a conversation.
     @MainActor

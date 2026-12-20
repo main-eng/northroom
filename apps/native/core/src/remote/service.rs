@@ -167,6 +167,26 @@ pub trait Desk {
     fn chart(&self, _file: &str, _chart: ChartAt, _grounds: &Grounds) -> Option<Vec<ChartDrawn>> {
         None
     }
+    /// Where the still of `file` stands, when it is a 3D model; `None` for any other file.
+    fn model(&self, _file: &str) -> Option<ModelStill> {
+        None
+    }
+    /// Up to `length` bytes from byte `from` of the 3D model `file` made ready for a device to
+    /// draw (`model::sent`); `None` when it is no model or cannot be drawn.
+    fn scene(&self, _file: &str, _from: u64, _length: usize) -> Option<Piece> {
+        None
+    }
+}
+
+/// Where a 3D model's still stands, for a device (`model_still::Still`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelStill {
+    /// Drawn: its PNG.
+    Png(Vec<u8>),
+    /// Being drawn: ask again.
+    Drawing,
+    /// It cannot be drawn.
+    Undrawn,
 }
 
 /// A chart of a table a device asks for: its sheet, its place among the sheet's charts, and the
@@ -562,6 +582,34 @@ fn coloured(file: String, grounds: &Grounds, desk: &dyn Desk) -> Tell {
             colours: Box::new(colours),
         },
         None => Tell::NoColours { file },
+    }
+}
+
+/// A piece of the 3D model `file` made ready for a device to draw, or that it has none.
+fn scene_piece(file: String, from: u64, length: usize, desk: &dyn Desk) -> Tell {
+    match desk.scene(&file, from, length.min(READ_MOST_BYTES)) {
+        Some(Piece { size, bytes }) => Tell::Scene {
+            file,
+            from,
+            size,
+            data: crate::remote::bytes::written(&bytes),
+        },
+        None => Tell::NoScene { file },
+    }
+}
+
+/// Whether `file` is a 3D model, and its still.
+fn modelled(file: String, desk: &dyn Desk) -> Tell {
+    let (still, drawing) = match desk.model(&file) {
+        None => return Tell::NoModel { file },
+        Some(ModelStill::Png(png)) => (Some(crate::remote::bytes::written(&png)), false),
+        Some(ModelStill::Drawing) => (None, true),
+        Some(ModelStill::Undrawn) => (None, false),
+    };
+    Tell::Model {
+        file,
+        still,
+        drawing,
     }
 }
 
@@ -1048,6 +1096,10 @@ impl Service {
                     size: (width, height),
                 };
                 vec![Out::Tell(link, charted(file, at, &grounds, desk))]
+            }
+            Ask::Model { file } => vec![Out::Tell(link, modelled(file, desk))],
+            Ask::Scene { file, from, length } => {
+                vec![Out::Tell(link, scene_piece(file, from, length, desk))]
             }
             Ask::End { session } => {
                 desk.end(&session);

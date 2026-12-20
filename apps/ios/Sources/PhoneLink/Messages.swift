@@ -90,6 +90,12 @@ public enum Ask: Equatable, Sendable {
     /// points, its data on `grounds`. Only of a computer whose `can` lists `charts`.
     case chart(
         file: String, sheet: Int, chart: Int, width: Double, height: Double, grounds: Grounds)
+    /// Asks whether `file` is a 3D model, and for its still. Only of a computer whose `can`
+    /// lists `models`.
+    case model(file: String)
+    /// Reads up to `length` bytes from byte `from` of the 3D model `file` made ready to draw
+    /// here (`ModelScene`). Only of a computer whose `can` lists `models`.
+    case scene(file: String, from: Int, length: Int)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -210,6 +216,9 @@ public enum Ask: Equatable, Sendable {
                 "width": Int(width.rounded()), "height": Int(height.rounded()),
                 "grounds": grounds.fields,
             ]
+        case .model(let file): fields = ["type": "model", "file": file]
+        case .scene(let file, let from, let length):
+            fields = ["type": "scene", "file": file, "from": from, "length": length]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -810,6 +819,15 @@ public enum Tell: Equatable, Sendable {
     case chart(file: String, sheet: Int, chart: Int, width: Double, height: Double, [ChartMark])
     /// The sheet has no such chart.
     case noChart(file: String, sheet: Int, chart: Int)
+    /// `file` is a 3D model: its still, a PNG, once drawn; `drawing` while it is drawn; with
+    /// neither, it cannot be drawn.
+    case model(file: String, still: Data?, drawing: Bool)
+    /// `file` is no 3D model.
+    case noModel(file: String)
+    /// Bytes of the 3D model `file` made ready to draw, from byte `from`, and the whole's `size`.
+    case scene(file: String, from: Int, size: Int, Data)
+    /// `file` is no 3D model, or cannot be drawn.
+    case noScene(file: String)
 
     /// A message's type alone, to read one whose fields are read apart.
     private struct Kind: Decodable {
@@ -870,6 +888,8 @@ public enum Tell: Equatable, Sendable {
         var reload: Bool?
         var light: Look?
         var dark: Look?
+        var still: String?
+        var drawing: Bool?
     }
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
@@ -982,6 +1002,22 @@ public enum Tell: Equatable, Sendable {
         case ("no-source", _, _):
             guard let file = wire.file else { return nil }
             self = .noSource(file: file)
+        case ("model", _, _):
+            guard let file = wire.file else { return nil }
+            self = .model(
+                file: file, still: wire.still.flatMap { Data(base64Encoded: $0) },
+                drawing: wire.drawing ?? false)
+        case ("no-model", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noModel(file: file)
+        case ("scene", _, _):
+            guard let file = wire.file, let data = Data(base64Encoded: wire.data ?? "") else {
+                return nil
+            }
+            self = .scene(file: file, from: wire.from ?? 0, size: wire.size ?? 0, data)
+        case ("no-scene", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noScene(file: file)
         case ("no-colours", _, _):
             guard let file = wire.file else { return nil }
             self = .noColours(file: file)

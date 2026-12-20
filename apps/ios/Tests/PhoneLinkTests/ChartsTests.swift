@@ -52,4 +52,17 @@ struct ChartsTests {
             Tell(Data(##"{"type":"no-chart","file":"w1","sheet":0,"chart":4}"##.utf8))
                 == .noChart(file: "w1", sheet: 0, chart: 4))
     }
+
+    @Test func aModelSaysItsStillOrThatItIsBeingDrawn() {
+        #expect(
+            String(decoding: Ask.model(file: "m1").encoded(), as: UTF8.self)
+                == ##"{"file":"m1","type":"model"}"##)
+        #expect(
+            Tell(Data(##"{"type":"model","file":"m1","still":"iVBORw=="}"##.utf8))
+                == .model(file: "m1", still: Data(base64Encoded: "iVBORw=="), drawing: false))
+        #expect(
+            Tell(Data(##"{"type":"model","file":"m1","drawing":true}"##.utf8))
+                == .model(file: "m1", still: nil, drawing: true))
+        #expect(Tell(Data(##"{"type":"no-model","file":"m1"}"##.utf8)) == .noModel(file: "m1"))
+    }
 }

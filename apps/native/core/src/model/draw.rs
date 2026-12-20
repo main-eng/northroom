@@ -37,10 +37,10 @@ const AMBIENT_UP: f32 = 0.10;
 const FRAME_FLOATS: usize = 84;
 const MATERIAL_FLOATS: usize = 68;
 /// The numbers of a corner, as the vertex buffer holds it.
-const CORNER_FLOATS: usize = 18;
+pub(super) const CORNER_FLOATS: usize = 18;
 
 /// The studio's reflections and DFG table, worked out once for every renderer.
-fn lighting() -> &'static (Vec<studio::Round>, Vec<[f32; 2]>) {
+pub(super) fn lighting() -> &'static (Vec<studio::Round>, Vec<[f32; 2]>) {
     static LIGHTING: OnceLock<(Vec<studio::Round>, Vec<[f32; 2]>)> = OnceLock::new();
     LIGHTING.get_or_init(|| (studio::prefiltered(), studio::dfg()))
 }
@@ -325,20 +325,7 @@ impl Renderer {
     fn drawn(&self, scene: &Scene, part: &Part, textures: &mut Textures) -> Drawn {
         let device = &self.gpu.device;
         let material = &scene.materials[part.material];
-        let mut floats = Vec::with_capacity(part.corners.len() * CORNER_FLOATS);
-        let mut sum = [0.0f64; 3];
-        for corner in &part.corners {
-            floats.extend_from_slice(&corner.position);
-            floats.extend_from_slice(&corner.normal);
-            floats.extend_from_slice(&corner.tangent);
-            floats.extend_from_slice(&corner.uv[0]);
-            floats.extend_from_slice(&corner.uv[1]);
-            floats.extend_from_slice(&corner.colour);
-            for (axis, total) in sum.iter_mut().enumerate() {
-                *total += f64::from(corner.position[axis]);
-            }
-        }
-        let count = part.corners.len().max(1) as f64;
+        let (floats, middle) = corner_floats(part);
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("model corners"),
             contents: &floats_as_bytes(&floats),
@@ -360,7 +347,7 @@ impl Renderer {
             count: part.indices.len() as u32,
             bind: self.material_bind(scene, material, part.tangents, textures),
             blended: material.alpha == Alpha::Blend,
-            middle: sum.map(|total| (total / count) as f32),
+            middle,
         }
     }
 
@@ -386,7 +373,11 @@ impl Renderer {
                 Some((map, uploaded))
             })
             .collect();
-        let uniform = material_floats(material, tangents, &found);
+        let mapped: Vec<Option<Map>> = found
+            .iter()
+            .map(|found| found.as_ref().map(|(map, _)| *map))
+            .collect();
+        let uniform = material_floats(material, tangents, &mapped);
         let buffer = self
             .gpu
             .device
@@ -577,8 +568,28 @@ fn pipeline(
     })
 }
 
+/// A part's corners as the vertex buffer holds them, and the middle of its corners, by which
+/// see-through parts are drawn farthest first.
+pub(super) fn corner_floats(part: &Part) -> (Vec<f32>, [f32; 3]) {
+    let mut floats = Vec::with_capacity(part.corners.len() * CORNER_FLOATS);
+    let mut sum = [0.0f64; 3];
+    for corner in &part.corners {
+        floats.extend_from_slice(&corner.position);
+        floats.extend_from_slice(&corner.normal);
+        floats.extend_from_slice(&corner.tangent);
+        floats.extend_from_slice(&corner.uv[0]);
+        floats.extend_from_slice(&corner.uv[1]);
+        floats.extend_from_slice(&corner.colour);
+        for (axis, total) in sum.iter_mut().enumerate() {
+            *total += f64::from(corner.position[axis]);
+        }
+    }
+    let count = part.corners.len().max(1) as f64;
+    (floats, sum.map(|total| (total / count) as f32))
+}
+
 /// A frame's uniforms, as `Frame` in the shader lays them out.
-fn frame_floats(framing: &Framing, look: &Look) -> Vec<f32> {
+pub(super) fn frame_floats(framing: &Framing, look: &Look) -> Vec<f32> {
     let mut floats = Vec::with_capacity(FRAME_FLOATS);
     floats.extend_from_slice(&framing.model(look));
     floats.extend_from_slice(&look.turn());
@@ -606,11 +617,12 @@ fn frame_floats(framing: &Framing, look: &Look) -> Vec<f32> {
     floats
 }
 
-/// A material's uniforms, as `Material` in the shader lays them out.
-fn material_floats(
+/// A material's uniforms, as `Material` in the shader lays them out, with the maps it has of
+/// `maps`, in `Material::maps`'s order.
+pub(super) fn material_floats(
     material: &Material,
     tangents: bool,
-    maps: &[Option<(Map, Arc<Uploaded>)>],
+    maps: &[Option<Map>],
 ) -> Vec<f32> {
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
     let cutoff = match material.alpha {
@@ -649,7 +661,7 @@ fn material_floats(
     floats.extend_from_slice(&[r, g, b, material.sheen_roughness]);
     for map in maps {
         match map {
-            Some((map, _)) => {
+            Some(map) => {
                 let m = map.transform;
                 floats.extend_from_slice(&[m[0], m[1], m[2], map.uv_set as f32]);
                 floats.extend_from_slice(&[m[3], m[4], m[5], 1.0]);
@@ -796,7 +808,7 @@ fn averaged(four: &[&[u8]; 4], channel: usize, colour: bool, linear: &[f32; 256]
 }
 
 /// `picture` with its smaller copies down to one pixel, the first no larger than `largest`.
-fn mip_levels(picture: &Picture, srgb: bool, largest: u32) -> Vec<Picture> {
+pub(super) fn mip_levels(picture: &Picture, srgb: bool, largest: u32) -> Vec<Picture> {
     let linear: [f32; 256] = std::array::from_fn(|byte| to_linear(byte as u8));
     let mut level = picture.clone();
     while level.width.max(level.height) > largest {

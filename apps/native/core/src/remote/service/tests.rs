@@ -1077,7 +1077,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","compose"]}"#)
     );
 }
 
@@ -1345,7 +1345,7 @@ fn what_an_agent_said_comes_with_its_code_in_colours_when_the_device_says_its_gr
 }
 
 #[test]
-fn a_chart_and_a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() {
+fn a_chart_a_model_and_a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() {
     let mut fixture = fixture(&[("one", Activity::Idle)]);
     fixture.paired(1);
     let grounds = r##""grounds":{"light":"#ffffff","dark":"#000000"}"##;
@@ -1362,6 +1362,27 @@ fn a_chart_and_a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() 
                 file: "t1".to_owned(),
                 sheet: 0,
                 chart: 2,
+            }
+        )]
+    );
+    assert_eq!(
+        fixture.ask(1, r#"{"type":"model","file":"m1"}"#),
+        [Out::Tell(
+            1,
+            Tell::NoModel {
+                file: "m1".to_owned()
+            }
+        )]
+    );
+    assert_eq!(
+        fixture.ask(
+            1,
+            r#"{"type":"scene","file":"m1","from":0,"length":1048576}"#
+        ),
+        [Out::Tell(
+            1,
+            Tell::NoScene {
+                file: "m1".to_owned()
             }
         )]
     );

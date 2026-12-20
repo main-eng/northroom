@@ -72,6 +72,14 @@ struct PictureRead {
     bytes: Arc<Vec<u8>>,
 }
 
+/// The model last made ready for a device to draw (`model::sent`), kept while it is read a piece
+/// at a time.
+struct SceneRead {
+    path: PathBuf,
+    version: Version,
+    bytes: Arc<Vec<u8>>,
+}
+
 /// The file last read as a table for a device, kept so each window of rows asked for reads it
 /// once per version.
 struct TableRead {
@@ -85,7 +93,20 @@ struct TableRead {
 struct AppDesk {
     opened: Mutex<Option<Opened>>,
     picture: Mutex<Option<PictureRead>>,
+    scene: Mutex<Option<SceneRead>>,
     table: Mutex<Option<TableRead>>,
+}
+
+/// The most bytes of a model's still sent to a device: a still is 640 pixels square.
+const STILL_MOST_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The PNG of a model's still the core keeps, no larger than a still is.
+fn read_still(path: &Path) -> Option<Vec<u8>> {
+    let details = std::fs::symlink_metadata(path).ok()?;
+    if !details.is_file() || details.len() > STILL_MOST_BYTES {
+        return None;
+    }
+    std::fs::read(path).ok()
 }
 
 /// The path of the drive's file `file`.
@@ -182,6 +203,34 @@ impl AppDesk {
             table: Arc::clone(&table),
         });
         Some((path, table))
+    }
+
+    /// The 3D model `file` made ready for a device to draw, made once per version.
+    fn scene_of(&self, file: &str) -> Option<Arc<Vec<u8>>> {
+        let path = path_of(file)?;
+        if crate::workspace::media_of_file(&path) != Some(crate::workspace::Media::Model) {
+            return None;
+        }
+        let version = version_of(&path)?;
+        let mut read = self.scene.relock();
+        if let Some(known) = read.as_ref() {
+            if known.path == path && known.version == version {
+                return Some(Arc::clone(&known.bytes));
+            }
+        }
+        let bytes = match crate::model::sent::sent(&path) {
+            Ok(bytes) => Arc::new(bytes),
+            Err(why) => {
+                eprintln!("a phone's model was not made ready to draw: {why}");
+                return None;
+            }
+        };
+        *read = Some(SceneRead {
+            path,
+            version,
+            bytes: Arc::clone(&bytes),
+        });
+        Some(bytes)
     }
 
     /// The bytes of the picture numbered `picture` on `file`'s pages.
@@ -473,6 +522,26 @@ impl Desk for AppDesk {
         grounds: &crate::remote::colours::Grounds,
     ) -> Option<(u64, crate::remote::colours::Colours)> {
         crate::remote::colours::of_path(&path_of(file)?, grounds)
+    }
+
+    fn scene(&self, file: &str, from: u64, length: usize) -> Option<Piece> {
+        Some(piece_of(&self.scene_of(file)?, from, length))
+    }
+
+    fn model(&self, file: &str) -> Option<crate::remote::service::ModelStill> {
+        use crate::remote::service::ModelStill;
+        let path = path_of(file)?;
+        if crate::workspace::media_of_file(&path) != Some(crate::workspace::Media::Model) {
+            return None;
+        }
+        Some(match crate::model_still::still(&path) {
+            crate::model_still::Still::Drawn(png) => match read_still(&png) {
+                Some(bytes) => ModelStill::Png(bytes),
+                None => ModelStill::Undrawn,
+            },
+            crate::model_still::Still::Drawing => ModelStill::Drawing,
+            crate::model_still::Still::Undrawn => ModelStill::Undrawn,
+        })
     }
 
     fn chart(

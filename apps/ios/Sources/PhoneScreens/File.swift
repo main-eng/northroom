@@ -26,6 +26,8 @@ struct FileScreen: View {
         Group {
             if asSource {
                 SourceText(item: item)
+            } else if isModel {
+                ModelView(file: item.id, name: item.name)
             } else if case .pages(let width, let height, let count) = phone.paged[item.id] {
                 PagesView(file: item.id, pageWidth: width, pageHeight: height, count: count)
             } else if case .sheets(let sheets) = phone.tabled[item.id] {
@@ -89,6 +91,8 @@ struct FileScreen: View {
             if FileScreen.fetchedKinds.contains(item.kind) {
                 phone.fetch(item)
             } else {
+                // A 3D model is no kind of page or table, and is never brought here whole.
+                if item.kind == "file" { phone.askModel(of: item.id) }
                 phone.askPages(of: item.id)
             }
         }
@@ -98,7 +102,11 @@ struct FileScreen: View {
             if item.kind == "image" { phone.fetch(item) } else { phone.askTable(of: item.id) }
         }
         .onChange(of: phone.tabled[item.id]) { _, tabled in
-            if tabled == .notTable { phone.fetch(item) }
+            if tabled == .notTable, !mayBeModel { phone.fetch(item) }
+        }
+        // No table, and no model either: the file comes whole.
+        .onChange(of: phone.modelled[item.id]) { _, modelled in
+            if modelled == .notModel, phone.tabled[item.id] == .notTable { phone.fetch(item) }
         }
         // A computer that runs it as no live page sends the file, as an older one does.
         .onChange(of: phone.lived[item.id]) { _, lived in
@@ -114,7 +122,22 @@ struct FileScreen: View {
             phone.discard(item.id)
             phone.discardPages(of: item.id)
             phone.discardTable(of: item.id)
+            phone.discardModel(of: item.id)
         }
+    }
+
+    /// Whether the file is a 3D model the computer draws.
+    private var isModel: Bool {
+        switch phone.modelled[item.id] {
+        case nil, .notModel?: false
+        default: true
+        }
+    }
+
+    /// Whether the file may yet be a 3D model: the computer draws them and has not said.
+    private var mayBeModel: Bool {
+        guard phone.drawsModels, item.kind == "file" else { return false }
+        return phone.modelled[item.id] != .notModel
     }
 
     /// Whether the file is a page typed in as it is laid out: the computer reads pages into

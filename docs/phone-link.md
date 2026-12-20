@@ -91,6 +91,8 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
 | `{"type":"source","file":"<id>"}` | Ask whether a file is text with a view of its own, to show as its source (see Changing a file). Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`. |
 | `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"grounds":{…}}` | Ask what a chart of a sheet draws laid out this size, its data on these grounds (see Charts). Answered with `chart` or `no-chart`. Only for a computer whose `can` lists `charts`. |
+| `{"type":"model","file":"<id>"}` | Ask whether a file is a 3D model, and for its still (see Models). Answered with `model` or `no-model`. This and the one below are only for a computer whose `can` lists `models`. |
+| `{"type":"scene","file":"<id>","from":0,"length":1048576}` | Read a 3D model made ready to draw, a piece at a time (see Models). Answered with `scene` or `no-scene`. |
 | `{"type":"colours","file":"<id>","grounds":{"light":"#ffffff","dark":"#000000"}}` | Ask for a source file shown as its text in its colours, moved to read on these grounds (see Code in its colours). Answered with `colours` or `no-colours`. Only for a computer whose `can` lists `colours`, which also takes `grounds` on `blocks` and `history`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
@@ -138,6 +140,10 @@ read, is answered with `refused` and the link closes.
 | `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}` | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours). |
 | `{"type":"chart","file":"<id>","sheet":0,"chart":1,"width":480,"height":288,"marks":[…]}` | What the chart draws laid out this size, back to front (see Charts). |
 | `{"type":"no-chart","file":"<id>","sheet":0,"chart":1}` | The sheet has no such chart. |
+| `{"type":"model","file":"<id>","still":"<base64 PNG>"}` | The file is a 3D model and this is its still; with `"drawing":true` in place of `still` it is being drawn, so ask again; with neither it cannot be drawn. |
+| `{"type":"no-model","file":"<id>"}` | The file is no 3D model. |
+| `{"type":"scene","file":"<id>","from":0,"size":1638692,"data":"…"}` | Bytes of the model made ready to draw from `from`, as base64, at most 1 MiB a message, and the whole's `size`. |
+| `{"type":"no-scene","file":"<id>"}` | The file is no 3D model, or cannot be drawn. |
 | `{"type":"no-colours","file":"<id>"}` | The file is no text the computer colours: a kind with no grammar, too long, or not text. |
 
 A session:
@@ -278,6 +284,36 @@ each chart stands in `charts`:
   A mark is in one of the device's own colours (`ink`: `ground`, `rule`, `text` or `muted`), or
   in a data colour for each look. Words are one line in a box `height` tall at `top`, whose
   baseline is that of text `size` large centred in it, measured in Inter.
+
+## Models
+
+A computer whose `can` lists `models` says which files are 3D models (`model`), with the still
+it keeps for each, a PNG, or `"drawing": true` while it draws it, and sends a model ready for
+the device to draw itself (`scene`, read a piece at a time as `read` reads a file). What a scene
+holds: four bytes, the length of a JSON head, little-endian; the head; then the data the head
+places, each run from a multiple of four bytes, by its offset and length after the head.
+
+- `shader`: the model's shader in Metal's shading language, translated from the computer's
+  own, with its `vertex` and `fragment` functions. It reads the frame's uniforms at buffer 0 and
+  a material's at buffer 1, the studio and the DFG table at textures and samplers 0 and 1, and
+  a part's five maps (base, metal and roughness, normal, occlusion, emission) at 2 to 6; the
+  corners come in as the vertex stage's input from buffer 2, 18 floats each (position 3,
+  normal 3, tangent 4, two sets of texture coordinates 2 each, colour 4).
+- `framing`: the centre of the model's bounds, its scale, the centre of the cut square and half
+  its side. `frame`: the frame's 84 uniforms at rest; a device writes the model's matrix
+  (0–15), its turn (16–31) and the cut (48–51) for each look, and keeps the rest.
+- `studio`: the studio's reflections, a level of half floats each (four a pixel), the first
+  512 by 256; `dfg`: the DFG table, two half floats a cell.
+- `textures`: each a PNG, whether it is read as sRGB, and how it is sampled (`wrap` along u
+  and v, `repeat`, `clamp` or `mirror`; whether it is smooth up, down and between its smaller
+  copies; whether it has them).
+- `parts`: each its corners and its triangles (`u32` each, `count` of them), its material's 68
+  uniforms, the texture of each map by its place in `textures` (-1 for none), whether it is
+  see-through (drawn after the rest, farthest first, back faces then front) and the middle of
+  its corners, by which it is ordered.
+
+A device draws it in one pass of four samples a pixel on the studio's grey, as the computer's
+renderer does (`model::draw`), and turns it as the computer's turntable does (`model::look`).
 
 ## Live pages
 
@@ -712,6 +748,9 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - Claude Code's history is looked for under `~/.claude`; one kept elsewhere
   (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.
+- A 3D model is made ready to draw on the link's own thread: a large one holds the link's
+  other answers for as long as it takes. One past 256 MB shows its still alone, and a texture
+  is sent at most 2,048 pixels a side.
 - One answer colours at most 64K UTF-16 units of code blocks (a page's, or the parts sent
   together); the blocks past them are plain. Colours made for grounds a device no longer draws
   on stay until it asks again.

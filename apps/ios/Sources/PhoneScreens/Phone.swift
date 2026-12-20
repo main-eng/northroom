@@ -171,6 +171,14 @@ public final class Phone {
     public internal(set) var colouredFiles: [String: ColouredFile] = [:]
     /// What each chart on screen draws, at the size it was last asked for (`Charts`).
     public internal(set) var charts: [ChartKey: ChartDrawing] = [:]
+    /// Whether each file open here is a 3D model, and its still (`Model`).
+    public internal(set) var modelled: [String: Modelled] = [:]
+    /// How many times each model's still was asked for while it was being drawn.
+    var modelTries: [String: Int] = [:]
+    /// Each model open here made ready to draw, as far as it has come (`ModelTurn`).
+    public internal(set) var scenes: [String: SceneLoad] = [:]
+    /// The pieces of each model made ready to draw that have come.
+    @ObservationIgnored var sceneBytes: [String: Data] = [:]
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
@@ -501,6 +509,12 @@ public final class Phone {
                 ChartDrawing(width: width, height: height, marks: marks))
         case .noChart(let file, let sheet, let chart):
             tookChart(ChartKey(file: file, sheet: sheet, chart: chart), nil)
+        case .model(let file, let still, let drawing):
+            tookModel(file, still: still, drawing: drawing)
+        case .noModel(let file): modelled[file] = .notModel
+        case .scene(let file, let from, let size, let piece):
+            tookScene(file, from: from, size: size, piece)
+        case .noScene(let file): noScene(file)
         default: takeChange(tell)
         }
     }

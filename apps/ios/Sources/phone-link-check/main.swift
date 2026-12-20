@@ -13,6 +13,8 @@
 //       field|<path>|<page>|<field>[|<text>|on|off]   a page's fields, or fill one in
 //       held|<path>[|<label>|<value>]                 the text a file holds, or change a line
 //       turn|<path>                                   a quarter turn clockwise
+//       scene|<path>|<file>                           a 3D model made ready to draw, kept in
+//                                                     <file>, and the shader's functions
 //       write|<path>|<text>                           the whole of a text file
 //       history|<session>[|<count>[|<before>]]        what was said in the session numbered
 //                                                     <session> in the list printed (from 0)
@@ -155,6 +157,28 @@ func took(_ file: String, on link: Link) async throws -> String {
     }
 }
 
+/// Reads the 3D model `file` made ready to draw into the file at `path`, and says what it holds.
+func scene(of file: String, into path: String, on link: Link) async throws -> String {
+    var bytes = Data()
+    while true {
+        try await link.ask(.scene(file: file, from: bytes.count, length: 1024 * 1024))
+        let piece: (Int, Data)? = try await answer(on: link) { tell in
+            switch tell {
+            case .scene(file, _, let size, let data): (size, data)
+            case .noScene(file): (-1, Data())
+            default: nil
+            }
+        }
+        guard let (size, data) = piece, size >= 0 else { return "no scene" }
+        bytes.append(data)
+        if data.isEmpty || bytes.count >= size { break }
+    }
+    FileManager.default.createFile(atPath: path, contents: bytes)
+    guard let scene = ModelScene(bytes) else { return "\(bytes.count) bytes, no scene" }
+    return "\(bytes.count) bytes: \(scene.parts.count) parts, \(scene.textures.count) textures, "
+        + "shader \(scene.shader.vertex) and \(scene.shader.fragment)"
+}
+
 /// Makes the change `parts` describe and says what the computer answered.
 func made(_ parts: [String], on link: Link) async throws -> String {
     guard parts.count >= 2, let file = try await item(at: parts[1], on: link) else {
@@ -215,6 +239,8 @@ func made(_ parts: [String], on link: Link) async throws -> String {
     case ("turn", 2):
         try await link.ask(.turn(file: file.id, clockwise: true))
         return try await took(file.id, on: link)
+    case ("scene", 3):
+        return try await scene(of: file.id, into: parts[2], on: link)
     case ("write", 3):
         let data = Data(parts[2].utf8)
         try await link.ask(.write(file: file.id, from: 0, data: data, last: true, was: file.stamp))

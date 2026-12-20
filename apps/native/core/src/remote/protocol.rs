@@ -311,6 +311,18 @@ pub enum Ask {
         height: f64,
         grounds: Grounds,
     },
+    /// Whether `file` is a 3D model, and its still (`model_still`). Answered with `model`, or
+    /// `no-model`. Only for a computer whose `can` lists `models`.
+    Model { file: String },
+    /// Up to `length` bytes from byte `from` of the 3D model `file` made ready for the device to
+    /// draw itself (`model::sent`). Answered with `scene`, or `no-scene` when it is no model or
+    /// cannot be drawn. Only for a computer whose `can` lists `models`.
+    Scene {
+        file: String,
+        #[serde(default)]
+        from: u64,
+        length: usize,
+    },
 }
 
 /// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
@@ -384,7 +396,7 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "compose",
+    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -886,6 +898,27 @@ pub enum Tell {
         sheet: usize,
         chart: usize,
     },
+    /// `file` is a 3D model: its still, a PNG as base64, once drawn; while it is being drawn
+    /// `drawing` is true, and the device asks again; with neither, it cannot be drawn.
+    Model {
+        file: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        still: Option<String>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        drawing: bool,
+    },
+    /// `file` is no 3D model.
+    NoModel { file: String },
+    /// Bytes of the 3D model `file` made ready to draw, from `from`, as base64, at most 1 MiB a
+    /// message, and the whole's `size`.
+    Scene {
+        file: String,
+        from: u64,
+        size: u64,
+        data: String,
+    },
+    /// `file` is no 3D model, or cannot be drawn.
+    NoScene { file: String },
 }
 
 /// A part of what was said as a device is sent it, with its code blocks in their colours when

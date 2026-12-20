@@ -3360,6 +3360,7 @@ dependencies = [
  "merman",
  "minisign-verify",
  "miniz_oxide 0.9.1",
+ "naga",
  "northroom-bridge",
  "northroom-keeper",
  "northroom-link",

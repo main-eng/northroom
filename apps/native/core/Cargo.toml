@@ -29,6 +29,10 @@ northroom-bridge = { path = "../crates/northroom-bridge" }
 # the `program` feature, which this leaves off, so the model's runtime is never in the app.
 northroom-scribe = { path = "../crates/northroom-scribe" }
 wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }
+# A 3D model's shader translated for a paired phone's Metal (`model::sent`), by the translator
+# wgpu itself runs on a Mac, at its version (MIT or Apache-2.0), so a phone draws a model as this
+# computer's renderer does.
+naga = { version = "30.0.1", features = ["wgsl-in", "msl-out"] }
 libc = "0.2"
 alacritty_terminal = "0.26"
 # The emulator's own poller, named here to stand in front of its process reader.

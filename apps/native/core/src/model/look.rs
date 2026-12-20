@@ -175,6 +175,20 @@ impl Framing {
         self.cut_half = (side / 2.0).max(f32::EPSILON);
     }
 
+    /// The framing as numbers, for a device that turns the model itself: the centre of the
+    /// model's bounds, its scale, the centre of the cut square and half its side.
+    pub fn numbers(&self) -> [f32; 7] {
+        [
+            self.centre[0],
+            self.centre[1],
+            self.centre[2],
+            self.scale,
+            self.cut_centre[0],
+            self.cut_centre[1],
+            self.cut_half,
+        ]
+    }
+
     /// The model's matrix for `look`: centred, scaled, then turned.
     pub fn model(&self, look: &Look) -> Matrix {
         let mut placed = [
