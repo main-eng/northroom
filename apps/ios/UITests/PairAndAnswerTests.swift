@@ -866,3 +866,66 @@ final class NativeViewsTests: XCTestCase {
     }
 }
 
+/// Each sample file as the phone draws it, for `scripts/compare-drawings.sh`, which lays them
+/// beside the computer's: a picture of each, named by the file's place in the list, and a
+/// failure for each file the phone shows no view for. Needs what `ChangeTests` needs, and as
+/// `TEST_RUNNER_NR_DRAW_FILES` the files, as the phone's list names them from the top of the
+/// drive, `;` between them.
+final class DrawingTests: XCTestCase {
+    /// What the phone says where it has no view of a file.
+    private static let noView = [
+        "No view for this kind yet", "Can't read this file", "This phone can't play this kind",
+    ]
+
+    @MainActor
+    func testEverySampleFileIsDrawn() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let files = given["NR_DRAW_FILES"]
+        else { throw XCTSkip("no pairing link or files given") }
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        for (index, path) in files.split(separator: ";").enumerated() {
+            // The top of the drive: a touch on the tab shown goes back to it.
+            app.buttons["Files"].tap()
+            app.buttons["Files"].tap()
+            let names = path.split(separator: "/").map(String.init)
+            guard show(names, in: app) else { continue }
+            // Drawn once nothing is still on its way, or after a while.
+            let waiting = app.activityIndicators.firstMatch
+            for _ in 0..<20 where waiting.exists { usleep(500_000) }
+            sleep(1)
+            let none = DrawingTests.noView.first { app.staticTexts[$0].exists }
+            keep((none == nil ? "phone-" : "missing-") + String(index + 1))
+            XCTAssertNil(none, "\(path): \(none ?? "")")
+        }
+    }
+
+    /// Opens the file the names lead to; false when one is not listed.
+    @MainActor
+    private func show(_ names: [String], in app: XCUIApplication) -> Bool {
+        for name in names {
+            let row = app.cells.staticTexts[name]
+            guard row.waitForExistence(timeout: 15) else {
+                XCTFail("\(name) is not listed")
+                return false
+            }
+            row.tap()
+        }
+        return true
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}

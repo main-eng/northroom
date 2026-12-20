@@ -11,6 +11,7 @@ Tests/PhoneLinkTests/      the link and the messages, read and written
 Tests/PhoneScreensTests/   Markdown blocks, chat commands and follow-up history
 App/                       the app itself: its entry and the `northroom://` link it opens
 UITests/                   the whole app against a running Northroom
+scripts/                   the phone's drawing beside the computer's (compare-drawings.sh)
 Northroom.xcodeproj        builds App and UITests; the rest is the Swift package
 ```
 
@@ -126,3 +127,18 @@ TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \
   -destination 'platform=iOS Simulator,name=iPhone 17'
 ```
 
+## Compare the phone's drawing with the computer's
+
+A change to how a kind of file draws or is changed on the computer ships with the phone's view
+in the same commit (AGENTS.md, The phone's views). To see the two side by side, with the app
+built (`scripts/snapshot-app.sh` copies it aside) and the phone app built for testing:
+
+```bash
+xcodebuild build-for-testing -project Northroom.xcodeproj -scheme Northroom \
+  -destination 'id=<simulator>' -derivedDataPath /tmp/phone-dd
+bun ../native/scripts/sample-files.ts /tmp/samples
+NR_DERIVED_DATA=/tmp/phone-dd scripts/compare-drawings.sh <Northroom> <simulator> /tmp/samples Documents
+```
+
+It prints the sheet's path, and fails listing the files the phone shows no view for. Leave out the
+folder names to draw every sample file.

@@ -39,6 +39,16 @@ Run every `cargo` command through `apps/native/scripts/with-build-lock.sh`. Seve
 one 16 GB machine: run one Rust build at a time, and check `df -h /` before
 a full gate.
 
+## The phone's views
+
+The phone draws and changes each kind of file in views of its own, in Swift (`apps/ios`,
+ADR-0016). A change to how a kind of file draws or is changed on the computer (its view in the
+shell, its layout or its changes in the core) ships with the phone's view in the same commit, or
+the commit says why it does not and DECISIONS Open lists what the phone still lacks. Before
+committing such a change, run `apps/ios/scripts/compare-drawings.sh` for the folders of sample
+files it touches and read the two drawings side by side; it fails where the phone shows no view
+for a file the computer draws.
+
 A review checks the change against [REVIEW.md](REVIEW.md). When one finds a bug, its fix comes with
 a test that fails without it, and a kind of bug, not a one-off, gets a line in REVIEW.md.
 
