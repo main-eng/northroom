@@ -1,0 +1,47 @@
+{
+  "name": "Kingdom",
+  "strength": 90,
+  "dark": {
+    "background": "#130E0A",
+    "foreground": "#F3E6C8",
+    "accent": "#E2B44F",
+    "cta": "#D9A441",
+    "needsYou": "#F2C35E",
+    "finished": "#C9A66B",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/stone-night.svg",
+      "sidebar": "materials/oak.svg"
+    },
+    "frames": {
+      "titleBar": "frames/studs-night.svg",
+      "sidebar": "frames/rule-night.svg",
+      "divider": "frames/knot-night.svg"
+    }
+  },
+  "light": {
+    "background": "#F7EED6",
+    "foreground": "#2B1D10",
+    "accent": "#9B2F2F",
+    "cta": "#8F2D2A",
+    "needsYou": "#9B2F2F",
+    "finished": "#8A6A3A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/stone-day.svg",
+      "sidebar": "materials/parchment.svg"
+    },
+    "frames": {
+      "titleBar": "frames/studs-day.svg",
+      "sidebar": "frames/rule-day.svg",
+      "divider": "frames/knot-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/horn.m4a",
+    "finished": "sounds/bell.m4a"
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "name": "Matchday",
+  "strength": 90,
+  "frames": {
+    "titleBar": "frames/trim.svg",
+    "sidebar": "frames/stripe.svg",
+    "divider": "frames/centre.svg"
+  },
+  "dark": {
+    "background": "#080E18",
+    "foreground": "#EEF3F8",
+    "accent": "#39D36E",
+    "cta": "#39D36E",
+    "needsYou": "#FFD23F",
+    "finished": "#39D36E",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/bar-night.svg",
+      "sidebar": "materials/mesh-night.svg"
+    }
+  },
+  "light": {
+    "background": "#F6F9F5",
+    "foreground": "#0E1A12",
+    "accent": "#1E8F4A",
+    "cta": "#1E8F4A",
+    "needsYou": "#B88600",
+    "finished": "#1E8F4A",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/bar-day.svg",
+      "sidebar": "materials/mesh-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Oswald.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/whistle.m4a",
+    "finished": "sounds/cheer.m4a"
+  }
+}

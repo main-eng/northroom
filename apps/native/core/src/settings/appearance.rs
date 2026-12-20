@@ -1890,11 +1890,11 @@ mod tests {
     fn a_skin_the_app_ships_with_a_picture_is_put_on_as_any_folder_is() {
         let folder = tempfile::tempdir().expect("folder");
         let mut settings = with_skins(folder.path(), &[]);
-        assert!(settings.choose_skin("neon-rain"));
-        assert_eq!(settings.skin, "neon-rain");
-        assert_eq!(settings.dark.background, "#0B1024");
-        assert_eq!(settings.dark.accent_color, "#3EE6FF");
-        assert_eq!(settings.dark.preset, "neon-rain");
+        assert!(settings.choose_skin("matchday"));
+        assert_eq!(settings.skin, "matchday");
+        assert_eq!(settings.dark.background, "#080E18");
+        assert_eq!(settings.dark.accent_color, "#39D36E");
+        assert_eq!(settings.dark.preset, "matchday");
         let chosen = settings.folder_skin().expect("its folder");
         assert!(chosen.picture(Mode::Dark).is_some_and(|path| path.exists()));
         assert_eq!(

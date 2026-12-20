@@ -379,6 +379,7 @@ pub fn folder_beside(settings_file: &Path) -> Option<PathBuf> {
 pub fn list(folder: Option<&Path>, language: &str) -> Vec<Skin> {
     let mut skins = shipped(language);
     if let Some(folder) = folder {
+        shipped::retire(folder);
         skins.extend(shipped::ids().filter_map(|id| shipped::skin(folder, id)));
     }
     let mut own: Vec<Skin> = folder
@@ -566,7 +567,7 @@ mod tests {
         assert_eq!(names[0], "Northroom");
         assert_eq!(
             &names[PRESETS.len()..PRESETS.len() + shipped],
-            ["Sakura Dusk", "Neon Rain", "Matcha Morning"]
+            ["Kingdom", "Matchday", "Comic Hero"]
         );
         assert_eq!(&names[PRESETS.len() + shipped..], ["Aurora", "Zen"]);
         assert!(skins[..PRESETS.len()]

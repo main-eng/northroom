@@ -1,8 +1,10 @@
-//! The skins the app ships with pictures (ADR-0027): original art drawn for Northroom, each with
-//! its own marks. They are kept in the app and written out as skin folders in `skins/.shipped`
-//! the first time they are listed or put on, so each is read as any other skin is. A file there
-//! that is missing, or not the size the app's is, is written again, so a later version's art
-//! reaches everyone; to change one, copy its folder into `skins` under another name.
+//! The skins the app ships with pictures (ADR-0027): original themes drawn for Northroom, each
+//! with its scenes, materials, frames, marks, glyphs, heading face and sounds. They are kept in
+//! the app and written out as skin folders in `skins/.shipped` the first time they are listed or
+//! put on, so each is read as any other skin is. A file there that is missing, or not the size the
+//! app's is, is written again, so a later version's art reaches everyone, and a skin the app no
+//! longer ships is taken out of the folder (`retire`); to change one, copy its folder into `skins`
+//! under another name.
 
 use super::{read, Skin, EXTENSION};
 use std::path::{Path, PathBuf};
@@ -26,46 +28,99 @@ macro_rules! shipped_file {
 /// Each shipped skin: its id, the name of its folder, and its files.
 const SHIPPED: [(&str, &str, &[File]); 3] = [
     (
-        "sakura-dusk",
-        "Sakura Dusk",
+        "kingdom",
+        "Kingdom",
         &[
-            shipped_file!("Sakura Dusk", "icons/folder.svg"),
-            shipped_file!("Sakura Dusk", "marks/finished.svg"),
-            shipped_file!("Sakura Dusk", "marks/needs-you.svg"),
-            shipped_file!("Sakura Dusk", "marks/working-1.svg"),
-            shipped_file!("Sakura Dusk", "marks/working-2.svg"),
-            shipped_file!("Sakura Dusk", "marks/working-3.svg"),
-            shipped_file!("Sakura Dusk", "marks/working-4.svg"),
-            shipped_file!("Sakura Dusk", "picture.jpg"),
-            shipped_file!("Sakura Dusk", "skin.json"),
+            shipped_file!("Kingdom", "fonts/Cinzel.ttf"),
+            shipped_file!("Kingdom", "fonts/OFL.txt"),
+            shipped_file!("Kingdom", "frames/knot-day.svg"),
+            shipped_file!("Kingdom", "frames/knot-night.svg"),
+            shipped_file!("Kingdom", "frames/rule-day.svg"),
+            shipped_file!("Kingdom", "frames/rule-night.svg"),
+            shipped_file!("Kingdom", "frames/studs-day.svg"),
+            shipped_file!("Kingdom", "frames/studs-night.svg"),
+            shipped_file!("Kingdom", "icons/file.svg"),
+            shipped_file!("Kingdom", "icons/fileText.svg"),
+            shipped_file!("Kingdom", "icons/folder.svg"),
+            shipped_file!("Kingdom", "icons/folderOpen.svg"),
+            shipped_file!("Kingdom", "icons/image.svg"),
+            shipped_file!("Kingdom", "icons/terminalWindow.svg"),
+            shipped_file!("Kingdom", "marks/finished.svg"),
+            shipped_file!("Kingdom", "marks/idle.svg"),
+            shipped_file!("Kingdom", "marks/needs-you.svg"),
+            shipped_file!("Kingdom", "marks/working-1.svg"),
+            shipped_file!("Kingdom", "marks/working-2.svg"),
+            shipped_file!("Kingdom", "marks/working-3.svg"),
+            shipped_file!("Kingdom", "marks/working-4.svg"),
+            shipped_file!("Kingdom", "materials/oak.svg"),
+            shipped_file!("Kingdom", "materials/parchment.svg"),
+            shipped_file!("Kingdom", "materials/stone-day.svg"),
+            shipped_file!("Kingdom", "materials/stone-night.svg"),
+            shipped_file!("Kingdom", "scenes/day.svg"),
+            shipped_file!("Kingdom", "scenes/night.svg"),
+            shipped_file!("Kingdom", "skin.json"),
+            shipped_file!("Kingdom", "sounds/bell.m4a"),
+            shipped_file!("Kingdom", "sounds/horn.m4a"),
         ],
     ),
     (
-        "neon-rain",
-        "Neon Rain",
+        "matchday",
+        "Matchday",
         &[
-            shipped_file!("Neon Rain", "marks/finished.svg"),
-            shipped_file!("Neon Rain", "marks/needs-you.svg"),
-            shipped_file!("Neon Rain", "marks/working-1.svg"),
-            shipped_file!("Neon Rain", "marks/working-2.svg"),
-            shipped_file!("Neon Rain", "marks/working-3.svg"),
-            shipped_file!("Neon Rain", "marks/working-4.svg"),
-            shipped_file!("Neon Rain", "picture.jpg"),
-            shipped_file!("Neon Rain", "skin.json"),
+            shipped_file!("Matchday", "fonts/OFL.txt"),
+            shipped_file!("Matchday", "fonts/Oswald.ttf"),
+            shipped_file!("Matchday", "frames/centre.svg"),
+            shipped_file!("Matchday", "frames/stripe.svg"),
+            shipped_file!("Matchday", "frames/trim.svg"),
+            shipped_file!("Matchday", "icons/file.svg"),
+            shipped_file!("Matchday", "icons/fileText.svg"),
+            shipped_file!("Matchday", "icons/folder.svg"),
+            shipped_file!("Matchday", "icons/folderOpen.svg"),
+            shipped_file!("Matchday", "icons/image.svg"),
+            shipped_file!("Matchday", "icons/terminalWindow.svg"),
+            shipped_file!("Matchday", "marks/finished.svg"),
+            shipped_file!("Matchday", "marks/idle.svg"),
+            shipped_file!("Matchday", "marks/needs-you.svg"),
+            shipped_file!("Matchday", "marks/working.svg"),
+            shipped_file!("Matchday", "materials/bar-day.svg"),
+            shipped_file!("Matchday", "materials/bar-night.svg"),
+            shipped_file!("Matchday", "materials/mesh-day.svg"),
+            shipped_file!("Matchday", "materials/mesh-night.svg"),
+            shipped_file!("Matchday", "scenes/day.svg"),
+            shipped_file!("Matchday", "scenes/night.svg"),
+            shipped_file!("Matchday", "skin.json"),
+            shipped_file!("Matchday", "sounds/cheer.m4a"),
+            shipped_file!("Matchday", "sounds/whistle.m4a"),
         ],
     ),
     (
-        "matcha-morning",
-        "Matcha Morning",
+        "comic-hero",
+        "Comic Hero",
         &[
-            shipped_file!("Matcha Morning", "marks/finished.svg"),
-            shipped_file!("Matcha Morning", "marks/needs-you.svg"),
-            shipped_file!("Matcha Morning", "marks/working-1.svg"),
-            shipped_file!("Matcha Morning", "marks/working-2.svg"),
-            shipped_file!("Matcha Morning", "marks/working-3.svg"),
-            shipped_file!("Matcha Morning", "marks/working-4.svg"),
-            shipped_file!("Matcha Morning", "picture.jpg"),
-            shipped_file!("Matcha Morning", "skin.json"),
+            shipped_file!("Comic Hero", "fonts/Bangers.ttf"),
+            shipped_file!("Comic Hero", "fonts/OFL.txt"),
+            shipped_file!("Comic Hero", "frames/burst.svg"),
+            shipped_file!("Comic Hero", "frames/gutter.svg"),
+            shipped_file!("Comic Hero", "frames/ink.svg"),
+            shipped_file!("Comic Hero", "icons/file.svg"),
+            shipped_file!("Comic Hero", "icons/fileText.svg"),
+            shipped_file!("Comic Hero", "icons/folder.svg"),
+            shipped_file!("Comic Hero", "icons/folderOpen.svg"),
+            shipped_file!("Comic Hero", "icons/image.svg"),
+            shipped_file!("Comic Hero", "icons/terminalWindow.svg"),
+            shipped_file!("Comic Hero", "marks/finished.svg"),
+            shipped_file!("Comic Hero", "marks/idle.svg"),
+            shipped_file!("Comic Hero", "marks/needs-you.svg"),
+            shipped_file!("Comic Hero", "marks/working.svg"),
+            shipped_file!("Comic Hero", "materials/bar-day.svg"),
+            shipped_file!("Comic Hero", "materials/bar-night.svg"),
+            shipped_file!("Comic Hero", "materials/dots-day.svg"),
+            shipped_file!("Comic Hero", "materials/dots-night.svg"),
+            shipped_file!("Comic Hero", "scenes/day.svg"),
+            shipped_file!("Comic Hero", "scenes/night.svg"),
+            shipped_file!("Comic Hero", "skin.json"),
+            shipped_file!("Comic Hero", "sounds/tada.m4a"),
+            shipped_file!("Comic Hero", "sounds/zap.m4a"),
         ],
     ),
 ];
@@ -78,6 +133,32 @@ pub fn is_shipped(id: &str) -> bool {
 /// The ids of the shipped skins, in their order.
 pub fn ids() -> impl Iterator<Item = &'static str> {
     SHIPPED.iter().map(|(id, ..)| *id)
+}
+
+/// Takes out of `skins/.shipped` every folder that is no skin the app ships now: one an earlier
+/// version wrote out. The folder is the app's own; a person's copies live beside it.
+pub fn retire(skins: &Path) {
+    let shipped: Vec<String> = SHIPPED
+        .iter()
+        .map(|(_, name, _)| format!("{name}.{EXTENSION}"))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(skins.join(FOLDER)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if shipped.contains(&name) {
+            continue;
+        }
+        // A link is taken away itself, never what it points at.
+        let gone = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+            _ => std::fs::remove_file(entry.path()),
+        };
+        if let Err(error) = gone {
+            eprintln!("a skin the app no longer ships was not taken out: {error}");
+        }
+    }
 }
 
 /// The shipped skin `id`, its folder written out in `skins` where it is not as the app has it.
@@ -120,32 +201,65 @@ mod tests {
     #[test]
     fn a_shipped_skin_is_written_out_once_and_again_when_a_file_goes_missing() {
         let skins = tempfile::tempdir().expect("folder");
-        let dusk = skin(skins.path(), "sakura-dusk").expect("Sakura Dusk");
-        assert_eq!(dusk.id, "sakura-dusk");
-        assert_eq!(dusk.name, "Sakura Dusk");
-        let picture = dusk.picture(crate::theme::Mode::Dark).expect("its picture");
+        let kingdom = skin(skins.path(), "kingdom").expect("Kingdom");
+        assert_eq!(kingdom.id, "kingdom");
+        assert_eq!(kingdom.name, "Kingdom");
+        let picture = kingdom
+            .picture(crate::theme::Mode::Dark)
+            .expect("its picture");
         assert!(picture.starts_with(skins.path().join(FOLDER)));
         assert!(std::fs::metadata(&picture).expect("written").len() > 10_000);
-        assert_eq!(dusk.colors(crate::theme::Mode::Dark).accent, "#FF8FB1");
-        let described = picture.with_file_name(super::super::FILE);
+        assert_eq!(kingdom.colors(crate::theme::Mode::Dark).accent, "#E2B44F");
+        let described = kingdom.inside(super::super::FILE).expect("its description");
         std::fs::write(&described, "{ \"name\": \"Changed by hand\" }").expect("changed");
         assert_eq!(
-            skin(skins.path(), "sakura-dusk").expect("again").name,
-            "Sakura Dusk"
+            skin(skins.path(), "kingdom").expect("again").name,
+            "Kingdom"
         );
         std::fs::remove_file(&picture).expect("removed");
-        assert!(skin(skins.path(), "sakura-dusk").is_some());
+        assert!(skin(skins.path(), "kingdom").is_some());
         assert!(picture.exists(), "written again");
         assert!(skin(skins.path(), "no-such-skin").is_none());
         for id in ids() {
             let each = skin(skins.path(), id).expect("each shipped skin");
+            for mode in [crate::theme::Mode::Light, crate::theme::Mode::Dark] {
+                let named = [
+                    each.picture(mode),
+                    each.material(mode, super::super::Surface::TitleBar),
+                    each.material(mode, super::super::Surface::Sidebar),
+                    each.frame(mode, super::super::Frame::TitleBar),
+                    each.frame(mode, super::super::Frame::Sidebar),
+                    each.frame(mode, super::super::Frame::Divider),
+                ];
+                assert!(
+                    named
+                        .iter()
+                        .all(|path| path.as_ref().is_some_and(|path| path.exists())),
+                    "{id} {mode:?}"
+                );
+            }
+            assert!(each.has_sounds(), "{id}");
             assert!(
-                each.picture(crate::theme::Mode::Dark)
+                each.inside(&each.described.fonts.heading)
                     .is_some_and(|path| path.exists()),
                 "{id}"
             );
-            assert!(!super::super::art::STATES.is_empty());
         }
+    }
+
+    #[test]
+    fn a_skin_an_earlier_version_shipped_is_taken_out_and_the_person_s_own_left_alone() {
+        let skins = tempfile::tempdir().expect("folder");
+        let retired = skins.path().join(FOLDER).join("Sakura Dusk.nrskin");
+        std::fs::create_dir_all(&retired).expect("folder");
+        std::fs::write(retired.join(super::super::FILE), "{}").expect("written");
+        let own = skins.path().join("Sakura Dusk.nrskin");
+        std::fs::create_dir_all(&own).expect("the person's copy");
+        assert!(skin(skins.path(), "kingdom").is_some());
+        retire(skins.path());
+        assert!(!retired.exists(), "an earlier version's");
+        assert!(own.exists(), "the person's own");
+        assert!(skins.path().join(FOLDER).join("Kingdom.nrskin").exists());
     }
 
     #[cfg(unix)]
@@ -154,12 +268,12 @@ mod tests {
         let skins = tempfile::tempdir().expect("folder");
         let elsewhere = skins.path().join("notes.txt");
         std::fs::write(&elsewhere, "the person's own").expect("written");
-        let folder = skins.path().join(FOLDER).join("Sakura Dusk.nrskin");
+        let folder = skins.path().join(FOLDER).join("Kingdom.nrskin");
         std::fs::create_dir_all(&folder).expect("folder");
         let described = folder.join(super::super::FILE);
         std::os::unix::fs::symlink(&elsewhere, &described).expect("link");
-        let dusk = skin(skins.path(), "sakura-dusk").expect("Sakura Dusk");
-        assert_eq!(dusk.name, "Sakura Dusk");
+        let kingdom = skin(skins.path(), "kingdom").expect("Kingdom");
+        assert_eq!(kingdom.name, "Kingdom");
         assert_eq!(
             std::fs::read_to_string(&elsewhere).expect("kept"),
             "the person's own"

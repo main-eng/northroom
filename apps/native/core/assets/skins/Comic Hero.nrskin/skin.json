@@ -1,0 +1,40 @@
+{
+  "name": "Comic Hero",
+  "strength": 90,
+  "frames": {
+    "titleBar": "frames/ink.svg",
+    "sidebar": "frames/gutter.svg",
+    "divider": "frames/burst.svg"
+  },
+  "dark": {
+    "background": "#0B1130",
+    "foreground": "#F4F6FF",
+    "accent": "#FF3352",
+    "cta": "#FFE14D",
+    "finished": "#FFE14D",
+    "picture": "scenes/night.svg",
+    "materials": {
+      "titleBar": "materials/bar-night.svg",
+      "sidebar": "materials/dots-night.svg"
+    }
+  },
+  "light": {
+    "background": "#FFFAEE",
+    "foreground": "#111111",
+    "accent": "#E0153A",
+    "cta": "#FFE14D",
+    "finished": "#B8860B",
+    "picture": "scenes/day.svg",
+    "materials": {
+      "titleBar": "materials/bar-day.svg",
+      "sidebar": "materials/dots-day.svg"
+    }
+  },
+  "fonts": {
+    "heading": "fonts/Bangers.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/zap.m4a",
+    "finished": "sounds/tada.m4a"
+  }
+}
