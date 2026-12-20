@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 pub use super::portable::{
-    Pixels, added_items, image_thumbnail, sample_colour, start_speaking, stop_speaking,
+    Pixels, added_items, has_voice, image_thumbnail, sample_colour, speaks, start_speaking,
+    stop_speaking,
 };
 
 /// File system callbacks passed to the core (`nr_drive_start`): kind names (`portable.rs`) and

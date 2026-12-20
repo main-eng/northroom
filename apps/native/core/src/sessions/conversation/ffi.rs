@@ -860,9 +860,10 @@ pub fn conversation_tray_press(number: u64, x: f64, y: f64) -> bool {
 }
 
 /// Takes the conversation of terminal `number` off screen as its view goes. It is kept for
-/// the session's next view (`screen::put_away`): a tab shown again shows it as it was.
-pub fn conversation_put_away(number: u64) {
-    screen::put_away(number);
+/// the session's next view (`screen::put_away`): a tab shown again shows it as it was. True
+/// when an answer of it was being read aloud and its session ended: the voice is to stop.
+pub fn conversation_put_away(number: u64) -> bool {
+    screen::put_away(number)
 }
 
 /// What a press on a conversation did.
@@ -981,6 +982,78 @@ pub fn conversation_copy_buttons(number: u64, x: f64, y: f64) -> Vec<CopyButton>
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// The button that reads an answer aloud, shown with the one that copies the answer, at its
+/// right.
+pub struct SpeakButton {
+    /// Its square and where its mark is drawn, from the view's top left corner.
+    pub square: NrRect,
+    pub mark: NrRect,
+    /// Whether its answer is the one being read aloud: it stops the voice then, and shows so.
+    pub reads: bool,
+}
+
+/// What a press on the button that reads an answer aloud asks of the voice.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Speak {
+    /// To read these words, a line of the answer to a line, in place of what it reads.
+    Read(String),
+    /// To stop: the answer was the one being read.
+    Stop,
+}
+
+/// The button that reads aloud the answer of the turn at `y` of the conversation terminal
+/// `number` shows, from the view's top.
+pub fn conversation_speak_button(number: u64, y: f64) -> Option<SpeakButton> {
+    let (part, square) = speak_at(number, y)?;
+    Some(SpeakButton {
+        square: rect(square),
+        mark: rect(layout::copy_mark(square)),
+        reads: screen::reads_aloud(number, part),
+    })
+}
+
+/// The part whose answer the button at `y` reads aloud, and the button's square from the
+/// view's top left corner.
+fn speak_at(number: u64, y: f64) -> Option<(usize, crate::board::Frame)> {
+    screen::shown(number, |shown| {
+        let left = shown.left();
+        let button = shown.speak_button(y)?;
+        let square = crate::board::Frame {
+            x: button.square.x + left,
+            ..button.square
+        };
+        Some((button.part, square))
+    })
+    .flatten()
+}
+
+/// A press at (`x`, `y`) of the conversation terminal `number` shows, from the view's top left
+/// corner, on the button that reads an answer aloud: the voice is to read what is said of the
+/// answer (`aloud::speakable`), and that answer is the one being read from then on; or it is
+/// to stop, when that answer was the one. `None` when the press is on no such button, or the
+/// answer has nothing to say.
+pub fn conversation_speak(number: u64, x: f64, y: f64) -> Option<Speak> {
+    let (part, square) = speak_at(number, y)?;
+    let on = (square.x..square.x + square.width).contains(&x)
+        && (square.y..square.y + square.height).contains(&y);
+    if !on {
+        return None;
+    }
+    if screen::reads_aloud(number, part) {
+        screen::read_out();
+        return Some(Speak::Stop);
+    }
+    let words = screen::shown(number, |shown| shown.spoken(part)).flatten()?;
+    screen::read_aloud(number, part);
+    Some(Speak::Read(words))
+}
+
+/// The voice read all it was given, or something else stopped it: no answer is being read
+/// aloud any more.
+pub fn conversation_read_out() {
+    screen::read_out();
 }
 
 /// The button that edits something the person said, shown while the pointer is level with

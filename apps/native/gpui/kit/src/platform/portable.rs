@@ -326,6 +326,15 @@ pub fn start_speaking(_: &str) {
 
 pub fn stop_speaking() {}
 
+/// Nothing is read aloud off macOS: the app has no voice there yet.
+pub fn has_voice() -> bool {
+    false
+}
+
+pub fn speaks() -> bool {
+    false
+}
+
 /// No eyedropper off macOS: logs `colour_picker::EYEDROPPER_NOT_HERE` and never calls `picked`.
 pub fn sample_colour(_picked: impl FnOnce(Option<[f64; 3]>) + 'static) {
     eprintln!(

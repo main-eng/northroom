@@ -11,6 +11,8 @@
 //! A code block shows a button in its corner while the pointer is on it, which copies the
 //! block's source and shows a tick for a moment; and the agent's answer, on the pointer
 //! anywhere in its turn, a button under its last words that copies all it said in the turn.
+//! Beside that one, a speaker has the system's voice read the answer aloud; while it reads,
+//! the button is a square that stops it.
 //!
 //! While the view is far from the conversation's end, a round button over its bottom goes
 //! there. Up in an empty message box puts in what the person last said, and again what they
@@ -66,21 +68,23 @@ use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, EditButton, Footer, FooterWord, GapLine,
-    Latest, Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton,
-    conversation_answer, conversation_approve, conversation_attach, conversation_attach_picture,
-    conversation_attached, conversation_awaits, conversation_begins, conversation_buttons,
-    conversation_command, conversation_commands, conversation_copied, conversation_copy,
-    conversation_copy_buttons, conversation_detach, conversation_dictation, conversation_draft,
-    conversation_dragged, conversation_edge_scroll, conversation_edit, conversation_edit_button,
-    conversation_end_edit, conversation_find, conversation_find_asks, conversation_find_end,
-    conversation_find_next, conversation_footer, conversation_gap, conversation_gap_take,
-    conversation_keep_draft, conversation_latest, conversation_message, conversation_message_asks,
-    conversation_next_mode, conversation_picks_files, conversation_picks_files_with,
-    conversation_pressed, conversation_presses, conversation_put_away, conversation_recalled,
-    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
-    conversation_select_all, conversation_sends_back, conversation_show_other, conversation_shown,
-    conversation_source_button, conversation_stop, conversation_to_latest, conversation_tray,
-    conversation_tray_point, conversation_tray_press, conversation_verdict_at,
+    Latest, Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton, Speak,
+    SpeakButton, conversation_answer, conversation_approve, conversation_attach,
+    conversation_attach_picture, conversation_attached, conversation_awaits, conversation_begins,
+    conversation_buttons, conversation_command, conversation_commands, conversation_copied,
+    conversation_copy, conversation_copy_buttons, conversation_detach, conversation_dictation,
+    conversation_draft, conversation_dragged, conversation_edge_scroll, conversation_edit,
+    conversation_edit_button, conversation_end_edit, conversation_find, conversation_find_asks,
+    conversation_find_end, conversation_find_next, conversation_footer, conversation_gap,
+    conversation_gap_take, conversation_keep_draft, conversation_latest, conversation_message,
+    conversation_message_asks, conversation_next_mode, conversation_picks_files,
+    conversation_picks_files_with, conversation_pressed, conversation_presses,
+    conversation_put_away, conversation_read_out, conversation_recalled, conversation_refer,
+    conversation_released, conversation_say, conversation_scroll_code, conversation_select_all,
+    conversation_sends_back, conversation_show_other, conversation_shown,
+    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
+    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
+    conversation_verdict_at,
 };
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
@@ -163,6 +167,9 @@ pub struct Shown {
     /// Where the button that edits what the person said is, as last drawn, and whether the
     /// pointer was on it: it shows while the pointer is level with those words.
     edit: Option<(f64, f64, bool)>,
+    /// Whether the button that reads an answer aloud showed as last drawn, and whether the
+    /// pointer was on it.
+    speak: Option<bool>,
     /// What Up put in the message box from what the person said before, and how many times
     /// before the last: Up again goes further back, Down forward, while the box holds it.
     recalled: Option<(usize, String)>,
@@ -303,6 +310,7 @@ impl Shown {
             copied: None,
             sourced: None,
             edit: None,
+            speak: None,
             recalled: None,
             finder,
             finds,
@@ -520,6 +528,7 @@ impl Shown {
             }
             paint_part(&shown.working, corner, height, window, cx);
             self.paint_copy(number, bounds, window, cx);
+            self.paint_speak(number, bounds, window, cx);
             self.paint_source(number, bounds, window, cx);
             self.paint_edit(number, bounds, window, cx);
             self.paint_verdict(number, bounds, window);
@@ -632,6 +641,57 @@ impl Shown {
         let button = self.edit_at(number, at, bounds)?;
         let on = kit::core::contains(&placed(&button.square, bounds), at);
         Some((button.square.x, button.square.y, on))
+    }
+
+    /// The button that reads aloud the answer level with window point `at` of the
+    /// conversation at `bounds`: none while selecting, off the conversation, or where the
+    /// system has no voice for the app.
+    fn speak_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<SpeakButton> {
+        let shows = kit::platform::has_voice() && !self.selecting;
+        if !shows || !kit::core::contains(&bounds, at) {
+            return None;
+        }
+        conversation_speak_button(number, within(at, bounds).1)
+    }
+
+    /// Whether that button shows, and whether `at` is on it, to tell when either changed.
+    fn spoken_at(&self, number: u64, at: Point<Pixels>, bounds: Bounds<Pixels>) -> Option<bool> {
+        let button = self.speak_at(number, at, bounds)?;
+        Some(kit::core::contains(&placed(&button.square, bounds), at))
+    }
+
+    /// Draws the button that reads an answer aloud, a speaker beside the button that copies
+    /// the answer; a square that stops the voice while that answer is the one being read.
+    /// Once the voice is done no answer is being read (the voice has the window drawn again
+    /// then).
+    fn paint_speak(
+        &mut self,
+        number: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !kit::platform::speaks() {
+            conversation_read_out();
+        }
+        let at = self.pointer;
+        let button = self.speak_at(number, at, bounds);
+        let square = button.as_ref().map(|button| placed(&button.square, bounds));
+        let lit = square.filter(|square| kit::core::contains(square, at));
+        self.speak = button.as_ref().map(|_| lit.is_some());
+        if let Some(button) = button {
+            let glyph = if button.reads {
+                Glyph::Stop
+            } else {
+                Glyph::SpeakerHigh
+            };
+            paint_quiet(glyph, placed(&button.mark, bounds), lit, window, cx);
+        }
     }
 
     /// Draws the button that edits what the person said, a pencil at the left of their words,
@@ -830,7 +890,9 @@ impl Shown {
         let inside = kit::core::contains(&bounds, at);
         let edit = self.edited_at(number, at, bounds);
         let on_edit = edit.is_some_and(|(_, _, on)| on);
-        let presses = tray.presses || on_edit || (inside && conversation_presses(number, x, y));
+        let speak = self.spoken_at(number, at, bounds);
+        let on_button = on_edit || speak == Some(true);
+        let presses = tray.presses || on_button || (inside && conversation_presses(number, x, y));
         let copies = |buttons: &[CopyButton]| -> Vec<Copies> {
             buttons.iter().map(|button| button.copies).collect()
         };
@@ -840,6 +902,7 @@ impl Shown {
             || presses != self.presses
             || now_copies != copies(&self.copies)
             || edit != self.edit
+            || speak != self.speak
             || sourced;
         self.presses = presses;
         changed
@@ -867,6 +930,21 @@ impl Shown {
         }
     }
 
+    /// A press at (`x`, `y`) of the conversation on the button that reads an answer aloud: the
+    /// voice reads it, or stops when that answer was the one being read. True when the press
+    /// was on that button.
+    fn press_speak(number: u64, x: f64, y: f64) -> bool {
+        if !kit::platform::has_voice() {
+            return false;
+        }
+        match conversation_speak(number, x, y) {
+            Some(Speak::Read(words)) => kit::platform::start_speaking(&words),
+            Some(Speak::Stop) => kit::platform::stop_speaking(),
+            None => return false,
+        }
+        true
+    }
+
     /// A press that is not on the list: on the mark in an attached file's tile, which takes
     /// that file off; on the tray, whose cross on a row stops that agent and whose line under
     /// the rows shows more or fewer; on the scrollbar; on a button that copies; or on the
@@ -892,6 +970,9 @@ impl Shown {
         }
         if let Some(words) = conversation_edit(number, x, y) {
             self.edit_words(number, &words, cx);
+            return true;
+        }
+        if Self::press_speak(number, x, y) {
             return true;
         }
         if let Some((copies, text)) = conversation_copy(number, x, y) {
@@ -1212,7 +1293,10 @@ impl Shown {
     pub fn put_away(number: u64) {
         dictation_cancelled(number);
         conversation_find_end(number);
-        conversation_put_away(number);
+        if conversation_put_away(number) {
+            // An answer of a conversation that ended is read no further.
+            kit::platform::stop_speaking();
+        }
     }
 
     // MARK: Going to the end

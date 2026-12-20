@@ -4,6 +4,7 @@
 
 pub mod acknowledgements;
 pub mod alembic;
+pub mod aloud;
 pub mod app_ffi;
 pub mod archive;
 pub mod board;

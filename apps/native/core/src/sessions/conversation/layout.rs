@@ -116,6 +116,8 @@ const OFF_PRESS: f64 = 26.0;
 const COPY: f64 = 24.0;
 const COPY_IN: f64 = 6.0;
 const COPY_MARK: f64 = 14.0;
+/// How far right of the button that copies an answer the one that reads it aloud is.
+const SPEAK_BESIDE: f64 = 4.0;
 /// The bar along the bottom of a code block whose lines reach past it, which shows how far
 /// across them it is scrolled: how tall its knob is, how far that is from the block's bottom
 /// and either side, and the least it is wide.
@@ -299,6 +301,15 @@ pub fn source_button(ground: Frame) -> Frame {
     let copy = copy_button(ground);
     Frame {
         x: copy.x - COPY_IN - COPY,
+        ..copy
+    }
+}
+
+/// The square of the button that reads an answer aloud, beside the one at `copy` that copies
+/// the answer: at its right.
+pub fn speak_button(copy: Frame) -> Frame {
+    Frame {
+        x: copy.x + copy.width + SPEAK_BESIDE,
         ..copy
     }
 }

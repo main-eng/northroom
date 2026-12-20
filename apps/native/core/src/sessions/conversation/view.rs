@@ -13,7 +13,9 @@
 
 use super::find;
 use super::hit::{target, Target};
-use super::layout::{copy_button, ends_turn, scroll_code, source_button, Laid, Looks, LATEST_FAR};
+use super::layout::{
+    copy_button, ends_turn, scroll_code, source_button, speak_button, Laid, Looks, LATEST_FAR,
+};
 use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
 use crate::board::card::{Ink, Mark};
 use crate::board::Frame;
@@ -77,6 +79,14 @@ pub struct CodeAt {
 pub struct CopyAt {
     pub part: usize,
     pub code: Option<usize>,
+    pub square: Frame,
+}
+
+/// The button in view that reads an answer aloud: the part the answer ends with, and its
+/// square, `y` from the view's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpeakAt {
+    pub part: usize,
     pub square: Frame,
 }
 
@@ -466,6 +476,16 @@ impl View {
                 y: square.y + at.top,
                 ..square
             },
+        })
+    }
+
+    /// The button that reads aloud the answer of the turn the agent is in at `y` of the view
+    /// last shown: beside the one that copies it (`answer_at`).
+    pub fn speak_at(&self, parts: &[Part], y: f64) -> Option<SpeakAt> {
+        let copy = self.answer_at(parts, y)?;
+        Some(SpeakAt {
+            part: copy.part,
+            square: speak_button(copy.square),
         })
     }
 
@@ -1433,6 +1453,11 @@ mod tests {
         );
         assert_eq!(view.copy_text(&parts, 1, None), None);
         assert_eq!(view.copy_buttons(&parts, 20.0, tops[1] + 4.0), [button]);
+        // The button that reads the answer aloud is at its right, wherever it shows.
+        let speak = view.speak_at(&parts, tops[1] + 4.0).expect("a button");
+        assert_eq!((speak.part, speak.square.y), (3, button.square.y));
+        assert!(speak.square.x > button.square.x + button.square.width);
+        assert_eq!(view.speak_at(&parts, tops[0] + 4.0), None);
     }
 
     #[test]

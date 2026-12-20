@@ -82,6 +82,10 @@ pub enum Glyph {
     Microphone,
     /// Dictation that cannot hear: no leave to, no microphone, or no scribe.
     MicrophoneOff,
+    /// Reads an answer aloud.
+    SpeakerHigh,
+    /// Stops what is being read aloud.
+    Stop,
     /// Says what is in a message box.
     ArrowUp,
     /// Goes to a conversation's end.
@@ -93,7 +97,7 @@ pub enum Glyph {
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 66] = [
+    pub const ALL: [Glyph; 68] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -156,6 +160,8 @@ impl Glyph {
         Glyph::Import,
         Glyph::Microphone,
         Glyph::MicrophoneOff,
+        Glyph::SpeakerHigh,
+        Glyph::Stop,
         Glyph::ArrowUp,
         Glyph::ArrowDown,
         Glyph::Eye,
@@ -191,6 +197,8 @@ impl Glyph {
             Glyph::Import => "import",
             Glyph::Microphone => "microphone",
             Glyph::MicrophoneOff => "microphoneOff",
+            Glyph::SpeakerHigh => "speakerHigh",
+            Glyph::Stop => "stop",
             Glyph::ArrowUp => "arrowUp",
             Glyph::ArrowDown => "arrowDown",
             Glyph::Eye => "eye",
@@ -307,6 +315,10 @@ impl Glyph {
             Glyph::MicrophoneOff => {
                 r##"<path d="M2 2l20 20M18.89 13.23A7.12 7.12 0 0 0 19 12v-2M5 10v2a7 7 0 0 0 12 5M15 9.34V5a3 3 0 0 0-5.68-1.33M9 9v3a3 3 0 0 0 5.12 2.12M12 19v3"/>"##
             }
+            Glyph::SpeakerHigh => {
+                r##"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298zM16 9a5 5 0 0 1 0 6m3.364 3.364a9 9 0 0 0 0-12.728"/>"##
+            }
+            Glyph::Stop => r##"<rect width="12" height="12" x="6" y="6" rx="2" fill="#000"/>"##,
             Glyph::TerminalPlus => {
                 r##"<path d="M16 5h6m-3-3v6m2 3.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7.5M7 11l2 2l-2 2m4 0h4"/>"##
             }

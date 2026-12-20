@@ -20,7 +20,9 @@ pub use signature::signature;
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};
 
-pub use super::portable::{Pixels, added_items, sample_colour, start_speaking, stop_speaking};
+pub use super::portable::{
+    Pixels, added_items, has_voice, sample_colour, speaks, start_speaking, stop_speaking,
+};
 
 /// File system callbacks passed to the core (`nr_drive_start`): kind names (`portable.rs`) and
 /// the Recycle Bin.

@@ -27,7 +27,7 @@ use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
 use super::skills;
-use super::view::{CopyAt, EditAt, SourceAt, Unfolded, View};
+use super::view::{CopyAt, EditAt, SourceAt, SpeakAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
@@ -440,6 +440,21 @@ impl OnScreen {
     /// conversation is as it was before them. None while nothing is said anew.
     pub fn take_edit(&mut self) -> Option<Order> {
         self.editing.take()
+    }
+
+    /// The button that reads aloud the answer of the turn at `y` of the view last shown
+    /// (`View::speak_at`).
+    pub fn speak_button(&self, y: f64) -> Option<SpeakAt> {
+        self.with_parts(|parts| self.view.speak_at(parts, y))
+            .flatten()
+    }
+
+    /// What a voice says of the answer part `part` ends (`aloud::speakable`), a line of the
+    /// answer to a line. None when there is nothing to say.
+    pub fn spoken(&self, part: usize) -> Option<String> {
+        let answer = self.copy_text(part, None)?;
+        let lines = crate::aloud::speakable(&answer, interface_language());
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// What the button that copies code block `code` of part `part`, or the answer the part
@@ -1339,6 +1354,30 @@ pub(super) fn shown<T>(number: u64, action: impl FnOnce(&mut OnScreen) -> T) -> 
     on_screen().get_mut(&number).map(action)
 }
 
+/// The answer being read aloud, by the conversation it is in and the part it ends with. One
+/// for the app, as the voice is, and not a view's: the view that shows the conversation next
+/// (a tab shown again) knows it too.
+static ALOUD: Mutex<Option<(Held, usize)>> = Mutex::new(None);
+
+/// Whether the answer part `part` ends, in the conversation terminal `number` shows, is the
+/// one being read aloud.
+pub(super) fn reads_aloud(number: u64, part: usize) -> bool {
+    let held = shown(number, |shown| shown.held.clone());
+    held.is_some_and(|held| *ALOUD.relock() == Some((held, part)))
+}
+
+/// That answer is the one being read aloud from now on.
+pub(super) fn read_aloud(number: u64, part: usize) {
+    if let Some(held) = shown(number, |shown| shown.held.clone()) {
+        *ALOUD.relock() = Some((held, part));
+    }
+}
+
+/// The voice read all it was given, or was stopped: no answer is being read aloud.
+pub(super) fn read_out() {
+    *ALOUD.relock() = None;
+}
+
 /// Takes terminal `number`'s conversation off screen.
 pub(super) fn forget(number: u64) {
     on_screen().remove(&number);
@@ -1350,10 +1389,11 @@ pub(super) fn forget(number: u64) {
 static PUT_AWAY: Mutex<BTreeMap<String, OnScreen>> = Mutex::new(BTreeMap::new());
 
 /// Takes terminal `number`'s conversation off screen as its view goes, and keeps it for the
-/// session's next view. Those of sessions that ended are let go.
-pub(super) fn put_away(number: u64) {
+/// session's next view. Those of sessions that ended are let go. True when an answer of this
+/// conversation was being read aloud and its session ended: it is read no further.
+pub(super) fn put_away(number: u64) -> bool {
     let Some(shown) = on_screen().remove(&number) else {
-        return;
+        return false;
     };
     let id = app()
         .shown_terminals
@@ -1367,11 +1407,27 @@ pub(super) fn put_away(number: u64) {
             .filter(|id| sessions.get(id).is_some())
             .collect()
     };
+    let ended = {
+        let sessions = app().sessions.relock();
+        id.as_ref().is_some_and(|id| sessions.get(id).is_none())
+    };
+    let silenced = ended && silence(&shown.held);
     let mut kept = PUT_AWAY.relock();
     kept.retain(|id, _| open.contains(id));
     if let Some(id) = id {
         kept.insert(id, shown.put_away());
     }
+    silenced
+}
+
+/// No answer of the conversation `held` is being read aloud any more. True when one was.
+fn silence(held: &Held) -> bool {
+    let mut aloud = ALOUD.relock();
+    let was = aloud.as_ref().is_some_and(|(read, _)| read == held);
+    if was {
+        *aloud = None;
+    }
+    was
 }
 
 /// Puts the conversation `held` kept for session `id` on screen again for terminal `number`,
@@ -1774,6 +1830,81 @@ mod tests {
             "sessionId": child, "title": title, "capabilities": { "cancel": {} },
             "state": { "state": "running" } }),
         )
+    }
+
+    #[test]
+    fn an_answer_is_read_aloud_from_the_button_beside_the_one_that_copies_it() {
+        const ID: &str = "7c1e3f2a-0b7d-4e55-9a41-c91d2f6e8b11";
+        let folder = tempfile::tempdir().expect("folder");
+        let file = northroom_bridge::log::file(folder.path(), ID);
+        let mut log = northroom_bridge::log::Log::open(&file).expect("log");
+        log.note(&serde_json::json!({ "opened": { "agent": "claude-acp", "folder": "/work" } }));
+        log.sent(
+            &serde_json::json!({ "id": 3, "method": "session/prompt", "params": {
+            "sessionId": "theirs", "prompt": [{ "type": "text", "text": "Fix it" }] } }),
+        );
+        let answer = "Fixed in `client.rs`, in v1.13.0:\n\n```\nlet a = 1;\n```";
+        log.got(&update_of(
+            "theirs",
+            serde_json::json!({ "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": answer } }),
+        ));
+        log.got(&serde_json::json!({ "id": 3, "result": { "stopReason": "end_turn" } }));
+        let mut reading = Reading::bridged(folder.path(), ID).expect("a log");
+        reading.catch_up();
+        let reading: Read = Arc::new(Mutex::new(reading));
+        let mut shown = on_screen_with(&reading);
+        let tops: Vec<f64> = {
+            let showing = shown.show((1000.0, 600.0), 0.0, false);
+            showing.parts.iter().map(|(top, _)| *top).collect()
+        };
+        // Level with the answer: the button, right of the one that copies it. Level with what
+        // the person said: none.
+        let speak = shown.speak_button(tops[1] + 12.0).expect("a button");
+        let copies = shown.copy_buttons(0.0, tops[1] + 12.0);
+        assert_eq!((speak.part, copies.len()), (1, 1));
+        assert!(copies[0].square.x < speak.square.x && copies[0].square.y == speak.square.y);
+        assert_eq!(shown.speak_button(tops[0] + 12.0), None);
+        // What a voice says of it: its names as they are spoken, and its code block named.
+        assert_eq!(
+            shown.spoken(1).as_deref(),
+            Some(
+                "Fixed in client dot R S, in version 1 point 13 point 0:\n\
+                 There's a code block here."
+            )
+        );
+        assert_eq!(shown.spoken(0), None);
+    }
+
+    #[test]
+    fn one_answer_is_the_one_being_read_aloud_whichever_view_shows_its_conversation() {
+        // Terminal numbers no other test shows.
+        let (first, again, other) = (9_100_001, 9_100_002, 9_100_003);
+        let held: Held = (Agent::Claude, "read-aloud".to_owned());
+        with(first, held.clone(), |_| ());
+        with(other, (Agent::Claude, "another".to_owned()), |_| ());
+        assert!(!reads_aloud(first, 3));
+        read_aloud(first, 3);
+        assert!(reads_aloud(first, 3));
+        // Not another answer of it, nor that part of another conversation.
+        assert!(!reads_aloud(first, 1) && !reads_aloud(other, 3));
+        // The view that shows the conversation next knows it too.
+        forget(first);
+        with(again, held.clone(), |_| ());
+        assert!(reads_aloud(again, 3));
+        // Another answer takes its place: the voice reads one thing at a time.
+        read_aloud(other, 5);
+        assert!(reads_aloud(other, 5) && !reads_aloud(again, 3));
+        // A conversation let go of is read no further; one that was not being read changes
+        // nothing.
+        assert!(!silence(&held));
+        assert!(silence(&(Agent::Claude, "another".to_owned())));
+        assert!(!reads_aloud(other, 5));
+        read_aloud(again, 3);
+        read_out();
+        assert!(!reads_aloud(again, 3));
+        forget(again);
+        forget(other);
     }
 
     /// A reading of a conversation through the bridge in which the person said three things
