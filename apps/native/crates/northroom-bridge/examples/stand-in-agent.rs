@@ -32,7 +32,10 @@
 //! Opened with folders besides the session's (`additionalDirectories`), it says which after
 //! each thing it says back.
 //! Started with `STAND_IN_SIGNS_IN` set, it opens no conversation until it is signed in to, the
-//! one way it has.
+//! one way it has. Set to `several` it has two ways, as Codex's adapter has, of which the API
+//! key's is refused; set to `signed-in` it has the two and is signed in already. It tells of
+//! the account it is signed in to with (`auth/status_update`) and signs out of it when asked
+//! (`logout`), after which it takes nothing said until it is signed in to again.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -51,6 +54,7 @@ struct Agent {
     waits: Option<(Value, Waits)>,
     /// It opens no conversation: the person is to sign in first.
     signed_out: bool,
+    ways: Ways,
     /// How many conversations it has opened anew: each is named by its number.
     opened: u64,
     /// The folders the conversation open now works in besides the session's.
@@ -97,8 +101,51 @@ impl Shows {
 /// How many steps `steer`'s turn takes when nothing is said into it.
 const LONG_STEPS: usize = 8;
 
-/// The variable that has the stand-in want a sign-in first.
+/// The variable that has the stand-in want a sign-in first, and what it is set to for the
+/// stand-in to have two ways of signing in, and to have them signed in already.
 const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
+const SEVERAL: &str = "several";
+const SIGNED_IN: &str = "signed-in";
+/// The way of signing in the stand-in has alone, and of its two, the one it takes.
+const ONLY_WAY: &str = "stand-in.example";
+const TAKEN_WAY: &str = "chat-gpt";
+
+/// The ways of signing in the stand-in has.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Ways {
+    #[default]
+    None,
+    One,
+    /// Two, as Codex's adapter has: its ChatGPT sign-in and an API key.
+    Two,
+}
+
+impl Ways {
+    /// What the variable `set` to this asks for: the ways, and whether the stand-in starts
+    /// signed out.
+    fn asked(set: Option<&str>) -> (Self, bool) {
+        match set {
+            None => (Self::None, false),
+            Some(SIGNED_IN) => (Self::Two, false),
+            Some(SEVERAL) => (Self::Two, true),
+            Some(_) => (Self::One, true),
+        }
+    }
+
+    fn listed(self) -> Value {
+        match self {
+            Self::None => json!([]),
+            Self::One => json!([{ "id": ONLY_WAY, "name": "Stand-in",
+                "description": "Sign in with Stand-in" }]),
+            Self::Two => json!([
+                { "id": TAKEN_WAY, "name": "ChatGPT",
+                  "description": "Use ChatGPT to authenticate" },
+                { "id": "api-key", "name": "API Key",
+                  "description": "Use an API key to authenticate" },
+            ]),
+        }
+    }
+}
 /// The most letters of what was said that are said back.
 const SAID_BACK_MOST: usize = 200;
 
@@ -114,6 +161,8 @@ enum Waits {
 }
 
 fn main() {
+    let set = std::env::var(SIGNS_IN).ok();
+    let (ways, signed_out) = Ways::asked(set.as_deref());
     let mut agent = Agent {
         model: "smart".to_owned(),
         effort: "medium".to_owned(),
@@ -121,7 +170,8 @@ fn main() {
         fast: false,
         shows: Shows::default(),
         waits: None,
-        signed_out: std::env::var_os(SIGNS_IN).is_some(),
+        signed_out,
+        ways,
         opened: 0,
         folders: Vec::new(),
         long: Arc::default(),
@@ -349,14 +399,17 @@ impl Agent {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") => {
                 self.shows = Shows::of(params);
-                answer(&id, hello(self.signed_out));
+                answer(&id, hello(self.ways));
             }
-            Some("authenticate") => {
-                self.signed_out = params["methodId"] != "stand-in.example";
+            Some("authenticate") => self.sign_in(&id, params),
+            Some("logout") => {
+                self.signed_out = true;
                 answer(&id, json!({}));
+                account(false);
             }
-            Some("session/new") if self.signed_out => say(&json!({ "jsonrpc": "2.0", "id": id,
-                "error": { "code": -32000, "message": "Authentication required" } })),
+            Some("session/new" | "session/prompt") if self.signed_out => {
+                refuse(&id, -32000, "Authentication required");
+            }
             Some("session/new") => {
                 self.folders = folders(params);
                 self.opened += 1;
@@ -366,6 +419,7 @@ impl Agent {
                     json!({ "sessionId": session, "configOptions": self.options() }),
                 );
                 update(commands());
+                account(true);
             }
             Some("session/list") => answer(&id, earlier()),
             Some("session/close") => answer(&id, json!({})),
@@ -395,6 +449,17 @@ impl Agent {
             Some(_) => say(&json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32601, "message": "Method not found" } })),
         }
+    }
+
+    /// Signs in by the way `params` names, when it is one the stand-in takes.
+    fn sign_in(&mut self, id: &Value, params: &Value) {
+        let way = params["methodId"].as_str();
+        if !matches!(way, Some(ONLY_WAY | TAKEN_WAY)) {
+            return refuse(id, -32000, "Sign-in did not complete");
+        }
+        self.signed_out = false;
+        answer(id, json!({}));
+        account(true);
     }
 
     fn options(&self) -> Value {
@@ -977,21 +1042,33 @@ fn folders(params: &Value) -> Vec<String> {
         .collect()
 }
 
-fn hello(signs_in: bool) -> Value {
-    let ways = if signs_in {
-        json!([{ "id": "stand-in.example", "name": "Stand-in",
-            "description": "Sign in with Stand-in" }])
-    } else {
-        json!([])
-    };
+fn hello(ways: Ways) -> Value {
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
+            "auth": { "logout": {}, "status": {} },
             "sessionCapabilities": { "list": {}, "close": {}, "additionalDirectories": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
-        "authMethods": ways,
+        "authMethods": ways.listed(),
         "_meta": { "steering": { "supported": true } },
     })
+}
+
+/// Refuses the request `id` with `code`, in these words.
+fn refuse(id: &Value, code: i64, message: &str) {
+    say(&json!({ "jsonrpc": "2.0", "id": id,
+        "error": { "code": code, "message": message } }));
+}
+
+/// Tells of the account, as Claude's and Codex's adapters do: the one the person is
+/// `signed_in` to, or that they are signed in to none.
+fn account(signed_in: bool) {
+    let params = match signed_in {
+        true => json!({ "state": "authenticated", "accounts": [{ "active": true,
+            "label": "Stand-in Plus", "email": "someone@example.com" }] }),
+        false => json!({ "state": "unauthenticated", "accounts": [] }),
+    };
+    say(&json!({ "jsonrpc": "2.0", "method": "auth/status_update", "params": params }));
 }
 
 /// The conversations had before, as an agent lists them: not in order, one with no title.

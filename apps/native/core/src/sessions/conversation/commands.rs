@@ -28,7 +28,7 @@
 use super::skills;
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
-use crate::sessions::history::{Choice, Earlier, Live, Setting};
+use crate::sessions::history::{Account, Choice, Earlier, Live, Setting, Way};
 use crate::strings;
 use crate::theme::Token;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +43,10 @@ const RESUME: &str = "resume";
 const CLEAR: &str = "clear";
 /// What saves the conversation as a Markdown file, the name Claude Code's own program gives it.
 const EXPORT: &str = "export";
+/// What tells of the account the person is signed in to the agent with, and what it is given
+/// to sign them out of it.
+const ACCOUNT: &str = "account";
+const SIGN_OUT: &str = "sign-out";
 
 /// What the list over the box offers for what is typed in the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +135,12 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
+    let account = signed_in(live).map(|account| Listed {
+        name: ACCOUNT.to_owned(),
+        about: whose(account),
+        asks: true,
+        calls: None,
+    });
     let is_option = |name: &str| {
         live.settings.iter().any(|setting| setting.id == name)
             || (name == RESUME && !live.earlier.is_empty())
@@ -145,8 +155,41 @@ fn known(live: &Live) -> Vec<Listed> {
         asks: false,
         calls: None,
     });
-    let own = resume.into_iter().chain(clear).chain(export);
+    let own = resume.into_iter().chain(clear).chain(export).chain(account);
     options.chain(own).chain(commands).collect()
+}
+
+/// The account the person is signed in to the agent with, when signing out of it is the
+/// app's to offer: the agent tells of one, signs the person out when asked, and has no
+/// command of its own by the name.
+fn signed_in(live: &Live) -> Option<&Account> {
+    let own = live.commands.iter().any(|command| command.name == ACCOUNT);
+    live.account.as_ref().filter(|_| live.signs_out && !own)
+}
+
+/// Whose `account` is, as its row says: what the agent calls it, and whose it is.
+fn whose(account: &Account) -> String {
+    let said = [account.label.as_str(), account.email.as_str()];
+    let said: Vec<&str> = said.into_iter().filter(|said| !said.is_empty()).collect();
+    said.join(" · ")
+}
+
+/// What the account's name can be given, as rows: the one thing, signing out of it.
+fn account_given(live: &Live) -> Vec<Listed> {
+    let row = |account: &Account| Listed {
+        name: format!("{ACCOUNT} {SIGN_OUT}"),
+        about: match whose(account).as_str() {
+            "" => words(strings::key::SESSIONS_AGENT_SIGN_OUT),
+            whose => strings::format(
+                crate::ffi::interface_language(),
+                strings::key::SESSIONS_AGENT_SIGN_OUT_OF,
+                &[("name", whose)],
+            ),
+        },
+        asks: false,
+        calls: None,
+    };
+    signed_in(live).map(row).into_iter().collect()
 }
 
 /// Clearing the conversation is the app's to do: the agent has no command of its own by
@@ -260,6 +303,9 @@ pub fn matching(live: &Live, typed: &str) -> Vec<Listed> {
         Some(given) if name == RESUME && !live.earlier.is_empty() => {
             (earlier(live, SystemTime::now()), given, 0)
         }
+        Some(given) if name == ACCOUNT && signed_in(live).is_some() => {
+            (account_given(live), given, name.len() + 1)
+        }
         Some(given) => (givable(live, name), given, name.len() + 1),
         None => (known(live), name, 0),
     };
@@ -354,6 +400,25 @@ pub fn takes_up<'a>(live: &'a Live, said: &str) -> Option<&'a str> {
 /// after it, with an agent that has none of its own, to which it is said otherwise.
 pub fn clears(live: &Live, said: &str) -> bool {
     said_command(said) == Some((CLEAR, "")) && app_clears(live)
+}
+
+/// Whether saying `said` signs the person out of the agent: the account's name after the
+/// mark that begins a command, then what signs out, while that is the app's to offer
+/// (`signed_in`); said to the agent otherwise.
+pub fn signs_out(live: &Live, said: &str) -> bool {
+    said_command(said) == Some((ACCOUNT, SIGN_OUT)) && signed_in(live).is_some()
+}
+
+/// The `ways` of signing in to the agent, as rows: each by its name, with what the agent
+/// says of it.
+pub fn ways(ways: &[Way]) -> Vec<Listed> {
+    let row = |way: &Way| Listed {
+        name: way.name.clone(),
+        about: way.about.clone(),
+        asks: false,
+        calls: None,
+    };
+    ways.iter().map(row).collect()
 }
 
 /// If no one-time grant is offered, Return must not select a permanent grant.
@@ -669,6 +734,8 @@ mod tests {
             asks: Vec::new(),
             earlier: Vec::new(),
             limits: Vec::new(),
+            account: None,
+            signs_out: false,
             revision: 1,
         }
     }
@@ -1019,6 +1086,70 @@ mod tests {
             ],
             ..live()
         }
+    }
+
+    /// The agent of `live()` with an account it tells of, which it signs the person out of.
+    fn signed_in_live() -> Live {
+        Live {
+            account: Some(Account {
+                label: "Claude Max".to_owned(),
+                email: "someone@example.com".to_owned(),
+            }),
+            signs_out: true,
+            ..live()
+        }
+    }
+
+    #[test]
+    fn the_account_is_listed_with_what_signs_out_of_it() {
+        let live = signed_in_live();
+        // Its row says whose it is, and picking it lists the one thing it is given.
+        let found = matching(&live, "/acc");
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name.as_str(), found[0].asks), ("account", true));
+        assert_eq!(found[0].about, "Claude Max · someone@example.com");
+        let given = matching(&live, "/account ");
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0].name, "account sign-out");
+        assert_eq!(
+            given[0].about,
+            "Sign out of Claude Max · someone@example.com"
+        );
+        assert_eq!(matching(&live, "/account si").len(), 1);
+        assert!(matching(&live, "/account x").is_empty());
+        assert!(signs_out(&live, "/account sign-out"));
+        // Anything else is something said to the agent.
+        assert!(!signs_out(&live, "/account"));
+        assert!(!signs_out(&live, "/account sign-out now"));
+
+        // An account the agent calls nothing is still signed out of.
+        let mut unnamed = live.clone();
+        unnamed.account = Some(Account {
+            label: String::new(),
+            email: String::new(),
+        });
+        assert_eq!(matching(&unnamed, "/account ")[0].about, "Sign out");
+
+        // No row while the agent tells of no account, does not sign out, or has a command of
+        // its own by the name, which is then what is said.
+        let mut none = live.clone();
+        none.account = None;
+        let mut stays = live.clone();
+        stays.signs_out = false;
+        for live in [none, stays] {
+            assert!(matching(&live, "/acc").is_empty());
+            assert!(!signs_out(&live, "/account sign-out"));
+        }
+        let mut own = live.clone();
+        own.commands.push(Command {
+            input: false,
+            name: "account".to_owned(),
+            about: "Your account".to_owned(),
+        });
+        let found = matching(&own, "/acc");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].about, "Your account");
+        assert!(!signs_out(&own, "/account sign-out"));
     }
 
     #[test]

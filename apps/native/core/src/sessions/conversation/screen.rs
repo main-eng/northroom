@@ -575,6 +575,13 @@ impl OnScreen {
                     picked => (picked, None),
                 }
             }
+            Wants::SignIn(ways) => match ways.get(index) {
+                Some(way) => {
+                    let order = Order::SignIn(way.id.clone());
+                    (Picked::Next { in_words: false }, Some(order))
+                }
+                None => (Picked::Nothing, None),
+            },
         }
     }
 
@@ -619,6 +626,9 @@ impl OnScreen {
     pub fn order(&self, text: &str) -> Order {
         if commands::clears(&self.live, text) {
             return Order::Fresh;
+        }
+        if commands::signs_out(&self.live, text) {
+            return Order::SignOut;
         }
         if let Some(earlier) = commands::takes_up(&self.live, text) {
             return Order::Earlier(earlier.to_owned());
@@ -666,6 +676,10 @@ impl OnScreen {
             Some((asks, Wants::Leave(choices))) => {
                 let asked = Some(asks.title.clone());
                 (Some(asked), Some(commands::choices(choices)))
+            }
+            Some((asks, Wants::SignIn(ways))) => {
+                let asked = Some(asks.title.clone());
+                (Some(asked), Some(commands::ways(ways)))
             }
             Some((asks, Wants::Answers(questions))) => {
                 let listed = self
@@ -1884,6 +1898,47 @@ mod tests {
             files: Vec::new(),
         };
         assert_eq!(shown.order("/clear the table"), said);
+    }
+
+    #[test]
+    fn a_way_of_signing_in_is_picked_from_the_list_and_signing_out_is_ordered() {
+        use crate::sessions::history::{Account, Ask, Way};
+        let mut shown = OnScreen::of((Agent::Codex, "one".to_owned()));
+        let way = |id: &str, name: &str| Way {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            about: String::new(),
+        };
+        let listed = serde_json::json!({ "sign-in": { "ways": [] } });
+        shown.live.asks.push(Ask {
+            request: listed,
+            title: "Sign in".into(),
+            wants: Wants::SignIn(vec![way("chat-gpt", "ChatGPT"), way("api-key", "API Key")]),
+            step: None,
+            by: None,
+        });
+        shown.across = 500.0;
+        // A row a way, the first lit, with no row that cancels: Return signs in the first.
+        let menu = shown.menu(("", Offers::Listed), (0, 0), 400.0).unwrap();
+        assert_eq!((menu.lit, menu.rows.len(), menu.asked), (0, 2, true));
+        assert_eq!(
+            shown.answer(1, "").1,
+            Some(Order::SignIn("api-key".to_owned()))
+        );
+        assert_eq!(shown.answer(2, "").1, None);
+
+        // Signing out is ordered of the bridge while the agent offers it, and said otherwise.
+        let said = Order::Say {
+            text: "/account sign-out".to_owned(),
+            files: Vec::new(),
+        };
+        assert_eq!(shown.order("/account sign-out"), said);
+        shown.live.account = Some(Account {
+            label: "ChatGPT".to_owned(),
+            email: String::new(),
+        });
+        shown.live.signs_out = true;
+        assert_eq!(shown.order("/account sign-out"), Order::SignOut);
     }
 
     #[test]

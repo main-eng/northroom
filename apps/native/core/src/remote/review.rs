@@ -199,6 +199,8 @@ impl Offer {
                 let shown = Shown::Questions(asked.iter().map(shown_question).collect());
                 (String::new(), shown, Answers::Questions(asked.clone()))
             }
+            // Signing in is done at the computer, where the agent opens its page for it.
+            Wants::SignIn(_) => return None,
         };
         let title: String = ask.title.chars().take(TITLE_MOST_CHARS).collect();
         let key = (

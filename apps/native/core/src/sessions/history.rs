@@ -304,6 +304,15 @@ pub struct Question {
     pub typed: Option<Typed>,
 }
 
+/// A way of signing in to the agent, as the agent names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    pub id: String,
+    pub name: String,
+    /// What the agent says of it, when it says anything.
+    pub about: String,
+}
+
 /// What the agent waits on the person for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wants {
@@ -311,6 +320,18 @@ pub enum Wants {
     Leave(Vec<Choice>),
     /// Answers to its questions.
     Answers(Vec<Question>),
+    /// A sign-in, by one of the ways it has: the bridge asks for the agent, which opens no
+    /// conversation without one.
+    SignIn(Vec<Way>),
+}
+
+/// The account the person is signed in to the agent with, as the agent tells of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    /// What the agent calls it: the plan, or how it is signed in to ("Claude Max").
+    pub label: String,
+    /// Whose it is, where the agent says.
+    pub email: String,
 }
 
 /// Something the agent asks and the person has not answered: which request of the agent's
@@ -335,7 +356,7 @@ impl Ask {
     pub fn allowing_once(&self) -> Option<&Choice> {
         match &self.wants {
             Wants::Leave(choices) => choices.iter().find(|choice| choice.allows_once),
-            Wants::Answers(_) => None,
+            Wants::Answers(_) | Wants::SignIn(_) => None,
         }
     }
 }
@@ -372,6 +393,10 @@ pub struct Live {
     pub earlier: Vec<Earlier>,
     /// The limits of the person's plan, as the agent last said they stand, in its order.
     pub limits: Vec<Limit>,
+    /// The account the person is signed in to the agent with, while the agent tells of one.
+    pub account: Option<Account>,
+    /// The agent signs the person out when asked.
+    pub signs_out: bool,
     /// Counts each change to these, so who keeps a copy knows when it is another.
     pub revision: u64,
 }

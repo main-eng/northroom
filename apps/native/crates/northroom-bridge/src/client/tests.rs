@@ -776,18 +776,164 @@ fn an_agent_with_one_way_of_signing_in_is_signed_in_to_and_the_conversation_open
     assert!(client.failed());
 }
 
-#[test]
-fn picking_among_several_ways_of_signing_in_is_left_to_the_person() {
-    let several = json!([{ "id": "chatgpt", "name": "ChatGPT" }, { "id": "key", "name": "Key" }]);
-    for ways in [several, json!([])] {
-        let (client, outs) = not_signed_in(ways, Some("earlier"));
-        let [Out::Note(note)] = outs.as_slice() else {
-            panic!("{outs:?}");
-        };
-        assert!(note["error"]["text"].as_str().unwrap().contains("Sign in"));
-        assert_eq!(client.resumes.as_deref(), Some("earlier"));
-        assert!(client.failed());
+/// The one request among `outs`, whatever is noted and reported with it.
+fn asked_among(outs: &[Out]) -> &Value {
+    let mut sent = outs.iter().filter_map(|out| match out {
+        Out::Send(message) => Some(message),
+        _ => None,
+    });
+    match (sent.next(), sent.next()) {
+        (Some(message), None) => message,
+        _ => panic!("not one message sent: {outs:?}"),
     }
+}
+
+/// The ways of signing in the bridge listed in `outs`, by their ids; the session waits on
+/// the person for one.
+fn ways_listed(outs: &[Out]) -> Vec<String> {
+    let listed = outs.iter().find_map(|out| match out {
+        Out::Note(note) => note.pointer("/sign-in/ways")?.as_array(),
+        _ => None,
+    });
+    let listed = listed.unwrap_or_else(|| panic!("{outs:?}"));
+    assert!(reports(outs).contains(&"activity=needs-you"), "{outs:?}");
+    listed
+        .iter()
+        .map(|way| way["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn several_ways() -> Value {
+    json!([
+        { "id": "chatgpt", "name": "ChatGPT", "description": "Use ChatGPT to authenticate" },
+        { "id": "key", "name": "API Key" },
+    ])
+}
+
+#[test]
+fn the_person_picks_among_several_ways_of_signing_in_and_the_conversation_opens() {
+    let (mut client, outs) = not_signed_in(several_ways(), Some("earlier"));
+    // The ways are listed as the agent names them, and nothing is tried meanwhile.
+    let [Out::Note(note), Out::Report(asks), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(asks, "question=Sign in");
+    assert_eq!(
+        note["sign-in"]["ways"],
+        json!([
+            { "id": "chatgpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
+            { "id": "key", "name": "API Key", "about": "" },
+        ])
+    );
+    assert!(!client.failed());
+    // A way the agent did not name is no way.
+    assert_eq!(client.told(&Order::SignIn("password".to_owned())), []);
+    let outs = client.told(&Order::SignIn("key".to_owned()));
+    let [Out::Note(note), Out::Send(sign_in), Out::Report(works)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "signing-in": "API Key" }));
+    assert_eq!(sign_in["params"], json!({ "methodId": "key" }));
+    assert_eq!(works, "activity=working");
+    // While the agent signs them in, a second pick does nothing.
+    assert_eq!(client.told(&Order::SignIn("chatgpt".to_owned())), []);
+    // Signed in, the conversation is taken up as it was being.
+    let again = client.heard(&answer(sign_in, json!({})));
+    assert_eq!(sent(&again)["method"], "session/load");
+    assert_eq!(sent(&again)["params"]["sessionId"], "earlier");
+    // No sign-in is wanted any more.
+    assert_eq!(client.told(&Order::SignIn("key".to_owned())), []);
+}
+
+#[test]
+fn a_way_of_signing_in_that_is_refused_leaves_the_person_to_pick_again() {
+    let (mut client, _) = not_signed_in(several_ways(), None);
+    let outs = client.told(&Order::SignIn("key".to_owned()));
+    let outs = client.heard(&refuse(
+        asked_among(&outs),
+        -32000,
+        "Sign-in did not complete",
+    ));
+    // Why, in the agent's words alone, and the ways again.
+    let Some(Out::Note(why)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(why["error"]["text"], "Sign-in did not complete");
+    assert_eq!(ways_listed(&outs), ["chatgpt", "key"]);
+    assert!(!client.failed());
+    let outs = client.told(&Order::SignIn("chatgpt".to_owned()));
+    let again = client.heard(&answer(asked_among(&outs), json!({})));
+    assert_eq!(sent(&again)["method"], "session/new");
+}
+
+#[test]
+fn an_agent_with_no_way_of_signing_in_is_signed_in_to_in_its_own_program() {
+    let (client, outs) = not_signed_in(json!([]), Some("earlier"));
+    let [Out::Note(note)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert!(note["error"]["text"].as_str().unwrap().contains("Sign in"));
+    assert_eq!(client.resumes.as_deref(), Some("earlier"));
+    assert!(client.failed());
+}
+
+/// A conversation open with an agent that has these `ways` of signing in and signs out.
+fn open_signed_in(ways: Value) -> Client {
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
+    let can = json!({ "protocolVersion": 1, "authMethods": ways,
+        "agentCapabilities": { "auth": { "logout": {} } } });
+    let open = client.heard(&answer(sent(&first), can));
+    client.heard(&answer(sent(&open), json!({ "sessionId": "theirs" })));
+    client
+}
+
+#[test]
+fn signing_out_lists_the_ways_of_signing_in_again() {
+    let mut client = open_signed_in(several_ways());
+    let outs = client.told(&Order::SignOut);
+    let [Out::Send(sign_out)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(sign_out["method"], "logout");
+    let outs = client.heard(&answer(sign_out, json!({})));
+    assert_eq!(
+        outs.first(),
+        Some(&Out::Note(json!({ "signed-out": true })))
+    );
+    assert_eq!(ways_listed(&outs), ["chatgpt", "key"]);
+    // Signed in again, the conversation that is open goes on: none is opened.
+    let outs = client.told(&Order::SignIn("chatgpt".to_owned()));
+    let outs = client.heard(&answer(asked_among(&outs), json!({})));
+    assert_eq!(outs, [Out::Report("activity=idle".to_owned())]);
+    assert!(!client.failed());
+
+    // One way is listed too: the person just signed out, and is not signed in unasked.
+    let mut client = open_signed_in(json!([{ "id": "grok.com", "name": "Grok" }]));
+    let outs = client.told(&Order::SignOut);
+    let outs = client.heard(&answer(sent(&outs), json!({})));
+    assert_eq!(ways_listed(&outs), ["grok.com"]);
+
+    // An agent signed in to in its own program lists none.
+    let mut client = open_signed_in(json!([]));
+    let outs = client.told(&Order::SignOut);
+    let outs = client.heard(&answer(sent(&outs), json!({})));
+    assert_eq!(outs, [Out::Note(json!({ "signed-out": true }))]);
+}
+
+#[test]
+fn a_sign_out_the_agent_refuses_or_does_not_offer_changes_nothing() {
+    let mut client = open_signed_in(several_ways());
+    let outs = client.told(&Order::SignOut);
+    let outs = client.heard(&refuse(sent(&outs), -32603, "No network"));
+    assert!(matches!(outs.as_slice(), [Out::Note(note)] if note["error"]["text"] == "No network"));
+    assert!(!client.failed());
+    assert_eq!(client.told(&Order::SignIn("key".to_owned())), []);
+
+    // An agent that does not say it signs out is not asked to.
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
+    let open = client.heard(&answer(sent(&first), json!({ "protocolVersion": 1 })));
+    client.heard(&answer(sent(&open), json!({ "sessionId": "theirs" })));
+    assert_eq!(client.told(&Order::SignOut), []);
 }
 
 #[test]

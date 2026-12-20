@@ -1,4 +1,4 @@
-use super::super::{Kind, Limit, Live, Part, Reading, Role, Stands, Takes, Wants};
+use super::super::{Account, Kind, Limit, Live, Part, Reading, Role, Stands, Takes, Wants, Way};
 use northroom_bridge::log::{self, Log};
 use serde_json::{json, Value};
 
@@ -1670,4 +1670,93 @@ fn the_limits_of_the_plan_are_as_the_agent_last_said_they_stand() {
         { "label": "  ", "usedPercent": 100 },
     ] }] })));
     assert_eq!(reading(&folder).live().revision, told);
+}
+
+#[test]
+fn the_ways_of_signing_in_the_bridge_lists_are_asked_of_the_person_until_one_is_picked() {
+    let (folder, mut log) = kept();
+    let listed = json!({ "sign-in": { "ways": [
+        { "id": "chat-gpt", "name": "ChatGPT", "about": "Use ChatGPT to authenticate" },
+        { "id": "api-key", "name": "API Key", "about": "" },
+        { "name": "No id" },
+    ] } });
+    log.note(&listed);
+    let read = reading(&folder);
+    let [ask] = read.live().asks.as_slice() else {
+        panic!("{:?}", read.live().asks);
+    };
+    let way = |id: &str, name: &str, about: &str| Way {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        about: about.to_owned(),
+    };
+    assert_eq!(ask.title, "Sign in");
+    assert_eq!(
+        ask.wants,
+        Wants::SignIn(vec![
+            way("chat-gpt", "ChatGPT", "Use ChatGPT to authenticate"),
+            way("api-key", "API Key", ""),
+        ])
+    );
+    // Asked by the bridge, it is no request of the agent's: no answer to one settles it.
+    assert!(ask.request.is_object());
+    assert_eq!(ask.allowing_once(), None);
+    let asked = read.live().revision;
+
+    // Picked, the agent signs the person in, and they are asked no longer.
+    log.note(&json!({ "signing-in": "API Key" }));
+    let read = reading(&folder);
+    assert!(read.live().asks.is_empty());
+    assert!(read.live().revision > asked);
+    assert_eq!(read.parts(), [did(&["Signing in with API Key…"])]);
+
+    // Refused, the ways are listed again, once however often.
+    log.note(&json!({ "error": { "text": "Sign-in did not complete", "code": -32000 } }));
+    log.note(&listed);
+    log.note(&listed);
+    let read = reading(&folder);
+    assert_eq!(read.live().asks.len(), 1);
+    // A bridge that begins again asks anew or not at all.
+    log.note(&json!({ "opened": { "agent": "codex-acp", "folder": "/work" } }));
+    assert!(reading(&folder).live().asks.is_empty());
+}
+
+#[test]
+fn the_account_is_the_one_the_agent_tells_of_until_the_person_is_signed_out() {
+    let (folder, mut log) = kept();
+    let told = |params: Value| json!({ "method": "auth/status_update", "params": params });
+    log.sent(&json!({ "id": 1, "method": "initialize", "params": {} }));
+    log.got(&json!({ "id": 1, "result": { "protocolVersion": 1,
+        "agentCapabilities": { "auth": { "logout": {}, "status": {} } } } }));
+    // As Claude's adapter sent it, 2026-12-20, with a second account that is not in use.
+    log.got(&told(json!({ "state": "authenticated", "accounts": [
+        { "active": false, "email": "old@example.com", "label": "Claude Pro" },
+        { "active": true, "email": "someone@example.com", "label": "Claude Max",
+          "organization": "Someone's Organization" },
+    ] })));
+    let read = reading(&folder);
+    let account = Account {
+        label: "Claude Max".to_owned(),
+        email: "someone@example.com".to_owned(),
+    };
+    assert_eq!(read.live().account, Some(account));
+    assert!(read.live().signs_out);
+    let told_at = read.live().revision;
+
+    // Signed out by the bridge, there is none, and the conversation says so.
+    log.note(&json!({ "signed-out": true }));
+    let read = reading(&folder);
+    assert_eq!(read.live().account, None);
+    assert!(read.live().revision > told_at);
+    assert_eq!(read.parts(), [did(&["Signed out."])]);
+
+    // An agent that says the person is not signed in names no account, whatever it lists;
+    // and one that says nothing of signing out does not.
+    let (folder, mut log) = kept();
+    log.got(&json!({ "id": 1, "result": { "protocolVersion": 1, "agentCapabilities": {} } }));
+    log.got(&told(json!({ "state": "unauthenticated",
+        "accounts": [{ "active": true, "label": "Not logged in" }] })));
+    let read = reading(&folder);
+    assert_eq!(read.live().account, None);
+    assert!(!read.live().signs_out);
 }

@@ -45,6 +45,10 @@ const STEER: &str = "_session/steering";
 const STEERS_AT: &str = "/_meta/steering/supported";
 /// Where the agent says it works in folders besides the one a conversation is opened in.
 const ADDS_AT: &str = "/agentCapabilities/sessionCapabilities/additionalDirectories";
+/// Where an agent says it signs the person out when asked.
+const SIGNS_OUT_AT: &str = "/agentCapabilities/auth/logout";
+/// What a session asks while the person is to pick a way of signing in.
+const SIGN_IN: &str = "Sign in";
 /// What the agent answers a request to steer with when it took what was said: into the turn in
 /// flight, or as a turn it began itself.
 const STEER_TAKEN: [&str; 2] = ["injected", "startedNewTurn"];
@@ -92,8 +96,10 @@ enum Asked {
     New,
     Resume,
     Load,
-    /// To be signed in to, the way the agent has.
+    /// To be signed in to, one of the ways the agent has.
     SignIn,
+    /// To sign the person out of their account.
+    SignOut,
     Prompt,
     /// The agent's earlier conversations, to list.
     List,
@@ -108,6 +114,24 @@ enum Asked {
     /// An option the conversation starts with, to be set.
     Start,
     Other,
+}
+
+/// A way of signing in to the agent, as the agent names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Way {
+    id: String,
+    name: String,
+    /// What the agent says of it, when it says anything.
+    about: String,
+}
+
+/// What a sign-in is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SignsIn {
+    /// A conversation the agent would not open without one, which is opened this way after.
+    ToOpen(Asked),
+    /// The conversation that is open, which the person signed out in.
+    Again,
 }
 
 /// What a conversation starts with (`crate::SETS`, `crate::ADDS`): to the agent each one the
@@ -136,10 +160,16 @@ pub struct Client {
     next: u64,
     /// The bridge's requests the agent has not answered, by their number.
     waiting: BTreeMap<u64, Asked>,
-    /// The agent's one way of signing in to it, by its id and its name, until it is tried.
-    signs_in: Option<(String, String)>,
-    /// How the conversation is opened once the agent is signed in to.
-    opens_signed_in: Option<Asked>,
+    /// The agent's ways of signing in to it, in its order.
+    ways: Vec<Way>,
+    /// What the agent is being signed in to for, from when it wants a sign-in until it has
+    /// one: while the person picks the way, and while the agent signs them in.
+    signs_in: Option<SignsIn>,
+    /// The agent's only way of signing in was tried for a conversation that would not open:
+    /// refused again, the conversation has failed.
+    tried_only_way: bool,
+    /// The agent signs the person out when asked.
+    signs_out: bool,
     /// The agent's id for the conversation, once it is open.
     session: Option<String>,
     /// The conversation that was open, while an earlier one is being taken up in its place,
@@ -191,8 +221,10 @@ impl Client {
             starting: BTreeMap::new(),
             next: 1,
             waiting: BTreeMap::new(),
+            ways: Vec::new(),
             signs_in: None,
-            opens_signed_in: None,
+            tried_only_way: false,
+            signs_out: false,
             session: None,
             before: None,
             pictures: false,
@@ -312,6 +344,8 @@ impl Client {
             Order::StopAgent(session) => self.stop_agent(session),
             Order::Earlier(session) => self.earlier(session),
             Order::Fresh => self.fresh(),
+            Order::SignIn(way) => self.sign_in(way),
+            Order::SignOut => self.sign_out(),
         }
     }
 
@@ -337,6 +371,7 @@ impl Client {
             Some(Asked::Begin) => self.begun(answer),
             Some(way @ (Asked::New | Asked::Resume | Asked::Load)) => self.opened(way, answer),
             Some(Asked::SignIn) => self.signed_in(answer),
+            Some(Asked::SignOut) => self.signed_out(answer),
             Some(Asked::Prompt) => self.turn_ended(answer),
             Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Fresh) => self.begun_fresh(answer),
@@ -357,7 +392,8 @@ impl Client {
             Err(error) => return self.fail(error),
         };
         let has = |at: &str| can.pointer(at).is_some_and(|flag| !is_off(flag));
-        self.signs_in = only_sign_in(can);
+        self.ways = ways_of_signing_in(can);
+        self.signs_out = has(SIGNS_OUT_AT);
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
         self.closes = has("/agentCapabilities/sessionCapabilities/close");
@@ -463,36 +499,114 @@ impl Client {
     }
 
     /// The conversation did not open `way`. An agent that wants the person signed in first
-    /// is signed in to, when it has one way of that, and the conversation is opened again
-    /// after; one that could not be taken up again is begun anew; else it has failed.
+    /// is signed in to and the conversation opened again after: at once when it has one way
+    /// of that, which is tried once, and the way the person picks when it has several. One
+    /// that could not be taken up again is begun anew; else it has failed.
     fn unopened(&mut self, way: Asked, error: &Value) -> Vec<Out> {
-        let code = error.get("code").and_then(Value::as_i64);
-        let signs_in = (code == Some(wire::NOT_SIGNED_IN))
-            .then(|| self.signs_in.take())
-            .flatten();
-        match signs_in {
-            Some((id, name)) => {
-                self.opens_signed_in = Some(way);
-                let params = json!({ "methodId": id });
-                let sign_in = self.request(Asked::SignIn, "authenticate", params);
-                vec![Out::Note(json!({ "signing-in": name })), Out::Send(sign_in)]
-            }
+        if error.get("code").and_then(Value::as_i64) != Some(wire::NOT_SIGNED_IN) {
+            return match way {
+                Asked::New => self.fail(error),
+                _ => self.anew(),
+            };
+        }
+        let only = match self.ways.as_slice() {
+            [only] if !self.tried_only_way => Some(only.clone()),
             // A missing sign-in says nothing about whether the old session exists.
             // Keep it available for the next start instead of opening a fresh one.
-            None if code == Some(wire::NOT_SIGNED_IN) => self.fail(error),
-            None if way != Asked::New => self.anew(),
-            None => self.fail(error),
+            [] | [_] => return self.fail(error),
+            _ => None,
+        };
+        self.signs_in = Some(SignsIn::ToOpen(way));
+        match only {
+            Some(only) => {
+                self.tried_only_way = true;
+                self.authenticate(&only)
+            }
+            None => self.offer_ways(),
         }
     }
 
-    /// The agent answered the sign-in: signed in to, the conversation is opened as it was
-    /// being opened.
-    fn signed_in(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
-        let way = self.opens_signed_in.take().unwrap_or(Asked::New);
-        match answer {
-            Ok(_) => vec![self.open(way)],
-            Err(error) => self.fail(error),
+    /// Lists the agent's ways of signing in for the person to pick one (`Order::SignIn`): the
+    /// session waits on them.
+    fn offer_ways(&self) -> Vec<Out> {
+        let ways: Vec<Value> = self
+            .ways
+            .iter()
+            .map(|way| json!({ "id": way.id, "name": way.name, "about": way.about }))
+            .collect();
+        vec![
+            Out::Note(json!({ "sign-in": { "ways": ways } })),
+            Out::Report(format!("question={}", escaped(SIGN_IN))),
+            Out::Report("activity=needs-you".to_owned()),
+        ]
+    }
+
+    /// Asks the agent to sign the person in by `way`.
+    fn authenticate(&mut self, way: &Way) -> Vec<Out> {
+        let params = json!({ "methodId": way.id });
+        let sign_in = self.request(Asked::SignIn, "authenticate", params);
+        vec![
+            Out::Note(json!({ "signing-in": way.name })),
+            Out::Send(sign_in),
+        ]
+    }
+
+    /// The person picked the way named `way` of those listed for them. Nothing while no
+    /// sign-in is wanted, or one is under way.
+    fn sign_in(&mut self, way: &str) -> Vec<Out> {
+        let under_way = self.waiting.values().any(|asked| *asked == Asked::SignIn);
+        if self.signs_in.is_none() || under_way {
+            return Vec::new();
         }
+        let Some(way) = self.ways.iter().find(|listed| listed.id == way).cloned() else {
+            return Vec::new();
+        };
+        let mut outs = self.authenticate(&way);
+        outs.push(Out::Report("activity=working".to_owned()));
+        outs
+    }
+
+    /// The agent answered the sign-in. Signed in to, the conversation is opened as it was
+    /// being opened, or goes on where the person signed out. Refused, the person picks again
+    /// where they picked; a way that was the bridge's to try has failed the conversation.
+    fn signed_in(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let was_for = self.signs_in.take();
+        match (answer, was_for) {
+            (Ok(_), Some(SignsIn::Again)) => vec![Out::Report("activity=idle".to_owned())],
+            (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],
+            (Ok(_), None) => vec![self.open(Asked::New)],
+            (Err(error), Some(SignsIn::ToOpen(_))) if self.ways.len() < 2 => self.fail(error),
+            (Err(error), None) => self.fail(error),
+            (Err(error), Some(was_for)) => {
+                self.signs_in = Some(was_for);
+                let mut outs = vec![refused(error)];
+                outs.extend(self.offer_ways());
+                outs
+            }
+        }
+    }
+
+    /// Asks the agent to sign the person out of their account, between turns, when it does
+    /// that.
+    fn sign_out(&mut self) -> Vec<Out> {
+        let (true, Some(_), None) = (self.signs_out, &self.session, self.turn) else {
+            return Vec::new();
+        };
+        vec![Out::Send(self.request(Asked::SignOut, "logout", json!({})))]
+    }
+
+    /// The agent answered the sign-out. Signed out, its ways of signing in are listed, as an
+    /// app shows its sign-in again; refused, the person is told why and stays signed in.
+    fn signed_out(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        if let Err(error) = answer {
+            return vec![failure(error)];
+        }
+        let mut outs = vec![Out::Note(json!({ "signed-out": true }))];
+        if !self.ways.is_empty() {
+            self.signs_in = Some(SignsIn::Again);
+            outs.extend(self.offer_ways());
+        }
+        outs
     }
 
     /// Asks the agent for its earlier conversations in this folder, when it lists them and
@@ -951,16 +1065,20 @@ fn filled(content: Option<&Value>) -> Value {
     }
 }
 
-/// The way of signing in to an agent that says what it `can` do, by its id and its name,
-/// when it has exactly one. Among several the person is the one to pick, which is done in
-/// the agent's own program.
-fn only_sign_in(can: &Value) -> Option<(String, String)> {
-    let [only] = can.get("authMethods")?.as_array()?.as_slice() else {
-        return None;
+/// The ways of signing in to an agent that says what it `can` do, in its order. One with no
+/// name goes by its id.
+fn ways_of_signing_in(can: &Value) -> Vec<Way> {
+    let ways = can.get("authMethods").and_then(Value::as_array);
+    let way = |way: &Value| {
+        let id = way.get("id")?.as_str()?;
+        let said = |at: &str| way.get(at).and_then(Value::as_str);
+        Some(Way {
+            id: id.to_owned(),
+            name: said("name").unwrap_or(id).to_owned(),
+            about: said("description").unwrap_or("").to_owned(),
+        })
     };
-    let id = only.get("id")?.as_str()?;
-    let name = only.get("name").and_then(Value::as_str).unwrap_or(id);
-    Some((id.to_owned(), name.to_owned()))
+    ways.into_iter().flatten().filter_map(way).collect()
 }
 
 fn session_id(opened: &Value) -> Option<&str> {
@@ -983,6 +1101,16 @@ fn waits_on_failure(error: &Value) -> [Out; 2] {
         Out::Report("activity=needs-you".to_owned()),
         Out::Report(format!("notice={}", escaped(&line))),
     ]
+}
+
+/// The note that says the agent refused with `error`, in its own words and no more: what
+/// the person does next is listed for them.
+fn refused(error: &Value) -> Out {
+    let text = error.get("message").and_then(Value::as_str);
+    Out::Note(json!({ "error": {
+        "text": text.unwrap_or(FAILED),
+        "code": error.get("code"),
+    } }))
 }
 
 /// The note that says the agent answered with `error`.

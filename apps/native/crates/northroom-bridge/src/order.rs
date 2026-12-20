@@ -17,6 +17,9 @@
 //!   the agent's id for it, to go on with in place of the one open.
 //! - `{"fresh":true}`: the person cleared the conversation: the agent is to begin a new one
 //!   in place of the one open, with nothing of what was said in it.
+//! - `{"sign-in":"chat-gpt"}`: the person picked this of the agent's ways of signing in to
+//!   it, by the agent's id for the way, which the bridge listed for them.
+//! - `{"sign-out":true}`: the agent is to sign the person out of their account.
 
 //!
 //! The line is written so that a shell would do nothing with it (`inert`): the bridge shares
@@ -55,6 +58,9 @@ pub enum Order {
     StopAgent(String),
     Earlier(String),
     Fresh,
+    /// Sign in to the agent this way, by the agent's id for it.
+    SignIn(String),
+    SignOut,
 }
 
 impl Order {
@@ -76,6 +82,8 @@ impl Order {
             Self::StopAgent(session) => json!({ "stop-agent": session }),
             Self::Earlier(session) => json!({ "earlier": session }),
             Self::Fresh => json!({ "fresh": true }),
+            Self::SignIn(way) => json!({ "sign-in": way }),
+            Self::SignOut => json!({ "sign-out": true }),
         };
         format!("\n{}\n", inert(&said.to_string()))
     }
@@ -95,6 +103,8 @@ impl Order {
             "stop-agent" => Some(Self::StopAgent(given.as_str()?.to_owned())),
             "earlier" => Some(Self::Earlier(given.as_str()?.to_owned())),
             "fresh" => Some(Self::Fresh),
+            "sign-in" => Some(Self::SignIn(given.as_str()?.to_owned())),
+            "sign-out" => Some(Self::SignOut),
             _ => None,
         }
     }
@@ -191,6 +201,8 @@ mod tests {
             Order::StopAgent("a8e3a7407ac71c41d".to_owned()),
             Order::Earlier("3f2a-theirs".to_owned()),
             Order::Fresh,
+            Order::SignIn("chat-gpt".to_owned()),
+            Order::SignOut,
         ];
         for order in orders {
             let line = order.line();

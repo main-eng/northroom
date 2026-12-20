@@ -5,6 +5,7 @@
 //! what its latest messages say of its commands, its options, its requests for leave and its
 //! questions.
 
+mod account;
 mod agents;
 mod asked;
 mod plans;
@@ -166,6 +167,7 @@ fn sent_by_agent(got: &Value, held: &mut Held) {
         Some(asked::QUESTIONS) => asked::questions(got, held),
         Some(WITHDRAWN) => settle(held, got.pointer("/params/requestId")),
         Some(LIMITS) => limited(&got["params"], held),
+        Some(account::TOLD) => account::told(&got["params"], held),
         Some(_) => {}
         None => {
             // Answered either way, the earlier conversation has been said again.
@@ -224,6 +226,9 @@ fn limit(pool: &Value, meter: &Value, told: &[Limit]) -> Option<Limit> {
 /// An answer of the agent's: the options and modes it has when it gives them, as it does
 /// when a conversation opens and when one of them is set, and the end of its turn.
 fn answered(result: &Value, held: &mut Held) {
+    if result.get("agentCapabilities").is_some() {
+        account::begun(result, held);
+    }
     if result.get("configOptions").is_some_and(Value::is_array) {
         set_options(result, held);
     }
@@ -563,9 +568,11 @@ fn in_mode(mode: Option<&str>, held: &mut Held) {
 // MARK: What the bridge notes
 
 /// A note of the bridge's the person should see is a step: that the agent's program is being
-/// fetched, that the agent is being signed in to, that the conversation could not be taken
-/// up and was begun anew, that an earlier one is taken up, and what failed. That the person
-/// cleared the conversation, or took up an earlier one, puts the one shown by (`leave`).
+/// fetched, that the agent is being signed in to or the person was signed out of it, that the
+/// conversation could not be taken up and was begun anew, that an earlier one is taken up,
+/// and what failed. That the person cleared the conversation, or took up an earlier one, puts
+/// the one shown by (`leave`). The ways of signing in it lists are asked of the person
+/// (`account::asked`).
 fn noted(note: &Value, held: &mut Held) {
     // Its agent went with a bridge that ended, as one that begins has a new one.
     if let Some(opened) = note.get("opened") {
@@ -575,32 +582,52 @@ fn noted(note: &Value, held: &mut Held) {
     if note.get("ended").is_some() {
         return begun(held);
     }
+    if let Some(ways) = note.pointer("/sign-in/ways") {
+        return account::asked(note, ways, held);
+    }
+    let step = signing_noted(note, held).or_else(|| conversation_noted(note, held));
+    if let Some(step) = step {
+        did(&mut held.log.parts, step_of(&step));
+    }
+}
+
+/// The step a note about signing in or out is: the agent is signing the person in the way
+/// they picked or the only way it has, so they are asked for none; or it signed them out.
+fn signing_noted(note: &Value, held: &mut Held) -> Option<String> {
     let language = crate::ffi::interface_language();
-    let named = [
-        ("/fetching", strings::key::SESSIONS_AGENT_FETCHING),
-        ("/signing-in", strings::key::SESSIONS_AGENT_SIGNING_IN),
-    ]
-    .into_iter()
-    .find_map(|(at, key)| Some((text_at(note, at)?, key)));
-    let step = if let Some((name, key)) = named {
-        strings::format(language, key, &[("name", name)])
-    } else if note.get("anew").is_some() {
-        strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned()
-    } else if note.get("earlier").is_some() {
+    if let Some(name) = text_at(note, "/signing-in") {
+        account::picked(held);
+        let key = strings::key::SESSIONS_AGENT_SIGNING_IN;
+        return Some(strings::format(language, key, &[("name", name)]));
+    }
+    note.get("signed-out")?;
+    account::signed_out(held);
+    Some(strings::text(language, strings::key::SESSIONS_AGENT_SIGNED_OUT).to_owned())
+}
+
+/// The step a note about the conversation is, where it is one.
+fn conversation_noted(note: &Value, held: &mut Held) -> Option<String> {
+    let language = crate::ffi::interface_language();
+    if let Some(name) = text_at(note, "/fetching") {
+        let key = strings::key::SESSIONS_AGENT_FETCHING;
+        return Some(strings::format(language, key, &[("name", name)]));
+    }
+    if note.get("anew").is_some() {
+        return Some(strings::text(language, strings::key::SESSIONS_AGENT_ANEW).to_owned());
+    }
+    if note.get("earlier").is_some() {
         // What follows is the earlier conversation, said again and then gone on with, under
         // a line that says what it is: an agent that takes one up unseen says none of it.
         leave(held);
         held.again = Some(Value::Null);
-        strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned()
-    } else if note.get("fresh").is_some() {
+        return Some(strings::text(language, strings::key::SESSIONS_AGENT_EARLIER).to_owned());
+    }
+    if note.get("fresh").is_some() {
         // What follows is a new conversation, with nothing of this one.
-        return leave(held);
-    } else if let Some(failed) = text_at(note, "/error/text") {
-        failed.to_owned()
-    } else {
-        return;
-    };
-    did(&mut held.log.parts, step_of(&step));
+        leave(held);
+        return None;
+    }
+    text_at(note, "/error/text").map(str::to_owned)
 }
 
 /// A bridge begins, as the session starts and each time it is started again, or ends: its
