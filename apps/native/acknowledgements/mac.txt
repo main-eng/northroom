@@ -6,19 +6,19 @@ https://github.com/main-eng/northroom
 It is built on the work of the people and projects below. Each is named under the
 license it is used under, and the license's text follows the names. Thank you.
 
-640 works: 608 Rust packages and 32 others, under 186 license texts.
+643 works: 611 Rust packages and 32 others, under 186 license texts.
 A package that ships no license file of its own is named under its license's
 standard text, with the authors its manifest names.
 
 Works by license:
-  Apache-2.0                    442
+  Apache-2.0                    444
   MIT                           141
   Unicode-3.0                   25
   BSD-3-Clause                  14
   ISC                           8
   BSD-2-Clause                  6
+  Zlib                          4
   OFL-1.1                       3
-  Zlib                          3
   Apache-2.0 OR MIT             1
   CC-BY-4.0                     1
   CC0-1.0                       1
@@ -186,6 +186,7 @@ Apache License 2.0
   gpui_util 0.1.0                       https://github.com/zed-industries/zed
   half 2.7.1                            https://github.com/VoidStarKat/half-rs
   hash32 0.3.1                          https://github.com/japaric/hash32
+  hashbrown 0.15.5                      https://github.com/rust-lang/hashbrown
   hashbrown 0.16.1                      https://github.com/rust-lang/hashbrown
   hashbrown 0.17.1                      https://github.com/rust-lang/hashbrown
   hayro-ccitt 0.5.0                     https://github.com/LaurenzV/hayro
@@ -206,6 +207,7 @@ Apache License 2.0
   idna_adapter 1.2.2                    https://github.com/hsivonen/idna_adapter
   image 0.25.10                         https://github.com/image-rs/image
   image-webp 0.2.4                      https://github.com/image-rs/image-webp
+  imara-diff 0.2.0                      https://github.com/pascalkuthe/imara-diff
   imgref 1.12.3                         https://github.com/kornelski/imgref
   indexmap 2.14.2                       https://github.com/indexmap-rs/indexmap
   inout 0.1.4                           https://github.com/RustCrypto/utils
@@ -2546,6 +2548,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+zlib License
+
+  foldhash 0.1.5  https://github.com/orlp/foldhash
+  foldhash 0.2.0  https://github.com/orlp/foldhash
+
+--------------------------------------------------------------------------------
+Copyright (c) 2024 Orson Peters
+
+This software is provided 'as-is', without any express or implied warranty. In
+no event will the authors be held liable for any damages arising from the use of
+this software.
+
+Permission is granted to anyone to use this software for any purpose, including
+commercial applications, and to alter it and redistribute it freely, subject to
+the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not claim
+    that you wrote the original software. If you use this software in a product,
+    an acknowledgment in the product documentation would be appreciated but is
+    not required.
+
+2. Altered source versions must be plainly marked as such, and must not be
+    misrepresented as being the original software.
+
+3. This notice may not be removed or altered from any source distribution.
 
 ================================================================================
 Apache License 2.0
@@ -7650,32 +7679,6 @@ the following restrictions:
     misrepresented as being the original software.
 
  3. This notice may not be removed or altered from any source distribution.
-
-================================================================================
-zlib License
-
-  foldhash 0.2.0  https://github.com/orlp/foldhash
-
---------------------------------------------------------------------------------
-Copyright (c) 2024 Orson Peters
-
-This software is provided 'as-is', without any express or implied warranty. In
-no event will the authors be held liable for any damages arising from the use of
-this software.
-
-Permission is granted to anyone to use this software for any purpose, including
-commercial applications, and to alter it and redistribute it freely, subject to
-the following restrictions:
-
-1. The origin of this software must not be misrepresented; you must not claim
-    that you wrote the original software. If you use this software in a product,
-    an acknowledgment in the product documentation would be appreciated but is
-    not required.
-
-2. Altered source versions must be plainly marked as such, and must not be
-    misrepresented as being the original software.
-
-3. This notice may not be removed or altered from any source distribution.
 
 ================================================================================
 

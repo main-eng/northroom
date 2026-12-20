@@ -41,6 +41,11 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 notify = "8.2.2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
+# A change to a file in a conversation's step, compared line by line as git compares it
+# (`sessions::history::bridged::steps`): imara-diff's Histogram (Apache-2.0; hashbrown and memchr
+# under it). The comparison it replaced gave up past 250,000 lines compared and marked a
+# rewritten file's every line changed.
+imara-diff = { version = "0.2.0", default-features = false }
 # Compress's zip archives (`archive`): deflate and the CRC-32 the format needs, its Rust
 # backend (miniz_oxide). Already in the tree through the pictures' PNG reader, at this version.
 flate2 = "1.1.11"

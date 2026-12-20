@@ -22,6 +22,8 @@ const IMAGE_MARGIN: f64 = 6.0;
 const RADIUS: f64 = 6.0;
 /// What a block of code that shows a change to a file says its language is.
 const CHANGE: &str = "diff";
+/// What begins a line of a change that is none of the file's: a hunk's header.
+const HUNK: &str = "@@";
 
 /// The input to layout: the open page as last read.
 pub struct Sheet<'a> {
@@ -223,8 +225,14 @@ fn fill(frame: Frame, radius: f64, token: Token, opacity: f64) -> Mark {
     }
 }
 
-/// The colour of one line of a change to a file: taken out, put in, or as it was.
+/// The colour of one line of a change to a file: taken out, put in, as it was, or a line of
+/// the change's own, as a hunk's header (`@@ -1,4 +1,5 @@`) is and as a conversation writes
+/// unchanged lines it folded (`@@ 120 unchanged lines @@`), which is muted as git and GitHub
+/// colour a hunk's header apart from the file's lines.
 fn change_color(line: &str) -> Token {
+    if line.starts_with(HUNK) {
+        return Token::MutedForeground;
+    }
     match line.as_bytes().first() {
         Some(b'+') => Token::Added,
         Some(b'-') => Token::Destructive,
@@ -1824,6 +1832,19 @@ mod tests {
                 ("-old\n-older\n".to_owned(), Token::Destructive),
                 ("+new\n".to_owned(), Token::Added),
                 (" same".to_owned(), Token::Foreground),
+            ]
+        );
+        // A hunk's header, and the line a conversation folds unchanged lines into, are muted.
+        assert_eq!(
+            colors("```diff\n@@ -1,2 +1,2 @@\n-old\n+new\n@@ 120 unchanged lines @@\n```\n"),
+            [
+                ("@@ -1,2 +1,2 @@\n".to_owned(), Token::MutedForeground),
+                ("-old\n".to_owned(), Token::Destructive),
+                ("+new\n".to_owned(), Token::Added),
+                (
+                    "@@ 120 unchanged lines @@".to_owned(),
+                    Token::MutedForeground
+                ),
             ]
         );
         assert_eq!(

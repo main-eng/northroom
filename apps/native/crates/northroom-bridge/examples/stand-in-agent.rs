@@ -672,9 +672,27 @@ const PLANNED: &str = "# Paint the hall
 The door to the kitchen stays green.";
 
 /// What some words in what was `said` have the stand-in say at length before it answers: a
-/// log read and a table (`render`), a finished change with its pictures (`receipt`), and an
-/// answer longer than a window (`code`).
+/// log read and a table (`render`), a file of 300 lines written again with two lines far apart
+/// changed, as an agent's Write sends the whole file before and after (`rewrite`), a finished
+/// change with its pictures (`receipt`), and an answer longer than a window (`code`).
 fn said_at_length_first(said: &str) {
+    if said.contains("rewrite") {
+        let before: String = (1..=300)
+            .map(|line| format!("Line {line} of the plan: keep the wall at its colour.\n"))
+            .collect();
+        let after = before
+            .replace("Line 120 of the plan: keep", "Line 120 of the plan: paint")
+            .replace(
+                "Line 260 of the plan: keep the wall at its colour.\n",
+                "Line 260 of the plan: keep the wall at its colour.\nLine 260½: and the door.\n",
+            );
+        update(json!({ "sessionUpdate": "tool_call", "toolCallId": "t8",
+            "title": "Write plan.md", "kind": "edit", "status": "completed",
+            "rawInput": { "file_path": "/work/plan.md" },
+            "content": [{ "type": "diff", "path": "/work/plan.md",
+                "oldText": before, "newText": after }] }));
+        words("Changed two lines of plan.md.");
+    }
     if said.contains("render") {
         let log: String = (1..=400)
             .map(|line| {
