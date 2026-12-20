@@ -14,6 +14,7 @@ pub mod blocks;
 pub mod bytes;
 pub mod change;
 pub mod code;
+pub mod colours;
 pub mod devices;
 pub mod host;
 pub mod install;

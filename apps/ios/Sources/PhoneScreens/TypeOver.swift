@@ -211,13 +211,21 @@ struct TextFile: View {
     /// What the computer was last sent, or the file said when it was read.
     @State private var kept: String?
     @State private var typingIn = false
+    /// The text the file's colours are of: what it held when the computer coloured it.
+    @State private var colouredAs: String?
 
     var body: some View {
         Group {
             if !phone.canWrite {
-                if isPage { PageText(text: text, file: item.id) } else { PlainText(text: text) }
+                if isPage {
+                    PageText(text: text, file: item.id)
+                } else {
+                    CodeText(text: text, colours: colours, colouredAs: colouredAs)
+                }
             } else if isPage, !typingIn {
                 PageText(text: text, file: item.id)
+            } else if !isPage {
+                CodeEditor(text: $text, colours: colours, colouredAs: colouredAs)
             } else {
                 TextEditor(text: $text)
                     .font(isPage ? .body : .system(.footnote, design: .monospaced))
@@ -244,6 +252,14 @@ struct TextFile: View {
             guard kept == nil else { return }
             text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             kept = text
+            if !isPage { phone.askColours(of: item.id) }
+        }
+        // Colours of the file as the computer holds it, which is what was last read or saved
+        // here, unless someone else wrote it since.
+        .onChange(of: phone.colouredFiles[item.id]) { _, coloured in
+            guard case .coloured(let units, _) = coloured, let kept, kept.utf16.count == units
+            else { return }
+            colouredAs = kept
         }
         // Written a second after the typing stops, as the computer's own views save.
         .task(id: text) {
@@ -252,6 +268,12 @@ struct TextFile: View {
             if !Task.isCancelled { save() }
         }
         .onDisappear { save() }
+    }
+
+    /// The file's colours, once the computer has sent them.
+    private var colours: CodeColours? {
+        guard case .coloured(_, let colours) = phone.colouredFiles[item.id] else { return nil }
+        return colours
     }
 
     private func save() {

@@ -153,11 +153,14 @@ private struct BlockRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 1)
         case .code, .html:
-            words(.code)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-                .padding(.vertical, 6)
+            WordsField(
+                page: page, file: file, spot: .words(block.id), words: block.words, look: .code,
+                editable: true, colours: block.colours, colouredAs: block.colouredAs
+            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(Ground.pageCode.color, in: RoundedRectangle(cornerRadius: 6))
+            .padding(.vertical, 6)
         case .divider:
             Divider().padding(.vertical, 10)
         case .table:
@@ -263,8 +266,12 @@ private struct TableBlock: View {
         let words: Words
         let look: WordsLook
         let editable: Bool
+        /// A code block's colours, and the source they are of.
+        var colours: CodeColours? = nil
+        var colouredAs: String? = nil
         @Environment(Phone.self) private var phone
         @Environment(\.dynamicTypeSize) private var typeSize
+        @Environment(\.colorScheme) private var scheme
 
         func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -288,11 +295,14 @@ private struct TableBlock: View {
             view.inputAccessoryView = view.inputAccessoryView ?? PageKeys.bar(for: view)
             view.onBackspaceAtStart = { coordinator.backspaceAtStart() }
             view.keys = keys
-            let shown = Shown(words: words, look: look, typeSize: typeSize)
+            let shown = Shown(
+                words: words, look: look, typeSize: typeSize, colours: colours,
+                dark: scheme == .dark)
             if coordinator.shown != shown {
                 let selection = view.selectedRange
                 view.attributedText = Attributed.words(
-                    words, look: look, traits: view.traitCollection)
+                    words, look: look, traits: view.traitCollection,
+                    colours: colours.map { ($0.inked(dark: shown.dark), colouredAs ?? words.text) })
                 coordinator.shown = shown
                 if view.isFirstResponder {
                     view.selectedRange = NSRange(
@@ -329,6 +339,8 @@ private struct TableBlock: View {
             var words: Words
             var look: WordsLook
             var typeSize: DynamicTypeSize
+            var colours: CodeColours?
+            var dark: Bool
         }
 
         final class Coordinator: NSObject, UITextViewDelegate {
@@ -409,7 +421,7 @@ private struct TableBlock: View {
                 guard change.from != change.to || !change.text.isEmpty else { return }
                 field.page.type(at: field.spot, from: change.from, to: change.to, text: change.text)
                 if let words = field.page.words(at: field.spot) {
-                    shown = Shown(words: words, look: field.look, typeSize: field.typeSize)
+                    shown?.words = words
                 }
                 if view.text.isEmpty {
                     view.typingAttributes = Attributed.plain(
@@ -536,11 +548,19 @@ private struct TableBlock: View {
             return attributes
         }
 
-        static func words(_ words: Words, look: WordsLook, traits: UITraitCollection)
-            -> NSAttributedString
-        {
+        /// `words` set in `look`, and a code block's source in its colours: runs, and the source
+        /// they are of.
+        static func words(
+            _ words: Words, look: WordsLook, traits: UITraitCollection,
+            colours: (inked: Inked, of: String)? = nil
+        ) -> NSAttributedString {
             let plain = plain(look: look, traits: traits)
             let text = NSMutableAttributedString(string: words.text, attributes: plain)
+            if let colours, let font = plain[.font] as? UIFont {
+                let spans = colours.inked.spans(over: words.text, colouredAs: colours.of)
+                let bold = Faces.uiFont(size: font.pointSize, weight: 700, mono: look.mono)
+                CodeInk.apply(spans, to: text, fonts: (font, bold), ink: .label)
+            }
             let size = UIFontMetrics(forTextStyle: .body).scaledValue(
                 for: look.size, compatibleWith: traits)
             for mark in words.marks {
@@ -580,6 +600,8 @@ private struct TableBlock: View {
         let words: Words
         let look: WordsLook
         let editable: Bool
+        var colours: CodeColours? = nil
+        var colouredAs: String? = nil
 
         var body: some View {
             Text(words.text)

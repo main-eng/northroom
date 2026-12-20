@@ -5,6 +5,7 @@
 
 use crate::remote::blocks::{Landed, Shown, Step};
 use crate::remote::change::{Field, Why};
+use crate::remote::colours::{Colours, Grounds};
 use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
@@ -228,6 +229,10 @@ pub enum Ask {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<usize>,
         count: usize,
+        /// What the device draws code on: each part's code blocks come in their colours
+        /// (`remote::colours`). Only for a computer whose `can` lists `colours`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grounds: Option<Grounds>,
     },
     /// Send this device a notice, while it is not connected, when a session comes to need the
     /// person or finishes: to `token`, the address its maker gave it, sealed with `key`. With
@@ -270,6 +275,10 @@ pub enum Ask {
         file: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<u64>,
+        /// What the device draws code on: the page's code blocks come in their colours from
+        /// then on (`remote::colours`). Only for a computer whose `can` lists `colours`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grounds: Option<Grounds>,
     },
     /// Batch `batch` of the steps typed in the page `file`, numbered by the device from 1.
     /// Answered with `blocks`.
@@ -285,6 +294,11 @@ pub enum Ask {
     /// read with `read` and written with `write`, as View ▸ Show Source does on the computer.
     /// Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`.
     Source { file: String },
+    /// `file`, a source file the device shows as its text, in its colours on `grounds`, what the
+    /// device draws it on in its light and dark looks (`remote::colours`). Answered with
+    /// `colours`, or `no-colours` for a kind the computer colours no text of. Only for a
+    /// computer whose `can` lists `colours`.
+    Colours { file: String, grounds: Grounds },
 }
 
 /// How a device answers what a session's agent asks (`answer`): one choice, or an answer to
@@ -358,7 +372,7 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "source", "compose",
+    "live", "resolve", "answer", "blocks", "source", "colours", "compose",
 ];
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
@@ -753,7 +767,7 @@ pub enum Tell {
         conversation: String,
         from: usize,
         total: usize,
-        parts: Vec<Part>,
+        parts: Vec<SentPart>,
     },
     /// `session` has no history that can be read: it runs no agent, its agent keeps none
     /// known here, or nothing has been said yet. With `agent`, the log of an agent it started
@@ -834,6 +848,35 @@ pub enum Tell {
     /// `file` has no source to show apart from its view: it is shown as its text anyway, or is
     /// not text.
     NoSource { file: String },
+    /// `file`'s text in its colours, as it was `units` UTF-16 units long when it was read: a
+    /// device whose copy is another length lets them go.
+    Colours {
+        file: String,
+        units: u64,
+        #[serde(flatten)]
+        colours: Box<Colours>,
+    },
+    /// `file` is no text the computer colours: a kind with no grammar, too long, or not text.
+    NoColours { file: String },
+}
+
+/// A part of what was said as a device is sent it, with its code blocks in their colours when
+/// the device said what it draws code on (`remote::colours::of_said`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SentPart {
+    #[serde(flatten)]
+    pub part: Part,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub code: Vec<crate::remote::colours::Said>,
+}
+
+impl From<Part> for SentPart {
+    fn from(part: Part) -> Self {
+        Self {
+            part,
+            code: Vec::new(),
+        }
+    }
 }
 
 impl Tell {

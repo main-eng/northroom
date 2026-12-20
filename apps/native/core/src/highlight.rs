@@ -153,6 +153,22 @@ pub fn language(name: &str) -> Option<&'static str> {
         .find(|language| *language == name)
 }
 
+/// The first word of what a code block's fence names (`rust,ignore`, `ts twoslash`), which says
+/// its language: the same on every system and for every device a page or a conversation is
+/// shown on.
+pub fn fence_word(named: &str) -> &str {
+    named
+        .trim()
+        .split([' ', '\t', ',', '{'])
+        .next()
+        .unwrap_or_default()
+}
+
+/// The grammar for a code block whose fence names `named`, by its first word (`fence_word`).
+pub fn fence_language(named: &str) -> Option<&'static str> {
+    language(fence_word(named))
+}
+
 /// Which of the two themes colours: GitHub's dark one, or its light one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Look {

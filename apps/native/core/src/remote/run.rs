@@ -467,6 +467,14 @@ impl Desk for AppDesk {
         Stamp::of(&path)
     }
 
+    fn colours(
+        &self,
+        file: &str,
+        grounds: &crate::remote::colours::Grounds,
+    ) -> Option<(u64, crate::remote::colours::Colours)> {
+        crate::remote::colours::of_path(&path_of(file)?, grounds)
+    }
+
     fn page_path(&self, file: &str) -> Option<PathBuf> {
         let path = changeable_path(file)?;
         let name = path.file_name()?.to_string_lossy();

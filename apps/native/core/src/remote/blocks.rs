@@ -16,6 +16,7 @@
 use crate::page::edit::{Caret, History, Kind, Landing};
 use crate::page::inline::{self, Mark};
 use crate::page::{BlockKind, Page};
+use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::Key;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -69,11 +70,15 @@ pub enum ShownKind {
         #[serde(flatten)]
         words: Words,
     },
-    /// Source, shown and typed as it is written.
+    /// Source, shown and typed as it is written, in its colours when its fence names a
+    /// language the core colours and the device said what it draws code on
+    /// (`remote::colours`).
     Code {
         #[serde(skip_serializing_if = "Option::is_none")]
         language: Option<String>,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        colours: Option<Colours>,
     },
     Html {
         text: String,
@@ -415,6 +420,7 @@ impl Shown {
             BlockKind::Code { language, text } => ShownKind::Code {
                 language: language.clone(),
                 text: text.clone(),
+                colours: None,
             },
             BlockKind::Html { text } => ShownKind::Html { text: text.clone() },
             BlockKind::Divider => ShownKind::Divider,
@@ -586,6 +592,8 @@ struct Open {
     /// The last batch made, so a batch sent again after the link came back is not made twice.
     batch: u64,
     history: History,
+    /// What the device draws code on, to send its blocks' colours for; `None` sends none.
+    grounds: Option<Grounds>,
 }
 
 /// Why a page could not be read.
@@ -637,6 +645,15 @@ fn read_page(name: &str, text: &str) -> Page {
 }
 
 impl Open {
+    /// Every block as the device draws it, its code in its colours on the device's grounds.
+    fn shown(&self) -> Vec<Shown> {
+        let mut blocks = shown(&self.page);
+        if let Some(grounds) = &self.grounds {
+            colours::colour_blocks(&mut blocks, grounds, &mut Budget::default());
+        }
+        blocks
+    }
+
     fn read(file: &str, files: &dyn PageFiles) -> Result<Self, Unread> {
         let path = files.page_path(file).ok_or(Unread::NoPage)?;
         let base = read_text(&path)?;
@@ -653,6 +670,7 @@ impl Open {
             revision: 1,
             batch: 0,
             history: History::default(),
+            grounds: None,
         })
     }
 
@@ -724,7 +742,7 @@ impl Open {
             revision: self.revision,
             title: self.page.title.clone(),
             titled: self.page.states_title,
-            blocks: changed.then(|| shown(&self.page)),
+            blocks: changed.then(|| self.shown()),
             landing,
             undo: self.history.can_undo(),
             redo: self.history.can_redo(),
@@ -742,16 +760,20 @@ pub struct Pages {
 impl Pages {
     /// The page `file` as `device` is sent it: opened when it is not open yet, else brought up
     /// to its file. With `known`, the revision the device has, the blocks are left out when the
-    /// page is as it was then.
+    /// page is as it was then. With `grounds`, what the device draws code on, its code blocks
+    /// come in their colours, from then on; grounds it did not say before send every block.
     pub fn look(
         &mut self,
         device: Key,
         file: &str,
         known: Option<u64>,
+        grounds: Option<Grounds>,
         files: &dyn PageFiles,
     ) -> Result<Sent, Unread> {
         let open = self.opened(device, file, files)?;
         open.follow();
+        let known = known.filter(|_| open.grounds == grounds);
+        open.grounds = grounds;
         Ok(open.sent(known, None))
     }
 

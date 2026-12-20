@@ -866,6 +866,88 @@ final class NativeViewsTests: XCTestCase {
     }
 }
 
+/// Code in its colours, as the computer colours it. Needs what `ChangeTests` needs, with
+/// `Documents/Code notes.md` (code blocks) beside the sample files. With
+/// `TEST_RUNNER_NR_STAND_IN=1` and a Northroom whose `claude` is the stand-in agent, it also asks
+/// for the stand-in's answer of code.
+final class ColoursChartsModelsTests: XCTestCase {
+    @MainActor
+    func testCodeChartsAndModelsAreDrawnAsOnTheComputer() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link)
+        else { throw XCTSkip("no pairing link given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-agent", "claude", "-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        app.buttons["Files"].tap()
+
+        show(["Code", "inventory.rs"], in: app)
+        XCTAssertTrue(app.textViews["text"].waitForExistence(timeout: 20), "the source shows")
+        sleep(3)
+        keep("code-file")
+        back(2, in: app)
+
+        show(["Documents", "Code notes"], in: app)
+        let code = app.textViews.containing(NSPredicate(format: "value CONTAINS 'roast_seconds'"))
+        XCTAssertTrue(code.firstMatch.waitForExistence(timeout: 20), "the page's code shows")
+        sleep(3)
+        keep("code-page")
+        back(2, in: app)
+
+        if given["NR_STAND_IN"] == "1" { codeSaid(app) }
+    }
+
+
+    /// The stand-in agent's answer of code, in a conversation.
+    @MainActor
+    private func codeSaid(_ app: XCUIApplication) {
+        app.buttons["Inbox"].tap()
+        let compose = app.buttons["Compose"]
+        XCTAssertTrue(compose.waitForExistence(timeout: 10))
+        compose.tap()
+        let field = app.descendants(matching: .any)["Message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        field.tap()
+        app.typeText("Show me some code")
+        app.buttons["Send"].tap()
+        let code = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'part_12'"))
+            .firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 40), "the answer's code shows")
+        sleep(3)
+        keep("code-conversation")
+    }
+
+    /// Opens the file the names lead to.
+    @MainActor
+    private func show(_ names: [String], in app: XCUIApplication) {
+        for name in names {
+            let row = app.cells.staticTexts[name]
+            XCTAssertTrue(row.waitForExistence(timeout: 15), "\(name) is listed")
+            row.tap()
+        }
+    }
+
+    @MainActor
+    private func back(_ times: Int, in app: XCUIApplication) {
+        for _ in 0..<times {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            sleep(1)
+        }
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
 /// Each sample file as the phone draws it, for `scripts/compare-drawings.sh`, which lays them
 /// beside the computer's: a picture of each, named by the file's place in the list, and a
 /// failure for each file the phone shows no view for. Needs what `ChangeTests` needs, and as

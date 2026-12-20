@@ -177,7 +177,7 @@ struct PartView: View {
         switch part.part {
         case "you": Bubble(text: part.text ?? "", mine: true)
         case "said":
-            Said(text: part.text ?? "")
+            Said(text: part.text ?? "", code: part.code ?? [])
             ReplyFiles(text: part.text ?? "", session: session)
         case "did":
             Steps(steps: part.steps ?? []).padding(.horizontal, 8)
@@ -278,9 +278,11 @@ private func titled(_ agent: Sub) -> String {
     [agent.title, agent.about].first { !$0.isEmpty } ?? "Agent"
 }
 
-/// What an agent said: its Markdown as a page in a bubble on the left.
+/// What an agent said: its Markdown as a page in a bubble on the left, its code blocks in the
+/// colours the computer sent with it.
 private struct Said: View {
     let text: String
+    let code: [SaidCode]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -288,6 +290,11 @@ private struct Said: View {
                 _, block in block.view
             }
         }
+        .environment(\.codeGround, .saidCode)
+        .environment(
+            \.saidCode,
+            Dictionary(code.map { ($0.text, $0.colours) }, uniquingKeysWith: { first, _ in first })
+        )
         .textSelection(.enabled)
         .padding(.horizontal, 16).padding(.vertical, 14)
         .background(.bubble, in: .bubble)

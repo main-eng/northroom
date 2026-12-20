@@ -303,7 +303,7 @@ fn code_runs(
     colours: Option<Palette>,
     font: Font,
 ) -> (Vec<Run>, bool) {
-    let named = language.and_then(|named| named.split([' ', '\t', ',', '{']).next());
+    let named = language.map(highlight::fence_word);
     if named == Some(CHANGE) {
         return (change_runs(source, font), false);
     }

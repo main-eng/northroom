@@ -17,7 +17,7 @@ extension Phone {
         if let page = typedPages[file] { return page }
         let page = PageModel(file: file)
         typedPages[file] = page
-        send(.blocks(file: file))
+        send(.blocks(file: file, grounds: pageGrounds))
         return page
     }
 
@@ -50,7 +50,7 @@ extension Phone {
         guard let page = typedPages[file], let revision = page.revision,
             page.unanswered().isEmpty, !page.hasBatch(paused: true)
         else { return }
-        send(.blocks(file: file, revision: revision))
+        send(.blocks(file: file, revision: revision, grounds: pageGrounds))
     }
 
     /// The page `file` left the screen: what was typed goes, and the computer lets it go.
@@ -74,7 +74,7 @@ extension Phone {
             }
             sendBatches(of: file, paused: true)
             // All of it: a computer that started again has the page anew, with new names.
-            send(.blocks(file: file))
+            send(.blocks(file: file, grounds: pageGrounds))
         }
     }
 }

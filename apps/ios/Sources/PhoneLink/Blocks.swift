@@ -59,6 +59,12 @@ public struct Block: Decodable, Equatable, Identifiable, Sendable {
     /// A table's rows of cells, the first row its headings.
     public var rows: [[Words]]?
     public var caption: String?
+    /// A code block's source in its colours, when its fence names a language the computer
+    /// colours and this device said what it draws code on.
+    public var colours: CodeColours?
+    /// The source the colours are of, as the computer sent it: what is typed here since keeps
+    /// the colours either side of it (`Inked.spans(over:colouredAs:)`).
+    public var colouredAs: String?
 
     public init(
         id: String, kind: Kind, level: Int? = nil, indent: Int? = nil, number: Int? = nil,
@@ -262,9 +268,15 @@ extension PageBlocks {
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data),
             let revision = wire.revision
         else { return nil }
+        // A block's colours are of its source as it came.
+        let blocks = wire.blocks?.map { block in
+            var block = block
+            if block.colours != nil { block.colouredAs = block.text ?? "" }
+            return block
+        }
         self.init(
             revision: revision, title: wire.title ?? "", titled: wire.titled ?? false,
-            blocks: wire.blocks, batch: wire.batch, landing: wire.landing, undo: wire.undo ?? false,
+            blocks: blocks, batch: wire.batch, landing: wire.landing, undo: wire.undo ?? false,
             redo: wire.redo ?? false)
     }
 }

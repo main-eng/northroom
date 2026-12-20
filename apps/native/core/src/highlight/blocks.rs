@@ -71,6 +71,21 @@ pub fn coloured(text: &str, language: &'static str, look: Look) -> Coloured {
     }
 }
 
+/// The colours of the block `text` in `language` and `look`, made now on this thread when they
+/// are not kept, and kept for whoever asks next: for a paired device, which is sent a page's or
+/// a conversation's blocks with their colours in one answer (`remote::colours`). `None` when it
+/// stays plain.
+pub fn now(text: &str, language: &'static str, look: Look) -> Option<Arc<Vec<Run>>> {
+    if let Some(found) = BLOCKS.relock().found(look, language, text) {
+        return found;
+    }
+    let runs = colour(text, language, look).map(Arc::new);
+    BLOCKS
+        .relock()
+        .keep((look, language, Arc::from(text)), runs.clone());
+    runs
+}
+
 /// Waits on every block asked for to be coloured: for a check, or a timing, that lays out again
 /// once colours are made.
 pub fn settle() {

@@ -293,6 +293,7 @@ extension Phone {
                 }
                 saves[file] = .saved
                 saving[file] = nil
+                saved(colouredFile: file)
             }
         case .kept(let file, let stamp):
             stamps[file] = stamp

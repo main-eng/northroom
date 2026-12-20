@@ -57,8 +57,10 @@ public enum Ask: Equatable, Sendable {
     case notify(token: String?, sandbox: Bool, key: String?)
     /// Asks what was said in `session`: up to `count` parts from part `from` on, else the ones
     /// just before part `before`, else the newest. Only of a computer whose `can` lists
-    /// `history`.
-    case history(session: String, before: Int? = nil, from: Int? = nil, count: Int)
+    /// `history`. With `grounds`, what this device draws code on, what the agent said comes with
+    /// its code blocks in their colours: only of a computer whose `can` lists `colours`.
+    case history(
+        session: String, before: Int? = nil, from: Int? = nil, count: Int, grounds: Grounds? = nil)
     /// Runs the HTML file `file` as a live page whose web view is on this device. Only of a
     /// computer whose `can` lists `live`.
     case live(file: String)
@@ -70,8 +72,10 @@ public enum Ask: Equatable, Sendable {
     case closeLive(live: String)
     /// Asks for the page (Markdown) `file` as blocks to type in where they are laid out; with
     /// `revision`, the revision this device has, so the blocks come only when they changed.
-    /// Only of a computer whose `can` lists `blocks`.
-    case blocks(file: String, revision: Int? = nil)
+    /// Only of a computer whose `can` lists `blocks`. With `grounds`, what this device draws code
+    /// on, the page's code blocks come in their colours: only of a computer whose `can` lists
+    /// `colours`.
+    case blocks(file: String, revision: Int? = nil, grounds: Grounds? = nil)
     /// Sends batch `batch` of the steps typed in the page `file`, numbered here from 1.
     case editBlocks(file: String, batch: Int, steps: [BlockStep])
     /// Says this device left the page `file`.
@@ -79,6 +83,9 @@ public enum Ask: Equatable, Sendable {
     /// Asks whether `file` is text with a view of its own, to show as its source. Only of a
     /// computer whose `can` lists `source`.
     case source(file: String)
+    /// Asks for `file`, a source file shown as its text, in its colours on `grounds`. Only of a
+    /// computer whose `can` lists `colours`.
+    case colours(file: String, grounds: Grounds)
 
     /// The message as the JSON the computer reads.
     public func encoded() -> Data {
@@ -166,10 +173,11 @@ public enum Ask: Equatable, Sendable {
             notify["token"] = token
             notify["key"] = key
             fields = notify
-        case .history(let session, let before, let from, let count):
+        case .history(let session, let before, let from, let count, let grounds):
             var history: [String: Any] = ["type": "history", "session": session, "count": count]
             history["before"] = before
             history["from"] = from
+            history["grounds"] = grounds?.fields
             fields = history
         case .live(let file): fields = ["type": "live", "file": file]
         case .fetch(let live, let request, let url, let range):
@@ -179,9 +187,10 @@ public enum Ask: Equatable, Sendable {
         case .fetchMore(let live, let request, let from):
             fields = ["type": "fetch-more", "live": live, "request": request, "from": from]
         case .closeLive(let live): fields = ["type": "close-live", "live": live]
-        case .blocks(let file, let revision):
+        case .blocks(let file, let revision, let grounds):
             var blocks: [String: Any] = ["type": "blocks", "file": file]
             blocks["revision"] = revision
+            blocks["grounds"] = grounds?.fields
             fields = blocks
         case .editBlocks(let file, let batch, let steps):
             fields = [
@@ -189,6 +198,8 @@ public enum Ask: Equatable, Sendable {
             ]
         case .closeBlocks(let file): fields = ["type": "close-blocks", "file": file]
         case .source(let file): fields = ["type": "source", "file": file]
+        case .colours(let file, let grounds):
+            fields = ["type": "colours", "file": file, "grounds": grounds.fields]
         }
         // Strings and whole numbers always encode.
         return (try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])) ?? Data()
@@ -615,12 +626,19 @@ public struct Part: Decodable, Equatable, Sendable {
     public var text: String?
     public var steps: [String]?
     public var agents: [Sub]?
+    /// What the agent said's code blocks in their colours, each by its source, when this device
+    /// said what it draws code on.
+    public var code: [SaidCode]?
 
-    public init(part: String, text: String? = nil, steps: [String]? = nil, agents: [Sub]? = nil) {
+    public init(
+        part: String, text: String? = nil, steps: [String]? = nil, agents: [Sub]? = nil,
+        code: [SaidCode]? = nil
+    ) {
         self.part = part
         self.text = text
         self.steps = steps
         self.agents = agents
+        self.code = code
     }
 }
 
@@ -769,6 +787,16 @@ public enum Tell: Equatable, Sendable {
     case source(file: String, Stamp)
     /// `file` has no source to show apart from its view.
     case noSource(file: String)
+    /// `file`'s text in its colours, as it was `units` UTF-16 units long when it was read.
+    case colours(file: String, units: Int, CodeColours)
+    /// `file` is no text the computer colours.
+    case noColours(file: String)
+
+    /// A message's type alone, to read one whose fields are read apart.
+    private struct Kind: Decodable {
+        var type: String
+    }
+
 
     private struct Wire: Decodable {
         var type: String
@@ -818,6 +846,17 @@ public enum Tell: Equatable, Sendable {
 
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
     public init?(_ data: Data) {
+        let kind = (try? JSONDecoder().decode(Kind.self, from: data))?.type
+        // A file's colours name `light` and `dark` as runs, where a look names them as a skin.
+        if kind == "colours" {
+            guard let coloured = try? JSONDecoder().decode(ColoursWire.self, from: data) else {
+                return nil
+            }
+            self = .colours(
+                file: coloured.file, units: coloured.units,
+                CodeColours(light: coloured.light, dark: coloured.dark))
+            return
+        }
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data) else { return nil }
         switch (wire.type, wire.session, wire.screen) {
         case ("welcome", _, _): self = .welcome(host: wire.host ?? "", can: wire.can ?? [])
@@ -902,6 +941,9 @@ public enum Tell: Equatable, Sendable {
         case ("no-source", _, _):
             guard let file = wire.file else { return nil }
             self = .noSource(file: file)
+        case ("no-colours", _, _):
+            guard let file = wire.file else { return nil }
+            self = .noColours(file: file)
         default:
             guard let change = Tell.change(wire) else { return nil }
             self = change

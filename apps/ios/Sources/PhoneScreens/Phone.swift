@@ -167,6 +167,8 @@ public final class Phone {
     public internal(set) var sources: [String: Stamp] = [:]
     /// The pages (Markdown) typed in as they are laid out, by file.
     public internal(set) var typedPages: [String: PageModel] = [:]
+    /// Each source file open here in its colours, once the computer has said (`Colours`).
+    public internal(set) var colouredFiles: [String: ColouredFile] = [:]
     /// The wait for typing to pause in each page, after which what was typed goes.
     @ObservationIgnored var pagePauses: [String: Task<Void, Never>] = [:]
 
@@ -470,7 +472,7 @@ public final class Phone {
             } else if conversations[session] != nil {
                 // The session is in another conversation now: its newest parts are asked for.
                 conversations[session] = nil
-                send(.history(session: session, count: Phone.historyParts))
+                send(.history(session: session, count: Phone.historyParts, grounds: saidGrounds))
             } else {
                 conversations[session] = Conversation(
                     conversation: conversation, from: from, total: total, parts: parts)
@@ -488,6 +490,9 @@ public final class Phone {
             sources[file] = stamp
             stamps[file] = stamp
         case .noSource(let file): sources[file] = nil
+        case .colours(let file, let units, let colours):
+            colouredFiles[file] = .coloured(units: units, colours)
+        case .noColours(let file): colouredFiles[file] = .plain
         default: takeChange(tell)
         }
     }
@@ -503,9 +508,12 @@ public final class Phone {
         guard readsHistory else { return }
         if let known = conversations[session], !known.parts.isEmpty {
             try? await link?.ask(
-                .history(session: session, from: known.end - 1, count: Phone.historyParts))
+                .history(
+                    session: session, from: known.end - 1, count: Phone.historyParts,
+                    grounds: saidGrounds))
         } else {
-            try? await link?.ask(.history(session: session, count: Phone.historyParts))
+            try? await link?.ask(
+                .history(session: session, count: Phone.historyParts, grounds: saidGrounds))
         }
     }
 
@@ -513,7 +521,9 @@ public final class Phone {
     public func readEarlier(of session: String) async {
         guard let known = conversations[session], known.from > 0 else { return }
         try? await link?.ask(
-            .history(session: session, before: known.from, count: Phone.historyParts))
+            .history(
+                session: session, before: known.from, count: Phone.historyParts,
+                grounds: saidGrounds))
     }
 
     /// Asks again whether `session` has a history, as its screen opens: one with none when it
@@ -877,7 +887,8 @@ public final class Phone {
                 session.activity == .needsYou || session.activity == .finished
             else { continue }
             if session.activity == .finished && readsHistory {
-                send(.history(session: session.id, count: 4))
+                // Its parts join the conversation's, so they come as the conversation asks.
+                send(.history(session: session.id, count: 4, grounds: saidGrounds))
             }
             note(
                 .session(
@@ -1163,6 +1174,7 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
 
     /// Lets go of the file `id` and this device's copy of it.
     public func discard(_ id: String) {
+        colouredFiles[id] = nil
         try? arriving.removeValue(forKey: id)?.handle.close()
         if case .ready(let url) = fetches.removeValue(forKey: id) {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

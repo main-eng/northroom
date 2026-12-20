@@ -119,7 +119,10 @@ PNG using `xcrun simctl addmedia`. This test sends the first image to the scratc
 touches the document's page, as shares of the screen. `NativeViewsTests` needs the same: it
 types in `Documents/Launch plan.md` as it is laid out and takes three steps back, shows a table of
 delimited text and an SVG as their source, changes a cell three times and takes the three back,
-and shows a terminal's colours.
+and shows a terminal's colours. `ColoursChartsModelsTests` needs the same, with
+`Documents/Code notes.md`, a page with code blocks, beside the sample files: it shows a source
+file, a page's code and, with `TEST_RUNNER_NR_STAND_IN=1`, the stand-in's code in a conversation
+in their colours.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

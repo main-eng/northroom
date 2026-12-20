@@ -90,6 +90,7 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"edit-blocks","file":"<id>","batch":4,"steps":[…]}` | Batch `batch` of the steps typed in the page, numbered by the device from 1. Answered with `blocks`. |
 | `{"type":"close-blocks","file":"<id>"}` | The page left the screen. |
 | `{"type":"source","file":"<id>"}` | Ask whether a file is text with a view of its own, to show as its source (see Changing a file). Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`. |
+| `{"type":"colours","file":"<id>","grounds":{"light":"#ffffff","dark":"#000000"}}` | Ask for a source file shown as its text in its colours, moved to read on these grounds (see Code in its colours). Answered with `colours` or `no-colours`. Only for a computer whose `can` lists `colours`, which also takes `grounds` on `blocks` and `history`. |
 
 A device that is not paired may send only `pair`. Anything else, or a message that can't be
 read, is answered with `refused` and the link closes.
@@ -133,6 +134,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"no-blocks","file":"<id>"}`                                                                                                        | The file is no page of the drive that may be typed in, or could not be read as one.                                                                                                                                                                                                                                                                    |
 | `{"type":"source","file":"<id>","size":1204,"changed":1766188800000}`                                                                       | The file is text with a view of its own, shown as its source on the device as on the computer; it is this size, written then, for the `was` of a `write`.                                                                                                                                                                                              |
 | `{"type":"no-source","file":"<id>"}`                                                                                                        | The file has no source to show apart from its view: it is shown as its text anyway, or is not text.                                                                                                                                                                                                                                                    |
+| `{"type":"colours","file":"<id>","units":812,"light":{…},"dark":{…}}` | The file's text in its colours, as it was `units` UTF-16 units long when it was read (see Code in its colours). |
+| `{"type":"no-colours","file":"<id>"}` | The file is no text the computer colours: a kind with no grammar, too long, or not text. |
 
 A session:
 
@@ -427,6 +430,36 @@ ends and comes back finds them; one more lets the one used longest ago go. A com
 before sends no `blocks` in `can`, and a device reads the page with `read` and writes it with
 `write`, as it did.
 
+## Code in its colours
+
+A computer whose `can` lists `colours` colours code for a device as it colours its own views:
+a source file the device shows as its text (`colours`), each code block of a page (`blocks`)
+and each code block of what an agent said (`history`). A device says the grounds it draws code
+on in its light and dark looks, `#rrggbb`, and the computer moves each colour by its lightness
+until it reads there at 4.5:1, as it does for its own grounds; both looks come in one answer.
+A device holds no grammar: the computer's languages and themes are its own.
+
+```json
+{ "light": { "inks": ["#cf222e", "#1f2328"], "runs": [[2, 0, 1], [7, 1]] },
+  "dark":  { "inks": ["#ff7b72", "#e6edf3"], "runs": [[2, 0, 1], [7, 1]] } }
+```
+
+- Each look's `runs` cover the whole text end to end, each `[length, ink]` or
+  `[length, ink, style]`: its length in UTF-16 units of the text as the device holds it (a line
+  break of `\r\n` is two), its colour by its place in `inks`, and its style, bold (1),
+  underlined (2) and struck through (4) added together. The computer draws code in no slant.
+- `colours` answers a file with the runs and `units`, how long its text was when read: a device
+  whose copy is another length lets them go. A device that typed since keeps each run's colour
+  on either side of what it typed, and asks again once the file is written.
+- `blocks` with `grounds` gives each `code` block whose fence names a language the computer
+  colours `"colours"`, the same object, over its `text`.
+- `history` with `grounds` gives a `said` part `code`: each of its code blocks the computer
+  colours, by the block's `text`, with the runs beside it.
+
+  ```json
+  { "part": "said", "text": "…", "code": [{ "text": "fn a() {}", "light": {…}, "dark": {…} }] }
+  ```
+
 ## What was said in a session
 
 A terminal fitted to a phone is hard to read. Where a session's agent keeps a history of its
@@ -645,6 +678,9 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - Claude Code's history is looked for under `~/.claude`; one kept elsewhere
   (`CLAUDE_CONFIG_DIR`) is not found, and its session shows as a terminal.
 - A file is read whole, a piece at a time; there is no reading of part of a film as it plays.
+- One answer colours at most 64K UTF-16 units of code blocks (a page's, or the parts sent
+  together); the blocks past them are plain. Colours made for grounds a device no longer draws
+  on stay until it asks again.
 - A page's batch on its way when the computer's Northroom starts again names blocks the new
   one never gave: it does nothing, and the device takes the page as it is, without that typing.
 - A live page's web view on a phone can't switch WebRTC off as the computer's can, so the

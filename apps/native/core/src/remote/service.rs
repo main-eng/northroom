@@ -5,13 +5,15 @@
 use crate::deck::Origin;
 use crate::remote::blocks::{PageFiles, Sent, Unread};
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
+use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
 use crate::remote::live::{Fetch, Live};
 use crate::remote::notice::{Notice, Taker, Told};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
 use crate::remote::protocol::{
-    parse_ask, parse_key, Ask, Given, Listing, Piece, Pressed, Refusal, Session, Stamp, Tell, Wrote,
+    parse_ask, parse_key, Ask, Given, Listing, Piece, Pressed, Refusal, SentPart, Session, Stamp,
+    Tell, Wrote,
 };
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row, ROWS_MOST};
@@ -153,7 +155,14 @@ pub trait Desk {
     fn source(&self, _file: &str) -> Option<Stamp> {
         None
     }
+    /// The source file `file` in its colours on `grounds`, and how many UTF-16 units it was
+    /// when read (`remote::colours::of_path`); `None` for a file the computer colours no text
+    /// of.
+    fn colours(&self, _file: &str, _grounds: &Grounds) -> Option<(u64, Colours)> {
+        None
+    }
 }
+
 
 /// The pages of a desk, as a device types in them (`remote::blocks`).
 struct DeskPages<'a>(&'a dyn Desk);
@@ -475,9 +484,15 @@ fn field_value(text: Option<String>, checked: Option<bool>) -> Option<crate::pdf
     }
 }
 
-/// What was said in `session`, or that it has no history to read. The log of an agent its
-/// agent started is kept no more (ADR-0026): asked for by a phone that opened one, it has none.
-fn history(session: String, agent: Option<String>, window: Which, desk: &dyn Desk) -> Tell {
+/// What was said in `session`, or that it has no history to read, its code blocks in their
+/// colours on `grounds` when the device said them. The log of an agent its agent started is
+/// kept no more (ADR-0026): asked for by a phone that opened one, it has none.
+fn history(
+    session: String,
+    (agent, grounds): (Option<String>, Option<Grounds>),
+    window: Which,
+    desk: &dyn Desk,
+) -> Tell {
     if agent.is_some() {
         return Tell::NoHistory { session, agent };
     }
@@ -492,12 +507,47 @@ fn history(session: String, agent: Option<String>, window: Which, desk: &dyn Des
             conversation,
             from,
             total,
-            parts,
+            parts: told(parts, grounds.as_ref()),
         },
         None => Tell::NoHistory {
             session,
             agent: None,
         },
+    }
+}
+
+/// `parts` as a device is sent them: what the agent said with its code blocks in their colours
+/// on `grounds`, the newest parts first while the answer's budget lasts, since they are the ones
+/// on screen.
+fn told(parts: Vec<Part>, grounds: Option<&Grounds>) -> Vec<SentPart> {
+    let Some(grounds) = grounds else {
+        return parts.into_iter().map(SentPart::from).collect();
+    };
+    let mut budget = Budget::default();
+    let mut told: Vec<SentPart> = parts
+        .into_iter()
+        .rev()
+        .map(|part| {
+            let code = match &part {
+                Part::Said { text } => colours::of_said(text, grounds, &mut budget),
+                _ => Vec::new(),
+            };
+            SentPart { part, code }
+        })
+        .collect();
+    told.reverse();
+    told
+}
+
+/// The source file `file` in its colours, or that it has none.
+fn coloured(file: String, grounds: &Grounds, desk: &dyn Desk) -> Tell {
+    match desk.colours(&file, grounds) {
+        Some((units, colours)) => Tell::Colours {
+            file,
+            units,
+            colours: Box::new(colours),
+        },
+        None => Tell::NoColours { file },
     }
 }
 
@@ -940,14 +990,17 @@ impl Service {
                 before,
                 from,
                 count,
+                grounds,
             } => {
                 let window = Which {
                     before,
                     from,
                     count,
                 };
-                vec![Out::Tell(link, history(session, agent, window, desk))]
+                let told = history(session, (agent, grounds), window, desk);
+                vec![Out::Tell(link, told)]
             }
+            Ask::Colours { file, grounds } => vec![Out::Tell(link, coloured(file, &grounds, desk))],
             Ask::End { session } => {
                 desk.end(&session);
                 // The list without it is sent now, not at the next look for changes.
@@ -1009,8 +1062,12 @@ impl Service {
         };
         let files = DeskPages(desk);
         let (file, read, batch) = match ask {
-            Ask::Blocks { file, revision } => {
-                let read = self.pages.look(device, &file, revision, &files);
+            Ask::Blocks {
+                file,
+                revision,
+                grounds,
+            } => {
+                let read = self.pages.look(device, &file, revision, grounds, &files);
                 (file, read, None)
             }
             Ask::EditBlocks { file, batch, steps } => {

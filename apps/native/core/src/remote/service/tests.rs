@@ -1076,7 +1076,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","compose"]}"#)
     );
 }
 
@@ -1265,7 +1265,7 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
                 conversation: "c1".to_owned(),
                 from,
                 total: 3,
-                parts: parts.to_vec(),
+                parts: parts.iter().cloned().map(SentPart::from).collect(),
             },
         )]
     };
@@ -1309,6 +1309,53 @@ fn a_session_s_history_is_told_a_window_at_a_time_and_a_session_with_none_says_s
             r#"{"type":"history","session":"one","conversation":"c1","from":1,"total":3,"#,
             r#""parts":[{"part":"did","steps":["Read money.db"]},{"part":"said","text":"Sorted 41."}]}"#
         )
+    );
+}
+
+#[test]
+fn what_an_agent_said_comes_with_its_code_in_colours_when_the_device_says_its_grounds() {
+    let parts = vec![
+        Part::Said {
+            text: "Old:\n\n```rust\nfn old() {}\n```\n".to_owned(),
+        },
+        Part::Did {
+            steps: vec!["Edit main.rs".to_owned()],
+        },
+        Part::Said {
+            text: "New:\n\n```ts\nlet b = 1;\n```\n".to_owned(),
+        },
+    ];
+    let plain = told(parts.clone(), None);
+    assert!(plain.iter().all(|part| part.code.is_empty()));
+    let grounds = Grounds {
+        light: "#ffffff".to_owned(),
+        dark: "#1c1c1e".to_owned(),
+    };
+    let coloured = told(parts, Some(&grounds));
+    let codes: Vec<Vec<&str>> = coloured
+        .iter()
+        .map(|part| part.code.iter().map(|code| code.text.as_str()).collect())
+        .collect();
+    assert_eq!(codes, [vec!["fn old() {}"], vec![], vec!["let b = 1;"]]);
+    let json = serde_json::to_value(&coloured[2]).unwrap();
+    assert_eq!(json["part"], "said");
+    assert_eq!(json["code"][0]["text"], "let b = 1;");
+    assert!(json["code"][0]["dark"]["runs"].is_array());
+}
+
+#[test]
+fn a_file_s_colours_are_asked_for_and_a_desk_without_them_says_so() {
+    let mut fixture = fixture(&[("one", Activity::Idle)]);
+    fixture.paired(1);
+    let grounds = r##""grounds":{"light":"#ffffff","dark":"#000000"}"##;
+    assert_eq!(
+        fixture.ask(1, &format!(r#"{{"type":"colours","file":"f1",{grounds}}}"#)),
+        [Out::Tell(
+            1,
+            Tell::NoColours {
+                file: "f1".to_owned()
+            }
+        )]
     );
 }
 

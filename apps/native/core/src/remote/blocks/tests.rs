@@ -115,7 +115,7 @@ fn a_page_opens_as_its_blocks_and_typing_writes_only_the_block_typed_in() {
     let file = "# Plan\n\nIntro *as written*.\n\n- one\n-   two (spaced as typed)\n";
     let drive = Drive::with("Plan.md", file);
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Plan.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Plan.md", None, None, &drive).unwrap();
     assert_eq!((sent.title.as_str(), sent.titled), ("Plan", true));
     let shown = blocks(&sent);
     assert_eq!(words(&shown[0]).text, "Intro as written.");
@@ -149,7 +149,7 @@ fn a_page_opens_as_its_blocks_and_typing_writes_only_the_block_typed_in() {
 fn typing_at_the_end_of_bold_words_goes_on_in_bold() {
     let drive = Drive::with("Note.md", "Make it **bold**\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Note.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Note.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     pages
         .edit(DEVICE, "Note.md", 1, &[typed(&id, 12, 12, "er")], &drive)
@@ -166,7 +166,7 @@ fn typing_at_the_end_of_bold_words_goes_on_in_bold() {
 fn return_goes_on_with_a_list_and_names_the_new_item_as_the_device_did() {
     let drive = Drive::with("List.md", "- [ ] milk and eggs\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "List.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "List.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     let steps = [
         Step::Split {
@@ -200,7 +200,7 @@ fn return_goes_on_with_a_list_and_names_the_new_item_as_the_device_did() {
 fn return_at_a_line_s_start_opens_a_line_above_named_as_the_device_did() {
     let drive = Drive::with("Line.md", "Words\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Line.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Line.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     let split = Step::Split {
         block: id.clone(),
@@ -221,7 +221,7 @@ fn return_at_a_line_s_start_opens_a_line_above_named_as_the_device_did() {
 fn a_markdown_prefix_typed_at_a_line_s_start_turns_the_line_as_on_the_computer() {
     let drive = Drive::with("Turn.md", "Title words\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Turn.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Turn.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     let sent = pages
         .edit(DEVICE, "Turn.md", 1, &[typed(&id, 0, 0, "## ")], &drive)
@@ -241,7 +241,7 @@ fn a_table_s_cell_is_typed_in_where_it_stands() {
         "| Item | Cost |\n| --- | --- |\n| Tea | **3** |\n",
     );
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Table.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Table.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     let ShownKind::Table { rows } = &blocks(&sent)[0].kind else {
         panic!("a table");
@@ -262,7 +262,7 @@ fn a_table_s_cell_is_typed_in_where_it_stands() {
 fn what_someone_else_wrote_meanwhile_is_merged_in_and_the_blocks_keep_their_ids() {
     let drive = Drive::with("Work.md", "One\n\nTwo\n\nThree\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Work.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Work.md", None, None, &drive).unwrap();
     let ids: Vec<String> = blocks(&sent).iter().map(|block| block.id.clone()).collect();
     // An agent rewrites the last block while the person types in the first.
     drive.write("Work.md", "One\n\nTwo\n\nThree, by the agent\n");
@@ -287,7 +287,7 @@ fn what_someone_else_wrote_meanwhile_is_merged_in_and_the_blocks_keep_their_ids(
     // Undo is not across someone else's change.
     assert!(sent.undo);
     let sent = pages
-        .look(DEVICE, "Work.md", Some(sent.revision), &drive)
+        .look(DEVICE, "Work.md", Some(sent.revision), None, &drive)
         .unwrap();
     assert_eq!(sent.blocks, None, "nothing changed since");
 }
@@ -296,7 +296,7 @@ fn what_someone_else_wrote_meanwhile_is_merged_in_and_the_blocks_keep_their_ids(
 fn a_batch_sent_again_after_the_link_came_back_is_not_made_twice() {
     let drive = Drive::with("Again.md", "Hi\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Again.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Again.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     let step = [typed(&id, 2, 2, "!")];
     pages.edit(DEVICE, "Again.md", 1, &step, &drive).unwrap();
@@ -309,7 +309,7 @@ fn a_batch_sent_again_after_the_link_came_back_is_not_made_twice() {
 fn undo_takes_back_a_batch_at_a_time_and_redo_makes_it_again() {
     let drive = Drive::with("Undo.md", "A\n");
     let mut pages = Pages::default();
-    let sent = pages.look(DEVICE, "Undo.md", None, &drive).unwrap();
+    let sent = pages.look(DEVICE, "Undo.md", None, None, &drive).unwrap();
     let id = blocks(&sent)[0].id.clone();
     for (batch, letter) in [(1, "b"), (2, "c"), (3, "d")] {
         let at = batch as usize;
@@ -347,7 +347,7 @@ fn a_file_that_is_no_page_of_the_drive_opens_as_none() {
     let drive = Drive::with("notes.txt", "plain");
     let mut pages = Pages::default();
     assert!(matches!(
-        pages.look(DEVICE, "notes.txt", None, &drive),
+        pages.look(DEVICE, "notes.txt", None, None, &drive),
         Err(Unread::NoPage)
     ));
     assert!(matches!(
@@ -363,7 +363,7 @@ fn a_device_keeps_a_few_pages_open_and_lets_the_one_left_longest_go() {
     for page in 0..=OPEN_MOST {
         let name = format!("{page}.md");
         drive.write(&name, "words\n");
-        pages.look(DEVICE, &name, None, &drive).unwrap();
+        pages.look(DEVICE, &name, None, None, &drive).unwrap();
     }
     let open = &pages.open[&DEVICE];
     assert_eq!(open.len(), OPEN_MOST);
@@ -405,4 +405,57 @@ fn steps_and_blocks_read_and_write_as_docs_phone_link_md_says() {
     assert_eq!(json[1]["kind"], "code");
     assert_eq!(json[1]["language"], "rust");
     assert_eq!(json[1]["text"], "fn main() {}");
+}
+
+#[test]
+fn a_code_block_comes_in_its_colours_once_the_device_says_what_it_draws_code_on() {
+    let drive = Drive::with(
+        "Code.md",
+        "Run:\n\n```rust,ignore\nfn main() {}\n```\n\n```\nplain\n```\n",
+    );
+    let mut pages = Pages::default();
+    let sent = pages.look(DEVICE, "Code.md", None, None, &drive).unwrap();
+    let colours = |sent: &Sent| -> Vec<bool> {
+        blocks(sent)
+            .iter()
+            .filter_map(|block| match &block.kind {
+                ShownKind::Code { colours, .. } => Some(colours.is_some()),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        colours(&sent),
+        [false, false],
+        "a device from before is sent none"
+    );
+    let grounds = crate::remote::colours::Grounds {
+        light: "#f2f2f7".to_owned(),
+        dark: "#1c1c1e".to_owned(),
+    };
+    // Grounds it did not say before send every block again, though the page is as it was.
+    let sent = pages
+        .look(
+            DEVICE,
+            "Code.md",
+            Some(sent.revision),
+            Some(grounds.clone()),
+            &drive,
+        )
+        .unwrap();
+    assert_eq!(
+        colours(&sent),
+        [true, false],
+        "a fence that names no grammar stays plain"
+    );
+    let again = pages
+        .look(
+            DEVICE,
+            "Code.md",
+            Some(sent.revision),
+            Some(grounds),
+            &drive,
+        )
+        .unwrap();
+    assert_eq!(again.blocks, None);
 }

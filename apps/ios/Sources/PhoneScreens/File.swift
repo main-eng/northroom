@@ -449,11 +449,7 @@ enum PageBlock: Equatable {
         case .numbered(let number, let text, let depth): PageBlock.item(number, text, depth)
         case .quote(let text):
             Text(PageBlock.inline(text)).foregroundStyle(.secondary).padding(.leading, 12)
-        case .code(let text):
-            ScrollView(.horizontal) {
-                Text(text).font(.system(.footnote, design: .monospaced)).padding(10)
-            }
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+        case .code(let text): CodeBlockText(text: text)
         case .rule: Divider()
         case .paragraph(let text): Text(PageBlock.inline(text))
         case .table(let rows): PageBlock.grid(rows)
