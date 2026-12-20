@@ -228,6 +228,10 @@ A screen:
   `column`; a wide character takes two columns. Blank ends of lines are left out.
 - A run may have `ink` and `ground` (`#rrggbb`; the screen's own when absent) and `bold`,
   `italic`, `dim`, `underline` and `strikeout` (false when absent).
+- The colours are the ones the computer's own window draws: text in one of the sixteen named
+  colours on the terminal's own ground is moved by its lightness until it reads there at 4.5:1
+  (ADR-0027), and a program's own pair, its 24-bit colours and the indexed ones past the
+  sixteen are as it asked. Before 2026-12-19 a device was sent the sixteen as they are given.
 - `cursor` is its line and column, absent when it is hidden or scrolled out of view.
 
 ## Live pages

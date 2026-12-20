@@ -6,7 +6,7 @@
 //! Positions are the view's pixels from its top left, on a grid of whole-pixel cells measured
 //! from the shell's font (`CellMetrics`).
 
-use super::cells::{Cell, Colour, Cursor, CursorShape, Found, Rgb, Span, Underline};
+use super::cells::{Cell, Cursor, CursorShape, Found, Rgb, Span, Underline};
 use super::palette::Palette;
 use std::ops::Range;
 
@@ -310,28 +310,13 @@ impl<'a> Painter<'a> {
         self.paint_lines(cell, x, y, width, ink);
     }
 
-    /// A cell's text and background colours, `None` for the terminal's own. Text on the
-    /// terminal's own ground in one of the sixteen named colours is drawn as it reads there
-    /// (`Palette::text_on_ground`); over a ground the program chose, the two are its pair.
-    /// Inverse video swaps them, the selection has its own background, and a block cursor
-    /// inverts its cell.
+    /// A cell's text and background colours, `None` for the terminal's own: as every view of a
+    /// terminal draws them (`Palette::cell_inks`), with the selection's own background, and a
+    /// block cursor inverting its cell.
     fn cell_colours(&self, cell: &Cell<'_>) -> (Option<Rgb>, Option<Rgb>) {
         let palette = self.view.palette;
-        let on_own_ground = cell.background == Colour::Background && !cell.style.inverse;
-        let (mut foreground, mut background) = (
-            if on_own_ground {
-                palette.text_on_ground(cell.foreground, cell.style.bold)
-            } else {
-                palette.resolve(cell.foreground, cell.style.bold)
-            },
-            palette.resolve(cell.background, false),
-        );
-        if cell.style.inverse {
-            (foreground, background) = (
-                Some(background.unwrap_or(palette.background)),
-                Some(foreground.unwrap_or(palette.foreground)),
-            );
-        }
+        let inks = palette.cell_inks(cell);
+        let (mut foreground, mut background) = (inks.text, inks.ground);
         if cell.selected {
             background = Some(palette.selection);
         }

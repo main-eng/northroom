@@ -71,20 +71,12 @@ fn hex(colour: Rgb) -> String {
     format!("#{:02x}{:02x}{:02x}", colour.r, colour.g, colour.b)
 }
 
-/// A cell's text and background colours as drawn, `None` for the terminal's own.
+/// A cell's text and background colours as the computer's window draws them
+/// (`Palette::cell_inks`), `None` for the terminal's own.
 fn colours(cell: &Cell<'_>, palette: &Palette) -> (Option<Rgb>, Option<Rgb>) {
-    let ink = palette
-        .resolve(cell.foreground, cell.style.bold)
-        .filter(|ink| *ink != palette.foreground);
-    let ground = palette.resolve(cell.background, false);
-    if cell.style.inverse {
-        (
-            Some(ground.unwrap_or(palette.background)),
-            Some(ink.unwrap_or(palette.foreground)),
-        )
-    } else {
-        (ink, ground)
-    }
+    let inks = palette.cell_inks(cell);
+    let ink = inks.text.filter(|ink| *ink != palette.foreground);
+    (ink, inks.ground)
 }
 
 /// `cell` as a run of its own.
@@ -264,6 +256,36 @@ mod tests {
         assert_eq!(run.text, "a  ");
         assert_eq!(run.ink.as_deref(), Some("#0a0a0a"));
         assert_eq!(run.ground.as_deref(), Some("#f0f0f0"));
+    }
+
+    #[test]
+    fn a_named_colour_is_sent_as_the_window_draws_it_and_a_program_s_pair_as_it_asked() {
+        let palette = Palette::on([0x11, 0x11, 0x11], [0xee, 0xee, 0xf0], [0x30, 0x30, 0x30]);
+        let grey = rgb(0x55, 0x57, 0x53);
+        let mut cells = line(0, "ab");
+        cells[0].foreground = Colour::Indexed(8);
+        cells[1].foreground = Colour::Indexed(8);
+        cells[1].background = Colour::Indexed(0);
+        let screen = build(
+            &mut cells.into_iter(),
+            cursor(0, 0, CursorShape::Hidden),
+            grid(2, 1),
+            &palette,
+        );
+        let readable = palette
+            .text_on_ground(Colour::Indexed(8), false)
+            .expect("a colour");
+        assert_ne!(
+            readable, grey,
+            "xterm's grey reads too faintly on this ground"
+        );
+        let row = &screen.rows[0];
+        // On the terminal's own ground, as the window draws it; on a ground the program chose,
+        // the colour it asked for.
+        assert_eq!(row[0].ink, Some(hex(readable)));
+        assert_eq!(row[1].ink, Some(hex(grey)));
+        let black = palette.resolve(Colour::Indexed(0), false).map(hex);
+        assert_eq!(row[1].ground, black);
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! moving the colour. A program's own 24-bit colours, and the 240 indexed ones past the
 //! sixteen, are its choice and stay as it chose them.
 
-use super::cells::{rgb, Colour, Rgb};
+use super::cells::{rgb, Cell, Colour, Rgb};
 use crate::theme::{oklch_to_srgb8, raise_contrast, srgb8_to_oklch};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,6 +175,37 @@ impl Palette {
             }
         }
     }
+
+    /// The text and background colours of `cell`, `None` for the terminal's own background:
+    /// text on the terminal's own ground in one of the sixteen as it reads there
+    /// (`text_on_ground`), over a ground the program chose the two as its pair, and inverse
+    /// video swapping them. Every view of a terminal draws a cell by this, the window's
+    /// (`terminal::frame`) and a phone's (`remote::screen`), so the two read alike.
+    pub fn cell_inks(self, cell: &Cell<'_>) -> Inks {
+        let (bold, inverse) = (cell.style.bold, cell.style.inverse);
+        let on_own_ground = cell.background == Colour::Background && !inverse;
+        let text = if on_own_ground {
+            self.text_on_ground(cell.foreground, bold)
+        } else {
+            self.resolve(cell.foreground, bold)
+        };
+        let ground = self.resolve(cell.background, false);
+        if inverse {
+            return Inks {
+                text: Some(ground.unwrap_or(self.background)),
+                ground: Some(text.unwrap_or(self.foreground)),
+            };
+        }
+        Inks { text, ground }
+    }
+}
+
+/// A cell's text colour and the colour behind it (`Palette::cell_inks`), `None` for the
+/// terminal's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inks {
+    pub text: Option<Rgb>,
+    pub ground: Option<Rgb>,
 }
 
 /// `ansi` as text on `ground`: each colour that reads there at `TEXT_MINIMUM_RATIO` as it is,
