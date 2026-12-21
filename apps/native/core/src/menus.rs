@@ -14,6 +14,7 @@ pub mod keys;
 pub mod layout;
 pub mod slash;
 
+use crate::columns::WidgetAction;
 use crate::glyph::Glyph;
 use crate::strings::{self, key, Key};
 
@@ -323,6 +324,9 @@ pub struct BarState<'a> {
     pub drive_changeable: bool,
     /// The sidebar is hidden.
     pub sidebar_hidden: bool,
+    pub widgets_hidden: Option<bool>,
+    /// What can be done with the active tab's live page.
+    pub open_widget: Option<WidgetAction>,
     /// The open file is text with a view of its own, shown as its text (`true`) or in that
     /// view (`false`); `None` for any other file.
     pub shown_as_text: Option<bool>,
@@ -358,6 +362,8 @@ pub enum BarCommand {
     /// Forget the paired phone with this key, once confirmed.
     ForgetPhone(crate::remote::devices::Key),
     ToggleSidebar,
+    ToggleWidgets,
+    Widget(WidgetAction),
     /// Shows the open file as its text, to type in, or in its own view again.
     ToggleSource,
     /// Turns the open picture or film a quarter turn, clockwise or not.
@@ -403,6 +409,9 @@ pub const HELP_ADDRESS: &str = "https://northroom.com";
 
 /// ⌥⌘S hides or shows the sidebar, as in Finder.
 pub const SIDEBAR_KEYS: Shortcut = Shortcut::with('s', COMMAND | OPTION);
+
+/// ⌥⌘B puts the widgets away and brings them back.
+const WIDGET_KEYS: Shortcut = Shortcut::with('b', COMMAND | OPTION);
 
 /// ⌥⌘U shows a file's source, as it shows a page's in Safari.
 pub const SOURCE_KEYS: Shortcut = Shortcut::with('u', COMMAND | OPTION);
@@ -558,7 +567,14 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 sidebar,
             ]
             .into_iter()
+            .chain(
+                state
+                    .open_widget
+                    .filter(|_| state.folder_shows)
+                    .map(|action| widget_entry(action, state.language)),
+            )
             .chain([
+                widgets_entry(&state),
                 Entry::separator(),
                 Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
                 web_entry(
@@ -702,6 +718,9 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "connect-phone" => BarCommand::ConnectPhone,
         "connect-machine" => BarCommand::ConnectMachine,
         "sidebar" => BarCommand::ToggleSidebar,
+        "widgets" => BarCommand::ToggleWidgets,
+        PIN_WIDGET => BarCommand::Widget(WidgetAction::Pin),
+        REMOVE_WIDGET => BarCommand::Widget(WidgetAction::Remove),
         "reload" => BarCommand::Reload,
         "source" => BarCommand::ToggleSource,
         "turn-left" => BarCommand::Turn { clockwise: false },
@@ -798,6 +817,7 @@ pub enum Beside {
 /// One of the files a folder's menu is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct File {
+    pub widget: Option<WidgetAction>,
     pub icons: Option<crate::settings::icons::Choice>,
     pub id: String,
     pub title: String,
@@ -891,6 +911,9 @@ fn opening_entries(group: &[File], language: &str) -> Vec<Entry> {
     if !file.folder {
         opening.push(Entry::item("open-new-tab", say(key::MENU_OPEN_IN_NEW_TAB)).icon(Glyph::Plus));
     }
+    if let Some(action) = file.widget {
+        opening.push(widget_entry(action, language));
+    }
     if file.running {
         opening.push(Entry::item("end-session", say(key::MENU_END_SESSION)).icon(Glyph::Close));
     }
@@ -947,6 +970,7 @@ pub fn background_menu(refusal: Option<&str>, clipboard: Clipboard, language: &s
 /// The action of a folder menu entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FolderCommand {
+    Widget(WidgetAction),
     Icon(crate::settings::icons::Change),
     Open,
     /// Opens the file in a new tab beside the active one.
@@ -980,6 +1004,8 @@ pub fn folder_command(id: &str) -> Option<FolderCommand> {
     Some(match id {
         "open" => FolderCommand::Open,
         "open-new-tab" => FolderCommand::OpenInNewTab,
+        PIN_WIDGET => FolderCommand::Widget(WidgetAction::Pin),
+        REMOVE_WIDGET => FolderCommand::Widget(WidgetAction::Remove),
         "end-session" => FolderCommand::EndSession,
         "rename" => FolderCommand::Rename,
         "duplicate" => FolderCommand::Duplicate,
@@ -1540,26 +1566,62 @@ pub const CLOSE_TAB_ENTRY: &str = "close-tab";
 /// The tab menu entry that reopens the most recently closed tab.
 pub const REOPEN_CLOSED_TAB_ENTRY: &str = "reopen-closed-tab";
 
+const PIN_WIDGET: &str = "pin-widget";
+const REMOVE_WIDGET: &str = "remove-widget";
+
+/// The shell registers menu keys at launch. Keep the command hidden and disabled
+/// until a pin exists, even if the first one is added later.
+fn widgets_entry(state: &BarState) -> Entry {
+    let words = if state.widgets_hidden == Some(true) {
+        key::MENU_SHOW_WIDGETS
+    } else {
+        key::MENU_HIDE_WIDGETS
+    };
+    let item = Entry::item("widgets", strings::text(state.language, words)).keys(WIDGET_KEYS);
+    if state.widgets_hidden.is_some() {
+        item.enabled(state.folder_shows)
+    } else {
+        item.enabled(false).hidden()
+    }
+}
+
+fn widget_entry(action: WidgetAction, language: &str) -> Entry {
+    let (id, words, glyph) = match action {
+        WidgetAction::Pin => (PIN_WIDGET, key::MENU_PIN_WIDGET, Glyph::SquaresFour),
+        WidgetAction::Remove => (REMOVE_WIDGET, key::MENU_REMOVE_WIDGET, Glyph::Close),
+        WidgetAction::Full => (PIN_WIDGET, key::MENU_WIDGETS_FULL, Glyph::SquaresFour),
+    };
+    Entry::item(id, strings::text(language, words))
+        .icon(glyph)
+        .enabled(action != WidgetAction::Full)
+}
+
 /// A tab's context menu: Close tab, disabled on the last tab, and Reopen closed tab with its
 /// shortcut, enabled while a closed tab is remembered. At least 160 pt wide.
-pub fn tab_menu(closable: bool, reopenable: bool, language: &str) -> Menu {
-    Menu::new(
-        "",
-        vec![
-            Entry::item(
-                CLOSE_TAB_ENTRY,
-                strings::text(language, key::TITLE_BAR_CLOSE_TAB),
-            )
-            .enabled(closable),
-            Entry::item(
-                REOPEN_CLOSED_TAB_ENTRY,
-                strings::text(language, key::TITLE_BAR_REOPEN_CLOSED_TAB),
-            )
-            .keys(REOPEN_CLOSED_TAB_KEYS)
-            .enabled(reopenable),
-        ],
-    )
-    .wide(160.0)
+pub fn tab_menu(
+    closable: bool,
+    reopenable: bool,
+    widget: Option<WidgetAction>,
+    language: &str,
+) -> Menu {
+    let mut entries = Vec::new();
+    if let Some(action) = widget {
+        entries.extend([widget_entry(action, language), Entry::separator()]);
+    }
+    entries.extend([
+        Entry::item(
+            CLOSE_TAB_ENTRY,
+            strings::text(language, key::TITLE_BAR_CLOSE_TAB),
+        )
+        .enabled(closable),
+        Entry::item(
+            REOPEN_CLOSED_TAB_ENTRY,
+            strings::text(language, key::TITLE_BAR_REOPEN_CLOSED_TAB),
+        )
+        .keys(REOPEN_CLOSED_TAB_KEYS)
+        .enabled(reopenable),
+    ]);
+    Menu::new("", entries).wide(160.0)
 }
 
 /// The context menu of a table cell in `row` of a `columns`-wide table: add or remove rows and
@@ -1654,6 +1716,7 @@ mod tests {
 
     fn file(id: &str, protection: Option<&'static str>) -> File {
         File {
+            widget: None,
             icons: Some(crate::settings::icons::Choice {
                 kind: ".txt".into(),
                 ..Default::default()
@@ -1690,6 +1753,8 @@ mod tests {
         folder_shows: true,
         drive_changeable: true,
         sidebar_hidden: false,
+        widgets_hidden: None,
+        open_widget: None,
         shown_as_text: None,
         text_is_details: false,
         turns: false,
@@ -1795,6 +1860,49 @@ mod tests {
             bar_command("open-in-browser"),
             Some(BarCommand::OpenInBrowser)
         );
+    }
+
+    #[test]
+    fn the_view_menu_can_pin_an_open_widget_without_intercepting_the_pages_own_menu() {
+        for (action, id) in [
+            (WidgetAction::Pin, "pin-widget"),
+            (WidgetAction::Remove, "remove-widget"),
+        ] {
+            let menus = menu_bar(BarState {
+                open_widget: Some(action),
+                ..STATE
+            });
+            let view = menus
+                .iter()
+                .find(|menu| menu.find("sidebar").is_some())
+                .unwrap();
+            assert!(view.find(id).unwrap().enabled);
+            assert_eq!(bar_command(id), Some(BarCommand::Widget(action)));
+            assert!(menu_bar(STATE).iter().all(|menu| menu.find(id).is_none()));
+        }
+    }
+
+    #[test]
+    fn view_only_offers_to_hide_or_show_widgets_once_there_are_pins() {
+        let title = |widgets_hidden| {
+            menu_bar(BarState {
+                widgets_hidden,
+                ..STATE
+            })
+            .iter()
+            .find_map(|menu| menu.find("widgets"))
+            .filter(|entry| !entry.hidden)
+            .map(|entry| entry.title.clone())
+        };
+        assert_eq!(title(None), None);
+        assert_eq!(title(Some(false)).as_deref(), Some("Hide Widgets"));
+        assert_eq!(title(Some(true)).as_deref(), Some("Show Widgets"));
+        assert_eq!(bar_command("widgets"), Some(BarCommand::ToggleWidgets));
+        let menus = menu_bar(STATE);
+        let shortcut = menus.iter().find_map(|menu| menu.find("widgets")).unwrap();
+        assert!(shortcut.hidden && !shortcut.enabled);
+        assert_eq!(shortcut.key, "b");
+        assert_eq!(shortcut.held, COMMAND | OPTION);
     }
 
     #[test]
@@ -1979,6 +2087,7 @@ mod tests {
                 "Search… k 1",
                 "Open Location… l 1",
                 "Hide Sidebar s 5",
+                "Hide Widgets b 5",
                 "Reload r 1",
                 "Show Source u 5",
                 "Rotate Left l 1",
@@ -2656,19 +2765,43 @@ mod tests {
     }
 
     #[test]
+    fn only_one_live_page_offers_the_same_widget_action_in_the_tree_and_tab() {
+        use crate::columns::WidgetAction;
+        for (action, id, words) in [
+            (WidgetAction::Pin, "pin-widget", "Pin as Widget"),
+            (WidgetAction::Remove, "remove-widget", "Remove Widget"),
+        ] {
+            let page = File {
+                widget: Some(action),
+                ..file("one", None)
+            };
+            let tree = file_menu(std::slice::from_ref(&page), Desktop::Mac, "en");
+            let tab = tab_menu(true, false, Some(action), "en");
+            for menu in [tree, tab] {
+                assert_eq!(menu.find(id).unwrap().title, words);
+                assert!(separators_are_tidy(&menu));
+            }
+            assert_eq!(folder_command(id), Some(FolderCommand::Widget(action)));
+            let many = file_menu(&[page, file("two", None)], Desktop::Mac, "en");
+            assert!(many.find(id).is_none());
+            assert!(tab_menu(true, true, None, "en").find(id).is_none());
+        }
+    }
+
+    #[test]
     fn a_tabs_menu_closes_it_unless_it_is_the_last() {
-        let menu = tab_menu(true, false, "en");
+        let menu = tab_menu(true, false, None, "en");
         assert_eq!(titles(&menu), ["Close tab", "Reopen closed tab"]);
         assert!(!menu.entries[1].enabled, "nothing closed yet");
         assert_eq!(menu.entries[1].shortcut, "⌘⇧T");
-        assert!(tab_menu(true, true, "en").entries[1].enabled);
+        assert!(tab_menu(true, true, None, "en").entries[1].enabled);
         assert_eq!(menu.min_width, 160.0);
         assert_eq!(
             (menu.entries[0].id.as_str(), menu.entries[0].enabled),
             (CLOSE_TAB_ENTRY, true)
         );
         assert!(
-            !tab_menu(false, false, "en").entries[0].enabled,
+            !tab_menu(false, false, None, "en").entries[0].enabled,
             "the last tab stays"
         );
     }

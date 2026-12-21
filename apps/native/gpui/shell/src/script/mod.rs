@@ -93,6 +93,9 @@ pub struct Pointer {
     pub at: Point<Pixels>,
     /// The left button is held between `down` and `up`, so moves in between are drags.
     pub down: bool,
+    /// AppKit gets an up only if it also got the down. A divider can be released over a page.
+    #[cfg(target_os = "macos")]
+    posted: bool,
 }
 
 /// What a handler returns to the runner.
@@ -261,12 +264,18 @@ enum Hosted {
 
 #[cfg(all(target_os = "macos", feature = "pictures"))]
 impl Hosted {
-    /// The web view the window shows, and where.
-    fn shown(window: &Window, cx: &App) -> Option<(Self, gpui::Bounds<Pixels>)> {
-        if let Some((page, frame)) = crate::screens::html::viewport(window, cx) {
-            return Some((Self::Html(page), frame));
+    /// All the live pages in this frame, including the widgets beside a web tab.
+    fn shown(window: &Window, cx: &App) -> Vec<(Self, gpui::Bounds<Pixels>)> {
+        if crate::screens::preview::filling_screen(cx).is_some() {
+            return Vec::new();
         }
-        crate::screens::web::viewport(window, cx).map(|(page, frame)| (Self::Web(page), frame))
+        let web =
+            crate::screens::web::viewport(window, cx).map(|(page, frame)| (Self::Web(page), frame));
+        crate::screens::html::viewports(window, cx)
+            .into_iter()
+            .map(|(page, frame)| (Self::Html(page), frame))
+            .chain(web)
+            .collect()
     }
 
     fn snapshot(&self) -> webhost::run::Promise<Option<webhost::Picture>> {
@@ -288,14 +297,24 @@ impl Hosted {
 /// Capture the web view just before drawing the frame. A hidden or stalled
 /// page must never hold the script open indefinitely.
 #[cfg(all(target_os = "macos", feature = "pictures"))]
-async fn web_picture(
+async fn web_pictures(
     handle: WindowHandle<Workspace>,
     cx: &mut AsyncApp,
-) -> Option<(Hosted, kit::hosted::Picture)> {
-    use futures::future::{Either, select};
-    let (page, _) = cx
+) -> Vec<(Hosted, kit::hosted::Picture)> {
+    let views = cx
         .update_window(handle.into(), |_, window, cx| Hosted::shown(window, cx))
-        .ok()??;
+        .unwrap_or_default();
+    let pictures = views.into_iter().map(|(page, _)| web_picture(page, cx));
+    futures::future::join_all(pictures)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+async fn web_picture(page: Hosted, cx: &AsyncApp) -> Option<(Hosted, kit::hosted::Picture)> {
+    use futures::future::{Either, select};
     let deadline = cx.background_executor().timer(HOSTED_PICTURE_WAIT);
     let Either::Left((Some(pixels), _)) = select(page.snapshot(), deadline).await else {
         eprintln!("gpui\tno picture of the web view");
@@ -360,16 +379,21 @@ async fn picture(handle: WindowHandle<Workspace>, path: &str, whole: bool, cx: &
             .await;
     }
     #[cfg(all(target_os = "macos", feature = "pictures"))]
-    let web = web_picture(handle, cx).await;
+    let web = web_pictures(handle, cx).await;
     let path = path.to_owned();
     let _ = cx.update_window(handle.into(), move |_, window, cx| {
         window.draw(cx).clear(cx);
         // The user could have switched tabs while WebKit was taking the picture.
         #[cfg(all(target_os = "macos", feature = "pictures"))]
-        let web = web.and_then(|(page, picture)| {
-            let (shown, frame) = Hosted::shown(window, cx)?;
-            page.same(&shown).then_some((frame, picture))
-        });
+        let web = {
+            let shown = Hosted::shown(window, cx);
+            web.into_iter()
+                .filter_map(|(page, picture)| {
+                    let (_, frame) = shown.iter().find(|(other, _)| page.same(other))?;
+                    Some((*frame, picture))
+                })
+                .collect()
+        };
         save(
             window,
             &path,
@@ -394,14 +418,14 @@ fn save(window: &mut Window, path: &str) {
 fn save(
     window: &mut Window,
     path: &str,
-    #[cfg(target_os = "macos")] web: Option<(gpui::Bounds<Pixels>, kit::hosted::Picture)>,
+    #[cfg(target_os = "macos")] web: Vec<(gpui::Bounds<Pixels>, kit::hosted::Picture)>,
 ) {
     match window.render_to_image() {
         Ok(mut image) => {
             // Paint native hosted views into their holes.
             kit::hosted::fill_holes(&mut image, window.scale_factor());
             #[cfg(target_os = "macos")]
-            if let Some((frame, picture)) = web {
+            for (frame, picture) in web {
                 kit::hosted::lay_under(&mut image, window.scale_factor(), frame, &picture);
             }
             if let Err(error) = kit::display::save(&image, path) {

@@ -184,11 +184,11 @@ impl Sidebar {
             }
             Drag::Edge(grab) => {
                 let asked = f32::from(at.x - self.frame.origin.x) - grab;
-                let width = northroom_core::window::sidebar_width(
+                drag_sidebar(
                     f64::from(asked),
                     f64::from(window.viewport_size().width),
+                    done,
                 );
-                nr_set_sidebar_width(width, done);
             }
         }
         cx.notify();

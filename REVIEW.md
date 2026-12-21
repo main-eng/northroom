@@ -91,6 +91,9 @@ The Mac a review runs on never runs this code.
 - Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
   Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
   selection).
+- A drag that crosses a native view must release at the view that took the press. Scrolling a
+  second view leaves the keyboard with the first. A hidden view must neither take keys nor show
+  through another view, including a full-screen movie.
 - A double press, whose second press meets the control the first one left (1.6.1: send became
   stop).
 - A request answered after its owner ended goes to nobody, or to another with the same number

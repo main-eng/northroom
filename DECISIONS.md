@@ -637,6 +637,16 @@ reason it was rejected.
   - A setting for the search engine: one good default; a person who wants another types its address.
   - A row of its own for Back, Forward and Reload: the title bar has Back and Forward, and ⌘R reloads.
 
+## ADR-0029: Pin a live page beside the open tab
+
+- Tanner wants to keep a small tool or task list in sight while working in another file or session. A widget is a second view of a local HTML file (ADR-0015). An agent can make one with the same tools it already uses. The file stays an ordinary page on disk.
+- The file menu, tab menu and View menu offer Pin as Widget on one HTML file. Removing it leaves the file, its data and its tabs alone. The page keeps its own context menu. A space without pins gives all the room back to the file.
+- One stack sits to the left or right of the open tab. Each space keeps its own file paths, order, shares of the height, side, width and visibility in the drive's view choices. Up to four pages fit at the minimum window height with room for each header and at least 100 pt of content. A full stack keeps every pin.
+- The core owns file identity and placement. Each pin uses the same local page host and file and database watches as a tab. Remote web tabs cannot be pinned. Moving, resizing, hiding and changing skins keep the running page. Switching spaces or restarting can recreate it. Only the main tab owns its saved scroll position.
+- The header follows the skin. A page can choose a compact layout with `:root[data-nr-widget]` and read the skin through `--nr-` colour properties. The host sets them on the live document and leaves the file untouched. See [Widgets](docs/widgets.md).
+- [Apple](https://support.apple.com/en-gb/guide/mac-help/mchl52be5da5/27/mac/27) informed direct interaction and removal, [Herdr](https://herdr.dev/tui/docs/quick-start/) the context menus and draggable dividers, and [Obsidian](https://obsidian.md/help/tabs) the highlighted drop positions. Keeping this to one stack avoids a second system of tabs, nested panels and layout settings.
+- The stack belongs to the desktop window. On a phone the space goes to the open file. No change to the file format, the phone's live page or the link is needed.
+
 ## Design rules
 
 - Monochrome chrome: accents use the text colour. Hue only comes from the person's choice, a session's state colours from the skin (ADR-0027), and a file's own: a chart's data (ADR-0015). Red means loss.
@@ -649,6 +659,7 @@ reason it was rejected.
 
 ## Open
 
+- **Widgets on the phone (ADR-0029).** The phone opens the same HTML file on its own. It has no pinned stack or controls for changing the computer's widget layout. A phone layout needs a way to glance at another page while leaving enough room for the current file.
 - **Phone link (ADR-0016).** The line under the message box (2026-12-20): the phone shows neither what the session's agent is set to (model, effort, mode) nor how a limit of the plan stands, which the computer shows under its box (ADR-0020). The session's row would carry them as it carries `asked`, and the phone would set an option with the order the computer gives.
 - **Phone link (ADR-0016).** Editing what was said (2026-12-20): the phone has no pencil beside what the person said, so a conversation goes back only from the computer (ADR-0020). What was said from there on goes from the phone's view too once the agent went back, since it reads the same log. The session's row would say which words have a place, and the phone would give the order the computer gives.
 - **Phone link (ADR-0016).** Reading an answer aloud (2026-12-20): the phone has no speaker button. It would speak with the phone's own voice, not send sound from the computer, and it needs `aloud::speakable` given to the phone's view of a conversation; a voice on the computer is no use to someone holding the phone elsewhere. To do with the phone's next round.

@@ -25,6 +25,13 @@ scripts/package-linux.sh <folder>             # Linux AppImage
 Releases use `scripts/release-mac.sh`, `release-windows.sh` and `release-linux.sh`. The rules
 they can't check are in ADR-0010.
 
+## Widgets
+
+Right-click a local HTML file or its tab and choose **Pin as Widget**. See the
+[widget guide](../../docs/widgets.md) for controls and an example. After a build,
+`scripts/widgets-check.sh` checks three simultaneous live pages, their layout and their
+state after hiding and showing them. It uses a temporary drive, Python 3 and FFmpeg.
+
 ## Session checks
 
 On a Mac or Linux desktop, build the app first. Then run the menu checks with

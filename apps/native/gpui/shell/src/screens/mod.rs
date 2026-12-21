@@ -33,6 +33,7 @@ pub mod terminals;
 pub mod title_bar;
 #[cfg(target_os = "macos")]
 pub mod web;
+pub mod widgets;
 
 use crate::script::probe::Probe;
 use crate::workspace::Workspace;
@@ -196,7 +197,7 @@ pub fn opened(
             "TerminalView",
         ),
         NrOpenedViewKind::Html => made(
-            cx.new(|cx| html::Html::new(path, previous, window, cx)),
+            cx.new(|cx| html::Html::new(path, html::Place::Tab(previous), window, cx)),
             "HtmlFileView",
         ),
         NrOpenedViewKind::Page => made(cx.new(|cx| page::Page::new(window, cx)), "PageView"),

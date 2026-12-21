@@ -240,6 +240,8 @@ fn bar_state<'a>(
         folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
+        widgets_hidden: with_columns(|columns| columns.widgets_hidden()).flatten(),
+        open_widget: with_columns(|columns| columns.open_widget_action()).flatten(),
         shown_as_text: crate::ffi::opened_as_text(),
         text_is_details: crate::ffi::opened_names_details(),
         turns: crate::ffi::opened_turns().is_some(),
@@ -295,6 +297,14 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
         BarCommand::ToggleSidebar => {
             with_columns(Columns::toggle_sidebar);
+            Effect::Changed
+        }
+        BarCommand::ToggleWidgets => {
+            with_columns(Columns::toggle_widgets);
+            Effect::Changed
+        }
+        BarCommand::Widget(action) => {
+            with_columns(|columns| columns.change_open_widget(action));
             Effect::Changed
         }
         BarCommand::ShowSpace(place) => {
@@ -799,6 +809,7 @@ static FOLDER_MENU: Mutex<Option<FolderMenu>> = Mutex::new(None);
 fn menu_file(entry: Entry) -> menus::File {
     let beside = beside(&entry);
     menus::File {
+        widget: with_columns(|columns| columns.widget_action(&entry.id)).flatten(),
         icons: with_columns(|columns| {
             columns
                 .workspace()
@@ -916,6 +927,10 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
     let group = &menu.group;
     match command {
         FolderCommand::Open => Effect::Open,
+        FolderCommand::Widget(action) => {
+            with_columns(|columns| columns.change_widget(&menu.clicked, action));
+            Effect::Changed
+        }
         FolderCommand::EndSession => end_session_or_ask(&menu.clicked),
         FolderCommand::OpenInNewTab => {
             with_columns(|columns| columns.show_in_tab(&menu.clicked));
@@ -982,17 +997,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             crate::ffi::run_page_table_menu(command);
             Effect::Page
         }),
-        NrMenu::Tab => match (id.as_str(), *TAB_MENU.relock()) {
-            (menus::CLOSE_TAB_ENTRY, Some(tab)) if crate::ffi::nr_tab_closable(tab) => {
-                crate::ffi::nr_tab_close(tab);
-                Effect::Changed
-            }
-            (menus::REOPEN_CLOSED_TAB_ENTRY, _) => {
-                crate::ffi::nr_tab_reopen_closed();
-                Effect::Changed
-            }
-            _ => Effect::Nothing,
-        },
+        NrMenu::Tab => run_tab(&id),
         NrMenu::File | NrMenu::Background => {
             let menu = FOLDER_MENU.relock().take();
             let effect = match (&menu, menus::folder_command(&id)) {
@@ -1010,19 +1015,41 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
 // MARK: A tab's menu
 
 /// The tab whose menu is open (`menu_tab`).
-static TAB_MENU: Mutex<Option<usize>> = Mutex::new(None);
+static TAB_MENU: Mutex<Option<(usize, Option<String>)>> = Mutex::new(None);
+
+fn run_tab(id: &str) -> Effect {
+    let Some((tab, file)) = TAB_MENU.relock().clone() else {
+        return Effect::Nothing;
+    };
+    match (id, file) {
+        (menus::CLOSE_TAB_ENTRY, _) if crate::ffi::nr_tab_closable(tab) => {
+            crate::ffi::nr_tab_close(tab);
+        }
+        (menus::REOPEN_CLOSED_TAB_ENTRY, _) => crate::ffi::nr_tab_reopen_closed(),
+        (_, Some(file)) => {
+            let Some(FolderCommand::Widget(action)) = menus::folder_command(id) else {
+                return Effect::Nothing;
+            };
+            with_columns(|columns| columns.change_widget(&file, action));
+        }
+        _ => return Effect::Nothing,
+    }
+    Effect::Changed
+}
 
 /// The context menu for a right click at (`x`, `y`) on the title bar (`menus::tab_menu`), for
 /// the tab under the point; its entries run as menu 9. Empty when no tab is there.
 pub fn menu_tab(x: f64, y: f64) -> menus::Menu {
     let tab = crate::window::ffi::title_bar_tab_at(x, y);
-    *TAB_MENU.relock() = tab;
+    let widget = tab.and_then(|at| with_columns(|columns| columns.tab_widget(at)).flatten());
+    *TAB_MENU.relock() = tab.map(|at| (at, widget.as_ref().map(|(id, _)| id.clone())));
     tab.map_or_else(
         || menus::Menu::new("", Vec::new()),
         |tab| {
             menus::tab_menu(
                 crate::ffi::nr_tab_closable(tab),
                 crate::ffi::nr_tab_reopenable(),
+                widget.map(|(_, action)| action),
                 language(),
             )
         },

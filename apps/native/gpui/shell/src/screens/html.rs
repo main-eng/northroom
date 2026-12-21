@@ -57,7 +57,7 @@ pub struct Html {
     /// The core's id for this page.
     id: u64,
     scrolled: Rc<Scrolled>,
-    _reading: Task<()>,
+    showing: Showing,
     opening: Option<Task<()>>,
     failed: Option<String>,
     #[cfg(target_os = "macos")]
@@ -68,22 +68,38 @@ pub struct Html {
     forward: Forward,
 }
 
+/// A pin has its own web view. Only a tab may read or update the active tab's scroll.
+pub enum Place {
+    Tab(Option<Entity<Html>>),
+    Widget,
+}
+
+enum Showing {
+    Tab { _reading: Task<()> },
+    Widget { skin: Option<u64> },
+}
+
 impl Html {
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-    pub fn new(
-        path: &str,
-        previous: Option<Entity<Self>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(path: &str, place: Place, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let page = Rc::new(HtmlPage::new(Path::new(path)));
         let named = c(path);
         // SAFETY: a NUL-terminated path.
         let id = unsafe { nr_html_page_open(named.as_ptr()) };
         let woken = cx.weak_entity();
         let async_cx = cx.to_async();
+        let (previous, at, showing) = match place {
+            Place::Tab(previous) => (
+                previous,
+                nr_opened_scroll(),
+                Showing::Tab {
+                    _reading: cx.spawn(async move |html, cx| read_scroll(html, cx).await),
+                },
+            ),
+            Place::Widget => (None, 0.0, Showing::Widget { skin: None }),
+        };
         let scrolled = Rc::new(Scrolled {
-            at: Cell::new(nr_opened_scroll()),
+            at: Cell::new(at),
             settled: Cell::new(false),
         });
         page.on_loaded(move |failure| {
@@ -108,7 +124,7 @@ impl Html {
             page,
             id,
             scrolled,
-            _reading: cx.spawn(async move |html, cx| read_scroll(html, cx).await),
+            showing,
             opening: Some(cx.spawn(async move |html, cx| {
                 let deadline = Duration::from_secs_f64(webhost::core::ready_timeout_seconds());
                 cx.background_executor().timer(deadline).await;
@@ -140,6 +156,9 @@ impl Html {
             }
         }
         self.failed = failure;
+        if self.failed.is_none() {
+            self.skin_widget(true);
+        }
         if self.failed.is_none() && !self.scrolled.settled.get() {
             // Only restore on open or reload. Followed links keep their own scroll position.
             let page = self.page.clone();
@@ -155,6 +174,31 @@ impl Html {
             }));
         }
         cx.notify();
+    }
+
+    /// Each new document, including a followed local link, gets the active skin. A theme
+    /// change only replaces the colour properties, leaving the page and its state intact.
+    fn skin_widget(&mut self, fresh: bool) {
+        let Showing::Widget { skin } = &mut self.showing else {
+            return;
+        };
+        let revision = nr_theme_revision();
+        if !fresh && *skin == Some(revision) {
+            return;
+        }
+        *skin = Some(revision);
+        let script = super::widgets::skin_script();
+        let page = self.page.clone();
+        webhost::run::spawn(async move {
+            if let Err(error) = page.evaluate(&script).await {
+                eprintln!("widget\tcould not set the skin: {error}");
+            }
+        });
+    }
+
+    pub fn hide(&self) {
+        #[cfg(target_os = "macos")]
+        self.stack.host.borrow_mut().hide();
     }
 }
 
@@ -301,6 +345,7 @@ fn probe_page(page: Rc<HtmlPage>, cx: &mut App) {
 impl Html {
     fn paint(&mut self, hitbox: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(failure) = &self.failed {
+            self.hide();
             #[cfg(target_os = "macos")]
             self.stack.uncover();
             say_in_middle(failure, self.frame, window, cx);
@@ -428,6 +473,9 @@ impl Screen for Html {
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
+        if self.scrolled.settled.get() {
+            self.skin_widget(false);
+        }
         if self.frame != frame {
             self.frame = frame;
             cx.notify();
@@ -506,8 +554,23 @@ fn open(window: &Window, cx: &App) -> Option<Entity<Html>> {
 }
 
 #[cfg(all(target_os = "macos", feature = "pictures"))]
-pub fn viewport(window: &Window, cx: &App) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
-    let html = open(window, cx)?;
+pub fn viewports(window: &Window, cx: &App) -> Vec<(Rc<HtmlPage>, Bounds<Pixels>)> {
+    let space = workspace(window).read(cx);
+    if space.settings.is_some()
+        || space.onboarding.is_some()
+        || super::preview::filling_screen(cx).is_some()
+    {
+        return Vec::new();
+    }
+    open(window, cx)
+        .into_iter()
+        .chain(space.widgets.read(cx).visible_pages().cloned())
+        .filter_map(|html| viewport(&html, cx))
+        .collect()
+}
+
+#[cfg(all(target_os = "macos", feature = "pictures"))]
+fn viewport(html: &Entity<Html>, cx: &App) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let page = html.read(cx);
     page.failed
         .is_none()

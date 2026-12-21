@@ -87,6 +87,22 @@ mod mac {
         Gesture,
     }
 
+    impl Phase {
+        fn takes_keys(self) -> bool {
+            self == Self::Press
+        }
+    }
+
+    #[test]
+    fn scrolling_a_widget_leaves_the_keys_where_the_person_was_typing() {
+        for kind in [1, 3, 25] {
+            assert!(method(kind).unwrap().1.takes_keys());
+        }
+        for kind in [22, 30, 2, 4, 6, 7, 26, 27] {
+            assert!(!method(kind).unwrap().1.takes_keys());
+        }
+    }
+
     /// GPUI's view of `window`.
     fn gpui_view(window: &Window) -> Option<Id> {
         match HasWindowHandle::window_handle(window).map(|handle| handle.as_raw()) {
@@ -172,7 +188,7 @@ mod mac {
         /// Forwards the current event to `view` (an `NSView` under the GPUI view) if it is a
         /// press, drag, release, scroll or pinch. Presses, scrolls and pinches are only forwarded
         /// when `over` (the pointer is over the view with no GPUI content in front). Returns
-        /// whether the event was forwarded.
+        /// whether the delivered event should also move GPUI focus to this view.
         pub fn pass_on(&mut self, view: *mut c_void, over: bool, window: &Window) -> bool {
             let view: Id = view.cast();
             let gpui: Id =
@@ -199,7 +215,7 @@ mod mac {
             // the target view is live.
             let _: Id =
                 unsafe { msg_send![target, performSelector: method, withObject: handed.event] };
-            true
+            phase.takes_keys()
         }
 
         /// The subview of `view` under a press, scroll or pinch (or `view` itself). A press
@@ -213,7 +229,7 @@ mod mac {
                 let at: Point = msg_send![content, convertPoint: in_window, fromView: std::ptr::null_mut::<AnyObject>()];
                 let hit: Id = msg_send![view, hitTest: at];
                 let hit = if hit.is_null() { view } else { hit };
-                if phase == Phase::Press {
+                if phase.takes_keys() {
                     self.pressed = Some(hit as usize);
                     // The pressed view takes key focus, as in AppKit.
                     let _: Bool = msg_send![handed.window, makeFirstResponder: hit];

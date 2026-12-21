@@ -127,14 +127,19 @@ enum Left {
 /// Presses or releases the left button at `at` with click count `clicks`.
 fn left(
     button: Left,
-    at: Point<Pixels>,
+    pointer: &mut Pointer,
     held: Modifiers,
     clicks: usize,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let at = pointer.at;
     #[cfg(target_os = "macos")]
-    if for_hosted(at, window, cx) {
+    if button == Left::Down {
+        pointer.posted = for_hosted(at, window, cx);
+    }
+    #[cfg(target_os = "macos")]
+    if pointer.posted {
         let made = match button {
             Left::Down => kit::platform::Button::Down,
             Left::Up => kit::platform::Button::Up,
@@ -150,14 +155,14 @@ fn left(
 fn down(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
     pointer.at = step.at();
     pointer.down = true;
-    left(Left::Down, step.at(), step.held(), 1, window, cx);
+    left(Left::Down, pointer, step.held(), 1, window, cx);
     Answer::Done
 }
 
 fn up(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
     pointer.at = step.at();
     pointer.down = false;
-    left(Left::Up, step.at(), step.held(), 1, window, cx);
+    left(Left::Up, pointer, step.held(), 1, window, cx);
     Answer::Done
 }
 
@@ -171,7 +176,7 @@ fn click(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) 
     };
     for count in 1..=clicks {
         for button in [Left::Down, Left::Up] {
-            left(button, step.at(), step.held(), count, window, cx);
+            left(button, pointer, step.held(), count, window, cx);
         }
     }
     Answer::Done

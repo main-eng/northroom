@@ -457,8 +457,9 @@ mod mac {
         /// GPUI's view, which takes the keys back when this view goes away holding them.
         above: Id,
         layer: Id,
-        /// The last frame set, in window points from the top left.
-        shown: Option<Bounds<Pixels>>,
+        /// Frame in AppKit coordinates and layer scale. A change in window height can move a
+        /// fixed-height widget even when its top-left coordinates stay the same.
+        shown: Option<(Rect, f64)>,
         /// Unique number, used to name the accessibility element that stands in for the view.
         number: u64,
     }
@@ -577,12 +578,19 @@ mod mac {
             self.layer.cast()
         }
 
+        /// Keep the view alive but out of the way of any other hosted view, e.g. a
+        /// full-screen movie. The next placement shows it again.
+        pub fn hide(&mut self) {
+            if self.shown.take().is_some() {
+                at_once(|| {
+                    // SAFETY: the view is live on the main thread.
+                    let _: () = unsafe { msg_send![self.view, setHidden: Bool::YES] };
+                });
+            }
+        }
+
         /// Moves the view to `frame` (window points from the top left) without animating.
         pub fn place(&mut self, frame: Bounds<Pixels>, window: &Window) {
-            if self.shown == Some(frame) {
-                return;
-            }
-            self.shown = Some(frame);
             let content_height = f64::from(window.viewport_size().height);
             let flipped = Rect {
                 x: f64::from(frame.origin.x),
@@ -591,11 +599,18 @@ mod mac {
                 height: f64::from(frame.size.height),
             };
             let (view, layer, scale) = (self.view, self.layer, f64::from(window.scale_factor()));
+            if self.shown == Some((flipped, scale)) {
+                return;
+            }
+            let reveal = self.shown.replace((flipped, scale)).is_none();
             at_once(|| {
                 // SAFETY: the view and layer are live.
                 unsafe {
                     let _: () = msg_send![view, setFrame: flipped];
                     let _: () = msg_send![layer, setContentsScale: scale];
+                    if reveal {
+                        let _: () = msg_send![view, setHidden: Bool::NO];
+                    }
                 }
             });
         }

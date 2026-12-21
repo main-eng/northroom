@@ -13,8 +13,10 @@ use std::sync::Arc;
 
 mod arrivals;
 mod web;
+mod widgets;
 pub use arrivals::Arrivals;
 pub use web::{WebAsk, WebShown};
+pub use widgets::{Resize, Widget, WidgetAction};
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -347,6 +349,11 @@ struct ViewChoices {
     sidebar_hidden: bool,
     /// The space shown, by its folder; absent for the whole drive.
     space: Option<PathBuf>,
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "widgets::read_entries"
+    )]
+    widgets: Vec<widgets::KeptDock>,
 }
 
 /// Where a drive's `ViewChoices` are kept, in its metadata directory.
@@ -366,6 +373,7 @@ pub struct Columns {
     sidebar_width: f64,
     /// The sidebar is put away (`toggle_sidebar`).
     sidebar_hidden: bool,
+    docks: Vec<widgets::Dock>,
     /// The space shown: a folder at the top of the drive, by id, which the tree then lists
     /// in the drive's place; `None` for the whole drive (`show_space`).
     space: Option<String>,
@@ -426,6 +434,7 @@ impl Columns {
             sessions_share: None,
             sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
+            docks: Vec::new(),
             space: None,
             space_name: None,
             away: std::collections::HashMap::new(),
@@ -486,6 +495,7 @@ impl Columns {
     fn choose_as(&mut self, kept: ViewChoices) {
         // A space whose folder has gone is not shown: the whole drive is.
         self.space = kept.space.and_then(|path| self.space_at(&path));
+        self.restore_widgets(kept.widgets);
         self.sidebar_hidden = kept.sidebar_hidden;
         self.sessions_share = kept
             .sessions_dragged
@@ -608,6 +618,7 @@ impl Columns {
             .and_then(|id| self.workspace.path_of(&id).ok());
         let choices = ViewChoices {
             space,
+            widgets: self.kept_widgets(),
             hidden_shown: self.workspace.hidden_shown(),
             sessions_dragged: self.sessions_share,
             sidebar_width: (self.sidebar_width != crate::window::SIDEBAR_WIDTH)
@@ -853,6 +864,7 @@ impl Columns {
             self.active = 0;
         }
         // A file that went while its tab was put away closes.
+        self.refresh_widgets();
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
         }
@@ -2239,6 +2251,9 @@ impl Columns {
         self.name_space();
         self.children.clear();
         self.list_rows();
+        if self.refresh_widgets() {
+            self.keep_choices();
+        }
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
         }
@@ -2353,6 +2368,170 @@ mod tests {
     /// The name of what the active tab shows.
     fn opened_title(columns: &Columns) -> Option<&str> {
         columns.opened().map(|opened| opened.title.as_str())
+    }
+
+    #[test]
+    fn pinning_a_widget_leaves_the_tab_and_selection_alone_and_survives_restart() {
+        let (root, metadata, mut columns) = columns();
+        let page = root.path().join("Today.HTML");
+        fs::write(&page, b"<h1>Today</h1>").expect("live page");
+        columns.refresh().expect("relist");
+        let id = id_of(&mut columns, "Today.HTML");
+        let note = id_of(&mut columns, "AGENTS");
+        press(&mut columns, "AGENTS");
+        assert_eq!(columns.widget_action(&note), None);
+        assert_eq!(columns.widget_action(&id), Some(WidgetAction::Pin));
+        columns.change_widget(&id, WidgetAction::Pin);
+        columns.change_widget(&id, WidgetAction::Pin);
+        assert_eq!(columns.widgets().len(), 1);
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+        assert_eq!(chosen_titles(&columns), ["AGENTS"]);
+        assert_eq!(columns.open_widget_action(), None);
+        press(&mut columns, "Today.HTML");
+        assert_eq!(columns.open_widget_action(), Some(WidgetAction::Remove));
+        assert_eq!(
+            columns.tab_widget(columns.active_tab()),
+            Some((id.clone(), WidgetAction::Remove))
+        );
+        let mut again = reopened(&root, &metadata);
+        assert_eq!(again.widgets()[0].path, fs::canonicalize(&page).unwrap());
+        assert_eq!(again.widget_action(&id), Some(WidgetAction::Remove));
+        press(&mut again, "Today.HTML");
+        again.change_open_widget(WidgetAction::Remove);
+        assert_eq!(again.open_widget_action(), Some(WidgetAction::Pin));
+        assert!(reopened(&root, &metadata).widgets().is_empty());
+        assert!(page.is_file());
+    }
+
+    #[test]
+    fn widgets_belong_to_a_space_and_follow_renames_but_never_open_changed_kinds() {
+        let (root, metadata, mut columns) = columns();
+        let films = id_of(&mut columns, "Films");
+        let page = root.path().join("Films").join("Cuts.htm");
+        fs::write(&page, b"Live").unwrap();
+        columns.show_space(Some(&films)).unwrap();
+        let id = id_of(&mut columns, "Cuts.htm");
+        columns.change_widget(&id, WidgetAction::Pin);
+        columns.show_space(None).unwrap();
+        assert!(columns.widgets().is_empty());
+        columns.show_space(Some(&films)).unwrap();
+        columns.rename_id(&id, "Scenes.html").unwrap();
+        assert!(columns.widgets()[0].path.ends_with("Scenes.html"));
+        let mut again = reopened(&root, &metadata);
+        assert_eq!(again.widgets().len(), 1);
+        let renamed = id_of(&mut again, "Scenes.html");
+        again.rename_id(&renamed, "Draft.txt").unwrap();
+        assert!(again.widgets().is_empty());
+        again.rename_id(&renamed, "Live.html").unwrap();
+        again.change_widget(&renamed, WidgetAction::Pin);
+        fs::remove_file(page.with_file_name("Live.html")).unwrap();
+        again.refresh().unwrap();
+        assert!(again.widgets().is_empty());
+    }
+
+    #[test]
+    fn a_widget_stack_keeps_its_side_width_order_heights_and_visibility() {
+        use crate::window::widgets::{Side, LIMIT};
+        let (root, metadata, mut columns) = columns();
+        for n in 0..=LIMIT {
+            fs::write(root.path().join(format!("{n}.html")), b"hello").unwrap();
+        }
+        columns.refresh().unwrap();
+        for n in 0..=LIMIT {
+            let id = id_of(&mut columns, &format!("{n}.html"));
+            columns.change_widget(&id, WidgetAction::Pin);
+        }
+        assert_eq!(columns.widgets().len(), LIMIT);
+        let id = columns.widgets()[0].id.clone();
+        columns.resize_widgets(412.0, Resize::Release);
+        columns.divide_widgets(&[3.0, 2.0, 1.0, 1.0]);
+        columns.move_widget(&id, 2, Side::Left);
+        columns.toggle_widgets();
+        let mut again = reopened(&root, &metadata);
+        assert!(again.widget_size().is_none());
+        assert_eq!(again.widgets_hidden(), Some(true));
+        again.toggle_widgets();
+        let size = again.widget_size().unwrap();
+        assert_eq!(size.side, Side::Left);
+        assert_eq!(size.width, 412.0);
+        assert!(again.widgets()[2].path.ends_with("0.html"));
+        assert_eq!(again.widgets()[2].weight, 3.0);
+        assert_eq!(again.widgets()[0].weight, 2.0);
+    }
+
+    #[test]
+    fn a_bad_widget_never_discards_the_sidebar_or_activates_an_unrelated_page() {
+        let (root, metadata, mut columns) = columns();
+        let page = root.path().join("Live.HTML");
+        fs::write(&page, "live").unwrap();
+        let page = page.canonicalize().unwrap();
+        let last = root.path().join("Last.htm");
+        fs::write(&last, "last page").unwrap();
+        let last = last.canonicalize().unwrap();
+        let elsewhere = metadata.path().join("Unrelated.html");
+        fs::write(&elsewhere, "outside").unwrap();
+        let folder = root.path().join("Folder.htm");
+        fs::create_dir(&folder).unwrap();
+        columns.set_sidebar_width(312.0, true);
+        let path = metadata.path().join(VIEW_CHOICES_FILE);
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        kept["widgets"] = serde_json::json!([
+            {"pages": [{"path": page}, {"path": page, "weight": 1.0},
+                {"path": elsewhere, "weight": 1.0}, {"path": folder, "weight": -1},
+                {"path": last, "weight": 2.0}],
+             "size": {"side": "unsupported", "width": 395}},
+            {"pages": "invalid"}
+        ]);
+        fs::write(path, kept.to_string()).unwrap();
+        let again = reopened(&root, &metadata);
+        assert_eq!(again.sidebar_width(), 312.0);
+        assert_eq!(again.widgets().len(), 2);
+        assert_eq!(again.widgets()[0].path, page);
+        assert_eq!(again.widgets()[1].path, last);
+        assert_eq!(again.widget_size().unwrap().width, 395.0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_widget_replaced_by_a_link_cannot_run_the_page_it_points_to() {
+        let (root, metadata, mut columns) = columns();
+        let live = root.path().join("Live.html");
+        let elsewhere = metadata.path().join("Outside.html");
+        fs::write(&live, "allowed").unwrap();
+        fs::write(&elsewhere, "outside").unwrap();
+        columns.refresh().unwrap();
+        let id = id_of(&mut columns, "Live.html");
+        columns.change_widget(&id, WidgetAction::Pin);
+        assert_eq!(columns.widgets().len(), 1);
+        fs::remove_file(&live).unwrap();
+        std::os::unix::fs::symlink(elsewhere, live).unwrap();
+        assert!(reopened(&root, &metadata).widgets().is_empty());
+        columns.refresh().unwrap();
+        assert!(columns.widgets().is_empty());
+    }
+
+    #[test]
+    fn showing_widgets_checks_files_that_changed_while_their_folders_were_unwatched() {
+        let (root, _, mut columns) = columns();
+        let path = root.path().join("Films").join("Watch.htm");
+        let films = id_of(&mut columns, "Films");
+        for away in [true, false] {
+            fs::write(&path, "dashboard").unwrap();
+            let id = columns.workspace().id_at(&path).unwrap();
+            columns.change_widget(&id, WidgetAction::Pin);
+            assert_eq!(columns.widgets().len(), 1);
+            if away {
+                columns.show_space(Some(&films)).unwrap();
+                fs::remove_file(&path).unwrap();
+                columns.show_space(None).unwrap();
+            } else {
+                columns.toggle_widgets();
+                fs::remove_file(&path).unwrap();
+                columns.toggle_widgets();
+            }
+            assert!(columns.widgets().is_empty());
+        }
     }
 
     #[test]

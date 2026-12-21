@@ -9,6 +9,7 @@ use crate::screens::onboarding::Onboarding;
 use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
 use crate::screens::title_bar::TitleBar;
+use crate::screens::widgets::Widgets;
 use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
 use crate::{effects, keys, news};
@@ -38,6 +39,7 @@ pub struct Workspace {
     focus: FocusHandle,
     pub bar: Entity<TitleBar>,
     pub sidebar: Entity<Sidebar>,
+    pub widgets: Entity<Widgets>,
     pub settings: Option<Entity<Settings>>,
     pub onboarding: Option<Entity<Onboarding>>,
     pub opened: Option<Opened>,
@@ -58,10 +60,12 @@ impl Workspace {
         window.focus(&focus, cx);
         let bar = cx.new(|cx| TitleBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
+        let widgets = cx.new(|_| Widgets::default());
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
             sidebar: sidebar.clone(),
+            widgets: widgets.clone(),
             settings: None,
             onboarding: None,
             opened: None,
@@ -74,6 +78,7 @@ impl Workspace {
         };
         workspace.listen(&bar, window, cx);
         workspace.listen(&sidebar, window, cx);
+        workspace.listen(&widgets, window, cx);
         workspace
             .subscriptions
             .push(cx.observe_window_activation(window, Self::activation_changed));
@@ -162,7 +167,7 @@ impl Workspace {
     }
 
     fn screens(&self) -> Vec<&dyn Hosted> {
-        let mut all: Vec<&dyn Hosted> = vec![&self.bar, &self.sidebar];
+        let mut all: Vec<&dyn Hosted> = vec![&self.bar, &self.sidebar, &self.widgets];
         if let Some(settings) = &self.settings {
             all.push(settings);
         }
@@ -197,6 +202,7 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.reload(window, cx));
         self.sync_opened(window, cx);
+        self.widgets.reload(window, cx);
         if let Some(opened) = &self.opened {
             opened.screen.reload(window, cx);
         }
@@ -470,6 +476,8 @@ impl Workspace {
             opened.name
         } else if self.settings.is_some() {
             "SettingsView"
+        } else if contains(&rect(&laid.widgets), at) {
+            "WidgetsView"
         } else if Self::sidebar_frame(&laid).is_some_and(|sidebar| contains(&sidebar, at)) {
             "SidebarView"
         } else {
@@ -480,7 +488,7 @@ impl Workspace {
 
 impl Workspace {
     /// Places each screen per the core's layout.
-    fn place_screens(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) {
+    fn place_screens(&self, laid: &NrWindowLayout, window: &mut Window, cx: &mut Context<Self>) {
         let content = rect(&laid.content);
         self.bar.place(rect(&laid.title_bar), laid, cx);
         // The first screen takes the whole window: with no drive there is nothing for the bar's
@@ -497,11 +505,25 @@ impl Workspace {
         if let Some(opened) = &self.opened {
             opened.screen.place(rect(&laid.opened), laid, cx);
         }
+        if laid.widgets.width > 0.0
+            && self.onboarding.is_none()
+            && screens::preview::filling_screen(cx).is_none()
+        {
+            self.widgets.place(rect(&laid.widgets), laid, cx);
+        } else {
+            if self.widgets.read(cx).has_keys(window, cx) {
+                window.focus(&self.focus, cx);
+            }
+            self.widgets.update(cx, |widgets, cx| widgets.hide(cx));
+        }
     }
 
     /// Whether the open file is a live page or a web page whose screen has GPUI focus on the
     /// page itself, so its web view may hold AppKit focus.
     pub fn page_has_keys(&self, window: &Window, cx: &App) -> bool {
+        if self.settings.is_none() && self.widgets.read(cx).has_keys(window, cx) {
+            return true;
+        }
         self.opened
             .as_ref()
             .is_some_and(|opened| match opened.kind {
@@ -517,6 +539,20 @@ impl Workspace {
                     .is_ok_and(|web| web.read(cx).page_has_keys(window)),
                 _ => false,
             })
+    }
+
+    fn drive_views(&self, laid: &NrWindowLayout) -> Vec<AnyView> {
+        let mut shown: Vec<AnyView> = Vec::new();
+        if !laid.sidebar_hidden {
+            shown.push(self.sidebar.view());
+        }
+        if !laid.opened_hidden {
+            shown.extend(self.opened.as_ref().map(|opened| opened.screen.view()));
+        }
+        if laid.widgets.width > 0.0 {
+            shown.push(self.widgets.view());
+        }
+        shown
     }
 
     /// Logs the first frame once, for window-time and checks.
@@ -554,16 +590,10 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.settle_keys_and_sync(window, cx);
         let laid = self.layout(window);
-        self.place_screens(&laid, cx);
+        self.place_screens(&laid, window, cx);
         // Back to front: the sidebar and the shown file, settings, title bar (or the first
         // screen in its place), then overlays.
-        let mut shown: Vec<AnyView> = Vec::new();
-        if !laid.sidebar_hidden {
-            shown.push(self.sidebar.view());
-        }
-        if !laid.opened_hidden {
-            shown.extend(self.opened.as_ref().map(|opened| opened.screen.view()));
-        }
+        let shown = self.drive_views(&laid);
         let mut above: Vec<AnyView> = Vec::new();
         above.extend(self.settings.as_ref().map(|settings| settings.view()));
         match &self.onboarding {
