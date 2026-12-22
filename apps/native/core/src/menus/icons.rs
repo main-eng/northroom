@@ -46,24 +46,19 @@ fn default_label(kind: &str, language: &str) -> String {
     }
 }
 
-pub(super) fn entry(choice: &Choice, workspace: bool, language: &str) -> Entry {
+pub(super) fn entry(choice: &Choice, language: &str) -> Entry {
     let mut menu = choices("icon", choice.item, key::ICON_USE_DEFAULT, language);
-    let title = if workspace {
-        key::ICON_WORKSPACE
-    } else {
-        menu.entries.push(Entry::separator());
-        menu.entries.push(Entry::submenu(
-            &default_label(&choice.kind, language),
-            choices(
-                "default-icon",
-                choice.default,
-                key::ICON_NORTHROOM,
-                language,
-            ),
-        ));
-        key::ICON_CHANGE
-    };
-    Entry::submenu(strings::text(language, title), menu)
+    menu.entries.push(Entry::separator());
+    menu.entries.push(Entry::submenu(
+        &default_label(&choice.kind, language),
+        choices(
+            "default-icon",
+            choice.default,
+            key::ICON_NORTHROOM,
+            language,
+        ),
+    ));
+    Entry::submenu(strings::text(language, key::ICON_CHANGE), menu)
         .icon(choice.icon().unwrap_or(Glyph::SquaresFour))
 }
 
@@ -92,7 +87,7 @@ mod tests {
             kind: ".html".into(),
             shipped: Some(Glyph::SquaresFour),
         };
-        let menu = entry(&choice, false, "en").submenu.expect("choices");
+        let menu = entry(&choice, "en").submenu.expect("choices");
         assert_eq!(menu.find("icon:house").expect("home").check, Check::On);
         assert_eq!(
             menu.find("default-icon:chartLine").expect("type").check,

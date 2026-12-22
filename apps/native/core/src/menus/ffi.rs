@@ -504,36 +504,23 @@ pub fn menu_spaces() -> menus::Menu {
             })
             .collect();
         let ids: Vec<String> = spaces.into_iter().map(|space| space.id).collect();
-        let choice = columns
-            .workspace()
-            .icon_choice(crate::workspace::DRIVE_ROOT_ID, true);
         (
             drive_name(columns),
             columns.space().is_none(),
             columns.space_icon(None),
             rows,
             ids,
-            choice,
         )
     });
-    let Some((drive, drive_shown, drive_icon, rows, ids, choice)) = listed else {
+    let Some((drive, drive_shown, drive_icon, rows, ids)) = listed else {
         return menus::Menu::new("", Vec::new());
     };
     *SPACES_MENU.relock() = ids;
-    let mut menu = menus::spaces_menu(&drive, drive_shown, drive_icon, &rows, language());
-    if let Some(choice) = choice {
-        menu.entries.push(menus::Entry::separator());
-        menu.entries
-            .push(menus::icons::entry(&choice, true, language()));
-    }
-    menu
+    menus::spaces_menu(&drive, drive_shown, drive_icon, &rows, language())
 }
 
 /// Shows the space chosen in the space switcher's menu, or the whole drive.
 fn run_spaces_menu(id: &str) -> Effect {
-    if let Some(change @ crate::settings::icons::Change::Item(_)) = menus::icons::command(id) {
-        return change_icon(crate::workspace::DRIVE_ROOT_ID, change);
-    }
     let Some(place) = menus::space_entry(id) else {
         return Effect::Nothing;
     };

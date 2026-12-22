@@ -1376,10 +1376,14 @@ impl Columns {
         }
     }
 
+    /// The icon the space switcher shows for space `id`, or for the whole drive (`None`).
+    /// The drive has no icon of its own: it shows the one chosen for all folders.
     pub(crate) fn space_icon(&self, id: Option<&str>) -> crate::glyph::Glyph {
-        self.workspace
-            .icon(id.unwrap_or(crate::workspace::DRIVE_ROOT_ID), true)
-            .unwrap_or(crate::glyph::Glyph::Folder)
+        let chosen = match id {
+            Some(id) => self.workspace.icon(id, true),
+            None => self.workspace.icons().for_all_folders(),
+        };
+        chosen.unwrap_or(crate::glyph::Glyph::Folder)
     }
 
     /// The name a tab shows: the file or session it shows (`tab_file`), or the shown space's,
@@ -4293,6 +4297,28 @@ mod tests {
         again.workspace.load_icons(&file);
         let row = row_of(&mut again, "Apps.html");
         assert_eq!(again.list_rows()[row].icon, Some(Glyph::Gamepad));
+    }
+
+    #[test]
+    fn the_drive_has_no_icon_of_its_own_and_shows_the_one_for_all_folders() {
+        use crate::glyph::Glyph;
+        use crate::settings::icons::Change;
+        use crate::workspace::DRIVE_ROOT_ID;
+        let (_root, metadata, mut columns) = columns();
+        columns
+            .workspace
+            .load_icons(&metadata.path().join("settings.json"));
+        // A choice an earlier version kept for the drive itself is not read.
+        columns
+            .workspace
+            .set_icon(DRIVE_ROOT_ID, Change::Item(Some(Glyph::House)), "en")
+            .expect("icon");
+        assert_eq!(columns.space_icon(None), Glyph::Folder);
+        columns
+            .workspace
+            .set_icon(DRIVE_ROOT_ID, Change::Default(Some(Glyph::Gamepad)), "en")
+            .expect("icon for folders");
+        assert_eq!(columns.space_icon(None), Glyph::Gamepad);
     }
 
     #[cfg(target_os = "macos")]

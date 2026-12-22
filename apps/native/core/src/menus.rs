@@ -866,7 +866,7 @@ pub fn file_menu(group: &[File], desktop: Desktop, language: &str) -> Menu {
         );
     }
     if let Some(choices) = one.and_then(|file| file.icons.as_ref()) {
-        changing.push(icons::entry(choices, false, language));
+        changing.push(icons::entry(choices, language));
     }
     let beside = group.first().map(|file| file.beside);
     changing.extend([
