@@ -792,6 +792,52 @@ pub fn draw_word_lines(
     lines.len()
 }
 
+/// A part of set words, for a caller that draws something between the two: an open field's
+/// selection goes over the backgrounds behind inline code and under the letters, so the code's
+/// background leaves no gap in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// The backgrounds behind inline code.
+    Grounds,
+    /// The letters, strikethroughs and underlines.
+    Ink,
+}
+
+/// Draws only `layer` of what `draw_word_lines` draws of `runs`, set the same way.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_word_layer(
+    window: &mut Window,
+    cx: &mut App,
+    runs: &[Run],
+    x: f32,
+    top: f32,
+    width: f32,
+    wraps: bool,
+    line_height: f32,
+    line_face: Face,
+    setting: Setting,
+    layer: Layer,
+) {
+    let lines = kept_set(runs, width, wraps);
+    let room = LineRoom {
+        x,
+        top,
+        line_height,
+        line_face,
+        setting,
+    };
+    draw_layers(window, cx, runs, &lines, &room, None, Some(layer));
+}
+
+/// Where set lines are drawn and how each is placed.
+struct LineRoom {
+    x: f32,
+    top: f32,
+    line_height: f32,
+    line_face: Face,
+    setting: Setting,
+}
+
 /// Draws already-set `lines` of `runs` (`set`) from (`x`, `top`), like `draw_word_lines`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_set_lines(
@@ -806,6 +852,33 @@ pub fn draw_set_lines(
     setting: Setting,
     clip: Option<Bounds<Pixels>>,
 ) {
+    let room = LineRoom {
+        x,
+        top,
+        line_height,
+        line_face,
+        setting,
+    };
+    draw_layers(window, cx, runs, lines, &room, clip, None);
+}
+
+/// Draws already-set `lines` of `runs` in `room`: both layers, or `only` the one.
+fn draw_layers(
+    window: &mut Window,
+    cx: &mut App,
+    runs: &[Run],
+    lines: &[SetLine],
+    room: &LineRoom,
+    clip: Option<Bounds<Pixels>>,
+    only: Option<Layer>,
+) {
+    let &LineRoom {
+        x,
+        top,
+        line_height,
+        line_face,
+        setting,
+    } = room;
     let (ascent, descent) = metrics(line_face);
     let scale = window.scale_factor();
     let page_baseline =
@@ -832,10 +905,26 @@ pub fn draw_set_lines(
                 Setting::Browser => browser_baseline(line_top, line_height, ascent, descent, scale),
                 Setting::Page => line_top + page_baseline,
             };
-            paint_code_ground(window, runs, line, x, baseline);
-            paint_line_pieces(window, cx, runs, line, x, baseline);
+            paint_line_layers(window, cx, runs, line, x, baseline, only);
         }
     });
+}
+
+fn paint_line_layers(
+    window: &mut Window,
+    cx: &mut App,
+    runs: &[Run],
+    line: &SetLine,
+    x: f32,
+    baseline: f32,
+    only: Option<Layer>,
+) {
+    if only != Some(Layer::Ink) {
+        paint_code_ground(window, runs, line, x, baseline);
+    }
+    if only != Some(Layer::Grounds) {
+        paint_line_pieces(window, cx, runs, line, x, baseline);
+    }
 }
 
 /// Draws the background behind inline code on one set `line`: 2 pt above and below the code's

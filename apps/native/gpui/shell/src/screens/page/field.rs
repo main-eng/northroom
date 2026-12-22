@@ -2,7 +2,7 @@
 //! index into it) and renders it from the core's styled spans (`inline_style`): Markdown marks
 //! take no space, text can be bold, italic, struck, code or a link, and each image shows on its
 //! own line as the page draws it at rest. Text draws with the same routine as the block at rest
-//! (`draw_word_lines` with the page setting), using the same runs that position the caret and
+//! (`draw_word_lines`, a layer at a time, with the page setting), using the same runs that position the caret and
 //! selection, so entering edit mode or selecting moves no glyph.
 //!
 //! The core's page editor makes every decision. This keeps the text, selection and input-method
@@ -15,7 +15,7 @@ use kit::controls::Font;
 use kit::controls::edit::{from_utf16, range_from_utf16, range_to_utf16, to_utf16};
 use kit::core::{c, frame, text};
 use kit::nr::*;
-use kit::text::{Run, SetLine, Setting, draw_word_lines, set};
+use kit::text::{Layer, Run, SetLine, Setting, draw_word_layer, set};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::page::editor::Typing;
 use std::ffi::CStr;
@@ -863,10 +863,10 @@ impl Laid {
             .collect()
     }
 
-    /// Draws the displayed text with the field's top-left at `origin`, as the page draws the
-    /// block at rest: each same-height stretch with the page's text routine, each picture on its
-    /// own line 6 pt below the line top.
-    fn paint_words(&self, window: &mut Window, cx: &mut App, origin: Point<Pixels>) {
+    /// Draws `layer` of the displayed text with the field's top-left at `origin`, as the page
+    /// draws the block at rest: each same-height stretch with the page's text routine, each
+    /// picture, with the ink, on its own line 6 pt below the line top.
+    fn paint_words(&self, window: &mut Window, cx: &mut App, origin: Point<Pixels>, layer: Layer) {
         let (x, mut y) = (f32::from(origin.x), f32::from(origin.y));
         for (index, stretch) in self.stretches.iter().enumerate() {
             match stretch {
@@ -877,14 +877,16 @@ impl Laid {
                     line_height,
                     ..
                 } => {
-                    marks::picture(
-                        window,
-                        id,
-                        2048,
-                        frame(x, y + 6.0, *width, *height),
-                        color(Token::Muted),
-                        6.0,
-                    );
+                    if layer == Layer::Ink {
+                        marks::picture(
+                            window,
+                            id,
+                            2048,
+                            frame(x, y + 6.0, *width, *height),
+                            color(Token::Muted),
+                            6.0,
+                        );
+                    }
                     y += line_height;
                 }
                 Stretch::Words {
@@ -893,7 +895,7 @@ impl Laid {
                     line_face,
                 } => {
                     let runs: Vec<Run> = shown.iter().map(|shown| clone_run(&shown.run)).collect();
-                    draw_word_lines(
+                    draw_word_layer(
                         window,
                         cx,
                         &runs,
@@ -904,7 +906,7 @@ impl Laid {
                         *line_height,
                         *line_face,
                         Setting::Page,
-                        None,
+                        layer,
                     );
                     y += self.sets[index].len() as f32 * line_height;
                 }
@@ -999,6 +1001,16 @@ impl Field {
         self.reversed = false;
     }
 
+    /// The selection's fixed end (UTF-16), which a drag keeps while the other follows the pointer.
+    pub fn anchor_units(&self) -> usize {
+        let anchor = if self.reversed {
+            self.selected.end
+        } else {
+            self.selected.start
+        };
+        to_utf16(&self.text, anchor)
+    }
+
     /// Moves the selection's caret end to `index`, keeping the other end.
     pub fn select_to(&mut self, index: usize) {
         if self.reversed {
@@ -1085,9 +1097,9 @@ impl Field {
         (x, top, height)
     }
 
-    /// Draws the field with its top-left at `origin`: background, selection at full line height
-    /// (accent at 25%), text, tint over selected pictures, underlined input-method text, and the
-    /// caret while visible.
+    /// Draws the field with its top-left at `origin`: background, inline code's backgrounds,
+    /// selection at full line height (accent at 25%) over both, text, tint over selected
+    /// pictures, underlined input-method text, and the caret while visible.
     pub fn paint(
         &mut self,
         window: &mut Window,
@@ -1117,6 +1129,7 @@ impl Field {
         let words_at = point(origin.x + field.origin.x, origin.y + field.origin.y);
         let laid = self.laid();
         let tint = mixed(Token::Primary, 0.25);
+        laid.paint_words(window, cx, words_at, Layer::Grounds);
         for rect in laid.selection(&selected) {
             window.paint_quad(gpui::fill(
                 Bounds {
@@ -1126,7 +1139,7 @@ impl Field {
                 tint,
             ));
         }
-        laid.paint_words(window, cx, words_at);
+        laid.paint_words(window, cx, words_at, Layer::Ink);
         for picture in laid.pictures_selected(&selected) {
             kit::draw::rounded(
                 window,

@@ -516,6 +516,82 @@ fn a_shift_press_selects_from_the_block_typed_in_or_the_anchor_to_the_one_presse
 }
 
 #[test]
+fn a_drag_out_of_the_block_typed_in_selects_whole_blocks_and_back_in_it_selects_words_again() {
+    let mut pages = page(vec![words("A"), words("B"), words("C"), words("D")]);
+    let mut editor = typing_in(&pages, Field::Block(1));
+    // In its own block the field selects its words itself.
+    let answer = editor.sweep(&mut pages, 1, 1, &typing("Bee", 1, 3));
+    assert_eq!((answer.taken, answer.effects), (false, vec![]));
+    assert_eq!(
+        (editor.editing, chosen(&editor)),
+        (Some(Field::Block(1)), None)
+    );
+    // Over another block, what was typed is kept and the blocks between are selected whole.
+    let answer = editor.sweep(&mut pages, 3, 1, &typing("Bee", 1, 3));
+    assert!(answer.taken);
+    assert_eq!(
+        answer.effects,
+        [
+            Effect::EndEdit,
+            Effect::Relayout,
+            Effect::Trace { step: "commit" },
+            Effect::TakeKeys
+        ]
+    );
+    assert_eq!(
+        (editor.editing, chosen(&editor), texts(&pages)[1].as_str()),
+        (None, Some((1, 3, 1)), "Bee")
+    );
+    // Staying over the same block asks nothing more of the shell.
+    let answer = editor.sweep(&mut pages, 3, 0, &Typing::NONE);
+    assert_eq!((answer.taken, answer.effects), (true, vec![]));
+    // It follows the pointer to the other side of the block it began in.
+    assert!(editor.sweep(&mut pages, 0, 0, &Typing::NONE).taken);
+    assert_eq!(chosen(&editor), Some((0, 1, 1)));
+    // Back in that block, typing resumes with the caret where the selection was anchored.
+    let answer = editor.sweep(&mut pages, 1, 0, &Typing::NONE);
+    assert_eq!(
+        (answer.taken, answer.effects),
+        (false, vec![begin(1, "Bee", 1)])
+    );
+    assert_eq!(
+        (editor.editing, chosen(&editor)),
+        (Some(Field::Block(1)), None)
+    );
+    // And out again, from wherever the selection is anchored now.
+    assert!(editor.sweep(&mut pages, 2, 3, &typing("Bee", 0, 3)).taken);
+    assert_eq!(chosen(&editor), Some((1, 2, 1)));
+    // The next press starts over: with no field open, a stray drag selects nothing.
+    editor.press(&mut pages, Hit::default(), false, &Typing::NONE);
+    let answer = editor.sweep(&mut pages, 3, 0, &Typing::NONE);
+    assert_eq!((answer.taken, chosen(&editor)), (false, None));
+}
+
+#[test]
+fn a_drag_from_the_title_selects_only_its_words_and_one_from_a_cell_selects_from_its_table() {
+    let mut pages = page(vec![words("A"), table(&[&["x", "y"]]), words("C")]);
+    let mut editor = typing_in(&pages, Field::Title);
+    let answer = editor.sweep(&mut pages, 2, 0, &typing("Notes", 0, 5));
+    assert_eq!((answer.taken, answer.effects), (false, vec![]));
+    assert_eq!(
+        (editor.editing, chosen(&editor)),
+        (Some(Field::Title), None)
+    );
+    let cell_field = Field::Cell {
+        block: 1,
+        row: 0,
+        column: 1,
+    };
+    let mut editor = typing_in(&pages, cell_field);
+    assert!(!editor.sweep(&mut pages, 1, 0, &typing("y", 0, 1)).taken);
+    assert!(editor.sweep(&mut pages, 2, 0, &typing("y", 0, 1)).taken);
+    assert_eq!(chosen(&editor), Some((1, 2, 1)));
+    let answer = editor.sweep(&mut pages, 1, 0, &Typing::NONE);
+    assert_eq!(answer.effects, [cell(1, 0, 1, "y", 0)]);
+    assert_eq!(editor.editing, Some(cell_field));
+}
+
+#[test]
 fn a_press_selects_a_player_focuses_media_ticks_a_todo_or_types_in_a_slot() {
     let mut pages = page(vec![words("A"), player(), media("Cap"), todo("Do", false)]);
     let mut editor = Editor::new();

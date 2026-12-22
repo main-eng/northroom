@@ -661,6 +661,7 @@ reason it was rejected.
 
 ## Open
 
+- **Selecting page blocks on the phone (ADR-0016).** On the computer, dragging from text into another block selects the whole range of blocks. The phone uses the system text selection inside each field. A drag between fields scrolls the page. Selecting several blocks together still needs a touch gesture that leaves scrolling available.
 - **Ways in that can be seen (2026-12-21).** The tree's menu and the New session row's list have one each (the File menu, the row's arrow). Not yet looked at: a table's rows and columns (Tab in the last cell adds a row; the rest is its cell's menu), a widget's Open, Move and Remove, Reopen Closed Tab, and End N Sessions for several rows. The website's demo draws neither the File menu nor the arrow.
 - **Widgets on the phone (ADR-0029).** The phone opens the same HTML file on its own. It has no pinned stack or controls for changing the computer's widget layout. A phone layout needs a way to glance at another page while leaving enough room for the current file.
 - **Phone link (ADR-0016).** The line under the message box (2026-12-20): the phone shows neither what the session's agent is set to (model, effort, mode) nor how a limit of the plan stands, which the computer shows under its box (ADR-0020). The session's row would carry them as it carries `asked`, and the phone would set an option with the order the computer gives.

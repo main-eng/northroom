@@ -702,7 +702,7 @@ struct LentPage {
     blocks: Vec<NrPagePlaced>,
     todos: Vec<NrPagePart>,
     media: Vec<NrPagePart>,
-    overlay: Option<(LentCard, LentCard)>,
+    overlay: Option<LentCard>,
     /// What its code was coloured with: the palette, and how many blocks had been coloured and
     /// diagrams drawn then (`diagram::made`).
     coloured: (Option<Palette>, u64),
@@ -979,32 +979,20 @@ pub struct NrPageOverlayState {
     pub width: f64,
 }
 
-/// What the page draws under its blocks and over them.
-#[repr(C)]
-pub struct NrPageOverlay {
-    pub under: NrCardMarks,
-    pub over: NrCardMarks,
-}
-
-/// What `view`'s last page layout draws under its blocks (selected rows) and over them (rings,
-/// the gutter, the drop line) in `state`. Valid until the next call or `page::layout` for the
-/// view.
+/// What `view`'s last page layout draws over its blocks in `state`: the selection, rings, the
+/// gutter and the drop line. Valid until the next call or `page::layout` for the view.
 #[no_mangle]
-pub extern "C" fn nr_page_overlay(view: usize, state: NrPageOverlayState) -> NrPageOverlay {
+pub extern "C" fn nr_page_overlay(view: usize, state: NrPageOverlayState) -> NrCardMarks {
     use crate::page::layout::Overlay;
     let block = |index: i64| card_index(index);
     pages(|pages| {
         let Some(page) = pages.get_mut(&view) else {
-            let none = || NrCardMarks {
+            return NrCardMarks {
                 marks: std::ptr::null(),
                 count: 0,
             };
-            return NrPageOverlay {
-                under: none(),
-                over: none(),
-            };
         };
-        let (under, over) = page.layout.overlay(&Overlay {
+        let over = page.layout.overlay(&Overlay {
             chosen: block(state.chosen_first).zip(block(state.chosen_last)),
             hovered: block(state.hovered),
             button: state.button,
@@ -1012,11 +1000,7 @@ pub extern "C" fn nr_page_overlay(view: usize, state: NrPageOverlayState) -> NrP
             ringed: block(state.ringed),
             width: state.width,
         });
-        let (under, over) = page.overlay.insert((lent_card(under), lent_card(over)));
-        NrPageOverlay {
-            under: handed(under),
-            over: handed(over),
-        }
+        handed(page.overlay.insert(lent_card(over)))
     })
 }
 
@@ -1085,6 +1069,11 @@ pub(crate) fn page_drop_at(
             .get(&view)
             .and_then(|page| page.layout.drop_at(y, (first, last)))
     })
+}
+
+/// The block of `view`'s last layout whose row is nearest `y` (`page::layout::Layout::row_near`).
+pub(crate) fn page_row_near(view: usize, y: f64) -> Option<usize> {
+    pages(|pages| pages.get(&view).and_then(|page| page.layout.row_near(y)))
 }
 
 /// The size the picture file `id` is drawn at in a line `width` wide

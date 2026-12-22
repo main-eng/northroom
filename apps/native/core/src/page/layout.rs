@@ -1683,33 +1683,43 @@ impl Layout {
         Some((over, y >= frame.y + frame.height / 2.0))
     }
 
-    /// The marks drawn under the blocks (selected rows) and over them (rings, the gutter and the
-    /// drop indicator) for `state`.
-    pub fn overlay(&self, state: &Overlay) -> (Vec<Mark>, Vec<Mark>) {
-        let mut over = self.rings(state);
-        over.extend(self.hovered_gutter(state));
-        over.extend(self.drop_bar(state));
-        (self.selected_rows(state), over)
+    /// The block whose row is at `y` of the page: the nearest one when `y` is between rows or
+    /// past either end, so a drag that runs off the page still reaches its first or last block.
+    pub fn row_near(&self, y: f64) -> Option<usize> {
+        let away =
+            |placed: &Placed| (placed.frame.y - y).max(y - placed.frame.y - placed.frame.height);
+        self.blocks
+            .iter()
+            .enumerate()
+            .min_by(|(_, one), (_, other)| away(one).total_cmp(&away(other)))
+            .map(|(block, _)| block)
     }
 
-    /// Selected whole blocks get the accent at 22% across their row.
-    fn selected_rows(&self, state: &Overlay) -> Vec<Mark> {
-        let Some((first, last)) = state.chosen else {
-            return Vec::new();
-        };
-        (first..=last)
-            .filter_map(|block| self.block_frame(block))
-            .map(|placed| Mark::Fill {
-                frame: frame(
-                    self.side,
-                    placed.y,
-                    state.width - 2.0 * self.side,
-                    placed.height,
-                ),
-                radius: RADIUS,
-                ink: accent(0.22),
-            })
-            .collect()
+    /// The marks drawn over the blocks for `state`: the selection, rings, the gutter and the drop
+    /// indicator.
+    pub fn overlay(&self, state: &Overlay) -> Vec<Mark> {
+        let mut over: Vec<Mark> = self.selection(state).into_iter().collect();
+        over.extend(self.rings(state));
+        over.extend(self.hovered_gutter(state));
+        over.extend(self.drop_bar(state));
+        over
+    }
+
+    /// Selected whole blocks get the accent at 22% across their rows, as one shape drawn over
+    /// them: under them, a block with a background of its own (code, a picture) hid it.
+    fn selection(&self, state: &Overlay) -> Option<Mark> {
+        let (first, last) = state.chosen?;
+        let (top, bottom) = (self.block_frame(first)?, self.block_frame(last)?);
+        Some(Mark::Fill {
+            frame: frame(
+                self.side,
+                top.y,
+                state.width - 2.0 * self.side,
+                bottom.y + bottom.height - top.y,
+            ),
+            radius: RADIUS,
+            ink: accent(0.22),
+        })
     }
 
     /// A selected or keyboard-focused media block gets a 2 pt ring in the accent at 60%, as does a
@@ -2373,10 +2383,18 @@ mod tests {
             Some((1, true))
         );
         assert_eq!(laid.drop_at(row.y + 1.0, (0, 1)), None);
+        // A drag that selects reaches the block whose row it is on, and the first or last block
+        // from past either end of the page.
+        assert_eq!(laid.row_near(second.y + 1.0), Some(1));
+        assert_eq!(laid.row_near(row.y - 500.0), Some(0));
+        assert_eq!(
+            laid.row_near(laid.height + 500.0),
+            Some(laid.blocks.len() - 1)
+        );
     }
 
     #[test]
-    fn the_overlay_draws_selected_rows_rings_the_gutter_and_the_drop_bar() {
+    fn the_overlay_draws_the_selection_rings_the_gutter_and_the_drop_bar() {
         let laid = layout("# T\n\nWords\n\n![](asset:a)\n\nMore\n");
         let state = Overlay {
             chosen: Some((0, 1)),
@@ -2386,12 +2404,13 @@ mod tests {
             ringed: None,
             width: 1000.0,
         };
-        let (under, over) = laid.overlay(&state);
-        let row = laid.blocks[0].frame;
+        let over = laid.overlay(&state);
+        // One shape over both selected rows, drawn first so the rings and gutter sit on it.
+        let (row, last) = (laid.blocks[0].frame, laid.blocks[1].frame);
         assert_eq!(
-            under[0],
+            over[0],
             Mark::Fill {
-                frame: frame(60.0, row.y, 880.0, row.height),
+                frame: frame(60.0, row.y, 880.0, last.y + last.height - row.y),
                 radius: 6.0,
                 ink: Ink {
                     paint: Token::Primary.into(),
@@ -2399,7 +2418,7 @@ mod tests {
                 }
             }
         );
-        assert_eq!(under.len(), 2);
+        let over = &over[1..];
         // The selected media block has its ring; the handle is highlighted.
         assert!(
             matches!(over[0], Mark::Stroke { radius, width, .. } if radius == 7.0 && width == 2.0)
@@ -2423,7 +2442,7 @@ mod tests {
             }
         ));
         // While dragging: no gutter, and the bar under the block it lands after.
-        let (_, over) = laid.overlay(&Overlay {
+        let over = laid.overlay(&Overlay {
             drop: Some((2, true)),
             chosen: None,
             ..state

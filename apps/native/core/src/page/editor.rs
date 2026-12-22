@@ -1,6 +1,6 @@
 //! The open page's editor state: the field being edited, the selected whole blocks, the focused
-//! media block, the `/` menu, the hovered gutter and a handle drag, plus what each press, key
-//! and typed character does to them and to the page. It lives here so every shell behaves the
+//! media block, the `/` menu, the hovered gutter, a handle drag and a drag that selects, plus
+//! what each press, key and typed character does to them and to the page. It lives here so every shell behaves the
 //! same.
 //!
 //! A shell draws the page, hosts the platform text field for the block being edited, reports
@@ -378,6 +378,14 @@ struct Handle {
     dragging: bool,
 }
 
+/// A drag that began in a field's words, kept from when it leaves the field's block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sweep {
+    field: Field,
+    /// Where in the field its selection is anchored (UTF-16), for when the drag comes back.
+    anchor: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Editor {
     pub editing: Option<Field>,
@@ -395,6 +403,7 @@ pub struct Editor {
     menu_block: Option<usize>,
     menu_cell: Option<(usize, usize, usize)>,
     handle: Option<Handle>,
+    sweep: Option<Sweep>,
     effects: Vec<Effect>,
 }
 
@@ -411,6 +420,7 @@ impl Editor {
             menu_block: None,
             menu_cell: None,
             handle: None,
+            sweep: None,
             effects: Vec::new(),
         }
     }
@@ -602,6 +612,7 @@ impl Editor {
         self.menu_block = None;
         self.menu_cell = None;
         self.handle = None;
+        self.sweep = None;
         self.close_slash();
         if let Some((field, block)) = self.editing.and_then(|field| Some((field, field.block()?))) {
             match moved.get(block).copied().flatten() {
@@ -689,6 +700,7 @@ impl Editor {
         if pages.read_only() {
             return self.answer(false);
         }
+        self.sweep = None;
         self.hover(pages, hit.row, hit.button);
         if let Some(row) = hit.row {
             match hit.button {
@@ -743,6 +755,44 @@ impl Editor {
                 .edit(|page| (false, page.ensure_trailing_paragraph()))
                 .unwrap_or(0);
             self.edit(pages, Some(line), Caret::Start);
+        }
+        self.answer(true)
+    }
+
+    /// A drag that began in a field's words is over block `over`, the field's selection anchored
+    /// at `anchor` (UTF-16). In the field's own block it selects words, which the field does
+    /// itself. Over any other it selects whole blocks, from the field's to that one, as Notion
+    /// does: a field holds one block's words, so a selection of words can't run on into the next
+    /// block. Back in the block it began in, typing resumes there with the caret at the anchor,
+    /// and the field selects from it again. A drag from the title, which is no block, selects
+    /// only the title's words. `taken`: whole blocks are selected, so the field selects nothing.
+    pub fn sweep<P: Pages>(
+        &mut self,
+        pages: &mut P,
+        over: usize,
+        anchor: usize,
+        typing: &Typing,
+    ) -> Answer {
+        let began = match (self.editing, self.sweep) {
+            (Some(field), _) => Sweep { field, anchor },
+            (None, Some(sweep)) => sweep,
+            (None, None) => return self.answer(false),
+        };
+        let Some(home) = began.field.block() else {
+            return self.answer(false);
+        };
+        if over == home {
+            if self.editing.is_none() {
+                self.chosen = None;
+                self.begin(pages, began.field, Caret::At(began.anchor));
+            }
+            return self.answer(false);
+        }
+        self.commit(pages, typing.text);
+        self.sweep = Some(began);
+        let reached = (home.min(over), home.max(over), home);
+        if self.chosen_range() != Some(reached) {
+            self.reach(pages, home, over);
         }
         self.answer(true)
     }

@@ -3510,6 +3510,21 @@ pub fn page_handle_move(
     with_page_editor(|editor, pages| editor.handle_move(pages, dx, dy, scale, drop_at, typing))
 }
 
+/// A drag that began in the field's words is at `y` of the page as `view` last laid it out, the
+/// field's selection anchored at `anchor` (UTF-16; `page::editor::Editor::sweep`). `taken`: it
+/// selects whole blocks, from the field's to the one whose row is nearest `y`.
+pub fn page_sweep(
+    view: usize,
+    y: f64,
+    anchor: usize,
+    typing: &crate::page::editor::Typing,
+) -> crate::page::editor::Answer {
+    let Some(over) = crate::board::ffi::page_row_near(view, y) else {
+        return crate::page::editor::Answer::default();
+    };
+    with_page_editor(|editor, pages| editor.sweep(pages, over, anchor, typing))
+}
+
 /// A handle's press ends, ⇧ held or not. `taken`: it was a drag.
 pub fn page_handle_up(
     shift: bool,

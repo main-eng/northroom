@@ -204,7 +204,8 @@ pub struct Page {
     /// The open `/` menu and the block it hangs under.
     slash: Option<(i64, northroom_core::menus::slash::Layout)>,
     following: Option<Following>,
-    /// A press in the field is held, so a drag selects.
+    /// A press in the field is held, so a drag selects: the field's words, or whole blocks once
+    /// it leaves the field's block.
     selecting: bool,
     /// Whether the pointer is over the page.
     hovering: bool,
@@ -1400,8 +1401,16 @@ impl Page {
         }
     }
 
-    /// A drag from a press in the field selects to page point `at`.
+    /// A drag from a press in the field selects to page point `at`: the field's words while it
+    /// stays in the field's block, and whole blocks from that one once it leaves
+    /// (`page_sweep`). Back in the block, the core opens the field again at the selection's
+    /// anchor and the words are selected from there.
     fn select_by_drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let anchor = self.field.as_ref().map_or(0, Field::anchor_units);
+        let said = page_sweep(self.key(cx), f64::from(at.y), anchor, &self.typing());
+        if self.run(said, window, cx).taken {
+            return;
+        }
         if let Some(field) = &mut self.field {
             let corner = field.slot.frame.origin;
             let index = field.laid().index_at(at - corner);
@@ -1562,8 +1571,7 @@ impl Page {
         self.listen(hitbox, window, cx);
     }
 
-    /// Paints the marks: overlay marks below the page, the page's visible marks near the frame,
-    /// then overlay marks above.
+    /// Paints the marks: the page's visible marks near the frame, then the overlay's above them.
     fn paint_marks(
         &self,
         window: &mut Window,
@@ -1586,15 +1594,12 @@ impl Page {
                 width: f64::from(laid.width),
             },
         );
-        for mark in marks::lent(&overlay.under) {
-            marks::paint(window, cx, mark, origin);
-        }
         for (mark, shown) in laid.marks() {
             if near_frame(&shown.bounds, origin, frame) && self.shows(shown, state) {
                 marks::paint(window, cx, mark, origin);
             }
         }
-        for mark in marks::lent(&overlay.over) {
+        for mark in marks::lent(&overlay) {
             marks::paint(window, cx, mark, origin);
         }
     }
