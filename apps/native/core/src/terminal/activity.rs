@@ -230,6 +230,9 @@ pub struct Changes {
     pub asked: Option<Asked>,
     /// What the hook said the agent said as its turn ended, last (`hook_text`).
     pub said: Option<String>,
+    /// What the hook said the agent left running in the background as its turn ended, each in
+    /// a line of words; empty when it left nothing (`read_jobs`).
+    pub jobs: Option<Vec<String>>,
     /// What the app's bridge asked the app to do for the agent, each as it came: several can
     /// come in one chunk, and none stands for another.
     pub tools: Vec<String>,
@@ -370,6 +373,9 @@ const QUESTION_PREFIX: &str = "northroom;question=";
 const NOTICE_PREFIX: &str = "northroom;notice=";
 /// The start of what the agent said as its turn ended.
 const SAID_PREFIX: &str = "northroom;said=";
+/// What the agent left running in the background as its turn ended: the JSON list Claude Code
+/// gives its hooks, after its opening bracket.
+const JOBS_PREFIX: &str = "northroom;jobs=";
 /// Something the app's bridge asks the app to do for the agent (`sessions::tools`).
 const TOOL_PREFIX: &str = "northroom;tool=";
 
@@ -425,6 +431,7 @@ fn hook_kind(text: &str) -> &'static str {
     [
         (ACTIVITY_PREFIX, "activity"),
         (SAID_PREFIX, "said"),
+        (JOBS_PREFIX, "jobs"),
         (SESSION_PREFIX, "session"),
         (SESSION_FOLDER_PREFIX, "session-dir"),
         (OPENED_PREFIX, "opened"),
@@ -537,6 +544,8 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes.asked = Some(asked);
     } else if let Some(said) = text.strip_prefix(SAID_PREFIX) {
         changes.said = hook_text(said);
+    } else if let Some(jobs) = text.strip_prefix(JOBS_PREFIX) {
+        changes.jobs = Some(read_jobs(jobs));
     } else if let Some(asks) = text.strip_prefix(TOOL_PREFIX) {
         changes.tools.push(asks.to_owned());
     } else if let Some(id) = text
@@ -555,6 +564,29 @@ fn read_hook(text: &str, changes: &mut Changes) {
     {
         changes.conversation_folder = Some(folder.to_owned());
     }
+}
+
+/// What the agent left running, from `list`: the JSON objects of Claude Code's
+/// `background_tasks` after its opening bracket, which may be cut short, so one not whole and
+/// all after it are left out. Each is called by its description, else its command. The agents
+/// it started are left out: a session works while they do.
+fn read_jobs(list: &str) -> Vec<String> {
+    let mut jobs = Vec::new();
+    let mut rest = list.trim_start();
+    while rest.starts_with('{') {
+        let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<serde_json::Value>();
+        let Some(Ok(job)) = objects.next() else {
+            break;
+        };
+        let after = objects.byte_offset();
+        let text = |field: &str| job.get(field).and_then(serde_json::Value::as_str);
+        if text("type") != Some("subagent") {
+            let words = ["description", "command", "name"].into_iter();
+            jobs.extend(words.filter_map(text).find_map(one_line));
+        }
+        rest = rest[after..].trim_start_matches([',', ' ']);
+    }
+    jobs
 }
 
 /// What the hook said the agent asks, if `text` is one of its three ways of saying so.
@@ -609,6 +641,8 @@ pub struct Session {
     asked: Option<Asked>,
     /// What the agent said as its last turn ended. Kept until another turn ends or it leaves.
     said: Option<String>,
+    /// What the agent left running in the background as its last turn ended (`jobs`).
+    jobs: Vec<String>,
     /// What the session was doing when the program in its foreground began to wait for a
     /// password, while it waits (`asks_password`).
     before_password: Option<Activity>,
@@ -631,6 +665,7 @@ impl Default for Session {
             opened: None,
             asked: None,
             said: None,
+            jobs: Vec::new(),
             before_password: None,
         }
     }
@@ -639,8 +674,8 @@ impl Default for Session {
 impl Session {
     /// Applies what a chunk of output reported. `watched` says whether the session is on screen;
     /// a turn that ends while watched counts as seen. Returns whether anything a row, a tab or
-    /// the session's screen shows changed: the activity, what the session asks, the words of
-    /// its title, or the conversation its agent is in, which its screen may show
+    /// the session's screen shows changed: the activity, what the session asks, what its agent
+    /// left running, the words of its title, or the conversation its agent is in, which its screen may show
     /// (`sessions::conversation`). A spinner turning at the title's start changes no words
     /// (`sessions::doing_of`), so it redraws nothing.
     pub fn observe(&mut self, changes: &Changes, watched: bool) -> bool {
@@ -648,6 +683,7 @@ impl Session {
             (
                 session.activity,
                 session.asked.clone(),
+                session.jobs().to_vec(),
                 crate::sessions::doing_of(&session.title),
                 session.conversation.clone(),
             )
@@ -656,6 +692,9 @@ impl Session {
         self.observe_activity(changes, watched);
         self.hear_asked(changes);
         self.hear_said(changes);
+        if let Some(jobs) = &changes.jobs {
+            self.jobs.clone_from(jobs);
+        }
         before != shown(self)
     }
 
@@ -674,6 +713,16 @@ impl Session {
             return None;
         }
         self.said.as_deref()
+    }
+
+    /// What the agent left running in the background as its last turn ended, each in a line of
+    /// words; none while it works or asks, or once it has ended. The agent hears when one ends
+    /// and starts a turn, which says anew what still runs.
+    pub fn jobs(&self) -> &[String] {
+        match self.activity {
+            Activity::Idle | Activity::Finished => &self.jobs,
+            Activity::Starting | Activity::Working | Activity::NeedsYou | Activity::Ended => &[],
+        }
     }
 
     /// Keeps the conversation `changes` says the agent is in. Another one than it was in
@@ -836,6 +885,7 @@ impl Session {
         self.agent = agent;
         self.asked = None;
         self.said = None;
+        self.jobs.clear();
         self.hooked = false;
         self.title_working = false;
         self.ending = false;
@@ -1739,6 +1789,43 @@ mod tests {
             (session.activity, session.asked()),
             (Activity::Finished, None)
         );
+    }
+
+    #[test]
+    fn what_an_agent_left_running_is_known_until_it_works_again_or_leaves() {
+        use crate::terminal::agent::Agent;
+        let left = r#"6973;northroom;jobs={"type":"shell","description":"Release build"},{"type":"shell","descr"#;
+        let hear = |session: &mut Session, osc: &str| {
+            let said = Signals::default().observe(&format!("\u{1b}]{osc}\u{7}"));
+            session.observe(&said, false);
+            session.activity
+        };
+        let mut session = Session::default();
+        session.runs(Some(Agent::Claude), false);
+        hear(&mut session, "6973;northroom;activity=working");
+        // Said before the turn ends, and a list cut short keeps what is whole.
+        hear(&mut session, left);
+        assert!(session.jobs().is_empty(), "it is at work");
+        assert_eq!(
+            hear(&mut session, "6973;northroom;activity=finished"),
+            Activity::Finished
+        );
+        assert_eq!(session.jobs(), ["Release build"]);
+        // Said after it ends, as the bridge may: a row has something new to show.
+        let mut signals = Signals::default();
+        let none = signals.observe("\u{1b}]6973;northroom;jobs=\u{7}");
+        assert!(session.observe(&none, false) && session.jobs().is_empty());
+        assert!(!session.observe(&none, false));
+        let again = signals.observe(&format!("\u{1b}]{left}\u{7}"));
+        assert!(session.observe(&again, false));
+        // A terminal shown its reports again knows it too.
+        assert!(signals.again().contains("Release build"));
+        // The job ended, which woke the agent.
+        hear(&mut session, "6973;northroom;activity=working");
+        assert!(session.jobs().is_empty());
+        hear(&mut session, "6973;northroom;activity=finished");
+        session.runs(None, false);
+        assert!(session.jobs().is_empty(), "the agent left");
     }
 
     #[test]

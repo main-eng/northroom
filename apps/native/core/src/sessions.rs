@@ -48,6 +48,22 @@ pub const GROUPS: [Activity; 4] = [
     Activity::Idle,
 ];
 
+/// What a session's agent left running in the background, in `language`: "Running: " and the
+/// first of `jobs`, and how many more there are. `None` with none.
+pub fn jobs_words(jobs: &[String], language: &str) -> Option<String> {
+    use crate::strings::{self, key};
+    let (first, more) = jobs.split_first()?;
+    let more = more.len().to_string();
+    Some(match jobs.len() {
+        1 => strings::format(language, key::SESSIONS_RUNNING, &[("job", first)]),
+        _ => strings::format(
+            language,
+            key::SESSIONS_RUNNING_MORE,
+            &[("job", first), ("more", &more)],
+        ),
+    })
+}
+
 /// What a terminal's session is listed as doing, or `None` when it is not listed. A terminal is
 /// listed while something runs in it. An agent is always listed (`agent_runs`); a shell running
 /// anything else (`busy`) is working; a shell at its prompt is not listed unless what last ran
@@ -547,6 +563,20 @@ mod tests {
         assert_eq!(heading_of(&row), "Terminal 2");
         row.doing = "me@mac:~/drive".to_owned();
         assert_eq!(task_of(&row), None);
+    }
+
+    #[test]
+    fn what_was_left_running_is_said_with_how_many_more() {
+        let words = |jobs: &[&str]| {
+            let jobs: Vec<String> = jobs.iter().map(|job| (*job).to_owned()).collect();
+            jobs_words(&jobs, "en")
+        };
+        assert_eq!(words(&[]), None);
+        assert_eq!(words(&["Build"]).as_deref(), Some("Running: Build"));
+        assert_eq!(
+            words(&["Build", "Tests", "Server"]).as_deref(),
+            Some("Running: Build + 2 more")
+        );
     }
 
     #[test]

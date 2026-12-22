@@ -903,6 +903,8 @@ pub(crate) struct RunningSession {
     pub id: String,
     pub activity: u32,
     pub agent: Option<crate::terminal::agent::Agent>,
+    /// What its agent left running in the background (`terminal::activity::Session::jobs`).
+    pub jobs: Vec<String>,
 }
 
 impl RunningSession {
@@ -925,6 +927,7 @@ pub(crate) fn running_sessions() -> Vec<RunningSession> {
             id: id.clone(),
             activity: session.activity().number(),
             agent: session.agent(),
+            jobs: session.jobs(),
         })
         .collect()
 }
@@ -940,6 +943,7 @@ pub(crate) fn running_session(id: &str) -> Option<RunningSession> {
             id: id.to_owned(),
             activity: session.activity().number(),
             agent: session.agent(),
+            jobs: session.jobs(),
         })
 }
 

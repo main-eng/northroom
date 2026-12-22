@@ -7,7 +7,9 @@
 //! task it reports, in a row as tall as the tree's. A press shows it beside the sidebar; Command-click adds a row to the
 //! selection or takes it out, and Shift-click selects the rows from the last one clicked; a
 //! right click opens the menu of the selected rows, or of the row alone when it is not among
-//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it.
+//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it. What its
+//! agent left running in the background is a muted row under it with a small turning mark, and
+//! a press there shows the session.
 //!
 //! The first row starts a session with what was started last. The arrow at its end, where a
 //! session's row has its X, lists what it can start, and so does a right click on the row: the
@@ -40,6 +42,7 @@ use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
 use northroom_core::terminal::activity::Activity;
+use northroom_core::terminal::activity::Sign;
 use northroom_core::window::{SESSION_ROW_HEIGHT, sessions_list_height, sessions_share_dragged};
 use std::time::Duration;
 
@@ -235,7 +238,7 @@ impl Sessions {
         let on_end =
             Self::has_end(&pressed) && contains(&self.end_frame(view, row), event.position);
         match pressed.kind {
-            Kind::Session => self.press_session(row, &pressed, on_end, event, cx),
+            Kind::Session | Kind::Job => self.press_session(row, &pressed, on_end, event, cx),
             Kind::Start if menu || left => {
                 let end = self.end_frame(view, row);
                 cx.emit(Self::start(menu, on_end, event.position, end));
@@ -438,7 +441,11 @@ impl Sessions {
             24.0,
             24.0,
         );
-        paint_mark(window, cx, shown, slot, ink);
+        if shown.kind == Kind::Job {
+            crate::signs::paint(window, cx, Sign::Comet.name(), inset(slot, 9.0, 9.0), ink);
+        } else {
+            paint_mark(window, cx, shown, slot, ink);
+        }
         let marked = self.shows_end(row);
         let trailing = if marked { caret - 6.0 } else { caret + 12.0 };
         draw_line(

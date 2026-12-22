@@ -39,6 +39,10 @@ const CLAUDE_PROGRAM: &str = "claude";
 /// reads is the bridge's, not the one the agent names.
 const REPORTS_TO_TERMINAL: &str = "NORTHROOM_TERMINAL";
 
+/// What has the app's hook say one thing for an agent the bridge runs: what the agent left
+/// running in the background as its turn ended, which the agent does not tell the bridge.
+const REPORTS_JOBS: &str = "NORTHROOM_JOBS";
+
 /// The registry fetched and kept in `keeps_in`.
 pub(crate) fn fetched_registry(keeps_in: &Path) -> Result<Value, String> {
     let kept = keeps_in.join(REGISTRY_FILE);
@@ -172,10 +176,11 @@ fn command(listed: &Listed, keeps_in: &Path) -> Result<Command, String> {
 
 /// Gives `command`, which starts the agent `listed`, the environment the agent runs in: the
 /// bridge's own, with what the registry lists for it, without what would have it report to
-/// the terminal itself, and for Claude with the person's own Claude Code named.
+/// the terminal itself but what it leaves running, and for Claude with the person's own Claude Code named.
 fn surround(command: &mut Command, listed: &Listed) {
     command.envs(listed.environment.iter().cloned());
     command.env_remove(REPORTS_TO_TERMINAL);
+    command.env(REPORTS_JOBS, "1");
     if listed.id == CLAUDE_AGENT && std::env::var_os(CLAUDE_VARIABLE).is_none() {
         command.envs(on_path(CLAUDE_PROGRAM).map(|claude| (CLAUDE_VARIABLE, claude)));
     }
@@ -367,6 +372,10 @@ mod tests {
         let set: Vec<_> = command.get_envs().collect();
         let name = std::ffi::OsStr::new;
         assert!(set.contains(&(name(REPORTS_TO_TERMINAL), None)), "{set:?}");
+        assert!(
+            set.contains(&(name(REPORTS_JOBS), Some(name("1")))),
+            "{set:?}"
+        );
         assert!(
             set.contains(&(name("ITS_OWN"), Some(name("kept")))),
             "{set:?}"

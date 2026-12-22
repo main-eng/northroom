@@ -33,6 +33,12 @@ pub fn quote_shell_word(word: &str) -> String {
 /// with none was started by another agent, not by the person, and reports nothing: its
 /// conversation and its turns are not the terminal's. It prints nothing for Claude to read.
 ///
+/// As a turn ends it also says what the agent left running in the background (Claude Code's
+/// `background_tasks`), as the JSON it was given, which the core reads (`activity::read_jobs`).
+/// That is all it says for an agent the app's bridge runs, which the bridge marks with
+/// `NORTHROOM_JOBS` in place of `NORTHROOM_TERMINAL`: the bridge reports the rest, and what it
+/// speaks to the agent through does not say this.
+///
 /// A turn that ends on an error of Claude's service (a rate limit, a sign-in, an overload) runs
 /// `StopFailure` and not `Stop`: it waits on the person, with the error Claude shows as what it
 /// asks, so a session stopped by a limit does not pass for one at rest.
@@ -40,7 +46,7 @@ pub fn activity_hook_script() -> String {
     [
         "#!/bin/sh",
         "# Northroom terminal activity: tells this terminal's Board card what the agent is doing.",
-        "[ -n \"$NORTHROOM_TERMINAL\" ] || exit 0",
+        "[ -n \"$NORTHROOM_TERMINAL\" ] || [ -n \"$NORTHROOM_JOBS\" -a \"$1\" = Stop ] || exit 0",
         "input=$(cat)",
         "q='\"'",
         "# The text of the first JSON field named $1, read through the quotes it escapes.",
@@ -83,6 +89,16 @@ pub fn activity_hook_script() -> String {
         "name=$(ps -o tty= -p \"${CLAUDE_PID:-$PPID}\" 2>/dev/null | tr -d ' ')",
         "case \"$name\" in ''|'?'|'??'|-) exit 0 ;; esac",
         "terminal=/dev/$name",
+        "# What the agent left running in the background: as much of the list as a report holds.",
+        "if [ \"$1\" = Stop ]; then",
+        "  jobs=",
+        "  case \"$input\" in",
+        "    *\"${q}background_tasks$q:[\"*) jobs=${input#*\"${q}background_tasks$q:[\"} ;;",
+        "  esac",
+        r#"  jobs=$(printf '%s' "$jobs" | tr -d '\000-\037\177' | cut -b1-3600)"#,
+        "  printf '\\033]6973;northroom;jobs=%s\\007' \"$jobs\" > \"$terminal\" 2>/dev/null",
+        "fi",
+        "[ -n \"$NORTHROOM_TERMINAL\" ] || exit 0",
         "printf '\\033]6973;northroom;activity=%s\\007' \"$activity\" > \"$terminal\" 2>/dev/null",
         "# What the agent asks: a tool and what it would run or touch, its question, or its notice.",
         "asked=",
@@ -270,6 +286,8 @@ mod tests {
         ThroughShell,
         /// The hook's agent was started by the terminal's agent, and has no terminal.
         StartedByAgent,
+        /// The app's bridge runs the agent, and reports for it.
+        Bridge,
     }
 
     /// What `sh` runs as the agent: `perl` leaves the terminal's session, as Claude Code's
@@ -362,7 +380,9 @@ mod tests {
         let agent_terminal_fd = agent_terminal.as_raw_fd();
         let mut command = Command::new("/bin/sh");
         let run = match context {
-            TerminalContext::Northroom | TerminalContext::OutsideNorthroom => HOOK_WITH_NO_TERMINAL,
+            TerminalContext::Northroom
+            | TerminalContext::OutsideNorthroom
+            | TerminalContext::Bridge => HOOK_WITH_NO_TERMINAL,
             TerminalContext::ThroughShell => HOOK_THROUGH_A_SHELL,
             TerminalContext::StartedByAgent => HOOK_OF_A_STARTED_AGENT,
         };
@@ -380,10 +400,17 @@ mod tests {
             | TerminalContext::StartedByAgent => {
                 command.env("NORTHROOM_TERMINAL", "1").stdin(Stdio::piped());
             }
+            TerminalContext::Bridge => {
+                command
+                    .env_remove("NORTHROOM_TERMINAL")
+                    .env("NORTHROOM_JOBS", "1")
+                    .stdin(Stdio::piped());
+            }
             // The hook ends before it reads: input piped to it here would race its exit.
             TerminalContext::OutsideNorthroom => {
                 command
                     .env_remove("NORTHROOM_TERMINAL")
+                    .env_remove("NORTHROOM_JOBS")
                     .stdin(Stdio::null());
             }
         }
@@ -462,6 +489,42 @@ mod tests {
         // An agent the terminal's agent started is not the terminal's: its turn that ends and
         // its conversation would otherwise be taken for the ones the person sees.
         assert_eq!(said(TerminalContext::StartedByAgent), Default::default());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_turn_that_ends_says_what_the_agent_left_running() {
+        use crate::terminal::activity::Changes;
+        let directory = tempfile::tempdir().expect("directory");
+        let said =
+            |event, input: &str, context| report_changes(directory.path(), event, input, context);
+        // As Claude Code 2.1.355 writes it. What the agent said is not taken for the list.
+        let input = r#"{"session_id":"s","last_assistant_message":"\"background_tasks\":[{\"description\":\"no\"}]","background_tasks":[{"id":"b0","type":"shell","status":"running","description":"Release \"mac\" build","command":"sleep 12"},{"id":"b1","type":"subagent","status":"running","description":"Look"},{"id":"b2","type":"shell","status":"running","command":"npm start"}],"session_crons":[]}"#;
+        let jobs = || {
+            Some(vec![
+                "Release \"mac\" build".to_owned(),
+                "npm start".to_owned(),
+            ])
+        };
+        let own = said("Stop", input, TerminalContext::Northroom);
+        assert_eq!((own.activity, own.jobs), (Some(Activity::Finished), jobs()));
+        // The bridge reports the turn and the conversation itself: the hook says nothing else.
+        assert_eq!(
+            said("Stop", input, TerminalContext::Bridge),
+            Changes {
+                jobs: jobs(),
+                ..Changes::default()
+            }
+        );
+        // Nothing left running, or a version that does not say, takes back what was said.
+        for none in [r#"{"background_tasks":[]}"#, "{}"] {
+            let ended = said("Stop", none, TerminalContext::Northroom);
+            assert_eq!(ended.jobs, Some(Vec::new()), "{none}");
+        }
+        assert_eq!(
+            said("PostToolUse", input, TerminalContext::Northroom).jobs,
+            None
+        );
     }
 
     #[test]

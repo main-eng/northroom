@@ -791,6 +791,12 @@ impl Terminal {
         self.shared.state.relock().session.asked().cloned()
     }
 
+    /// What the agent left running in the background as its last turn ended
+    /// (`activity::Session::jobs`).
+    pub fn jobs(&self) -> Vec<String> {
+        self.shared.state.relock().session.jobs().to_vec()
+    }
+
     /// What the agent said as its last turn ended (`activity::Session::said`).
     pub fn said(&self) -> Option<String> {
         let state = self.shared.state.relock();
