@@ -6,6 +6,7 @@
 //! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
 //! which macOS and Linux have: the bridge links no network library of its own.
 
+use crate::client::Runs;
 use crate::registry::{self, How, Listed};
 use crate::tidy::{self, Tidied, Untidied};
 use serde_json::Value;
@@ -138,17 +139,50 @@ pub fn start(
     folder: &Path,
     fetching: impl FnOnce(Result<Tidied, Untidied>),
 ) -> Result<Child, String> {
-    let mut command = match &listed.how {
-        How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
-        How::Program { .. } => Command::new(program(listed, keeps_in, fetching)?),
-    };
-    command.args(&listed.arguments).current_dir(folder);
-    surround(&mut command, listed);
-    command
+    command(listed, keeps_in, fetching)?
+        .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| format!("{} could not be started: {error}.", listed.name))
+}
+
+/// Starts the agent `listed` once more, in `folder`, to sign the person in: its own program
+/// with the arguments and the environment one of its ways of signing in `runs` it with, after
+/// the agent's own. It is what the agent would have the person run in a terminal, so it opens
+/// their browser itself. It reads nothing: what reaches the bridge is the app's orders. What
+/// it says is the bridge's to read, for why it failed when it does.
+pub fn sign_in(
+    listed: &Listed,
+    keeps_in: &Path,
+    folder: &Path,
+    runs: &Runs,
+) -> Result<Child, String> {
+    command(listed, keeps_in, |_| {})?
+        .args(&runs.arguments)
+        .envs(runs.environment.iter().cloned())
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{} could not be started to sign in: {error}.", listed.name))
+}
+
+/// The command that starts the agent `listed` as the registry says, in the environment the
+/// agent runs in (`surround`), its own program fetched into `keeps_in` when it is not there.
+fn command(
+    listed: &Listed,
+    keeps_in: &Path,
+    fetching: impl FnOnce(Result<Tidied, Untidied>),
+) -> Result<Command, String> {
+    let mut command = match &listed.how {
+        How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
+        How::Program { .. } => Command::new(program(listed, keeps_in, fetching)?),
+    };
+    command.args(&listed.arguments);
+    surround(&mut command, listed);
+    Ok(command)
 }
 
 /// Gives `command`, which starts the agent `listed`, the environment the agent runs in: the

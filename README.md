@@ -21,8 +21,9 @@ Download the installer for your computer from the
 Each release's `native-mac.yml`, `native-windows.yml` and `native-linux.yml` list every file's
 SHA-512 (base64) to check a download against. Intel Macs aren't supported; build from source.
 
-Then [set up your workspace](./SETUP.md): one folder for your work, rules and memory every
-agent shares, and screenshots where agents can see them.
+Open it and choose the folder your work is in. That is all the setup there is. Later, if you
+want one set of rules and a memory every agent shares, [SETUP.md](./SETUP.md) has optional
+steps an agent can follow with you.
 
 ## Workspace icons
 

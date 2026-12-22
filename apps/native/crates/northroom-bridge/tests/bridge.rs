@@ -38,7 +38,11 @@ fn kept_for(set: &str) -> tempfile::TempDir {
     let runners = folder.path().join("bin");
     fs::create_dir(&runners).expect("bin");
     let runner = runners.join("npx");
-    let script = format!("#!/bin/sh\n{set} exec '{}'\n", stand_in().display());
+    // What follows the runner's own two arguments is the agent's.
+    let script = format!(
+        "#!/bin/sh\nshift 2\n{set} exec '{}' \"$@\"\n",
+        stand_in().display()
+    );
     fs::write(&runner, script).expect("runner");
     fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("runnable");
     folder
@@ -162,6 +166,115 @@ fn an_agent_that_wants_a_sign_in_first_is_signed_in_to() {
     assert!(lines
         .iter()
         .all(|line| line.pointer("/note/error").is_none()));
+}
+
+#[test]
+fn an_agent_whose_sign_in_is_its_own_program_is_signed_in_to_from_the_conversation() {
+    // As Claude's adapter is: a conversation opens signed out, what is said in it is refused,
+    // and the ways of signing in are the agent's program to run. Before, the person was told
+    // to sign in in a terminal and reopen the session (2026-12-21).
+    let kept = kept_for("STAND_IN_SIGNS_IN=program");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("Hello", &[]);
+    assert_eq!(bridge.reported("question="), "Sign in");
+    bridge.reported("activity=needs-you");
+
+    // The way that fails says why, and the ways are listed again.
+    bridge.order(&Order::SignIn("console-login".to_owned()));
+    bridge.reported("activity=working");
+    assert_eq!(bridge.reported("question="), "Sign in");
+    bridge.reported("activity=needs-you");
+
+    // The way that signs in: what was said is answered, with nothing said twice.
+    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+    assert!(bridge.reported("said=").starts_with("You said: Hello"));
+    bridge.reported("activity=finished");
+    bridge.end();
+
+    let lines = logged(kept.path(), &conversation);
+    let at = |wanted: &dyn Fn(&Value) -> bool| lines.iter().position(wanted).expect("logged");
+    let ways = lines
+        .iter()
+        .find_map(|line| line.pointer("/note/sign-in/ways"))
+        .expect("the ways are noted");
+    assert_eq!(
+        ways,
+        &json!([
+            { "id": "claude-ai-login", "name": "Claude Subscription",
+              "about": "Use Claude subscription" },
+            { "id": "console-login", "name": "Anthropic Console",
+              "about": "Use Anthropic Console (API usage billing)" },
+        ])
+    );
+    let refused = at(&|line| line.pointer("/got/error/code") == Some(&json!(-32000)));
+    let failed = at(&|line| {
+        line.pointer("/note/error/text")
+            == Some(&json!(
+                "Login failed: the stand-in takes no Console account"
+            ))
+    });
+    let noted = at(&|line| line.pointer("/note/signing-in") == Some(&json!("Claude Subscription")));
+    let closed = at(&|line| line.pointer("/sent/method") == Some(&json!("session/close")));
+    assert!(refused < failed && failed < noted && noted < closed);
+    // The person said it once, and nothing tells them to open a terminal.
+    let prompts = lines
+        .iter()
+        .filter(|line| line.pointer("/sent/method") == Some(&json!("session/prompt")));
+    assert_eq!(prompts.count(), 1);
+    assert!(lines.iter().all(|line| {
+        let text = line.pointer("/note/error/text").and_then(Value::as_str);
+        !text.unwrap_or("").contains("terminal")
+    }));
+    // The agent was asked to sign nobody in: its program did.
+    assert!(lines
+        .iter()
+        .all(|line| line.pointer("/sent/method") != Some(&json!("authenticate"))));
+}
+
+#[test]
+fn a_sign_in_that_waits_on_the_browser_is_stopped_from_the_conversation_and_ends_with_it() {
+    let kept = kept_for("STAND_IN_SIGNS_IN=program STAND_IN_SIGN_IN_WAITS=1");
+    let mut bridge = Running::start(kept.path(), &["stand-in"]);
+    let conversation = bridge.reported("session=");
+    bridge.reported("activity=idle");
+    bridge.say("Hello", &[]);
+    bridge.reported("activity=needs-you");
+    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+    bridge.reported("activity=working");
+    // Stopped, the ways are listed again.
+    bridge.order(&Order::Stop);
+    assert_eq!(bridge.reported("question="), "Sign in");
+    // One still waiting as the session ends is ended with it.
+    bridge.order(&Order::SignIn("claude-ai-login".to_owned()));
+    bridge.reported("activity=working");
+    // The program says which process it is as it begins to wait.
+    let file = kept.path().join(".stand-in-signing-in");
+    let _ = fs::remove_file(&file);
+    let waits = |until: &dyn Fn() -> bool| {
+        let tries = (0..200).take_while(|_| {
+            std::thread::sleep(Duration::from_millis(50));
+            !until()
+        });
+        assert!(tries.count() < 200, "waited ten seconds");
+    };
+    waits(&|| fs::read_to_string(&file).is_ok_and(|number| !number.is_empty()));
+    let number = fs::read_to_string(&file).expect("its number");
+    let runs = || {
+        let mut asked = Command::new("kill");
+        asked.args(["-0", number.trim()]).stderr(Stdio::null());
+        asked.status().is_ok_and(|status| status.success())
+    };
+    assert!(runs());
+    bridge.end();
+    waits(&|| !runs());
+    let lines = logged(kept.path(), &conversation);
+    let stopped = lines.iter().filter(|line| {
+        line.pointer("/note/error/text") == Some(&json!("The sign-in was stopped."))
+    });
+    assert_eq!(stopped.count(), 1);
+    assert!(!kept.path().join(".stand-in-signed-in").exists());
 }
 
 #[test]

@@ -36,6 +36,14 @@
 //! key's is refused; set to `signed-in` it has the two and is signed in already. It tells of
 //! the account it is signed in to with (`auth/status_update`) and signs out of it when asked
 //! (`logout`), after which it takes nothing said until it is signed in to again.
+//! Set to `program` it signs in as Claude's adapter does: its two ways are its own program to
+//! run (the protocol's `terminal` way), which it lists only to an app that says it runs one.
+//! It opens a conversation signed out and takes nothing said in it; run with `--cli auth login
+//! --claudeai` it signs the person in, which a file in the folder it runs in records
+//! (`.stand-in-signed-in`), and with `--console` it fails. A conversation opened before the
+//! sign-in stays signed out, as Claude's does for a while: only one opened after it is signed
+//! in. With `STAND_IN_SIGN_IN_WAITS` set, the sign-in waits until it is ended, as one waits on
+//! a browser, with its process's number in `.stand-in-signing-in`.
 //! To an app that takes them it names the place before each thing said after the first
 //! (`cursor_update`), and goes back to one when asked (`session/rewind`, as Claude's adapter
 //! does): it forgets what was said from there on, which `recall` has it say back. It does not
@@ -58,6 +66,9 @@ struct Agent {
     waits: Option<(Value, Waits)>,
     /// It opens no conversation: the person is to sign in first.
     signed_out: bool,
+    /// The conversations it opened signed out, when it signs in by its program: it takes
+    /// nothing said in them.
+    signed_out_in: Vec<String>,
     ways: Ways,
     /// How many conversations it has opened anew: each is named by its number.
     opened: u64,
@@ -117,6 +128,15 @@ const LONG_STEPS: usize = 8;
 const SIGNS_IN: &str = "STAND_IN_SIGNS_IN";
 const SEVERAL: &str = "several";
 const SIGNED_IN: &str = "signed-in";
+const BY_PROGRAM: &str = "program";
+/// The first of the arguments the stand-in signs in by when run with them, the last of those
+/// its way that fails has, the file that records it signed in, in the folder it runs in, and
+/// the variable that has a sign-in wait until it is ended.
+const SIGNS_IN_BY: &str = "--cli";
+const FAILS_BY: &str = "--console";
+const SIGNED_IN_FILE: &str = ".stand-in-signed-in";
+const SIGNING_IN_FILE: &str = ".stand-in-signing-in";
+const SIGN_IN_WAITS: &str = "STAND_IN_SIGN_IN_WAITS";
 /// The way of signing in the stand-in has alone, and of its two, the one it takes.
 const ONLY_WAY: &str = "stand-in.example";
 const TAKEN_WAY: &str = "chat-gpt";
@@ -129,6 +149,9 @@ enum Ways {
     One,
     /// Two, as Codex's adapter has: its ChatGPT sign-in and an API key.
     Two,
+    /// Two that are its own program to run, as Claude's adapter has, listed only to an app
+    /// that runs one.
+    Program,
 }
 
 impl Ways {
@@ -138,14 +161,29 @@ impl Ways {
         match set {
             None => (Self::None, false),
             Some(SIGNED_IN) => (Self::Two, false),
+            // It opens conversations signed out: only what is said in one is refused.
+            Some(BY_PROGRAM) => (Self::Program, false),
             Some(SEVERAL) => (Self::Two, true),
             Some(_) => (Self::One, true),
         }
     }
 
-    fn listed(self) -> Value {
+    /// The ways as the agent lists them to an app that `runs` a program to sign in, or
+    /// does not.
+    fn listed(self, runs: bool) -> Value {
         match self {
             Self::None => json!([]),
+            Self::Program if !runs => json!([]),
+            Self::Program => json!([
+                { "id": "claude-ai-login", "name": "Claude Subscription",
+                  "description": "Use Claude subscription ", "type": "terminal",
+                  "args": [SIGNS_IN_BY, "auth", "login", "--claudeai"] },
+                { "id": "console-login", "name": "Anthropic Console",
+                  "description": "Use Anthropic Console (API usage billing)",
+                  "type": "terminal",
+                  "args": [SIGNS_IN_BY, "auth", "login", FAILS_BY],
+                  "env": { "STAND_IN_WAY": "console" } },
+            ]),
             Self::One => json!([{ "id": ONLY_WAY, "name": "Stand-in",
                 "description": "Sign in with Stand-in" }]),
             Self::Two => json!([
@@ -173,7 +211,38 @@ enum Waits {
     Answers,
 }
 
+/// Signs in as the stand-in's own program run for it does, by the `arguments` after the
+/// first: the status it ends with. It says what Claude's says, a line at a time.
+fn sign_in_by_program(arguments: &[String]) -> i32 {
+    println!("Opening browser to sign in…");
+    if std::env::var_os(SIGN_IN_WAITS).is_some() {
+        // A check finds the one waiting by its number.
+        let _ = std::fs::write(SIGNING_IN_FILE, std::process::id().to_string());
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
+    if arguments.last().map(String::as_str) == Some(FAILS_BY) {
+        eprintln!("Login failed: the stand-in takes no Console account");
+        return 1;
+    }
+    match std::fs::write(SIGNED_IN_FILE, "") {
+        Ok(()) => {
+            println!("Login successful.");
+            0
+        }
+        Err(error) => {
+            eprintln!("Login failed: {error}");
+            1
+        }
+    }
+}
+
 fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().map(String::as_str) == Some(SIGNS_IN_BY) {
+        std::process::exit(sign_in_by_program(&arguments));
+    }
     let set = std::env::var(SIGNS_IN).ok();
     let (ways, signed_out) = Ways::asked(set.as_deref());
     let mut agent = Agent {
@@ -184,6 +253,7 @@ fn main() {
         shows: Shows::default(),
         waits: None,
         signed_out,
+        signed_out_in: Vec::new(),
         ways,
         opened: 0,
         folders: Vec::new(),
@@ -413,7 +483,8 @@ impl Agent {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") => {
                 self.shows = Shows::of(params);
-                answer(&id, hello(self.ways));
+                let runs = params.pointer("/clientCapabilities/auth/terminal");
+                answer(&id, hello(self.ways, runs == Some(&json!(true))));
             }
             Some("authenticate") => self.sign_in(&id, params),
             Some("logout") => {
@@ -424,17 +495,27 @@ impl Agent {
             Some("session/new" | "session/prompt") if self.signed_out => {
                 refuse(&id, -32000, "Authentication required");
             }
+            Some("session/prompt") if self.opened_signed_out(params) => {
+                refuse(&id, -32000, "Authentication required");
+            }
             Some("session/new") => {
                 self.folders = folders(params);
                 self.remembers.clear();
                 self.opened += 1;
                 let session = format!("stand-in-{}", self.opened);
+                // Signed in by its program or not, as the conversation opens, and for as
+                // long as it is open.
+                let signed_in =
+                    self.ways != Ways::Program || std::path::Path::new(SIGNED_IN_FILE).exists();
+                if !signed_in {
+                    self.signed_out_in.push(session.clone());
+                }
                 answer(
                     &id,
                     json!({ "sessionId": session, "configOptions": self.options() }),
                 );
                 update(commands());
-                account(true);
+                account(signed_in);
             }
             Some("session/list") => answer(&id, earlier()),
             Some("session/close") => answer(&id, json!({})),
@@ -465,6 +546,12 @@ impl Agent {
             Some(_) => say(&json!({ "jsonrpc": "2.0", "id": id,
                 "error": { "code": -32601, "message": "Method not found" } })),
         }
+    }
+
+    /// Whether what `params` say is said in a conversation that was opened signed out.
+    fn opened_signed_out(&self, params: &Value) -> bool {
+        let session = params["sessionId"].as_str();
+        session.is_some_and(|session| self.signed_out_in.iter().any(|out| out == session))
     }
 
     /// Signs in by the way `params` names, when it is one the stand-in takes.
@@ -1120,14 +1207,14 @@ fn folders(params: &Value) -> Vec<String> {
         .collect()
 }
 
-fn hello(ways: Ways) -> Value {
+fn hello(ways: Ways, runs: bool) -> Value {
     json!({
         "protocolVersion": 1,
         "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true },
             "auth": { "logout": {}, "status": {} },
             "sessionCapabilities": { "list": {}, "close": {}, "additionalDirectories": {} } },
         "agentInfo": { "name": "stand-in", "title": "Stand-in", "version": "1.0.0" },
-        "authMethods": ways.listed(),
+        "authMethods": ways.listed(runs),
         "_meta": { "steering": { "supported": true } },
     })
 }

@@ -58,10 +58,13 @@ fn a_conversation_begins_with_what_the_bridge_is_and_opens_anew() {
     assert_eq!(hello["params"]["protocolVersion"], 1);
     // None of the protocol's services that act for the agent is offered: only questions,
     // as a form, the agents it starts shown each in a session of its own, what it would
-    // send only to an app that shows it, and the places a conversation goes back to.
+    // send only to an app that shows it, the places a conversation goes back to, and a
+    // sign-in that is the agent's own program to run, which Claude's adapter lists its ways
+    // of to no app that does not say it runs one.
     assert_eq!(
         hello["params"]["clientCapabilities"],
         json!({
+            "auth": { "terminal": true },
             "elicitation": { "form": {} },
             "subagents": {},
             "plan": {},
@@ -990,6 +993,214 @@ fn a_way_of_signing_in_that_is_refused_leaves_the_person_to_pick_again() {
     let outs = client.told(&Order::SignIn("chatgpt".to_owned()));
     let again = client.heard(&answer(asked_among(&outs), json!({})));
     assert_eq!(sent(&again)["method"], "session/new");
+}
+
+/// The ways Claude's adapter lists to an app that runs a program to sign in (0.119.0).
+fn claude_s_ways() -> Value {
+    json!([
+        { "id": "claude-ai-login", "name": "Claude Subscription",
+          "description": "Use Claude subscription ", "type": "terminal",
+          "args": ["--cli", "auth", "login", "--claudeai"] },
+        { "id": "console-login", "name": "Anthropic Console",
+          "description": "Use Anthropic Console (API usage billing)", "type": "terminal",
+          "args": ["--cli", "auth", "login", "--console"], "env": { "ITS": "own" } },
+    ])
+}
+
+/// A conversation with an agent that has these ways of signing in and closes a conversation
+/// when asked, opened as `theirs` though the person is signed out, as Claude's adapter opens
+/// one; taken up again when it `resumes` one.
+fn opened_signed_out(ways: Value, resumes: Option<&str>) -> Client {
+    let (mut client, first) =
+        Client::begin("/work", resumes.map(str::to_owned), StartsWith::default());
+    let can = json!({ "protocolVersion": 1, "authMethods": ways, "agentCapabilities": {
+        "loadSession": true, "sessionCapabilities": { "close": {} } } });
+    let open = client.heard(&answer(sent(&first), can));
+    client.heard(&answer(sent(&open), json!({ "sessionId": "theirs" })));
+    client
+}
+
+/// What the person `said`, given to the agent as a turn: the prompt delivered.
+fn delivered(outs: &[Out]) -> &Value {
+    let mut given = outs.iter().filter_map(|out| match out {
+        Out::Deliver(message) => Some(message),
+        _ => None,
+    });
+    match (given.next(), given.next()) {
+        (Some(message), None) => message,
+        _ => panic!("not one prompt delivered: {outs:?}"),
+    }
+}
+
+#[test]
+fn a_turn_refused_for_want_of_a_sign_in_lists_the_agent_s_ways_and_is_said_again_after() {
+    // Claude's adapter opens a conversation for someone signed out and refuses what they say
+    // in it. Its ways are its own program to run: before, the person was told to sign in
+    // "in a terminal, then reopen the session", and what they said was lost (2026-12-21).
+    let mut client = opened_signed_out(claude_s_ways(), None);
+    let outs = client.say(words("Hello"));
+    let first = delivered(&outs).clone();
+    let outs = client.heard(&refuse(&first, -32000, "Authentication required"));
+    // Why, in the agent's words alone, and its ways for the person to pick one.
+    let Some(Out::Note(why)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(why["error"]["text"], "Authentication required");
+    assert_eq!(ways_listed(&outs), ["claude-ai-login", "console-login"]);
+    assert!(reports(&outs).contains(&"question=Sign in"), "{outs:?}");
+    // Nothing is said again yet: it would be refused again.
+    assert!(outs
+        .iter()
+        .all(|out| !matches!(out, Out::Deliver(_) | Out::Send(_))));
+    assert!(!client.failed());
+
+    // Picked, the way is the agent's program run as the way has it: the agent is not asked.
+    let outs = client.told(&Order::SignIn("claude-ai-login".to_owned()));
+    let [Out::Note(note), Out::SignIn(runs), Out::Report(works)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "signing-in": "Claude Subscription" }));
+    assert_eq!(runs.arguments, ["--cli", "auth", "login", "--claudeai"]);
+    assert_eq!(runs.environment, []);
+    assert_eq!(works, "activity=working");
+    // While it runs a second pick does nothing, and what is said waits for it.
+    assert_eq!(client.told(&Order::SignIn("console-login".to_owned())), []);
+    let outs = client.say(words("Are you there?"));
+    assert!(matches!(outs.as_slice(), [Out::Keep(_)]), "{outs:?}");
+
+    // It ended well. Nothing was said and answered in the conversation, so a new one is
+    // opened in its place, which reads the sign-in as it opens, and the first is closed.
+    let again = client.ran(None);
+    assert_eq!(sent(&again)["method"], "session/new");
+    assert_eq!(sent(&again)["params"]["cwd"], "/work");
+    let outs = client.heard(&answer(sent(&again), json!({ "sessionId": "signed-in" })));
+    let closes = asked_among(&outs);
+    assert_eq!(closes["method"], "session/close");
+    assert_eq!(closes["params"]["sessionId"], "theirs");
+    // What they said is said again there, as the same thing said: under a number of its own,
+    // since the first was answered, and not logged twice.
+    let second = delivered(&outs);
+    assert_eq!(second["params"]["prompt"], first["params"]["prompt"]);
+    assert_eq!(second["params"]["sessionId"], "signed-in");
+    assert_ne!(second["id"], first["id"]);
+    assert!(reports(&outs).contains(&"activity=working"), "{outs:?}");
+    // And what they said meanwhile after it, in its turn.
+    let outs = client.heard(&answer(second, json!({ "stopReason": "end_turn" })));
+    assert_eq!(
+        delivered(&outs)["params"]["prompt"],
+        json!(words("Are you there?"))
+    );
+    // No sign-in is wanted any more, and the program ending twice is nothing.
+    assert_eq!(
+        client.told(&Order::SignIn("claude-ai-login".to_owned())),
+        []
+    );
+    assert_eq!(client.ran(None), []);
+}
+
+#[test]
+fn a_conversation_that_holds_something_is_kept_when_the_person_signs_in_again() {
+    // Taken up again, what was said before is in it: a new one in its place would lose it.
+    let mut client = opened_signed_out(claude_s_ways(), Some("earlier"));
+    let outs = client.say(words("Go on"));
+    let first = delivered(&outs).clone();
+    client.heard(&refuse(&first, -32000, "Authentication required"));
+    client.told(&Order::SignIn("claude-ai-login".to_owned()));
+    let outs = client.ran(None);
+    // Said again in the one open, with no other opened.
+    assert_eq!(delivered(&outs)["params"]["sessionId"], "theirs");
+    assert!(
+        outs.iter().all(|out| !matches!(out, Out::Send(_))),
+        "{outs:?}"
+    );
+
+    // So is one in which a turn ended well before the agent wanted a sign-in.
+    let mut client = opened_signed_out(claude_s_ways(), None);
+    let outs = client.say(words("Hello"));
+    client.heard(&answer(
+        delivered(&outs),
+        json!({ "stopReason": "end_turn" }),
+    ));
+    let outs = client.say(words("And then?"));
+    let outs = client.heard(&refuse(delivered(&outs), -32000, "Authentication required"));
+    assert_eq!(ways_listed(&outs), ["claude-ai-login", "console-login"]);
+    client.told(&Order::SignIn("console-login".to_owned()));
+    let outs = client.ran(None);
+    assert_eq!(delivered(&outs)["params"]["sessionId"], "theirs");
+    assert_eq!(
+        delivered(&outs)["params"]["prompt"],
+        json!(words("And then?"))
+    );
+}
+
+#[test]
+fn a_sign_in_program_that_fails_or_is_stopped_leaves_the_person_to_pick_again() {
+    let mut client = opened_signed_out(claude_s_ways(), None);
+    let outs = client.say(words("Hello"));
+    client.heard(&refuse(delivered(&outs), -32000, "Authentication required"));
+    let outs = client.told(&Order::SignIn("console-login".to_owned()));
+    // The way's own environment goes with its arguments.
+    let Some(Out::SignIn(runs)) = outs.get(1) else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(runs.arguments, ["--cli", "auth", "login", "--console"]);
+    assert_eq!(runs.environment, [("ITS".to_owned(), "own".to_owned())]);
+    // Why, in the program's own last words, and the ways again, with nothing failed.
+    let outs = client.ran(Some("Login failed: no network"));
+    let Some(Out::Note(why)) = outs.first() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(why["error"]["text"], "Login failed: no network");
+    assert_eq!(ways_listed(&outs), ["claude-ai-login", "console-login"]);
+    assert!(!client.failed());
+
+    // Stop, while the program waits on the browser, ends the program and nothing else.
+    client.told(&Order::SignIn("claude-ai-login".to_owned()));
+    assert_eq!(client.told(&Order::Stop), [Out::EndSignIn]);
+    let outs = client.ran(Some("The sign-in was stopped."));
+    assert_eq!(ways_listed(&outs), ["claude-ai-login", "console-login"]);
+    // With no program running, stop is what it was: nothing, between turns.
+    assert_eq!(client.told(&Order::Stop), []);
+
+    // Signed in some other way meanwhile, what they say next says the first thing again
+    // before it, and a turn that ends well means no sign-in is wanted.
+    let outs = client.say(words("Still there?"));
+    let again = delivered(&outs).clone();
+    assert_eq!(again["params"]["prompt"], json!(words("Hello")));
+    let outs = client.heard(&answer(&again, json!({ "stopReason": "end_turn" })));
+    assert_eq!(
+        delivered(&outs)["params"]["prompt"],
+        json!(words("Still there?"))
+    );
+    assert_eq!(
+        client.told(&Order::SignIn("claude-ai-login".to_owned())),
+        []
+    );
+}
+
+#[test]
+fn an_agent_that_opens_nothing_signed_out_runs_its_only_program_way_at_once() {
+    let only = json!([{ "id": "login", "name": "Its Account", "type": "terminal",
+        "args": ["login"] }]);
+    let (mut client, outs) = not_signed_in(only, None);
+    let [Out::Note(note), Out::SignIn(runs)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(note, &json!({ "signing-in": "Its Account" }));
+    assert_eq!(runs.arguments, ["login"]);
+    // Signed in, the conversation is opened as it was being.
+    let again = client.ran(None);
+    assert_eq!(sent(&again)["method"], "session/new");
+    // Tried once: a program that fails has failed the conversation, in its words.
+    let (mut client, _) = not_signed_in(
+        json!([{ "id": "login", "name": "Its Account", "type": "terminal" }]),
+        None,
+    );
+    let outs = client.ran(Some("Login failed"));
+    assert!(
+        matches!(outs.as_slice(), [Out::Note(note)] if note["error"]["text"] == "Login failed")
+    );
+    assert!(client.failed());
 }
 
 #[test]

@@ -78,6 +78,19 @@ pub enum Out {
     Report(String),
     /// Name the session this, as a program names its terminal.
     Title(String),
+    /// Run the agent's own program this way, which signs the person in, and say how it ended
+    /// (`Client::ran`).
+    SignIn(Runs),
+    /// End the program that is signing the person in.
+    EndSignIn,
+}
+
+/// How a way of signing in that is the agent's own program is taken: the program is run with
+/// these arguments after its own, and with this in its environment besides.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Runs {
+    pub arguments: Vec<String>,
+    pub environment: Vec<(String, String)>,
 }
 
 /// What a request of the agent's waits on the person for.
@@ -116,6 +129,9 @@ enum Asked {
     Earlier,
     /// A new conversation, in place of the one open.
     Fresh,
+    /// A new conversation in place of one nothing was said in, opened once the person signed
+    /// in by the agent's program: it sees the sign-in at once, as the one open may not.
+    SignedIn,
     /// The conversation a new one took the place of, to be closed.
     Close,
     /// What the person said, into the turn in flight.
@@ -134,6 +150,9 @@ struct Way {
     name: String,
     /// What the agent says of it, when it says anything.
     about: String,
+    /// How it is taken, when it is the agent's own program run for it (the protocol's
+    /// `terminal`): the bridge runs it. `None` for one the agent is asked for.
+    runs: Option<Runs>,
 }
 
 /// What a sign-in is for.
@@ -143,6 +162,9 @@ enum SignsIn {
     ToOpen(Asked),
     /// The conversation that is open, which the person signed out in.
     Again,
+    /// The conversation that is open, in which the agent would not take what the person said
+    /// until they sign in: it is said again once they have.
+    ToSay,
 }
 
 /// What a conversation starts with (`crate::SETS`, `crate::ADDS`): to the agent each one the
@@ -179,8 +201,16 @@ pub struct Client {
     /// The agent's only way of signing in was tried for a conversation that would not open:
     /// refused again, the conversation has failed.
     tried_only_way: bool,
+    /// The agent's own program is running to sign the person in.
+    program: bool,
     /// The agent signs the person out when asked.
     signs_out: bool,
+    /// Something was said and answered in the conversation that is open, here or before it
+    /// was taken up: a new one in its place would lose it.
+    holds: bool,
+    /// What the person said that the agent is answering, kept while the agent has ways of
+    /// signing in: a turn refused for want of a sign-in is said again after one.
+    asking: Option<Value>,
     /// The agent's id for the conversation, once it is open.
     session: Option<String>,
     /// The conversation that was open, while an earlier one is being taken up in its place,
@@ -238,7 +268,10 @@ impl Client {
             ways: Vec::new(),
             signs_in: None,
             tried_only_way: false,
+            program: false,
             signs_out: false,
+            holds: false,
+            asking: None,
             session: None,
             before: None,
             pictures: false,
@@ -260,8 +293,11 @@ impl Client {
             "protocolVersion": VERSION,
             // Questions are taken as a form; an address to go to is not. The agents an agent
             // starts are shown, each in a session of its own. The places a conversation can
-            // go back to are taken, and it is asked to (`back`).
+            // go back to are taken, and it is asked to (`back`). A way of signing in that is
+            // the agent's own program to run is taken, and run (`Out::SignIn`): Claude's
+            // adapter lists its ways to no app that does not say so.
             "clientCapabilities": {
+                "auth": { "terminal": true },
                 "elicitation": { "form": {} },
                 "subagents": {},
                 "plan": {},
@@ -389,11 +425,12 @@ impl Client {
         match asked {
             Some(Asked::Begin) => self.begun(answer),
             Some(way @ (Asked::New | Asked::Resume | Asked::Load)) => self.opened(way, answer),
-            Some(Asked::SignIn) => self.signed_in(answer),
+            Some(Asked::SignIn) => self.signed_in(answer, false),
             Some(Asked::SignOut) => self.signed_out(answer),
             Some(Asked::Prompt) => self.turn_ended(answer),
             Some(Asked::Earlier) => self.taken_up(answer),
             Some(Asked::Fresh) => self.begun_fresh(answer),
+            Some(Asked::SignedIn) => self.opened_signed_in(answer),
             Some(Asked::Steer) => self.steered(number, answer),
             Some(Asked::Start) => self.started_with(number, answer),
             Some(Asked::Back) => self.gone_back(answer),
@@ -480,6 +517,7 @@ impl Client {
         if self.session.is_none() {
             return self.fail(&missing_session());
         }
+        self.holds = way != Asked::New;
         let mut outs = vec![Out::Report("activity=idle".to_owned())];
         outs.extend(self.start_with());
         outs.extend(self.next_turn());
@@ -561,21 +599,102 @@ impl Client {
         ]
     }
 
-    /// Asks the agent to sign the person in by `way`.
+    /// Signs the person in by `way`: the agent is asked to, or its own program is run when
+    /// the way is that (`Out::SignIn`), which opens the browser as it would in a terminal.
     fn authenticate(&mut self, way: &Way) -> Vec<Out> {
+        let note = Out::Note(json!({ "signing-in": way.name }));
+        if let Some(runs) = &way.runs {
+            self.program = true;
+            return vec![note, Out::SignIn(runs.clone())];
+        }
         let params = json!({ "methodId": way.id });
-        let sign_in = self.request(Asked::SignIn, "authenticate", params);
         vec![
-            Out::Note(json!({ "signing-in": way.name })),
-            Out::Send(sign_in),
+            note,
+            Out::Send(self.request(Asked::SignIn, "authenticate", params)),
         ]
+    }
+
+    /// Whether the person is being signed in: by the agent, by its program, or in the new
+    /// conversation opened after its program. What they say meanwhile waits for it.
+    fn signing_in(&self) -> bool {
+        let asked = |asked: &Asked| matches!(asked, Asked::SignIn | Asked::SignedIn);
+        self.program || self.waiting.values().any(asked)
+    }
+
+    /// The agent's program that signs the person in ended: well, or with what went `wrong`
+    /// in its own last words. It is the agent's answer to a sign-in asked of it.
+    pub fn ran(&mut self, wrong: Option<&str>) -> Vec<Out> {
+        if !std::mem::take(&mut self.program) {
+            return Vec::new();
+        }
+        match wrong {
+            None => self.signed_in(Ok(&Value::Null), true),
+            Some(wrong) => self.signed_in(Err(&json!({ "message": wrong })), true),
+        }
+    }
+
+    /// The agent would not take what the person said until they sign in, and has ways of
+    /// that: what was said is kept to say again, before anything said since, and the ways are
+    /// listed, with the refusal in the agent's words and no more. Nothing is said again until
+    /// they have signed in, or say something more: said again now, it would be refused again.
+    fn wants_sign_in(&mut self, error: &Value, said_as: u64) -> Vec<Out> {
+        if let Some(mut again) = self.asking.take() {
+            let number = self.number();
+            again["id"] = json!(number);
+            self.queued.push_front((number, again));
+            self.said_as.insert(number, said_as);
+        }
+        // Refused while they are being signed in, it waits for that with the rest.
+        if self.signing_in() {
+            return Vec::new();
+        }
+        self.signs_in = Some(SignsIn::ToSay);
+        let mut outs = vec![refused(error)];
+        outs.extend(self.offer_ways());
+        outs
+    }
+
+    /// The person signed in for what they said to be taken. A conversation nothing was said
+    /// in is opened anew first, when the sign-in was the agent's program: a new one reads the
+    /// sign-in as it opens, and the one open may go on as signed out for a while (Claude's
+    /// did for half a minute, 2026-12-21). One that holds something is kept, and said in.
+    fn say_again(&mut self, by_program: bool) -> Vec<Out> {
+        if self.holds || !by_program {
+            return self.next_turn();
+        }
+        let params = self.opening();
+        vec![Out::Send(self.request(
+            Asked::SignedIn,
+            "session/new",
+            params,
+        ))]
+    }
+
+    /// The agent answered the conversation opened after a sign-in: it is the one open now,
+    /// starting with what the first did, and the first is closed where the agent closes one.
+    /// Not opened, the first stays. What the person said is said in whichever it is.
+    fn opened_signed_in(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let mut outs = Vec::new();
+        if let Some(session) = answer.ok().and_then(session_id) {
+            let left = self.session.replace(session.to_owned());
+            outs.extend(self.start_with());
+            if let Some(left) = left.filter(|_| self.closes) {
+                let params = json!({ "sessionId": left });
+                outs.push(Out::Send(self.request(
+                    Asked::Close,
+                    "session/close",
+                    params,
+                )));
+            }
+        }
+        outs.extend(self.next_turn());
+        outs
     }
 
     /// The person picked the way named `way` of those listed for them. Nothing while no
     /// sign-in is wanted, or one is under way.
     fn sign_in(&mut self, way: &str) -> Vec<Out> {
-        let under_way = self.waiting.values().any(|asked| *asked == Asked::SignIn);
-        if self.signs_in.is_none() || under_way {
+        if self.signs_in.is_none() || self.signing_in() {
             return Vec::new();
         }
         let Some(way) = self.ways.iter().find(|listed| listed.id == way).cloned() else {
@@ -586,13 +705,15 @@ impl Client {
         outs
     }
 
-    /// The agent answered the sign-in. Signed in to, the conversation is opened as it was
-    /// being opened, or goes on where the person signed out. Refused, the person picks again
+    /// The agent answered the sign-in, or its program that signs the person in ended
+    /// (`by_program`). Signed in to, the conversation is opened as it was being opened, goes
+    /// on where the person signed out, or is said in again what it would not take. Refused, the person picks again
     /// where they picked; a way that was the bridge's to try has failed the conversation.
-    fn signed_in(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
+    fn signed_in(&mut self, answer: Result<&Value, &Value>, by_program: bool) -> Vec<Out> {
         let was_for = self.signs_in.take();
         match (answer, was_for) {
             (Ok(_), Some(SignsIn::Again)) => vec![Out::Report("activity=idle".to_owned())],
+            (Ok(_), Some(SignsIn::ToSay)) => self.say_again(by_program),
             (Ok(_), Some(SignsIn::ToOpen(way))) => vec![self.open(way)],
             (Ok(_), None) => vec![self.open(Asked::New)],
             (Err(error), Some(SignsIn::ToOpen(_))) if self.ways.len() < 2 => self.fail(error),
@@ -655,13 +776,17 @@ impl Client {
         // Nothing is said while an option it starts with is not yet set, nor once one was
         // refused, which failed the conversation; nor while the agent is going back, since
         // what is said next is said from where it went back to.
-        if self.failed || !self.starting.is_empty() || self.goes_back() {
+        // Nor while they are being signed in: the agent would refuse it for want of that.
+        let held = !self.starting.is_empty() || self.goes_back() || self.signing_in();
+        if self.failed || held {
             return Vec::new();
         }
         let Some((number, mut message)) = self.queued.pop_front() else {
             return Vec::new();
         };
         message["params"]["sessionId"] = json!(session);
+        // Kept to say again after a sign-in, for an agent that has ways of one.
+        self.asking = (!self.ways.is_empty()).then(|| message.clone());
         self.turn = Some(number);
         self.waiting.insert(number, Asked::Prompt);
         self.said.clear();
@@ -721,10 +846,20 @@ impl Client {
 
     /// The turn ended. One that failed, but for being stopped, waits on the person with what
     /// failed as what it asks: a rate limit, a sign-in, an error the agent's service gave, which
-    /// the agent will not get past by itself.
+    /// the agent will not get past by itself. A sign-in the agent has ways of is offered
+    /// (`wants_sign_in`). A turn that ended well was said by someone signed in, however they
+    /// did it, so none is wanted any more.
     fn turn_ended(&mut self, answer: Result<&Value, &Value>) -> Vec<Out> {
-        if let Some(turn) = self.turn.take() {
-            self.said_as.remove(&turn);
+        let turn = self.turn.take();
+        let said_as = turn.and_then(|turn| self.said_as.remove(&turn)).or(turn);
+        if let (Err(error), Some(said_as), true) = (answer, said_as, self.signs_in_for(answer)) {
+            self.said.clear();
+            return self.wants_sign_in(error, said_as);
+        }
+        self.asking = None;
+        if answer.is_ok() {
+            self.holds = true;
+            self.signs_in = self.signs_in.filter(|wanted| *wanted != SignsIn::ToSay);
         }
         let mut outs: Vec<Out> = answer.err().map(failure).into_iter().collect();
         let said = std::mem::take(&mut self.said);
@@ -740,6 +875,14 @@ impl Client {
         }
         outs.extend(self.next_turn());
         outs
+    }
+
+    /// Whether a turn that ended with `answer` was refused for want of a sign-in that the
+    /// person can be offered: the agent has ways of one.
+    fn signs_in_for(&self, answer: Result<&Value, &Value>) -> bool {
+        let code = answer.err().and_then(|error| error.get("code"));
+        let refused = code.and_then(Value::as_i64) == Some(wire::NOT_SIGNED_IN);
+        refused && !self.ways.is_empty()
     }
 
     /// Whether an agent the agent started is at work, or waits on the person.
@@ -1043,6 +1186,11 @@ impl Client {
     /// told, and each thing asked is answered with no choice made, as the protocol has it. The
     /// agent then ends the turn itself, and says each agent stopped.
     fn stop(&mut self) -> Vec<Out> {
+        // A sign-in by the agent's program is what there is to stop while it runs: ended, its
+        // ways are listed again (`ran`).
+        if self.program {
+            return vec![Out::EndSignIn];
+        }
         let Some(session) = self.session.clone().filter(|_| self.busy()) else {
             return Vec::new();
         };
@@ -1138,7 +1286,8 @@ fn filled(content: Option<&Value>) -> Value {
 }
 
 /// The ways of signing in to an agent that says what it `can` do, in its order. One with no
-/// name goes by its id.
+/// name goes by its id. One that is its own program to run (`"type":"terminal"`) is run with
+/// the arguments and the environment it gives.
 fn ways_of_signing_in(can: &Value) -> Vec<Way> {
     let ways = can.get("authMethods").and_then(Value::as_array);
     let way = |way: &Value| {
@@ -1147,10 +1296,23 @@ fn ways_of_signing_in(can: &Value) -> Vec<Way> {
         Some(Way {
             id: id.to_owned(),
             name: said("name").unwrap_or(id).to_owned(),
-            about: said("description").unwrap_or("").to_owned(),
+            about: said("description").unwrap_or("").trim().to_owned(),
+            runs: (said("type") == Some("terminal")).then(|| runs(way)),
         })
     };
     ways.into_iter().flatten().filter_map(way).collect()
+}
+
+/// How the `way` of signing in that is the agent's program is run.
+fn runs(way: &Value) -> Runs {
+    let arguments = way.get("args").and_then(Value::as_array);
+    let arguments = arguments.into_iter().flatten().filter_map(Value::as_str);
+    let environment = way.get("env").and_then(Value::as_object);
+    let set = |(name, value): (&String, &Value)| Some((name.clone(), value.as_str()?.to_owned()));
+    Runs {
+        arguments: arguments.map(str::to_owned).collect(),
+        environment: environment.into_iter().flatten().filter_map(set).collect(),
+    }
 }
 
 fn session_id(opened: &Value) -> Option<&str> {

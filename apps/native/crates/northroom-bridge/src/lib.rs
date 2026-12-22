@@ -39,6 +39,8 @@ pub mod client;
 #[cfg(unix)]
 pub mod run;
 #[cfg(unix)]
+mod sign_in;
+#[cfg(unix)]
 pub mod start;
 #[cfg(unix)]
 pub mod tidy;

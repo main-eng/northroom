@@ -5,6 +5,7 @@ use crate::client::{Client, Out, StartsWith};
 use crate::log::{self, Log};
 use crate::order::Order;
 use crate::registry::Listed;
+use crate::sign_in::Program;
 use crate::{attach, registry, start, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -103,6 +104,8 @@ fn sets(arguments: &[String]) -> Option<Vec<(String, String)>> {
 enum Event {
     Heard(Value),
     Told(Order),
+    /// The agent's program that signs the person in ended: well, or with what went wrong.
+    SignedIn(Option<String>),
     AgentGone,
     AppGone,
 }
@@ -216,7 +219,7 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     listen(from_agent, events.clone(), Event::AgentGone, |line| {
         serde_json::from_str(line).ok().map(Event::Heard)
     });
-    listen(std::io::stdin(), events, Event::AppGone, |line| {
+    listen(std::io::stdin(), events.clone(), Event::AppGone, |line| {
         Order::read(line).map(Event::Told)
     });
 
@@ -231,6 +234,8 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
         log: &mut conversation.log,
         to_agent,
         failed: None,
+        signs_in: Program::of(&listed, keeps_in, &conversation.folder),
+        events,
     };
     passing.perform(first);
     let agent_gone = passing.pass_on(&happened);
@@ -281,6 +286,10 @@ struct Passing<'a> {
     to_agent: ChildStdin,
     /// What the agent last said went wrong.
     failed: Option<String>,
+    /// The agent's own program, as it is run to sign the person in.
+    signs_in: Program,
+    /// Where what happens is sent: how that program ended is sent there too.
+    events: Sender<Event>,
 }
 
 impl Passing<'_> {
@@ -300,6 +309,7 @@ impl Passing<'_> {
                     self.client.say(attach::blocks(&text, &files, pictures))
                 }
                 Event::Told(order) => self.client.told(&order),
+                Event::SignedIn(wrong) => self.client.ran(wrong.as_deref()),
                 Event::AgentGone => return true,
                 Event::AppGone => return false,
             };
@@ -327,6 +337,13 @@ impl Passing<'_> {
                 }
                 Out::Report(report) => tty::report(&report),
                 Out::Title(title) => tty::title(&title),
+                Out::SignIn(runs) => {
+                    let events = self.events.clone();
+                    self.signs_in.start(&runs, move |wrong| {
+                        let _ = events.send(Event::SignedIn(wrong));
+                    });
+                }
+                Out::EndSignIn => self.signs_in.end(),
             }
         }
     }
