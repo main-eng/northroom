@@ -1082,6 +1082,8 @@ impl Client {
         match answer {
             Ok(_) => {
                 self.session = earlier;
+                // What was said in it before, which a sign-in must not open a new one over.
+                self.holds = true;
                 outs.extend(self.start_with());
             }
             Err(error) => {

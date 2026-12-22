@@ -1134,6 +1134,33 @@ fn a_conversation_that_holds_something_is_kept_when_the_person_signs_in_again() 
 }
 
 #[test]
+fn an_earlier_conversation_taken_up_is_kept_when_the_person_signs_in() {
+    // It holds what was said before it was taken up, and it is the one the person reads: a
+    // new one in its place would take what they say next with none of that.
+    let (mut client, first) = Client::begin("/work", None, StartsWith::default());
+    let can = json!({ "protocolVersion": 1, "authMethods": claude_s_ways(), "agentCapabilities": {
+        "loadSession": true,
+        "sessionCapabilities": { "list": {}, "resume": {}, "close": {} } } });
+    let new = client.heard(&answer(sent(&first), can));
+    client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+    let outs = client.told(&Order::Earlier("earlier".to_owned()));
+    let [Out::Note(_), Out::Send(load)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let load = load.clone();
+    client.heard(&answer(&load, json!({})));
+    let outs = client.say(words("And then?"));
+    client.heard(&refuse(delivered(&outs), -32000, "Authentication required"));
+    client.told(&Order::SignIn("claude-ai-login".to_owned()));
+    let outs = client.ran(None);
+    assert_eq!(delivered(&outs)["params"]["sessionId"], "earlier");
+    assert!(
+        outs.iter().all(|out| !matches!(out, Out::Send(_))),
+        "{outs:?}"
+    );
+}
+
+#[test]
 fn a_sign_in_program_that_fails_or_is_stopped_leaves_the_person_to_pick_again() {
     let mut client = opened_signed_out(claude_s_ways(), None);
     let outs = client.say(words("Hello"));
