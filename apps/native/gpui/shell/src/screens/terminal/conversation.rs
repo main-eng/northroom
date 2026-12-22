@@ -912,7 +912,8 @@ impl Shown {
         if on_list {
             return list_changed;
         }
-        if self.scroller.is_held() || self.scroller.pointer(at, bounds, now()) {
+        // A held knob follows the pointer wherever it goes, so the scroller hears every move.
+        if self.scroller.pointer(at, bounds, now()) {
             return true;
         }
         // The tray over the message box is under the conversation, from the same corner.

@@ -1360,7 +1360,8 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.scroller.is_held() || self.scroller.pointer(event.position, self.frame, now()) {
+        // A held knob follows the pointer wherever it goes, so the scroller hears every move.
+        if self.scroller.pointer(event.position, self.frame, now()) {
             cx.notify();
         }
         let at = self.in_page(event.position);
