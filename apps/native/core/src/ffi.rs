@@ -4272,19 +4272,120 @@ pub(crate) fn with_appearance<T>(
 pub(crate) fn change_appearance(
     action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
 ) -> bool {
-    let changed = with_appearance(|settings| {
+    let (changed, rotation_set) = with_appearance(|settings| {
+        let rotate = settings.rotate;
         let changed = action(settings);
         if changed {
             if let Err(error) = settings.save() {
                 eprintln!("the appearance was not kept: {error}");
             }
         }
-        changed
+        (changed, settings.rotate != rotate)
     });
     if changed {
         apply_appearance();
     }
+    if rotation_set {
+        look_at_the_day();
+    }
     changed
+}
+
+/// The file in the app's folder (`paths::Paths::support`) that keeps the day the theme last
+/// took its daily turn, as `rotation::day_at` counts days.
+const THEME_DAY: &str = "theme-day";
+
+/// Today, as the daily theme counts days. A check's day lasts as long as it says (`NR_DAY`).
+fn theme_day() -> Option<i64> {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    match crate::launch::get().day_seconds {
+        Some(length) => Some((seconds as f64 / length) as i64),
+        None => crate::settings::appearance::rotation::day_at(seconds as i64),
+    }
+}
+
+/// Gives the theme its daily turn when a new day has begun (`Settings::turn`) and keeps the
+/// day seen for the next launch. Whether the theme changed.
+fn turn_appearance() -> bool {
+    let Some(today) = theme_day() else {
+        return false;
+    };
+    let mut seen = None;
+    let changed = change_appearance(|settings| {
+        let before = settings.rotated;
+        let changed = settings.turn(today);
+        if settings.rotated != before {
+            seen = Some(settings.rotated);
+        }
+        changed
+    });
+    if let Some(day) = seen {
+        if let Err(error) = keep_theme_day(day) {
+            eprintln!("the theme's day was not kept: {error}");
+        }
+    }
+    changed
+}
+
+/// Keeps `day` as the last the theme took its turn on, or nothing once no theme rotates.
+fn keep_theme_day(day: Option<i64>) -> std::io::Result<()> {
+    let support = crate::paths::get().support;
+    let file = support.join(THEME_DAY);
+    match day {
+        Some(day) => {
+            std::fs::create_dir_all(&support)?;
+            std::fs::write(file, day.to_string())
+        }
+        None => match std::fs::remove_file(file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    }
+}
+
+static DAY_FOLLOWER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+/// How often the follower looks at the clock while a theme rotates.
+const DAY_LOOK_SECONDS: f64 = 60.0;
+/// A check's short day (`NR_DAY`) is looked at this many times, so none is missed.
+const LOOKS_IN_A_CHECK_DAY: f64 = 4.0;
+
+/// Looks for a new day for as long as the app runs, so a theme that rotates takes its turn in
+/// an app left open overnight: once a minute, since a computer asleep counts no time and the
+/// day may have changed whenever it wakes. While nothing rotates it sleeps until something
+/// does (`look_at_the_day`).
+fn follow_days() {
+    let look = crate::launch::get()
+        .day_seconds
+        .map_or(DAY_LOOK_SECONDS, |day| {
+            (day / LOOKS_IN_A_CHECK_DAY).min(DAY_LOOK_SECONDS)
+        });
+    let look = std::time::Duration::from_secs_f64(look);
+    let follower = std::thread::Builder::new()
+        .name("theme day".to_owned())
+        .spawn(move || loop {
+            if with_appearance(|settings| settings.rotates()) {
+                std::thread::park_timeout(look);
+            } else {
+                std::thread::park();
+            }
+            if turn_appearance() {
+                crate::notify_changed();
+            }
+        });
+    if let Ok(follower) = follower {
+        let _ = DAY_FOLLOWER.set(follower.thread().clone());
+    }
+}
+
+/// The person turned the daily theme on or off: the follower looks at once, so the day it was
+/// turned on is the day seen, and its theme stays until the next.
+fn look_at_the_day() {
+    if let Some(follower) = DAY_FOLLOWER.get() {
+        follower.unpark();
+    }
 }
 
 fn mode_of(dark: bool) -> Mode {
@@ -4303,10 +4404,17 @@ fn mode_of(dark: bool) -> Mode {
 pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
     let Some(check) = &crate::launch::get().theme else {
         let file = crate::paths::get().settings_file;
-        let settings = crate::settings::appearance::Settings::open(&file);
+        let mut settings = crate::settings::appearance::Settings::open(&file);
+        settings.rotated = std::fs::read_to_string(crate::paths::get().support.join(THEME_DAY))
+            .ok()
+            .and_then(|day| day.trim().parse().ok());
         *app().appearance.relock() = (settings, system_is_dark);
-        apply_appearance();
+        // A new day since the app last ran: it opens in the theme whose turn it is.
+        if !turn_appearance() {
+            apply_appearance();
+        }
         watch_settings_file(file);
+        follow_days();
         return;
     };
     with_appearance(|settings| settings.check_choice(check.dark));
@@ -4372,6 +4480,8 @@ fn settings_file_changed(file: &Path) {
         with_columns(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
         apply_appearance();
+        // The file may have turned the daily theme on or off.
+        look_at_the_day();
     }
     if changed || icons_changed {
         crate::notify_changed();

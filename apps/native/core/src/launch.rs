@@ -56,6 +56,9 @@ pub struct Launch {
     /// `NR_POSTERS`: draw film posters (`film::poster`) in a check. Unattended runs skip them
     /// by default so snapshots don't depend on render timing.
     pub posters: bool,
+    /// `NR_DAY=<seconds>`: how long a check's day lasts, so it can watch the theme take its
+    /// daily turn (`settings::appearance::rotation`).
+    pub day_seconds: Option<f64>,
 }
 
 impl Launch {
@@ -74,6 +77,9 @@ impl Launch {
             trace_scroll: set("NR_TRACE_SCROLL").is_some(),
             trace_page: set("NR_PAGE_TRACE").is_some(),
             posters: set("NR_POSTERS").is_some(),
+            day_seconds: set("NR_DAY")
+                .and_then(|seconds| seconds.parse::<f64>().ok())
+                .filter(|seconds| *seconds >= 1.0),
         }
     }
 
@@ -159,6 +165,7 @@ mod tests {
                 trace_scroll: false,
                 trace_page: false,
                 posters: false,
+                day_seconds: None,
             }
         );
         assert!(

@@ -42,6 +42,8 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
 
 mod presets;
 pub use presets::PRESETS;
+pub mod rotation;
+pub use rotation::Rotate;
 
 /// A theme's `terminal` that derives its colours from the theme's own.
 pub const THEME_TERMINAL: &str = "theme";
@@ -329,6 +331,13 @@ pub struct Settings {
     /// then the skin's own (`Skin::strength`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<f64>,
+    /// Which tiles take turns as the theme, a new one each day (`rotation`).
+    #[serde(skip_serializing_if = "Rotate::is_off")]
+    pub rotate: Rotate,
+    /// The day the theme last had its turn (`Settings::turn`), which the app remembers on
+    /// its own; none while nothing rotates, or before the first day is seen.
+    #[serde(skip)]
+    pub rotated: Option<i64>,
     /// Whether a skin's sounds play as a session comes to need the person or finishes
     /// (`skin::Sounds`): on until the person turns them off.
     #[serde(default = "sounds_on", skip_serializing_if = "is_on")]
@@ -355,6 +364,8 @@ impl Default for Settings {
             dark: ThemeChoice::shipped(Mode::Dark),
             skin: String::new(),
             picture: None,
+            rotate: Rotate::Off,
+            rotated: None,
             sounds: true,
             awaiting_picture: false,
             showing_dark: false,
@@ -656,6 +667,7 @@ impl Settings {
         theme
             .rows
             .push(Row::new("").with(self.skins_control(language, &skins)));
+        theme.rows.push(self.rotation_row(&skins, language));
         if let Some(chosen) = selected.filter(|chosen| chosen.has_picture()) {
             theme.rows.push(
                 Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
@@ -802,10 +814,7 @@ impl Settings {
         } else {
             Mode::Light
         };
-        let in_use = match self.skin.as_str() {
-            "" => self.theme_of(mode).preset.as_str(),
-            chosen => chosen,
-        };
+        let in_use = self.tile_in_use();
         Control::Skins {
             action: SKIN_ACTION.to_owned(),
             selected: skins.iter().position(|each| each.id == in_use),
@@ -826,6 +835,7 @@ impl Settings {
         match action {
             THEME_ACTION => self.choose_listed(value),
             SKIN_ACTION => self.choose_skin(value),
+            rotation::ACTION => self.choose_rotation(value),
             PICTURE_ACTION => self.show_picture(value),
             SOUNDS_ACTION => self.let_sounds_play(value),
             STYLE_ACTION => self.style_own_skin(value),
@@ -976,7 +986,8 @@ impl Settings {
             || self.dark != read.dark
             || self.skin != read.skin
             || self.picture != read.picture
-            || self.sounds != read.sounds;
+            || self.sounds != read.sounds
+            || self.rotate != read.rotate;
         if differs {
             self.theme = read.theme;
             self.light = read.light;
@@ -984,11 +995,22 @@ impl Settings {
             self.skin = read.skin;
             self.picture = read.picture;
             self.sounds = read.sounds;
+            self.rotate_as(read.rotate);
             // A skin put on as the file was read may still wait for its picture's colours.
             self.awaiting_picture = read.awaiting_picture;
         }
         differs
     }
+}
+
+/// The collection `each` is a tile of: an illustrated theme's own, Colors for a preset and
+/// Yours for a folder of the person's.
+fn collection_of(each: &Skin) -> Key {
+    skin::shipped::collection(&each.id).unwrap_or(if each.folder.is_none() {
+        key::APPEARANCE_COLLECTION_COLORS
+    } else {
+        key::APPEARANCE_COLLECTION_YOURS
+    })
 }
 
 /// `each` as its tile shows it in `mode`: the colours its theme derives, over its picture.
@@ -1035,13 +1057,8 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         .as_ref()
         .filter(|_| picture.is_none())
         .map(crate::terminal::Palette::from_theme);
-    let group = if each.folder.is_none() {
-        key::APPEARANCE_COLLECTION_COLORS
-    } else {
-        key::APPEARANCE_COLLECTION_YOURS
-    };
     SkinTile {
-        collection: strings::text(language, group),
+        collection: strings::text(language, collection_of(each)),
         id: each.id.clone(),
         name: each.name.clone(),
         background: hex(|t| t.background, &theme.background),

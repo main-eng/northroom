@@ -56,6 +56,15 @@ or Newsprint for warmer paper. Use the **Light theme** and **Dark theme** contro
 the gallery to adjust the two modes independently. For example, you can choose Newsprint
 during the day and Graphite at night. Choosing another tile sets both modes again.
 
+**New theme daily**, under the tiles, puts on a different theme each day. Choose the
+collection of the theme you have on, which the menu names, to stay within it, or **All
+themes** for any tile in the gallery, your own skins among them. Every theme has its day
+before any has a second. The change comes at four in the morning, or the first time Northroom
+is open after that, and sets both modes as choosing a tile does. The day you turn it on keeps
+its theme. A tile you choose yourself stays for the rest of that day and takes the turns to
+its own collection. In the settings file it is `"rotate": "collection"` or `"rotate": "all"`
+under `appearance`.
+
 Choose **From a picture…** in any collection to make a skin. Northroom copies the picture
 into a new folder, writes a `skin.json` naming it and takes the colours from the picture.
 Your own skins appear together under **Yours**. Under **Style**, choose a collection and
