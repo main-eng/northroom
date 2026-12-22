@@ -75,8 +75,13 @@ pub enum Place {
 }
 
 enum Showing {
-    Tab { _reading: Task<()> },
-    Widget { skin: Option<u64> },
+    Tab {
+        _reading: Task<()>,
+    },
+    Widget {
+        /// The theme the page was last told, and whether it was over the skin's glass.
+        skin: Option<(u64, bool)>,
+    },
 }
 
 impl Html {
@@ -183,10 +188,11 @@ impl Html {
             return;
         };
         let revision = nr_theme_revision();
-        if !fresh && *skin == Some(revision) {
+        let told = Some((revision, kit::scene::live()));
+        if !fresh && *skin == told {
             return;
         }
-        *skin = Some(revision);
+        *skin = told;
         let script = super::widgets::skin_script();
         let page = self.page.clone();
         webhost::run::spawn(async move {
@@ -353,7 +359,7 @@ impl Html {
         }
         #[cfg(target_os = "macos")]
         {
-            self.stack.host.borrow_mut().place(self.frame, window);
+            self.place_host(window);
             if self.scrolled.settled.get() {
                 self.stack.uncover();
             } else {
@@ -368,6 +374,26 @@ impl Html {
             }
         }
         self.listen(hitbox, window, cx);
+    }
+
+    /// Places the web view. Over a skin's scene it stands as a pane does, and a pinned page is
+    /// clear where it paints nothing, so it is on glass.
+    #[cfg(target_os = "macos")]
+    fn place_host(&self, window: &Window) {
+        let glass = kit::scene::live();
+        let pinned = matches!(self.showing, Showing::Widget { .. });
+        let frame = kit::scene::inset(window, self.frame);
+        let clear = glass && pinned;
+        if clear {
+            kit::scene::pane(window, frame, kit::scene::RADIUS);
+        }
+        let ground = kit::theme::stated(kit::theme::Token::Panel);
+        let ground = [ground.r, ground.g, ground.b].map(f64::from);
+        let radius = if glass { kit::scene::RADIUS } else { 0.0 };
+        let mut host = self.stack.host.borrow_mut();
+        host.shape(f64::from(radius), clear, ground);
+        host.place(frame, window);
+        self.page.set_clear(clear);
     }
 
     /// Forwards presses, drags, releases and scrolls over the page to its web view. A press
@@ -565,16 +591,21 @@ pub fn viewports(window: &Window, cx: &App) -> Vec<(Rc<HtmlPage>, Bounds<Pixels>
     open(window, cx)
         .into_iter()
         .chain(space.widgets.read(cx).visible_pages().cloned())
-        .filter_map(|html| viewport(&html, cx))
+        .filter_map(|html| viewport(&html, window, cx))
         .collect()
 }
 
 #[cfg(all(target_os = "macos", feature = "pictures"))]
-fn viewport(html: &Entity<Html>, cx: &App) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
+fn viewport(
+    html: &Entity<Html>,
+    window: &Window,
+    cx: &App,
+) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let page = html.read(cx);
+    let frame = kit::scene::inset(window, page.frame);
     page.failed
         .is_none()
-        .then(|| (page.stack.visible(&page.page).clone(), page.frame))
+        .then(|| (page.stack.visible(&page.page).clone(), frame))
 }
 
 /// Reports what the open HTML page shows, or that none is open.

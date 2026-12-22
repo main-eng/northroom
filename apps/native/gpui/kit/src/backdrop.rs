@@ -73,7 +73,9 @@ fn state<T>(action: impl FnOnce(&mut State) -> T) -> T {
 /// was read to the core. Call once a frame, on the UI thread, before any view draws.
 pub fn picture(window: &mut Window, area: Bounds<Pixels>) -> Option<Arc<RenderImage>> {
     let long = f32::from(area.size.width.max(area.size.height)) * window.scale_factor();
-    let (arrived, retired) = follow(text(&nr_skin_picture()), shown_pixels(long));
+    // The core draws a scene itself (`crate::scene`); only the picture's colours are read here.
+    let pixels = (!crate::scene::wanted()).then(|| shown_pixels(long));
+    let (arrived, retired) = follow(text(&nr_skin_picture()), pixels);
     for image in retired {
         let _ = window.drop_image(image);
     }
@@ -109,7 +111,7 @@ impl State {
 
     fn motion_allowed(&self, window: &Window) -> bool {
         northroom_core::skin::is_gif(std::path::Path::new(&self.path))
-            && crate::nr::nr_skin_effects().play_gif
+            && crate::nr::nr_skin_effects().motion
             && crate::motion::theme_moves(window)
     }
 
@@ -135,10 +137,10 @@ fn shown_pixels(long: f32) -> u32 {
     wanted.clamp(SHOWN_LEAST, SHOWN_MOST)
 }
 
-/// Starts reading `wanted` at `pixels` when it is not the picture asked for before, or was asked
+/// Starts reading `wanted` at `pixels` (only for its colours at `None`) when it is not the picture asked for before, or was asked
 /// for at a size the window has grown past. Returns what a reader finished, and the pictures no
 /// longer shown.
-fn follow(wanted: String, pixels: u32) -> (Option<Arrived>, Vec<Arc<RenderImage>>) {
+fn follow(wanted: String, pixels: Option<u32>) -> (Option<Arrived>, Vec<Arc<RenderImage>>) {
     state(|state| {
         if state.path != wanted {
             state.stop();
@@ -149,10 +151,12 @@ fn follow(wanted: String, pixels: u32) -> (Option<Arrived>, Vec<Arc<RenderImage>
                 start(wanted.clone(), pixels, true);
             }
             state.path = wanted;
-            state.asked = pixels;
-        } else if !wanted.is_empty() && pixels as f32 > state.asked as f32 * SHOWN_GROWTH {
+            state.asked = pixels.unwrap_or(0);
+        } else if let Some(more) = pixels.filter(|pixels| {
+            !wanted.is_empty() && *pixels as f32 > state.asked as f32 * SHOWN_GROWTH
+        }) {
             start(wanted, pixels, false);
-            state.asked = pixels;
+            state.asked = more;
         }
         (state.arrived.take(), std::mem::take(&mut state.retired))
     })
@@ -187,9 +191,9 @@ fn hand_over(arrived: Arrived) {
     }
 }
 
-/// Reads the picture at `path` on a thread of its own, `pixels` on its long side to show and, when
-/// `colours`, small for its colours, and wakes the window when it is ready.
-fn start(path: String, pixels: u32, colours: bool) {
+/// Reads the picture at `path` on a thread of its own, `pixels` on its long side to show if any and,
+/// when `colours`, small for its colours, and wakes the window when it is ready.
+fn start(path: String, pixels: Option<u32>, colours: bool) {
     std::thread::spawn(move || {
         let small = colours
             .then(|| read_picture(&path, SvgDrawn::Long(COLOUR_PIXELS)))
@@ -197,7 +201,9 @@ fn start(path: String, pixels: u32, colours: bool) {
         if colours && small.is_none() {
             return;
         }
-        let shown = read_picture(&path, SvgDrawn::Long(pixels)).and_then(Picture::shown);
+        let shown = pixels
+            .and_then(|pixels| read_picture(&path, SvgDrawn::Long(pixels)))
+            .and_then(Picture::shown);
         state(|state| {
             if state.path == path {
                 state.arrived = Some(Arrived {
@@ -229,6 +235,15 @@ impl Picture {
             },
             in_window_colours: self.in_window_colours,
         }
+    }
+
+    /// Its pixels in the window's colours.
+    pub(crate) fn in_window(mut self) -> Option<Read> {
+        if !self.in_window_colours {
+            let (width, height) = (self.read.width, self.read.height);
+            crate::display::convert(&mut self.read.bgra, width, height, 4, [2, 1, 0]);
+        }
+        Some(self.read)
     }
 
     /// The picture as GPUI draws it.
@@ -271,6 +286,10 @@ pub(crate) fn read_picture(path: &str, drawn: SvgDrawn) -> Option<Picture> {
 /// left of a pane. An empty tab has no words. Return whether the scene is showing, so the
 /// tab can give its search hint a ground of its own.
 pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> bool {
+    // A scene shows wherever no pane is.
+    if crate::scene::live() {
+        return true;
+    }
     let scene = crate::theme::color(Token::Scene);
     if scene.a >= 1.0 {
         return false;
@@ -327,7 +346,8 @@ pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> b
 /// Between the conversation and the message box the scene meets words on both
 /// edges. As the gap closes, fade out the whole scene so no bright strip remains.
 pub fn between(window: &mut Window, room: Bounds<Pixels>) {
-    if crate::core::is_empty(&room) || !open(window, room, Size::default()) {
+    if crate::scene::live() || crate::core::is_empty(&room) || !open(window, room, Size::default())
+    {
         return;
     }
     let ground = crate::theme::color(Token::Ground);

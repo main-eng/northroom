@@ -1,0 +1,86 @@
+{
+  "name": "Sentinel",
+  "keywords": "armor hero suit hangar workshop storm red iron flight mountain",
+  "strength": 79,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Exo2.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F4F6F4",
+    "foreground": "#222830",
+    "accent": "#A8321E",
+    "cta": "#A8321E",
+    "needsYou": "#9A4A12",
+    "finished": "#3C6A48",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.35,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.4,
+        "size": 1.3,
+        "speed": 1.0,
+        "color": "#FFFDF0"
+      }
+    }
+  },
+  "dark": {
+    "background": "#10151B",
+    "foreground": "#EEF0F2",
+    "accent": "#FF7F5C",
+    "cta": "#FF7F5C",
+    "needsYou": "#FFB45C",
+    "finished": "#9CC7A8",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 1.1,
+        "slant": 0.16,
+        "speed": 1.1,
+        "before": 0.42
+      },
+      "mist": {
+        "amount": 0.55,
+        "height": 0.5,
+        "speed": 1.5,
+        "color": "#5C6E80"
+      },
+      "lights": [
+        {
+          "x": 0.96,
+          "y": 0.36,
+          "radius": 0.22,
+          "strength": 0.4,
+          "color": "#FFB060",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.36,
+          "y": 0.1,
+          "radius": 0.5,
+          "strength": 0.16,
+          "color": "#A9C4E6",
+          "flicker": 1
+        },
+        {
+          "x": 0.64,
+          "y": 0.34,
+          "radius": 0.1,
+          "strength": 0.25,
+          "color": "#FF6A3A",
+          "flicker": 0.5
+        }
+      ]
+    }
+  }
+}

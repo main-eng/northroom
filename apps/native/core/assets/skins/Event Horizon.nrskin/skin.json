@@ -1,43 +1,79 @@
 {
   "name": "Event Horizon",
-  "keywords": "light bending around black hole gold copper orange stars minimal space",
-  "strength": 94,
-  "light": {
-    "background": "#F8F1E6",
-    "foreground": "#271A12",
-    "accent": "#874109",
-    "cta": "#874109",
-    "needsYou": "#A63725",
-    "finished": "#00636D",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#0E0C0E",
-    "foreground": "#F8E6CD",
-    "accent": "#FFBD6B",
-    "cta": "#FFBD6B",
-    "needsYou": "#FFAC65",
-    "finished": "#60EED8",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "black hole space gold accretion disc asteroid ship stars cosmos",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FAF3E8",
+    "foreground": "#2B2219",
+    "accent": "#8F4E10",
+    "cta": "#8F4E10",
+    "needsYou": "#A33A1C",
+    "finished": "#4A6A42",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.45,
+        "size": 1.2,
+        "speed": 0.5,
+        "color": "#FFFFFF"
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.48,
+          "radius": 0.3,
+          "strength": 0.12,
+          "color": "#FFB860",
+          "flicker": 0.6
+        }
+      ],
+      "parallax": 1.6
+    }
+  },
+  "dark": {
+    "background": "#08090D",
+    "foreground": "#F2EDE4",
+    "accent": "#FFC46B",
+    "cta": "#FFC46B",
+    "needsYou": "#FF9A5C",
+    "finished": "#A7C8B8",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.45,
+        "size": 1.1,
+        "speed": 0.5,
+        "color": "#FFE2B0"
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.48,
+          "radius": 0.34,
+          "strength": 0.3,
+          "color": "#FFB050",
+          "flicker": 0.6
+        },
+        {
+          "x": 0.6,
+          "y": 0.68,
+          "radius": 0.2,
+          "strength": 0.2,
+          "color": "#FF8A3A",
+          "flicker": 0.8
+        }
+      ],
+      "parallax": 1.6
+    }
   }
 }

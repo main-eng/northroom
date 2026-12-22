@@ -14,6 +14,7 @@
 pub mod art;
 pub mod fonts;
 pub mod picture;
+pub mod scene;
 pub mod shipped;
 
 use crate::settings::appearance::PRESETS;
@@ -97,6 +98,13 @@ pub struct Drawn {
     /// A picture file, or a scene in vectors (`.svg`, `art::scene_svg`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub picture: String,
+    /// How near each spot of the picture is, as a picture of its own in greys, white the
+    /// nearest: what the scene moves by (`scene`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub depth: String,
+    /// What moves in the picture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scene: Option<scene::Scene>,
     #[serde(skip_serializing_if = "Surfaces::is_empty")]
     pub materials: Surfaces,
     #[serde(skip_serializing_if = "Frames::is_empty")]
@@ -340,6 +348,20 @@ impl Skin {
         self.drawn(mode, |drawn| &drawn.picture)
     }
 
+    /// The depth of `picture` in `mode`.
+    pub fn depth(&self, mode: Mode) -> Option<PathBuf> {
+        self.drawn(mode, |drawn| &drawn.depth)
+    }
+
+    /// What moves in `picture` in `mode`: the mode's own, else the skin's for both. A style lends
+    /// none, since it says where lamps and rain are in its own picture.
+    pub fn scene(&self, mode: Mode) -> scene::Scene {
+        let own = self.colors(mode).drawn.scene.as_ref();
+        own.or(self.described.drawn.scene.as_ref())
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Whether the skin shows a picture in either mode.
     pub fn has_picture(&self) -> bool {
         [Mode::Light, Mode::Dark]
@@ -347,11 +369,12 @@ impl Skin {
             .any(|mode| self.picture(mode).is_some())
     }
 
-    pub fn has_gif(&self) -> bool {
+    /// Whether either mode's picture moves on this system: a scene, or a GIF.
+    pub fn has_motion(&self) -> bool {
         [Mode::Light, Mode::Dark]
             .into_iter()
             .filter_map(|mode| self.picture(mode))
-            .any(|path| is_gif(&path))
+            .any(|path| is_scene(&path) || is_gif(&path))
     }
 
     /// The material laid on `surface` in `mode`.
@@ -660,6 +683,16 @@ pub fn from_picture(folder: &Path, picture: &Path) -> std::io::Result<String> {
 /// The picture of the skin in use, which the shell reads and draws behind the window.
 static SHOWN: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+/// The depth of that picture and what moves in it.
+static SHOWN_SCENE: Mutex<Option<ShownScene>> = Mutex::new(None);
+
+/// What the scene of the skin in use is made of (`crate::scene`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShownScene {
+    pub depth: Option<PathBuf>,
+    pub moves: scene::Moves,
+}
+
 /// The materials of the skin in use, which the shell reads and lays under the title bar and the
 /// sidebar.
 static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(None);
@@ -668,6 +701,10 @@ static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(No
 /// behind the window, its materials, its heading face and its glyphs and marks.
 pub fn show(chosen: Option<&Skin>, mode: Mode) {
     show_picture(chosen.and_then(|chosen| chosen.picture(mode)));
+    *SHOWN_SCENE.relock() = chosen.map(|chosen| ShownScene {
+        depth: chosen.depth(mode),
+        moves: chosen.scene(mode).moves(),
+    });
     *SHOWN_MATERIALS.relock() = Some(
         Surface::ALL
             .into_iter()
@@ -701,6 +738,18 @@ pub fn gif_bytes(path: &Path) -> Option<Vec<u8>> {
 /// The picture of the skin in use.
 pub fn shown_picture() -> Option<PathBuf> {
     SHOWN.relock().clone()
+}
+
+/// The depth and the moves of the picture of the skin in use.
+pub fn shown_scene() -> ShownScene {
+    SHOWN_SCENE.relock().clone().unwrap_or_default()
+}
+
+/// Whether the picture at `path` shows as a living scene with the window's panes as glass over
+/// it (`crate::scene`). An animation keeps its own frames, and off a Mac there is no layer to
+/// draw a scene in, so both show behind the window's veil.
+pub fn is_scene(path: &Path) -> bool {
+    cfg!(target_os = "macos") && !is_gif(path)
 }
 
 /// What each picture read so far gave, by its path. Kept for as long as the app runs: reading
@@ -944,13 +993,6 @@ mod tests {
             skin.frame(Mode::Dark, Frame::Divider),
             Some(path.join("shell.svg"))
         );
-        assert_eq!(
-            skin.frame(Mode::Dark, Frame::TitleBar),
-            style.frame(Mode::Dark, Frame::TitleBar)
-        );
-        assert!(skin
-            .material(Mode::Light, Surface::Sidebar)
-            .is_some_and(|material| material.ends_with("materials/parchment.svg")));
         assert_eq!(skin.sound(Moment::NeedsYou), style.sound(Moment::NeedsYou));
         assert!(skin
             .face(FaceRole::Heading)

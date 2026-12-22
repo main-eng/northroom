@@ -1,0 +1,303 @@
+//! The skin's picture as a living scene under the window, with the window's panes as frosted
+//! glass over it (ADR-0027). The core draws it on a thread of its own into a layer kept below
+//! every other view (`northroom_core::scene`), so rain falls and leaves move without the shell
+//! drawing anything again. The shell leaves its own frame clear over it (`hosted::ground`), says
+//! where its panes are as it draws them (`pane`), and hands them over once a frame (`lay`).
+
+use crate::hosted::{HostedView, Picture};
+use crate::nr::nr_skin_picture;
+use crate::svg_picture::Drawn;
+use crate::theme::{Token, color};
+use gpui::{Bounds, Pixels, Window, px};
+use northroom_core::Relock;
+use northroom_core::scene::{Art, Pane, Pixels as Read, Stage, View};
+use std::cell::RefCell;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+/// The space between two panes, half of it on each side of the line they share, and between a
+/// pane and the window's edge.
+const GAP: f32 = 8.0;
+const EDGE: f32 = 6.0;
+/// A pane's corners, and the message box's (`controls::input`).
+pub const RADIUS: f32 = 12.0;
+/// The light on a pane's rim, over a dark ground and over a light one.
+const RIM_DARK: f32 = 0.20;
+const RIM_LIGHT: f32 = 0.70;
+/// The picture is read at the most detail a window shows of it.
+const DETAIL: u32 = 3840;
+/// The depth needs no more pixels than this.
+const DEPTH_DETAIL: u32 = 960;
+
+/// The scene's thread, while the skin in use has one. The reader hands it what it read.
+static VIEW: Mutex<Option<Arc<View>>> = Mutex::new(None);
+
+struct Shown {
+    /// Dropped before `host`, whose layer it draws into.
+    view: Arc<View>,
+    host: HostedView,
+    /// The picture it was asked to show, and with which depth and moves.
+    worn: String,
+    scene: northroom_core::skin::ShownScene,
+}
+
+thread_local! {
+    static SHOWN: RefCell<Option<Shown>> = const { RefCell::new(None) };
+    static PANES: RefCell<Vec<Pane>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Whether the skin in use asks for a scene and this computer draws them.
+pub(crate) fn wanted() -> bool {
+    let path = crate::core::text(&nr_skin_picture());
+    let failed = SHOWN.with_borrow(|shown| shown.as_ref().is_some_and(|shown| shown.view.failed()));
+    !path.is_empty() && northroom_core::skin::is_scene(Path::new(&path)) && !failed
+}
+
+/// Whether the scene is up: the window's grounds are its glass, and the shell lays none.
+pub fn live() -> bool {
+    SHOWN.with_borrow(|shown| {
+        shown
+            .as_ref()
+            .is_some_and(|shown| shown.view.ready() && !shown.view.failed())
+    })
+}
+
+/// Starts a frame: forgets the last one's panes, and opens, changes or closes the scene as the
+/// skin asks. Call once a frame, before any view draws.
+pub(crate) fn begin(window: &mut Window) {
+    open(window);
+    northroom_core::sessions::conversation::layout::over_scene(live());
+}
+
+fn open(window: &mut Window) {
+    PANES.with_borrow_mut(Vec::clear);
+    if !wanted() {
+        close();
+        return;
+    }
+    let path = crate::core::text(&nr_skin_picture());
+    let scene = northroom_core::skin::shown_scene();
+    SHOWN.with_borrow_mut(|shown| {
+        let shown = shown.get_or_insert_with(|| {
+            let view = Arc::new(View::open());
+            *VIEW.relock() = Some(view.clone());
+            let ground = crate::theme::stated(Token::Ground);
+            let rgb = [ground.r, ground.g, ground.b].map(f64::from);
+            Shown {
+                view,
+                host: HostedView::metal_lowest(window, rgb),
+                worn: String::new(),
+                scene: Default::default(),
+            }
+        });
+        if shown.worn != path || shown.scene != scene {
+            shown.worn.clone_from(&path);
+            shown.scene = scene.clone();
+            read(path, scene);
+        }
+    });
+}
+
+/// Ends the scene. A view that failed stays to say so, until the skin asks for none.
+fn close() {
+    let path = crate::core::text(&nr_skin_picture());
+    let asked = !path.is_empty() && northroom_core::skin::is_scene(Path::new(&path));
+    if asked {
+        return;
+    }
+    if let Some(shown) = SHOWN.with_borrow_mut(Option::take) {
+        VIEW.relock().take();
+        // A reader may hold the view a moment longer; without a layer it draws nothing.
+        shown.view.place(std::ptr::null_mut(), Stage::default());
+        drop(shown);
+    }
+}
+
+/// The picture at `path` and its depth, read on a thread of their own and handed to the scene
+/// if it is still the one asked for.
+fn read(path: String, scene: northroom_core::skin::ShownScene) {
+    std::thread::spawn(move || {
+        let pixels = |path: &str, most: u32| {
+            crate::backdrop::read_picture(path, Drawn::Long(most))
+                .and_then(crate::backdrop::Picture::in_window)
+        };
+        let Some(picture) = pixels(&path, DETAIL) else {
+            return;
+        };
+        let depth = scene
+            .depth
+            .as_ref()
+            .and_then(|depth| pixels(&depth.to_string_lossy(), DEPTH_DETAIL));
+        if crate::core::text(&nr_skin_picture()) != path {
+            return;
+        }
+        if let Some(view) = VIEW.relock().clone() {
+            view.wear(Art {
+                picture: whole(picture),
+                depth: depth.map(whole),
+                moves: scene.moves,
+            });
+        }
+    });
+}
+
+fn whole(read: crate::platform::Pixels) -> Read {
+    Read {
+        width: read.width,
+        height: read.height,
+        bgra: read.bgra,
+    }
+}
+
+/// `area` drawn in from its neighbours and the window's edges, as a pane of glass stands in its
+/// place; `area` itself without a scene.
+pub fn inset(window: &Window, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    inset_in(window.viewport_size(), area)
+}
+
+/// `inset`, for a window `whole` large, where a screen is placed before it is drawn.
+pub fn inset_in(whole: gpui::Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    if live() { drawn_in(area, whole) } else { area }
+}
+
+fn drawn_in(area: Bounds<Pixels>, whole: gpui::Size<Pixels>) -> Bounds<Pixels> {
+    let by = |at_edge: bool| px(if at_edge { EDGE } else { GAP / 2.0 });
+    // Layouts are rounded to whole points, so an edge is one within a point of it.
+    let near = px(1.0);
+    Bounds::from_corners(
+        gpui::point(
+            area.left() + by(area.left() < near),
+            area.top() + by(area.top() < near),
+        ),
+        gpui::point(
+            area.right() - by(area.right() > whole.width - near),
+            area.bottom() - by(area.bottom() > whole.height - near),
+        ),
+    )
+}
+
+/// A pane of glass at `frame` this frame, over those already said. Without a scene it is none,
+/// and the caller draws its ground. Whether it is glass.
+pub fn pane(window: &Window, frame: Bounds<Pixels>, radius: f32) -> bool {
+    if !live() || crate::core::is_empty(&frame) {
+        return live();
+    }
+    let scale = window.scale_factor();
+    let pixels = |points: Pixels| f32::from(points) * scale;
+    PANES.with_borrow_mut(|panes| {
+        panes.push(Pane {
+            x: pixels(frame.origin.x),
+            y: pixels(frame.origin.y),
+            width: pixels(frame.size.width),
+            height: pixels(frame.size.height),
+            radius: radius * scale,
+            shows: 1.0,
+        });
+    });
+    true
+}
+
+/// Hands the scene this frame's panes and look. Call once a frame, after every view drew.
+pub fn lay(window: &mut Window) {
+    let area = Bounds {
+        origin: Default::default(),
+        size: window.viewport_size(),
+    };
+    let tint: gpui::Rgba = color(Token::Ground).into();
+    let ink: gpui::Rgba = color(Token::Foreground).into();
+    let dark = ink.r + ink.g + ink.b > tint.r + tint.g + tint.b;
+    let edge = if dark {
+        [ink.r, ink.g, ink.b, RIM_DARK]
+    } else {
+        [1.0, 1.0, 1.0, RIM_LIGHT]
+    };
+    let moves = crate::nr::nr_skin_effects().motion && crate::motion::theme_moves(window);
+    let scale = window.scale_factor();
+    let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
+    let stage = Stage {
+        width: pixels(area.size.width),
+        height: pixels(area.size.height),
+        scale,
+        panes: PANES.with_borrow_mut(std::mem::take),
+        tint: [tint.r, tint.g, tint.b, tint.a],
+        edge,
+        moves,
+    };
+    let view = SHOWN.with_borrow_mut(|shown| {
+        let shown = shown.as_mut()?;
+        shown.host.place(area, window);
+        shown.view.place(shown.host.layer(), stage);
+        Some(shown.view.clone())
+    });
+    let Some(view) = view else {
+        return;
+    };
+    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, window, _| {
+        let size = window.viewport_size();
+        let from_middle =
+            |at: Pixels, whole: Pixels| f32::from(at) / f32::from(whole.max(px(1.0))) * 2.0 - 1.0;
+        view.point(
+            from_middle(event.position.x, size.width),
+            from_middle(event.position.y, size.height),
+        );
+    });
+}
+
+/// Whether a window capture would show the scene as it is now.
+pub(crate) fn settled() -> bool {
+    !wanted() || SHOWN.with_borrow(|shown| shown.as_ref().is_some_and(|shown| shown.view.settled()))
+}
+
+/// The scene under a window capture, as it was last drawn.
+pub(crate) fn capture() -> Option<Picture> {
+    let view = SHOWN.with_borrow(|shown| Some(shown.as_ref()?.view.clone()))?;
+    let frame = view.frame()?;
+    let rgb = frame
+        .bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[b, g, r, _]| [r, g, b])
+        .collect();
+    Some(Picture {
+        width: frame.width,
+        height: frame.height,
+        rgb,
+        alpha: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn panes_stand_apart_evenly_and_clear_of_the_window_s_edge() {
+        let whole = size(px(1000.0), px(700.0));
+        let bar = drawn_in(
+            Bounds::from_corners(point(px(0.0), px(0.0)), point(px(1000.0), px(42.0))),
+            whole,
+        );
+        let side = drawn_in(
+            Bounds::from_corners(point(px(0.0), px(42.0)), point(px(240.0), px(700.0))),
+            whole,
+        );
+        let open = drawn_in(
+            Bounds::from_corners(point(px(240.0), px(42.0)), point(px(1000.0), px(700.0))),
+            whole,
+        );
+        assert_eq!(side.top() - bar.bottom(), px(GAP));
+        assert_eq!(open.left() - side.right(), px(GAP));
+        for edge in [
+            bar.left(),
+            bar.top(),
+            side.left(),
+            whole.width - bar.right(),
+            whole.height - side.bottom(),
+            whole.width - open.right(),
+        ] {
+            assert_eq!(edge, px(EDGE));
+        }
+    }
+}

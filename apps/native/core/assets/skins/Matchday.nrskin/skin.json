@@ -1,43 +1,85 @@
 {
   "name": "Matchday",
-  "keywords": "soccer ball stadium football pitch green",
-  "strength": 90,
-  "frames": {
-    "titleBar": "frames/trim.svg",
-    "sidebar": "frames/stripe.svg",
-    "divider": "frames/centre.svg"
-  },
-  "dark": {
-    "background": "#080E18",
-    "foreground": "#EEF3F8",
-    "accent": "#39D36E",
-    "cta": "#39D36E",
-    "needsYou": "#FFD23F",
-    "finished": "#39D36E",
-    "picture": "scenes/night.jpg",
-    "materials": {
-      "titleBar": "materials/bar-night.svg",
-      "sidebar": "materials/mesh-night.svg"
-    }
-  },
-  "light": {
-    "background": "#F6F9F5",
-    "foreground": "#0E1A12",
-    "accent": "#15753E",
-    "cta": "#15753E",
-    "needsYou": "#B88600",
-    "finished": "#15753E",
-    "picture": "scenes/day.jpg",
-    "materials": {
-      "titleBar": "materials/bar-day.svg",
-      "sidebar": "materials/mesh-day.svg"
-    }
-  },
+  "keywords": "soccer football stadium pitch floodlights crowd green sport",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Oswald.ttf"
   },
   "sounds": {
-    "needsYou": "sounds/whistle.m4a",
-    "finished": "sounds/cheer.m4a"
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F3F8EC",
+    "foreground": "#18301F",
+    "accent": "#1F6A3C",
+    "cta": "#1F6A3C",
+    "needsYou": "#A6461F",
+    "finished": "#2F6E63",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.25,
+        "height": 0.4,
+        "speed": 1.0,
+        "color": "#FFFDEB"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.5,
+        "size": 2.6,
+        "speed": 1.2,
+        "color": "#FFFFFF"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0A1A16",
+    "foreground": "#EAF2EC",
+    "accent": "#8FD6A0",
+    "cta": "#8FD6A0",
+    "needsYou": "#FFC46B",
+    "finished": "#7FC4B0",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 0.7,
+        "slant": 0.12,
+        "speed": 1.0,
+        "before": 1.1
+      },
+      "mist": {
+        "amount": 0.35,
+        "height": 0.4,
+        "speed": 1.0,
+        "color": "#9FB8AC"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.6,
+        "size": 2.6,
+        "speed": 1.2,
+        "color": "#F4F1E4"
+      },
+      "lights": [
+        {
+          "x": 0.8,
+          "y": 0.05,
+          "radius": 0.35,
+          "strength": 0.22,
+          "color": "#FFF6DC",
+          "flicker": 0.25
+        },
+        {
+          "x": 0.63,
+          "y": 0.22,
+          "radius": 0.2,
+          "strength": 0.22,
+          "color": "#FFF6DC",
+          "flicker": 0.3
+        }
+      ]
+    }
   }
 }

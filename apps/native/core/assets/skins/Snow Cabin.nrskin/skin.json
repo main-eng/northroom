@@ -1,43 +1,99 @@
 {
   "name": "Snow Cabin",
-  "keywords": "timber cabin snowy pine forest winter christmas snow mountains chalet alpine",
-  "strength": 94,
-  "light": {
-    "background": "#F4F8FE",
-    "foreground": "#1D2F49",
-    "accent": "#1A547A",
-    "cta": "#1A547A",
-    "needsYou": "#A63725",
-    "finished": "#166756",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#101A32",
-    "foreground": "#E2ECFF",
-    "accent": "#FDB977",
-    "cta": "#FDB977",
-    "needsYou": "#FFAC65",
-    "finished": "#82E5BB",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "cabin fireplace dog snow blizzard winter cozy logs warm fire",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
-    "heading": "fonts/Lora.ttf"
+    "heading": "fonts/Mali-SemiBold.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FBF6EC",
+    "foreground": "#33281C",
+    "accent": "#94481A",
+    "cta": "#94481A",
+    "needsYou": "#A3341C",
+    "finished": "#4C6A38",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.55,
+        "size": 1.4,
+        "speed": 0.6,
+        "color": "#FFF3D0"
+      },
+      "lights": [
+        {
+          "x": 0.635,
+          "y": 0.55,
+          "radius": 0.12,
+          "strength": 0.45,
+          "color": "#FF9A3A",
+          "flicker": 1
+        },
+        {
+          "x": 0.86,
+          "y": 0.35,
+          "radius": 0.3,
+          "strength": 0.1,
+          "color": "#FFFFFF",
+          "flicker": 0.2
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1C130D",
+    "foreground": "#F5ECE1",
+    "accent": "#FFB066",
+    "cta": "#FFB066",
+    "needsYou": "#FF9070",
+    "finished": "#B0C894",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 1.6,
+        "slant": 0.7,
+        "speed": 0.45,
+        "before": 0.08
+      },
+      "drift": {
+        "kind": "embers",
+        "amount": 0.22,
+        "size": 1.3,
+        "speed": 0.5,
+        "color": "#FF9A3A"
+      },
+      "lights": [
+        {
+          "x": 0.635,
+          "y": 0.55,
+          "radius": 0.13,
+          "strength": 0.75,
+          "color": "#FF8A2E",
+          "flicker": 1
+        },
+        {
+          "x": 0.6,
+          "y": 0.78,
+          "radius": 0.36,
+          "strength": 0.3,
+          "color": "#FF8A2E",
+          "flicker": 1
+        },
+        {
+          "x": 0.63,
+          "y": 0.2,
+          "radius": 0.4,
+          "strength": 0.1,
+          "color": "#FF9A4A",
+          "flicker": 0.9
+        }
+      ]
+    }
   }
 }

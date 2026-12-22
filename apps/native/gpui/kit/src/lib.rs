@@ -16,6 +16,7 @@ pub mod materials;
 pub mod microphone;
 pub mod nr;
 pub mod platform;
+pub mod scene;
 pub mod signs;
 pub mod svg_picture;
 pub mod text;

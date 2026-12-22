@@ -1,0 +1,287 @@
+// A skin's scene (`skin::scene`): one painting under the whole window, alive by its depth, with
+// the window's panes as frosted glass over it. The panes come from the shell; everything else is
+// numbers the skin names. Colours are encoded numbers in the window's colour space, mixed as they
+// are, as the window mixes them.
+//
+// Two passes: `frost` draws the scene blurred into a small picture, and `shade` draws the window,
+// taking the glass from it. What a pane hides wholly is never drawn sharp.
+
+struct Pane {
+    // Left, top, width and height in pixels.
+    rect: vec4f,
+    // Corner radius in pixels, how opaque the tint is, and how much of the glass shows (0 to 1).
+    look: vec4f,
+}
+
+struct Scene {
+    size: vec2f,
+    art: vec2f,
+    pointer: vec2f,
+    time: f32,
+    // Pixels a point.
+    scale: f32,
+    // Amount, slant, speed, and the nearest depth it falls in front of (1 is the glass).
+    rain: vec4f,
+    // Amount, how high it lies (0 to 1 up the picture), speed, and nothing.
+    mist: vec4f,
+    mist_colour: vec4f,
+    // Amount, kind (1 snow, 2 embers, 3 petals, 4 dust), size, speed.
+    drift: vec4f,
+    drift_colour: vec4f,
+    // Leaves and cloth: how far they sway, from this depth on; how far the pointer moves it.
+    motion: vec4f,
+    // The glass's tint, and its bright edge.
+    tint: vec4f,
+    edge: vec4f,
+    // Place in the picture, radius, strength; then colour and how much it flickers.
+    lights: array<vec4f, 4>,
+    light_colours: array<vec4f, 4>,
+    // How many panes and lights there are.
+    counts: vec4f,
+    panes: array<Pane, 16>,
+}
+
+@group(0) @binding(0) var<uniform> scene: Scene;
+@group(0) @binding(1) var art: texture_2d<f32>;
+@group(0) @binding(2) var depth: texture_2d<f32>;
+@group(0) @binding(3) var smooth_sampler: sampler;
+@group(0) @binding(4) var frosted: texture_2d<f32>;
+
+@vertex
+fn cover(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// The frosted copy is this many times smaller than the window, and this blurred.
+const FROST_SHRINKS: f32 = 8.0;
+const FROST_LEVEL: f32 = 5.2;
+
+fn hash(p: vec2f) -> f32 {
+    var q = fract(vec3f(p.xyx) * 0.1031);
+    q += dot(q, q.yzx + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+fn noise(p: vec2f) -> f32 {
+    let cell = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash(cell), hash(cell + vec2f(1.0, 0.0)), u.x),
+        mix(hash(cell + vec2f(0.0, 1.0)), hash(cell + vec2f(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn clouds(p: vec2f) -> f32 {
+    return noise(p) * 0.55 + noise(p * 2.1 + 7.3) * 0.3 + noise(p * 4.3 + 3.1) * 0.15;
+}
+
+// Near is 1, far is 0. What moves goes by the eased depth, whose edges lie a little outside those
+// of what is near and slope gently, so an outline is never torn as it moves (`eased`); what falls
+// behind goes by the sharp one.
+fn nearness(uv: vec2f) -> f32 {
+    return textureSampleLevel(depth, smooth_sampler, uv, 0.0).r;
+}
+
+fn sharp_nearness(uv: vec2f) -> f32 {
+    return textureSampleLevel(depth, smooth_sampler, uv, 0.0).g;
+}
+
+// Where in the picture a pixel looks: covering the window, a little inside its edges so that
+// parallax never runs off it.
+fn covering(pixel: vec2f) -> vec2f {
+    let fit = max(scene.size.x / scene.art.x, scene.size.y / scene.art.y);
+    let shown = scene.size / (scene.art * fit);
+    // The subject stands right of centre: keep that side when the window is narrow.
+    let start = vec2f((1.0 - shown.x) * 0.72, (1.0 - shown.y) * 0.5);
+    let uv = start + pixel / scene.size * shown;
+    return 0.5 + (uv - 0.5) * 0.972;
+}
+
+// Follows the pointer by depth, and lets what is near sway.
+fn moved(uv: vec2f) -> vec2f {
+    let breath = vec2f(sin(scene.time * 0.11), cos(scene.time * 0.083)) * 0.25;
+    let look = (scene.pointer + breath) * scene.motion.z;
+    var at = uv;
+    for (var pass_ = 0; pass_ < 3; pass_++) {
+        at = uv + look * (nearness(at) - 0.45);
+    }
+    let near = smoothstep(scene.motion.y, 1.0, nearness(at));
+    let gust = 0.6 + 0.4 * sin(scene.time * 0.31 + uv.x * 3.0);
+    let sway = vec2f(
+        sin(scene.time * 1.1 + uv.y * 9.0 + uv.x * 5.0),
+        cos(scene.time * 0.83 + uv.x * 11.0) * 0.5,
+    );
+    return at + sway * near * scene.motion.x * gust;
+}
+
+// Lights breathe over what they fall on.
+fn lit(colour: vec3f, uv: vec2f) -> vec3f {
+    var out = colour;
+    let ratio = vec2f(scene.art.x / scene.art.y, 1.0);
+    for (var i = 0u; i < u32(scene.counts.y); i++) {
+        let light = scene.lights[i];
+        let tone = scene.light_colours[i];
+        let waver = noise(vec2f(scene.time * 3.1, f32(i) * 17.0)) - 0.5
+            + (noise(vec2f(scene.time * 11.0, f32(i) * 5.0)) - 0.5) * 0.35;
+        let away = length((uv - light.xy) * ratio) / light.z;
+        let glow = exp(-away * away * 2.6);
+        out += tone.rgb * glow * light.w * (0.55 + tone.a * waver) * (0.35 + colour);
+    }
+    return out;
+}
+
+fn misted(colour: vec3f, uv: vec2f, near: f32) -> vec3f {
+    if scene.mist.x <= 0.0 {
+        return colour;
+    }
+    let t = scene.time * scene.mist.z;
+    let wisp = clouds(vec2f(uv.x * 3.4 - t * 0.05, uv.y * 6.0 + t * 0.012) + clouds(uv * 5.0 + t * 0.03) * 0.8);
+    let low = smoothstep(1.0 - scene.mist.y, 1.0, uv.y + 0.12);
+    let behind = 1.0 - smoothstep(0.45, 0.85, near);
+    let amount = scene.mist.x * smoothstep(0.38, 0.85, wisp) * (0.25 + 0.75 * low) * behind;
+    return mix(colour, scene.mist_colour.rgb, clamp(amount, 0.0, 0.8));
+}
+
+fn streaks(pixel: vec2f, cell: vec2f, speed: f32, seed: f32) -> f32 {
+    let points = pixel / scene.scale;
+    let slanted = vec2f(points.x + points.y * scene.rain.y, points.y);
+    let column = floor(slanted.x / cell.x);
+    let lane = hash(vec2f(column, seed));
+    let fall = slanted.y / cell.y - scene.time * speed * (0.8 + 0.4 * lane) + lane * 31.0;
+    let drop = hash(vec2f(column, floor(fall) + seed));
+    let along = fract(fall);
+    let across = abs(fract(slanted.x / cell.x) - 0.2 - drop * 0.6) * cell.x;
+    let thin = smoothstep(0.85, 0.15, across);
+    let tail = smoothstep(0.0, 0.75, along) * smoothstep(1.0, 0.94, along);
+    return thin * tail * step(0.45, drop) * drop;
+}
+
+fn rained(colour: vec3f, pixel: vec2f, near: f32) -> vec3f {
+    if scene.rain.x <= 0.0 {
+        return colour;
+    }
+    let open = 1.0 - smoothstep(scene.rain.w - 0.08, scene.rain.w + 0.02, near);
+    let far = streaks(pixel, vec2f(7.0, 74.0), 5.6 * scene.rain.z, 3.0) * 0.20 * (1.0 - smoothstep(0.1, 0.5, near));
+    let middle = streaks(pixel, vec2f(17.0, 130.0), 5.0 * scene.rain.z, 11.0) * 0.26 * (1.0 - smoothstep(0.45, 0.8, near));
+    let close = streaks(pixel, vec2f(53.0, 260.0), 4.2 * scene.rain.z, 29.0) * 0.20;
+    let light = 0.35 + 0.65 * dot(colour, vec3f(0.3, 0.6, 0.1));
+    return colour + vec3f(0.78, 0.88, 1.0) * (far + middle + close) * scene.rain.x * open * light * 1.6;
+}
+
+fn flakes(pixel: vec2f, cell: f32, speed: f32, seed: f32) -> vec2f {
+    let kind = scene.drift.y;
+    var at = pixel / scene.scale;
+    let t = scene.time * scene.drift.w * speed;
+    let rises = select(1.0, -1.0, kind == 2.0);
+    let wind = select(0.25, 0.7, kind == 3.0);
+    at -= vec2f(t * wind * 14.0, t * 14.0 * rises * select(1.0, 0.22, kind == 4.0));
+    let home = floor(at / cell);
+    let luck = vec2f(hash(home + seed), hash(home + seed + 9.7));
+    if luck.x > 0.42 {
+        return vec2f(0.0);
+    }
+    let round = scene.time * (0.4 + luck.y) + luck.y * 40.0;
+    let spot = (0.5 + (luck - 0.3) * 0.5 + vec2f(sin(round), cos(round * 0.7)) * 0.13) * cell;
+    var away = at - home * cell - spot;
+    var width = scene.drift.z * (0.6 + luck.y * 0.8);
+    if kind == 3.0 {
+        // A petal turns as it falls.
+        let turn = vec2f(cos(round), sin(round));
+        away = vec2f(dot(away, turn), dot(away, vec2f(-turn.y, turn.x)) * (1.5 + 1.2 * abs(sin(round * 1.3))));
+    }
+    let shape = smoothstep(width, width * select(0.1, 0.72, kind == 3.0), length(away));
+    let blink = select(1.0, 0.45 + 0.55 * sin(round * 3.0), kind == 2.0 || kind == 4.0);
+    return vec2f(shape * max(blink, 0.0), luck.y);
+}
+
+fn drifted(colour: vec3f, pixel: vec2f, near: f32) -> vec3f {
+    if scene.drift.x <= 0.0 {
+        return colour;
+    }
+    let far = flakes(pixel, 46.0, 0.6, 2.0) * vec2f(0.5 * (1.0 - smoothstep(0.35, 0.7, near)), 1.0);
+    let middle = flakes(pixel * 0.72, 74.0, 1.0, 13.0) * vec2f(0.8, 1.0);
+    let close = flakes(pixel * 0.42, 118.0, 1.3, 31.0) * vec2f(0.55, 1.0);
+    let amount = clamp(max(max(far.x, middle.x), close.x) * scene.drift.x, 0.0, 1.0);
+    let tone = scene.drift_colour.rgb * (0.8 + 0.35 * middle.y);
+    if scene.drift.y == 2.0 || scene.drift.y == 4.0 {
+        return colour + tone * amount;
+    }
+    return mix(colour, tone, amount * scene.drift_colour.a);
+}
+
+// The scene behind the glass: a ring of eight round the middle hides the small copy's squares.
+@fragment
+fn frost(@builtin(position) place: vec4f) -> @location(0) vec4f {
+    let level = FROST_LEVEL;
+    let uv = moved(covering(place.xy * FROST_SHRINKS));
+    let spread = exp2(level) / scene.art * 1.1;
+    var colour = textureSampleLevel(art, smooth_sampler, uv, level).rgb;
+    for (var i = 0; i < 8; i++) {
+        let turn = f32(i) * 0.7853982 + 0.39;
+        let at = uv + vec2f(cos(turn), sin(turn)) * spread;
+        colour += textureSampleLevel(art, smooth_sampler, at, level).rgb;
+    }
+    return vec4f(misted(lit(colour / 9.0, uv), uv, 0.2), 1.0);
+}
+
+// How far a pixel is from a pane's edge: below nothing inside.
+fn outside(pixel: vec2f, pane: Pane) -> f32 {
+    let reach = pane.rect.zw * 0.5;
+    let corner = abs(pixel - pane.rect.xy - reach) - reach + pane.look.x;
+    return length(max(corner, vec2f(0.0))) + min(max(corner.x, corner.y), 0.0) - pane.look.x;
+}
+
+// The sharp scene at a pixel.
+fn seen(pixel: vec2f) -> vec3f {
+    let uv = moved(covering(pixel));
+    let near = sharp_nearness(uv);
+    var colour = lit(textureSampleLevel(art, smooth_sampler, uv, 0.0).rgb, uv);
+    colour = misted(colour, uv, near);
+    colour = rained(colour, pixel, near);
+    return drifted(colour, pixel, near);
+}
+
+@fragment
+fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
+    let pixel = place.xy;
+    let panes = u32(scene.counts.x);
+    var hidden = false;
+    for (var i = 0u; i < panes; i++) {
+        let pane = scene.panes[i];
+        hidden = hidden || (pane.look.z >= 1.0 && outside(pixel, pane) < -1.0);
+    }
+    var colour = vec3f(0.0);
+    if !hidden {
+        colour = seen(pixel);
+    }
+    for (var i = 0u; i < panes; i++) {
+        let pane = scene.panes[i];
+        let away = outside(pixel, pane) / scene.scale;
+        if away > 26.0 {
+            continue;
+        }
+        let inside = clamp(0.5 - away * scene.scale, 0.0, 1.0);
+        // A soft shadow lifts the glass off the picture.
+        colour *= 1.0 - 0.30 * pane.look.z * (1.0 - inside) * exp(-max(away, 0.0) * 0.16);
+        if inside <= 0.0 {
+            continue;
+        }
+        // The rim bends what is behind it.
+        let middle = pane.rect.xy + pane.rect.zw * 0.5;
+        let bend = exp(min(away, 0.0) * 0.22) * 9.0 * scene.scale;
+        let through = pixel + normalize(pixel - middle + 0.001) * -bend;
+        var glass = textureSampleLevel(frosted, smooth_sampler, through / scene.size, 0.0).rgb;
+        glass = mix(glass, scene.tint.rgb, pane.look.y);
+        // Light catches the top edge and fades down the sides.
+        let down = clamp((pixel.y - pane.rect.y) / pane.rect.w, 0.0, 1.0);
+        let rim = smoothstep(1.3, 0.2, abs(away + 0.6));
+        glass += scene.edge.rgb * scene.edge.a * rim * mix(1.0, 0.28, down);
+        colour = mix(colour, glass, inside * pane.look.z);
+    }
+    // A grain finer than one step of 8 bits, so dark gradients never band.
+    let grain = (hash(pixel + fract(scene.time) * 61.0) - 0.5) / 255.0;
+    return vec4f(clamp(colour + grain, vec3f(0.0), vec3f(1.0)), 1.0);
+}

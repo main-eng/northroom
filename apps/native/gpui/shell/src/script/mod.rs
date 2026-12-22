@@ -321,8 +321,10 @@ async fn web_picture(page: Hosted, cx: &AsyncApp) -> Option<(Hosted, kit::hosted
         return None;
     };
     let mut rgb = Vec::with_capacity(pixels.rgba.len() / 4 * 3);
-    for pixel in pixels.rgba.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&pixel[..3]);
+    let mut alpha = Vec::with_capacity(pixels.rgba.len() / 4);
+    for &[r, g, b, a] in pixels.rgba.as_chunks::<4>().0 {
+        rgb.extend([r, g, b]);
+        alpha.push(a);
     }
     Some((
         page,
@@ -330,6 +332,7 @@ async fn web_picture(page: Hosted, cx: &AsyncApp) -> Option<(Hosted, kit::hosted
             width: pixels.width,
             height: pixels.height,
             rgb,
+            alpha: Some(alpha),
         },
     ))
 }
@@ -428,6 +431,7 @@ fn save(
             for (frame, picture) in web {
                 kit::hosted::lay_under(&mut image, window.scale_factor(), frame, &picture);
             }
+            kit::hosted::lay_scene_under(&mut image, window.scale_factor());
             if let Err(error) = kit::display::save(&image, path) {
                 eprintln!("gpui\tthe picture {path} was not saved: {error}");
             }

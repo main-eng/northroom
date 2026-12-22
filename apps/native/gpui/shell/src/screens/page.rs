@@ -1565,19 +1565,22 @@ impl Page {
         window.paint_quad(gpui::fill(frame, color(Token::PanelSheet)));
         let state = nr_page_editor();
         let key = self.key(cx);
+        let typed = self.field.as_mut().and_then(Field::on_glass);
         window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
-            self.paint_marks(window, cx, &state, key);
+            self.paint_marks(window, cx, &state, (key, typed));
         });
         self.listen(hitbox, window, cx);
     }
 
     /// Paints the marks: the page's visible marks near the frame, then the overlay's above them.
+    /// The words under the field `typed` in are left to it: on glass it has nothing to cover
+    /// them with.
     fn paint_marks(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
         state: &NrPageEditor,
-        key: usize,
+        (key, typed): (usize, Option<Bounds<Pixels>>),
     ) {
         let Some(laid) = &self.laid else { return };
         let (frame, origin) = (self.frame, self.origin());
@@ -1595,7 +1598,9 @@ impl Page {
             },
         );
         for (mark, shown) in laid.marks() {
-            if near_frame(&shown.bounds, origin, frame) && self.shows(shown, state) {
+            let said = mark.kind == NrMarkKind::PageWords
+                && typed.is_some_and(|typed| typed.contains(&rect(&shown.bounds).center()));
+            if !said && near_frame(&shown.bounds, origin, frame) && self.shows(shown, state) {
                 marks::paint(window, cx, mark, origin);
             }
         }

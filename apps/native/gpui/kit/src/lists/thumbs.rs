@@ -549,13 +549,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn both_modes_decode_directly_from_bundled_jpeg_webp_and_svg() {
-        for id in ["kingdom", "koi-pond", "prism"] {
+    fn both_modes_decode_directly_from_bundled_pictures() {
+        for id in ["kingdom", "koi-pond"] {
             let read = |mode| {
                 let picture = read_skin(id, mode, 164).expect("thumbnail");
                 assert_eq!(picture.width, 164, "{id}");
                 assert!(
-                    (102..=103).contains(&picture.height),
+                    (91..=93).contains(&picture.height),
                     "{id} height {}",
                     picture.height
                 );

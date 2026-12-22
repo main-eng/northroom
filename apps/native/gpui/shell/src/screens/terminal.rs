@@ -45,6 +45,8 @@ use std::time::Duration;
 
 /// The key context of a terminal and the conversation shown in its place, where ⌘F finds.
 const KEYS: &str = "Terminal";
+/// How far a terminal's grid is inside its frame when that is a pane of glass.
+const GRID_IN_GLASS: f32 = 14.0;
 
 gpui::actions!(terminal_view, [Find]);
 
@@ -194,14 +196,15 @@ impl Terminal {
     /// Sends the core the view, or its new size, once the terminal is placed. Called while
     /// drawing, so the grid changes at most once a frame.
     fn sync(&mut self, window: &mut Window) {
-        if !self.enabled || self.frame.size.width <= px(1.0) || self.frame.size.height <= px(1.0) {
+        let grid = self.grid();
+        if !self.enabled || grid.size.width <= px(1.0) || grid.size.height <= px(1.0) {
             return;
         }
         let scale = window.scale_factor();
         let pixels = |length: Pixels| (f32::from(length) * scale).max(1.0) as u32;
         let view = NrTerminalView {
-            width: pixels(self.frame.size.width),
-            height: pixels(self.frame.size.height),
+            width: pixels(grid.size.width),
+            height: pixels(grid.size.height),
             cell: self.cell(window),
         };
         match self.attached {
@@ -210,6 +213,15 @@ impl Terminal {
             None => self.attach(view),
         }
         self.attached = Some(view);
+    }
+
+    /// Where the grid is: the whole frame, or inside its pane of glass over a skin's scene.
+    fn grid(&self) -> Bounds<Pixels> {
+        if kit::scene::live() {
+            self.frame.inset(px(GRID_IN_GLASS))
+        } else {
+            self.frame
+        }
     }
 
     /// Draws the session's conversation at `bounds` when it shows as one, else the core's
@@ -237,6 +249,9 @@ impl Terminal {
             return;
         }
         window.set_cursor_style(self.pointer_style(), hitbox);
+        let glass = kit::scene::inset(window, bounds);
+        kit::scene::pane(window, glass, kit::scene::RADIUS);
+        let bounds = self.grid();
         let mut lent: NrTerminalFrame = kit::core::zeroed();
         // SAFETY: storage for one frame.
         let drawn = self.attached.is_some() && unsafe { nr_terminal_frame(self.shown, &mut lent) };
@@ -820,9 +835,10 @@ impl Terminal {
     /// Converts a window point to layer pixels from the top-left, as the core expects.
     fn pixel(&self, at: Point<Pixels>, window: &Window) -> (f32, f32) {
         let scale = window.scale_factor();
+        let grid = self.grid();
         (
-            f32::from(at.x - self.frame.origin.x) * scale,
-            f32::from(at.y - self.frame.origin.y) * scale,
+            f32::from(at.x - grid.origin.x) * scale,
+            f32::from(at.y - grid.origin.y) * scale,
         )
     }
 
@@ -1490,10 +1506,11 @@ impl EntityInputHandler for Terminal {
             return None;
         }
         let scale = window.scale_factor();
+        let grid = self.grid();
         Some(Bounds {
             origin: point(
-                self.frame.origin.x + px(rect[0] / scale),
-                self.frame.origin.y + px(rect[1] / scale),
+                grid.origin.x + px(rect[0] / scale),
+                grid.origin.y + px(rect[1] / scale),
             ),
             size: size(px(rect[2] / scale), px(rect[3] / scale)),
         })

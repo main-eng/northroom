@@ -1,0 +1,87 @@
+{
+  "name": "Two Moons",
+  "keywords": "desert dunes rider beast ruins moons sand science fantasy night stone",
+  "strength": 79,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Cinzel.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FBF4E8",
+    "foreground": "#33271B",
+    "accent": "#94481A",
+    "cta": "#94481A",
+    "needsYou": "#A3341C",
+    "finished": "#56692F",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.35,
+        "height": 0.4,
+        "speed": 1.8,
+        "color": "#FFF3DC"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.75,
+        "size": 1.3,
+        "speed": 2.0,
+        "color": "#FFF6E0"
+      },
+      "sway": {
+        "amount": 0.7,
+        "from": 0.92
+      }
+    }
+  },
+  "dark": {
+    "background": "#141A2E",
+    "foreground": "#F2EADF",
+    "accent": "#F5B27A",
+    "cta": "#F5B27A",
+    "needsYou": "#FFC46B",
+    "finished": "#A9C79A",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.4,
+        "height": 0.4,
+        "speed": 1.8,
+        "color": "#8A6A5C"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.75,
+        "size": 1.3,
+        "speed": 2.0,
+        "color": "#F2C79A"
+      },
+      "sway": {
+        "amount": 0.7,
+        "from": 0.92
+      },
+      "lights": [
+        {
+          "x": 0.75,
+          "y": 0.16,
+          "radius": 0.22,
+          "strength": 0.18,
+          "color": "#FFF0CC",
+          "flicker": 0.25
+        },
+        {
+          "x": 0.66,
+          "y": 0.6,
+          "radius": 0.3,
+          "strength": 0.1,
+          "color": "#FFB878",
+          "flicker": 0.3
+        }
+      ]
+    }
+  }
+}

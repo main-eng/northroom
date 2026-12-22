@@ -1,43 +1,97 @@
 {
   "name": "Fox Den",
-  "keywords": "red fox curled snow winter forest orange wildlife",
-  "strength": 91,
-  "light": {
-    "background": "#F1F5FB",
-    "foreground": "#242E47",
-    "accent": "#99502A",
-    "cta": "#99502A",
-    "needsYou": "#A63725",
-    "finished": "#166756",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#142239",
-    "foreground": "#EDF5FE",
-    "accent": "#FFA563",
-    "cta": "#FFA563",
-    "needsYou": "#FFAC65",
-    "finished": "#82E5BB",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "fox sleeping snow forest winter pine animal cozy orange blue",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Lora.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F5F6FB",
+    "foreground": "#262C40",
+    "accent": "#A8481A",
+    "cta": "#A8481A",
+    "needsYou": "#9A3820",
+    "finished": "#3A6A58",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "snow",
+        "amount": 0.5,
+        "size": 1.8,
+        "speed": 0.8,
+        "color": "#FFFFFF"
+      },
+      "mist": {
+        "amount": 0.3,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      },
+      "sway": {
+        "amount": 0.5,
+        "from": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.68,
+          "radius": 0.14,
+          "strength": 0.2,
+          "color": "#FFC070",
+          "flicker": 0.4
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#161C33",
+    "foreground": "#EFEFF7",
+    "accent": "#FFAB6B",
+    "cta": "#FFAB6B",
+    "needsYou": "#FFC46B",
+    "finished": "#A5CDBE",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "snow",
+        "amount": 0.95,
+        "size": 2.1,
+        "speed": 1.0,
+        "color": "#F2F4FF"
+      },
+      "mist": {
+        "amount": 0.4,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#8A93C4"
+      },
+      "sway": {
+        "amount": 0.5,
+        "from": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.73,
+          "y": 0.68,
+          "radius": 0.15,
+          "strength": 0.45,
+          "color": "#FFB04A",
+          "flicker": 0.55
+        },
+        {
+          "x": 0.66,
+          "y": 0.85,
+          "radius": 0.22,
+          "strength": 0.15,
+          "color": "#FF9A3A",
+          "flicker": 0.55
+        }
+      ]
+    }
   }
 }

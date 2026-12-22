@@ -1,0 +1,103 @@
+{
+  "name": "Sky Islands",
+  "keywords": "floating islands windmill airship waterfall fantasy clouds sky village lanterns",
+  "strength": 79,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/KiwiMaru-Medium.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F1F7FA",
+    "foreground": "#22323C",
+    "accent": "#7A4E12",
+    "cta": "#7A4E12",
+    "needsYou": "#A3421F",
+    "finished": "#2F6A46",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.55,
+        "height": 0.7,
+        "speed": 1.4,
+        "color": "#FFFFFF"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.4,
+        "size": 1.4,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      },
+      "sway": {
+        "amount": 0.8,
+        "from": 0.9
+      }
+    }
+  },
+  "dark": {
+    "background": "#1B2A38",
+    "foreground": "#EFF1EC",
+    "accent": "#FFCE7A",
+    "cta": "#FFCE7A",
+    "needsYou": "#FFA86B",
+    "finished": "#A5CFA0",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.75,
+        "height": 0.75,
+        "speed": 1.4,
+        "color": "#A3A9C8"
+      },
+      "drift": {
+        "kind": "embers",
+        "amount": 0.4,
+        "size": 1.6,
+        "speed": 0.25,
+        "color": "#FFE08A"
+      },
+      "sway": {
+        "amount": 0.8,
+        "from": 0.9
+      },
+      "lights": [
+        {
+          "x": 0.56,
+          "y": 0.4,
+          "radius": 0.07,
+          "strength": 0.45,
+          "color": "#FFC060",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.75,
+          "y": 0.36,
+          "radius": 0.07,
+          "strength": 0.4,
+          "color": "#FFC060",
+          "flicker": 0.6
+        },
+        {
+          "x": 0.79,
+          "y": 0.64,
+          "radius": 0.09,
+          "strength": 0.5,
+          "color": "#FFC060",
+          "flicker": 0.6
+        },
+        {
+          "x": 0.67,
+          "y": 0.27,
+          "radius": 0.07,
+          "strength": 0.35,
+          "color": "#FFC060",
+          "flicker": 0.5
+        }
+      ]
+    }
+  }
+}

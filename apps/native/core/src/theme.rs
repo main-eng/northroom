@@ -198,6 +198,9 @@ pub enum TerminalColors {
 pub struct Backdrop {
     pub worst: [u8; 3],
     pub strength: f64,
+    /// It shows through the window's panes as frosted glass (`skin::is_scene`), and `worst` is
+    /// its worst spot once frosted.
+    pub glass: bool,
 }
 
 /// The colours of a session's four states, each `#RRGGBB`, or empty to take the one the theme
@@ -780,6 +783,8 @@ const VEIL_STEPS: u32 = 100;
 /// Even a picture with a dark average can have fine, bright lines between letters. Limit its
 /// contribution behind type, leaving the open scene below at the strength the person chose.
 const MAX_BEHIND_TEXT: f64 = 0.20;
+/// Frost leaves no line of the picture to run between letters, so glass lets more of it through.
+const MAX_BEHIND_GLASS: f64 = 0.46;
 /// The title bar's own ground over the veil, so the tabs read a shade apart from what they show.
 const TITLE_BAR_VEIL: f64 = 0.35;
 
@@ -791,6 +796,9 @@ pub struct Veil {
     pub alpha: f64,
     pub ground: Oklch,
     pub scene: f64,
+    /// The veil is the tint of the window's glass, which the scene lays itself: the shell lays
+    /// no ground of its own over it.
+    pub glass: bool,
 }
 
 impl Veil {
@@ -802,19 +810,26 @@ impl Veil {
         } else {
             0.0
         };
-        let under_text = shown * MAX_BEHIND_TEXT;
+        let most = if picture.glass {
+            MAX_BEHIND_GLASS
+        } else {
+            MAX_BEHIND_TEXT
+        };
+        let under_text = shown * most;
         (0..=VEIL_STEPS)
             .map(|step| 1.0 - under_text * (1.0 - f64::from(step) / f64::from(VEIL_STEPS)))
             .map(|alpha| Self {
                 alpha,
                 ground: veiled(background, picture.worst, alpha),
                 scene: 1.0 - shown,
+                glass: picture.glass,
             })
             .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
             .unwrap_or(Self {
                 alpha: 1.0,
                 ground: background,
                 scene: 1.0 - shown,
+                glass: picture.glass,
             })
     }
 }
@@ -1065,7 +1080,13 @@ impl Theme {
             Token::PanelSheet => self.over_picture(self.surface, |_| 0.0),
             Token::TitleBar => match self.laid.title_bar {
                 Some(alpha) => (self.surface_raised, alpha),
-                None => self.over_picture(self.surface_raised, |_| TITLE_BAR_VEIL),
+                None => self.over_picture(self.surface_raised, |veil| {
+                    if veil.glass {
+                        0.0
+                    } else {
+                        TITLE_BAR_VEIL
+                    }
+                }),
             },
             Token::Sidebar => (self.surface, self.laid.sidebar.unwrap_or(0.0)),
             Token::Border => (self.foreground, BORDER_ALPHA),
@@ -1259,9 +1280,17 @@ mod token_tests {
     }
 
     fn over(worst: [u8; 3], strength: f64, mode: Mode) -> super::Theme {
+        behind(worst, strength, false, mode)
+    }
+
+    fn behind(worst: [u8; 3], strength: f64, glass: bool, mode: Mode) -> super::Theme {
         derive(
             &Appearance {
-                picture: Some(super::Backdrop { worst, strength }),
+                picture: Some(super::Backdrop {
+                    worst,
+                    strength,
+                    glass,
+                }),
                 ..Appearance::shipped(mode)
             },
             mode,
@@ -1287,6 +1316,28 @@ mod token_tests {
                 shipped.token(Token::Panel)
             );
             assert_eq!(shipped.token(Token::TitleBar), shipped.token(Token::Frame));
+        }
+    }
+
+    #[test]
+    fn glass_lets_more_of_the_picture_through_and_its_text_still_reads() {
+        let clear = behind([40, 30, 60], 100.0, true, Mode::Dark);
+        let veil = clear.veil.expect("glass");
+        assert!((veil.alpha - (1.0 - super::MAX_BEHIND_GLASS)).abs() < 1e-9);
+        // The scene lays the glass's tint; nothing of the shell's lies over it.
+        for token in [
+            Token::TitleBar,
+            Token::Sidebar,
+            Token::Sheet,
+            Token::PanelSheet,
+        ] {
+            assert_eq!(clear.token(token).1, 0.0, "{token:?}");
+        }
+        for (worst, mode) in [([255; 3], Mode::Dark), ([0; 3], Mode::Light)] {
+            let held = behind(worst, 100.0, true, mode);
+            let ground = held.veil.expect("glass").ground;
+            assert!(contrast_ratio(held.foreground, ground) >= 7.0 - 0.01);
+            assert!(contrast_ratio(held.muted_foreground, ground) >= 4.5 - 0.01);
         }
     }
 

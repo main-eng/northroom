@@ -1,28 +1,64 @@
-//! The gallery order and the files that travel together when a skin is shared.
-//! A studio set shares the small fittings and a licensed face at build time.
-//! The resulting folder has no dependency on any other skin.
+//! The gallery order and the files that travel together when a skin is shared: two paintings of
+//! one scene, its depth, its sounds, and a licensed face several of them share at build time.
+//! The folder written out has no dependency on any other skin.
 
 use super::{Bundle, File};
 use crate::strings::{key, Key};
 
-const NATURE: Key = key::APPEARANCE_COLLECTION_NATURE;
-const TRAVEL: Key = key::APPEARANCE_COLLECTION_TRAVEL;
-const COZY: Key = key::APPEARANCE_COLLECTION_COZY;
-const ANIMALS: Key = key::APPEARANCE_COLLECTION_ANIMALS;
-const ANIME: Key = key::APPEARANCE_COLLECTION_ANIME;
-const GAMES: Key = key::APPEARANCE_COLLECTION_GAMES;
-const FANTASY: Key = key::APPEARANCE_COLLECTION_FANTASY;
 const HEROES: Key = key::APPEARANCE_COLLECTION_HEROES;
-const MYSTERY: Key = key::APPEARANCE_COLLECTION_MYSTERY;
-const SPORTS: Key = key::APPEARANCE_COLLECTION_SPORTS;
-const MUSIC: Key = key::APPEARANCE_COLLECTION_MUSIC;
-const SEASONS: Key = key::APPEARANCE_COLLECTION_SEASONS;
+const NATURE: Key = key::APPEARANCE_COLLECTION_NATURE;
+const FANTASY: Key = key::APPEARANCE_COLLECTION_FANTASY;
+const COZY: Key = key::APPEARANCE_COLLECTION_COZY;
+const GAMES: Key = key::APPEARANCE_COLLECTION_GAMES;
 const FUTURE: Key = key::APPEARANCE_COLLECTION_FUTURE;
-const SPACE: Key = key::APPEARANCE_COLLECTION_SPACE;
-const ABSTRACT: Key = key::APPEARANCE_COLLECTION_ABSTRACT;
+
+/// A face always travels with the licence from the same folder.
+struct Face {
+    /// The skin its family is registered under, one of those that use it.
+    source: &'static str,
+    font: File,
+    licence: File,
+}
+
+macro_rules! face {
+    ($source:literal, $file:literal) => {
+        Face {
+            source: $source,
+            font: (
+                concat!("fonts/", $file, ".ttf"),
+                include_bytes!(concat!(
+                    "../../../assets/skins/shared/faces/",
+                    $file,
+                    "/",
+                    $file,
+                    ".ttf"
+                )),
+            ),
+            licence: (
+                "fonts/OFL.txt",
+                include_bytes!(concat!(
+                    "../../../assets/skins/shared/faces/",
+                    $file,
+                    "/OFL.txt"
+                )),
+            ),
+        }
+    };
+}
+
+const LORA: Face = face!("Glasshouse", "Lora");
+const OSWALD: Face = face!("Rooftop Watch", "Oswald");
+const CINZEL: Face = face!("Ronin", "Cinzel");
+const EXO: Face = face!("Sentinel", "Exo2");
+const BANGERS: Face = face!("Kaiju", "Bangers");
+const KIWI_MARU: Face = face!("Spirit Forest", "KiwiMaru-Medium");
+const ORBITRON: Face = face!("Neon District", "Orbitron");
+const ZEN_MARU: Face = face!("Koi Pond", "ZenMaruGothic-Bold");
+const MALI: Face = face!("Lo-fi Study", "Mali-SemiBold");
+const AUDIOWIDE: Face = face!("Midnight Drive", "Audiowide");
 
 macro_rules! local {
-    ($name:literal, $file:expr) => {
+    ($name:literal, $file:literal) => {
         (
             $file,
             include_bytes!(concat!("../../../assets/skins/", $name, ".nrskin/", $file)),
@@ -30,78 +66,8 @@ macro_rules! local {
     };
 }
 
-/// A face always travels with the licence from the same folder.
-struct Face {
-    source: &'static str,
-    font: File,
-    licence: File,
-}
-
-macro_rules! face {
-    ($name:literal, $path:literal) => {
-        Face {
-            source: $name,
-            font: local!($name, $path),
-            licence: local!($name, "fonts/OFL.txt"),
-        }
-    };
-}
-
-const CINZEL: Face = face!("Kingdom", "fonts/Cinzel.ttf");
-const OSWALD: Face = face!("Matchday", "fonts/Oswald.ttf");
-const BANGERS: Face = face!("Comic Hero", "fonts/Bangers.ttf");
-const ZEN_MARU: Face = face!("Sakura Station", "fonts/ZenMaruGothic-Bold.ttf");
-const KIWI_MARU: Face = face!("Spirit Forest", "fonts/KiwiMaru-Medium.ttf");
-const ORBITRON: Face = face!("Neon District", "fonts/Orbitron.ttf");
-const EXO: Face = face!("Deep Space", "fonts/Exo2.ttf");
-const AUDIOWIDE: Face = face!("Synthwave", "fonts/Audiowide.ttf");
-const PRESS_START: Face = face!("Pixel Quest", "fonts/PressStart2P.ttf");
-const LORA: Face = face!("Rainy Window", "fonts/Lora.ttf");
-const MALI: Face = face!("Lo-fi Study", "fonts/Mali-SemiBold.ttf");
-const FREDOKA: Face = face!("Window Cat", "fonts/Fredoka-Medium.ttf");
-
-macro_rules! original {
-    ($collection:ident, $id:literal, $name:literal, $face:ident, $($path:literal),+ $(,)?) => {
-        Bundle {
-            id: $id,
-            name: $name,
-            collection: $collection,
-            heading_source: $face.source,
-            files: &[
-                $face.font,
-                $face.licence,
-                local!($name, "icons/file.svg"),
-                local!($name, "icons/fileText.svg"),
-                local!($name, "icons/folder.svg"),
-                local!($name, "icons/folderOpen.svg"),
-                local!($name, "icons/image.svg"),
-                local!($name, "icons/terminalWindow.svg"),
-                local!($name, "marks/finished.svg"),
-                local!($name, "marks/idle.svg"),
-                local!($name, "marks/needs-you.svg"),
-                local!($name, "scenes/day.jpg"),
-                local!($name, "scenes/night.jpg"),
-                local!($name, "skin.json"),
-                $(local!($name, $path),)+
-            ],
-        }
-    };
-}
-
-macro_rules! fitting {
-    ($set:literal, $file:literal) => {
-        (
-            $file,
-            include_bytes!(concat!("../../../assets/skins/shared/", $set, "/", $file)),
-        )
-    };
-}
-
-macro_rules! studio {
-    ($collection:ident, $id:literal, $name:literal, $set:literal, $face:ident) => {
-        studio!($collection, $id, $name, "webp", $set, $face)
-    };
-    ($collection:ident, $id:literal, $name:literal, $format:literal, $set:literal, $face:ident) => {
+macro_rules! skin {
+    ($collection:ident, $id:literal, $name:literal, $face:ident) => {
         Bundle {
             id: $id,
             name: $name,
@@ -109,450 +75,41 @@ macro_rules! studio {
             heading_source: $face.source,
             files: &[
                 local!($name, "skin.json"),
-                local!($name, concat!("scenes/day.", $format)),
-                local!($name, concat!("scenes/night.", $format)),
-                local!($name, "frames/divider.svg"),
-                local!($name, "materials/title-day.svg"),
-                local!($name, "materials/title-night.svg"),
-                local!($name, "materials/sidebar-day.svg"),
-                local!($name, "materials/sidebar-night.svg"),
+                local!($name, "night.webp"),
+                local!($name, "day.webp"),
+                local!($name, "depth.webp"),
+                local!($name, "sounds/notice.m4a"),
+                local!($name, "sounds/done.m4a"),
                 $face.font,
                 $face.licence,
-                fitting!($set, "frames/rule.svg"),
-                fitting!($set, "frames/rail.svg"),
-                fitting!($set, "icons/file.svg"),
-                fitting!($set, "icons/fileText.svg"),
-                fitting!($set, "icons/folder.svg"),
-                fitting!($set, "icons/folderOpen.svg"),
-                fitting!($set, "icons/image.svg"),
-                fitting!($set, "icons/terminalWindow.svg"),
-                fitting!($set, "marks/finished.svg"),
-                fitting!($set, "marks/idle.svg"),
-                fitting!($set, "marks/needs-you.svg"),
-                fitting!($set, "marks/working.svg"),
-                fitting!($set, "sounds/notice.m4a"),
-                fitting!($set, "sounds/done.m4a"),
             ],
         }
     };
 }
 
 pub(super) static SHIPPED: &[Bundle] = &[
-    studio!(NATURE, "aurora-bay", "Aurora Bay", "frost", EXO),
-    studio!(NATURE, "koi-pond", "Koi Pond", "tide", ZEN_MARU),
-    studio!(NATURE, "red-canyon", "Red Canyon", "trail", OSWALD),
-    studio!(NATURE, "whale-song", "Whale Song", "tide", KIWI_MARU),
-    studio!(NATURE, "ink-peaks", "Ink Peaks", "ink", LORA),
-    studio!(NATURE, "maple-path", "Maple Path", "grove", KIWI_MARU),
-    studio!(NATURE, "savanna", "Savanna", "trail", OSWALD),
-    studio!(NATURE, "wildflower", "Wildflower", "grove", LORA),
-    studio!(TRAVEL, "riviera", "Riviera", "tide", LORA),
-    original!(
-        TRAVEL,
-        "sakura-station",
-        "Sakura Station",
-        ZEN_MARU,
-        "frames/blossoms-day.svg",
-        "frames/blossoms-night.svg",
-        "frames/branch-day.svg",
-        "frames/branch-night.svg",
-        "frames/petals-day.svg",
-        "frames/petals-night.svg",
-        "marks/working.svg",
-        "materials/lacquer-bar.svg",
-        "materials/lacquer.svg",
-        "materials/washi-bar.svg",
-        "materials/washi.svg",
-        "sounds/crossing.m4a",
-        "sounds/wind-chime.m4a",
-    ),
-    studio!(TRAVEL, "deco-city", "Deco City", "brass", CINZEL),
-    studio!(TRAVEL, "cape-light", "Cape Light", "tide", LORA),
-    studio!(TRAVEL, "desert-sky", "Desert Sky", "trail", CINZEL),
-    studio!(TRAVEL, "courtyard", "Courtyard", "brass", LORA),
-    studio!(TRAVEL, "mountain-rail", "Mountain Rail", "trail", ZEN_MARU),
-    studio!(TRAVEL, "balloon-fair", "Balloon Fair", "sugar", FREDOKA),
-    studio!(TRAVEL, "new-york", "New York", "atlas", OSWALD),
-    studio!(TRAVEL, "london-fog", "London Fog", "atlas", LORA),
-    studio!(TRAVEL, "paris-rooftops", "Paris Rooftops", "ink", LORA),
-    studio!(TRAVEL, "carnival", "Carnival", "fest", BANGERS),
-    studio!(
-        TRAVEL,
-        "floating-market",
-        "Floating Market",
-        "moss",
-        KIWI_MARU
-    ),
-    studio!(TRAVEL, "santorini", "Santorini", "tide", LORA),
-    studio!(TRAVEL, "great-wall", "Great Wall", "ink", ZEN_MARU),
-    studio!(TRAVEL, "pink-city", "Pink City", "brass", CINZEL),
-    original!(
-        COZY,
-        "lo-fi-study",
-        "Lo-fi Study",
-        MALI,
-        "frames/eq-day.svg",
-        "frames/eq-night.svg",
-        "frames/lights-day.svg",
-        "frames/lights-night.svg",
-        "frames/pins-day.svg",
-        "frames/pins-night.svg",
-        "marks/working.svg",
-        "materials/cork-day.svg",
-        "materials/cork-night.svg",
-        "materials/wood-day.svg",
-        "materials/wood-night.svg",
-        "sounds/keys.m4a",
-        "sounds/vinyl-chord.m4a",
-    ),
-    studio!(COZY, "bookshop-pup", "Bookshop Pup", "sugar", FREDOKA),
-    original!(
-        COZY,
-        "rainy-window",
-        "Rainy Window",
-        LORA,
-        "frames/drop-day.svg",
-        "frames/drop-night.svg",
-        "frames/wood-bar-day.svg",
-        "frames/wood-bar-night.svg",
-        "frames/wood-side-day.svg",
-        "frames/wood-side-night.svg",
-        "marks/working.svg",
-        "materials/frosted-day.svg",
-        "materials/frosted-night.svg",
-        "materials/slate-day.svg",
-        "materials/slate-night.svg",
-        "sounds/drip.m4a",
-        "sounds/thunder-chime.m4a",
-    ),
-    studio!(COZY, "snow-cabin", "Snow Cabin", "frost", LORA),
-    original!(
-        COZY,
-        "window-cat",
-        "Window Cat",
-        FREDOKA,
-        "frames/cable-day.svg",
-        "frames/cable-night.svg",
-        "frames/cord-day.svg",
-        "frames/cord-night.svg",
-        "frames/yarn-day.svg",
-        "frames/yarn-night.svg",
-        "marks/working.svg",
-        "materials/sill-day.svg",
-        "materials/sill-night.svg",
-        "materials/wool-day.svg",
-        "materials/wool-night.svg",
-        "sounds/mrrp.m4a",
-        "sounds/purr-chime.m4a",
-    ),
-    studio!(COZY, "vinyl-hour", "Vinyl Hour", "brass", OSWALD),
-    studio!(COZY, "glasshouse", "Glasshouse", "grove", LORA),
-    studio!(COZY, "cafe-creme", "Café Crème", "sugar", LORA),
-    studio!(ANIMALS, "fox-den", "Fox Den", "frost", LORA),
-    studio!(ANIMALS, "panda-grove", "Panda Grove", "paw", KIWI_MARU),
-    studio!(ANIMALS, "coral-reef", "Coral Reef", "tide", ZEN_MARU),
-    studio!(ANIMALS, "moon-owl", "Moon Owl", "paw", LORA),
-    studio!(ANIMALS, "ice-shelf", "Ice Shelf", "frost", EXO),
-    studio!(ANIMALS, "bunny-garden", "Bunny Garden", "paw", FREDOKA),
-    studio!(ANIMALS, "axolotl", "Axolotl", "sugar", MALI),
-    studio!(ANIMALS, "wild-mustang", "Wild Mustang", "trail", CINZEL),
-    studio!(ANIMALS, "corgi-park", "Corgi Park", "paw", FREDOKA),
-    studio!(ANIMALS, "shark-reef", "Shark Reef", "tide", KIWI_MARU),
-    studio!(ANIMALS, "tiger-trail", "Tiger Trail", "moss", CINZEL),
-    studio!(ANIMALS, "tree-frog", "Tree Frog", "moss", FREDOKA),
-    studio!(ANIMALS, "highland-calf", "Highland Calf", "paw", MALI),
-    studio!(ANIMALS, "snow-leopard", "Snow Leopard", "frost", LORA),
-    studio!(ANIMALS, "hummingbird", "Hummingbird", "moss", ZEN_MARU),
-    studio!(ANIMALS, "tabby-twins", "Tabby Twins", "paw", FREDOKA),
-    studio!(ANIME, "sky-courier", "Sky Courier", "sky", ZEN_MARU),
-    studio!(ANIME, "ronin", "Ronin", "ink", CINZEL),
-    studio!(ANIME, "moon-bakery", "Moon Bakery", "sugar", FREDOKA),
-    studio!(ANIME, "night-runner", "Night Runner", "sky", ORBITRON),
-    studio!(ANIME, "star-weaver", "Star Weaver", "wish", KIWI_MARU),
-    studio!(ANIME, "thunder-fist", "Thunder Fist", "bolt", BANGERS),
-    studio!(ANIME, "lantern-street", "Lantern Street", "brass", ZEN_MARU),
-    studio!(ANIME, "moss-keeper", "Moss Keeper", "grove", KIWI_MARU),
-    studio!(GAMES, "arcade", "Arcade", "bit", AUDIOWIDE),
-    studio!(GAMES, "voxel-isles", "Voxel Isles", "bit", PRESS_START),
-    studio!(GAMES, "dungeon-key", "Dungeon Key", "relic", CINZEL),
-    studio!(GAMES, "star-racer", "Star Racer", "orbit", PRESS_START),
-    studio!(GAMES, "kart-club", "Kart Club", "race", FREDOKA),
-    studio!(GAMES, "critters", "Critters", "paw", MALI),
-    studio!(GAMES, "farm-life", "Farm Life", "grove", PRESS_START),
-    studio!(GAMES, "last-boss", "Last Boss", "relic", CINZEL),
-    studio!(GAMES, "battle-drop", "Battle Drop", "sky", OSWALD),
-    studio!(GAMES, "wasteland", "Wasteland", "moss", OSWALD),
-    studio!(GAMES, "retro-future", "Retro Future", "play", AUDIOWIDE),
-    studio!(GAMES, "checkmate", "Checkmate", "brass", CINZEL),
-    studio!(GAMES, "pinball", "Pinball", "play", AUDIOWIDE),
-    studio!(GAMES, "dice-tower", "Dice Tower", "relic", CINZEL),
-    studio!(GAMES, "pocket-game", "Pocket Game", "bit", PRESS_START),
-    studio!(GAMES, "rally-stage", "Rally Stage", "race", OSWALD),
-    original!(
-        FANTASY,
-        "kingdom",
-        "Kingdom",
-        CINZEL,
-        "frames/knot-day.svg",
-        "frames/knot-night.svg",
-        "frames/rule-day.svg",
-        "frames/rule-night.svg",
-        "frames/studs-day.svg",
-        "frames/studs-night.svg",
-        "marks/working-1.svg",
-        "marks/working-2.svg",
-        "marks/working-3.svg",
-        "marks/working-4.svg",
-        "materials/oak.svg",
-        "materials/parchment.svg",
-        "materials/stone-day.svg",
-        "materials/stone-night.svg",
-        "sounds/bell.m4a",
-        "sounds/horn.m4a",
-    ),
-    studio!(FANTASY, "dragon-roost", "Dragon Roost", "relic", CINZEL),
-    original!(
-        FANTASY,
-        "spirit-forest",
-        "Spirit Forest",
-        KIWI_MARU,
-        "frames/sprig-day.svg",
-        "frames/sprig-night.svg",
-        "frames/vine-day.svg",
-        "frames/vine-night.svg",
-        "frames/vine-side-day.svg",
-        "frames/vine-side-night.svg",
-        "marks/working.svg",
-        "materials/bark-day.svg",
-        "materials/bark-night.svg",
-        "materials/moss-day.svg",
-        "materials/moss-night.svg",
-        "sounds/chime.m4a",
-        "sounds/knock.m4a",
-    ),
-    studio!(FANTASY, "high-seas", "High Seas", "relic", CINZEL),
-    original!(
-        FANTASY,
-        "comic-hero",
-        "Comic Hero",
-        BANGERS,
-        "frames/burst.svg",
-        "frames/gutter.svg",
-        "frames/ink.svg",
-        "marks/working.svg",
-        "materials/bar-day.svg",
-        "materials/bar-night.svg",
-        "materials/dots-day.svg",
-        "materials/dots-night.svg",
-        "sounds/tada.m4a",
-        "sounds/zap.m4a",
-    ),
-    studio!(FANTASY, "spellbound", "Spellbound", "relic", CINZEL),
-    original!(
-        FANTASY,
-        "pixel-quest",
-        "Pixel Quest",
-        PRESS_START,
-        "frames/heart-day.svg",
-        "frames/heart-night.svg",
-        "frames/pillar-day.svg",
-        "frames/pillar-night.svg",
-        "frames/trim-day.svg",
-        "frames/trim-night.svg",
-        "marks/working-1.svg",
-        "marks/working-2.svg",
-        "marks/working-3.svg",
-        "marks/working-4.svg",
-        "materials/brick-day.svg",
-        "materials/brick-night.svg",
-        "materials/dungeon-night.svg",
-        "materials/stone-day.svg",
-        "sounds/coin.m4a",
-        "sounds/fanfare.m4a",
-    ),
-    studio!(FANTASY, "lost-valley", "Lost Valley", "grove", KIWI_MARU),
-    studio!(FANTASY, "viking-hall", "Viking Hall", "myth", CINZEL),
-    studio!(FANTASY, "olympus", "Olympus", "myth", CINZEL),
-    studio!(FANTASY, "desert-kings", "Desert Kings", "brass", CINZEL),
-    studio!(FANTASY, "elven-glade", "Elven Glade", "moss", KIWI_MARU),
-    studio!(FANTASY, "phoenix", "Phoenix", "myth", CINZEL),
-    studio!(FANTASY, "sunken-palace", "Sunken Palace", "tide", ZEN_MARU),
-    studio!(FANTASY, "gothic-spires", "Gothic Spires", "dusk", CINZEL),
-    studio!(FANTASY, "dark-academia", "Dark Academia", "brass", LORA),
-    studio!(HEROES, "solar-wing", "Solar Wing", "valor", BANGERS),
-    studio!(HEROES, "slipstream", "Slipstream", "bolt", AUDIOWIDE),
-    studio!(HEROES, "rooftop-watch", "Rooftop Watch", "valor", OSWALD),
-    studio!(HEROES, "tidecaller", "Tidecaller", "tide", CINZEL),
-    studio!(HEROES, "dark-matter", "Dark Matter", "dusk", ORBITRON),
-    studio!(HEROES, "jade-sentinel", "Jade Sentinel", "moss", KIWI_MARU),
-    studio!(HEROES, "secret-agent", "Secret Agent", "atlas", OSWALD),
-    studio!(HEROES, "paper-knight", "Paper Knight", "valor", FREDOKA),
-    studio!(MYSTERY, "noir", "Noir", "ink", LORA),
-    studio!(MYSTERY, "raven-hall", "Raven Hall", "dusk", CINZEL),
-    studio!(MYSTERY, "clockwork", "Clockwork", "brass", CINZEL),
-    studio!(MYSTERY, "deep-below", "Deep Below", "tide", EXO),
-    studio!(MYSTERY, "night-shift", "Night Shift", "bolt", AUDIOWIDE),
-    studio!(MYSTERY, "specter", "Specter", "dusk", MALI),
-    studio!(MYSTERY, "crimson-mask", "Crimson Mask", "fest", CINZEL),
-    studio!(MYSTERY, "kaiju", "Kaiju", "bolt", BANGERS),
-    original!(
-        SPORTS,
-        "matchday",
-        "Matchday",
-        OSWALD,
-        "frames/centre.svg",
-        "frames/stripe.svg",
-        "frames/trim.svg",
-        "marks/working.svg",
-        "materials/bar-day.svg",
-        "materials/bar-night.svg",
-        "materials/mesh-day.svg",
-        "materials/mesh-night.svg",
-        "sounds/cheer.m4a",
-        "sounds/whistle.m4a",
-    ),
-    studio!(SPORTS, "grand-prix", "Grand Prix", "race", OSWALD),
-    studio!(SPORTS, "hoops", "Hoops", "race", OSWALD),
-    studio!(SPORTS, "surf-break", "Surf Break", "tide", AUDIOWIDE),
-    studio!(SPORTS, "ballpark", "Ballpark", "court", OSWALD),
-    studio!(SPORTS, "fresh-powder", "Fresh Powder", "frost", OSWALD),
-    studio!(SPORTS, "center-court", "Center Court", "court", OSWALD),
-    studio!(SPORTS, "fairway", "Fairway", "court", LORA),
-    studio!(SPORTS, "gridiron", "Gridiron", "court", OSWALD),
-    studio!(SPORTS, "ice-rink", "Ice Rink", "frost", EXO),
-    studio!(SPORTS, "wicket", "Wicket", "court", LORA),
-    studio!(SPORTS, "fight-night", "Fight Night", "race", BANGERS),
-    studio!(SPORTS, "velodrome", "Velodrome", "race", OSWALD),
-    studio!(SPORTS, "kickflip", "Kickflip", "bolt", AUDIOWIDE),
-    studio!(SPORTS, "summit", "Summit", "trail", CINZEL),
-    studio!(SPORTS, "track-meet", "Track Meet", "sky", OSWALD),
-    studio!(MUSIC, "blue-note", "Blue Note", "jazz", LORA),
-    studio!(MUSIC, "soundcheck", "Soundcheck", "bolt", OSWALD),
-    studio!(MUSIC, "concert-hall", "Concert Hall", "brass", CINZEL),
-    studio!(MUSIC, "after-hours", "After Hours", "mix", ORBITRON),
-    studio!(MUSIC, "pop-star", "Pop Star", "wish", FREDOKA),
-    studio!(MUSIC, "block-party", "Block Party", "mix", BANGERS),
-    studio!(MUSIC, "backstage", "Backstage", "ink", OSWALD),
-    studio!(MUSIC, "bluegrass", "Bluegrass", "jazz", LORA),
-    studio!(SEASONS, "snow-globe", "Snow Globe", "frost", CINZEL),
-    studio!(SEASONS, "pumpkin-lane", "Pumpkin Lane", "dusk", KIWI_MARU),
-    studio!(
-        SEASONS,
-        "lantern-festival",
-        "Lantern Festival",
-        "fest",
-        ZEN_MARU
-    ),
-    studio!(SEASONS, "diwali", "Diwali", "fest", LORA),
-    studio!(SEASONS, "marigold", "Marigold", "fest", MALI),
-    studio!(SEASONS, "summer-cove", "Summer Cove", "tide", OSWALD),
-    studio!(SEASONS, "spring-picnic", "Spring Picnic", "sugar", LORA),
-    studio!(SEASONS, "midnight-bloom", "Midnight Bloom", "wish", EXO),
-    original!(
-        FUTURE,
-        "neon-district",
-        "Neon District",
-        ORBITRON,
-        "frames/chip-day.svg",
-        "frames/chip-night.svg",
-        "frames/line-day.svg",
-        "frames/line-night.svg",
-        "frames/rail-day.svg",
-        "frames/rail-night.svg",
-        "marks/working.svg",
-        "materials/carbon-bar.svg",
-        "materials/carbon-panel.svg",
-        "materials/metal-bar.svg",
-        "materials/metal-panel.svg",
-        "sounds/ping.m4a",
-        "sounds/sweep.m4a",
-    ),
-    studio!(FUTURE, "lunar-outpost", "Lunar Outpost", "orbit", EXO),
-    original!(
-        FUTURE,
-        "deep-space",
-        "Deep Space",
-        EXO,
-        "frames/orbit-day.svg",
-        "frames/orbit-night.svg",
-        "frames/ruler-day.svg",
-        "frames/ruler-night.svg",
-        "frames/seam-day.svg",
-        "frames/seam-night.svg",
-        "marks/working-1.svg",
-        "marks/working-2.svg",
-        "marks/working-3.svg",
-        "marks/working-4.svg",
-        "marks/working-5.svg",
-        "marks/working-6.svg",
-        "marks/working-7.svg",
-        "marks/working-8.svg",
-        "materials/hull-bar-night.svg",
-        "materials/hull-night.svg",
-        "materials/panel-bar-day.svg",
-        "materials/panel-day.svg",
-        "sounds/beep.m4a",
-        "sounds/warp.m4a",
-    ),
-    studio!(FUTURE, "steel-giant", "Steel Giant", "race", AUDIOWIDE),
-    original!(
-        FUTURE,
-        "synthwave",
-        "Synthwave",
-        AUDIOWIDE,
-        "frames/stripes-day.svg",
-        "frames/stripes-night.svg",
-        "frames/stripes-v-day.svg",
-        "frames/stripes-v-night.svg",
-        "frames/sun-day.svg",
-        "frames/sun-night.svg",
-        "marks/working.svg",
-        "materials/grid-bar-day.svg",
-        "materials/grid-bar-night.svg",
-        "materials/grid-day.svg",
-        "materials/grid-night.svg",
-        "sounds/arp.m4a",
-        "sounds/stab.m4a",
-    ),
-    studio!(FUTURE, "cloud-port", "Cloud Port", "brass", CINZEL),
-    studio!(FUTURE, "circuit-lab", "Circuit Lab", "orbit", ORBITRON),
-    studio!(FUTURE, "star-sail", "Star Sail", "orbit", EXO),
-    studio!(SPACE, "event-horizon", "Event Horizon", "orbit", EXO),
-    studio!(SPACE, "red-planet", "Red Planet", "trail", ORBITRON),
-    studio!(SPACE, "first-contact", "First Contact", "sky", AUDIOWIDE),
-    studio!(SPACE, "lift-off", "Lift Off", "bolt", EXO),
-    studio!(SPACE, "gravity", "Gravity", "sky", OSWALD),
-    studio!(SPACE, "star-bridge", "Star Bridge", "orbit", ORBITRON),
-    studio!(SPACE, "solar-wind", "Solar Wind", "bolt", EXO),
-    studio!(SPACE, "alien-garden", "Alien Garden", "wish", KIWI_MARU),
-    studio!(ABSTRACT, "paper-hills", "Paper Hills", "svg", "ink", LORA),
-    studio!(ABSTRACT, "prism", "Prism", "svg", "orbit", EXO),
-    studio!(ABSTRACT, "contour", "Contour", "svg", "ink", EXO),
-    studio!(
-        ABSTRACT,
-        "ring-theory",
-        "Ring Theory",
-        "svg",
-        "brass",
-        CINZEL
-    ),
-    studio!(ABSTRACT, "silk", "Silk", "svg", "sugar", ZEN_MARU),
-    studio!(ABSTRACT, "bauhaus", "Bauhaus", "svg", "ink", OSWALD),
-    studio!(ABSTRACT, "blueprint", "Blueprint", "svg", "frost", EXO),
-    studio!(
-        ABSTRACT,
-        "frequency",
-        "Frequency",
-        "svg",
-        "orbit",
-        AUDIOWIDE
-    ),
-    studio!(ABSTRACT, "chrome", "Chrome", "svg", "opal", EXO),
-    studio!(ABSTRACT, "vaporwave", "Vaporwave", "svg", "play", AUDIOWIDE),
-    studio!(ABSTRACT, "tessera", "Tessera", "svg", "myth", CINZEL),
-    studio!(ABSTRACT, "orbitals", "Orbitals", "svg", "ink", LORA),
-    studio!(ABSTRACT, "terrazzo", "Terrazzo", "svg", "opal", FREDOKA),
-    studio!(ABSTRACT, "opaline", "Opaline", "svg", "opal", ZEN_MARU),
-    studio!(ABSTRACT, "midcentury", "Midcentury", "svg", "brass", MALI),
-    studio!(ABSTRACT, "still-water", "Still Water", "svg", "frost", LORA),
+    skin!(HEROES, "sentinel", "Sentinel", EXO),
+    skin!(HEROES, "rooftop-watch", "Rooftop Watch", OSWALD),
+    skin!(HEROES, "ronin", "Ronin", CINZEL),
+    skin!(HEROES, "noir", "Noir", LORA),
+    skin!(NATURE, "aurora-bay", "Aurora Bay", EXO),
+    skin!(NATURE, "whale-song", "Whale Song", LORA),
+    skin!(NATURE, "koi-pond", "Koi Pond", ZEN_MARU),
+    skin!(NATURE, "riviera", "Riviera", LORA),
+    skin!(NATURE, "sakura-station", "Sakura Station", ZEN_MARU),
+    skin!(FANTASY, "kingdom", "Kingdom", CINZEL),
+    skin!(FANTASY, "dragon-roost", "Dragon Roost", CINZEL),
+    skin!(FANTASY, "spirit-forest", "Spirit Forest", KIWI_MARU),
+    skin!(FANTASY, "sky-islands", "Sky Islands", KIWI_MARU),
+    skin!(FANTASY, "two-moons", "Two Moons", CINZEL),
+    skin!(COZY, "glasshouse", "Glasshouse", LORA),
+    skin!(COZY, "lo-fi-study", "Lo-fi Study", MALI),
+    skin!(COZY, "fox-den", "Fox Den", LORA),
+    skin!(COZY, "snow-cabin", "Snow Cabin", MALI),
+    skin!(GAMES, "midnight-drive", "Midnight Drive", AUDIOWIDE),
+    skin!(GAMES, "kaiju", "Kaiju", BANGERS),
+    skin!(GAMES, "matchday", "Matchday", OSWALD),
+    skin!(FUTURE, "neon-district", "Neon District", ORBITRON),
+    skin!(FUTURE, "deep-space", "Deep Space", EXO),
+    skin!(FUTURE, "event-horizon", "Event Horizon", EXO),
 ];

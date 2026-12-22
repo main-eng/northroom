@@ -369,8 +369,9 @@ pub struct Settings {
     pub border: Border,
     #[serde(rename = "edgeLight", skip_serializing_if = "is_off")]
     pub edge_light: bool,
+    /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
-    pub play_gif: bool,
+    pub motion: bool,
     /// The skin was chosen before its picture was read, so its colours follow the reading.
     #[serde(skip)]
     awaiting_picture: bool,
@@ -408,7 +409,7 @@ impl Default for Settings {
             sounds: true,
             border: Border::Theme,
             edge_light: false,
-            play_gif: true,
+            motion: true,
             awaiting_picture: false,
             showing_dark: false,
             path: None,
@@ -614,10 +615,17 @@ impl Settings {
     /// The picture behind the window and how much of it shows, once it has been read.
     pub fn backdrop(&self, mode: Mode) -> Option<Backdrop> {
         let chosen = self.folder_skin()?;
-        let reading = skin::reading(&chosen.picture(mode)?)?;
+        let picture = chosen.picture(mode)?;
+        let reading = skin::reading(&picture)?;
+        let glass = skin::is_scene(&picture);
         Some(Backdrop {
-            worst: reading.worst(mode),
+            worst: if glass {
+                reading.frosted(mode)
+            } else {
+                reading.worst(mode)
+            },
             strength: self.picture.unwrap_or_else(|| chosen.strength()),
+            glass,
         })
     }
 }
@@ -636,7 +644,7 @@ pub const STYLE_ACTION: &str = "appearance.style";
 pub const SOUNDS_ACTION: &str = "appearance.sounds";
 const BORDER_ACTION: &str = "appearance.border";
 const LIGHT_ACTION: &str = "appearance.edgeLight";
-const GIF_ACTION: &str = "appearance.playGif";
+const MOTION_ACTION: &str = "appearance.playGif";
 const SWITCH_ON: &str = "on";
 const SWITCH_OFF: &str = "off";
 
@@ -880,7 +888,7 @@ impl Settings {
             PICTURE_ACTION => self.show_picture(value),
             SOUNDS_ACTION => Self::toggle(&mut self.sounds, value),
             LIGHT_ACTION => Self::toggle(&mut self.edge_light, value),
-            GIF_ACTION => Self::toggle(&mut self.play_gif, value),
+            MOTION_ACTION => Self::toggle(&mut self.motion, value),
             BORDER_ACTION => self.set_border(value),
             STYLE_ACTION => self.style_own_skin(value),
             _ => self.set_theme_field(action, value),
@@ -948,13 +956,13 @@ impl Settings {
 
     fn add_effects(&self, section: &mut Section, chosen: Option<&Skin>, language: &str) {
         let say = |name| strings::text(language, name);
-        if chosen.is_some_and(Skin::has_gif) {
+        if chosen.is_some_and(Skin::has_motion) {
             section
                 .rows
-                .push(Row::new(say(key::APPEARANCE_GIF)).with(Self::switch(
+                .push(Row::new(say(key::APPEARANCE_MOTION)).with(Self::switch(
                     language,
-                    GIF_ACTION,
-                    self.play_gif,
+                    MOTION_ACTION,
+                    self.motion,
                 )));
         }
         section
@@ -1062,7 +1070,7 @@ impl Settings {
             || self.rotate != read.rotate
             || self.border != read.border
             || self.edge_light != read.edge_light
-            || self.play_gif != read.play_gif;
+            || self.motion != read.motion;
         if differs {
             self.tried_from = None;
             self.theme = read.theme;
@@ -1073,7 +1081,7 @@ impl Settings {
             self.sounds = read.sounds;
             self.border = read.border;
             self.edge_light = read.edge_light;
-            self.play_gif = read.play_gif;
+            self.motion = read.motion;
             self.rotate_as(read.rotate);
             // A skin put on as the file was read may still wait for its picture's colours.
             self.awaiting_picture = read.awaiting_picture;
@@ -1524,10 +1532,13 @@ mod tests {
         let mut menu = Menu::new("", entries);
         group_styles(&mut menu, "en");
         assert_eq!(menu.entries[0], plain);
-        let nature = &menu.entries[1];
-        assert_eq!(nature.title, "Nature");
-        assert_eq!(nature.check, Check::On);
-        assert!(menu.entries[2..].iter().all(|e| e.check == Check::Off));
+        let ticked: Vec<_> = menu
+            .entries
+            .iter()
+            .filter(|entry| entry.check == Check::On)
+            .map(|entry| entry.title.as_str())
+            .collect();
+        assert_eq!(ticked, ["Nature"]);
         let children: Vec<_> = menu
             .entries
             .iter()
@@ -2002,21 +2013,21 @@ mod tests {
             &[("Lake.nrskin", r#"{ "dark":{"picture":"stars.GIF"} }"#)],
         );
         assert_eq!(s.border, Border::Theme);
-        assert!(s.play_gif && !s.edge_light);
+        assert!(s.motion && !s.edge_light);
         assert!(s.choose_skin("Lake.nrskin"));
         let has = |s: &Settings, id: &str| customized(s, Mode::Light).0.control(id).is_some();
-        assert!(has(&s, GIF_ACTION));
+        assert!(has(&s, MOTION_ACTION));
         assert!(!s.act(BORDER_ACTION, "unknown"));
-        assert!(s.act(GIF_ACTION, "off"));
+        assert!(s.act(MOTION_ACTION, "off"));
         assert!(s.act(LIGHT_ACTION, "on"));
         assert!(s.act(BORDER_ACTION, "off"));
         assert!(!has(&s, LIGHT_ACTION));
         assert!(s.act(BORDER_ACTION, "flow"));
         assert!(s.choose_skin("nord"));
-        assert!(!has(&s, GIF_ACTION));
+        assert!(!has(&s, MOTION_ACTION));
         let saved = serde_json::to_value(&s).expect("json");
         let read: Settings = serde_json::from_value(saved).expect("settings");
-        assert!(!read.play_gif && read.edge_light);
+        assert!(!read.motion && read.edge_light);
         assert_eq!(read.border, Border::Flow);
     }
 
@@ -2047,7 +2058,7 @@ mod tests {
         .expect("written");
         assert!(current.adopt(Settings::read(&file).expect("read")));
         assert_eq!(current.border, Border::Flow);
-        assert!(current.edge_light && !current.play_gif);
+        assert!(current.edge_light && !current.motion);
         assert!(!current.adopt(Settings::read(&file).expect("read")), "once");
         for (written, what) in [
             (r#"{ "border": "flow", "edgeLight": true }"#, "the picture"),
@@ -2061,7 +2072,7 @@ mod tests {
             );
         }
         assert_eq!(current.border, Border::Theme);
-        assert!(current.play_gif && !current.edge_light);
+        assert!(current.motion && !current.edge_light);
     }
 
     #[test]
@@ -2132,9 +2143,10 @@ mod tests {
             for (mode, worst) in [(Mode::Light, [0; 3]), (Mode::Dark, [255; 3])] {
                 let mut look = settings.theme_of(mode).appearance();
                 // More severe than even the brightest lamp or darkest patch in a scene.
-                look.picture = each.picture(mode).map(|_| Backdrop {
+                look.picture = each.picture(mode).map(|picture| Backdrop {
                     worst,
                     strength: 100.0,
+                    glass: skin::is_scene(&picture),
                 });
                 let theme = derive(&look, mode).expect("theme");
                 let ground = theme.veil.map_or(theme.background, |veil| veil.ground);
@@ -2341,8 +2353,8 @@ mod tests {
         let mut settings = with_skins(folder.path(), &[]);
         assert!(settings.choose_skin("matchday"));
         assert_eq!(settings.skin, "matchday");
-        assert_eq!(settings.dark.background, "#080E18");
-        assert_eq!(settings.dark.accent_color, "#39D36E");
+        assert_eq!(settings.dark.background, "#0A1A16");
+        assert_eq!(settings.dark.accent_color, "#8FD6A0");
         assert_eq!(settings.dark.preset, "matchday");
         let chosen = settings.folder_skin().expect("its folder");
         assert!(chosen.picture(Mode::Dark).is_some_and(|path| path.exists()));

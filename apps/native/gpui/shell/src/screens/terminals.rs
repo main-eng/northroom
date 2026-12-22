@@ -116,7 +116,9 @@ impl Render for Terminals {
                     |_, _, _| {},
                     move |_, _, window, cx| {
                         let screen = screen.read(cx);
-                        for rule in screen.rules.clone() {
+                        // Over a skin's scene each tile is a pane of its own, and panes stand apart.
+                        let rules = (!kit::scene::live()).then(|| screen.rules.clone());
+                        for rule in rules.into_iter().flatten() {
                             fill(window, rule, color(Token::Border));
                         }
                     },

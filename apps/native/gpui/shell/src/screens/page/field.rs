@@ -1097,6 +1097,13 @@ impl Field {
         (x, top, height)
     }
 
+    /// The field's frame in the page where it stands on the skin's glass, with no background of
+    /// its own: the page then leaves out the words under it.
+    pub fn on_glass(&mut self) -> Option<Bounds<Pixels>> {
+        let bare = !self.slot.caption && self.slot.row < 0 && self.slot.ground.is_none();
+        (bare && kit::scene::live()).then(|| self.frame())
+    }
+
     /// Draws the field with its top-left at `origin`: background, inline code's backgrounds,
     /// selection at full line height (accent at 25%) over both, text, tint over selected
     /// pictures, underlined input-method text, and the caret while visible.
@@ -1114,7 +1121,7 @@ impl Field {
         };
         // Cover the block's at-rest text with its background. The table draws its own cells,
         // and the page draws a caption's placeholder.
-        if !self.slot.caption && self.slot.row < 0 {
+        if !self.slot.caption && self.slot.row < 0 && self.on_glass().is_none() {
             let ground = marks::ground(self.slot.ground.as_deref());
             window.paint_quad(gpui::fill(
                 at(Bounds {

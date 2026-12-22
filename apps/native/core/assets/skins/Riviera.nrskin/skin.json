@@ -1,43 +1,97 @@
 {
   "name": "Riviera",
-  "keywords": "fishing village mediterranean italy italian coast amalfi colorful sea ocean pink summer",
-  "strength": 92,
-  "light": {
-    "background": "#FFF6E7",
-    "foreground": "#1B3459",
-    "accent": "#B03747",
-    "cta": "#B03747",
-    "needsYou": "#A63725",
-    "finished": "#095F64",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#0E1B39",
-    "foreground": "#FCE3C7",
-    "accent": "#FFA885",
-    "cta": "#FFA885",
-    "needsYou": "#FFAC65",
-    "finished": "#77DECD",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "italy coast sea village summer lemon bougainvillea travel terrace boats blue",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Lora.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F6FAFA",
+    "foreground": "#20303C",
+    "accent": "#A3264F",
+    "cta": "#A3264F",
+    "needsYou": "#9A4416",
+    "finished": "#2F6A46",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "petals",
+        "amount": 0.4,
+        "size": 2.8,
+        "speed": 0.8,
+        "color": "#E85A94"
+      },
+      "sway": {
+        "amount": 1.2,
+        "from": 0.85
+      }
+    }
+  },
+  "dark": {
+    "background": "#13233F",
+    "foreground": "#F3F0EA",
+    "accent": "#FFC66E",
+    "cta": "#FFC66E",
+    "needsYou": "#FF9A7A",
+    "finished": "#A5CFA8",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.3,
+        "height": 0.4,
+        "speed": 1.0,
+        "color": "#6F88B8"
+      },
+      "drift": {
+        "kind": "embers",
+        "amount": 0.35,
+        "size": 1.5,
+        "speed": 0.2,
+        "color": "#FFE08A"
+      },
+      "sway": {
+        "amount": 1.2,
+        "from": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.8,
+          "y": 0.35,
+          "radius": 0.24,
+          "strength": 0.16,
+          "color": "#FFC46A",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.785,
+          "y": 0.79,
+          "radius": 0.1,
+          "strength": 0.55,
+          "color": "#FFC46A",
+          "flicker": 0.7
+        },
+        {
+          "x": 0.42,
+          "y": 0.84,
+          "radius": 0.07,
+          "strength": 0.5,
+          "color": "#FFC46A",
+          "flicker": 0.6
+        },
+        {
+          "x": 0.51,
+          "y": 0.73,
+          "radius": 0.05,
+          "strength": 0.45,
+          "color": "#FFC46A",
+          "flicker": 0.6
+        }
+      ]
+    }
   }
 }

@@ -1,0 +1,105 @@
+{
+  "name": "Midnight Drive",
+  "keywords": "car coast road sunset synthwave retro eighties anime purple city drive",
+  "strength": 79,
+  "depth": "depth.webp",
+  "fonts": {
+    "heading": "fonts/Audiowide.ttf"
+  },
+  "sounds": {
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FAF3EE",
+    "foreground": "#2C2338",
+    "accent": "#9A2F5E",
+    "cta": "#9A2F5E",
+    "needsYou": "#A3441C",
+    "finished": "#1F6A66",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.25,
+        "height": 0.4,
+        "speed": 1.0,
+        "color": "#FFF6EC"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.35,
+        "size": 1.3,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      },
+      "sway": {
+        "amount": 1.1,
+        "from": 0.93
+      },
+      "lights": [
+        {
+          "x": 0.69,
+          "y": 0.27,
+          "radius": 0.3,
+          "strength": 0.12,
+          "color": "#FFE0B0",
+          "flicker": 0.2
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#1A1233",
+    "foreground": "#F4ECF8",
+    "accent": "#FF8FA0",
+    "cta": "#FF8FA0",
+    "needsYou": "#FFB86B",
+    "finished": "#8FD0C6",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.25,
+        "height": 0.35,
+        "speed": 1.0,
+        "color": "#6A4A9A"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.3,
+        "size": 1.3,
+        "speed": 0.8,
+        "color": "#FFC0D0"
+      },
+      "sway": {
+        "amount": 1.1,
+        "from": 0.93
+      },
+      "lights": [
+        {
+          "x": 0.69,
+          "y": 0.27,
+          "radius": 0.26,
+          "strength": 0.22,
+          "color": "#FF7A8A",
+          "flicker": 0.2
+        },
+        {
+          "x": 0.6,
+          "y": 0.8,
+          "radius": 0.16,
+          "strength": 0.45,
+          "color": "#FF3838",
+          "flicker": 0.35
+        },
+        {
+          "x": 0.86,
+          "y": 0.37,
+          "radius": 0.2,
+          "strength": 0.14,
+          "color": "#7AF0E0",
+          "flicker": 0.7
+        }
+      ]
+    }
+  }
+}

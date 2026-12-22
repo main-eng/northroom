@@ -1,43 +1,78 @@
 {
   "name": "Rooftop Watch",
-  "keywords": "gray-haired guardian watching city rooftop superhero comic book vigilante orange cape grey silver urban skyline rain",
-  "strength": 94,
-  "light": {
-    "background": "#F1F4F6",
-    "foreground": "#1D293B",
-    "accent": "#BC370F",
-    "cta": "#BC370F",
-    "needsYou": "#BC370F",
-    "finished": "#0E5D4F",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#0D182B",
-    "foreground": "#EDF3F9",
-    "accent": "#FF905A",
-    "cta": "#FF905A",
-    "needsYou": "#FF905A",
-    "finished": "#83E3C3",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "city night rooftop rain hero cape skyline comic searchlight orange",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Oswald.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FAF5EC",
+    "foreground": "#2A2621",
+    "accent": "#B4501A",
+    "cta": "#B4501A",
+    "needsYou": "#A8321E",
+    "finished": "#3F6B45",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.35,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#FFF3DE"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.3,
+        "size": 1.3,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      }
+    }
+  },
+  "dark": {
+    "background": "#0B1420",
+    "foreground": "#E8EEF6",
+    "accent": "#FF9A4D",
+    "cta": "#FF9A4D",
+    "needsYou": "#FFC25C",
+    "finished": "#8FC7A5",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 1.5,
+        "slant": 0.22,
+        "speed": 1.15,
+        "before": 1.1
+      },
+      "mist": {
+        "amount": 0.5,
+        "height": 0.45,
+        "speed": 1.4,
+        "color": "#3F5468"
+      },
+      "lights": [
+        {
+          "x": 0.57,
+          "y": 0.4,
+          "radius": 0.3,
+          "strength": 0.2,
+          "color": "#6FB2FF",
+          "flicker": 0.35
+        },
+        {
+          "x": 0.62,
+          "y": 0.72,
+          "radius": 0.3,
+          "strength": 0.12,
+          "color": "#FF9A4A",
+          "flicker": 0.6
+        }
+      ]
+    }
   }
 }

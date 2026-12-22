@@ -25,8 +25,12 @@ use std::rc::Rc;
 pub(super) fn skin_script() -> String {
     use std::fmt::Write;
     let mut script = String::from("(() => { const root = document.documentElement;");
+    let glass = kit::scene::live();
     for token in Token::ALL {
-        let rgba = kit::theme::stated(token);
+        let mut rgba = kit::theme::stated(token);
+        if glass {
+            rgba = on_glass(token, rgba);
+        }
         let byte = |value: f32| (value * 255.0).round() as u8;
         let [r, g, b, a] = [rgba.r, rgba.g, rgba.b, rgba.a].map(byte);
         let name = token.name();
@@ -37,6 +41,23 @@ pub(super) fn skin_script() -> String {
     }
     script.push_str("root.setAttribute('data-nr-widget',''); return null; })()");
     script
+}
+
+/// `token` for a page pinned over the skin's glass: a page's ground is the glass itself, and what
+/// stands out from it is a little of the text's colour, so any page that takes the skin's colours
+/// is of glass without knowing of it.
+fn on_glass(token: Token, color: gpui::Rgba) -> gpui::Rgba {
+    let share = match token {
+        Token::Background | Token::Panel => return gpui::Rgba { a: 0.0, ..color },
+        Token::Card | Token::PanelHeader => 0.05,
+        Token::Muted | Token::Frame | Token::Secondary | Token::Input | Token::Field => 0.08,
+        Token::Accent => 0.12,
+        _ => return color,
+    };
+    gpui::Rgba {
+        a: share,
+        ..kit::theme::stated(Token::Foreground)
+    }
 }
 
 struct Pin {
@@ -406,9 +427,13 @@ impl Widgets {
     fn paint(&self, window: &mut Window) {
         let edge = self.edge_x() - if self.side == Side::Left { 1.0 } else { 0.0 };
         let line = Rect::new(edge, self.stack.y, 1.0, self.stack.height);
-        fill(window, line.bounds(), self.rule(Part::Edge));
+        // Panes of glass stand apart; only a line held or pointed at shows between them.
+        let shows = |part| !kit::scene::live() || self.points_at(part);
+        if shows(Part::Edge) {
+            fill(window, line.bounds(), self.rule(Part::Edge));
+        }
         for (i, panel) in self.panels.iter().enumerate() {
-            if let Some(line) = panel.divider {
+            if let Some(line) = panel.divider.filter(|_| shows(Part::Split(i))) {
                 fill(window, line.bounds(), self.rule(Part::Split(i)));
             }
         }
@@ -417,8 +442,12 @@ impl Widgets {
         }
     }
 
+    fn points_at(&self, part: Part) -> bool {
+        self.held.as_ref().is_some_and(|held| held.part == part) || self.pointed == Some(part)
+    }
+
     fn rule(&self, part: Part) -> gpui::Hsla {
-        if self.held.as_ref().is_some_and(|p| p.part == part) || self.pointed == Some(part) {
+        if self.points_at(part) {
             color(Token::MutedForeground)
         } else {
             color(Token::Border)

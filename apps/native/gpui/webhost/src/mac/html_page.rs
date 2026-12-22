@@ -148,6 +148,20 @@ impl HtmlPage {
         Retained::as_ptr(&self.inner.web_view).cast_mut().cast()
     }
 
+    /// Whether the web view leaves clear what the page does not paint, so what is under it shows.
+    /// The switch is WebKit's `drawsBackground`, which has no public name; without it the view
+    /// stays opaque.
+    pub fn set_clear(&self, clear: bool) {
+        let draws = objc2::sel!(_setDrawsBackground:);
+        // SAFETY: plain WebKit calls on the main thread; the switch takes a `BOOL`.
+        unsafe {
+            let has: bool = objc2::msg_send![&self.inner.web_view, respondsToSelector: draws];
+            if has {
+                let _: () = objc2::msg_send![&self.inner.web_view, _setDrawsBackground: !clear];
+            }
+        }
+    }
+
     /// WebKit composites separately from GPUI. Ask it for the visible viewport
     /// only when a check captures the window, never on a normal render pass.
     pub fn snapshot(&self) -> crate::run::Promise<Option<crate::Picture>> {

@@ -39,6 +39,10 @@ Only a pinned view gets `data-nr-widget` on its root element. To follow the acti
 [skin](skins.md), use the colour names with a `--nr-` prefix. The colours update
 without reloading the page. Existing pages can keep their own colours.
 
+Under a skin with a picture on a Mac, a widget is a pane of glass over it. `--nr-background` and
+`--nr-panel` are clear there, so a widget that paints its ground with them shows the glass, and
+one with a colour of its own stays solid.
+
 ```css
 :root[data-nr-widget] {
   background: var(--nr-panel);

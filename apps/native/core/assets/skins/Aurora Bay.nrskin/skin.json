@@ -1,43 +1,113 @@
 {
   "name": "Aurora Bay",
-  "keywords": "northern lights snow peaks reflected fjord aurora borealis mountains winter alpine arctic green blue calm lake",
-  "strength": 94,
-  "light": {
-    "background": "#EBF5FB",
-    "foreground": "#102342",
-    "accent": "#075D72",
-    "cta": "#075D72",
-    "needsYou": "#A63725",
-    "finished": "#166756",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#071524",
-    "foreground": "#DBF5FA",
-    "accent": "#6DEEB6",
-    "cta": "#6DEEB6",
-    "needsYou": "#FFAC65",
-    "finished": "#82E5BB",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "northern lights aurora fjord cabin snow mountains norway green winter night",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FBF2F3",
+    "foreground": "#2B2A3A",
+    "accent": "#A0345A",
+    "cta": "#A0345A",
+    "needsYou": "#9A4416",
+    "finished": "#2F6660",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "snow",
+        "amount": 0.4,
+        "size": 1.6,
+        "speed": 0.7,
+        "color": "#FFFFFF"
+      },
+      "mist": {
+        "amount": 0.3,
+        "height": 0.4,
+        "speed": 1.0,
+        "color": "#FFF0F2"
+      },
+      "sway": {
+        "amount": 0.35,
+        "from": 0.92
+      },
+      "lights": [
+        {
+          "x": 0.78,
+          "y": 0.57,
+          "radius": 0.08,
+          "strength": 0.2,
+          "color": "#FFC070",
+          "flicker": 0.5
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#08192A",
+    "foreground": "#E9F3F1",
+    "accent": "#7FE3B0",
+    "cta": "#7FE3B0",
+    "needsYou": "#FFB56B",
+    "finished": "#9AD0C8",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "snow",
+        "amount": 0.5,
+        "size": 1.6,
+        "speed": 0.7,
+        "color": "#F0F8FF"
+      },
+      "mist": {
+        "amount": 0.3,
+        "height": 0.35,
+        "speed": 1.0,
+        "color": "#5F8FA0"
+      },
+      "sway": {
+        "amount": 0.35,
+        "from": 0.92
+      },
+      "lights": [
+        {
+          "x": 0.62,
+          "y": 0.22,
+          "radius": 0.28,
+          "strength": 0.55,
+          "color": "#3CFF9E",
+          "flicker": 1
+        },
+        {
+          "x": 0.4,
+          "y": 0.16,
+          "radius": 0.3,
+          "strength": 0.35,
+          "color": "#3CFF9E",
+          "flicker": 1
+        },
+        {
+          "x": 0.78,
+          "y": 0.57,
+          "radius": 0.08,
+          "strength": 0.45,
+          "color": "#FFB54A",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.6,
+          "y": 0.84,
+          "radius": 0.22,
+          "strength": 0.25,
+          "color": "#3CFF9E",
+          "flicker": 1
+        }
+      ]
+    }
   }
 }

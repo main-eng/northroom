@@ -56,6 +56,8 @@ impl PartShown {
 pub struct Conversation {
     /// The left edge of the column the parts are in, from the view's.
     pub left: f64,
+    /// How wide the column is.
+    pub across: f64,
     pub parts: Vec<PartShown>,
     /// The line that says the agent is working, from the view's top; no marks when it is not.
     pub working: PartShown,
@@ -91,6 +93,7 @@ pub fn conversation_shown(
         };
         Some(Conversation {
             left: showing.left,
+            across: showing.across,
             parts: showing
                 .parts
                 .iter()

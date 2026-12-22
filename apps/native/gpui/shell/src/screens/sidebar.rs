@@ -17,7 +17,7 @@ use crate::script::probe::Probe;
 use gpui::{
     App, AppContext, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     Hitbox, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement, Pixels, Point, Render, Styled, Subscription, Window, canvas, div,
+    ParentElement, Pixels, Point, Render, Styled, Subscription, Window, canvas, div, px,
 };
 use kit::core::{c, contains, frame};
 use kit::lists::list::{self, List};
@@ -30,6 +30,8 @@ use std::rc::Rc;
 const LINE_REACH: f32 = 3.0;
 /// How far inside the sidebar's right edge, and past it, a press takes hold of the edge.
 const EDGE_REACH: (f32, f32) = (4.0, 3.0);
+/// How far the rows are inside their pane of glass over a skin's scene, clear of its corners.
+const INSIDE_GLASS: f32 = 6.0;
 
 /// What a drag in the sidebar moves, with how far from it the pointer pressed.
 #[derive(Clone, Copy, PartialEq)]
@@ -45,6 +47,8 @@ pub struct Sidebar {
     sessions: Entity<Sessions>,
     /// The sidebar's window frame.
     frame: Bounds<Pixels>,
+    /// Its pane of glass over a skin's scene; the frame itself without one.
+    glass: Bounds<Pixels>,
     /// What is being dragged: the line above the sessions list, or the sidebar's edge.
     dragging: Option<Drag>,
     _events: [Subscription; 2],
@@ -64,6 +68,7 @@ impl Sidebar {
             tree,
             sessions,
             frame: Bounds::default(),
+            glass: Bounds::default(),
             dragging: None,
             _events: events,
         }
@@ -91,17 +96,22 @@ impl Sidebar {
         true
     }
 
+    /// The room of the tree and the sessions list: the sidebar, or what is inside its pane of
+    /// glass over a skin's scene, clear of its corners.
+    fn inside(&self) -> Bounds<Pixels> {
+        if kit::scene::live() {
+            self.glass.inset(px(INSIDE_GLASS))
+        } else {
+            self.frame
+        }
+    }
+
     /// The tree's frame, and under it the frame of the sessions list once the sidebar is
     /// placed.
     fn frames(&self, cx: &App) -> (Bounds<Pixels>, Option<Bounds<Pixels>>) {
-        let (left, top) = (
-            f32::from(self.frame.origin.x),
-            f32::from(self.frame.origin.y),
-        );
-        let (wide, tall) = (
-            f32::from(self.frame.size.width),
-            f32::from(self.frame.size.height),
-        );
+        let inside = self.inside();
+        let (left, top) = (f32::from(inside.origin.x), f32::from(inside.origin.y));
+        let (wide, tall) = (f32::from(inside.size.width), f32::from(inside.size.height));
         let list = self.sessions.read(cx).height(tall);
         let under = (list > 0.0).then(|| frame(left, top + tall - list, wide, list));
         (frame(left, top, wide, tall - list), under)
@@ -173,8 +183,9 @@ impl Sidebar {
         }
         match dragging {
             Drag::Line(grab) => {
-                let tall = f32::from(self.frame.size.height);
-                let foot = f32::from(self.frame.origin.y) + tall;
+                let inside = self.inside();
+                let tall = f32::from(inside.size.height);
+                let foot = f32::from(inside.origin.y) + tall;
                 let share = self
                     .sessions
                     .read(cx)
@@ -361,8 +372,9 @@ impl Screen for Sidebar {
         cx.notify();
     }
 
-    fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
+    fn place(&mut self, frame: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut Context<Self>) {
         self.frame = frame;
+        self.glass = super::on_glass(frame, laid);
         self.place_parts(cx);
     }
 
@@ -433,10 +445,11 @@ impl Render for Sidebar {
                 canvas(
                     move |_, _, cx| {
                         let sidebar = grounding.read(cx);
-                        (sidebar.frame, sidebar.line(cx))
+                        (sidebar.glass, sidebar.line(cx))
                     },
                     |_, (frame, line), window, cx| {
                         use northroom_core::skin::{Frame, Surface};
+                        kit::scene::pane(window, frame, kit::scene::RADIUS);
                         kit::materials::lay(window, Surface::Sidebar, frame);
                         kit::draw::fill(
                             window,

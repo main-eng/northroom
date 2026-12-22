@@ -1042,7 +1042,9 @@ impl Field {
             }
             Ground::Dialog { wrong } => self.paint_dialog_ground(window, wrong, focused),
             Ground::Bare => {}
-            Ground::Message => rounded(window, frame, color(Token::Muted), 14.0),
+            Ground::Message => {
+                rounded(window, frame, message_ground(window, frame), 14.0);
+            }
             Ground::Page { wrong } => {
                 window.paint_quad(gpui::fill(frame, color(Token::Paper)));
                 let edge = if wrong {
@@ -1341,6 +1343,16 @@ impl EntityInputHandler for Field {
 impl Focusable for Field {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+/// The message box's ground. Over a scene the box is a pane of its own, lit a little so it stands
+/// out from the glass it lies on.
+fn message_ground(window: &Window, frame: Bounds<Pixels>) -> Hsla {
+    if crate::scene::pane(window, frame, 14.0) {
+        color(Token::Foreground).alpha(0.06)
+    } else {
+        color(Token::Muted)
     }
 }
 

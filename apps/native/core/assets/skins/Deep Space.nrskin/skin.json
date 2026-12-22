@@ -1,48 +1,79 @@
 {
   "name": "Deep Space",
-  "keywords": "ringed planet small ship stars space sci fi cosmos purple galaxy",
-  "strength": 90,
-  "dark": {
-    "background": "#05060F",
-    "foreground": "#E8ECFF",
-    "accent": "#9B6BFF",
-    "cta": "#14B8A6",
-    "needsYou": "#FFB020",
-    "finished": "#2DD4BF",
-    "picture": "scenes/night.jpg",
-    "materials": {
-      "titleBar": "materials/hull-bar-night.svg",
-      "sidebar": "materials/hull-night.svg"
-    },
-    "frames": {
-      "titleBar": "frames/ruler-night.svg",
-      "sidebar": "frames/seam-night.svg",
-      "divider": "frames/orbit-night.svg"
-    }
-  },
-  "light": {
-    "background": "#EEF2FB",
-    "foreground": "#0B1030",
-    "accent": "#6A2FD6",
-    "cta": "#087164",
-    "needsYou": "#B86A00",
-    "finished": "#087164",
-    "picture": "scenes/day.jpg",
-    "materials": {
-      "titleBar": "materials/panel-bar-day.svg",
-      "sidebar": "materials/panel-day.svg"
-    },
-    "frames": {
-      "titleBar": "frames/ruler-day.svg",
-      "sidebar": "frames/seam-day.svg",
-      "divider": "frames/orbit-day.svg"
-    }
-  },
+  "keywords": "space planet rings stars astronaut nebula cosmos galaxy violet",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Exo2.ttf"
   },
   "sounds": {
-    "needsYou": "sounds/beep.m4a",
-    "finished": "sounds/warp.m4a"
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#ECEBF7",
+    "foreground": "#201F33",
+    "accent": "#5A4A9A",
+    "cta": "#5A4A9A",
+    "needsYou": "#A8472A",
+    "finished": "#2F6B58",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.45,
+        "size": 1.2,
+        "speed": 0.5,
+        "color": "#FFFFFF"
+      },
+      "lights": [
+        {
+          "x": 0.557,
+          "y": 0.205,
+          "radius": 0.16,
+          "strength": 0.16,
+          "color": "#FFFFFF",
+          "flicker": 0.6
+        }
+      ],
+      "parallax": 1.5
+    }
+  },
+  "dark": {
+    "background": "#0C0D1B",
+    "foreground": "#EBEAF6",
+    "accent": "#E8B98F",
+    "cta": "#E8B98F",
+    "needsYou": "#FFB870",
+    "finished": "#9CC7B4",
+    "picture": "night.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.5,
+        "size": 1.1,
+        "speed": 0.5,
+        "color": "#CFD8FF"
+      },
+      "lights": [
+        {
+          "x": 0.557,
+          "y": 0.205,
+          "radius": 0.16,
+          "strength": 0.3,
+          "color": "#8FB4FF",
+          "flicker": 0.7
+        },
+        {
+          "x": 0.86,
+          "y": 0.93,
+          "radius": 0.2,
+          "strength": 0.12,
+          "color": "#FFB870",
+          "flicker": 0.5
+        }
+      ],
+      "parallax": 1.5
+    }
   }
 }

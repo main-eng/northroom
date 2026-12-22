@@ -552,7 +552,9 @@ impl Table {
             return;
         };
         let origin = self.frame.origin;
-        fill(window, self.frame, color(placed.ground));
+        if !kit::scene::live() {
+            fill(window, self.frame, color(placed.ground));
+        }
         if let Some(message) = &placed.message {
             message.draw(window, cx, origin, None);
         }
@@ -588,35 +590,48 @@ impl Table {
     /// charts over them, then the pinned headings over both. Positions are relative to the
     /// view's top-left, so a row millions down draws as precisely as the first.
     fn paint_grid(&self, grid: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        fill(window, grid, color(Token::Sheet));
+        if !kit::scene::live() {
+            fill(window, grid, color(Token::Sheet));
+        }
         let (across, down) = (self.across.long_offset(), self.down.long_offset());
         let (width, height) = (f64::from(grid.size.width), f64::from(grid.size.height));
         let cells = table_grid(self.sheet, across, down, width, height);
         let corner = grid.origin;
         // The rows' cells come first, then the headings, the corner last.
         let headings = cells.partition_point(|cell| !cell.heading);
-        for cell in &cells[..headings] {
-            paint_cell(cell, corner, window, cx);
-        }
         let marks = table_charts(self.sheet, across, down, width, height);
-        if !marks.is_empty() {
-            let pinned = cells
-                .last()
-                .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |corner| corner.frame);
-            let under = frame(
-                f32::from(corner.x) + pinned.width as f32,
-                f32::from(corner.y) + pinned.height as f32,
-                (f32::from(grid.size.width) - pinned.width as f32).max(0.0),
-                (f32::from(grid.size.height) - pinned.height as f32).max(0.0),
-            );
-            window.with_content_mask(Some(ContentMask { bounds: under }), |window| {
-                for mark in &marks {
-                    paint_mark(mark, corner, window, cx);
-                }
-            });
-        }
+        let pinned = cells
+            .last()
+            .map_or(Rect::new(0.0, 0.0, 0.0, 0.0), |corner| corner.frame);
+        // Each part keeps to its own room, so nothing shows through headings on glass.
+        let past = |right: f64, below: f64| ContentMask {
+            bounds: frame(
+                f32::from(corner.x) + right as f32,
+                f32::from(corner.y) + below as f32,
+                (width - right).max(0.0) as f32,
+                (height - below).max(0.0) as f32,
+            ),
+        };
+        let cells_room = past(pinned.width, pinned.height);
+        window.with_content_mask(Some(cells_room), |window| {
+            for cell in &cells[..headings] {
+                paint_cell(cell, corner, window, cx);
+            }
+            for mark in &marks {
+                paint_mark(mark, corner, window, cx);
+            }
+        });
         for cell in &cells[headings..] {
-            paint_cell(cell, corner, window, cx);
+            let is_corner = std::ptr::eq(cell, &raw const cells[cells.len() - 1]);
+            let names_row = cell.frame.x == 0.0 && cell.frame.y != 0.0;
+            let room = match (is_corner, names_row) {
+                (true, _) => past(0.0, 0.0),
+                (_, true) => past(0.0, pinned.height),
+                (_, false) => past(pinned.width, 0.0),
+            };
+            window.with_content_mask(Some(room), |window| {
+                paint_cell(cell, corner, window, cx);
+            });
         }
     }
 
@@ -703,7 +718,7 @@ impl Table {
 /// and right, and its words.
 fn paint_cell(cell: &layout::Cell, corner: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let bounds = cell.frame.at(corner);
-    if cell.heading {
+    if cell.heading && !kit::scene::live() {
         fill(window, bounds, color(Token::Muted));
     }
     let (left, top) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
@@ -764,40 +779,48 @@ fn ink_colour(ink: Ink) -> Hsla {
 
 /// Paints the sheet bar at `bar` in the window.
 fn paint_tabs(tabs: &Tabs, bar: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    fill(window, bar, color(Token::Muted));
+    if !kit::scene::live() {
+        fill(window, bar, color(Token::Muted));
+    }
     let line = color(Token::Border);
     let origin = bar.origin;
     for tab in &tabs.tabs {
         let at = tab.frame.at(origin);
         let (left, top) = (f32::from(at.origin.x), f32::from(at.origin.y));
         let (width, height) = (f32::from(at.size.width), f32::from(at.size.height));
-        if tab.open {
-            fill(window, at, color(Token::Background));
-            fill(
-                window,
-                frame(left, top + height - 2.0, width - 1.0, 2.0),
-                color(Token::Primary),
-            );
+        let side = if tab.open {
+            mark_open_tab(at, window);
+            height - 2.0
         } else {
             if tab.hovered {
                 fill(window, at, mixed(Token::Foreground, 0.08));
             }
-            fill(
-                window,
-                frame(left, f32::from(bar.origin.y), width, 1.0),
-                line,
-            );
-        }
-        let side = if tab.open { height - 2.0 } else { height };
-        fill(
-            window,
-            frame(left + width - 1.0, f32::from(bar.origin.y), 1.0, side),
-            line,
-        );
+            fill(window, frame(left, top, width, 1.0), line);
+            height
+        };
+        fill(window, frame(left + width - 1.0, top, 1.0, side), line);
         tab.words.draw(window, cx, origin, None);
     }
     // The rest of the bar, under its line.
     fill(window, tabs.rest.at(origin), line);
+}
+
+/// Marks the open sheet's tab, `at` in the window: the sheet's own ground and a line along its
+/// foot. On glass it is the line alone, clear of the pane's round corner.
+fn mark_open_tab(at: Bounds<Pixels>, window: &mut Window) {
+    let clear = if kit::scene::live() {
+        kit::scene::RADIUS
+    } else {
+        fill(window, at, color(Token::Background));
+        0.0
+    };
+    let foot = frame(
+        f32::from(at.origin.x) + clear,
+        f32::from(at.origin.y + at.size.height) - 2.0,
+        f32::from(at.size.width) - 1.0 - 2.0 * clear,
+        2.0,
+    );
+    fill(window, foot, color(Token::Primary));
 }
 
 impl EventEmitter<Ask> for Table {}

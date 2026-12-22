@@ -40,12 +40,23 @@ use crate::script::probe::Probe;
 use crate::workspace::Workspace;
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Hitbox, MouseEvent, Pixels, Point, Render, ScrollEvent, Subscription, Window,
+    Hitbox, MouseEvent, Pixels, Point, Render, ScrollEvent, Subscription, Window, px, size,
 };
 use kit::lists::rename::Said;
 use kit::menu::{Again, Run};
 use kit::menu_model::Menu;
 use kit::nr::{NrMenu, NrOpenedViewKind, NrWindowLayout};
+
+/// `frame` as a pane of glass stands in it over a skin's scene (`kit::scene::inset`), for a
+/// screen placed before it is drawn; `frame` itself without a scene.
+pub fn on_glass(frame: Bounds<Pixels>, laid: &NrWindowLayout) -> Bounds<Pixels> {
+    let content = &laid.content;
+    let whole = size(
+        px((content.x + content.width) as f32),
+        px((content.y + content.height) as f32),
+    );
+    kit::scene::inset_in(whole, frame)
+}
 
 /// What a screen asks of the window.
 pub enum Ask {

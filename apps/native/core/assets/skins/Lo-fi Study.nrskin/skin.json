@@ -1,48 +1,91 @@
 {
   "name": "Lo-fi Study",
-  "keywords": "desk headphones view city lofi study chill focus music room anime lamp purple",
-  "strength": 90,
-  "dark": {
-    "background": "#17122A",
-    "foreground": "#F3EAFF",
-    "accent": "#FFB38A",
-    "cta": "#FFB38A",
-    "needsYou": "#FFC29E",
-    "finished": "#A8E6B8",
-    "picture": "scenes/night.jpg",
-    "materials": {
-      "titleBar": "materials/wood-night.svg",
-      "sidebar": "materials/cork-night.svg"
-    },
-    "frames": {
-      "titleBar": "frames/lights-night.svg",
-      "sidebar": "frames/pins-night.svg",
-      "divider": "frames/eq-night.svg"
-    }
-  },
-  "light": {
-    "background": "#FBF4EE",
-    "foreground": "#24183A",
-    "accent": "#7A4FA8",
-    "cta": "#7A4FA8",
-    "needsYou": "#C0603A",
-    "finished": "#2F7D4E",
-    "picture": "scenes/day.jpg",
-    "materials": {
-      "titleBar": "materials/wood-day.svg",
-      "sidebar": "materials/cork-day.svg"
-    },
-    "frames": {
-      "titleBar": "frames/lights-day.svg",
-      "sidebar": "frames/pins-day.svg",
-      "divider": "frames/eq-day.svg"
-    }
-  },
+  "keywords": "cozy attic study desk cat rain window lamp books vinyl record lofi",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Mali-SemiBold.ttf"
   },
   "sounds": {
-    "needsYou": "sounds/keys.m4a",
-    "finished": "sounds/vinyl-chord.m4a"
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#FBF5E9",
+    "foreground": "#30261C",
+    "accent": "#8A5418",
+    "cta": "#8A5418",
+    "needsYou": "#A63B22",
+    "finished": "#4C6A38",
+    "picture": "day.webp",
+    "scene": {
+      "drift": {
+        "kind": "dust",
+        "amount": 0.6,
+        "size": 1.4,
+        "speed": 0.7,
+        "color": "#FFF3C8"
+      },
+      "sway": {
+        "amount": 0.5,
+        "from": 0.9
+      },
+      "lights": [
+        {
+          "x": 0.76,
+          "y": 0.35,
+          "radius": 0.4,
+          "strength": 0.1,
+          "color": "#FFF0C0",
+          "flicker": 0.2
+        }
+      ]
+    }
+  },
+  "dark": {
+    "background": "#191426",
+    "foreground": "#F3ECE4",
+    "accent": "#F5B867",
+    "cta": "#F5B867",
+    "needsYou": "#FF9A6B",
+    "finished": "#A8C89A",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 1.0,
+        "slant": 0.05,
+        "speed": 0.9,
+        "before": 0.06
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.3,
+        "size": 1.2,
+        "speed": 0.6,
+        "color": "#FFDFA8"
+      },
+      "sway": {
+        "amount": 0.6,
+        "from": 0.9
+      },
+      "lights": [
+        {
+          "x": 0.7,
+          "y": 0.47,
+          "radius": 0.2,
+          "strength": 0.5,
+          "color": "#FFB650",
+          "flicker": 0.45
+        },
+        {
+          "x": 0.72,
+          "y": 0.6,
+          "radius": 0.3,
+          "strength": 0.15,
+          "color": "#FF9A3A",
+          "flicker": 0.45
+        }
+      ]
+    }
   }
 }

@@ -92,6 +92,9 @@ The Mac a review runs on never runs this code.
   whichever view opens it (`kit::backdrop::open`), over all drawn before it: look at the tab on
   a skin with a picture too (2026-12-21: the picture was drawn with the empty tab's hint, over
   the box where a session begins; `scripts/begin-check.py`).
+- A view that fills its own ground, or draws to the edge of its room, over a skin's scene: it
+  hides the glass or scrolls past the pane's end. `kit::scene::live()` says there is glass under
+  it (2026-12-22: tables, web pages, and the field typed in on a page).
 - Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
   Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
   selection).

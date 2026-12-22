@@ -424,6 +424,34 @@ impl Workspace {
         Some(picture.absolute().size_full().into_any_element())
     }
 
+    /// Over a skin's scene, the glass under the screens that lay none of their own (`lays_glass`):
+    /// settings, and a file.
+    fn glass(&self, laid: &NrWindowLayout) -> AnyElement {
+        let lays_own = self
+            .opened
+            .as_ref()
+            .is_none_or(|opened| lays_glass(opened.kind));
+        let under = if self.settings.is_some() {
+            Some(rect(&laid.content))
+        } else if laid.opened_hidden || lays_own {
+            None
+        } else {
+            Some(rect(&laid.opened))
+        };
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                if let Some(under) = under {
+                    let glass = kit::scene::inset(window, under);
+                    kit::scene::pane(window, glass, kit::scene::RADIUS);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
     /// The empty tab's hint as it is laid out now, and whether it is over the tab itself and
     /// not in the box: in the tab's middle while the tab has no box where a session begins,
     /// at the end of that box's line while the box is empty, and none once something is typed
@@ -577,6 +605,25 @@ impl Workspace {
     }
 }
 
+/// Whether the screen of a `kind` lays its own glass over a skin's scene: a session's is as wide
+/// as its words (`conversation`), and a live page is a pane itself. The others are placed on one.
+fn lays_glass(kind: NrOpenedViewKind) -> bool {
+    matches!(
+        kind,
+        NrOpenedViewKind::None | NrOpenedViewKind::Terminal | NrOpenedViewKind::Html
+    )
+}
+
+/// Where the screen of the open file is placed: its room, or the pane of glass in it.
+fn opened_frame(kind: NrOpenedViewKind, laid: &NrWindowLayout) -> Bounds<Pixels> {
+    let room = rect(&laid.opened);
+    if lays_glass(kind) {
+        room
+    } else {
+        screens::on_glass(room, laid)
+    }
+}
+
 impl Workspace {
     /// Places each screen per the core's layout.
     fn place_screens(&self, laid: &NrWindowLayout, window: &mut Window, cx: &mut Context<Self>) {
@@ -588,13 +635,15 @@ impl Workspace {
             onboarding.place(content.union(&rect(&laid.title_bar)), laid, cx);
         }
         if let Some(settings) = &self.settings {
-            settings.place(content, laid, cx);
+            settings.place(screens::on_glass(content, laid), laid, cx);
         }
         if let Some(sidebar) = Self::sidebar_frame(laid) {
             self.sidebar.place(sidebar, laid, cx);
         }
         if let Some(opened) = &self.opened {
-            opened.screen.place(rect(&laid.opened), laid, cx);
+            opened
+                .screen
+                .place(opened_frame(opened.kind, laid), laid, cx);
         }
         let empty = self.tab_is_empty(laid).then(|| rect(&laid.opened));
         self.begin.update(cx, |begin, cx| begin.show(empty, cx));
@@ -704,6 +753,7 @@ impl Render for Workspace {
         };
         let whole = self.picture_whole;
         let picture = self.empty_picture(&laid);
+        let glass = self.glass(&laid);
         let hint = self.search_hint(&laid, cx);
         let begin = self.begin.read(cx).shows().then(|| self.begin.clone());
         let workspace = cx.entity();
@@ -734,6 +784,7 @@ impl Render for Workspace {
                 )
                 .size_full(),
             )
+            .child(glass)
             .children(shown)
             .children(picture)
             .children(begin)
@@ -744,6 +795,7 @@ impl Render for Workspace {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
+                        kit::scene::lay(window);
                         if whole {
                             chip::paint(window, cx);
                         }

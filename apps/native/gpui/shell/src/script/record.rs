@@ -1,6 +1,6 @@
 //! `ev:record:<name>:<seconds>`: the window as a film, `<name>.mp4` in the run's pictures
 //! folder, recorded while the steps after it run, for the clip of a receipt. The window is drawn
-//! and taken as a picture `FRAMES` times a second, as `ev:shot` takes one, then halved to its
+//! and taken as a picture `FRAMES` times a second, over the skin's scene, then halved to its
 //! size in points, and a thread of its own hands each picture to the system's encoder
 //! (`Recording`, ADR-0004), which writes the film once the time is up. A run that ends first
 //! leaves no film: let the steps after it last as long.
@@ -60,7 +60,10 @@ async fn film(path: String, seconds: f64, cx: &mut gpui::AsyncWindowContext) {
             // A check's window draws only when made to.
             window.draw(cx).clear(cx);
             let scale = window.scale_factor();
-            window.render_to_image().ok().map(|image| (image, scale))
+            window.render_to_image().ok().map(|mut image| {
+                kit::hosted::lay_scene_under(&mut image, scale);
+                (image, scale)
+            })
         });
         let Ok(picture) = picture else {
             break;

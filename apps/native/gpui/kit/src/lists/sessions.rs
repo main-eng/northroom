@@ -396,7 +396,10 @@ impl Sessions {
         let (wide, tall) = (f32::from(view.size.width), f32::from(view.size.height));
         let hairline = mixed(Token::Foreground, 0.06);
         fill(window, frame(left, top, wide, 1.0), hairline);
-        fill(window, frame(left + wide - 1.0, top, 1.0, tall), hairline);
+        // A pane of glass has an edge of its own.
+        if !crate::scene::live() {
+            fill(window, frame(left + wide - 1.0, top, 1.0, tall), hairline);
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds: view }), |window| {
             for row in 0..self.count() {
                 self.paint_row(window, cx, view, row);

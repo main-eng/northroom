@@ -1,48 +1,103 @@
 {
   "name": "Spirit Forest",
-  "keywords": "little door ancient tree anime green forest magic spirits cozy",
-  "strength": 90,
-  "dark": {
-    "background": "#0B1D16",
-    "foreground": "#E6F6DA",
-    "accent": "#9FE08A",
-    "cta": "#7CC46E",
-    "needsYou": "#C8F0A0",
-    "finished": "#F2D27A",
-    "picture": "scenes/night.jpg",
-    "materials": {
-      "titleBar": "materials/bark-night.svg",
-      "sidebar": "materials/moss-night.svg"
-    },
-    "frames": {
-      "titleBar": "frames/vine-night.svg",
-      "sidebar": "frames/vine-side-night.svg",
-      "divider": "frames/sprig-night.svg"
-    }
-  },
-  "light": {
-    "background": "#F3F8EC",
-    "foreground": "#173222",
-    "accent": "#3E7D4A",
-    "cta": "#3E7D4A",
-    "needsYou": "#2F7A3E",
-    "finished": "#8A6A1A",
-    "picture": "scenes/day.jpg",
-    "materials": {
-      "titleBar": "materials/bark-day.svg",
-      "sidebar": "materials/moss-day.svg"
-    },
-    "frames": {
-      "titleBar": "frames/vine-day.svg",
-      "sidebar": "frames/vine-side-day.svg",
-      "divider": "frames/sprig-day.svg"
-    }
-  },
+  "keywords": "forest red panda moss mushrooms lanterns fireflies sleeping cozy green anime",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/KiwiMaru-Medium.ttf"
   },
   "sounds": {
-    "needsYou": "sounds/knock.m4a",
-    "finished": "sounds/chime.m4a"
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F2F7E8",
+    "foreground": "#1D3222",
+    "accent": "#3B6A2C",
+    "cta": "#3B6A2C",
+    "needsYou": "#A3421F",
+    "finished": "#2C6A55",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.4,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#F8FFE6"
+      },
+      "drift": {
+        "kind": "dust",
+        "amount": 0.6,
+        "size": 1.6,
+        "speed": 1.0,
+        "color": "#FFFBD0"
+      },
+      "sway": {
+        "amount": 1,
+        "from": 0.85
+      }
+    }
+  },
+  "dark": {
+    "background": "#0E1C19",
+    "foreground": "#ECF1E2",
+    "accent": "#F2C268",
+    "cta": "#F2C268",
+    "needsYou": "#FFA86B",
+    "finished": "#A5CF8E",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.5,
+        "height": 0.5,
+        "speed": 1.0,
+        "color": "#5F8C80"
+      },
+      "drift": {
+        "kind": "embers",
+        "amount": 0.55,
+        "size": 1.7,
+        "speed": 0.25,
+        "color": "#E7F08A"
+      },
+      "sway": {
+        "amount": 1,
+        "from": 0.85
+      },
+      "lights": [
+        {
+          "x": 0.81,
+          "y": 0.235,
+          "radius": 0.12,
+          "strength": 0.5,
+          "color": "#FFC860",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.72,
+          "y": 0.41,
+          "radius": 0.1,
+          "strength": 0.45,
+          "color": "#FFC860",
+          "flicker": 0.6
+        },
+        {
+          "x": 0.52,
+          "y": 0.14,
+          "radius": 0.09,
+          "strength": 0.4,
+          "color": "#FFC860",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.91,
+          "y": 0.165,
+          "radius": 0.08,
+          "strength": 0.4,
+          "color": "#FFC860",
+          "flicker": 0.5
+        }
+      ]
+    }
   }
 }

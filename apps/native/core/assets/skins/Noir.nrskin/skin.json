@@ -1,43 +1,78 @@
 {
   "name": "Noir",
-  "keywords": "detective rain-soaked street film black white gray monochrome crime classic cinema rain",
-  "strength": 94,
-  "light": {
-    "background": "#F0F1F2",
-    "foreground": "#212529",
-    "accent": "#34383B",
-    "cta": "#34383B",
-    "needsYou": "#A63725",
-    "finished": "#2C655A",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#181719",
-    "foreground": "#EFEFEE",
-    "accent": "#C7C9C6",
-    "cta": "#C7C9C6",
-    "needsYou": "#FFAC65",
-    "finished": "#A5D0C0",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "detective noir black white rain street lamp mystery red car film",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Lora.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F6F6F4",
+    "foreground": "#1E1E20",
+    "accent": "#A3231F",
+    "cta": "#A3231F",
+    "needsYou": "#94501A",
+    "finished": "#3C5C48",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.7,
+        "height": 0.6,
+        "speed": 1.2,
+        "color": "#FFFFFF"
+      },
+      "drift": {
+        "kind": "snow",
+        "amount": 0.35,
+        "size": 1.7,
+        "speed": 0.8,
+        "color": "#FFFFFF"
+      }
+    }
+  },
+  "dark": {
+    "background": "#111112",
+    "foreground": "#EFEFEE",
+    "accent": "#E8645C",
+    "cta": "#E8645C",
+    "needsYou": "#F0B060",
+    "finished": "#A9C4B0",
+    "picture": "night.webp",
+    "scene": {
+      "rain": {
+        "amount": 1.4,
+        "slant": 0.14,
+        "speed": 1.1,
+        "before": 1.1
+      },
+      "mist": {
+        "amount": 0.65,
+        "height": 0.55,
+        "speed": 1.2,
+        "color": "#6A6A6E"
+      },
+      "lights": [
+        {
+          "x": 0.7,
+          "y": 0.15,
+          "radius": 0.28,
+          "strength": 0.4,
+          "color": "#FFFFFF",
+          "flicker": 0.8
+        },
+        {
+          "x": 0.7,
+          "y": 0.72,
+          "radius": 0.3,
+          "strength": 0.14,
+          "color": "#FFFFFF",
+          "flicker": 0.8
+        }
+      ]
+    }
   }
 }

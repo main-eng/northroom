@@ -544,17 +544,19 @@ impl List {
         let now = now();
         self.scroller
             .set_extent(f32::from(view.size.height), self.content_height());
-        // Right edge: a hairline at 6% of the text colour.
-        fill(
-            window,
-            frame(
-                f32::from(view.origin.x) + f32::from(view.size.width) - 1.0,
-                f32::from(view.origin.y),
-                1.0,
-                f32::from(view.size.height),
-            ),
-            mixed(Token::Foreground, 0.06),
-        );
+        // Right edge: a hairline at 6% of the text colour. A pane of glass has its own.
+        if !crate::scene::live() {
+            fill(
+                window,
+                frame(
+                    f32::from(view.origin.x) + f32::from(view.size.width) - 1.0,
+                    f32::from(view.origin.y),
+                    1.0,
+                    f32::from(view.size.height),
+                ),
+                mixed(Token::Foreground, 0.06),
+            );
+        }
         window.with_content_mask(Some(gpui::ContentMask { bounds: view }), |window| {
             self.paint_rows(window, cx);
             self.scroller.paint_bar(window, view, now);

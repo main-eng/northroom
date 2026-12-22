@@ -1,0 +1,584 @@
+//! A skin's picture as a living scene under the whole window (ADR-0027): the painting moved by
+//! its depth, the weather and light its skin names (`skin::scene`), and the window's panes as
+//! frosted glass over it, all in one shader (`scene.wgsl`). The shell keeps a layer below its
+//! own frame for it, says where its panes are, and draws only words and controls over the glass
+//! (`view::View`).
+
+mod view;
+
+pub use view::{Frame, View};
+
+use crate::skin::scene::{Moves, MOST_LIGHTS};
+use northroom_media::gpu::Gpu;
+use std::sync::Arc;
+
+/// The panes a window shows at most: its bar, its sidebar, what is open, the message box, four
+/// widgets and what is being tried on. More are not drawn as glass.
+pub const MOST_PANES: usize = 16;
+/// The frosted copy is this many times smaller than the window (`FROST_SHRINKS` in the shader).
+const FROST_SHRINKS: u32 = 8;
+/// The layer's format on a Mac.
+const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+/// The numbers of the shader's `Scene`.
+const FLOATS: usize = 40 + MOST_LIGHTS * 8 + 4 + MOST_PANES * 8;
+
+/// Pixels in the window's colour space: blue, green, red, alpha.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pixels {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+impl Pixels {
+    fn whole(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.bgra.len() == self.width as usize * self.height as usize * 4
+    }
+}
+
+/// What a skin gives the scene.
+#[derive(Clone, Debug, Default)]
+pub struct Art {
+    pub picture: Pixels,
+    /// How near each spot is, white the nearest; without one the picture is flat.
+    pub depth: Option<Pixels>,
+    pub moves: Moves,
+}
+
+/// A pane of glass, in pixels of the window.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Pane {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    /// How much of the glass shows, 0 to 1.
+    pub shows: f32,
+}
+
+/// What the shell says of its window each time it draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stage {
+    /// In pixels, `scale` to a point.
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    /// Back to front.
+    pub panes: Vec<Pane>,
+    /// The glass's colour and how opaque it lies over the frost (`theme::Veil::alpha`).
+    pub tint: [f32; 4],
+    /// The light on a pane's rim, and how bright.
+    pub edge: [f32; 4],
+    /// Whether it moves: the window is the one in use and the person lets themes move.
+    pub moves: bool,
+}
+
+/// The pipelines, made once.
+struct Renderer {
+    gpu: Arc<Gpu>,
+    layout: wgpu::BindGroupLayout,
+    frost: wgpu::RenderPipeline,
+    shade: wgpu::RenderPipeline,
+    sampler: wgpu::Sampler,
+}
+
+/// A skin's art on the GPU.
+struct Laid {
+    picture: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    size: (u32, u32),
+    moves: Moves,
+}
+
+/// What a window of one size draws into on its way: the frosted copy, and what binds it.
+struct Room {
+    size: (u32, u32),
+    frosted: wgpu::TextureView,
+    /// The first pass cannot read what it draws, so it binds a blank in its place.
+    first: wgpu::BindGroup,
+    second: wgpu::BindGroup,
+}
+
+/// When and where a frame is drawn.
+#[derive(Clone, Copy, Debug, Default)]
+struct Moment {
+    seconds: f32,
+    /// The pointer from the window's middle, -1 to 1 each way.
+    pointer: [f32; 2],
+}
+
+impl Renderer {
+    fn new() -> Result<Self, String> {
+        let gpu = crate::gpu().map_err(|error| error.0)?;
+        let device = &gpu.device;
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty,
+            count: None,
+        };
+        let texture = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scene"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+                entry(1, texture),
+                entry(2, texture),
+                entry(
+                    3,
+                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                ),
+                entry(4, texture),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("scene"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("scene.wgsl").into()),
+        });
+        let pipelines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("scene"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry_point| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("scene"),
+                layout: Some(&pipelines),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("cover"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    targets: &[Some(SURFACE.into())],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Ok(Self {
+            frost: pipeline("frost"),
+            shade: pipeline("shade"),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("scene"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            }),
+            layout,
+            gpu,
+        })
+    }
+
+    /// Puts `art` on the GPU; `None` when it holds no picture this GPU takes.
+    fn lay(&self, art: &Art) -> Option<Laid> {
+        let most = self.gpu.device.limits().max_texture_dimension_2d;
+        let fits = |pixels: &Pixels| pixels.whole() && pixels.width.max(pixels.height) <= most;
+        let picture = Some(&art.picture).filter(|picture| fits(picture))?;
+        // Without a depth all of it is far: rain falls before it and nothing sways.
+        let flat = Pixels {
+            width: 1,
+            height: 1,
+            bgra: vec![0, 0, 0, 255],
+        };
+        let depth = art.depth.as_ref().filter(|depth| fits(depth));
+        Some(Laid {
+            picture: self.upload(picture, true),
+            depth: self.upload(&depth.map_or(flat, eased), false),
+            size: (picture.width, picture.height),
+            moves: art.moves.clone(),
+        })
+    }
+
+    /// `pixels` as a texture, with its smaller copies when `copies`.
+    fn upload(&self, pixels: &Pixels, copies: bool) -> wgpu::TextureView {
+        let levels = if copies {
+            u32::BITS - pixels.width.max(pixels.height).leading_zeros()
+        } else {
+            1
+        };
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene picture"),
+            size: wgpu::Extent3d {
+                width: pixels.width,
+                height: pixels.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SURFACE,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let write = |level, pixels: &Pixels| {
+            self.gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &pixels.bgra,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pixels.width * 4),
+                    rows_per_image: Some(pixels.height),
+                },
+                wgpu::Extent3d {
+                    width: pixels.width,
+                    height: pixels.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        };
+        write(0, pixels);
+        let mut last: Option<Pixels> = None;
+        for level in 1..levels {
+            let smaller = halved(last.as_ref().unwrap_or(pixels));
+            write(level, &smaller);
+            last = Some(smaller);
+        }
+        texture.create_view(&Default::default())
+    }
+
+    fn uniforms(&self) -> wgpu::Buffer {
+        self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("scene"),
+            size: (FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn room(&self, laid: &Laid, uniforms: &wgpu::Buffer, size: (u32, u32)) -> Room {
+        let small = |width: u32, height: u32| {
+            self.gpu
+                .device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scene frost"),
+                    size: wgpu::Extent3d {
+                        width: width.max(1),
+                        height: height.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: SURFACE,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let frosted = small(
+            size.0.div_ceil(FROST_SHRINKS),
+            size.1.div_ceil(FROST_SHRINKS),
+        );
+        let blank = small(1, 1);
+        let bind = |frosted: &wgpu::TextureView| {
+            let views = [&laid.picture, &laid.depth];
+            self.gpu
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("scene"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(views[0]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(views[1]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(frosted),
+                        },
+                    ],
+                })
+        };
+        Room {
+            size,
+            first: bind(&blank),
+            second: bind(&frosted),
+            frosted,
+        }
+    }
+
+    /// The commands that draw a frame into `target`.
+    fn draw(&self, room: &Room, target: &wgpu::TextureView) -> wgpu::CommandBuffer {
+        let mut commands = self.gpu.device.create_command_encoder(&Default::default());
+        for (pipeline, bind, target) in [
+            (&self.frost, &room.first, &room.frosted),
+            (&self.shade, &room.second, target),
+        ] {
+            let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        commands.finish()
+    }
+}
+
+/// `pixels` at half its size each way, each pixel the mean of the four it stands for.
+fn halved(pixels: &Pixels) -> Pixels {
+    let (width, height) = ((pixels.width / 2).max(1), (pixels.height / 2).max(1));
+    let from = |x: u32, y: u32, channel: usize| {
+        let at = (y.min(pixels.height - 1) * pixels.width + x.min(pixels.width - 1)) as usize;
+        u32::from(pixels.bgra[at * 4 + channel])
+    };
+    let mut bgra = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        for x in 0..width {
+            for channel in 0..4 {
+                let sum = from(x * 2, y * 2, channel)
+                    + from(x * 2 + 1, y * 2, channel)
+                    + from(x * 2, y * 2 + 1, channel)
+                    + from(x * 2 + 1, y * 2 + 1, channel);
+                bgra.push(((sum + 2) / 4) as u8);
+            }
+        }
+    }
+    Pixels {
+        width,
+        height,
+        bgra,
+    }
+}
+
+/// The shader's `Scene`, number by number.
+fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
+    let moves = &laid.moves;
+    let mut numbers = [0.0; FLOATS];
+    let mut at = 0;
+    let mut put = |values: &[f32]| {
+        numbers[at..at + values.len()].copy_from_slice(values);
+        at += values.len();
+    };
+    put(&[
+        stage.width as f32,
+        stage.height as f32,
+        laid.size.0 as f32,
+        laid.size.1 as f32,
+    ]);
+    put(&moment.pointer);
+    put(&[moment.seconds, stage.scale]);
+    put(&moves.rain);
+    put(&moves.mist);
+    put(&moves.mist_colour);
+    put(&[1.0]);
+    put(&moves.drift);
+    put(&moves.drift_colour);
+    put(&[1.0]);
+    put(&[moves.sway[0], moves.sway[1], moves.parallax, 0.0]);
+    put(&[stage.tint[0], stage.tint[1], stage.tint[2], 1.0]);
+    put(&stage.edge);
+    let light = |index: usize| moves.lights.get(index).copied().unwrap_or_default();
+    for index in 0..MOST_LIGHTS {
+        put(&light(index).0);
+    }
+    for index in 0..MOST_LIGHTS {
+        put(&light(index).1);
+    }
+    let panes = stage.panes.len().min(MOST_PANES);
+    let lights = moves.lights.len().min(MOST_LIGHTS);
+    put(&[panes as f32, lights as f32, 0.0, 0.0]);
+    for pane in &stage.panes[..panes] {
+        put(&[pane.x, pane.y, pane.width, pane.height]);
+        let most = pane.width.min(pane.height) / 2.0;
+        put(&[pane.radius.min(most), stage.tint[3], pane.shows, 0.0]);
+    }
+    numbers
+}
+
+/// `depth` for the shader: how near each spot is in green, and in red the same with what is near
+/// grown by a hundredth of the width and its edges sloped as wide. A spot is moved by the red, so
+/// a whole outline moves as one and what is behind it stretches, where the bare depth would
+/// tear it.
+fn eased(depth: &Pixels) -> Pixels {
+    let (width, height) = (depth.width as usize, depth.height as usize);
+    let reach = (width / 100).max(1);
+    let sharp: Vec<u8> = depth.bgra.as_chunks::<4>().0.iter().map(|p| p[2]).collect();
+    let most = |near: &[u8]| near.iter().copied().max().unwrap_or(0);
+    let mean = |near: &[u8]| {
+        let sum: usize = near.iter().map(|&near| usize::from(near)).sum();
+        (sum / near.len().max(1)) as u8
+    };
+    let grown = both_ways(&sharp, (width, height), reach, most);
+    let sloped = both_ways(&grown, (width, height), reach / 2, mean);
+    let sloped = both_ways(&sloped, (width, height), reach / 2, mean);
+    Pixels {
+        width: depth.width,
+        height: depth.height,
+        bgra: sloped
+            .iter()
+            .zip(&sharp)
+            .flat_map(|(&eased, &sharp)| [0, sharp, eased, 255])
+            .collect(),
+    }
+}
+
+/// `of` over the `reach` either side of each spot of `tones`, across and then down.
+fn both_ways(
+    tones: &[u8],
+    (width, height): (usize, usize),
+    reach: usize,
+    of: impl Fn(&[u8]) -> u8,
+) -> Vec<u8> {
+    // Each pass gives its rows as columns, so two give the picture back upright.
+    let pass = |tones: &[u8], width: usize, height: usize| {
+        let mut turned = vec![0; tones.len()];
+        for (y, row) in tones.chunks_exact(width).enumerate() {
+            for x in 0..width {
+                let near = &row[x.saturating_sub(reach)..(x + reach + 1).min(width)];
+                turned[x * height + y] = of(near);
+            }
+        }
+        turned
+    };
+    pass(&pass(tones, width, height), height, width)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smaller_copies_go_down_to_one_pixel() {
+        let picture = Pixels {
+            width: 3,
+            height: 1,
+            bgra: vec![0, 10, 20, 255, 100, 30, 40, 255, 9, 9, 9, 255],
+        };
+        let half = halved(&picture);
+        assert_eq!((half.width, half.height), (1, 1));
+        assert_eq!(half.bgra, [50, 20, 30, 255]);
+        assert_eq!(halved(&half), half);
+    }
+
+    #[test]
+    fn what_is_near_moves_with_a_margin_and_slopes_away() {
+        // One near column in a far picture 300 wide.
+        let bgra = (0..300 * 9)
+            .flat_map(|at| {
+                let tone = if at % 300 == 150 { 200 } else { 0 };
+                [tone, tone, tone, 255]
+            })
+            .collect();
+        let eased = eased(&Pixels {
+            width: 300,
+            height: 9,
+            bgra,
+        });
+        let at = |x: usize| &eased.bgra[(300 * 4 + x) * 4..][..4];
+        assert_eq!(at(150), [0, 200, 200, 255]);
+        // Beside it the eased depth is still near, and the sharp one is not.
+        assert_eq!(at(151), [0, 0, 200, 255]);
+        let slope: Vec<u8> = (150..160).map(|x| at(x)[2]).collect();
+        assert!(slope.is_sorted_by(|near, far| near >= far));
+        assert_eq!(slope[9], 0);
+    }
+
+    #[test]
+    fn glass_hides_the_sharp_picture_and_the_rest_shows_it() {
+        let Ok(renderer) = Renderer::new() else {
+            // A machine without a GPU has no scene.
+            return;
+        };
+        // Left half white, right half black.
+        let mut bgra = Vec::new();
+        for _ in 0..32 {
+            for x in 0..64 {
+                let tone = if x < 32 { 255 } else { 0 };
+                bgra.extend([tone, tone, tone, 255]);
+            }
+        }
+        let laid = renderer
+            .lay(&Art {
+                picture: Pixels {
+                    width: 64,
+                    height: 32,
+                    bgra,
+                },
+                ..Default::default()
+            })
+            .expect("a picture");
+        let stage = Stage {
+            width: 640,
+            height: 320,
+            scale: 1.0,
+            panes: vec![Pane {
+                x: 40.0,
+                y: 40.0,
+                width: 160.0,
+                height: 200.0,
+                radius: 12.0,
+                shows: 1.0,
+            }],
+            tint: [0.0, 0.5, 0.0, 1.0],
+            edge: [1.0, 1.0, 1.0, 0.2],
+            moves: false,
+        };
+        let frame = view::Drawing::with(renderer)
+            .frame(&laid, &stage, Moment::default())
+            .expect("a frame");
+        let pixel = |x: usize, y: usize| {
+            let at = (y * 640 + x) * 4;
+            [frame.bgra[at], frame.bgra[at + 1], frame.bgra[at + 2]]
+        };
+        // An opaque tint is the pane's colour, whatever is behind it.
+        let glass = pixel(120, 140);
+        assert!(
+            glass[0] < 4 && (125..=131).contains(&glass[1]) && glass[2] < 4,
+            "{glass:?}"
+        );
+        assert!(pixel(260, 300)[1] > 245);
+        assert!(pixel(600, 160)[1] < 10);
+    }
+}

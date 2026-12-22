@@ -244,7 +244,7 @@ pub unsafe extern "C" fn nr_settings_act(
 pub struct NrSkinEffects {
     pub border: crate::settings::appearance::Border,
     pub edge_light: bool,
-    pub play_gif: bool,
+    pub motion: bool,
 }
 
 #[no_mangle]
@@ -252,7 +252,7 @@ pub extern "C" fn nr_skin_effects() -> NrSkinEffects {
     crate::ffi::with_appearance(|s| NrSkinEffects {
         border: s.border,
         edge_light: s.edge_light,
-        play_gif: s.play_gif,
+        motion: s.motion,
     })
 }
 

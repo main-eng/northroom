@@ -39,6 +39,8 @@ use webhost::{Shown, TabEvent, WebTab};
 /// How often a shown page is asked what it shows: a page that changes its address or title by
 /// its own script tells no navigation.
 const READ_SHOWN: Duration = Duration::from_millis(250);
+/// How far in from its pane's edge the page stands over a skin's scene, in points.
+const IN_GLASS: f64 = 4.0;
 
 thread_local! {
     /// The web view of each web page a tab shows, by the page's id, kept while a tab shows it.
@@ -395,13 +397,44 @@ impl Web {
             width: f64::from(f32::from(self.frame.size.width)),
             height: f64::from(f32::from(self.frame.size.height)),
         };
-        core::web_layout(frame, self.finding)
+        let mut laid = core::web_layout(frame, self.finding);
+        if kit::scene::live() {
+            laid.page.x += IN_GLASS;
+            laid.page.width = (laid.page.width - 2.0 * IN_GLASS).max(0.0);
+            laid.page.height = (laid.page.height - IN_GLASS).max(0.0);
+        }
+        laid
     }
 
     /// Whether the page shows through its hole: once it has an address, and while nothing says
     /// why it failed.
     fn page_shows(&self) -> bool {
         self.failed.is_none() && !self.shown.address.is_empty()
+    }
+
+    /// The line under the address, none on glass, and how far the page has loaded along it.
+    fn paint_line(&self, line: Bounds<Pixels>, window: &mut Window) {
+        if !kit::scene::live() {
+            kit::draw::fill(window, line, mixed(Token::Foreground, 0.1));
+        }
+        if self.shown.loading && self.shown.progress < 1.0 {
+            let mut done = line;
+            done.size.width = line.size.width * self.shown.progress.max(0.05) as f32;
+            kit::draw::fill(window, done, mixed(Token::Foreground, 0.45));
+        }
+    }
+
+    /// Places the web view at `page`, its corners following its pane's over a skin's scene.
+    fn place_page(&mut self, page: Bounds<Pixels>, window: &Window) {
+        let corners = if kit::scene::live() {
+            f64::from(kit::scene::RADIUS) - IN_GLASS
+        } else {
+            0.0
+        };
+        let ground = kit::theme::stated(Token::Panel);
+        let ground = [ground.r, ground.g, ground.b].map(f64::from);
+        self.host.shape(corners, false, ground);
+        self.host.place(page, window);
     }
 
     fn paint(
@@ -411,23 +444,19 @@ impl Web {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let line = bounds(laid.line);
-        kit::draw::fill(window, line, mixed(Token::Foreground, 0.1));
-        if self.shown.loading && self.shown.progress < 1.0 {
-            let mut done = line;
-            done.size.width = line.size.width * self.shown.progress.max(0.05) as f32;
-            kit::draw::fill(window, done, mixed(Token::Foreground, 0.45));
-        }
+        self.paint_line(bounds(laid.line), window);
         let page = bounds(laid.page);
         if let Some(why) = &self.failed {
             super::html::say_in_middle(why, page, window, cx);
             return;
         }
         if !self.page_shows() {
-            kit::draw::fill(window, page, kit::theme::color(Token::Panel));
+            if !kit::scene::live() {
+                kit::draw::fill(window, page, kit::theme::color(Token::Panel));
+            }
             return;
         }
-        self.host.place(page, window);
+        self.place_page(page, window);
         let entity = cx.entity();
         super::html::pass_pointer_on(window, hitbox, move |hitbox, window, cx| {
             let over = hitbox.is_hovered(window);

@@ -1,43 +1,79 @@
 {
   "name": "Ronin",
-  "keywords": "swordsman beneath maple leaves character warrior samurai ninja swords japan brush ink sumi autumn red sun black",
-  "strength": 92,
-  "light": {
-    "background": "#F8EDD9",
-    "foreground": "#302823",
-    "accent": "#A12C22",
-    "cta": "#A12C22",
-    "needsYou": "#A63725",
-    "finished": "#2C655A",
-    "picture": "scenes/day.webp",
-    "materials": {
-      "titleBar": "materials/title-day.svg",
-      "sidebar": "materials/sidebar-day.svg"
-    }
-  },
-  "dark": {
-    "background": "#15171D",
-    "foreground": "#FBEFDD",
-    "accent": "#FF8466",
-    "cta": "#FF8466",
-    "needsYou": "#FFAC65",
-    "finished": "#A5D0C0",
-    "picture": "scenes/night.webp",
-    "materials": {
-      "titleBar": "materials/title-night.svg",
-      "sidebar": "materials/sidebar-night.svg"
-    }
-  },
-  "frames": {
-    "titleBar": "frames/rule.svg",
-    "sidebar": "frames/rail.svg",
-    "divider": "frames/divider.svg"
-  },
+  "keywords": "samurai sword ink wash japan moon maple cliff brush paper red",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/Cinzel.ttf"
   },
   "sounds": {
     "needsYou": "sounds/notice.m4a",
     "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F6F0E2",
+    "foreground": "#26221D",
+    "accent": "#A8301F",
+    "cta": "#A8301F",
+    "needsYou": "#B3541E",
+    "finished": "#5A6B3B",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.6,
+        "height": 0.6,
+        "speed": 1.2,
+        "color": "#FFFDF4"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.95,
+        "size": 4.2,
+        "speed": 1.5,
+        "color": "#C2392A"
+      },
+      "sway": {
+        "amount": 0.6,
+        "from": 0.75
+      }
+    }
+  },
+  "dark": {
+    "background": "#1A1917",
+    "foreground": "#F0EBE0",
+    "accent": "#E8705B",
+    "cta": "#E8705B",
+    "needsYou": "#F0A35C",
+    "finished": "#B7C49A",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.7,
+        "height": 0.6,
+        "speed": 1.2,
+        "color": "#8D877B"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.95,
+        "size": 4.2,
+        "speed": 1.5,
+        "color": "#B8372B"
+      },
+      "sway": {
+        "amount": 0.6,
+        "from": 0.75
+      },
+      "lights": [
+        {
+          "x": 0.71,
+          "y": 0.33,
+          "radius": 0.4,
+          "strength": 0.07,
+          "color": "#FFF2D8",
+          "flicker": 0.4
+        }
+      ]
+    }
   }
 }

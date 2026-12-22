@@ -40,6 +40,7 @@ pub mod paths;
 pub mod pdf;
 pub mod preview;
 pub mod remote;
+pub mod scene;
 pub mod script;
 pub mod scroll;
 pub mod sessions;

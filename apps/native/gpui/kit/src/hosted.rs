@@ -18,6 +18,8 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,
+    /// How opaque each pixel is, with `rgb` multiplied by it, for a view that leaves some clear.
+    pub alpha: Option<Vec<u8>>,
 }
 
 /// What a hosted view currently shows, for window captures; `None` if unknown.
@@ -116,20 +118,25 @@ pub fn paint_around(window: &mut Window, area: Bounds<Pixels>, color: Hsla) {
 /// opaque (`mac::colour_backing`), and paints everywhere outside the holes.
 pub fn ground(token: crate::theme::Token) -> impl IntoElement {
     canvas(
-        move |_, _window, _| {
+        move |_, window, _| {
             HOLES.with(|holes| holes.borrow_mut().clear());
+            crate::scene::begin(window);
             #[cfg(target_os = "macos")]
             {
-                mac::let_go_retired(_window);
+                mac::let_go_retired(window);
                 let backing = gpui::Rgba {
                     a: 1.0,
                     ..crate::theme::stated(token)
                 };
-                mac::colour_backing(_window, backing);
+                mac::colour_backing(window, backing);
             }
         },
         move |bounds, _, window, _| {
-            if let Some(picture) = crate::backdrop::picture(window, bounds) {
+            let picture = crate::backdrop::picture(window, bounds);
+            if crate::scene::live() {
+                return;
+            }
+            if let Some(picture) = picture {
                 paint_picture(window, bounds, &picture);
             }
             paint_around(window, bounds, crate::theme::color(token));
@@ -152,13 +159,14 @@ fn paint_picture(window: &mut Window, area: Bounds<Pixels>, picture: &Arc<gpui::
 /// Whether every hole with a `Shows` can supply its picture now. A view drawn on its own thread,
 /// like the core's preview, may not have a frame at its current size yet.
 pub fn holes_shown() -> bool {
-    HOLES.with(|holes| {
+    let shown = HOLES.with(|holes| {
         holes
             .borrow()
             .iter()
             .filter_map(|hole| hole.shows.as_ref())
             .all(|shows| shows().is_some())
-    })
+    });
+    shown && crate::scene::settled()
 }
 
 /// Composites what the hosted views show into a capture of GPUI's frame (`image`, at `scale`
@@ -175,10 +183,34 @@ pub fn fill_holes(image: &mut image::RgbaImage, scale: f32) {
     });
 }
 
+/// Lays the skin's scene under a capture, once every other view is in it: it is the lowest.
+pub fn lay_scene_under(image: &mut image::RgbaImage, scale: f32) {
+    let Some(picture) = crate::scene::capture() else {
+        return;
+    };
+    let points = |pixels: u32| gpui::px(pixels as f32 / scale);
+    let whole = Bounds {
+        origin: Default::default(),
+        size: gpui::size(points(image.width()), points(image.height())),
+    };
+    lay(image, scale, whole, &picture, true);
+}
+
 /// Draws `picture` (sRGB) into `at` (window points) of a GPUI frame capture at `scale` pixels per
 /// point, under what GPUI drew there. Compositing happens in the window's colour space
 /// (`crate::display`), so a player's shade drawn over the view darkens it.
 pub fn lay_under(image: &mut image::RgbaImage, scale: f32, at: Bounds<Pixels>, picture: &Picture) {
+    lay(image, scale, at, picture, false);
+}
+
+/// `lay_under`, of a picture already in the window's colour space when `in_window`.
+fn lay(
+    image: &mut image::RgbaImage,
+    scale: f32,
+    at: Bounds<Pixels>,
+    picture: &Picture,
+    in_window: bool,
+) {
     let pixel = |value: Pixels| (f32::from(value) * scale).round() as i64;
     let (x0, y0) = (pixel(at.origin.x), pixel(at.origin.y));
     let (width, height) = (pixel(at.size.width), pixel(at.size.height));
@@ -186,7 +218,9 @@ pub fn lay_under(image: &mut image::RgbaImage, scale: f32, at: Bounds<Pixels>, p
         return;
     }
     let mut shown = picture.rgb.clone();
-    crate::display::convert(&mut shown, picture.width, picture.height, 3, [0, 1, 2]);
+    if !in_window {
+        crate::display::convert(&mut shown, picture.width, picture.height, 3, [0, 1, 2]);
+    }
     let (image_width, image_height) = (i64::from(image.width()), i64::from(image.height()));
     for y in y0.max(0)..(y0 + height).min(image_height) {
         // Nearest-neighbour sample at each hole pixel's centre.
@@ -200,21 +234,21 @@ pub fn lay_under(image: &mut image::RgbaImage, scale: f32, at: Bounds<Pixels>, p
             }
             let from_x = (((x - x0) as f64 + 0.5) * f64::from(picture.width) / width as f64) as u32;
             let from_x = from_x.min(picture.width - 1);
-            let at = ((from_y * picture.width + from_x) * 3) as usize;
-            mix_under(over, &shown[at..at + 3], clear);
+            let from = (from_y * picture.width + from_x) as usize;
+            let alpha = picture.alpha.as_ref().map_or(255, |alpha| alpha[from]);
+            mix_under(over, &shown[from * 3..][..3], alpha, clear);
         }
     }
 }
 
-/// Composites RGB `under` beneath GPUI's premultiplied `over`, weighted by GPUI's transparency
-/// (`clear`), giving an opaque pixel.
+/// Composites RGB `under`, already multiplied by its `alpha`, beneath GPUI's premultiplied
+/// `over`, weighted by GPUI's transparency (`clear`).
 #[inline]
-fn mix_under(over: &mut image::Rgba<u8>, under: &[u8], clear: f32) {
-    for (stored, &laid) in over.0[..3].iter_mut().zip(under) {
+fn mix_under(over: &mut image::Rgba<u8>, under: &[u8], alpha: u8, clear: f32) {
+    for (stored, &laid) in over.0.iter_mut().zip(under.iter().chain([&alpha])) {
         let mixed = f32::from(*stored) + f32::from(laid) * clear;
         *stored = mixed.round().min(255.0) as u8;
     }
-    over.0[3] = 255;
 }
 
 #[cfg(target_os = "macos")]
@@ -246,6 +280,10 @@ mod elsewhere {
 
     impl HostedView {
         pub fn metal(_: &mut Window, _: [f64; 3]) -> Self {
+            Self
+        }
+
+        pub fn metal_lowest(_: &mut Window, _: [f64; 3]) -> Self {
             Self
         }
 
@@ -460,6 +498,8 @@ mod mac {
         /// Frame in AppKit coordinates and layer scale. A change in window height can move a
         /// fixed-height widget even when its top-left coordinates stay the same.
         shown: Option<(Rect, f64)>,
+        /// How it was last shaped (`shape`).
+        shaped: Option<(f64, bool, [f64; 3])>,
         /// Unique number, used to name the accessibility element that stands in for the view.
         number: u64,
     }
@@ -496,9 +536,30 @@ mod mac {
                     above,
                     layer,
                     shown: None,
+                    shaped: None,
                     number: numbered(),
                 }
             }
+        }
+
+        /// `metal`, below every other hosted view, whenever it is made: the skin's scene.
+        pub fn metal_lowest(window: &mut Window, rgb: [f64; 3]) -> Self {
+            let lowest = Self::metal(window, rgb);
+            let ns_window = ns_window_of(window);
+            BACKINGS.with(|backings| {
+                let mut backings = backings.borrow_mut();
+                let Some(index) = backing_of(&mut backings, ns_window) else {
+                    return;
+                };
+                let backing = backings[index].view;
+                // SAFETY: live views of one content view, on the main thread; adding a subview
+                // again moves it. NSWindowAbove: just over the backing.
+                unsafe {
+                    let content: Id = msg_send![backing, superview];
+                    let _: () = msg_send![content, addSubview: lowest.view, positioned: 1_isize, relativeTo: backing];
+                }
+            });
+            lowest
         }
 
         /// A plain view filled with `rgb` (sRGB) that holds other native views (`hold`), such as
@@ -520,6 +581,7 @@ mod mac {
                     above,
                     layer,
                     shown: None,
+                    shaped: None,
                     number: numbered(),
                 }
             }
@@ -571,6 +633,29 @@ mod mac {
             let element = crate::platform::hosted_element(self.number);
             crate::platform::show_hosted(&element, self.view.cast());
             element
+        }
+
+        /// Rounds the view's corners by `radius`, and has nothing of its own show behind what it
+        /// holds when `clear`, else `rgb` (sRGB): a pinned page over the skin's glass.
+        pub fn shape(&mut self, radius: f64, clear: bool, rgb: [f64; 3]) {
+            if self.shaped == Some((radius, clear, rgb)) {
+                return;
+            }
+            self.shaped = Some((radius, clear, rgb));
+            let layer = self.layer;
+            at_once(|| {
+                // SAFETY: the layer is live, on the main thread.
+                unsafe {
+                    let _: () = msg_send![layer, setCornerRadius: radius];
+                    let _: () = msg_send![layer, setMasksToBounds: Bool::new(radius > 0.0)];
+                    if clear {
+                        let _: () =
+                            msg_send![layer, setBackgroundColor: std::ptr::null::<CGColor>()];
+                    } else {
+                        fill(layer, rgb);
+                    }
+                }
+            });
         }
 
         /// The view's layer (a `CAMetalLayer` for `metal`).

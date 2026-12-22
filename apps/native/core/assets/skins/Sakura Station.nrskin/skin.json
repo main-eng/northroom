@@ -1,48 +1,87 @@
 {
   "name": "Sakura Station",
-  "keywords": "railway crossing cherry blossoms japan japanese sakura train anime spring pink petals",
-  "strength": 90,
-  "dark": {
-    "background": "#1C1329",
-    "foreground": "#FBE9F0",
-    "accent": "#F29BB7",
-    "cta": "#F29BB7",
-    "needsYou": "#FF9EC0",
-    "finished": "#FFD45A",
-    "picture": "scenes/night.jpg",
-    "materials": {
-      "titleBar": "materials/lacquer-bar.svg",
-      "sidebar": "materials/lacquer.svg"
-    },
-    "frames": {
-      "titleBar": "frames/blossoms-night.svg",
-      "sidebar": "frames/petals-night.svg",
-      "divider": "frames/branch-night.svg"
-    }
-  },
-  "light": {
-    "background": "#FFF6F8",
-    "foreground": "#2B1B3D",
-    "accent": "#C2437A",
-    "cta": "#C2437A",
-    "needsYou": "#C2437A",
-    "finished": "#A8740A",
-    "picture": "scenes/day.jpg",
-    "materials": {
-      "titleBar": "materials/washi-bar.svg",
-      "sidebar": "materials/washi.svg"
-    },
-    "frames": {
-      "titleBar": "frames/blossoms-day.svg",
-      "sidebar": "frames/petals-day.svg",
-      "divider": "frames/branch-day.svg"
-    }
-  },
+  "keywords": "cherry blossom train sea spring japan pink dusk anime petals",
+  "strength": 79,
+  "depth": "depth.webp",
   "fonts": {
     "heading": "fonts/ZenMaruGothic-Bold.ttf"
   },
   "sounds": {
-    "needsYou": "sounds/crossing.m4a",
-    "finished": "sounds/wind-chime.m4a"
+    "needsYou": "sounds/notice.m4a",
+    "finished": "sounds/done.m4a"
+  },
+  "light": {
+    "background": "#F2F7FC",
+    "foreground": "#23304A",
+    "accent": "#A83A67",
+    "cta": "#A83A67",
+    "needsYou": "#A34A1C",
+    "finished": "#2B6B5C",
+    "picture": "day.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.25,
+        "height": 0.35,
+        "speed": 1.0,
+        "color": "#FFFFFF"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.95,
+        "size": 3.6,
+        "speed": 1.1,
+        "color": "#FFD0DF"
+      },
+      "sway": {
+        "amount": 1.2,
+        "from": 0.7
+      }
+    }
+  },
+  "dark": {
+    "background": "#17203A",
+    "foreground": "#F1EEF7",
+    "accent": "#F7B2C8",
+    "cta": "#F7B2C8",
+    "needsYou": "#FFC071",
+    "finished": "#A5CDBE",
+    "picture": "night.webp",
+    "scene": {
+      "mist": {
+        "amount": 0.35,
+        "height": 0.35,
+        "speed": 1.0,
+        "color": "#8C98C4"
+      },
+      "drift": {
+        "kind": "petals",
+        "amount": 0.95,
+        "size": 3.6,
+        "speed": 1.1,
+        "color": "#FBC3D6"
+      },
+      "sway": {
+        "amount": 1.2,
+        "from": 0.7
+      },
+      "lights": [
+        {
+          "x": 0.885,
+          "y": 0.185,
+          "radius": 0.16,
+          "strength": 0.5,
+          "color": "#FFC468",
+          "flicker": 0.5
+        },
+        {
+          "x": 0.63,
+          "y": 0.72,
+          "radius": 0.12,
+          "strength": 0.3,
+          "color": "#FFD48A",
+          "flicker": 0.3
+        }
+      ]
+    }
   }
 }

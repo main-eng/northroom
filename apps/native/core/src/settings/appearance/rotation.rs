@@ -319,7 +319,7 @@ mod tests {
         assert!(!settings.turn(20_000), "one turn a day");
         let fantasy = skin::shipped::collection("kingdom");
         let mut shown = HashSet::from(["kingdom".to_owned()]);
-        for day in 20_001..20_016 {
+        for day in 20_001..20_010 {
             let before = settings.skin.clone();
             assert!(settings.turn(day), "day {day}");
             assert_ne!(settings.skin, before, "day {day}");
@@ -328,7 +328,7 @@ mod tests {
             assert_eq!(settings.dark.preset, settings.skin);
             shown.insert(settings.skin.clone());
         }
-        assert!(shown.len() >= 15, "sixteen days show nearly all sixteen");
+        assert_eq!(shown.len(), 5, "two rounds show every one");
         // A week away is one change, to the theme of the day the person comes back on.
         let mut away = settings.clone();
         assert!(away.turn(20_023));
@@ -350,7 +350,7 @@ mod tests {
         assert_eq!(
             skin::shipped::collection(&settings.skin),
             skin::shipped::collection("matchday"),
-            "the turns followed it to Sports"
+            "the turns followed it to Games"
         );
         // Turned off, the theme stays, and turned on again another day it starts from that day.
         let kept = settings.skin.clone();

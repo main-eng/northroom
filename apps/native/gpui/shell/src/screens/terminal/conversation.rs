@@ -86,6 +86,7 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
     conversation_verdict_at,
 };
+use northroom_core::sessions::conversation::layout::GLASS_BESIDE;
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
 const COPIED_SHOWS: f64 = 1.5;
@@ -198,6 +199,9 @@ pub struct Shown {
     latest: Option<Latest>,
     /// Where the conversation was last drawn: the screen, down to the message box.
     room: Bounds<Pixels>,
+    /// The part of it that is the conversation's own, whose right edge the scrollbar is at: all
+    /// of it, or its pane of glass over a skin's scene.
+    sheet: Bounds<Pixels>,
     /// The message box, and what has the keys when it does.
     message: Entity<Field>,
     typing: FocusHandle,
@@ -340,6 +344,7 @@ impl Shown {
             find_frame: None,
             latest: None,
             room: Bounds::default(),
+            sheet: Bounds::default(),
             message,
             typing,
             recording: None,
@@ -553,6 +558,8 @@ impl Shown {
             ),
         );
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
+        let column = (shown.left as f32, shown.across as f32);
+        self.sheet = bounds.intersect(&Self::lay_glass(screen, column, window));
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for part in &shown.parts {
                 let under = point(px(0.0), px(part.top as f32));
@@ -572,7 +579,7 @@ impl Shown {
         if self.scroller.tick(moment) {
             window.request_animation_frame();
         }
-        self.scroller.paint_bar(window, bounds, moment);
+        self.scroller.paint_bar(window, self.sheet, moment);
         self.paint_attached(number, screen, corner, window, cx);
         self.paint_tray(number, screen, corner, window, cx);
         self.paint_footer(screen, window, cx);
@@ -584,6 +591,27 @@ impl Shown {
         };
         window.set_cursor_style(pointer, hitbox);
         true
+    }
+
+    /// Over a skin's scene, the pane of glass under the conversation in `screen`, whose column
+    /// is `across` wide from `left` in: as wide as the column, so the scene stands open beside
+    /// it, or the whole screen where the column is in its middle (`layout::column`).
+    fn lay_glass(
+        screen: Bounds<Pixels>,
+        (left, across): (f32, f32),
+        window: &Window,
+    ) -> Bounds<Pixels> {
+        let whole = kit::scene::inset(window, screen);
+        let beside = GLASS_BESIDE as f32;
+        let right = screen.left() + px(left + across + beside);
+        let leans = f32::from(screen.right() - right) > left;
+        let sheet = if kit::scene::live() && leans {
+            Bounds::from_corners(whole.origin, point(right, whole.bottom()))
+        } else {
+            whole
+        };
+        kit::scene::pane(window, sheet, kit::scene::RADIUS);
+        sheet
     }
 
     /// While a selection is dragged with the pointer past the top or bottom of the
@@ -923,7 +951,7 @@ impl Shown {
             return list_changed;
         }
         // A held knob follows the pointer wherever it goes, so the scroller hears every move.
-        if self.scroller.pointer(at, bounds, now()) {
+        if self.scroller.pointer(at, self.sheet, now()) {
             return true;
         }
         // The tray over the message box is under the conversation, from the same corner.
@@ -1018,7 +1046,7 @@ impl Shown {
         if conversation_tray_press(number, x, y) {
             return true;
         }
-        if self.scroller.press(at, bounds, now()) {
+        if self.scroller.press(at, self.sheet, now()) {
             return true;
         }
         if !kit::core::contains(&bounds, at) {
@@ -1515,16 +1543,21 @@ impl Shown {
         });
     }
 
-    /// Places the find field over the top right of the conversation in the screen at `frame`,
-    /// while it is open, and gives it to be drawn.
+    /// Places the find field over the top right of the conversation's own part of the screen at
+    /// `frame`, while it is open, and gives it to be drawn.
     pub fn place_find(&mut self, frame: Bounds<Pixels>, cx: &mut App) -> Option<Entity<Field>> {
         if !self.finding || !self.shows {
             self.find_frame = None;
             return None;
         }
+        let right = if kit::core::is_empty(&self.sheet) {
+            frame.right()
+        } else {
+            self.sheet.right()
+        };
         let bounds = Bounds {
             origin: point(
-                frame.origin.x + frame.size.width - px(FIND_WIDTH + FIND_INSET),
+                right - px(FIND_WIDTH + FIND_INSET),
                 frame.origin.y + px(FIND_INSET),
             ),
             size: size(px(FIND_WIDTH), px(FIND_HEIGHT)),

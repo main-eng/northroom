@@ -251,20 +251,7 @@ mod tests {
                     "{id} {file} has a deeper directory"
                 );
             }
-            for required in [
-                "fonts/OFL.txt",
-                "icons/folder.svg",
-                "icons/file.svg",
-                "marks/idle.svg",
-                "marks/needs-you.svg",
-                "marks/finished.svg",
-            ] {
-                assert!(bundle.file(required).is_some(), "{id} {required}");
-            }
-            assert!(bundle
-                .files
-                .iter()
-                .any(|(file, _)| file.starts_with("marks/working")));
+            assert!(bundle.file("fonts/OFL.txt").is_some(), "{id} licence");
             assert!(
                 bundle.file(&description.sounds.finished).is_some(),
                 "{id} completion"
@@ -309,7 +296,7 @@ mod tests {
             .expect("its picture");
         assert!(picture.starts_with(skins.path().join(FOLDER)));
         assert!(std::fs::metadata(&picture).expect("written").len() > 10_000);
-        assert_eq!(kingdom.colors(crate::theme::Mode::Dark).accent, "#E2B44F");
+        assert_eq!(kingdom.colors(crate::theme::Mode::Dark).accent, "#F0B65A");
         let described = kingdom.inside(super::super::FILE).expect("its description");
         std::fs::write(&described, "{ \"name\": \"Changed by hand\" }").expect("changed");
         assert_eq!(
@@ -323,18 +310,8 @@ mod tests {
         for id in ids() {
             let each = skin(skins.path(), id).expect("each shipped skin");
             for mode in [crate::theme::Mode::Light, crate::theme::Mode::Dark] {
-                let named = [
-                    each.picture(mode),
-                    each.material(mode, super::super::Surface::TitleBar),
-                    each.material(mode, super::super::Surface::Sidebar),
-                    each.frame(mode, super::super::Frame::TitleBar),
-                    each.frame(mode, super::super::Frame::Sidebar),
-                    each.frame(mode, super::super::Frame::Divider),
-                ];
                 assert!(
-                    named
-                        .iter()
-                        .all(|path| path.as_ref().is_some_and(|path| path.exists())),
+                    each.picture(mode).is_some_and(|path| path.exists()),
                     "{id} {mode:?}"
                 );
             }
@@ -377,9 +354,9 @@ mod tests {
         std::fs::remove_file(&cache).expect("unlink");
         let folder = cache.join("Koi Pond.nrskin");
         std::fs::create_dir_all(&folder).expect("cache");
-        std::os::unix::fs::symlink(personal.path(), folder.join("scenes")).expect("linked art");
+        std::os::unix::fs::symlink(personal.path(), folder.join("sounds")).expect("linked sounds");
         assert!(skin(skins.path(), "koi-pond").is_none());
-        assert!(!personal.path().join("day.webp").exists());
+        assert!(!personal.path().join("done.m4a").exists());
         assert!(kept.is_dir());
     }
 

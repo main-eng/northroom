@@ -381,6 +381,7 @@ mod tests {
                 picture: Some(Backdrop {
                     worst,
                     strength: 100.0,
+                    glass: false,
                 }),
                 terminal: TerminalColors::Named([[118, 118, 118]; 16]),
                 ..Appearance::shipped(mode)

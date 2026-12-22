@@ -167,6 +167,7 @@ fn frame_shown(number: u64, pixels: (u32, u32)) -> Option<kit::hosted::Picture> 
         width: lent.width,
         height: lent.height,
         rgb,
+        alpha: None,
     })
 }
 

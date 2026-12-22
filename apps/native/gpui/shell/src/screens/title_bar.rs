@@ -442,6 +442,8 @@ fn paint(
     pointer: Option<Point<Pixels>>,
 ) -> Laid {
     let place = Placed { frame, pointer };
+    let glass = kit::scene::inset(window, frame);
+    kit::scene::pane(window, glass, kit::scene::RADIUS);
     kit::materials::lay(window, northroom_core::skin::Surface::TitleBar, frame);
     fill(window, frame, color(Token::TitleBar));
     kit::frames::paint(window, cx, northroom_core::skin::Frame::TitleBar, frame);

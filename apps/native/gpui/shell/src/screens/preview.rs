@@ -249,6 +249,7 @@ fn written_frame(pixels: (u32, u32)) -> Option<Picture> {
         width: written.width as u32,
         height: written.height as u32,
         rgb,
+        alpha: None,
     })
 }
 

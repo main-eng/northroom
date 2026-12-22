@@ -354,7 +354,7 @@ mod tests {
             ["New theme daily", "appearance.rotate", "Customize"]
         );
         let shown = tiles_of(&page);
-        assert_eq!(shown.tiles.len(), 200);
+        assert_eq!(shown.tiles.len(), 56);
         assert_eq!(
             shown.selected.map(|index| shown.tiles[index].id.as_str()),
             Some("kingdom")
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(
             shown.words,
             SkinWords {
-                search: "Search 200 themes".to_owned(),
+                search: "Search 56 themes".to_owned(),
                 yours: "Yours".to_owned(),
                 all: "All".to_owned(),
                 add: "From a picture…".to_owned(),
@@ -407,7 +407,7 @@ mod tests {
             .iter()
             .filter(|tile| tile.collection == "Fantasy");
         assert!(
-            fantasy.clone().count() == 16
+            fantasy.clone().count() == 5
                 && fantasy
                     .clone()
                     .all(|tile| found("fantasy").contains(&tile.id.as_str())),
@@ -498,7 +498,9 @@ mod tests {
         // A theme that is gone is no tile; the list keeps the newest few.
         settings.used = vec!["gone".to_owned(), "nord".to_owned()];
         assert_eq!(yours_of(&settings), ["matchday", "nord", "Lake.nrskin"]);
-        let ids: Vec<&str> = skin::shipped::ids().collect();
+        let ids: Vec<&str> = skin::shipped::ids()
+            .chain(super::super::PRESETS.iter().map(|preset| preset.id))
+            .collect();
         for id in &ids[..USED_MOST + 6] {
             assert!(settings.act(SKIN_ACTION, id));
         }

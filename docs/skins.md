@@ -1,8 +1,8 @@
 # Making a skin
 
-A skin is the look of the whole of Northroom: its colours, a picture behind the window, the
-materials and frames of the title bar and the sidebar, the glyphs and the marks of a session's
-states, the faces its words are set in, and two sounds. Where everything is, and how large, is
+A skin is the look of the whole of Northroom: its colours, a living picture behind the whole
+window, the glyphs and the marks of a session's states, the faces its words are set in, and
+two sounds. Where everything is, and how large, is
 never a skin's: every skin works with every version. The rules are ADR-0027 in `DECISIONS.md`;
 the code is `apps/native/core/src/skin/`. Anyone, or any agent, can make one: a skin is a folder
 of plain files, and nothing in it runs, so a skin from a stranger is safe to open.
@@ -19,32 +19,19 @@ on, the whole window with it. Return keeps it. Escape puts back what was on, the
 what you typed. Switch modes to see each version or choose **System** to follow the
 computer. The theme in use is named at the top of the page, and a tick marks its tile.
 
-The 168 illustrated themes come in 15 collections. Travel, Animals, Games, Fantasy,
-Sports and Abstract hold sixteen each, in two rows of this table.
+The 24 illustrated themes come in six collections. Each is one place painted twice, by day and
+by night, and each one moves.
 
-| Collection   | Themes                                                                                                    |
-| ------------ | --------------------------------------------------------------------------------------------------------- |
-| Nature       | Aurora Bay, Koi Pond, Red Canyon, Whale Song, Ink Peaks, Maple Path, Savanna, Wildflower                  |
-| Travel · 1   | Riviera, Sakura Station, Deco City, Cape Light, Desert Sky, Courtyard, Mountain Rail, Balloon Fair        |
-| Travel · 2   | New York, London Fog, Paris Rooftops, Carnival, Floating Market, Santorini, Great Wall, Pink City         |
-| Cozy         | Lo-fi Study, Bookshop Pup, Rainy Window, Snow Cabin, Window Cat, Vinyl Hour, Glasshouse, Café Crème       |
-| Animals · 1  | Fox Den, Panda Grove, Coral Reef, Moon Owl, Ice Shelf, Bunny Garden, Axolotl, Wild Mustang                |
-| Animals · 2  | Corgi Park, Shark Reef, Tiger Trail, Tree Frog, Highland Calf, Snow Leopard, Hummingbird, Tabby Twins     |
-| Anime        | Sky Courier, Ronin, Moon Bakery, Night Runner, Star Weaver, Thunder Fist, Lantern Street, Moss Keeper     |
-| Games · 1    | Arcade, Voxel Isles, Dungeon Key, Star Racer, Kart Club, Critters, Farm Life, Last Boss                   |
-| Games · 2    | Battle Drop, Wasteland, Retro Future, Checkmate, Pinball, Dice Tower, Pocket Game, Rally Stage            |
-| Fantasy · 1  | Kingdom, Dragon Roost, Spirit Forest, High Seas, Comic Hero, Spellbound, Pixel Quest, Lost Valley         |
-| Fantasy · 2  | Viking Hall, Olympus, Desert Kings, Elven Glade, Phoenix, Sunken Palace, Gothic Spires, Dark Academia     |
-| Heroes       | Solar Wing, Slipstream, Rooftop Watch, Tidecaller, Dark Matter, Jade Sentinel, Secret Agent, Paper Knight |
-| Mystery      | Noir, Raven Hall, Clockwork, Deep Below, Night Shift, Specter, Crimson Mask, Kaiju                        |
-| Sports · 1   | Matchday, Grand Prix, Hoops, Surf Break, Ballpark, Fresh Powder, Center Court, Fairway                    |
-| Sports · 2   | Gridiron, Ice Rink, Wicket, Fight Night, Velodrome, Kickflip, Summit, Track Meet                          |
-| Music        | Blue Note, Soundcheck, Concert Hall, After Hours, Pop Star, Block Party, Backstage, Bluegrass             |
-| Seasons      | Snow Globe, Pumpkin Lane, Lantern Festival, Diwali, Marigold, Summer Cove, Spring Picnic, Midnight Bloom  |
-| Future       | Neon District, Lunar Outpost, Deep Space, Steel Giant, Synthwave, Cloud Port, Circuit Lab, Star Sail      |
-| Space        | Event Horizon, Red Planet, First Contact, Lift Off, Gravity, Star Bridge, Solar Wind, Alien Garden        |
-| Abstract · 1 | Paper Hills, Prism, Contour, Ring Theory, Silk, Bauhaus, Blueprint, Frequency                             |
-| Abstract · 2 | Chrome, Vaporwave, Tessera, Orbitals, Terrazzo, Opaline, Midcentury, Still Water                          |
+| Collection | Themes                                                       |
+| ---------- | ------------------------------------------------------------ |
+| Heroes     | Sentinel, Rooftop Watch, Ronin, Noir                         |
+| Nature     | Aurora Bay, Whale Song, Koi Pond, Riviera, Sakura Station    |
+| Fantasy    | Kingdom, Dragon Roost, Spirit Forest, Sky Islands, Two Moons |
+| Cozy       | Glasshouse, Lo-fi Study, Fox Den, Snow Cabin                 |
+| Games      | Midnight Drive, Kaiju, Matchday                              |
+| Future     | Neon District, Deep Space, Event Horizon                     |
+
+A theme from an earlier version that is no longer here keeps its colours and shows no picture.
 
 **Colors** holds 32 presets without pictures. Each tile previews a terminal in the
 preset's own colours.
@@ -77,9 +64,8 @@ under `appearance`.
 Choose **From a picture…**, beside the search field, to make a skin. Northroom copies the
 picture into a new folder, writes a `skin.json` naming it and takes the colours from the
 picture. Your own skins appear together under **Yours**. In **Customize**, under **Style**,
-choose a collection and a theme to borrow its frames, materials, icons, marks, heading and
-sounds. Choose **None** to remove the borrowed style. **Picture** adjusts how much of the
-image shows. **Sounds** turns the notifications on or off.
+choose a collection and a theme to borrow its heading face and sounds. Choose **None** to remove the borrowed style. **Picture** adjusts how much of the
+image shows. **Motion** stills it. **Sounds** turns the notifications on or off.
 
 ## Where skins live
 
@@ -159,12 +145,53 @@ each: their colours, and a picture, materials or frames of their own.
 - Every file is named from the skin's folder, and a name that leads out of it (`../x`, `/x`)
   names nothing.
 
-## Motion and borders
+## A living picture
 
-Choose **From a picture…** and select a GIF to make a looping wallpaper. **Play GIF** appears
-when either mode uses a GIF. Turn it off to keep the first frame. The desktop app plays the
-loop in open areas, keeping the first frame behind text. It stops when the window is inactive,
-the picture is hidden or the system asks for reduced motion. The picker shows a still thumbnail.
+On a Mac the window is glass over one picture. The sidebar, the open file, the terminal, the
+message box, menus and widgets are panes of frosted glass, each taking the light of what is
+behind it. Between and beside them the picture is as sharp as it was painted.
+
+`scene` in `skin.json` says what moves. It can be named at the top for both modes or inside
+`light` and `dark`. Every part is optional, and a picture with no scene only follows the pointer.
+
+```
+"depth": "depth.webp",
+"scene": {
+  "rain":   { "amount": 1, "slant": 0.1, "speed": 1, "before": 0.6 },
+  "mist":   { "amount": 0.4, "height": 0.5, "speed": 1, "color": "#8C9DB4" },
+  "drift":  { "kind": "embers", "amount": 0.5, "size": 1.6, "speed": 1, "color": "#FFB257" },
+  "sway":   { "amount": 1, "from": 0.65 },
+  "parallax": 1,
+  "lights": [{ "x": 0.7, "y": 0.6, "radius": 0.2, "strength": 0.5, "color": "#FFB44A", "flicker": 0.9 }]
+}
+```
+
+- **`depth`** is a grey picture of the same place: white is near, black is far. What is near
+  moves more than what is far as the pointer moves. Rain and mist fall behind what is near.
+  960 by 540 is enough. Any depth model makes one from the painting.
+- **`rain`** falls behind anything nearer than `before` (0 far, 1 near), so none falls indoors.
+  Over 1, it falls in front of everything.
+- **`drift`** is what floats: `snow`, `embers`, `petals` or `dust`. `size` is in points.
+- **`sway`** moves what is nearer than `from`, as leaves in a light wind.
+- **`lights`** are up to four lamps, flames or screens in the painting. `x` and `y` are shares of
+  the picture from its top left, `radius` a share of its height. `flicker` is 0 for a steady
+  lamp and 1 for a flame.
+
+Numbers out of range are held to what still draws well. A scene is numbers and colours, never
+code. The picture stops moving when the window is not the active one, when the system asks for
+reduced motion and when **Motion** is off in **Customize**. On Linux and Windows the
+same picture shows still, behind a plain veil. A paired iPhone takes the skin's colours alone.
+
+The glass thickens until body text keeps 7:1 against the brightest and the darkest thing the
+picture holds. A picture without blown-out whites in the light theme, or deep blacks in it, keeps
+the glass clearer.
+
+## GIFs and borders
+
+Choose **From a picture…** and select a GIF to make a looping wallpaper. Turn **Motion** off to
+keep the first frame. The desktop app plays the loop in open areas, keeping the first frame
+behind text. It stops when the window is inactive, the picture is hidden or the system asks for
+reduced motion. The picker shows a still thumbnail.
 
 The player reads one frame ahead. For animation, keep the GIF within 32 MiB, 4096 pixels on
 either side and 8,847,360 pixels in total. A larger GIF can still supply a static picture.
@@ -183,14 +210,14 @@ the recipient's motion and border preferences in place.
 
 A picture file (anything the system reads: PNG, JPEG, HEIC, WebP, GIF) or a scene in vectors, an SVG
 of at most 4 MB, drawn at the window's size so it is sharp on any screen. It covers the window,
-centred and cropped to fill it. An empty tab shows it at the chosen strength. So does the space
-below and beside terminal output and between a conversation and its message box. Behind words
-the picture fades to at most one fifth of that strength. A setting of 90 shows up to 18 percent
-of the picture behind text.
+centred and cropped to fill it. A painting 3840 pixels wide is sharp on every Mac's screen.
 
-For a day and night pair, set `light.picture` and `dark.picture` separately. Put the subject a
-little right of centre and below the middle. This keeps it clear of the sidebar and the first
-few lines of a terminal. Leave room at the edges for narrow windows.
+For a day and night pair, set `light.picture` and `dark.picture` separately and keep the place
+the same in both, so one `depth` serves them. Put the subject right of centre: the sidebar and
+the open file cover the left. Leave room at the edges for narrow windows.
+
+A GIF, and any picture on Linux and Windows, shows behind a plain veil: at the chosen strength
+on an empty tab and beside words, and at a fifth of it or less behind them.
 
 ## Materials
 

@@ -32,6 +32,9 @@ pub struct Reading {
     pub dark: Palette,
     pub worst_light: [u8; 3],
     pub worst_dark: [u8; 3],
+    /// The same where the picture shows only through frosted glass (`crate::scene`).
+    pub frosted_light: [u8; 3],
+    pub frosted_dark: [u8; 3],
 }
 
 impl Reading {
@@ -48,6 +51,13 @@ impl Reading {
             Mode::Dark => self.worst_dark,
         }
     }
+
+    pub fn frosted(&self, mode: Mode) -> [u8; 3] {
+        match mode {
+            Mode::Light => self.frosted_light,
+            Mode::Dark => self.frosted_dark,
+        }
+    }
 }
 
 /// The palette is read from the picture shrunk to this many cells a side.
@@ -56,6 +66,10 @@ const SAMPLE: usize = 48;
 /// points of a 1,280-point window, since the picture shows sharp and text may sit over any of it.
 const SPOT_COLUMNS: usize = 80;
 const SPOT_ROWS: usize = 50;
+/// Frosted glass blurs the picture over about this share of it, so its worst spot is a cell of
+/// these.
+const FROSTED_COLUMNS: usize = 32;
+const FROSTED_ROWS: usize = 18;
 /// For dark-theme text the worst spot is the picture's brightest fiftieth, for light-theme text
 /// its darkest: a peak alone (a star, a sun) would hide the picture behind every line, and the
 /// veil is that thick only where text is (`theme::Veil`).
@@ -83,11 +97,14 @@ pub fn read(pixels: &Pixels) -> Option<Reading> {
     }
     let hues = Hues::of(&shrink(pixels, SAMPLE, SAMPLE));
     let spots = shrink(pixels, SPOT_COLUMNS, SPOT_ROWS);
+    let frosted = shrink(pixels, FROSTED_COLUMNS, FROSTED_ROWS);
     Some(Reading {
         light: hues.palette(Mode::Light),
         dark: hues.palette(Mode::Dark),
         worst_light: worst(&spots, Mode::Light),
         worst_dark: worst(&spots, Mode::Dark),
+        frosted_light: worst(&frosted, Mode::Light),
+        frosted_dark: worst(&frosted, Mode::Dark),
     })
 }
 

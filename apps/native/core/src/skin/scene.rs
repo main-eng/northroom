@@ -1,0 +1,303 @@
+//! What moves in a skin's picture (`Scene`): numbers and colours a skin names, never code. The
+//! core's own shader (`crate::scene`) draws rain, mist, drifting flakes and the light of lamps in
+//! the picture by them, and follows the pointer by the picture's depth (`Drawn::depth`).
+//!
+//! ```json
+//! { "picture": "night.webp", "depth": "depth.webp",
+//!   "scene": { "rain": { "amount": 1, "slant": 0.1 },
+//!              "lights": [{ "x": 0.7, "y": 0.6, "radius": 0.2, "strength": 0.5,
+//!                           "color": "#FFB44A", "flicker": 0.9 }] } }
+//! ```
+//!
+//! A skin is a file from anyone, so every number is held to what still draws well (`Moves`).
+
+use crate::theme::{hex_to_oklch, oklch_to_srgb8};
+use serde::{Deserialize, Serialize};
+
+/// The lights a scene shows at most; the rest are left out.
+pub const MOST_LIGHTS: usize = 4;
+
+/// A scene as `skin.json` names it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Scene {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rain: Option<Rain>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mist: Option<Mist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drift: Option<Drift>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sway: Option<Sway>,
+    /// How far the picture follows the pointer by its depth: 1 is the usual, 0 is still.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallax: Option<f32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<Light>,
+}
+
+/// Rain, seen only in front of what is farther than `before`, so none falls indoors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Rain {
+    pub amount: f32,
+    pub slant: f32,
+    pub speed: f32,
+    /// The depth the rain falls behind, 0 far to 1 near; over 1, it falls before everything.
+    pub before: f32,
+}
+
+impl Default for Rain {
+    fn default() -> Self {
+        Self {
+            amount: 1.0,
+            slant: 0.1,
+            speed: 1.0,
+            before: 1.1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Mist {
+    pub amount: f32,
+    /// How far up the picture it lies, 0 to 1.
+    pub height: f32,
+    pub speed: f32,
+    pub color: String,
+}
+
+impl Default for Mist {
+    fn default() -> Self {
+        Self {
+            amount: 0.4,
+            height: 0.5,
+            speed: 1.0,
+            color: "#FFFFFF".to_owned(),
+        }
+    }
+}
+
+/// What floats in the air.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    Snow,
+    /// Sparks that rise and glow.
+    Embers,
+    /// Petals or leaves that turn as they fall.
+    Petals,
+    /// Specks that hang in the light, or stars.
+    #[default]
+    Dust,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Drift {
+    pub kind: Kind,
+    pub amount: f32,
+    /// In points.
+    pub size: f32,
+    pub speed: f32,
+    pub color: String,
+}
+
+impl Default for Drift {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Dust,
+            amount: 0.4,
+            size: 1.4,
+            speed: 1.0,
+            color: "#FFFFFF".to_owned(),
+        }
+    }
+}
+
+/// Leaves and cloth near the front move as in a light wind.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Sway {
+    pub amount: f32,
+    /// The depth it starts at, 0 far to 1 near.
+    pub from: f32,
+}
+
+impl Default for Sway {
+    fn default() -> Self {
+        Self {
+            amount: 1.0,
+            from: 0.65,
+        }
+    }
+}
+
+/// A lamp, a flame or a screen in the picture, whose light wavers over what is round it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Light {
+    /// Where it is, as shares of the picture from its top left.
+    pub x: f32,
+    pub y: f32,
+    /// As a share of the picture's height.
+    pub radius: f32,
+    pub strength: f32,
+    pub color: String,
+    /// 0 is steady, 1 is a flame.
+    pub flicker: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.2,
+            strength: 0.3,
+            color: "#FFFFFF".to_owned(),
+            flicker: 0.4,
+        }
+    }
+}
+
+/// A scene as the shader takes it (`scene.wgsl`): every number finite and within bounds, colours
+/// as sRGB from 0 to 1.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Moves {
+    pub rain: [f32; 4],
+    pub mist: [f32; 4],
+    pub mist_colour: [f32; 3],
+    /// Amount, kind (1 snow, 2 embers, 3 petals, 4 dust), size, speed.
+    pub drift: [f32; 4],
+    pub drift_colour: [f32; 3],
+    /// How far what is near sways, and from what depth.
+    pub sway: [f32; 2],
+    pub parallax: f32,
+    /// Place, radius and strength; then colour and flicker.
+    pub lights: Vec<([f32; 4], [f32; 4])>,
+}
+
+/// How far a picture follows the pointer at 1, as a share of its width.
+const PARALLAX: f32 = 0.012;
+/// How far a leaf sways at 1, as a share of the picture's width.
+const SWAY: f32 = 0.0016;
+
+fn held(value: f32, least: f32, most: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(least, most)
+    } else {
+        least
+    }
+}
+
+fn colour(hex: &str) -> [f32; 3] {
+    hex_to_oklch(hex)
+        .map_or([255; 3], oklch_to_srgb8)
+        .map(|byte| f32::from(byte) / 255.0)
+}
+
+impl Scene {
+    /// What the shader draws of this scene.
+    pub fn moves(&self) -> Moves {
+        let rain = self.rain.as_ref().map_or([0.0; 4], |rain| {
+            [
+                held(rain.amount, 0.0, 2.0),
+                held(rain.slant, -1.0, 1.0),
+                held(rain.speed, 0.1, 3.0),
+                held(rain.before, 0.0, 1.2),
+            ]
+        });
+        let mist = self.mist.as_ref().map_or([0.0; 4], |mist| {
+            [
+                held(mist.amount, 0.0, 1.0),
+                held(mist.height, 0.0, 1.0),
+                held(mist.speed, 0.0, 4.0),
+                0.0,
+            ]
+        });
+        let drift = self.drift.as_ref().map_or([0.0; 4], |drift| {
+            [
+                held(drift.amount, 0.0, 1.0),
+                match drift.kind {
+                    Kind::Snow => 1.0,
+                    Kind::Embers => 2.0,
+                    Kind::Petals => 3.0,
+                    Kind::Dust => 4.0,
+                },
+                held(drift.size, 0.4, 8.0),
+                held(drift.speed, 0.0, 4.0),
+            ]
+        });
+        let lights = self.lights.iter().take(MOST_LIGHTS).map(|light| {
+            let [r, g, b] = colour(&light.color);
+            (
+                [
+                    held(light.x, 0.0, 1.0),
+                    held(light.y, 0.0, 1.0),
+                    held(light.radius, 0.01, 2.0),
+                    held(light.strength, 0.0, 1.0),
+                ],
+                [r, g, b, held(light.flicker, 0.0, 1.0)],
+            )
+        });
+        Moves {
+            rain,
+            mist,
+            mist_colour: self
+                .mist
+                .as_ref()
+                .map_or([1.0; 3], |mist| colour(&mist.color)),
+            drift,
+            drift_colour: self
+                .drift
+                .as_ref()
+                .map_or([1.0; 3], |drift| colour(&drift.color)),
+            sway: self.sway.as_ref().map_or([0.0, 1.0], |sway| {
+                [
+                    held(sway.amount, 0.0, 3.0) * SWAY,
+                    held(sway.from, 0.0, 0.99),
+                ]
+            }),
+            parallax: held(self.parallax.unwrap_or(1.0), 0.0, 2.0) * PARALLAX,
+            lights: lights.collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_from_anyone_is_held_to_what_draws_well() {
+        let wild: Scene = serde_json::from_str(
+            r##"{ "rain": { "amount": 9e9, "slant": -40, "speed": 0 },
+                  "drift": { "kind": "embers", "size": 5000 },
+                  "sway": { "amount": 1e30, "from": 1 }, "parallax": -4,
+                  "lights": [{ "radius": 0, "color": "url(http://x)" }, {}, {}, {}, {}, {}] }"##,
+        )
+        .expect("a scene");
+        let moves = wild.moves();
+        assert_eq!(moves.rain, [2.0, -1.0, 0.1, 1.1]);
+        assert_eq!(moves.drift[1..3], [2.0, 8.0]);
+        assert_eq!(moves.sway, [3.0 * SWAY, 0.99]);
+        assert_eq!(moves.parallax, 0.0);
+        assert_eq!(moves.lights.len(), MOST_LIGHTS);
+        assert_eq!(moves.lights[0].0[2], 0.01);
+        // What is no colour is white, not a guess at one.
+        assert_eq!(moves.lights[0].1[..3], [1.0; 3]);
+    }
+
+    #[test]
+    fn a_picture_alone_only_follows_the_pointer() {
+        let moves = Scene::default().moves();
+        assert_eq!(
+            (moves.rain[0], moves.mist[0], moves.drift[0]),
+            (0.0, 0.0, 0.0)
+        );
+        assert_eq!(moves.sway[0], 0.0);
+        assert_eq!(moves.parallax, PARALLAX);
+    }
+}
