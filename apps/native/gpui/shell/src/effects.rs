@@ -53,12 +53,14 @@ pub fn carry_out(
                 carry_out(workspace, pasted, window, cx);
             }
         }
-        // Only a folder's menu sends these, and it handles them itself (`overlay::menu`).
-        NrEffect::Open | NrEffect::ImportFiles => {
-            eprintln!(
-                "gpui\tthe effect {:?} comes only from a folder's menu",
-                said.effect
-            )
+        // A folder's menu imports by itself (`overlay::menu`); this is the File menu's Import….
+        NrEffect::ImportFiles => {
+            import_files(&said.text, cx.entity(), window, cx);
+            return;
+        }
+        // Only a folder's menu sends this, and it handles it itself (`overlay::menu`).
+        NrEffect::Open => {
+            eprintln!("gpui\tthe effect Open comes only from a folder's menu")
         }
     }
     workspace.changed(window, cx);

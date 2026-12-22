@@ -147,6 +147,8 @@ enum Shell {
     TerminalTyping,
     Trace,
     Window(String),
+    /// Choose the menu bar's item with that entry id.
+    Bar(String),
 }
 
 /// The kind of step the shell performs (`NrScriptStep::kind`).
@@ -208,6 +210,8 @@ pub enum NrScriptKind {
     /// Set the app's appearance as the system would (`number` 0 light, 1 dark, -1 follow the
     /// system again).
     Look,
+    /// Choose the menu bar's item whose entry id is `text`, as a person does there.
+    Bar,
 }
 
 /// An event a step makes (`NrScriptStep::event`).
@@ -366,6 +370,7 @@ fn handed(shell: Shell) -> Handed {
         },
         Shell::MenuBar => H::kind(NrScriptKind::MenuBar),
         Shell::MenuKeys => H::kind(NrScriptKind::MenuKeys),
+        Shell::Bar(id) => H::text(NrScriptKind::Bar, &id),
         Shell::TrayMenu => H::kind(NrScriptKind::TrayMenu),
         Shell::Gutter { plus } => H {
             number: i64::from(plus),
@@ -568,6 +573,7 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
         Step::Settings => nr_settings_open(),
         Step::MenuBar => return Shell::MenuBar,
         Step::MenuKeys => return Shell::MenuKeys,
+        Step::Bar(id) => return Shell::Bar(id),
         Step::Gutter { plus } => return Shell::Gutter { plus },
         Step::Ink => {
             // SAFETY: a NUL-terminated string.

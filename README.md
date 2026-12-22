@@ -27,7 +27,8 @@ steps an agent can follow with you.
 
 ## Workspace icons
 
-Right-click a file or folder in the sidebar and choose **Change Icon**. Pick an icon for
+Select a file or folder in the sidebar and choose **File ▸ Change Icon**, or right-click it
+and choose **Change Icon**. Pick an icon for
 that item, or use the last submenu to set the default for folders or a file extension in
 this workspace. **Use Default** removes the individual choice. **Northroom Default**
 removes the type preference.

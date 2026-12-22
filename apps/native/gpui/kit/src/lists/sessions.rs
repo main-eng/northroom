@@ -9,8 +9,10 @@
 //! right click opens the menu of the selected rows, or of the row alone when it is not among
 //! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it.
 //!
-//! The first row starts a session with what was started last, and a right click on it lists
-//! what it can start. A computer's rows start a terminal there or show one of its sessions.
+//! The first row starts a session with what was started last. The arrow at its end, where a
+//! session's row has its X, lists what it can start, and so does a right click on the row: the
+//! arrow is always there, since a list behind a right click alone is one a person has to be
+//! told of. A computer's rows start a terminal there or show one of its sessions.
 //! Such a row runs its sessions menu entry.
 //!
 //! The core decides the rows, their order, how tall each is and how tall the list is
@@ -49,7 +51,7 @@ pub enum Event {
     /// The core's reply to a row's entry or its X, to be carried out.
     Said(Said),
     /// The row that starts a session was pressed at `at`: a session starts, or with `choose`
-    /// (a right click) the person is asked what to start.
+    /// (a press on its arrow, or a right click) the person is asked what to start.
     Start { choose: bool, at: Point<Pixels> },
     /// A right click at `at` asks for the menu of the sessions of terminal files `files`: the
     /// selected rows, or the clicked one alone.
@@ -185,7 +187,8 @@ impl Sessions {
         )
     }
 
-    /// The square of row `row`'s X, where a folder's row has its caret.
+    /// The square of the mark at row `row`'s end, where a folder's row has its caret: a
+    /// session's X, or the arrow of the row that starts one.
     fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let at = self.row_frame(view, row);
         let depth = self.rows.get(row).map_or(0, |row| row.depth);
@@ -196,6 +199,11 @@ impl Sessions {
             close::SIDE,
             close::SIDE,
         )
+    }
+
+    /// Whether `row` has a mark at its end that takes a press of its own (`end_frame`).
+    fn has_end(row: &Row) -> bool {
+        !row.ends.is_empty() || row.kind == Kind::Start
     }
 
     /// The row at `at` that takes a press: a heading takes none.
@@ -225,15 +233,29 @@ impl Sessions {
         };
         let (menu, left) = (asks_for_menu(event), event.button == MouseButton::Left);
         let on_end =
-            !pressed.ends.is_empty() && contains(&self.end_frame(view, row), event.position);
+            Self::has_end(&pressed) && contains(&self.end_frame(view, row), event.position);
         match pressed.kind {
             Kind::Session => self.press_session(row, &pressed, on_end, event, cx),
-            Kind::Start if menu || left => cx.emit(Event::Start {
-                choose: menu,
-                at: event.position,
-            }),
+            Kind::Start if menu || left => {
+                let end = self.end_frame(view, row);
+                cx.emit(Self::start(menu, on_end, event.position, end));
+            }
             Kind::Entry if left && !menu => Self::run(&pressed.entry, cx),
             Kind::Start | Kind::Entry | Kind::Heading => {}
+        }
+    }
+
+    /// What a press at `at` on the row that starts a session asks for: a right click (`menu`)
+    /// lists what it can start at the pointer, and a press on its arrow (`on_end`, the square
+    /// `end`) lists it beside the arrow, which stays in sight; any other press starts one.
+    fn start(menu: bool, on_end: bool, at: Point<Pixels>, end: Bounds<Pixels>) -> Event {
+        let beside = Point {
+            x: end.right(),
+            y: end.top(),
+        };
+        Event::Start {
+            choose: menu || on_end,
+            at: if on_end && !menu { beside } else { at },
         }
     }
 
@@ -320,12 +342,12 @@ impl Sessions {
         })
     }
 
-    /// The row under a pointer at `at`, and whether the pointer is on that row's X; none when
-    /// the pointer is not over the list (`over`).
+    /// The row under a pointer at `at`, and whether the pointer is on the mark at that row's
+    /// end; none when the pointer is not over the list (`over`).
     fn under(&self, view: Bounds<Pixels>, at: Point<Pixels>, over: bool) -> (Option<usize>, bool) {
         let pointed = self.row_at(view, at).filter(|_| over);
         let over_end = pointed.is_some_and(|row| {
-            !self.rows[row].ends.is_empty() && contains(&self.end_frame(view, row), at)
+            Self::has_end(&self.rows[row]) && contains(&self.end_frame(view, row), at)
         });
         (pointed, over_end)
     }
@@ -389,8 +411,8 @@ impl Sessions {
 
     /// Draws row `row`: its mark or glyph in the 24 pt slot a tree row uses, where a tree row
     /// has it, then its words where a tree row has its name, and its X and the hover bar while
-    /// the pointer is on it; the session the tab shows has the selection's bar. A heading is its
-    /// words alone, small and muted.
+    /// the pointer is on it; the session the tab shows has the selection's bar. The row that
+    /// starts a session has its arrow always. A heading is its words alone, small and muted.
     fn paint_row(&self, window: &mut Window, cx: &mut App, view: Bounds<Pixels>, row: usize) {
         let Some(shown) = self.rows.get(row) else {
             return;
@@ -405,7 +427,6 @@ impl Sessions {
             return;
         }
         let bar = bar_of(at, layout.gap as f32);
-        let pointed = self.pointed == Some(row);
         let ink = self.paint_bar(window, bar, row, shown.quiet);
         let tall = f32::from(at.size.height);
         let slot = frame(
@@ -415,8 +436,8 @@ impl Sessions {
             24.0,
         );
         paint_mark(window, cx, shown, slot, ink);
-        let ends = pointed && !shown.ends.is_empty();
-        let trailing = if ends { caret - 6.0 } else { caret + 12.0 };
+        let marked = self.shows_end(row);
+        let trailing = if marked { caret - 6.0 } else { caret + 12.0 };
         draw_line(
             window,
             cx,
@@ -429,11 +450,37 @@ impl Sessions {
             trailing - name,
             None,
         );
-        if ends {
-            let state = close::State::of(self.over_end);
-            let end = self.end_frame(view, row);
-            close::draw(window, cx, end, state, close::Shown::REST);
+        if marked {
+            self.paint_end(window, cx, view, row, shown.kind == Kind::Start);
         }
+    }
+
+    /// Whether row `row` shows the mark at its end now: the row that starts a session its
+    /// arrow, always, and a session its X while the pointer is on its row.
+    fn shows_end(&self, row: usize) -> bool {
+        self.rows.get(row).is_some_and(|shown| {
+            shown.kind == Kind::Start || (self.pointed == Some(row) && !shown.ends.is_empty())
+        })
+    }
+
+    /// Draws the mark at row `row`'s end (`end_frame`): the arrow that lists what a session
+    /// can start with (`chooses`), or a session's X.
+    fn paint_end(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+        view: Bounds<Pixels>,
+        row: usize,
+        chooses: bool,
+    ) {
+        let state = close::State::of(self.pointed == Some(row) && self.over_end);
+        let glyph = if chooses {
+            icons::Glyph::CaretDown
+        } else {
+            icons::Glyph::Close
+        };
+        let end = self.end_frame(view, row);
+        close::draw_mark(window, cx, glyph, end, state, close::Shown::REST);
     }
 
     /// Draws the bar behind row `row`, the selection's or the hover's, and gives the colour
@@ -600,5 +647,55 @@ impl Render for Sessions {
                 )
                 .size_full(),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn the_arrow_lists_what_starts_beside_itself_and_a_plain_press_starts() {
+        let end = Bounds::new(point(px(213.0), px(770.0)), size(px(20.0), px(20.0)));
+        let pointer = point(px(100.0), px(780.0));
+        let asked = |choose, at| Event::Start { choose, at };
+        assert_eq!(
+            Sessions::start(false, false, pointer, end),
+            asked(false, pointer)
+        );
+        // A press on the arrow lists beside it, so the arrow stays in sight.
+        let beside = point(px(233.0), px(770.0));
+        assert_eq!(
+            Sessions::start(false, true, pointer, end),
+            asked(true, beside)
+        );
+        // A right click lists at the pointer, on the arrow too.
+        for on_end in [false, true] {
+            assert_eq!(
+                Sessions::start(true, on_end, pointer, end),
+                asked(true, pointer)
+            );
+        }
+    }
+
+    #[test]
+    fn the_row_that_starts_a_session_has_its_arrow_always_and_a_session_its_x_when_pointed() {
+        let session = Row {
+            kind: Kind::Session,
+            id: "t1".to_owned(),
+            ends: "end:t1".to_owned(),
+            glyph: None,
+            ..Row::start("Fix the login")
+        };
+        let mut list = Sessions {
+            rows: vec![Row::start("New session"), session],
+            ..Sessions::default()
+        };
+        assert!(Sessions::has_end(&list.rows[0]) && Sessions::has_end(&list.rows[1]));
+        assert_eq!((list.shows_end(0), list.shows_end(1)), (true, false));
+        list.pointed = Some(1);
+        assert_eq!((list.shows_end(0), list.shows_end(1)), (true, true));
+        assert!(!list.shows_end(2), "past the rows");
     }
 }

@@ -249,8 +249,26 @@ fn bar_state<'a>(
         turns: crate::ffi::opened_turns().is_some(),
         web: crate::web::ffi::web_showing().then(|| crate::web::ffi::web_address().is_some()),
         locates: crate::web::ffi::web_locates(),
+        files: menus::BarFiles::default(),
+        desktop: menus::Desktop::this(),
         language: language(),
     }
+}
+
+/// What the tree has selected, for the menu bar's File menu: how many files, and of one alone
+/// whether it is a folder and the icons it can be given.
+fn bar_selection() -> (usize, bool, Option<crate::settings::icons::Choice>) {
+    with_columns(|columns| {
+        let ids = columns.selected_ids();
+        let one = match &ids[..] {
+            [id] => columns.entries_of(std::slice::from_ref(id)).pop(),
+            _ => None,
+        };
+        let folder = one.as_ref().is_some_and(|entry| entry.kind.holds_files());
+        let icons = one.and_then(|entry| columns.workspace().icon_choice(&entry.id, folder));
+        (ids.len(), folder, icons)
+    })
+    .unwrap_or_default()
 }
 
 fn update_label() -> String {
@@ -261,7 +279,15 @@ fn update_label() -> String {
 pub fn menu_bar() -> Vec<menus::Menu> {
     let label = update_label();
     let phones = crate::remote::app::devices();
-    menus::menu_bar(bar_state(&label, &phones))
+    let (count, folder, icons) = bar_selection();
+    menus::menu_bar(menus::BarState {
+        files: menus::BarFiles {
+            count,
+            folder,
+            icons: icons.as_ref(),
+        },
+        ..bar_state(&label, &phones)
+    })
 }
 
 /// The tray's menu.
@@ -344,6 +370,7 @@ fn run_bar(command: BarCommand) -> Effect {
             Effect::Changed
         }
         BarCommand::StartTerminal => start_terminal(),
+        BarCommand::File(command) => run_file(command),
         // The last tab closes the window instead.
         BarCommand::CloseTab if nr_tab_closable(nr_tabs_active()) => {
             nr_tab_close(nr_tabs_active());
@@ -951,6 +978,51 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         })),
         FolderCommand::Import => Effect::Import(menus::import_button(language())),
     }
+}
+
+/// Runs tree command `command`, chosen in the menu bar's File menu (`menus::FILE_ENTRY`), on
+/// the tree's selected files, as their own menu does. No row was clicked for it, so a new page
+/// or folder is made, and files are imported, in the folder a new session starts in
+/// (`Columns::act_where_worked`), a rename is of the one file Return renames
+/// (`Columns::rename_row`), and a command for one file does nothing while several are
+/// selected. What the File menu leaves out does nothing, and nothing does while the tree is
+/// out of sight.
+fn run_file(command: FolderCommand) -> Effect {
+    // Its items are off while the tree is out of sight; a selection nobody sees is not acted on.
+    let shows = with_columns(|columns| !columns.sidebar_hidden()).unwrap_or(false);
+    if !shows || crate::ffi::nr_settings_tab() >= 0 {
+        return Effect::Nothing;
+    }
+    let group = selected_ids();
+    let alone = group.len() == 1;
+    let runs = match command {
+        FolderCommand::NewPage | FolderCommand::NewFolder | FolderCommand::Import => {
+            with_columns(Columns::act_where_worked).is_some()
+        }
+        FolderCommand::Rename => alone && with_columns(Columns::rename_row).flatten().is_some(),
+        FolderCommand::OpenInNewTab | FolderCommand::Icon(_) => alone,
+        FolderCommand::Duplicate
+        | FolderCommand::Compress
+        | FolderCommand::Share
+        | FolderCommand::Reveal
+        | FolderCommand::Trash => !group.is_empty(),
+        FolderCommand::Open
+        | FolderCommand::Widget(_)
+        | FolderCommand::EndSession
+        | FolderCommand::Copy
+        | FolderCommand::Paste
+        | FolderCommand::NewTerminal
+        | FolderCommand::NewTerminalInside => false,
+    };
+    if !runs {
+        return Effect::Nothing;
+    }
+    let menu = FolderMenu {
+        which: NrMenu::File,
+        clicked: group.first().cloned().unwrap_or_default(),
+        group,
+    };
+    run_folder(&menu, command)
 }
 
 /// Runs entry `id` of menu `which`. The core does its part; the effect says what the shell

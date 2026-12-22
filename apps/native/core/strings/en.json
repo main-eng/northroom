@@ -215,6 +215,7 @@
   "menu_find_in_page": "Find…",
   "menu_end_session": "End Session",
   "menu_end_sessions": "End {count} Sessions",
+  "menu_file": "File",
   "menu_forward": "Forward",
   "menu_help": "Help",
   "menu_hidden_files": "Show or Hide Hidden Files",

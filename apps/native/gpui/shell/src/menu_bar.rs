@@ -578,6 +578,12 @@ pub fn register(table: &mut crate::script::Table) {
         }
         Answer::Done
     });
+    // A check chooses an item as the menu bar does: by the command the item sends.
+    table.answer(Route::Kind(NrScriptKind::Bar), |step, _, window, cx| {
+        let id = step.text.clone();
+        window.dispatch_action(Box::new(RunCommand { id }), cx);
+        Answer::Done
+    });
     table.answer(Route::Kind(NrScriptKind::TrayMenu), |_, _, _, _| {
         eprintln!("tray\t{}", tray_outline());
         Answer::Done

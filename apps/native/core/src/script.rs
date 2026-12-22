@@ -316,6 +316,8 @@ pub enum Step {
     MenuBar,
     /// Reports every menu bar shortcut.
     MenuKeys,
+    /// `bar:<id>`: chooses the menu bar's item with that entry id, as a person does there.
+    Bar(String),
     /// The page's block gutter on row 1: its menu, or its "+".
     Gutter {
         plus: bool,
@@ -414,6 +416,7 @@ const PREFIXED_STEPS: &[(&str, ReadStep)] = &[
     ("at:", |rest, _| Step::at(rest)),
     ("rightclick:", |rest, _| Step::right_click(rest)),
     ("menurow:", |row, _| Step::MenuRow(row.parse().unwrap_or(0))),
+    ("bar:", |id, _| Step::Bar(id.to_owned())),
     ("new:", |kind, _| Step::New(format!("new-{kind}"))),
     ("outside:", |path, _| Step::Outside(path.to_owned())),
     ("web:", |address, _| Step::Web(address.to_owned())),
@@ -1449,6 +1452,10 @@ mod tests {
         );
         assert_eq!(Step::parse("rightclick:100"), Step::Nothing);
         assert_eq!(Step::parse("menurow:2"), Step::MenuRow(2));
+        assert_eq!(
+            Step::parse("bar:file:rename"),
+            Step::Bar("file:rename".into())
+        );
         assert_eq!(Step::parse("new:folder"), Step::New("new-folder".into()));
         assert_eq!(
             Step::parse("outside:/tmp/a/plan.html"),

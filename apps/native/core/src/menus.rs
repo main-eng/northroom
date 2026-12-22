@@ -342,8 +342,23 @@ pub struct BarState<'a> {
     pub locates: bool,
     /// The paired phones, each its key and the name it gave, for the item that forgets one.
     pub phones: &'a [(crate::remote::devices::Key, String)],
+    /// What the tree has selected, which the File menu's items act on.
+    pub files: BarFiles<'a>,
+    /// The desktop the File menu's labels are for (`Desktop::this`).
+    pub desktop: Desktop,
     /// The interface language code for the labels.
     pub language: &'a str,
+}
+
+/// What the tree has selected, as the menu bar's File menu needs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BarFiles<'a> {
+    /// How many files are selected.
+    pub count: usize,
+    /// The one selected file is a folder.
+    pub folder: bool,
+    /// The icons the one selected file can be given; `None` for several, or for none.
+    pub icons: Option<&'a crate::settings::icons::Choice>,
 }
 
 /// What a forget-phone item's id starts with; the phone's key in hex follows.
@@ -364,6 +379,9 @@ pub enum BarCommand {
     ForgetPhone(crate::remote::devices::Key),
     ToggleSidebar,
     ToggleWidgets,
+    /// Runs one of the tree's commands on its selected files, chosen in the File menu
+    /// (`FILE_ENTRY`).
+    File(FolderCommand),
     Widget(WidgetAction),
     /// Shows the open file as its text, to type in, or in its own view again.
     ToggleSource,
@@ -533,6 +551,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             ])
             .collect(),
         ),
+        file_bar(&state),
         Menu::new(
             say(key::MENU_EDIT),
             vec![
@@ -599,9 +618,6 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("new-tab", say(key::MENU_NEW_TAB))
                     .keys(Shortcut::command('t'))
                     .hidden(),
-                Entry::item(START_TERMINAL_ENTRY, say(key::MENU_NEW_TERMINAL))
-                    .keys(START_TERMINAL_KEYS)
-                    .hidden(),
                 Entry::item("close-tab", say(key::MENU_CLOSE_TAB))
                     .keys(Shortcut::command('w'))
                     .hidden(),
@@ -636,6 +652,74 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
         window,
         help,
     ]
+}
+
+/// What starts the id of a File menu item that is one of the tree's commands: the folder menu
+/// entry it runs on the tree's selected files follows (`folder_command`).
+pub const FILE_ENTRY: &str = "file:";
+
+/// The menu bar's File menu: what a right click in the tree offers, for the person who has not
+/// found that the tree takes one. A context menu is out of sight until it is asked for, so its
+/// commands are in the menu bar too, where a person who is lost looks and where Help finds
+/// them by name. Its items act on the tree's selected files, and are off while the tree is out
+/// of sight or has nothing of theirs selected, as the Finder's are: Open in New Tab, Rename
+/// and Change Icon take one file, the rest any number. A new page or folder is made, and files
+/// are imported, in the folder a new session starts in. New session is the item ⌘N runs. It
+/// shows no other key: a key listed here would act on the tree from any view that passed it
+/// on. Open, Copy, Paste and a widget's and a session's commands are left out, which a press
+/// on the row, the Edit and View menus and the sessions list have.
+fn file_bar(state: &BarState) -> Menu {
+    let say = |key: Key| strings::text(state.language, key);
+    let tree = state.folder_shows && !state.sidebar_hidden;
+    let files = state.files;
+    let (any, one) = (tree && files.count > 0, tree && files.count == 1);
+    let item = |id: &str, words: Key, on: bool| filed(Entry::item(id, say(words)).enabled(on));
+    let icon = match files.icons.filter(|_| one) {
+        Some(choice) => filed(icons::entry(choice, state.language)),
+        None => item("icon", key::ICON_CHANGE, false),
+    };
+    let mut entries = vec![
+        item("new-page", key::MENU_NEW_PAGE, tree),
+        item("new-folder", key::MENU_NEW_FOLDER, tree),
+        Entry::item(START_TERMINAL_ENTRY, say(key::MENU_NEW_TERMINAL)).keys(START_TERMINAL_KEYS),
+        item("import", key::MENU_IMPORT, tree),
+        Entry::separator(),
+        item(
+            "open-new-tab",
+            key::MENU_OPEN_IN_NEW_TAB,
+            one && !files.folder,
+        ),
+        Entry::separator(),
+        item("rename", key::MENU_RENAME, one),
+        icon,
+        item("compress", key::MENU_COMPRESS, any),
+        item("duplicate", key::MENU_DUPLICATE, any),
+        Entry::separator(),
+    ];
+    if state.desktop.shares() {
+        entries.push(item("share", key::MENU_SHARE, any));
+    }
+    entries.extend([
+        item("reveal", state.desktop.reveal_words(), any),
+        Entry::separator(),
+        item("trash", key::MENU_MOVE_TO_TRASH, any),
+    ]);
+    Menu::new(say(key::MENU_FILE), entries)
+}
+
+/// `entry` as the File menu lists it: its id, and the ids of its submenu's entries, after
+/// `FILE_ENTRY`.
+fn filed(mut entry: Entry) -> Entry {
+    if !entry.id.is_empty() {
+        entry.id = format!("{FILE_ENTRY}{}", entry.id);
+    }
+    if let Some(menu) = &mut entry.submenu {
+        menu.entries = std::mem::take(&mut menu.entries)
+            .into_iter()
+            .map(filed)
+            .collect();
+    }
+    entry
 }
 
 /// `entry`, an item of web tabs (ADR-0028), hidden where there are none (`web::TABS`).
@@ -702,6 +786,9 @@ fn forget_phone_entry(
 
 /// The action for a menu bar or tray item id.
 pub fn bar_command(id: &str) -> Option<BarCommand> {
+    if let Some(entry) = id.strip_prefix(FILE_ENTRY) {
+        return folder_command(entry).map(BarCommand::File);
+    }
     if let Some(key) = id.strip_prefix(FORGET_PHONE_ID) {
         return crate::remote::devices::parse_key_hex(key).map(BarCommand::ForgetPhone);
     }
@@ -969,7 +1056,7 @@ pub fn background_menu(refusal: Option<&str>, clipboard: Clipboard, language: &s
 }
 
 /// The action of a folder menu entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FolderCommand {
     Widget(WidgetAction),
     Icon(crate::settings::icons::Change),
@@ -1762,8 +1849,138 @@ mod tests {
         web: None,
         locates: true,
         phones: &[],
+        files: NO_FILES,
+        desktop: Desktop::Mac,
         language: "en",
     };
+
+    /// A tree with nothing selected.
+    const NO_FILES: BarFiles = BarFiles {
+        count: 0,
+        folder: false,
+        icons: None,
+    };
+
+    /// The titles of the File menu's items that are on, in a bar of `state`.
+    fn file_items_on(state: BarState) -> Vec<String> {
+        menu_bar(state)[1]
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Item && entry.enabled)
+            .map(|entry| entry.title.clone())
+            .collect()
+    }
+
+    #[test]
+    fn the_file_menu_offers_the_trees_commands_for_what_is_selected() {
+        let selected = |count, folder| BarState {
+            files: BarFiles {
+                count,
+                folder,
+                ..NO_FILES
+            },
+            ..STATE
+        };
+        // With nothing selected, what makes a file or brings one in.
+        let making = ["New page", "New folder", "New session", "Import…"];
+        assert_eq!(file_items_on(STATE), making);
+        // One file takes every command; Change Icon waits for the icons it can be given.
+        let any = [
+            "Compress",
+            "Duplicate",
+            "Share…",
+            "Show in Finder",
+            "Move to Trash",
+        ];
+        let one: Vec<&str> = [&making[..], &["Open in New Tab", "Rename"], &any].concat();
+        assert_eq!(file_items_on(selected(1, false)), one);
+        // A folder shows in no tab of its own, and several files have no one name.
+        let folder: Vec<&str> = [&making[..], &["Rename"], &any].concat();
+        assert_eq!(file_items_on(selected(1, true)), folder);
+        assert_eq!(
+            file_items_on(selected(3, false)),
+            [&making[..], &any].concat()
+        );
+        // A selection that is out of sight is not acted on: New session alone stays.
+        for unseen in [
+            BarState {
+                sidebar_hidden: true,
+                ..selected(1, false)
+            },
+            BarState {
+                folder_shows: false,
+                ..selected(1, false)
+            },
+        ] {
+            assert_eq!(file_items_on(unseen), ["New session"]);
+        }
+        // Linux has no share sheet, and each desktop names its own file manager.
+        let linux = file_items_on(BarState {
+            desktop: Desktop::Linux,
+            ..selected(2, false)
+        });
+        assert_eq!(
+            linux[4..],
+            ["Compress", "Duplicate", "Show in Folder", "Move to Trash"]
+        );
+    }
+
+    #[test]
+    fn every_file_menu_item_runs_a_command_of_the_tree() {
+        let choice = crate::settings::icons::Choice::default();
+        let bar = menu_bar(BarState {
+            files: BarFiles {
+                count: 1,
+                folder: false,
+                icons: Some(&choice),
+            },
+            ..STATE
+        });
+        assert_eq!(bar[1].title, "File");
+        fn ids(menu: &Menu, said: &mut Vec<String>) {
+            for entry in &menu.entries {
+                match &entry.submenu {
+                    Some(submenu) => ids(submenu, said),
+                    None if entry.kind == Kind::Item => said.push(entry.id.clone()),
+                    None => {}
+                }
+            }
+        }
+        let mut said = Vec::new();
+        ids(&bar[1], &mut said);
+        assert_eq!(
+            said[..7],
+            [
+                "file:new-page",
+                "file:new-folder",
+                START_TERMINAL_ENTRY,
+                "file:import",
+                "file:open-new-tab",
+                "file:rename",
+                "file:icon:reset",
+            ]
+        );
+        assert_eq!(said.last().map(String::as_str), Some("file:trash"));
+        for id in said.iter().filter(|id| *id != START_TERMINAL_ENTRY) {
+            assert!(
+                matches!(bar_command(id), Some(BarCommand::File(_))),
+                "{id} runs nothing"
+            );
+        }
+        assert_eq!(
+            bar_command("file:rename"),
+            Some(BarCommand::File(FolderCommand::Rename))
+        );
+        assert!(matches!(
+            bar_command("file:icon:reset"),
+            Some(BarCommand::File(FolderCommand::Icon(_)))
+        ));
+        // Change Icon is an item that is off until one file with icons to choose is selected.
+        let none = menu_bar(STATE);
+        let icon = none[1].find("file:icon").expect("Change Icon");
+        assert!(!icon.enabled && icon.submenu.is_none());
+        assert_eq!(bar_command("file:nothing"), None);
+    }
 
     #[test]
     fn a_paired_phone_is_listed_to_forget_and_its_item_names_it_by_key() {
@@ -1813,7 +2030,7 @@ mod tests {
                 text_is_details,
                 ..STATE
             });
-            bar[2].find("source").expect("the entry").title.clone()
+            bar[3].find("source").expect("the entry").title.clone()
         };
         assert_eq!(named(Some(false), false), "Show Source");
         assert_eq!(named(Some(true), false), "Hide Source");
@@ -1823,7 +2040,7 @@ mod tests {
 
     #[test]
     fn a_web_tabs_items_are_on_only_where_they_can_act() {
-        let entry = |state: BarState, id: &str| menu_bar(state)[2].find(id).cloned().expect(id);
+        let entry = |state: BarState, id: &str| menu_bar(state)[3].find(id).cloned().expect(id);
         let elsewhere = STATE;
         let blank = BarState {
             web: Some(false),
@@ -1923,6 +2140,7 @@ mod tests {
             shown,
             [
                 "Northroom: About Northroom | Check for Updates… | - | Settings… | Change Folder… | Connect Device… | Connect Over SSH… | - | Services | - | Hide Northroom | Hide Others | Show All | - | Quit Northroom",
+                "File: New page | New folder | New session | Import… | - | Open in New Tab | - | Rename | Change Icon | Compress | Duplicate | - | Share… | Show in Finder | - | Move to Trash",
                 "Edit: Undo | Redo | - | Cut | Copy | Paste | Paste and Match Style | Delete | Select All | - | Speech",
                 view,
                 "Window: Minimize | Zoom | - | Bring All to Front",
@@ -1930,7 +2148,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            (bar[3].role, bar[4].role),
+            (bar[4].role, bar[5].role),
             (MenuRole::Window, MenuRole::Help)
         );
         assert_eq!(bar[0].entries[8].role, Role::Services);
@@ -2078,6 +2296,7 @@ mod tests {
                 "Hide Northroom h 1",
                 "Hide Others h 5",
                 "Quit Northroom q 1",
+                "New session n 1",
                 "Undo z 1",
                 "Redo z 9",
                 "Cut x 1",
@@ -2096,7 +2315,6 @@ mod tests {
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
                 "New Tab t 1",
-                "New session n 1",
                 "Close Tab w 1",
                 "Reopen Closed Tab t 9",
                 "Back [ 1",
@@ -2124,7 +2342,7 @@ mod tests {
     fn the_sidebar_item_follows_the_sidebar_and_the_update_item_its_status() {
         let bar = menu_bar(STATE);
         let sidebar = |bar: &[Menu]| {
-            bar[2]
+            bar[3]
                 .find("sidebar")
                 .map(|entry| (entry.title.clone(), entry.enabled))
                 .expect("entry")
@@ -2856,7 +3074,7 @@ mod tests {
             language: "en",
             ..STATE
         });
-        assert_eq!(bar[1].entries[0].title, english(key::MENU_UNDO));
+        assert_eq!(bar[2].entries[0].title, english(key::MENU_UNDO));
         let card = card_menu(&file("sky", None), Desktop::Mac, "en");
         assert_eq!(
             ["duplicate", "compress", "copy", "share", "reveal"].map(|id| card

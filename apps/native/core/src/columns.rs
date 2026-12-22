@@ -1672,6 +1672,12 @@ impl Columns {
         self.start_terminal_in(&location, language)
     }
 
+    /// Makes the tree's commands act in the folder a new session starts in (`worked_in`): a
+    /// command chosen in the menu bar's File menu has no clicked row to name its folder.
+    pub fn act_where_worked(&mut self) {
+        self.scope = Some(self.worked_in());
+    }
+
     /// The folder a new session starts in: the folder selected alone in the tree, else the
     /// folder the selected files share, else the drive's own.
     fn worked_in(&self) -> Location {
@@ -4572,6 +4578,37 @@ mod tests {
                 .expect("s"),
             Some(4)
         );
+    }
+
+    #[test]
+    fn a_command_of_the_menu_bar_acts_in_the_folder_a_new_session_starts_in() {
+        let (root, _metadata, mut columns) = columns();
+        // Nothing selected: the drive's own folder, whatever a right click named before.
+        toggle(&mut columns, "Films");
+        let clip = row_of(&mut columns, "cut.mp4");
+        columns.context_rows(Some(clip));
+        columns.press_row(Some(clip), Mode::Toggle).expect("none");
+        assert!(columns.selected_ids().is_empty());
+        columns.act_where_worked();
+        assert_eq!(columns.command_folder(), Location::ROOT);
+        // A folder selected alone: inside it.
+        press(&mut columns, "Films");
+        columns.act_where_worked();
+        columns.create_page("en").expect("page");
+        assert!(root.path().join("Films").join("Untitled.md").exists());
+        // The new page is selected there: what is made next is made beside it.
+        listed(&mut columns);
+        assert_eq!(chosen_titles(&columns), ["Untitled"]);
+        columns.act_where_worked();
+        columns.create_folder("en").expect("folder");
+        assert!(root.path().join("Films").join("New folder").is_dir());
+        // Files that share no folder: the drive's own.
+        let page = row_of(&mut columns, "Untitled");
+        columns.press_row(Some(page), Mode::Replace).expect("page");
+        let top = row_of(&mut columns, "AGENTS");
+        columns.press_row(Some(top), Mode::Toggle).expect("both");
+        columns.act_where_worked();
+        assert_eq!(columns.command_folder(), Location::ROOT);
     }
 
     #[test]

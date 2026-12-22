@@ -3,6 +3,9 @@
 //! in the text colour on the 8% overlay under the pointer and on the 12% one while pressed
 //! (the design rules' hover and press), in a square with a control's corners. The core lays the
 //! square out, `SIDE` wide wherever there is room for it.
+//!
+//! A row's other mark is drawn the same, in the same square (`draw_mark`): the arrow at the end
+//! of the row that starts a session, where a session's row has its X.
 
 use crate::core::inset;
 use crate::draw::rounded;
@@ -56,6 +59,18 @@ impl Shown {
 
 /// Draws the close mark in `square`, in window points, as `state` and `shown` say.
 pub fn draw(window: &mut Window, cx: &mut App, square: Bounds<Pixels>, state: State, shown: Shown) {
+    draw_mark(window, cx, Glyph::Close, square, state, shown);
+}
+
+/// Draws `glyph` in `square` as the close mark is drawn, as `state` and `shown` say.
+pub fn draw_mark(
+    window: &mut Window,
+    cx: &mut App,
+    glyph: Glyph,
+    square: Bounds<Pixels>,
+    state: State,
+    shown: Shown,
+) {
     let faded = |ink: gpui::Hsla| ink.alpha(ink.a * shown.opacity);
     let (ink, overlay) = match state {
         State::Resting => (color(Token::MutedForeground), None),
@@ -67,11 +82,5 @@ pub fn draw(window: &mut Window, cx: &mut App, square: Bounds<Pixels>, state: St
         rounded(window, square, ground, CONTROL_RADIUS * shown.scale);
     }
     let around = (f32::from(square.size.width) - CROSS * shown.scale) / 2.0;
-    icons::draw(
-        window,
-        cx,
-        Glyph::Close,
-        inset(square, around, around),
-        faded(ink),
-    );
+    icons::draw(window, cx, glyph, inset(square, around, around), faded(ink));
 }
