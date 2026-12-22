@@ -48,10 +48,6 @@ pub(super) fn read_entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
 }
 
 impl Widget {
-    pub fn title(&self) -> std::borrow::Cow<'_, str> {
-        self.path.file_stem().unwrap_or_default().to_string_lossy()
-    }
-
     fn resolve(workspace: &mut Workspace, id: &str) -> Option<Self> {
         let path = workspace.path_of(id).ok()?;
         if !is_html(&path) || !std::fs::symlink_metadata(&path).ok()?.is_file() {

@@ -27,10 +27,11 @@ they can't check are in ADR-0010.
 
 ## Widgets
 
-Right-click a local HTML file or its tab and choose **Pin as Widget**. See the
+Right-click a local HTML file or its tab and choose **Pin as Widget**. Each page owns
+its entire area between dividers. Right-click the widget for its commands. See the
 [widget guide](../../docs/widgets.md) for controls and an example. After a build,
-`scripts/widgets-check.sh` checks three simultaneous live pages, their layout and their
-state after hiding and showing them. It uses a temporary drive, Python 3 and FFmpeg.
+`scripts/widgets-check.sh` checks three simultaneous live pages, including a page with its
+own header, and their state after hiding and showing them. It uses a temporary drive, Python 3 and FFmpeg.
 
 ## Session checks
 

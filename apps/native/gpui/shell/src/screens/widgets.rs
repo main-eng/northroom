@@ -9,18 +9,15 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Point, Render, Styled, Window, canvas, div,
 };
-use kit::controls::{Frame, Rect, close};
-use kit::core::{frame, inset};
-use kit::draw::{fill, rounded};
-use kit::icons::{self, Glyph};
+use kit::controls::{Frame, Rect};
+use kit::draw::fill;
 use kit::nr::{
-    NrWindowLayout, divide_widgets, move_widget, open_widget, remove_widget, resize_widgets,
-    space_widgets, widget_words,
+    NrMenu, NrWindowLayout, divide_widgets, menu_widget, move_widget, resize_widgets, space_widgets,
 };
-use kit::theme::{CONTROL_RADIUS, Face, Token, color, mixed};
+use kit::theme::{Token, color, mixed};
 use northroom_core::columns::{Resize, Widget};
-use northroom_core::strings::key;
 use northroom_core::window::widgets::{self, DockSize, Panel, Side};
+use std::rc::Rc;
 
 /// Only Northroom's fixed token names and sRGB numbers enter this script. A live page can
 /// opt into the skin, or keep all of its own colours. Nothing is written to its file.
@@ -50,18 +47,16 @@ struct Pin {
 enum Part {
     Edge,
     Split(usize),
-    Header(usize),
-    Open(usize),
-    Close(usize),
+    Page(usize),
 }
 
 impl Part {
-    fn cursor(self) -> CursorStyle {
+    fn cursor(self, window: &Window) -> Option<CursorStyle> {
         match self {
-            Self::Edge => CursorStyle::ResizeLeftRight,
-            Self::Split(_) => CursorStyle::ResizeUpDown,
-            Self::Header(_) => CursorStyle::OpenHand,
-            Self::Open(_) | Self::Close(_) => CursorStyle::PointingHand,
+            Self::Edge => Some(CursorStyle::ResizeLeftRight),
+            Self::Split(_) => Some(CursorStyle::ResizeUpDown),
+            Self::Page(_) if window.modifiers().alt => Some(CursorStyle::OpenHand),
+            Self::Page(_) => None,
         }
     }
 }
@@ -140,19 +135,20 @@ impl Widgets {
     fn hitboxes(&self, window: &mut Window) -> Vec<(Part, Hitbox)> {
         let mut hits = Vec::new();
         let mut add = |part, rect: Rect| {
-            hits.push((
-                part,
-                window.insert_hitbox(rect.bounds(), HitboxBehavior::BlockMouse),
-            ));
+            // Page hitboxes only observe. Controls, text selection and scrolls still
+            // belong to the live page right up to the resize handles.
+            let behavior = match part {
+                Part::Page(_) => HitboxBehavior::Normal,
+                _ => HitboxBehavior::BlockMouse,
+            };
+            hits.push((part, window.insert_hitbox(rect.bounds(), behavior)));
         };
         for (i, panel) in self.panels.iter().enumerate() {
-            add(Part::Header(i), panel.header);
-            add(Part::Open(i), panel.open);
-            add(Part::Close(i), panel.close);
-            if i > 0 {
+            add(Part::Page(i), panel.page);
+            if let Some(line) = panel.divider {
                 add(
                     Part::Split(i),
-                    Rect::new(self.stack.x, panel.header.y - 3.0, self.stack.width, 7.0),
+                    Rect::new(self.stack.x, line.y - 3.0, self.stack.width, 7.0),
                 );
             }
         }
@@ -168,24 +164,47 @@ impl Widgets {
             return;
         }
         self.pointed = part;
-        let tip = part.and_then(|part| {
-            let (rect, words) = match part {
-                Part::Open(i) => (self.panels.get(i)?.open, key::MENU_OPEN_IN_NEW_TAB),
-                Part::Close(i) => (self.panels.get(i)?.close, key::MENU_REMOVE_WIDGET),
-                Part::Header(i) => (self.panels.get(i)?.header, key::WIDGET_DRAG),
-                _ => return None,
-            };
-            Some((rect.bounds(), widget_words(words)))
-        });
-        cx.emit(Ask::Tooltip(tip));
         cx.notify();
     }
 
+    fn menu(&self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(pin) = self.pins.get(index) else {
+            return;
+        };
+        let file = pin.file.id.clone();
+        cx.emit(Ask::Menu {
+            which: NrMenu::Widget,
+            again: Rc::new(move |_| menu_widget(&file)),
+            at,
+            below: false,
+        });
+    }
+
     fn press(&mut self, part: Part, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let left = event.button == MouseButton::Left;
+        let context = event.button == MouseButton::Right || (left && event.modifiers.control);
+        if let Part::Page(i) = part {
+            if context && !event.modifiers.alt {
+                self.menu(i, event.position, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !event.modifiers.alt || context {
+                return;
+            }
+        }
+        if !left {
+            return;
+        }
+        cx.stop_propagation();
+        self.start_drag(part, event, cx);
+    }
+
+    fn start_drag(&mut self, part: Part, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.hover(None, cx);
         self.cancel();
         // A file can have gone away since the hitboxes were drawn.
-        if let Part::Open(i) | Part::Close(i) | Part::Header(i) | Part::Split(i) = part
+        if let Part::Page(i) | Part::Split(i) = part
             && (i >= self.pins.len() || i >= self.panels.len())
         {
             return;
@@ -196,7 +215,6 @@ impl Widgets {
                 divide_widgets(&vec![1.0; self.pins.len()]);
                 cx.emit(Ask::Changed);
             }
-            (2.., Part::Close(_) | Part::Open(_)) => {}
             _ => {
                 self.held = Some(Press {
                     part,
@@ -223,9 +241,9 @@ impl Widgets {
                 resize_widgets(size.in_room(self.room.width), resize);
             }
             Part::Split(i) => {
-                self.dividing = widgets::divided(&press.before, i, press.before[i].header.y + dy);
+                self.dividing = widgets::divided(&press.before, i, press.before[i].top() + dy);
             }
-            Part::Header(i) => {
+            Part::Page(i) => {
                 self.target = (dx.abs().max(dy.abs()) >= 4.0)
                     .then(|| {
                         widgets::drop_at(
@@ -240,20 +258,17 @@ impl Widgets {
                     })
                     .flatten();
             }
-            Part::Open(_) | Part::Close(_) => {}
         }
         cx.notify();
     }
 
-    fn release(&mut self, at: Point<Pixels>, over: Option<Part>, cx: &mut Context<Self>) {
+    fn release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.drag(at, Resize::Release, cx);
         let Some(press) = self.held.take() else {
             return;
         };
         match press.part {
-            Part::Open(i) if over == Some(press.part) => open_widget(&self.pins[i].file.id),
-            Part::Close(i) if over == Some(press.part) => remove_widget(&self.pins[i].file.id),
-            Part::Header(i) => {
+            Part::Page(i) => {
                 if let Some((to, side)) = self.target.take() {
                     move_widget(&self.pins[i].file.id, to, side);
                 }
@@ -263,7 +278,7 @@ impl Widgets {
                     divide_widgets(&weights);
                 }
             }
-            Part::Open(_) | Part::Close(_) | Part::Edge => {}
+            Part::Edge => {}
         }
         cx.emit(Ask::Changed);
         cx.notify();
@@ -360,42 +375,41 @@ fn hovered(hits: &[(Part, Hitbox)], window: &Window) -> Option<Part> {
 
 fn listen(entity: Entity<Widgets>, hits: Vec<(Part, Hitbox)>, window: &mut Window) {
     for (part, hit) in &hits {
-        window.set_cursor_style(part.cursor(), hit);
+        if let Some(style) = part.cursor(window) {
+            window.set_cursor_style(style, hit);
+        }
     }
     let down = entity.clone();
     let parts = hits.clone();
     on_bubble(window, move |event: &MouseDownEvent, window, cx| {
-        if event.button == MouseButton::Left
-            && let Some(part) = hovered(&parts, window)
-        {
+        if let Some(part) = hovered(&parts, window) {
             down.update(cx, |widgets, cx| widgets.press(part, event, cx));
-            cx.stop_propagation();
         }
     });
     let moving = entity.clone();
-    let parts = hits.clone();
     on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
-        let over = hovered(&parts, window);
+        let over = hovered(&hits, window).filter(|part| !matches!(part, Part::Page(_)));
         moving.update(cx, |widgets, cx| {
             widgets.pointer_moved(event, over, cx);
         });
     });
-    on_bubble(window, move |event: &MouseUpEvent, window, cx| {
+    on_bubble(window, move |event: &MouseUpEvent, _, cx| {
         if event.button == MouseButton::Left && entity.read(cx).held.is_some() {
-            let over = hovered(&hits, window);
-            entity.update(cx, |widgets, cx| widgets.release(event.position, over, cx));
+            entity.update(cx, |widgets, cx| widgets.release(event.position, cx));
             cx.stop_propagation();
         }
     });
 }
 
 impl Widgets {
-    fn paint(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint(&self, window: &mut Window) {
         let edge = self.edge_x() - if self.side == Side::Left { 1.0 } else { 0.0 };
         let line = Rect::new(edge, self.stack.y, 1.0, self.stack.height);
         fill(window, line.bounds(), self.rule(Part::Edge));
         for (i, panel) in self.panels.iter().enumerate() {
-            self.paint_header(i, panel, window, cx);
+            if let Some(line) = panel.divider {
+                fill(window, line.bounds(), self.rule(Part::Split(i)));
+            }
         }
         if let Some((to, side)) = self.target {
             self.paint_drop(to, side, window);
@@ -408,55 +422,6 @@ impl Widgets {
         } else {
             color(Token::Border)
         }
-    }
-
-    fn paint_header(&self, i: usize, panel: &Panel, window: &mut Window, cx: &mut App) {
-        let header = panel.header.bounds();
-        kit::materials::lay(window, northroom_core::skin::Surface::Sidebar, header);
-        fill(window, header, color(Token::Sidebar));
-        if i > 0 {
-            let split = Rect {
-                height: 1.0,
-                ..panel.header
-            };
-            fill(window, split.bounds(), self.rule(Part::Split(i)));
-        }
-        let x = panel.header.x as f32;
-        let y = panel.header.y as f32;
-        let grip = frame(x + 7.0, y + 9.0, 14.0, 14.0);
-        let ink = color(Token::MutedForeground);
-        icons::draw(window, cx, Glyph::DotsSixVertical, grip, ink);
-        let title = self.pins[i].file.title();
-        kit::text::draw_line(
-            window,
-            cx,
-            &title,
-            Face::sans(13.0, 500.0),
-            color(Token::Foreground),
-            x + 26.0,
-            y,
-            panel.header.height as f32,
-            (panel.open.x as f32 - x - 32.0).max(0.0),
-            None,
-        );
-        let open = panel.open.bounds();
-        if self.pointed == Some(Part::Open(i)) {
-            rounded(window, open, mixed(Token::Foreground, 0.08), CONTROL_RADIUS);
-        }
-        icons::draw(
-            window,
-            cx,
-            Glyph::ArrowSquareOut,
-            inset(open, 4.5, 4.5),
-            ink,
-        );
-        close::draw(
-            window,
-            cx,
-            panel.close.bounds(),
-            close::State::of(self.pointed == Some(Part::Close(i))),
-            close::Shown::REST,
-        );
     }
 
     fn paint_side(&self, side: Side, window: &mut Window) {
@@ -483,7 +448,7 @@ impl Widgets {
         if side != self.side {
             self.paint_side(side, window);
         } else if let Some(Press {
-            part: Part::Header(from),
+            part: Part::Page(from),
             ..
         }) = &self.held
         {
@@ -491,7 +456,7 @@ impl Widgets {
             let y = if to > *from {
                 target.page.max_y() - 3.0
             } else {
-                target.header.y
+                target.top()
             };
             let line = Rect::new(self.stack.x, y, self.stack.width, 3.0);
             fill(window, line.bounds(), color(Token::Foreground));
@@ -513,7 +478,7 @@ impl Render for Widgets {
                 canvas(
                     move |_, window, cx| placing.read(cx).hitboxes(window),
                     move |_, hits, window, cx| {
-                        painting.update(cx, |widgets, cx| widgets.paint(window, cx));
+                        painting.read(cx).paint(window);
                         listen(painting, hits, window);
                     },
                 )

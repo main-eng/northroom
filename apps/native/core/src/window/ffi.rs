@@ -4,7 +4,7 @@
 //! call here that returns the same kind.
 
 use crate::board::Frame;
-use crate::columns::{Resize, Widget, WidgetAction};
+use crate::columns::{Resize, Widget};
 use crate::ffi::{
     file_kind, text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText,
 };
@@ -99,19 +99,6 @@ pub fn divide_widgets(weights: &[f64]) {
 
 pub fn move_widget(id: &str, to: usize, side: Side) {
     with_columns(|columns| columns.move_widget(id, to, side));
-}
-
-pub fn remove_widget(id: &str) {
-    with_columns(|columns| columns.change_widget(id, WidgetAction::Remove));
-}
-
-pub fn widget_words(key: crate::strings::Key) -> String {
-    crate::strings::text(crate::ffi::interface_language(), key).to_owned()
-}
-
-pub fn open_widget(id: &str) {
-    with_columns(|columns| columns.show_in_tab(id));
-    watch_open_columns();
 }
 
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another

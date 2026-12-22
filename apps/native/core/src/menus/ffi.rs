@@ -227,6 +227,8 @@ pub enum NrMenu {
     StartSession,
     /// The menu of the title bar's space switcher (`menu_spaces`).
     Spaces,
+    /// A pinned page's menu (`menu_widget`).
+    Widget,
 }
 
 fn bar_state<'a>(
@@ -998,6 +1000,16 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             Effect::Page
         }),
         NrMenu::Tab => run_tab(&id),
+        NrMenu::Widget => {
+            if with_columns(|columns| menus::widgets::choose(columns, &id))
+                .flatten()
+                .is_some()
+            {
+                changed(None)
+            } else {
+                Effect::Nothing
+            }
+        }
         NrMenu::File | NrMenu::Background => {
             let menu = FOLDER_MENU.relock().take();
             let effect = match (&menu, menus::folder_command(&id)) {
@@ -1010,6 +1022,12 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
         }
     };
     hand_over(effect)
+}
+
+/// The commands available on this pin in the current space.
+pub fn menu_widget(file: &str) -> menus::Menu {
+    with_columns(|columns| menus::widgets::menu(columns, file, language()))
+        .unwrap_or_else(|| menus::Menu::new("", vec![]))
 }
 
 // MARK: A tab's menu

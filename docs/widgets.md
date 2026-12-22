@@ -13,14 +13,17 @@ a list of tasks, a chart or any other local HTML page that works in Northroom.
 Each space has its own stack of up to four widgets. Northroom remembers the layout when
 you reopen your drive. Removing a widget leaves its file and any open tabs alone.
 
-| To do this                 | Use this control                                                                                                            |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Change the order           | Drag a header over another widget. The line shows where it will land.                                                       |
-| Move the stack             | Drag a header across the open file to the opposite edge. Release over the highlight.                                        |
-| Resize                     | Drag the edge beside the open file or the line between widgets. Double-click to restore the default width or equal heights. |
-| Hide or show the stack     | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**.                                         |
-| Open the file in a new tab | Click the arrow in the header.                                                                                              |
-| Remove a widget            | Click **×** in the header or choose **Remove Widget** on the file or its tab.                                               |
+## Arrange widgets
+
+Right-click a widget to open its file in a tab, move it, or remove it. Hold Option
+(Alt on a PC) when you right-click to use the page’s own menu.
+
+| To do this             | Use this control                                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Change the order       | Choose **Move Up** or **Move Down**, or hold Option and drag over another widget.                                           |
+| Move the stack         | Choose **Move Widgets Left** or **Move Widgets Right**, or hold Option and drag to the opposite edge.                       |
+| Resize                 | Drag the edge beside the open file or the line between widgets. Double-click to restore the default width or equal heights. |
+| Hide or show the stack | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**.                                         |
 
 ## Make a page work in a small space
 
@@ -29,8 +32,8 @@ and database changes as its tab. Its network access stays closed. A website in a
 tab cannot be pinned.
 
 The default stack is 320 points wide. Let the page reflow down to 223 points across
-and 100 points high. Put the most important information and controls first. The header
-already says the file's name.
+and 131 points high. Northroom adds no header or filename. If your widget needs a
+title, put it in the HTML. A heading, image or control can be the first thing on the page.
 
 Only a pinned view gets `data-nr-widget` on its root element. To follow the active
 [skin](skins.md), use the colour names with a `--nr-` prefix. The colours update

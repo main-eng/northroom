@@ -5,15 +5,13 @@ use super::OPENED_FEWEST;
 use crate::geometry::Rect;
 use serde::{Deserialize, Serialize};
 
-/// Even at the window's minimum height every web view has room for its header and content.
+/// Keep every page usable even at the window's minimum height.
 pub const LIMIT: usize = 4;
 pub const WIDTH: f64 = 320.0;
 pub(super) const MIN_WIDTH: f64 = 224.0;
 const MAX_WIDTH: f64 = 520.0;
 const MIN_HEIGHT: f64 = 132.0;
-const HEADER: f64 = 32.0;
 const EDGE: f64 = 1.0;
-const BUTTON: f64 = 22.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,35 +55,23 @@ impl DockSize {
     }
 }
 
-/// Window coordinates. The header and the live page never overlap, even while dragging.
+/// Only the line between neighbours sits above a page. The first page uses its whole slot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
-    pub header: Rect,
     pub page: Rect,
-    pub close: Rect,
-    pub open: Rect,
+    pub divider: Option<Rect>,
 }
 
 impl Panel {
-    fn new(stack: Rect, side: Side, top: f64, bottom: f64) -> Self {
-        let x = stack.x + if side == Side::Right { EDGE } else { 0.0 };
-        let width = (stack.width - EDGE).max(0.0);
-        let header = Rect::new(x, top, width, HEADER.min(bottom - top));
-        let page = Rect::new(x, header.max_y(), width, (bottom - header.max_y()).max(0.0));
-        let button_y = header.mid_y() - BUTTON / 2.0;
-        let close = Rect::new(header.max_x() - BUTTON - 5.0, button_y, BUTTON, BUTTON);
-        let open = Rect::new(close.x - BUTTON - 2.0, button_y, BUTTON, BUTTON);
-        Self {
-            header,
-            page,
-            close,
-            open,
-        }
+    pub fn top(&self) -> f64 {
+        self.divider.unwrap_or(self.page).y
     }
 }
 
 /// Share only the height beyond each page's minimum. A page keeps its share when moved.
 pub fn panels(stack: Rect, side: Side, weights: &[f64]) -> Vec<Panel> {
+    let x = stack.x + if side == Side::Right { EDGE } else { 0.0 };
+    let width = (stack.width - EDGE).max(0.0);
     let count = weights.len() as f64;
     let least = MIN_HEIGHT.min(stack.height / count.max(1.0));
     let extra = (stack.height - count * least).max(0.0);
@@ -108,9 +94,11 @@ pub fn panels(stack: Rect, side: Side, weights: &[f64]) -> Vec<Panel> {
             } else {
                 stack.y + (least * n + extra * share).round()
             };
-            let panel = Panel::new(stack, side, top, bottom);
+            let divider = (index > 0).then(|| Rect::new(x, top, width, EDGE.min(bottom - top)));
+            let y = divider.map_or(top, |line| line.max_y());
+            let page = Rect::new(x, y, width, bottom - y);
             top = bottom;
-            panel
+            Panel { page, divider }
         })
         .collect()
 }
@@ -144,7 +132,7 @@ pub fn drop_at(
 /// change. Their weights and those of the other pages use the same unit.
 pub fn divided(panels: &[Panel], lower: usize, y: f64) -> Option<Vec<f64>> {
     let upper = lower.checked_sub(1)?;
-    let top = panels.get(upper)?.header.y + MIN_HEIGHT;
+    let top = panels.get(upper)?.top() + MIN_HEIGHT;
     let bottom = panels.get(lower)?.page.max_y() - MIN_HEIGHT;
     if bottom <= top || !y.is_finite() {
         return None;
@@ -152,7 +140,7 @@ pub fn divided(panels: &[Panel], lower: usize, y: f64) -> Option<Vec<f64>> {
     let line = y.round().clamp(top, bottom);
     let mut weights: Vec<_> = panels
         .iter()
-        .map(|panel| (panel.page.max_y() - panel.header.y - MIN_HEIGHT).max(0.0))
+        .map(|panel| (panel.page.max_y() - panel.top() - MIN_HEIGHT).max(0.0))
         .collect();
     weights[upper] = line - top;
     weights[lower] = bottom - line;
@@ -162,6 +150,17 @@ pub fn divided(panels: &[Panel], lower: usize, y: f64) -> Option<Vec<f64>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_dividers_take_space_away_from_the_pages() {
+        let stack = Rect::new(960.0, 42.0, WIDTH, 758.0);
+        let one = panels(stack, Side::Left, &[1.0]);
+        assert_eq!(one[0].page, Rect::new(960.0, 42.0, 319.0, 758.0));
+
+        let two = panels(stack, Side::Right, &[1.0; 2]);
+        assert_eq!(two[0].page, Rect::new(961.0, 42.0, 319.0, 379.0));
+        assert_eq!(two[1].page, Rect::new(961.0, 422.0, 319.0, 378.0));
+    }
 
     #[test]
     fn a_widget_can_move_within_the_stack_or_to_the_other_edge_but_not_outside() {
@@ -181,16 +180,15 @@ mod tests {
     fn dragging_only_changes_the_two_neighbors_and_keeps_both_usable() {
         let stack = Rect::new(960.0, 42.0, WIDTH, 758.0);
         let equal = panels(stack, Side::Right, &[1.0; 3]);
-        assert_eq!(equal[0].page.x, 961.0);
-        assert_eq!(equal[0].page.y, 74.0);
         let split = divided(&equal, 1, 366.0).unwrap();
         let moved = panels(stack, Side::Right, &split);
         assert_eq!(moved[0].page.max_y(), 366.0);
-        assert_eq!(moved[1].header.y, 366.0);
+        assert_eq!(moved[1].top(), 366.0);
+        assert_eq!(moved[1].page.y, 367.0);
         assert_eq!(moved[2], equal[2]);
         let bottom = divided(&moved, 2, 5000.0).unwrap();
         let clamped = panels(stack, Side::Right, &bottom);
-        assert_eq!(clamped[2].page.height, 100.0);
+        assert_eq!(clamped[2].page.height, MIN_HEIGHT - EDGE);
         assert_eq!(clamped[2].page.max_y(), 800.0);
         assert!(divided(&equal, 0, 200.0).is_none());
         assert!(divided(&equal, 3, 200.0).is_none());
