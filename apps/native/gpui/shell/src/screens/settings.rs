@@ -119,6 +119,8 @@ pub struct Settings {
     placed_offset: f64,
     /// The themes' tiles, kept while the page shows something else.
     skins: Option<Entity<Skins>>,
+    /// The action that keeps a theme of theirs, once the page has shown them.
+    keeps: Option<String>,
     /// How far the themes had scrolled when the page last left them.
     themes_scrolled: f64,
     /// The open colour picker.
@@ -139,6 +141,7 @@ impl Settings {
             scroller: Scroller::default(),
             placed_offset: 0.0,
             skins: None,
+            keeps: None,
             themes_scrolled: 0.0,
             picker: None,
             picker_events: Vec::new(),
@@ -221,6 +224,22 @@ impl Settings {
             skins::Picked::Share(id, at) => share_skin(id, *at, window),
             skins::Picked::Reveal(from, to) => self.reveal_tiles(*from, *to, cx),
         }
+    }
+
+    /// The screen is going, and the themes' field with it, which so never loses the keys: a
+    /// theme tried on stays, as it does when the keys go elsewhere. It is on already, so
+    /// keeping it changes nothing drawn.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        let tried = self
+            .skins
+            .as_ref()
+            .and_then(|skins| skins.update(cx, |skins, _| skins.tried()));
+        let (Some(id), Some(keep)) = (tried, &self.keeps) else {
+            return;
+        };
+        let (named, value) = (c(keep), c(&id));
+        // SAFETY: NUL-terminated strings.
+        unsafe { nr_settings_act(named.as_ptr(), value.as_ptr()) };
     }
 
     /// The themes' tiles as the page has them now, if it shows them.
@@ -377,6 +396,7 @@ impl Settings {
                     words,
                 };
                 let skins = self.themes(themes, window, cx);
+                self.keeps = Some(action.clone());
                 self.events.push(cx.subscribe_in(
                     &skins,
                     window,

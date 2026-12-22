@@ -339,6 +339,42 @@ fn arrows_try_themes_on_return_keeps_one_and_escape_goes_back(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_theme_tried_on_is_kept_though_typing_hides_it_or_its_screen_goes(cx: &mut TestAppContext) {
+    let mut shown = shown(cx);
+    let tried = |shown: &mut Shown| {
+        let view = shown.view.clone();
+        shown
+            .cx
+            .update(|_, cx| view.update(cx, |skins, _| skins.tried()))
+    };
+    assert_eq!(tried(&mut shown), None, "nothing tried on");
+    // Cozy 0 is tried on, then what is typed finds only Fantasy: Return keeps Cozy 0 still.
+    shown.keys("right");
+    assert_eq!(shown.heard(), ["reveal 0 264", "try cozy-0"]);
+    shown.put_on(4, vec![4, 0, 9]);
+    shown.typing("fan");
+    shown.heard();
+    assert!(shown.names().iter().all(|name| name.starts_with("Fantasy")));
+    shown.keys("enter");
+    assert_eq!(shown.heard(), ["keep cozy-0"]);
+    shown.keys("escape");
+    assert_eq!(
+        shown.read(|skins| skins.query.clone()),
+        "",
+        "kept: the words go"
+    );
+
+    // The screen that goes while a theme is tried on is told which, once, to keep it.
+    shown.keys("down");
+    assert_eq!(shown.heard().last().map(String::as_str), Some("try cozy-1"));
+    shown.put_on(5, vec![5, 4, 0, 9]);
+    assert_eq!(tried(&mut shown).as_deref(), Some("cozy-1"));
+    assert_eq!(tried(&mut shown), None, "once");
+    shown.keys("escape");
+    assert!(shown.heard().is_empty(), "kept: nothing to go back to");
+}
+
+#[gpui::test]
 fn yours_keeps_its_order_while_themes_are_tried_on_in_it(cx: &mut TestAppContext) {
     let mut shown = shown(cx);
     let yours = shown.centre(Target::Chip(0));

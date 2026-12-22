@@ -511,6 +511,21 @@ impl Skins {
         self.shown.iter().position(|index| *index == selected)
     }
 
+    /// The theme in use, shown or not.
+    fn id_in_use(&self) -> Option<String> {
+        Some(self.tiles.get(self.selected?)?.id.clone())
+    }
+
+    /// The theme tried on and not kept, when there is one, for a screen that goes while it
+    /// is on: the field never loses the keys then, so nothing else keeps it. The trying ends.
+    pub fn tried(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.trying) {
+            self.id_in_use()
+        } else {
+            None
+        }
+    }
+
     fn search(&mut self, typed: &str, cx: &mut Context<Self>) {
         if typed == self.query {
             return;
@@ -565,17 +580,17 @@ impl Skins {
         }
     }
 
-    /// Return, or the keys going elsewhere: the theme tried on stays, or with none tried,
-    /// the first the search found is put on.
+    /// Return, or the keys going elsewhere: the theme tried on stays, though what was typed
+    /// since no longer finds it, or with none tried, the first the search found is put on.
     fn keep(&mut self, cx: &mut Context<Self>) {
-        let slot = if std::mem::take(&mut self.trying) {
-            self.slot_in_use()
+        let id = if std::mem::take(&mut self.trying) {
+            self.id_in_use()
         } else if self.query.is_empty() {
             None
         } else {
-            Some(0)
+            self.id_shown(0)
         };
-        if let Some(id) = slot.and_then(|slot| self.id_shown(slot)) {
+        if let Some(id) = id {
             cx.emit(Picked::Skin(id));
         }
     }

@@ -281,7 +281,11 @@ impl Workspace {
     fn sync_settings(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
         match (shown, self.settings.is_some()) {
             (true, false) => self.settings = Some(self.made(Settings::new, window, cx)),
-            (false, true) => self.settings = None,
+            (false, true) => {
+                if let Some(settings) = self.settings.take() {
+                    settings.update(cx, |settings, cx| settings.leave(cx));
+                }
+            }
             _ => {}
         }
         if let Some(settings) = &self.settings {
