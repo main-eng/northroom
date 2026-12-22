@@ -623,6 +623,11 @@ pub mod drawn {
         pressed: Cell<Option<Button>>,
         /// Where the page was last drawn, in window points.
         frame: Cell<Bounds<Pixels>>,
+        /// Whether the snapshot kept now was drawn, and so has a place in the window's atlas.
+        painted: Cell<bool>,
+        /// Snapshots drawn and since replaced, whose atlas slots the next paint frees: a
+        /// pinned page is in sight for as long as the window is, and nothing else frees them.
+        retired: RefCell<Vec<Arc<RenderImage>>>,
     }
 
     /// A live page shown in a view, with snapshots kept current while the view lives.
@@ -655,6 +660,8 @@ pub mod drawn {
                 busy_until: Cell::new(kit::motion::now() + BUSY_SECONDS),
                 pressed: Cell::new(None),
                 frame: Cell::new(Bounds::default()),
+                painted: Cell::new(false),
+                retired: RefCell::default(),
             });
             let kept = shown.clone();
             let drawing = cx.spawn(async move |view: WeakEntity<T>, cx: &mut AsyncApp| {
@@ -677,8 +684,12 @@ pub mod drawn {
                 f32::from(frame.size.width).round() as u32,
                 f32::from(frame.size.height).round() as u32,
             );
+            for image in self.shown.retired.take() {
+                let _ = window.drop_image(image);
+            }
             if let Some(image) = self.shown.image.borrow().clone() {
                 let _ = window.paint_image(frame, frame, Default::default(), image, 0, false);
+                self.shown.painted.set(true);
             }
         }
     }
@@ -690,7 +701,7 @@ pub mod drawn {
                 && let Ok(picture) = shown.page.picture().await
                 && let Some(image) = image(picture)
             {
-                *shown.image.borrow_mut() = Some(image);
+                shown.keep(image);
                 shown.ready.set(true);
                 if view.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
@@ -706,6 +717,17 @@ pub mod drawn {
     }
 
     impl Shown {
+        /// Keeps `image` as the snapshot to draw. The one it takes over from, when that was
+        /// drawn, gives its place in the atlas back at the next paint.
+        fn keep(&self, image: Arc<RenderImage>) {
+            let replaced = self.image.borrow_mut().replace(image);
+            if let Some(replaced) = replaced
+                && self.painted.replace(false)
+            {
+                self.retired.borrow_mut().push(replaced);
+            }
+        }
+
         /// Time until the next snapshot, short while the person interacts with the page.
         fn picture_interval(&self) -> Duration {
             if kit::motion::now() < self.busy_until.get() {
