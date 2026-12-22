@@ -378,7 +378,7 @@ fn listen_to_wheels(window: &mut Window, controls: &gpui::Entity<Controls>, hitb
     let entity = controls.clone();
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble
-            && hitbox.is_hovered(window)
+            && hitbox.should_handle_scroll(window)
             && entity.update(cx, |controls, cx| controls.wheeled(event, cx))
         {
             cx.stop_propagation();

@@ -483,8 +483,10 @@ impl Sessions {
             }
         });
         let (list, over) = (cx.entity(), hitbox.clone());
+        // A scroll is the list's under the pointer though the keys were used last: GPUI calls
+        // nothing hovered then.
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && over.is_hovered(window) {
+            if phase == DispatchPhase::Bubble && over.should_handle_scroll(window) {
                 list.update(cx, |list, cx| list.scroll(event, cx));
             }
         });

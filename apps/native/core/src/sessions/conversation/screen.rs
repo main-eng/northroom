@@ -11,7 +11,7 @@
 //! and what it reports of the session (`terminal::activity`) draws the window again, which
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
-use super::commands::{self, Listed, Lists, Offers};
+use super::commands::{self, Listed, Lists, Offers, Place};
 use super::export;
 use super::find;
 use super::footer;
@@ -96,15 +96,23 @@ pub(super) struct Showing<'a> {
     pub offset: f64,
 }
 
-/// The list over a conversation's message box, as it shows now: its marks, from the column's
-/// left edge and the view's top, the rows in view, the first of them and the one lit, and
-/// whether it is the choices the agent gives with something it asks.
+/// The list over a conversation's message box, as it shows now: its marks and its rows', from
+/// the column's left edge and the view's top; where it is, where its rows show and how tall
+/// they all are; the rows in view, the first of them, the one lit and how far they are
+/// scrolled; whether it is the choices the agent gives with something it asks, and whether
+/// that is asked anew, so it is listed from its first choice.
 pub(super) struct Menu {
     pub lent: Lent,
+    pub row_lent: Lent,
+    pub frame: crate::board::Frame,
+    pub view: crate::board::Frame,
+    pub length: f64,
     pub rows: Vec<crate::board::Frame>,
     pub first: usize,
     pub lit: usize,
+    pub scrolled: f64,
     pub asked: bool,
+    pub anew: bool,
 }
 
 /// One conversation on screen, in place of the terminal its session runs in.
@@ -715,8 +723,8 @@ impl OnScreen {
         }
     }
 
-    /// The list over a message box whose top is `bottom` under the view's, row `lit` lit and
-    /// the list scrolled from `first` (`commands::lay_out`): what `typed` in the box could be
+    /// The list over a message box whose top is `bottom` under the view's, lit and scrolled
+    /// as `place` has it (`commands::lay_out`): what `typed` in the box could be
     /// of what the agent takes by name or the files it could name, as it `offers`; else the
     /// choices the agent gives with what it asks. While the agent asks something, a command or
     /// a file's name being typed is listed in place of the answers, and they are back once
@@ -725,7 +733,7 @@ impl OnScreen {
     pub fn menu(
         &mut self,
         (typed, offers): (&str, Offers),
-        (lit, first): (usize, usize),
+        place: Place,
         bottom: f64,
     ) -> Option<Menu> {
         let offered = match offers {
@@ -734,11 +742,13 @@ impl OnScreen {
         };
         let asks = self.live.asks.first().filter(|_| offered.is_empty());
         let request = asks.map(|ask| &ask.request);
-        let (lit, first) = if self.displayed_request.as_ref() == request {
-            (lit, first)
-        } else {
+        // What the agent asks anew is listed from its first choice.
+        let anew = self.displayed_request.as_ref() != request;
+        let place = if anew {
             self.displayed_request = request.cloned();
-            (0, 0)
+            Place::TOP
+        } else {
+            place
         };
         // The folder a file's name is among is listed anew each time one begins.
         if mentions::being_typed(typed).is_none() {
@@ -779,20 +789,25 @@ impl OnScreen {
         let asked = asked.is_some();
         let laid = found.and_then(|found| {
             let room = (self.across, bottom);
-            commands::lay_out(&found, lists, (lit, first), room, &mut typeset::measure)
+            commands::lay_out(&found, lists, place, room, &mut typeset::measure)
         });
         let Some(menu) = laid else {
             self.asked_under = None;
             return None;
         };
         self.asked_under = asked.then_some(menu.frame.y);
-        let lent = Lent::of(&menu.marks);
         Some(Menu {
-            lent,
+            lent: Lent::of(&menu.marks),
+            row_lent: Lent::of(&menu.row_marks),
+            frame: menu.frame,
+            view: menu.view,
+            length: menu.length,
             rows: menu.rows,
             first: menu.first,
             lit: menu.lit,
+            scrolled: menu.scrolled,
             asked,
+            anew,
         })
     }
 
@@ -2257,7 +2272,7 @@ mod tests {
         });
         shown.across = 500.0;
         // A row a way, the first lit, with no row that cancels: Return signs in the first.
-        let menu = shown.menu(("", Offers::Listed), (0, 0), 400.0).unwrap();
+        let menu = shown.menu(("", Offers::Listed), Place::TOP, 400.0).unwrap();
         assert_eq!((menu.lit, menu.rows.len(), menu.asked), (0, 2, true));
         assert_eq!(
             shown.answer(1, "").1,
@@ -2403,7 +2418,16 @@ mod tests {
             by: None,
         });
         shown.across = 500.0;
-        let menu = shown.menu(("", Offers::Listed), (1, 0), 400.0).unwrap();
+        let menu = shown
+            .menu(
+                ("", Offers::Listed),
+                Place {
+                    lit: 1,
+                    ..Place::TOP
+                },
+                400.0,
+            )
+            .unwrap();
         assert_eq!((menu.lit, menu.rows.len()), (0, 2));
         assert_eq!(
             shown.answer(0, "").1,
@@ -2422,7 +2446,17 @@ mod tests {
         shown.live.asks[0].request = 2.into();
         assert_eq!(shown.answer(1, "").1, None);
         assert_eq!(
-            shown.menu(("", Offers::Listed), (1, 0), 400.0).unwrap().lit,
+            shown
+                .menu(
+                    ("", Offers::Listed),
+                    Place {
+                        lit: 1,
+                        ..Place::TOP
+                    },
+                    400.0
+                )
+                .unwrap()
+                .lit,
             0
         );
     }
@@ -2463,7 +2497,9 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let mut shown = asking_which_file(folder.path());
         let listed = |shown: &mut OnScreen, typed: &str, offers: Offers| {
-            let menu = shown.menu((typed, offers), (0, 0), 400.0).expect("a list");
+            let menu = shown
+                .menu((typed, offers), Place::TOP, 400.0)
+                .expect("a list");
             (menu.asked, menu.rows.len())
         };
         assert_eq!(listed(&mut shown, "", Offers::Listed), (true, 1));
@@ -2531,7 +2567,7 @@ mod tests {
         });
         let asked = |shown: &mut OnScreen, typed: &str, offers: Offers| {
             shown
-                .menu((typed, offers), (0, 0), 400.0)
+                .menu((typed, offers), Place::TOP, 400.0)
                 .map(|menu| menu.asked)
         };
         assert_eq!(asked(&mut shown, "/rev", Offers::Listed), Some(false));
@@ -2622,7 +2658,9 @@ mod tests {
             step: None,
             by: None,
         });
-        assert!(shown.menu(("", Offers::Listed), (0, 0), 308.0).is_some());
+        assert!(shown
+            .menu(("", Offers::Listed), Place::TOP, 308.0)
+            .is_some());
         let list = shown.asked_under.expect("the list's top");
         assert!(list < 300.0 - 60.0, "{list}");
         let asked = shown.show((1000.0, 300.0), offset, false);
@@ -2632,7 +2670,7 @@ mod tests {
         // A list of the agent's commands takes none, and once it is answered the room is
         // the conversation's again.
         shown.live.asks.clear();
-        let _ = shown.menu(("", Offers::Listed), (0, 0), 308.0);
+        let _ = shown.menu(("", Offers::Listed), Place::TOP, 308.0);
         assert_eq!(shown.asked_under, None);
         assert_eq!(shown.show((1000.0, 300.0), offset, false).view, 300.0);
     }

@@ -39,7 +39,7 @@ use crate::script::probe::Probe;
 use crate::workspace::Workspace;
 use gpui::{
     AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, FocusHandle,
-    Hitbox, MouseEvent, Pixels, Point, Render, Subscription, Window,
+    Hitbox, MouseEvent, Pixels, Point, Render, ScrollEvent, Subscription, Window,
 };
 use kit::lists::rename::Said;
 use kit::menu::{Again, Run};
@@ -258,16 +258,43 @@ pub fn on_bubble<E: MouseEvent>(
     });
 }
 
-/// Handles each bubbling pointer event `E` while the pointer is over `hitbox`.
+/// Handles each bubbling pointer event `E` while the pointer is over `hitbox`. A wheel is the
+/// hitbox's even while the keys were used last (`scrolls`).
 pub fn on_bubble_over<E: MouseEvent>(
     window: &mut Window,
     hitbox: &Hitbox,
     mut hear: impl FnMut(&E, &mut Window, &mut App) + 'static,
 ) {
     let over = hitbox.clone();
+    let scrolls = scrolls::<E>();
     window.on_mouse_event(move |event: &E, phase, window, cx| {
-        if phase == DispatchPhase::Bubble && over.is_hovered(window) {
+        let over = match scrolls {
+            true => over.should_handle_scroll(window),
+            false => over.is_hovered(window),
+        };
+        if phase == DispatchPhase::Bubble && over {
             hear(event, window, cx);
         }
     });
+}
+
+/// Whether `E` is a wheel or trackpad scroll, which is the hitbox's under the pointer whatever
+/// was used last. GPUI calls nothing hovered while the last input was a key, so asking whether
+/// the hitbox is hovered drops a scroll begun right after typing until the pointer moves; it
+/// asks `should_handle_scroll` of a scroll's handler instead.
+pub fn scrolls<E: MouseEvent>() -> bool {
+    std::any::TypeId::of::<E>() == std::any::TypeId::of::<ScrollEvent>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scrolls;
+    use gpui::{MouseDownEvent, MouseMoveEvent, ScrollEvent};
+
+    #[test]
+    fn a_scroll_is_told_apart_from_the_pointer_s_other_events() {
+        assert!(scrolls::<ScrollEvent>());
+        assert!(!scrolls::<MouseMoveEvent>());
+        assert!(!scrolls::<MouseDownEvent>());
+    }
 }

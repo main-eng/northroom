@@ -1113,8 +1113,9 @@ impl Terminal {
             }
         });
         let (terminal, over) = (cx.entity(), hitbox.clone());
+        // A scroll right after typing in the message box is still the pointer's (`scrolls`).
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-            if phase == DispatchPhase::Bubble && over.is_hovered(window) {
+            if phase == DispatchPhase::Bubble && over.should_handle_scroll(window) {
                 terminal.update(cx, |terminal, cx| terminal.wheel(event, window, cx));
             }
         });

@@ -96,6 +96,10 @@ The Mac a review runs on never runs this code.
   through another view, including a full-screen movie.
 - A double press, whose second press meets the control the first one left (1.6.1: send became
   stop).
+- A wheel's handler that asks whether its hitbox is hovered. GPUI calls nothing hovered while the
+  last input was a key, so a scroll begun right after typing is dropped until the pointer moves:
+  ask `should_handle_scroll`, as `screens::on_bubble_over` does for a scroll (2026-12-21: typing
+  `/` and scrolling its list, or the conversation, did nothing).
 - A request answered after its owner ended goes to nobody, or to another with the same number
   (1.6.1).
 - A failure that hides what was showing. A link that fails keeps the page (1.8.0).

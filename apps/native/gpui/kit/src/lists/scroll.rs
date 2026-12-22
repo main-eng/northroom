@@ -14,10 +14,10 @@ use gpui::{Bounds, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window};
 use northroom_core::ffi::{NrLatch, NrRect, NrRoute, nr_appearance_is_dark, nr_scroll_route};
 use northroom_core::scroll::route::phase::{BEGAN, CHANGED, ENDED};
 use northroom_core::window::ffi::{
-    NrScroller, NrScrollerBar, NrScrollerTravel, nr_scroller_bar, nr_scroller_free,
-    nr_scroller_held, nr_scroller_new, nr_scroller_offset, nr_scroller_pointer, nr_scroller_press,
-    nr_scroller_release, nr_scroller_reveal, nr_scroller_scroll_to, nr_scroller_set_extent,
-    nr_scroller_tick, nr_scroller_wheel,
+    NrScroller, NrScrollerBar, NrScrollerTravel, nr_scroller_bar, nr_scroller_flash,
+    nr_scroller_free, nr_scroller_held, nr_scroller_new, nr_scroller_offset, nr_scroller_pointer,
+    nr_scroller_press, nr_scroller_release, nr_scroller_reveal, nr_scroller_scroll_to,
+    nr_scroller_set_extent, nr_scroller_tick, nr_scroller_wheel,
 };
 
 /// One of the core's scrollers. Times are `motion::now()`.
@@ -92,6 +92,13 @@ impl Scroller {
         };
         // SAFETY: the scroller lives as long as this.
         unsafe { nr_scroller_wheel(self.0, travel, -f64::from(up), now) }
+    }
+
+    /// Shows the scrollbar at `now` without scrolling, when there is more than shows, as macOS
+    /// does as a scrolling view appears. True when it shows.
+    pub fn flash(&mut self, now: f64) -> bool {
+        // SAFETY: the scroller lives as long as this.
+        unsafe { nr_scroller_flash(self.0, now) }
     }
 
     /// True while the scrollbar is visible at `now`, so the view requests another frame.

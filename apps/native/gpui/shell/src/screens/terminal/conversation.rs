@@ -50,7 +50,7 @@
 use crate::screens::page::marks;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
-    MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, Window, point, px, size,
+    MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, Window, point, px, size,
 };
 use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
@@ -68,20 +68,20 @@ use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, EditButton, Footer, FooterWord, GapLine,
-    Latest, Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SourceButton, Speak,
-    SpeakButton, conversation_answer, conversation_approve, conversation_attach,
-    conversation_attach_picture, conversation_attached, conversation_awaits, conversation_begins,
-    conversation_buttons, conversation_command, conversation_commands, conversation_copied,
-    conversation_copy, conversation_copy_buttons, conversation_detach, conversation_dictation,
-    conversation_draft, conversation_dragged, conversation_edge_scroll, conversation_edit,
-    conversation_edit_button, conversation_end_edit, conversation_find, conversation_find_asks,
-    conversation_find_end, conversation_find_next, conversation_footer, conversation_gap,
-    conversation_gap_take, conversation_keep_draft, conversation_latest, conversation_message,
-    conversation_message_asks, conversation_next_mode, conversation_picks_files,
-    conversation_picks_files_with, conversation_pressed, conversation_presses,
-    conversation_put_away, conversation_read_out, conversation_recalled, conversation_refer,
-    conversation_released, conversation_say, conversation_scroll_code, conversation_select_all,
-    conversation_sends_back, conversation_show_other, conversation_shown,
+    Latest, Lead, Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends,
+    SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
+    conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
+    conversation_begins, conversation_buttons, conversation_command, conversation_commands,
+    conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
+    conversation_dictation, conversation_draft, conversation_dragged, conversation_edge_scroll,
+    conversation_edit, conversation_edit_button, conversation_end_edit, conversation_find,
+    conversation_find_asks, conversation_find_end, conversation_find_next, conversation_footer,
+    conversation_gap, conversation_gap_take, conversation_keep_draft, conversation_latest,
+    conversation_message, conversation_message_asks, conversation_next_mode,
+    conversation_picks_files, conversation_picks_files_with, conversation_pressed,
+    conversation_presses, conversation_put_away, conversation_read_out, conversation_recalled,
+    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
+    conversation_select_all, conversation_sends_back, conversation_show_other, conversation_shown,
     conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
     conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
     conversation_verdict_at,
@@ -133,15 +133,30 @@ pub struct Shown {
     shows: bool,
     /// The message box was given what the session's last view left typed in it.
     drafted: bool,
-    /// The list of commands over the message box: the command lit and the first in view, as
-    /// the core last said; whether Escape put the list away for what is typed now; and its
-    /// rows in the window as last drawn, none when it does not show.
+    /// The list of commands over the message box: the command lit and the first row that
+    /// shows, as the core last said; whether Escape put the list away for what is typed now;
+    /// and its rows in the window as last drawn, none when it does not show.
     lit: usize,
     first: usize,
     dismissed: bool,
     /// The list is the choices the agent gives with what it asks, as last drawn.
     asked: bool,
     listed: Vec<Bounds<Pixels>>,
+    /// What moved the list last (`Lead`), and the row lit before the pointer came on the
+    /// list, which is lit again as it leaves: a pointer that crossed the list on its way
+    /// elsewhere leaves Return picking what it did.
+    lead: Lead,
+    unpointed: Option<usize>,
+    /// How far the list's rows are scrolled, and their scrollbar; where the list was last
+    /// drawn in the window, none when it does not show; where its rows show; and the corner
+    /// its marks are drawn from.
+    list_scroll: Scroller,
+    list_frame: Option<Bounds<Pixels>>,
+    list_view: Bounds<Pixels>,
+    list_corner: Point<Pixels>,
+    /// Whether the trackpad gesture going on began on the list, when one began since the list
+    /// showed: its moves and momentum are the list's, or not, wherever the pointer goes.
+    list_gesture: Option<bool>,
     /// The square in each tile over the message box that a press takes its file off by, in
     /// the window as last drawn, in the order the files were attached.
     attached: Vec<Bounds<Pixels>>,
@@ -301,6 +316,13 @@ impl Shown {
             dismissed: false,
             asked: false,
             listed: Vec::new(),
+            lead: Lead::Keys,
+            unpointed: None,
+            list_scroll: Scroller::default(),
+            list_frame: None,
+            list_view: Bounds::default(),
+            list_corner: Point::default(),
+            list_gesture: None,
             attached: Vec::new(),
             presses: false,
             selecting: false,
@@ -453,7 +475,7 @@ impl Shown {
     /// left as it is; else the box is emptied.
     fn empty(&mut self, number: u64, cx: &mut App) {
         if self.menu.take().is_some() {
-            (self.lit, self.first) = (0, 0);
+            self.list_from_top();
             return;
         }
         self.message
@@ -471,7 +493,7 @@ impl Shown {
             self.typed(number, "");
         }
         if answered == Answered::Next {
-            (self.lit, self.first) = (0, 0);
+            self.list_from_top();
         }
         answered != Answered::Nothing
     }
@@ -855,6 +877,9 @@ impl Shown {
     /// scrolls the block's lines across (`conversation_scroll_code`), as a browser scrolls a
     /// `<pre>`; anything else scrolls the conversation.
     pub fn wheel(&mut self, number: u64, event: &ScrollEvent) -> bool {
+        if let Some(scrolled) = self.wheel_list(event) {
+            return scrolled;
+        }
         let (across, down) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y)),
             ScrollDelta::Lines(delta) => {
@@ -882,6 +907,11 @@ impl Shown {
             let dragged = conversation_dragged(number, x, y.clamp(0.0, height));
             return dragged || !(0.0..=height).contains(&y);
         }
+        // The list over the box is over the conversation: the pointer on it is the list's.
+        let (on_list, list_changed) = self.point_list(at);
+        if on_list {
+            return list_changed;
+        }
         if self.scroller.is_held() || self.scroller.pointer(at, bounds, now()) {
             return true;
         }
@@ -898,7 +928,8 @@ impl Shown {
         };
         let now_copies = copies(&self.copies_at(number, at, bounds));
         let sourced = self.sourced_at(number, at, bounds) != self.sourced;
-        let changed = tray.changed
+        let changed = list_changed
+            || tray.changed
             || presses != self.presses
             || now_copies != copies(&self.copies)
             || edit != self.edit
@@ -913,14 +944,11 @@ impl Shown {
     /// message box or beside it, is not the conversation's. True when what is drawn changed.
     ///
     /// A press on a row of the list picks it: a command is said, a choice answers the agent.
-    /// A press anywhere else puts away a list the button at the box's left opened.
+    /// One on the list's scrollbar takes it, and one elsewhere on the list does nothing. A
+    /// press anywhere else puts away a list the button at the box's left opened.
     pub fn pressed(&mut self, number: u64, event: &MouseDownEvent, cx: &mut App) -> Said {
-        if let Some(row) = self.listed_at(event.position) {
-            self.lit = row;
-            return match self.say(number, cx) {
-                Said::PicksFiles => Said::PicksFiles,
-                Said::Nothing | Said::Changed => Said::Changed,
-            };
+        if let Some(said) = self.pressed_on_list(number, event.position, cx) {
+            return said;
         }
         let put_away = self.menu.take().is_some();
         if put_away || self.pressed_under(number, event, cx) {
@@ -928,6 +956,26 @@ impl Shown {
         } else {
             Said::Nothing
         }
+    }
+
+    /// A press at window point `at` on the list over the box: its scrollbar takes it, a row is
+    /// picked, and anywhere else on the list it does nothing. None for a press off the list.
+    fn pressed_on_list(&mut self, number: u64, at: Point<Pixels>, cx: &mut App) -> Option<Said> {
+        if self.list_frame.is_some() && self.list_scroll.press(at, self.list_view, now()) {
+            // The rows move under the knob, not under the pointer: the row lit stays lit.
+            if matches!(self.lead, Lead::Pointer { .. }) {
+                self.lead = Lead::Still;
+            }
+            return Some(Said::Changed);
+        }
+        if let Some(row) = self.listed_at(at) {
+            self.lit = row;
+            return Some(match self.say(number, cx) {
+                Said::PicksFiles => Said::PicksFiles,
+                Said::Nothing | Said::Changed => Said::Changed,
+            });
+        }
+        self.on_list(at).then_some(Said::Nothing)
     }
 
     /// A press at (`x`, `y`) of the conversation on the button that reads an answer aloud: the
@@ -1101,7 +1149,8 @@ impl Shown {
             Some(_) => None,
             None => Some(conversation_begins()),
         };
-        (self.lit, self.first, self.dismissed) = (0, 0, false);
+        self.dismissed = false;
+        self.list_from_top();
     }
 
     /// The button at the box's right was pressed: what is in the box is said, which ends
@@ -1243,7 +1292,8 @@ impl Shown {
             true => None,
             false => Some(word.lists.clone()),
         };
-        (self.lit, self.first, self.dismissed) = (0, 0, false);
+        self.dismissed = false;
+        self.list_from_top();
     }
 
     /// Shift-Tab in the message box: the agent of terminal `number` is set to the next of its
@@ -1261,7 +1311,7 @@ impl Shown {
     /// that selected nothing does what a press there does. A receipt's Send back has the box
     /// begin with what sends it back (`send_back`).
     pub fn released(&mut self, number: u64, at: Point<Pixels>, cx: &mut App) -> Pressed {
-        if self.scroller.release(now()) {
+        if self.list_scroll.release(now()) || self.scroller.release(now()) {
             return Pressed::Changed;
         }
         if !std::mem::take(&mut self.selecting) {
@@ -1677,14 +1727,17 @@ impl Shown {
         {
             self.recalled = None;
         }
-        (self.lit, self.first, self.dismissed) = (0, 0, false);
+        self.dismissed = false;
+        self.list_from_top();
         // Typing puts away a list the button opened: the list is for what is typed again.
         self.menu = None;
     }
 
     /// Draws the `list` of the agent's commands that what is typed in the message box could
-    /// be, over the box of the screen at `screen`, its marks from `corner`; and keeps where
-    /// its rows are.
+    /// be, over the box of the screen at `screen`, its marks from `corner`: its rows cut to
+    /// where they show as they scroll, with their scrollbar, which shows a moment as the list
+    /// opens with more than shows, and while the rows move. Keeps where the list and its rows
+    /// are.
     fn paint_commands(
         &mut self,
         list: Option<Commands>,
@@ -1698,12 +1751,18 @@ impl Shown {
             // What the agent asks next is listed from its first choice again, and a list
             // the button opened that has nothing in it is put away.
             (self.asked, self.menu) = (false, None);
+            self.list_gone();
             return;
         };
+        let opens = self.list_frame.is_none();
         (self.lit, self.first) = (list.lit, list.first);
+        // The keys' row is in view now, and stays lit as the rows are scrolled.
+        if self.lead == Lead::Keys {
+            self.lead = Lead::Still;
+        }
         // What the agent asks is listed from its first choice.
-        if list.asked && !self.asked {
-            (self.lit, self.first) = (0, 0);
+        if list.anew || (list.asked && !self.asked) {
+            self.list_from_top();
             window.request_animation_frame();
         }
         self.asked = list.asked;
@@ -1711,12 +1770,124 @@ impl Shown {
             origin: corner,
             size: screen.size,
         };
-        paint_part(&list.marks(), corner, extent(screen).1, window, cx);
+        let view = placed(&list.view, frame);
+        let height = extent(screen).1;
+        paint_part(&list.marks(), corner, height, window, cx);
+        window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
+            paint_part(&list.row_marks(), corner, height, window, cx);
+        });
+        let moment = now();
+        let was = self.list_scroll.long_offset();
+        self.list_scroll
+            .set_long_extent(list.view.height, list.length);
+        self.list_scroll.scroll_to_long(list.scrolled);
+        // The keys scrolled the rows: the scrollbar shows them move, as a wheel's does.
+        if opens || (list.scrolled - was).abs() > 0.01 {
+            self.list_scroll.flash(moment);
+        }
+        if self.list_scroll.tick(moment) {
+            window.request_animation_frame();
+        }
+        self.list_scroll.paint_bar(window, view, moment);
         self.listed = list
             .rows
             .into_iter()
             .map(|row| in_window(row, frame))
             .collect();
+        (self.list_frame, self.list_view) = (Some(in_window(list.frame, frame)), view);
+        self.list_corner = corner;
+    }
+
+    /// The list is listed again from its first row, unscrolled, the keys leading.
+    fn list_from_top(&mut self) {
+        (self.lit, self.first, self.lead, self.unpointed) = (0, 0, Lead::Keys, None);
+        self.list_scroll.scroll_to_long(0.0);
+    }
+
+    /// The list no longer shows: the next one opens from its top, with its scrollbar new, and
+    /// a gesture begun on this one is no longer the list's.
+    fn list_gone(&mut self) {
+        self.list_frame = None;
+        self.list_scroll = Scroller::default();
+        self.list_gesture = None;
+        (self.lead, self.unpointed) = (Lead::Keys, None);
+    }
+
+    /// Whether window point `at` is on the list over the box, as last drawn.
+    fn on_list(&self, at: Point<Pixels>) -> bool {
+        self.list_frame
+            .is_some_and(|frame| kit::core::contains(&frame, at))
+    }
+
+    /// The pointer leads the list from window point `at`, on it: the row under it is lit, and
+    /// the row lit before it came on the list is kept to be lit again as it leaves.
+    fn pointer_leads(&mut self, at: Point<Pixels>) {
+        self.unpointed.get_or_insert(self.lit);
+        let (x, y) = (at.x - self.list_corner.x, at.y - self.list_corner.y);
+        self.lead = Lead::Pointer {
+            x: f64::from(f32::from(x)),
+            y: f64::from(f32::from(y)),
+        };
+    }
+
+    /// The pointer moved to window point `at`. On the list over the box, the row under it is
+    /// lit and pressed with the hand; off it, the row lit before it came is lit again. While
+    /// the list's scrollbar is held, its knob follows the pointer wherever it goes. Whether the
+    /// move is the list's, and whether what is drawn changed.
+    fn point_list(&mut self, at: Point<Pixels>) -> (bool, bool) {
+        let moment = now();
+        if self.list_scroll.is_held() {
+            return (true, self.list_scroll.pointer(at, self.list_view, moment));
+        }
+        if self.list_frame.is_none() {
+            return (false, false);
+        }
+        let bar = self.list_scroll.pointer(at, self.list_view, moment);
+        if !self.on_list(at) {
+            if matches!(self.lead, Lead::Pointer { .. }) {
+                self.lead = Lead::Still;
+            }
+            let Some(back) = self.unpointed.take() else {
+                return (false, bar);
+            };
+            let changed = back != self.lit;
+            self.lit = back;
+            return (false, bar || changed);
+        }
+        self.pointer_leads(at);
+        let row = self.listed_at(at);
+        let changed =
+            bar || row.is_some_and(|row| row != self.lit) || row.is_some() != self.presses;
+        if let Some(row) = row {
+            self.lit = row;
+        }
+        self.presses = row.is_some();
+        (true, changed)
+    }
+
+    /// A wheel or trackpad event on the list over the box scrolls its rows, and never the
+    /// conversation under it; so does the rest of a trackpad gesture begun on it, momentum and
+    /// all, wherever the pointer goes, as a gesture begun elsewhere stays that view's. The row
+    /// under the pointer is lit as the rows move under it. None when the event is not the
+    /// list's; else whether the rows moved.
+    fn wheel_list(&mut self, event: &ScrollEvent) -> Option<bool> {
+        self.list_frame?;
+        let over = self.on_list(event.position);
+        match event.delta {
+            ScrollDelta::Lines(_) => self.list_gesture = None,
+            ScrollDelta::Pixels(_) if event.touch_phase == TouchPhase::Started => {
+                self.list_gesture = Some(over);
+            }
+            ScrollDelta::Pixels(_) => {}
+        }
+        if !self.list_gesture.unwrap_or(over) {
+            return None;
+        }
+        let scrolled = self.list_scroll.wheel(event, now());
+        if scrolled && over {
+            self.pointer_leads(event.position);
+        }
+        Some(scrolled)
     }
 
     /// Draws the tiles over the message box that show what is attached to the next thing
@@ -1784,8 +1955,12 @@ impl Shown {
             true => Offers::PutAway,
             false => Offers::Listed,
         };
-        let at = (self.lit, self.first);
-        conversation_commands(number, (typed, offers), at, extent(screen), lines)
+        let place = Place {
+            lit: self.lit,
+            scrolled: self.list_scroll.long_offset(),
+            lead: self.lead,
+        };
+        conversation_commands(number, (typed, offers), place, extent(screen), lines)
     }
 
     /// Whether the list of commands shows over the message box.
@@ -1804,6 +1979,7 @@ impl Shown {
         } else {
             self.lit.checked_sub(1).unwrap_or(usize::MAX)
         };
+        (self.lead, self.unpointed) = (Lead::Keys, None);
         true
     }
 
@@ -1814,6 +1990,7 @@ impl Shown {
         self.dismissed |= listed;
         self.menu = None;
         self.listed.clear();
+        self.list_gone();
         listed
     }
 
@@ -1852,7 +2029,7 @@ impl Shown {
     fn type_out(&mut self, number: u64, typed: &str, cx: &mut App) -> bool {
         if self.menu.is_some() {
             self.menu = Some(typed.to_owned());
-            (self.lit, self.first) = (0, 0);
+            self.list_from_top();
             return true;
         }
         self.message

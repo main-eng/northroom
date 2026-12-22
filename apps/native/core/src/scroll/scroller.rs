@@ -118,6 +118,17 @@ impl Scroller {
         moved
     }
 
+    /// Shows the scrollbar at `now` for as long as after a move, without moving, when there is
+    /// more than shows: as macOS flashes a scroller's bars when its view appears, so a person
+    /// can tell it scrolls. True when it shows.
+    pub fn flash(&mut self, now: f64) -> bool {
+        let more = self.most() > 0.0;
+        if more {
+            self.moved = Some(now);
+        }
+        more
+    }
+
     /// True while the scrollbar is still visible at `now`, so the view requests another frame.
     pub fn tick(&self, now: f64) -> bool {
         self.bar_strength(now) > 0.0
@@ -375,6 +386,27 @@ mod tests {
         scroller.release(0.5);
         assert!(scroller.pointer(200.0, 100.0, view, 0.5));
         assert!(!scroller.press(100.0, view, 0.5));
+    }
+
+    #[test]
+    fn a_flash_shows_the_scrollbar_only_where_there_is_more_to_scroll_to() {
+        let view = Frame {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 240.0,
+        };
+        let mut scroller = Scroller::default();
+        scroller.set_extent(240.0, 360.0);
+        assert!(scroller.flash(2.0));
+        assert_eq!(scroller.bar(view, 2.0).knob_opacity, KNOB_OPACITY);
+        assert_eq!(scroller.offset(), 0.0);
+        assert!(!scroller.tick(2.0 + SHOWN_SECONDS + FADE_SECONDS + 0.001));
+        // All of it shows: nothing to flash.
+        let mut fits = Scroller::default();
+        fits.set_extent(240.0, 240.0);
+        assert!(!fits.flash(2.0));
+        assert!(!fits.tick(2.0));
     }
 
     #[test]

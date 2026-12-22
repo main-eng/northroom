@@ -1169,6 +1169,17 @@ pub unsafe extern "C" fn nr_scroller_wheel(
     unsafe { &mut *scroller }.0.wheel(travel, down, now)
 }
 
+/// Shows the scrollbar at `now` without scrolling, when there is more than shows
+/// (`Scroller::flash`). True when it shows.
+///
+/// # Safety
+/// `scroller` must be a scroller from `nr_scroller_new`.
+#[no_mangle]
+pub unsafe extern "C" fn nr_scroller_flash(scroller: *mut NrScroller, now: f64) -> bool {
+    // SAFETY: the caller passes a live scroller.
+    unsafe { &mut *scroller }.0.flash(now)
+}
+
 /// True while the scrollbar is still visible at `now`, so the shell redraws next frame.
 ///
 /// # Safety

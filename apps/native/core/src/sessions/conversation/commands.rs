@@ -473,17 +473,57 @@ pub enum Lists<'a> {
     Answers(Option<&'a str>),
 }
 
+/// What moved the list last, which decides the row lit and how far its rows are scrolled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lead {
+    /// The keys, or what is typed, just now: the row lit is scrolled into view.
+    Keys,
+    /// The pointer, at (`x`, `y`) from the column's left edge and the view's top: the row under
+    /// it, where the rows are scrolled to, is lit, and they stay scrolled as they are. On no
+    /// row, the row lit stays lit.
+    Pointer { x: f64, y: f64 },
+    /// Nothing since: the row lit stays lit, and the rows stay scrolled as they are, though
+    /// that leaves it out of view.
+    Still,
+}
+
+/// How the list stands: the row lit, how far its rows are scrolled in points, and what moved
+/// it last. The shell keeps it and says it again at each draw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub lit: usize,
+    pub scrolled: f64,
+    pub lead: Lead,
+}
+
+impl Place {
+    /// A list from its first row, unscrolled, as it opens.
+    pub const TOP: Self = Self {
+        lit: 0,
+        scrolled: 0.0,
+        lead: Lead::Keys,
+    };
+}
+
 /// The list of commands as it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Menu {
-    /// What it draws, in order, from the column's left edge and the view's top.
+    /// Its ground and what is asked over its rows, in order, from the column's left edge and
+    /// the view's top.
     pub marks: Vec<(Mark, Frame)>,
+    /// What its rows that show draw, the same way, to be cut to `view`.
+    pub row_marks: Vec<(Mark, Frame)>,
     pub frame: Frame,
-    /// The rows in view, from the first of them.
+    /// Where the rows show: what they are cut to as they scroll, and what the scrollbar runs
+    /// along. It is never taller than all the rows, `length`.
+    pub view: Frame,
+    pub length: f64,
+    /// The rows that show, wholly or in part, from the first of them, each cut to `view`.
     pub rows: Vec<Frame>,
-    /// The first command in view, and the one lit.
+    /// The first row that shows, the one lit, and how far the rows are scrolled.
     pub first: usize,
     pub lit: usize,
+    pub scrolled: f64,
 }
 
 fn fill(frame: Frame, radius: f64, token: Token, opacity: f64) -> (Mark, Frame) {
@@ -515,17 +555,17 @@ fn line(text: &str, weight: f64, color: Token, x: f64, top: f64, width: f64) -> 
 }
 
 /// The list of `found` in a column `across` wide, its bottom edge over a message box whose
-/// top is at `bottom`: at most `ROWS_MOST` rows, the one `lit` among them (the last when past
-/// it), scrolled from `first` only as far as brings it in view. Its rows are what it `lists`.
-/// `None` for nothing to list.
+/// top is at `bottom`: at most `ROWS_MOST` rows tall, the rest scrolled to, and one lit (the
+/// last when `place` has one past it), as `place` has them (`scrolled_to`). Its rows are what
+/// it `lists`. `None` for nothing to list.
 pub fn lay_out(
     found: &[Listed],
     lists: Lists,
-    (lit, first): (usize, usize),
+    place: Place,
     (across, bottom): (f64, f64),
     measure: &mut Measure,
 ) -> Option<Menu> {
-    let lit = lit.min(found.len().checked_sub(1)?);
+    let lit = place.lit.min(found.len().checked_sub(1)?);
     let wide = (across - (AROUND + WORDS_IN) * 2.0).max(0.0);
     let heading = match lists {
         Lists::Commands => None,
@@ -538,10 +578,6 @@ pub fn lay_out(
     let room = (bottom - UNDER - headed - AROUND * 2.0).max(0.0);
     let fit = (room / ROW) as usize;
     let shown = found.len().min(ROWS_MOST).min(fit.max(1));
-    let first = first
-        .min(lit)
-        .max((lit + 1).saturating_sub(shown))
-        .min(found.len() - shown);
     let height = shown as f64 * ROW + headed + AROUND * 2.0;
     let frame = Frame {
         x: 0.0,
@@ -549,6 +585,13 @@ pub fn lay_out(
         width: across,
         height,
     };
+    let view = Frame {
+        x: AROUND,
+        y: frame.y + AROUND + headed,
+        width: (across - AROUND * 2.0).max(0.0),
+        height: shown as f64 * ROW,
+    };
+    let (lit, scrolled) = scrolled_to(place, lit, found.len(), view);
     let inner = Frame {
         x: frame.x + 1.0,
         y: frame.y + 1.0,
@@ -569,31 +612,77 @@ pub fn lay_out(
         };
         marks.push((Mark::PageWords(words), within));
     }
+    // The rows from the first that shows, in part or whole, to the last.
+    let first = (scrolled / ROW) as usize;
+    let mut row_marks = Vec::new();
     let mut rows = Vec::new();
-    for (at, listed) in found.iter().enumerate().skip(first).take(shown) {
+    for (at, listed) in found.iter().enumerate().skip(first) {
         let row = Frame {
-            x: AROUND,
-            y: frame.y + AROUND + headed + (at - first) as f64 * ROW,
-            width: (across - AROUND * 2.0).max(0.0),
+            x: view.x,
+            y: view.y + at as f64 * ROW - scrolled,
+            width: view.width,
             height: ROW,
         };
+        if row.y >= view.y + view.height {
+            break;
+        }
         if at == lit {
-            marks.push(fill(row, CORNERS - AROUND, Token::Foreground, 0.08));
+            row_marks.push(fill(row, CORNERS - AROUND, Token::Foreground, 0.08));
         }
         if lists != Lists::Commands {
-            marks.extend(answer_row(listed, row, wide));
+            row_marks.extend(answer_row(listed, row, wide));
         } else {
-            marks.extend(command_row(listed, row, across));
+            row_marks.extend(command_row(listed, row, across));
         }
-        rows.push(row);
+        rows.push(cut(row, view));
     }
     Some(Menu {
         marks,
+        row_marks,
         frame,
+        view,
+        length: found.len() as f64 * ROW,
         rows,
         first,
         lit,
+        scrolled,
     })
+}
+
+/// The row lit and how far the rows are scrolled, of `count` rows in a `view` that shows
+/// some, as `place` has them with `lit` lit: never past either end, and as what moved the
+/// list last has them (`Lead`). The keys scroll only as far as brings the row lit into view,
+/// as a list scrolls to its selection; the pointer lights the row under it.
+fn scrolled_to(place: Place, lit: usize, count: usize, view: Frame) -> (usize, f64) {
+    let most = (count as f64 * ROW - view.height).max(0.0);
+    let scrolled = place.scrolled.clamp(0.0, most);
+    match place.lead {
+        Lead::Keys => {
+            let top = lit as f64 * ROW;
+            (lit, scrolled.min(top).max(top + ROW - view.height))
+        }
+        Lead::Pointer { x, y } => {
+            let across = x >= view.x && x < view.x + view.width;
+            let down = y >= view.y && y < view.y + view.height;
+            let under = ((y - view.y + scrolled) / ROW) as usize;
+            match across && down && under < count {
+                true => (under, scrolled),
+                false => (lit, scrolled),
+            }
+        }
+        Lead::Still => (lit, scrolled),
+    }
+}
+
+/// What of `row` shows in `view`: the rows scroll under its top and bottom edges.
+fn cut(row: Frame, view: Frame) -> Frame {
+    let top = row.y.max(view.y);
+    let bottom = (row.y + row.height).min(view.y + view.height);
+    Frame {
+        y: top,
+        height: (bottom - top).max(0.0),
+        ..row
+    }
 }
 
 /// What is `asked`, over the answers: its words set `wide` across in as many lines as they
@@ -908,17 +997,44 @@ mod tests {
         }
     }
 
+    /// The list's place with row `lit` lit by the keys, scrolled `scrolled` points.
+    fn keys(lit: usize, scrolled: f64) -> Place {
+        Place {
+            lit,
+            scrolled,
+            lead: Lead::Keys,
+        }
+    }
+
+    /// The words the rows of `menu` that show say, in order.
+    fn row_texts(menu: &Menu) -> Vec<&str> {
+        menu.row_marks
+            .iter()
+            .filter_map(|(mark, _)| match mark {
+                Mark::Line { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Twelve commands, more than the list shows at once.
+    fn many() -> Vec<Listed> {
+        (0..12)
+            .map(|number| Listed {
+                name: format!("c{number}"),
+                about: String::new(),
+                asks: false,
+                calls: None,
+            })
+            .collect()
+    }
+
     #[test]
     fn the_list_is_over_the_message_box_with_the_lit_row_in_view() {
         let found = matching(&live(), "/");
-        let menu = lay_out(
-            &found,
-            Lists::Commands,
-            (1, 0),
-            (600.0, 500.0),
-            &mut measure,
-        )
-        .expect("a list");
+        let room = (600.0, 500.0);
+        let menu =
+            lay_out(&found, Lists::Commands, keys(1, 0.0), room, &mut measure).expect("a list");
         assert_eq!(menu.rows.len(), 6);
         assert_eq!((menu.first, menu.lit), (0, 1));
         let bottom = menu.frame.y + menu.frame.height;
@@ -927,52 +1043,126 @@ mod tests {
             .rows
             .iter()
             .all(|row| row.y >= menu.frame.y && row.y + row.height <= bottom));
-        let texts: Vec<&str> = menu
-            .marks
-            .iter()
-            .filter_map(|(mark, _)| match mark {
-                Mark::Line { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(&texts[..2], ["/model", "Model: Smart"]);
+        // All of them fit: the view is as tall as they are, and nothing scrolls.
+        assert!((menu.view.height - menu.length).abs() < 0.01);
+        assert_eq!(menu.scrolled, 0.0);
+        assert_eq!(&row_texts(&menu)[..2], ["/model", "Model: Smart"]);
         // Lit past the end is the last; nothing to list is no list.
+        let past = lay_out(&found, Lists::Commands, keys(9, 0.0), room, &mut measure);
+        assert_eq!(past.expect("a list").lit, 5);
         assert_eq!(
-            lay_out(
-                &found,
-                Lists::Commands,
-                (9, 0),
-                (600.0, 500.0),
-                &mut measure
-            )
-            .expect("a list")
-            .lit,
-            5
-        );
-        assert_eq!(
-            lay_out(&[], Lists::Commands, (0, 0), (600.0, 500.0), &mut measure),
+            lay_out(&[], Lists::Commands, keys(0, 0.0), room, &mut measure),
             None
         );
 
         // More than fit: scrolled only as far as brings the lit one in view.
-        let many: Vec<Listed> = (0..12)
-            .map(|number| Listed {
-                name: format!("c{number}"),
-                about: String::new(),
-                asks: false,
-                calls: None,
-            })
-            .collect();
-        let menu =
-            lay_out(&many, Lists::Commands, (9, 0), (600.0, 500.0), &mut measure).expect("a list");
+        let many = many();
+        let menu = lay_out(&many, Lists::Commands, keys(9, 0.0), room, &mut measure).unwrap();
         assert_eq!((menu.rows.len(), menu.first, menu.lit), (ROWS_MOST, 2, 9));
-        let menu =
-            lay_out(&many, Lists::Commands, (3, 2), (600.0, 500.0), &mut measure).expect("a list");
-        assert_eq!(menu.first, 2);
-        let small = lay_out(&many, Lists::Commands, (9, 0), (320.0, 120.0), &mut measure).unwrap();
+        assert!((menu.scrolled - 2.0 * ROW).abs() < 0.01);
+        assert!((menu.length - 12.0 * ROW).abs() < 0.01);
+        assert!((menu.view.height - ROWS_MOST as f64 * ROW).abs() < 0.01);
+        let menu = lay_out(
+            &many,
+            Lists::Commands,
+            keys(3, 2.0 * ROW),
+            room,
+            &mut measure,
+        );
+        assert_eq!(menu.expect("a list").first, 2);
+        let small = lay_out(
+            &many,
+            Lists::Commands,
+            keys(9, 0.0),
+            (320.0, 120.0),
+            &mut measure,
+        );
+        let small = small.expect("a list");
         assert_eq!(small.rows.len(), 3);
         assert_eq!(small.first, 7);
         assert!(small.frame.y + small.frame.height <= 120.0 - UNDER);
+    }
+
+    #[test]
+    fn the_rows_scroll_by_points_under_the_edges_of_the_list() {
+        let many = many();
+        let room = (600.0, 500.0);
+        // Scrolled part of a row: the first shows in part, cut at the top, and so does the
+        // one under the last whole row, cut at the bottom.
+        let menu = lay_out(&many, Lists::Commands, keys(3, 45.0), room, &mut measure).unwrap();
+        assert_eq!((menu.first, menu.lit), (1, 3));
+        assert!((menu.scrolled - 45.0).abs() < 0.01);
+        assert_eq!(menu.rows.len(), ROWS_MOST + 1);
+        let (top, last) = (menu.rows[0], menu.rows[ROWS_MOST]);
+        assert!((top.y - menu.view.y).abs() < 0.01);
+        assert!((top.height - (2.0 * ROW - 45.0)).abs() < 0.01);
+        let view_bottom = menu.view.y + menu.view.height;
+        assert!((last.y + last.height - view_bottom).abs() < 0.01);
+        assert!((last.height - (45.0 - ROW)).abs() < 0.01);
+        // Row c1's words are drawn where it is, above the view's top, to be cut there.
+        let (_, words) = menu.row_marks[1];
+        assert!(words.y < menu.view.y);
+        assert_eq!(row_texts(&menu)[0], "/c1");
+        // The ends hold: no more than the rows that are past the view, and never before
+        // the first.
+        let end = lay_out(&many, Lists::Commands, keys(11, 1e6), room, &mut measure).unwrap();
+        assert!((end.scrolled - 4.0 * ROW).abs() < 0.01);
+        assert_eq!(end.rows.len(), ROWS_MOST);
+        let start = lay_out(&many, Lists::Commands, keys(0, -50.0), room, &mut measure).unwrap();
+        assert_eq!((start.scrolled, start.first), (0.0, 0));
+    }
+
+    #[test]
+    fn the_pointer_lights_the_row_under_it_and_leaves_the_list_scrolled() {
+        let many = many();
+        let room = (600.0, 500.0);
+        let view = lay_out(&many, Lists::Commands, keys(0, 0.0), room, &mut measure)
+            .unwrap()
+            .view;
+        let pointer = |lit: usize, scrolled: f64, x: f64, y: f64| Place {
+            lit,
+            scrolled,
+            lead: Lead::Pointer { x, y },
+        };
+        // Scrolled 75 points: 10 points down the view is 85 points down the rows, the third.
+        let place = pointer(0, 75.0, view.x + 20.0, view.y + 10.0);
+        let menu = lay_out(&many, Lists::Commands, place, room, &mut measure).unwrap();
+        assert_eq!(menu.lit, 2);
+        // The lit row was scrolled away, and is not scrolled back.
+        assert!((menu.scrolled - 75.0).abs() < 0.01);
+        // Nothing leading, the lit row stays lit and out of view.
+        let still = Place {
+            lit: 0,
+            scrolled: 75.0,
+            lead: Lead::Still,
+        };
+        let menu = lay_out(&many, Lists::Commands, still, room, &mut measure).unwrap();
+        assert_eq!((menu.lit, menu.scrolled, menu.first), (0, 75.0, 2));
+        // Off the rows, or past the last, the row lit stays lit.
+        for (x, y) in [
+            (view.x + 20.0, view.y - 2.0),
+            (view.x - 1.0, view.y + 10.0),
+            (view.x + view.width, view.y + 10.0),
+            (view.x + 20.0, view.y + view.height),
+        ] {
+            let menu = lay_out(
+                &many,
+                Lists::Commands,
+                pointer(4, 75.0, x, y),
+                room,
+                &mut measure,
+            );
+            let menu = menu.expect("a list");
+            assert_eq!((menu.lit, menu.scrolled), (4, 75.0), "({x}, {y})");
+        }
+        // A list that is not scrolled lights the row under the pointer as it is drawn.
+        let few = &many[..3];
+        let view = lay_out(few, Lists::Commands, keys(0, 0.0), room, &mut measure)
+            .unwrap()
+            .view;
+        let place = pointer(0, 0.0, view.x + 20.0, view.y + ROW * 2.5);
+        let menu = lay_out(few, Lists::Commands, place, room, &mut measure).unwrap();
+        assert_eq!((menu.lit, menu.scrolled), (2, 0.0));
     }
 
     #[test]
@@ -991,19 +1181,12 @@ mod tests {
         ];
         let found = choices(&given);
         let asks = Lists::Answers(Some("rm -rf old"));
-        let menu = lay_out(&found, asks, (0, 0), (600.0, 500.0), &mut measure).expect("a list");
+        let menu = lay_out(&found, asks, Place::TOP, (600.0, 500.0), &mut measure).expect("a list");
         // A row for each choice, under the row that says what is asked.
         assert_eq!(menu.rows.len(), 2);
         assert!((menu.frame.height - (3.0 * ROW + AROUND * 2.0)).abs() < 0.01);
         assert!((menu.rows[0].y - (menu.frame.y + AROUND + ROW)).abs() < 0.01);
-        let texts: Vec<&str> = menu
-            .marks
-            .iter()
-            .filter_map(|(mark, _)| match mark {
-                Mark::Line { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let texts = row_texts(&menu);
         assert_eq!(texts, ["Yes", "No, keep them"]);
         assert_eq!(asked(&menu), ["rm -rf old"]);
 
@@ -1013,7 +1196,7 @@ mod tests {
         let wrapped = lay_out(
             &found,
             Lists::Answers(Some(&long)),
-            (0, 0),
+            Place::TOP,
             (600.0, 500.0),
             &mut measure,
         );
@@ -1039,20 +1222,13 @@ mod tests {
         let menu = lay_out(
             &answers,
             Lists::Answers(None),
-            (0, 0),
+            Place::TOP,
             (600.0, 500.0),
             &mut measure,
         )
         .expect("a list");
         assert!((menu.frame.height - (ROW + AROUND * 2.0)).abs() < 0.01);
-        let texts: Vec<&str> = menu
-            .marks
-            .iter()
-            .filter_map(|(mark, _)| match mark {
-                Mark::Line { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let texts = row_texts(&menu);
         assert_eq!(texts, ["Ochre", "Warm in any light"]);
     }
 
@@ -1219,16 +1395,15 @@ mod tests {
         assert_eq!(takes_up(&live, "/model e-2"), None);
         assert_eq!(takes_up(&Live::default(), "/resume e-2"), None);
         // Its row is its title alone, not a command's name.
-        let menu =
-            lay_out(&rows, Lists::Commands, (0, 0), (600.0, 500.0), &mut measure).expect("a list");
-        let texts: Vec<&str> = menu
-            .marks
-            .iter()
-            .filter_map(|(mark, _)| match mark {
-                Mark::Line { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
+        let menu = lay_out(
+            &rows,
+            Lists::Commands,
+            Place::TOP,
+            (600.0, 500.0),
+            &mut measure,
+        )
+        .expect("a list");
+        let texts = row_texts(&menu);
         assert!(texts.contains(&"Sorting the receipts"), "{texts:?}");
     }
 

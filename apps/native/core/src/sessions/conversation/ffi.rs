@@ -16,9 +16,10 @@ use crate::page::inline::is_safe_link;
 use northroom_bridge::order::Order;
 use std::time::Instant;
 
-/// What the list over a message box offers for what is typed (`commands::Offers`), and what
-/// the shell shows over the box that the gap check's line gives way to (`gap::Over`).
-pub use super::commands::Offers;
+/// What the list over a message box offers for what is typed (`commands::Offers`), how it is
+/// lit and scrolled (`commands::Place`), and what the shell shows over the box that the gap
+/// check's line gives way to (`gap::Over`).
+pub use super::commands::{Lead, Offers, Place};
 pub use super::gap::Over;
 /// What an option of the agent's chooses (`history::Role`), of what the line under a message
 /// box names.
@@ -557,46 +558,71 @@ pub fn conversation_picks_files_with() -> &'static str {
 /// The list over a message box: what the agent takes by name that what is typed in the box
 /// could be, or the choices it gives with something it asks (`commands`).
 pub struct Commands {
-    /// Own the marks across the call that selects the conversation to paint.
+    /// Own the marks across the call that selects the conversation to paint: the list's
+    /// ground and what is asked over its rows, and its rows that show.
     marks: Lent,
-    /// Rows from the column's left edge and the view's top. A press in one picks it.
+    row_marks: Lent,
+    /// Where the list is, from the column's left edge and the view's top: the pointer on it is
+    /// the list's, and so is a wheel. Where its rows show, the same way: what they are cut to
+    /// as they scroll, and what its scrollbar runs along; and how tall the rows are in all,
+    /// which is more than it while they scroll.
+    pub frame: NrRect,
+    pub view: NrRect,
+    pub length: f64,
+    /// Rows that show, the same way, each cut to `view`. A press in one picks it.
     pub rows: Vec<NrRect>,
-    /// The first row in view and the one lit, which the shell keeps and says again.
+    /// The first row that shows, the one lit and how far the rows are scrolled, which the
+    /// shell keeps and says again (`commands::Place`).
     pub first: usize,
     pub lit: usize,
+    pub scrolled: f64,
     /// The rows are the choices the agent gives with what it asks: picking one answers it
-    /// (`conversation_answer`).
+    /// (`conversation_answer`). It asks them anew: they are listed from the first, whatever
+    /// the place the shell said.
     pub asked: bool,
+    pub anew: bool,
 }
 
 impl Commands {
-    /// Draw from the column's left edge and the view's top while this list is held.
+    /// Draw from the column's left edge and the view's top while this list is held, the
+    /// ground first.
     pub fn marks(&self) -> PartShown {
         PartShown::of(0.0, &self.marks)
+    }
+
+    /// The rows' marks, drawn the same way over the ground, cut to `view`.
+    pub fn row_marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.row_marks)
     }
 }
 
 /// The list over the message box of terminal `number`, in a view `width` × `height` whose
-/// box holds `typed` in `lines` lines, with what it `offers` for that, row `lit` lit and the
-/// list scrolled from `first`. `None` while no command or file's name is being typed or none
-/// is like it, and the agent asks nothing.
+/// box holds `typed` in `lines` lines, with what it `offers` for that, lit and scrolled as
+/// `place` has it. `None` while no command or file's name is being typed or none is like it,
+/// and the agent asks nothing.
 pub fn conversation_commands(
     number: u64,
     (typed, offers): (&str, Offers),
-    (lit, first): (usize, usize),
+    place: Place,
     (width, height): (f64, f64),
     lines: usize,
 ) -> Option<Commands> {
     let bottom = placed(number, width, height, lines).top();
     name_from(number, typed);
     screen::shown(number, |shown| {
-        let menu = shown.menu((typed, offers), (lit, first), bottom)?;
+        let menu = shown.menu((typed, offers), place, bottom)?;
         Some(Commands {
             marks: menu.lent,
+            row_marks: menu.row_lent,
+            frame: rect(menu.frame),
+            view: rect(menu.view),
+            length: menu.length,
             rows: menu.rows.iter().map(|row| rect(*row)).collect(),
             first: menu.first,
             lit: menu.lit,
+            scrolled: menu.scrolled,
             asked: menu.asked,
+            anew: menu.anew,
         })
     })
     .flatten()
