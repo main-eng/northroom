@@ -1511,7 +1511,10 @@ pub(super) fn stir() {
 fn read_on() {
     loop {
         let lively = catch_all_up();
-        thread::sleep(beat(on_screen().values()));
+        // Named, so the conversations are let go before the sleep: held through it, they would
+        // stop the window's drawing for as long.
+        let rest = beat(on_screen().values());
+        thread::sleep(rest);
         if !lively {
             thread::park();
         }
@@ -2242,6 +2245,21 @@ mod tests {
         });
         assert_eq!(beat([&shown].into_iter()), BEAT);
         assert_eq!(beat(std::iter::empty()), BEAT);
+    }
+
+    #[test]
+    fn the_window_can_draw_while_the_reading_thread_rests() {
+        // Drawing one message takes the conversations several times over. The shortest of a few
+        // waits, so another test at work on them or a busy computer does not count.
+        let waited = (0..5).map(|_| {
+            stir();
+            thread::sleep(BEAT / 10);
+            let asked = Instant::now();
+            drop(on_screen());
+            asked.elapsed()
+        });
+        let shortest = waited.min().expect("a wait");
+        assert!(shortest < BEAT / 4, "{shortest:?}");
     }
 
     #[test]
