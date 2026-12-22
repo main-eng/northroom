@@ -88,6 +88,10 @@ The Mac a review runs on never runs this code.
 - Text that reads on a plain page but disappears over a picture or a coloured button. Check
   the final background in both modes, including the terminal's named colours and a cursor
   blinking on an otherwise empty line.
+- Something new in a tab that was looked at on a plain skin only. A skin's picture is drawn by
+  whichever view opens it (`kit::backdrop::open`), over all drawn before it: look at the tab on
+  a skin with a picture too (2026-12-21: the picture was drawn with the empty tab's hint, over
+  the box where a session begins; `scripts/begin-check.py`).
 - Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
   Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
   selection).

@@ -12,7 +12,8 @@ use gpui::{
 use kit::controls::{Frame, Rect};
 use kit::draw::fill;
 use kit::nr::{
-    NrMenu, NrWindowLayout, divide_widgets, menu_widget, move_widget, resize_widgets, space_widgets,
+    NrMenu, NrWindowLayout, divide_widgets, menu_widget, move_widget, pinned_widgets,
+    resize_widgets,
 };
 use kit::theme::{Token, color, mixed};
 use northroom_core::columns::{Resize, Widget};
@@ -310,7 +311,7 @@ impl EventEmitter<Ask> for Widgets {}
 
 impl Screen for Widgets {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (side, pages) = space_widgets();
+        let (side, pages) = pinned_widgets();
         let Some(side) = side else {
             self.pins.retain(|pin| {
                 pages

@@ -157,13 +157,11 @@ impl Columns {
         can_step(self.tab(), ask) && self.ask_web(ask)
     }
 
-    /// The ids of every web page the tabs show, in every space: a web tab's, or a web location
-    /// file's. A view kept for one whose id is not among them can go.
+    /// The ids of every web page the tabs show: a web tab's, or a web location file's. A view
+    /// kept for one whose id is not among them can go.
     pub fn web_ids(&self) -> Vec<String> {
-        let away = self.away.values().flat_map(|(tabs, _)| tabs.iter());
         self.tabs
             .iter()
-            .chain(away)
             .filter_map(|tab| tab.opened.as_ref())
             .filter(|opened| {
                 opened.kind == EntryKind::Web || crate::web::is_location(&opened.title)
@@ -218,13 +216,9 @@ impl Columns {
         }
     }
 
-    /// What every tab shows, in every space.
+    /// What every tab shows.
     fn opened_all_mut(&mut self) -> impl Iterator<Item = &mut Opened> {
-        let away = self.away.values_mut().flat_map(|(tabs, _)| tabs.iter_mut());
-        self.tabs
-            .iter_mut()
-            .chain(away)
-            .filter_map(|tab| tab.opened.as_mut())
+        self.tabs.iter_mut().filter_map(|tab| tab.opened.as_mut())
     }
 }
 

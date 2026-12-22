@@ -10,7 +10,7 @@ a list of tasks, a chart or any other local HTML page that works in Northroom.
    With the file open, you can also choose **View → Pin as Widget**.
 3. Switch tabs. The page stays in sight and you can use its controls directly.
 
-Each space has its own stack of up to four widgets. Northroom remembers the layout when
+A drive has one stack of up to four widgets. Northroom remembers the layout when
 you reopen your drive. Removing a widget leaves its file and any open tabs alone.
 
 ## Arrange widgets
@@ -51,6 +51,6 @@ without reloading the page. Existing pages can keep their own colours.
 ```
 
 A widget and its tab are independent views. Each keeps its own scroll and input.
-Resizing, reordering or hiding the stack keeps the running page. Switching spaces,
-changing the HTML file or restarting Northroom can load a fresh page. Keep anything
+Resizing, reordering or hiding the stack keeps the running page. Changing the HTML
+file or restarting Northroom can load a fresh page. Keep anything
 that needs to survive a reload in the page's own data.

@@ -88,13 +88,6 @@ impl Icons {
         }
     }
 
-    /// The icon chosen for every folder without one of its own.
-    pub fn for_all_folders(&self) -> Option<Glyph> {
-        self.defaults
-            .get("folder")
-            .and_then(|name| Glyph::named(name))
-    }
-
     pub fn icon(&self, relative: &Path, folder: bool) -> Option<Glyph> {
         if self.items.is_empty() && self.defaults.is_empty() {
             return shipped(relative, folder);

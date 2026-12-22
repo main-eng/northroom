@@ -248,14 +248,6 @@ pub fn file_of(id: &str) -> Option<&Path> {
     id.strip_prefix(FILE_ID).map(Path::new)
 }
 
-/// The space to show before opening a file or folder the palette found, which is in space
-/// `holding` (`None` at the top of the drive), while space `shown` is shown (`None` for the
-/// whole drive): none when it already shows in the tree, else its own space, or the whole drive
-/// for what is at its top, as a session's command shows its session's space.
-pub fn space_to_show<'a>(shown: Option<&str>, holding: Option<&'a str>) -> Option<Option<&'a str>> {
-    (shown.is_some() && shown != holding).then_some(holding)
-}
-
 /// At most this many files and folders are listed for what is typed: more is a list nobody
 /// reads, and a closer name is typed faster than it is scrolled to.
 pub const MOST_FILES: usize = 50;
@@ -265,8 +257,6 @@ pub struct Files {
     walk: files::Walk,
     /// The drive's folder.
     drive: PathBuf,
-    /// The shown space's folder from the drive's, whose files come first on a tie.
-    space: Option<PathBuf>,
     /// The person's icon choices, so a row's glyph is its tree row's.
     icons: crate::settings::icons::Icons,
     /// The "Files" heading, in the interface language.
@@ -276,19 +266,16 @@ pub struct Files {
 }
 
 impl Files {
-    /// The drive's files from `walk`, the drive at `drive` with space `space` shown, under
-    /// the heading `group`.
+    /// The drive's files from `walk`, the drive at `drive`, under the heading `group`.
     pub(crate) fn new(
         walk: files::Walk,
         drive: PathBuf,
-        space: Option<PathBuf>,
         icons: crate::settings::icons::Icons,
         group: &str,
     ) -> Self {
         Self {
             walk,
             drive,
-            space,
             icons,
             group: group.to_owned(),
             ranked: 0,
@@ -301,7 +288,7 @@ impl Files {
         self.ranked = self.walk.count();
         let needle = query.trim().to_lowercase();
         self.walk
-            .best(&needle, self.space.as_deref(), MOST_FILES)
+            .best(&needle, MOST_FILES)
             .into_iter()
             .map(|(score, found)| (score, self.command(&found)))
             .collect()
@@ -909,12 +896,27 @@ pub struct Hint {
 
 /// The empty tab's hint, centred in `area` (window points), with words in `language`.
 pub fn hint(area: Place, language: &str, measure: &mut Measure) -> Hint {
+    hint_in(area, false, language, measure)
+}
+
+/// The hint where the box a session begins in has it (`sessions::begin`): its end at the end
+/// of `area`, the room the box keeps for it, on the line of the box's words.
+pub fn hint_at_end(area: Place, language: &str, measure: &mut Measure) -> Hint {
+    hint_in(area, true, language, measure)
+}
+
+/// The hint on a line through the middle of `area`: at `area`'s end, or centred in it.
+fn hint_in(area: Place, at_end: bool, language: &str, measure: &mut Measure) -> Hint {
     let words = strings::text(language, key::PALETTE_HINT);
     let keys = crate::menus::SEARCH_KEYS.text();
     let words_width = measure(words, HINT_FONT) + 1.0;
     let key_width = key_width(&keys, measure);
     let width = words_width + HINT_GAP + key_width;
-    let x = (area.mid_x() - width / 2.0).round();
+    let x = if at_end {
+        (area.max_x() - width).round()
+    } else {
+        (area.mid_x() - width / 2.0).round()
+    };
     let y = (area.mid_y() - HINT_LINE / 2.0).round();
     Hint {
         words: Line::new(
@@ -1304,7 +1306,7 @@ mod tests {
         assert!(ids("zzz").is_empty());
     }
 
-    fn files(paths: &[&str], space: Option<&str>) -> Files {
+    fn files(paths: &[&str]) -> Files {
         let found = paths
             .iter()
             .map(|path| files::found_by_name(path))
@@ -1312,7 +1314,6 @@ mod tests {
         Files::new(
             files::Walk::of(found),
             PathBuf::from("/drive"),
-            space.map(PathBuf::from),
             crate::settings::icons::Icons::default(),
             "Files",
         )
@@ -1329,15 +1330,12 @@ mod tests {
     #[test]
     fn files_and_folders_are_found_once_something_is_typed() {
         let mut palette = Palette::open(list());
-        palette.find_files(files(
-            &[
-                "Ideas/Business-Plans.html",
-                "Rust Short Film",
-                "Rust Short Film/Series Plan.md",
-                "Garage/Website Plans",
-            ],
-            None,
-        ));
+        palette.find_files(files(&[
+            "Ideas/Business-Plans.html",
+            "Rust Short Film",
+            "Rust Short Film/Series Plan.md",
+            "Garage/Website Plans",
+        ]));
         assert_eq!(palette.rows().len(), 3, "no file until something is typed");
         palette.search("plan");
         let rows = palette.rows();
@@ -1374,7 +1372,7 @@ mod tests {
     #[test]
     fn each_group_is_listed_once_in_the_order_of_its_best_match() {
         let mut palette = Palette::open(list());
-        palette.find_files(files(&["Notes/Hidden Files.md", "Folders.md"], None));
+        palette.find_files(files(&["Notes/Hidden Files.md", "Folders.md"]));
         // "Folders" begins with "fold" (800) and "Open Folder" has it at a word start (600):
         // each group's rows stay together under one heading, the best match's group first.
         palette.search("fold");
@@ -1403,7 +1401,7 @@ mod tests {
     #[test]
     fn files_that_arrive_later_are_ranked_in_and_the_selection_stays() {
         let mut palette = Palette::open(list());
-        palette.find_files(files(&["Ideas/Plan.md"], Some("Ideas")));
+        palette.find_files(files(&["Ideas/Plan.md"]));
         assert!(!palette.refresh(), "nothing new");
         palette.search("plan");
         palette.key(PaletteKey::Down);
@@ -1420,10 +1418,10 @@ mod tests {
                 .iter()
                 .map(|row| row.detail.as_str())
                 .collect::<Vec<_>>(),
-            ["Ideas", ""],
-            "the shown space's file first on a tie"
+            ["", "Ideas"],
+            "fewer folders down first on a tie"
         );
-        assert_eq!(palette.active(), 0, "still the file that was selected");
+        assert_eq!(palette.active(), 1, "still the file that was selected");
         assert!(!palette.refresh());
     }
 
@@ -1434,7 +1432,7 @@ mod tests {
             .collect();
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let mut palette = Palette::open(list());
-        palette.find_files(files(&paths, None));
+        palette.find_files(files(&paths));
         palette.search("plan");
         palette.layout(1280.0, 800.0);
         // The list shows 320 pt of 30 rows under one heading.
@@ -1467,7 +1465,7 @@ mod tests {
         // Up from the first row goes round to the last, and the list to its end; Down from
         // there comes back to the top, with the heading.
         let mut palette = Palette::open(list());
-        palette.find_files(files(&paths, None));
+        palette.find_files(files(&paths));
         palette.search("plan");
         palette.layout(1280.0, 800.0);
         palette.key(PaletteKey::Up);
@@ -1487,10 +1485,9 @@ mod tests {
     #[test]
     fn a_files_folder_shows_after_its_title_when_there_is_room() {
         let mut palette = Palette::open(Vec::new());
-        palette.find_files(files(
-            &["Garage Clean Out Business/Website/Website Plan.md"],
-            None,
-        ));
+        palette.find_files(files(&[
+            "Garage Clean Out Business/Website/Website Plan.md",
+        ]));
         palette.search("website plan");
         palette.layout(1280.0, 800.0);
         let measure = &mut |text: &str, _| text.chars().count() as f64 * 7.0;
@@ -1522,7 +1519,7 @@ mod tests {
     #[test]
     fn until_the_person_moves_the_selection_the_best_match_stays_selected() {
         let mut palette = Palette::open(Vec::new());
-        palette.find_files(files(&["Notes/Website plan.md"], None));
+        palette.find_files(files(&["Notes/Website plan.md"]));
         palette.search("plan");
         assert_eq!(palette.rows()[palette.active()].title, "Website plan");
         palette.files.as_mut().expect("files").walk = files::Walk::of(vec![
@@ -1538,22 +1535,6 @@ mod tests {
     }
 
     #[test]
-    fn a_found_file_shows_the_space_whose_tree_lists_it() {
-        assert_eq!(
-            space_to_show(None, Some("a")),
-            None,
-            "the whole drive lists everything"
-        );
-        assert_eq!(space_to_show(Some("a"), Some("a")), None);
-        assert_eq!(space_to_show(Some("a"), Some("b")), Some(Some("b")));
-        assert_eq!(
-            space_to_show(Some("a"), None),
-            Some(None),
-            "what is at the drive's top shows the whole drive"
-        );
-    }
-
-    #[test]
     fn an_empty_tab_names_the_palette_and_its_key_in_its_middle() {
         let area = Place::new(240.0, 40.0, 1040.0, 760.0);
         let hint = hint(area, "en", &mut |text, _| text.chars().count() as f64 * 7.0);
@@ -1565,5 +1546,20 @@ mod tests {
         assert_eq!(hint.words.frame, Place::new(x, 411.0, 43.0, 18.0));
         assert_eq!(hint.key.frame, Place::new(x + 51.0, 411.0, 22.0, 18.0));
         assert_eq!(hint.frame, Place::new(x - 8.0, 403.0, width + 16.0, 34.0));
+    }
+
+    #[test]
+    fn in_the_box_a_session_begins_in_the_hint_ends_where_its_room_ends() {
+        // The room the box keeps at the end of its one line of words, 24 pt tall.
+        let room = Place::new(1020.0, 742.0, 96.0, 24.0);
+        let hint = hint_at_end(room, "en", &mut |text, _| text.chars().count() as f64 * 7.0);
+        let width = 43.0 + 8.0 + 22.0;
+        // Its key ends at the room's end, and its line is in the middle of the words' line.
+        assert_eq!(hint.key.frame.max_x(), 1116.0);
+        assert_eq!(
+            hint.words.frame,
+            Place::new(1116.0 - width, 745.0, 43.0, 18.0)
+        );
+        assert_eq!(hint.words.text, "Search");
     }
 }

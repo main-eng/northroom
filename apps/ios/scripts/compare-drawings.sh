@@ -25,8 +25,9 @@ simulator=${2:?a simulator id}
 samples=${3:?the sample files}
 shift 3
 derived=${NR_DERIVED_DATA:?the derived data the phone app was built for testing into}
-# Where the newest tab is, in window points: just after the drive's own tab.
-newest_tab=330:20
+# The second tab starts after Back, Forward and the drive tab. Press near its left
+# edge so even a short title leaves the close button clear.
+newest_tab=230:20
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${NR_DRAWINGS:-$(mktemp -d "${TMPDIR:-/tmp}/northroom-drawings.XXXXXX")}
 mkdir -p "$out/mac" "$out/phone" "$out/support" "$out/metadata" "$out/trash"

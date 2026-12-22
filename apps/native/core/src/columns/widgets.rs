@@ -1,5 +1,5 @@
 //! A widget is a second, narrow view of a live HTML file. Pinning does not open a tab,
-//! select the file or move it. Like tabs, the pins belong to a space and are kept by path.
+//! select the file or move it. Like tabs, the pins are kept by path.
 
 use super::{Columns, Workspace};
 use crate::window::widgets::{DockSize, Side, LIMIT};
@@ -33,8 +33,8 @@ fn equal() -> f64 {
     1.0
 }
 
-/// Read entries independently. A bad pin cannot cost the person another space's
-/// widgets, the other pins beside it or the rest of the drive's view choices.
+/// Read entries independently. A bad pin cannot cost the person the other pins beside it
+/// or the rest of the drive's view choices.
 pub(super) fn read_entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
     source: D,
 ) -> Result<Vec<T>, D::Error> {
@@ -45,6 +45,15 @@ pub(super) fn read_entries<'de, D: Deserializer<'de>, T: DeserializeOwned>(
         .into_iter()
         .filter_map(|entry| serde_json::from_value(entry).ok())
         .collect())
+}
+
+/// Read the pins leniently. Pins that cannot be read cannot cost the person the rest of the
+/// drive's view choices.
+pub(super) fn read_dock<'de, D: Deserializer<'de>>(
+    source: D,
+) -> Result<Option<KeptDock>, D::Error> {
+    let kept = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value(kept).ok())
 }
 
 impl Widget {
@@ -70,7 +79,6 @@ impl Widget {
 }
 
 pub(super) struct Dock {
-    space: Option<String>,
     size: DockSize,
     hidden: bool,
     pages: Vec<Widget>,
@@ -78,7 +86,6 @@ pub(super) struct Dock {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct KeptDock {
-    space: Option<PathBuf>,
     #[serde(default)]
     size: DockSize,
     #[serde(default)]
@@ -89,11 +96,11 @@ pub(super) struct KeptDock {
 
 impl Columns {
     fn dock(&self) -> Option<&Dock> {
-        self.docks.iter().find(|dock| dock.space == self.space)
+        self.dock.as_ref()
     }
 
     fn dock_mut(&mut self) -> Option<&mut Dock> {
-        self.docks.iter_mut().find(|dock| dock.space == self.space)
+        self.dock.as_mut()
     }
 
     pub fn widget_size(&self) -> Option<DockSize> {
@@ -182,7 +189,7 @@ impl Columns {
     /// would no longer open as HTML must not leave a web view running.
     pub(super) fn refresh_widgets(&mut self) -> bool {
         let mut changed = false;
-        for dock in &mut self.docks {
+        if let Some(dock) = &mut self.dock {
             dock.pages.retain_mut(|page| {
                 let Some(now) = Widget::resolve(&mut self.workspace, &page.id) else {
                     if temporarily_unavailable(&page.path) {
@@ -198,7 +205,7 @@ impl Columns {
                 true
             });
         }
-        self.docks.retain(|dock| !dock.pages.is_empty());
+        self.dock = self.dock.take().filter(|dock| !dock.pages.is_empty());
         changed
     }
 
@@ -242,7 +249,7 @@ impl Columns {
             WidgetAction::Remove => {
                 let Some(dock) = self.dock_mut() else { return };
                 dock.pages.retain(|page| page.id != id);
-                self.docks.retain(|dock| !dock.pages.is_empty());
+                self.dock = self.dock.take().filter(|dock| !dock.pages.is_empty());
             }
             WidgetAction::Full => return,
         }
@@ -258,8 +265,7 @@ impl Columns {
             dock.pages.push(page);
             dock.hidden = false;
         } else {
-            self.docks.push(Dock {
-                space: self.space.clone(),
+            self.dock = Some(Dock {
                 size: DockSize::default(),
                 hidden: false,
                 pages: vec![page],
@@ -267,46 +273,24 @@ impl Columns {
         }
     }
 
-    pub(super) fn restore_widgets(&mut self, kept: Vec<KeptDock>) {
-        for saved in kept {
-            let space = match saved.space {
-                Some(path) => match self.space_at(&path) {
-                    Some(id) => Some(id),
-                    None => continue,
-                },
-                None => None,
-            };
-            if self.docks.iter().any(|dock| dock.space == space) {
-                continue;
-            }
-            let pages = restore_pages(&mut self.workspace, saved.pages);
-            if !pages.is_empty() {
-                self.docks.push(Dock {
-                    space,
-                    size: saved.size,
-                    hidden: saved.hidden,
-                    pages,
-                });
-            }
+    pub(super) fn restore_widgets(&mut self, kept: Option<KeptDock>) {
+        let Some(saved) = kept else { return };
+        let pages = restore_pages(&mut self.workspace, saved.pages);
+        if !pages.is_empty() {
+            self.dock = Some(Dock {
+                size: saved.size,
+                hidden: saved.hidden,
+                pages,
+            });
         }
     }
 
-    pub(super) fn kept_widgets(&mut self) -> Vec<KeptDock> {
-        self.docks
-            .iter()
-            .filter_map(|dock| {
-                let space = match &dock.space {
-                    Some(id) => Some(self.workspace.path_of(id).ok()?),
-                    None => None,
-                };
-                Some(KeptDock {
-                    space,
-                    size: dock.size,
-                    hidden: dock.hidden,
-                    pages: dock.pages.clone(),
-                })
-            })
-            .collect()
+    pub(super) fn kept_widgets(&self) -> Option<KeptDock> {
+        self.dock.as_ref().map(|dock| KeptDock {
+            size: dock.size,
+            hidden: dock.hidden,
+            pages: dock.pages.clone(),
+        })
     }
 }
 

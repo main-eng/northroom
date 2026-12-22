@@ -2085,21 +2085,14 @@ fn with_palette<T: Default>(action: impl FnOnce(&mut crate::commands::Palette) -
 }
 
 /// The drive's files and folders for the palette to find, walked from now on a thread of its
-/// own (`commands::files`); none in Settings or with no drive open. The shown space's come
-/// first on a tie.
+/// own (`commands::files`); none in Settings or with no drive open.
 fn palette_files() -> Option<crate::commands::Files> {
     if nr_settings_tab() >= 0 {
         return None;
     }
     with_columns(|columns| {
-        let space = columns.space().map(|id| crate::workspace::Location {
-            folder_id: Some(id.to_owned()),
-        });
         let workspace = columns.workspace();
         let drive = workspace.root().to_owned();
-        let space = space
-            .and_then(|space| workspace.require_directory(&space).ok())
-            .and_then(|folder| folder.strip_prefix(&drive).ok().map(Path::to_owned));
         let walk = crate::commands::files::Walk::start(
             drive.clone(),
             crate::commands::files::DotNames::as_tree(workspace.hidden_shown()),
@@ -2109,7 +2102,7 @@ fn palette_files() -> Option<crate::commands::Files> {
             interface_language(),
             crate::strings::key::PALETTE_GROUP_FILES,
         );
-        crate::commands::Files::new(walk, drive, space, workspace.icons().clone(), group)
+        crate::commands::Files::new(walk, drive, workspace.icons().clone(), group)
     })
 }
 
@@ -2166,6 +2159,12 @@ pub fn palette_layout(width: f64, height: f64) -> Option<crate::commands::Parts>
 /// in `area`, the tab's frame in window points.
 pub fn palette_hint(area: crate::geometry::Rect) -> crate::commands::Hint {
     crate::commands::hint(area, interface_language(), &mut crate::text::typeset::width)
+}
+
+/// The same hint where the box a session begins in has it (`commands::hint_at_end`): its end
+/// at the end of `area`, the room the box keeps for it, in window points.
+pub fn palette_hint_at_end(area: crate::geometry::Rect) -> crate::commands::Hint {
+    crate::commands::hint_at_end(area, interface_language(), &mut crate::text::typeset::width)
 }
 
 /// What a key did in the palette.

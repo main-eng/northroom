@@ -389,8 +389,6 @@ pub enum BarCommand {
     Turn {
         clockwise: bool,
     },
-    /// Shows the space at this place among the drive's folders, or the whole drive (`None`).
-    ShowSpace(Option<usize>),
     Reload,
     ToggleHiddenFiles,
     TogglePalette,
@@ -442,8 +440,7 @@ pub const TURN_LEFT_KEYS: Shortcut = Shortcut::command('l');
 pub const OPEN_LOCATION_KEYS: Shortcut = Shortcut::command('l');
 /// ⌘F finds in a web page, as in Safari; a terminal's and a conversation's ⌘F are their own.
 pub const FIND_IN_PAGE_KEYS: Shortcut = Shortcut::command('f');
-/// ⌘= and ⌘- draw a web page closer and farther, as in every browser. ⌘0, their Actual Size,
-/// shows the whole drive here (`space_keys`), so a page comes back by its steps.
+/// ⌘= and ⌘- draw a web page closer and farther, as in every browser.
 pub const ZOOM_IN_KEYS: Shortcut = Shortcut::command('=');
 pub const ZOOM_OUT_KEYS: Shortcut = Shortcut::command('-');
 pub const TURN_RIGHT_KEYS: Shortcut = Shortcut::with('l', COMMAND | OPTION);
@@ -646,7 +643,6 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                     .enabled(state.web.is_some())
                     .hidden(),
             ])
-            .chain(space_keys())
             .collect(),
         ),
         window,
@@ -791,13 +787,6 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
     }
     if let Some(key) = id.strip_prefix(FORGET_PHONE_ID) {
         return crate::remote::devices::parse_key_hex(key).map(BarCommand::ForgetPhone);
-    }
-    if let Some(place) = id.strip_prefix(SHOW_SPACE_ENTRY) {
-        return match place.parse::<usize>().ok()? {
-            0 => Some(BarCommand::ShowSpace(None)),
-            place @ 1..=9 => Some(BarCommand::ShowSpace(Some(place - 1))),
-            _ => None,
-        };
     }
     Some(match id {
         "updates" => BarCommand::CheckForUpdates,
@@ -1366,76 +1355,6 @@ pub fn start_menu(
         strings::text(language, key::MENU_ADD_AGENT),
     ));
     Menu::new("", entries).wide(200.0)
-}
-
-/// What starts the id of the hidden entries whose keys show a space: ⌘1 to ⌘9 for the
-/// drive's folders in their order, and ⌘0 for the whole drive, as Slack's keys choose a
-/// workspace. Control with a digit is left to a terminal, where it types. The digit follows it.
-pub const SHOW_SPACE_ENTRY: &str = "show-space-";
-
-/// The hidden entries whose keys show a space (`SHOW_SPACE_ENTRY`).
-fn space_keys() -> impl Iterator<Item = Entry> {
-    ('0'..='9').map(|digit| {
-        let title = format!("{} {digit}", crate::window::title_bar::SPACE);
-        Entry::item(format!("{SHOW_SPACE_ENTRY}{digit}"), title)
-            .keys(Shortcut::command(digit))
-            .hidden()
-    })
-}
-
-/// What starts the id of a spaces menu entry: the space's place in the menu follows it, and
-/// nothing follows it for the whole drive.
-pub const SPACE_ENTRY: &str = "space:";
-
-/// A space as the spaces menu lists it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpaceRow {
-    pub icon: Glyph,
-    pub name: String,
-    /// The window shows it now.
-    pub shown: bool,
-    /// One of its sessions waits for the person.
-    pub waits: bool,
-}
-
-/// The menu of the title bar's space switcher: the whole drive, called `drive`, then each
-/// folder at the top of it as a space. The one shown is ticked, and a space with a session
-/// that waits for the person says so under its name, in `language`.
-pub fn spaces_menu(
-    drive: &str,
-    drive_shown: bool,
-    drive_icon: Glyph,
-    spaces: &[SpaceRow],
-    language: &str,
-) -> Menu {
-    let mut entries = vec![Entry::item(SPACE_ENTRY, drive)
-        .icon(drive_icon)
-        .ticked(drive_shown)];
-    if !spaces.is_empty() {
-        entries.push(Entry::separator());
-    }
-    for (at, space) in spaces.iter().enumerate() {
-        let row = Entry::item(format!("{SPACE_ENTRY}{at}"), space.name.clone())
-            .icon(space.icon)
-            .ticked(space.shown);
-        entries.push(if space.waits {
-            row.detail(strings::text(language, key::TERMINAL_ACTIVITY_NEEDS_YOU))
-        } else {
-            row
-        });
-    }
-    Menu::new("", entries).wide(200.0)
-}
-
-/// What spaces menu entry `id` shows: the whole drive (`Some(None)`) or the space at a place
-/// in the menu. `None` for any other entry.
-pub fn space_entry(id: &str) -> Option<Option<usize>> {
-    let place = id.strip_prefix(SPACE_ENTRY)?;
-    if place.is_empty() {
-        Some(None)
-    } else {
-        place.parse().ok().map(Some)
-    }
 }
 
 /// The place in the new-session menu of the row with entry `id`.
@@ -2220,58 +2139,6 @@ mod tests {
         assert!(asked.destructive);
     }
 
-    #[test]
-    fn the_spaces_menu_lists_the_drive_then_its_folders_and_ticks_the_one_shown() {
-        let space = |name: &str, shown: bool, waits: bool| SpaceRow {
-            icon: Glyph::Folder,
-            name: name.to_owned(),
-            shown,
-            waits,
-        };
-        let spaces = [space("Trading", true, false), space("Website", false, true)];
-        let menu = spaces_menu("My Workspace", false, Glyph::Folder, &spaces, "en");
-        let said: Vec<(&str, &str, Check, &str)> = menu
-            .entries
-            .iter()
-            .filter(|entry| entry.kind == Kind::Item)
-            .map(|entry| {
-                (
-                    entry.id.as_str(),
-                    entry.title.as_str(),
-                    entry.check,
-                    entry.detail.as_str(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            said,
-            [
-                ("space:", "My Workspace", Check::Off, ""),
-                ("space:0", "Trading", Check::On, ""),
-                ("space:1", "Website", Check::Off, "Needs you"),
-            ]
-        );
-        assert_eq!(space_entry("space:"), Some(None));
-        assert_eq!(space_entry("space:1"), Some(Some(1)));
-        assert_eq!(space_entry("session:t1"), None);
-        // ⌘1 to ⌘9 show the folders in their order, and ⌘0 the whole drive.
-        assert_eq!(
-            bar_command("show-space-0"),
-            Some(BarCommand::ShowSpace(None))
-        );
-        assert_eq!(
-            bar_command("show-space-3"),
-            Some(BarCommand::ShowSpace(Some(2)))
-        );
-        // A drive with no folders lists itself alone, with no line under it.
-        assert_eq!(
-            spaces_menu("Drive", true, Glyph::Folder, &[], "en")
-                .entries
-                .len(),
-            1
-        );
-    }
-
     /// Every key of the menu bar.
     #[test]
     fn the_menu_bar_keeps_every_key() {
@@ -2323,16 +2190,6 @@ mod tests {
                 "Find… f 1",
                 "Zoom In = 1",
                 "Zoom Out - 1",
-                "Space 0 0 1",
-                "Space 1 1 1",
-                "Space 2 2 1",
-                "Space 3 3 1",
-                "Space 4 4 1",
-                "Space 5 5 1",
-                "Space 6 6 1",
-                "Space 7 7 1",
-                "Space 8 8 1",
-                "Space 9 9 1",
                 "Minimize m 1",
             ]
         );

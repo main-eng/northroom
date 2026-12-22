@@ -225,8 +225,6 @@ pub enum NrMenu {
     Sessions,
     /// The new-session menu, of the sessions list's first row (`menu_start_session`).
     StartSession,
-    /// The menu of the title bar's space switcher (`menu_spaces`).
-    Spaces,
     /// A pinned page's menu (`menu_widget`).
     Widget,
 }
@@ -334,15 +332,6 @@ fn run_bar(command: BarCommand) -> Effect {
         BarCommand::Widget(action) => {
             with_columns(|columns| columns.change_open_widget(action));
             Effect::Changed
-        }
-        BarCommand::ShowSpace(place) => {
-            let space = with_columns(|columns| match place {
-                Some(at) => columns.spaces().get(at).map(|space| Some(space.id.clone())),
-                None => Some(None),
-            })
-            .flatten();
-            // A key past the drive's last folder does nothing.
-            space.map_or(Effect::Nothing, |space| show_space(space.as_deref()))
         }
         BarCommand::ToggleSource => {
             if crate::ffi::toggle_as_text() {
@@ -458,7 +447,7 @@ static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 /// What a new session can start with now (`start::choices`): the known agents installed and
 /// not taken off the menu, the person's own commands from the settings file as it stands, and
 /// a plain terminal. A settings file that does not read lists none of the person's own.
-fn start_choices() -> Vec<Choice> {
+pub(crate) fn start_choices() -> Vec<Choice> {
     let settings =
         crate::settings::file::read(&crate::paths::get().settings_file).unwrap_or_default();
     let installed = crate::app().installed_agents.relock().clone();
@@ -473,115 +462,6 @@ pub fn menu_start_session() -> menus::Menu {
     let menu = menus::start_menu(&choices, default, language());
     *START_MENU.relock() = choices;
     menu
-}
-
-/// The spaces the menu of the space switcher last listed, by their folders' ids in its order.
-static SPACES_MENU: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-/// The drive's name: its folder's.
-fn drive_name(columns: &mut Columns) -> String {
-    columns
-        .workspace()
-        .require_directory(&crate::workspace::Location::ROOT)
-        .ok()
-        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
-        .unwrap_or_default()
-}
-
-/// The icon of the folder named in the space switcher.
-pub fn space_icon() -> Option<crate::glyph::Glyph> {
-    with_columns(|columns| columns.space_icon(columns.space()))
-}
-
-/// What the title bar's space switcher says: the shown space's name, or the drive's with the
-/// whole drive shown. Empty with no drive open.
-pub fn space_shown() -> String {
-    with_columns(|columns| {
-        let shown = columns.spaces().into_iter().find(|space| space.shown);
-        shown.map_or_else(|| drive_name(columns), |space| space.name)
-    })
-    .unwrap_or_default()
-}
-
-/// The menu of the title bar's space switcher (`menus::spaces_menu`): the whole drive, then
-/// each folder at the top of it, the one shown ticked, and each with a session that waits for
-/// the person saying so.
-pub fn menu_spaces() -> menus::Menu {
-    let running = crate::sessions::ffi::running_for_devices();
-    let waiting: Vec<String> = crate::sessions::waiting(&running)
-        .into_iter()
-        .map(|session| session.id.clone())
-        .collect();
-    let listed = with_columns(|columns| {
-        let waits_in: Vec<String> = waiting
-            .iter()
-            .filter_map(|id| {
-                let folder = columns.session(id)?.folder.clone();
-                columns.space_at(&folder)
-            })
-            .collect();
-        let spaces = columns.spaces();
-        let rows: Vec<menus::SpaceRow> = spaces
-            .iter()
-            .map(|space| menus::SpaceRow {
-                icon: columns.space_icon(Some(&space.id)),
-                name: space.name.clone(),
-                shown: space.shown,
-                waits: waits_in.contains(&space.id),
-            })
-            .collect();
-        let ids: Vec<String> = spaces.into_iter().map(|space| space.id).collect();
-        (
-            drive_name(columns),
-            columns.space().is_none(),
-            columns.space_icon(None),
-            rows,
-            ids,
-        )
-    });
-    let Some((drive, drive_shown, drive_icon, rows, ids)) = listed else {
-        return menus::Menu::new("", Vec::new());
-    };
-    *SPACES_MENU.relock() = ids;
-    menus::spaces_menu(&drive, drive_shown, drive_icon, &rows, language())
-}
-
-/// Shows the space chosen in the space switcher's menu, or the whole drive.
-fn run_spaces_menu(id: &str) -> Effect {
-    let Some(place) = menus::space_entry(id) else {
-        return Effect::Nothing;
-    };
-    let space = match place {
-        Some(at) => match SPACES_MENU.relock().get(at).cloned() {
-            Some(space) => Some(space),
-            None => return Effect::Nothing,
-        },
-        None => None,
-    };
-    show_space(space.as_deref())
-}
-
-/// Shows space `space`, by its folder's id, or the whole drive.
-fn show_space(space: Option<&str>) -> Effect {
-    let shown = with_columns(|columns| columns.show_space(space));
-    if let Some(Err(error)) = shown {
-        eprintln!("the space was not shown: {error}");
-    }
-    watch_open_columns();
-    Effect::Changed
-}
-
-/// Whether a session waits for the person outside the space shown, where the sessions list
-/// does not list it, so the space switcher marks itself. Never while the whole drive is shown:
-/// its sessions list has them all in view.
-pub fn space_waits_elsewhere() -> bool {
-    let running = crate::sessions::ffi::running_for_devices();
-    let waiting: Vec<String> = crate::sessions::waiting(&running)
-        .into_iter()
-        .map(|session| session.id.clone())
-        .collect();
-    with_columns(|columns| waiting.iter().any(|id| !columns.runs_in_space_shown(id)))
-        .unwrap_or(false)
 }
 
 /// Whether a press on the sessions list's first row asks what to start: nothing has been started
@@ -797,17 +677,10 @@ pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
 
 /// Opens a file or folder the palette found (`commands::Files`) as a path another program asks
 /// for (`Columns::open_from_outside`): a file in its tab, or a new one, and a folder open and
-/// selected in the tree. One the tree of the space shown does not list shows its own space, or
-/// the whole drive, first (`commands::space_to_show`). A file gone since the drive was walked
-/// says why it did not open.
+/// selected in the tree. A file gone since the drive was walked says why it did not open.
 fn open_found(path: &std::path::Path) -> Effect {
-    let opened = with_columns(|columns| {
-        let holding = columns.space_at(path);
-        if let Some(space) = crate::commands::space_to_show(columns.space(), holding.as_deref()) {
-            columns.show_space(space)?;
-        }
-        columns.open_from_outside(path, crate::columns::Opening::Front)
-    });
+    let opened =
+        with_columns(|columns| columns.open_from_outside(path, crate::columns::Opening::Front));
     changed(opened)
 }
 
@@ -1049,7 +922,6 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
         NrMenu::StartSession => run_start_menu(&id),
-        NrMenu::Spaces => run_spaces_menu(&id),
         NrMenu::PageBlock => menus::page_block_command(&id).map_or(Effect::Nothing, |command| {
             crate::ffi::run_page_block_menu(command);
             Effect::Page
@@ -1083,7 +955,7 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
     hand_over(effect)
 }
 
-/// The commands available on this pin in the current space.
+/// The commands available on this pin.
 pub fn menu_widget(file: &str) -> menus::Menu {
     with_columns(|columns| menus::widgets::menu(columns, file, language()))
         .unwrap_or_else(|| menus::Menu::new("", vec![]))

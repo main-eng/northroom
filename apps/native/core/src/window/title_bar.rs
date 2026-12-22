@@ -1,6 +1,5 @@
-//! The strip across the top of the window: the space switcher, Back and Forward, the open
-//! tabs, the new-tab button and the update button. The switcher names the space shown and
-//! comes first, since a space decides both the tabs beside it and the tree under it.
+//! The strip across the top of the window: Back and Forward, the open tabs, the new-tab
+//! button and the update button.
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
 //! hit testing, tooltips, tab scrolling and the fades over the row's ends that hide tabs, tab
@@ -46,18 +45,7 @@ const TITLE_SLACK: f64 = 1.0;
 /// Inset of the update button from the bar's right end, and of "+" from it or from that end.
 const EDGE: f64 = 8.0;
 
-/// The space switcher: 8 pt padding, a 14 pt glyph, 6 pt to the name, which takes at most
-/// `SPACE_NAME_MOST`, 4 pt to a 10 pt caret and 8 pt padding. Back follows it after
-/// `SPACE_GAP`.
-const SPACE_PADDING: f64 = 8.0;
-const SPACE_GLYPH: f64 = 14.0;
-const SPACE_LABEL: f64 = SPACE_PADDING + SPACE_GLYPH + 6.0;
-const SPACE_NAME_MOST: f64 = 120.0;
-const SPACE_CARET: f64 = 10.0;
-const SPACE_GAP: f64 = 6.0;
-
 /// Text the bar shows.
-pub const SPACE: &str = "Space";
 pub const NEW_TAB: &str = "New tab";
 pub const BACK: &str = "Back";
 pub const FORWARD: &str = "Forward";
@@ -80,9 +68,6 @@ pub struct Shown<'a> {
     /// The update button sits at the bar's right end.
     pub update: bool,
     pub window_buttons: WindowButtons,
-    /// The width of the shown space's name in the tab font; `None` with no drive open, when
-    /// the bar has no switcher.
-    pub space: Option<f64>,
 }
 
 /// Whether the window buttons (close, minimise, zoom) sit at the bar's left end. Full screen
@@ -156,21 +141,9 @@ pub struct Close {
     pub shown: bool,
 }
 
-/// The space switcher as it is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Switcher {
-    pub frame: Frame,
-    pub glyph: Frame,
-    /// Where the space's name starts, and the room it has; a longer name is cut.
-    pub label_x: f64,
-    pub label_width: f64,
-    pub caret: Frame,
-}
-
 /// Positions of everything on the bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
-    pub space: Option<Switcher>,
     pub back: Option<Frame>,
     pub forward: Option<Frame>,
     pub tabs: Vec<Tab>,
@@ -215,8 +188,6 @@ impl Layout {
 /// What a point on the bar is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
-    /// The space switcher.
-    Space,
     Back,
     Forward,
     Update,
@@ -285,12 +256,9 @@ impl TitleBar {
     pub fn lay_out(&mut self, shown: &Shown) -> &Layout {
         let right = shown.width - EDGE;
         let update = shown.update.then(|| button(right - BUTTON));
-        let start = shown.window_buttons.back_x();
-        let space = shown.space.map(|name| switcher(start, name));
-        let back = space.map_or(start, |space| space.frame.x + space.frame.width + SPACE_GAP);
+        let back = shown.window_buttons.back_x();
         let origin = back + TABS_PAST_BACK;
         let mut layout = Layout {
-            space,
             back: Some(button(back)),
             forward: Some(button(back + BUTTON)),
             update,
@@ -469,9 +437,7 @@ impl TitleBar {
                 .position(|tab| contains(Some(tab.frame), x, y))
                 .filter(|_| in_tabs)
         };
-        if contains(layout.space.map(|space| space.frame), x, y) {
-            Control::Space
-        } else if contains(layout.back, x, y) {
+        if contains(layout.back, x, y) {
             Control::Back
         } else if contains(layout.forward, x, y) {
             Control::Forward
@@ -503,7 +469,6 @@ impl TitleBar {
         let layout = &self.layout;
         let (frame, words) = match self.hit(x, y) {
             Control::Plus => (layout.plus, NEW_TAB),
-            Control::Space => (layout.space.map(|space| space.frame), SPACE),
             Control::Update => (layout.update, tips.update),
             Control::Back if tips.can_go_back => (layout.back, BACK),
             Control::Forward if tips.can_go_forward => (layout.forward, FORWARD),
@@ -527,34 +492,6 @@ pub fn row_travel(across: f64, down: f64, unit: u32) -> f64 {
     match unit {
         crate::scroll::route::WHEEL_CLICKS if down.abs() >= across.abs() => down,
         _ => across,
-    }
-}
-
-/// The space switcher starting at `x` for a name `name` wide.
-fn switcher(x: f64, name: f64) -> Switcher {
-    let label_width = name.clamp(0.0, SPACE_NAME_MOST).ceil();
-    let width = SPACE_LABEL + label_width + 4.0 + SPACE_CARET + SPACE_PADDING;
-    Switcher {
-        frame: Frame {
-            x,
-            y: BUTTON_TOP,
-            width,
-            height: BUTTON,
-        },
-        glyph: Frame {
-            x: x + SPACE_PADDING,
-            y: BUTTON_TOP + (BUTTON - SPACE_GLYPH) / 2.0,
-            width: SPACE_GLYPH,
-            height: SPACE_GLYPH,
-        },
-        label_x: x + SPACE_LABEL,
-        label_width,
-        caret: Frame {
-            x: x + width - SPACE_PADDING - SPACE_CARET,
-            y: BUTTON_TOP + (BUTTON - SPACE_CARET) / 2.0,
-            width: SPACE_CARET,
-            height: SPACE_CARET,
-        },
     }
 }
 
@@ -848,42 +785,7 @@ mod tests {
             active_id: Some(TabId(active as u64)),
             update: false,
             window_buttons: WindowButtons::Shown,
-            space: None,
         }
-    }
-
-    #[test]
-    fn the_space_switcher_comes_first_and_back_forward_and_the_tabs_follow_it() {
-        let mut bar = TitleBar::default();
-        let titles = [60.0];
-        let layout = bar
-            .lay_out(&Shown {
-                space: Some(50.0),
-                ..shown(&titles, &[true], 0)
-            })
-            .clone();
-        // 28 before the name, the name, 4 and a 10 pt caret, 8 after: 100 wide from 86.
-        let space = layout.space.expect("a switcher");
-        assert_eq!((space.frame.x, space.frame.width), (86.0, 100.0));
-        assert_eq!((space.label_x, space.label_width), (114.0, 50.0));
-        assert_eq!(space.caret.x, 168.0);
-        assert_eq!(layout.back.expect("back").x, 192.0);
-        assert_eq!(layout.tabs_view.expect("a row").x, 248.0);
-        assert_eq!(bar.hit(100.0, 20.0), Control::Space);
-        assert_eq!(bar.hit(200.0, 20.0), Control::Back);
-        let tip = bar.tooltip(100.0, 20.0, &tips(false, false, ""));
-        assert_eq!(tip.map(|(_, words)| words).as_deref(), Some("Space"));
-        // A long name is cut to its room, so the tabs keep theirs.
-        let long = bar
-            .lay_out(&Shown {
-                space: Some(400.0),
-                ..shown(&titles, &[true], 0)
-            })
-            .clone();
-        assert_eq!(long.space.expect("a switcher").frame.width, 170.0);
-        // With no drive open there is none, and Back starts where it did.
-        let none = bar.lay_out(&shown(&titles, &[true], 0)).clone();
-        assert_eq!((none.space, none.back.expect("back").x), (None, 86.0));
     }
 
     fn tips(can_go_back: bool, can_go_forward: bool, update: &str) -> Tips<'_> {

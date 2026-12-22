@@ -12,6 +12,7 @@
 //! register its steps. To add another kind of screen, add a module here, a slot in `Workspace`
 //! and a line in `script::table`.
 
+pub mod begin;
 pub mod controls;
 pub mod deck;
 pub mod details;

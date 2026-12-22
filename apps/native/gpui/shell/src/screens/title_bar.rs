@@ -61,13 +61,6 @@ struct Bar {
     update: String,
     /// The update is downloading, so the button shows a spinner and ignores presses.
     downloading: bool,
-    /// What the space switcher says (`space_shown`) and its width in the tab face; empty with
-    /// no drive open, when there is no switcher.
-    space: String,
-    space_width: f64,
-    space_icon: Option<Glyph>,
-    /// A session waits in a space that is not shown (`space_waits_elsewhere`).
-    space_waits: bool,
 }
 
 impl Bar {
@@ -76,16 +69,7 @@ impl Bar {
         let count = if nr_drive_ready() { nr_tabs_count() } else { 0 };
         let titles: Vec<String> = (0..count).map(|index| text(&nr_tab_title(index))).collect();
         let kept = own_parts(&titles.iter().map(String::as_str).collect::<Vec<_>>());
-        let space = if nr_drive_ready() {
-            space_shown()
-        } else {
-            String::new()
-        };
         Self {
-            space_icon: space_icon(),
-            space_width: f64::from(width(&space, title_face())),
-            space_waits: !space.is_empty() && space_waits_elsewhere(),
-            space,
             measured: titles
                 .iter()
                 .map(|title| f64::from(width(title, title_face())))
@@ -194,10 +178,6 @@ impl TitleBar {
         }
         let hit = nr_title_bar_hit(x, y);
         match hit.control {
-            NrBarControl::Space => {
-                self.spaces_menu(cx);
-                return;
-            }
             NrBarControl::Back => nr_history_back(),
             NrBarControl::Forward => nr_history_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
@@ -256,19 +236,6 @@ impl TitleBar {
             cx.emit(Ask::Tooltip(None));
             cx.emit(Ask::Changed);
         }
-    }
-
-    /// Hangs the menu of the spaces under the space switcher (`menus::spaces_menu`).
-    fn spaces_menu(&self, cx: &mut Context<Self>) {
-        let space = rect(&self.laid.bar.space);
-        let under = gpui::Bounds::new(space.origin + self.frame.origin, space.size);
-        let again: kit::menu::Again = Rc::new(|_| menu_spaces());
-        cx.emit(Ask::Menu {
-            which: NrMenu::Spaces,
-            again,
-            at: gpui::point(under.origin.x, under.origin.y + under.size.height),
-            below: true,
-        });
     }
 
     /// Opens a tab's menu at the pointer on right click.
@@ -501,11 +468,6 @@ fn paint(
                 .as_ref()
                 .map_or(std::ptr::null(), std::ptr::from_ref),
             window_buttons,
-            if read.space.is_empty() {
-                -1.0
-            } else {
-                read.space_width
-            },
         )
     };
     let tabs: Vec<NrTitleBarTab> = (0..bar.tab_count)
@@ -516,7 +478,6 @@ fn paint(
             tab
         })
         .collect();
-    paint_space(window, cx, read, &bar, &place);
     paint_ways(window, cx, read, &bar, &place);
 
     let tabs_frame = rect(&bar.tabs);
@@ -585,56 +546,6 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
             gpui::linear_color_stop(ground, 1.0),
         ),
     ));
-}
-
-/// Paints the space switcher: a folder, the name of the space shown and a caret, lit under the
-/// pointer. A dot at the folder's corner says a session waits in a space that is not shown.
-fn paint_space(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, place: &Placed) {
-    let space = rect(&bar.space);
-    if read.space.is_empty() || kit::core::is_empty(&space) {
-        return;
-    }
-    let level = fade(window, c"space", place.lit(space));
-    place.light(window, space, 0.08 * level);
-    let ink = color(Token::Foreground);
-    let glyph = place.at(rect(&bar.space_glyph));
-    icons::draw(
-        window,
-        cx,
-        read.space_icon.unwrap_or(Glyph::Folder),
-        glyph,
-        ink,
-    );
-    if read.space_waits {
-        let at = frame(
-            f32::from(glyph.origin.x + glyph.size.width) - 4.0,
-            f32::from(glyph.origin.y) - 2.0,
-            6.0,
-            6.0,
-        );
-        oval(window, inset(at, -1.5, -1.5), color(Token::Frame));
-        oval(window, at, color(Token::StatusWarning));
-    }
-    let top = f32::from(place.at(space).origin.y) + (f32::from(space.size.height) - 16.0) / 2.0;
-    kit::text::draw_line(
-        window,
-        cx,
-        &read.space,
-        title_face(),
-        ink,
-        f32::from(place.frame.origin.x) + bar.space_label_x as f32,
-        top,
-        16.0,
-        bar.space_label_width as f32 + 1.0,
-        None,
-    );
-    icons::draw(
-        window,
-        cx,
-        Glyph::CaretDown,
-        place.at(rect(&bar.space_caret)),
-        color(Token::MutedForeground),
-    );
 }
 
 /// Paints back and forward. Each highlights on hover when enabled and draws its arrow at 50%

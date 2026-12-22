@@ -135,15 +135,15 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 }
 
 /// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
-/// the sessions of the space shown, or all of them while the whole drive is shown
-/// (`Columns::runs_in_space_shown`), under a heading for what each is doing
+/// the open sessions under a heading for what each is doing
 /// (`sessions::grouped`; shells waiting at their prompt too, since no folder lists a terminal
 /// file and its row is the way back to one), and the paired computers.
 pub fn listed_rows() -> Vec<Row> {
     use crate::menus;
     let language = crate::ffi::interface_language();
     let mut running = running_for_devices();
-    with_columns(|columns| running.retain(|session| columns.runs_in_space_shown(&session.id)));
+    // One that has ended has no row.
+    with_columns(|columns| running.retain(|session| columns.session(&session.id).is_some()));
     let shown =
         with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
     let row_of = |session: &Running| {
@@ -278,6 +278,8 @@ pub(crate) fn find_installed_agents() {
     std::thread::spawn(|| {
         let found = sessions::start::installed_in(&search_folders());
         *crate::app().installed_agents.relock() = found;
+        // The empty tab's box offers them (`sessions::begin`), and shows once they are known.
+        crate::notify_changed();
     });
 }
 

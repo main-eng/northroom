@@ -52,6 +52,11 @@ and that the reply uses the new effort. The Cursor check (`agent`) verifies that
 screenshots and logs. Run the checks under `xvfb-run` on a headless Linux desktop
 with a 1600 × 1000 display. Live sign-in and model access need separate checks.
 
+`python3 scripts/begin-check.py` checks the box a session begins in, in a tab that shows
+nothing, with the same stand-in: on a skin with a picture and on a plain one the box shows at
+the tab's foot, over the picture, and what is typed in it is the first thing said in the
+session Return starts. It also needs FFmpeg.
+
 ## Measuring the sidebar
 
 Run this opt-in measurement from `apps/native` on an otherwise idle machine.

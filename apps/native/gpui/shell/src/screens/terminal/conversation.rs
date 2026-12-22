@@ -416,6 +416,16 @@ impl Shown {
         if std::mem::replace(&mut self.drafted, true) {
             return;
         }
+        // What was said in the empty tab's box to start this session (`sessions::begin`) is
+        // the first thing said in it: now, or it waits in the box where it can't be yet.
+        if let Some(first) = northroom_core::sessions::begin::take_first(number) {
+            if !conversation_say(number, &first) {
+                self.message
+                    .update(cx, |field, cx| field.set_content(&first, cx));
+                conversation_keep_draft(number, &first);
+            }
+            return;
+        }
         let draft = conversation_draft(number);
         if !draft.is_empty() {
             self.message

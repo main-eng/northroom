@@ -5,6 +5,7 @@
 //! takes go to the window (`keys`).
 
 use crate::overlay::Overlay;
+use crate::screens::begin::{Begin, Hinted};
 use crate::screens::onboarding::Onboarding;
 use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
@@ -24,6 +25,9 @@ use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
 use kit::nr::*;
 use kit::theme::Token;
+use northroom_core::commands::Hint;
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The open file and the view showing it.
 pub struct Opened {
@@ -42,6 +46,14 @@ pub struct Workspace {
     pub widgets: Entity<Widgets>,
     pub settings: Option<Entity<Settings>>,
     pub onboarding: Option<Entity<Onboarding>>,
+    /// The message box a tab that shows nothing has, where a session begins.
+    pub begin: Entity<Begin>,
+    /// A folder was just chosen on the first screen: the box takes the keys once it shows,
+    /// so the person who has never started a session is shown where to type.
+    begins_typing: bool,
+    /// Whether the skin's picture showed in the empty tab as it was last drawn
+    /// (`empty_picture`): the tab's hint then has a ground of its own.
+    pictured: Rc<Cell<bool>>,
     pub opened: Option<Opened>,
     pub overlay: Overlay,
     /// The core revision the screens were last synced to.
@@ -61,6 +73,7 @@ impl Workspace {
         let bar = cx.new(|cx| TitleBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let widgets = cx.new(|_| Widgets::default());
+        let begin = cx.new(|cx| Begin::new(window, cx));
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
@@ -68,6 +81,9 @@ impl Workspace {
             widgets: widgets.clone(),
             settings: None,
             onboarding: None,
+            begin: begin.clone(),
+            begins_typing: false,
+            pictured: Rc::default(),
             opened: None,
             overlay: Overlay::new(cx),
             drawn_revision: 0,
@@ -79,6 +95,7 @@ impl Workspace {
         workspace.listen(&bar, window, cx);
         workspace.listen(&sidebar, window, cx);
         workspace.listen(&widgets, window, cx);
+        workspace.listen(&begin, window, cx);
         workspace
             .subscriptions
             .push(cx.observe_window_activation(window, Self::activation_changed));
@@ -202,6 +219,7 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.reload(window, cx));
         self.sync_opened(window, cx);
+        self.reload_begin(window, cx);
         self.widgets.reload(window, cx);
         if let Some(opened) = &self.opened {
             opened.screen.reload(window, cx);
@@ -221,8 +239,42 @@ impl Workspace {
             self.onboarding = Some(self.made(Onboarding::new, window, cx));
         } else if ready && self.onboarding.take().is_some() {
             self.drawn_revision = 0;
+            self.begins_typing = true;
         }
         ready
+    }
+
+    /// Reads again what the empty tab's box starts (`Begin::reload`), while a tab shows
+    /// nothing: the agents installed are found a moment after the app starts, and the
+    /// settings file may list others since.
+    fn reload_begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opened.is_none() {
+            self.begin.update(cx, |begin, cx| begin.reload(window, cx));
+        }
+    }
+
+    /// Whether the tab shows nothing, with no first screen or settings over it: it then has
+    /// the box where a session begins, and the palette's hint.
+    fn tab_is_empty(&self, laid: &NrWindowLayout) -> bool {
+        self.opened.is_none()
+            && self.settings.is_none()
+            && self.onboarding.is_none()
+            && !laid.opened_hidden
+    }
+
+    /// Gives the keys to the empty tab's box the first time it shows after a folder was
+    /// chosen on the first screen. A file or session opened before then has them instead.
+    fn begin_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.begins_typing {
+            return;
+        }
+        if self.opened.is_some() {
+            self.begins_typing = false;
+        } else if self.begin.read(cx).shows() {
+            self.begins_typing = false;
+            let begin = self.begin.clone();
+            begin.update(cx, |begin, cx| begin.take_keys(window, cx));
+        }
     }
 
     /// Creates or drops settings to match `shown`, and reloads it when it stays.
@@ -287,6 +339,7 @@ impl Workspace {
             self.bar.update(cx, |bar, cx| bar.reload(window, cx));
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.reload_sessions(cx));
+            self.reload_begin(window, cx);
         }
         crate::menu_bar::refresh(cx);
         crate::sessions::tell(window, cx);
@@ -349,22 +402,56 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The empty tab's hint, "Search ⌘K" (`commands::hint`), while the tab shows nothing and no
-    /// first screen or settings is over it. A press on it opens the palette, as ⌘K does.
-    fn search_hint(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.opened.is_some()
-            || self.settings.is_some()
-            || self.onboarding.is_some()
-            || laid.opened_hidden
-        {
+    /// The skin's picture in a tab that shows nothing. It is drawn before the box where a
+    /// session begins and the tab's hint, which are over it: drawn with the hint, after the
+    /// box, it covered the box. Says whether it shows (`pictured`).
+    fn empty_picture(&self, laid: &NrWindowLayout) -> Option<AnyElement> {
+        if !self.tab_is_empty(laid) {
             return None;
         }
-        let tab = &laid.opened;
-        let hint = northroom_core::ffi::palette_hint(kit::controls::Rect::new(
-            tab.x, tab.y, tab.width, tab.height,
-        ));
+        let room = rect(&laid.opened);
+        let pictured = self.pictured.clone();
+        let picture = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                pictured.set(kit::backdrop::open(window, room, Default::default()));
+            },
+        );
+        Some(picture.absolute().size_full().into_any_element())
+    }
+
+    /// The empty tab's hint as it is laid out now, and whether it is over the tab itself and
+    /// not in the box: in the tab's middle while the tab has no box where a session begins,
+    /// at the end of that box's line while the box is empty, and none once something is typed
+    /// in it.
+    fn hint_laid(&self, laid: &NrWindowLayout, cx: &App) -> Option<(Hint, bool)> {
+        let room = |frame: northroom_core::board::Frame| {
+            kit::controls::Rect::new(frame.x, frame.y, frame.width, frame.height)
+        };
+        match self.begin.read(cx).hinted(cx) {
+            Hinted::Tab => {
+                let tab = &laid.opened;
+                let area = kit::controls::Rect::new(tab.x, tab.y, tab.width, tab.height);
+                Some((northroom_core::ffi::palette_hint(area), true))
+            }
+            Hinted::Box(frame) => {
+                let hint = northroom_core::ffi::palette_hint_at_end(room(frame));
+                Some((hint, false))
+            }
+            Hinted::Nowhere => None,
+        }
+    }
+
+    /// The empty tab's hint, "Search ⌘K" (`commands::hint`), while the tab shows nothing and no
+    /// first screen or settings is over it (`hint_laid`). A press on it opens the palette, as
+    /// ⌘K does. Over a skin's picture, outside the box, it has a ground of its own.
+    fn search_hint(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.tab_is_empty(laid) {
+            return None;
+        }
+        let (hint, on_tab) = self.hint_laid(laid, cx)?;
         let frame = hint.frame.bounds();
-        let room = rect(tab);
+        let pictured = self.pictured.clone();
         let workspace = cx.entity();
         let hint = canvas(
             move |_, window, _| window.insert_hitbox(frame, HitboxBehavior::Normal),
@@ -373,8 +460,8 @@ impl Workspace {
                 if pointed {
                     window.set_cursor_style(CursorStyle::PointingHand, &over);
                 }
-                let picture = kit::backdrop::open(window, room, Default::default());
-                kit::lists::palette::paint_hint(window, cx, &hint, pointed, picture);
+                let plate = on_tab && pictured.get();
+                kit::lists::palette::paint_hint(window, cx, &hint, pointed, plate);
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
@@ -505,6 +592,8 @@ impl Workspace {
         if let Some(opened) = &self.opened {
             opened.screen.place(rect(&laid.opened), laid, cx);
         }
+        let empty = self.tab_is_empty(laid).then(|| rect(&laid.opened));
+        self.begin.update(cx, |begin, cx| begin.show(empty, cx));
         if laid.widgets.width > 0.0
             && self.onboarding.is_none()
             && screens::preview::filling_screen(cx).is_none()
@@ -591,6 +680,7 @@ impl Render for Workspace {
         self.settle_keys_and_sync(window, cx);
         let laid = self.layout(window);
         self.place_screens(&laid, window, cx);
+        self.begin_typing(window, cx);
         // Back to front: the sidebar and the shown file, settings, title bar (or the first
         // screen in its place), then overlays.
         let shown = self.drive_views(&laid);
@@ -609,7 +699,9 @@ impl Render for Workspace {
             None => (shown, above),
         };
         let whole = self.picture_whole;
+        let picture = self.empty_picture(&laid);
         let hint = self.search_hint(&laid, cx);
+        let begin = self.begin.read(cx).shows().then(|| self.begin.clone());
         let workspace = cx.entity();
         div()
             .id("northroom")
@@ -639,6 +731,8 @@ impl Render for Workspace {
                 .size_full(),
             )
             .children(shown)
+            .children(picture)
+            .children(begin)
             .children(hint)
             .children(above)
             .children(filling)

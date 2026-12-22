@@ -77,9 +77,9 @@ pub fn drag_sidebar(asked: f64, window_width: f64, keep: bool) {
     });
 }
 
-/// The current space's pins. A hidden stack has no side on screen. Keep already running
+/// The pinned pages. A hidden stack has no side on screen. Keep already running
 /// pages for it, without launching invisible pages on startup.
-pub fn space_widgets() -> (Option<Side>, Vec<Widget>) {
+pub fn pinned_widgets() -> (Option<Side>, Vec<Widget>) {
     with_columns(|columns| {
         (
             columns.widget_size().map(|size| size.side),
@@ -104,8 +104,8 @@ pub fn move_widget(id: &str, to: usize, side: Side) {
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another
 /// file, another tab, or the same file moving from beside the sidebar to filling the tab). Empty
 /// when no file is open. It uses the file id, so two `index.html` files in different folders
-/// differ, and the tab's own id, so the first tabs of two spaces showing one file differ while a
-/// tab that only moves along the row does not.
+/// differ, and the tab's own id, so two tabs showing one file differ while a tab that only
+/// moves along the row does not.
 #[no_mangle]
 pub extern "C" fn nr_opened_identity() -> NrText {
     let identity = with_columns(|columns| opened_identity(columns))
@@ -443,13 +443,6 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 /// Title bar control frames (`title_bar::Layout`); a hidden control is all zero.
 #[repr(C)]
 pub struct NrTitleBar {
-    /// The space switcher (empty with no drive open), its glyph and caret, and where its name
-    /// starts and the room it has.
-    pub space: NrRect,
-    pub space_glyph: NrRect,
-    pub space_caret: NrRect,
-    pub space_label_x: f64,
-    pub space_label_width: f64,
     pub back: NrRect,
     pub forward: NrRect,
     /// The visible part of the tab row.
@@ -473,11 +466,6 @@ pub struct NrTitleBar {
 fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> NrTitleBar {
     let (fade_before, fade_after) = layout.row_fades();
     NrTitleBar {
-        space: rect(layout.space.map(|space| space.frame)),
-        space_glyph: rect(layout.space.map(|space| space.glyph)),
-        space_caret: rect(layout.space.map(|space| space.caret)),
-        space_label_x: layout.space.map_or(0.0, |space| space.label_x),
-        space_label_width: layout.space.map_or(0.0, |space| space.label_width),
         back: rect(layout.back),
         forward: rect(layout.forward),
         tabs: rect(layout.tabs_view),
@@ -524,7 +512,6 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     update: bool,
     pointer: *const crate::board::ffi::NrPoint,
     window_buttons: crate::window::title_bar::WindowButtons,
-    space: f64,
 ) -> NrTitleBar {
     // SAFETY: the caller passes `count` values in each.
     let (titles, shared) = unsafe { (widths_of(titles, count), widths_of(shared, count)) };
@@ -555,7 +542,6 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
             active_id,
             update,
             window_buttons,
-            space: (space >= 0.0 && active_id.is_some()).then_some(space),
         });
         bar_of(bar.layout(), bar.carried())
     })
@@ -659,8 +645,6 @@ pub extern "C" fn nr_title_bar_scroll(
 pub enum NrBarControl {
     /// The bar itself, which moves the window.
     Bar,
-    /// The space switcher.
-    Space,
     Back,
     Forward,
     /// The update button.
@@ -750,7 +734,6 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     use crate::window::title_bar::Control;
     let (control, tab) = match with_title_bar(|bar| bar.hit(x, y)) {
         Control::Bar => (NrBarControl::Bar, -1),
-        Control::Space => (NrBarControl::Space, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Update => (NrBarControl::Update, -1),

@@ -137,15 +137,15 @@ impl Found {
     }
 }
 
-/// A match and what orders it: best score, then in the shown space, then fewer folders down,
-/// then by path.
-type Ranked<'a> = (u32, bool, &'a Found);
+/// A match and what orders it: best score, then fewer folders down, then by path.
+type Ranked<'a> = (u32, &'a Found);
 
 fn ranked_first(left: &Ranked, right: &Ranked) -> std::cmp::Ordering {
-    (right.0, right.1)
-        .cmp(&(left.0, left.1))
-        .then_with(|| left.2.depth.cmp(&right.2.depth))
-        .then_with(|| left.2.relative.cmp(&right.2.relative))
+    right
+        .0
+        .cmp(&left.0)
+        .then_with(|| left.1.depth.cmp(&right.1.depth))
+        .then_with(|| left.1.relative.cmp(&right.1.relative))
 }
 
 /// What the walk thread and the palette share.
@@ -212,9 +212,9 @@ impl Walk {
     }
 
     /// The `most` best matches for a lowercased, trimmed `needle` among what has arrived, with
-    /// their scores, best first (`ranked_first`); none for an empty needle. `space` is the shown
-    /// space's folder from the drive's. Only the `most` best are sorted.
-    pub fn best(&self, needle: &str, space: Option<&Path>, most: usize) -> Vec<(u32, Found)> {
+    /// their scores, best first (`ranked_first`); none for an empty needle. Only the `most`
+    /// best are sorted.
+    pub fn best(&self, needle: &str, most: usize) -> Vec<(u32, Found)> {
         if needle.is_empty() || most == 0 {
             return Vec::new();
         }
@@ -223,8 +223,7 @@ impl Walk {
             .iter()
             .filter_map(|found| {
                 let score = found.score(needle);
-                let inside = space.is_some_and(|space| found.relative().starts_with(space));
-                (score > 0).then_some((score, inside, found))
+                (score > 0).then_some((score, found))
             })
             .collect();
         if scored.len() > most {
@@ -234,7 +233,7 @@ impl Walk {
         scored.sort_unstable_by(ranked_first);
         scored
             .into_iter()
-            .map(|(score, _, found)| (score, found.clone()))
+            .map(|(score, found)| (score, found.clone()))
             .collect()
     }
 }
@@ -439,8 +438,8 @@ mod tests {
         Walk::of(paths.iter().map(|path| found_by_name(path)).collect())
     }
 
-    fn best(walk: &Walk, needle: &str, space: Option<&str>) -> Vec<String> {
-        walk.best(needle, space.map(Path::new), 50)
+    fn best(walk: &Walk, needle: &str) -> Vec<String> {
+        walk.best(needle, 50)
             .into_iter()
             .map(|(_, found)| found.relative)
             .collect()
@@ -492,7 +491,7 @@ mod tests {
             "Website Plans old",
         ]);
         assert_eq!(
-            best(&walk, "plan", None),
+            best(&walk, "plan"),
             [
                 "Personal/Career/Planner.csv",
                 "Website Plans old",
@@ -504,7 +503,7 @@ mod tests {
             "a prefix, then word starts by depth and path"
         );
         assert_eq!(
-            best(&walk, "garage plan", None),
+            best(&walk, "garage plan"),
             [
                 "Garage Clean Out Business/Business Plan.md",
                 "Garage Clean Out Business/Website/Website Plan.md",
@@ -512,22 +511,19 @@ mod tests {
             "every word somewhere in the path"
         );
         assert_eq!(
-            best(&walk, "rust", None),
+            best(&walk, "rust"),
             [
                 "Rust Short Film/Series Plan.md",
                 "Rust Short Film/Shots/shot-01.png"
             ],
             "a folder's name finds what is in it"
         );
-        assert_eq!(
-            best(&walk, "srpl", None),
-            ["Rust Short Film/Series Plan.md"]
-        );
+        assert_eq!(best(&walk, "srpl"), ["Rust Short Film/Series Plan.md"]);
         assert!(
-            best(&walk, "", None).is_empty(),
+            best(&walk, "").is_empty(),
             "nothing until something is typed"
         );
-        assert!(best(&walk, "zzz", None).is_empty());
+        assert!(best(&walk, "zzz").is_empty());
         let page = found_by_name("Rust Short Film/Series Plan.md");
         assert_eq!(
             page.score("series plan"),
@@ -538,23 +534,19 @@ mod tests {
     }
 
     #[test]
-    fn on_a_tie_the_shown_space_comes_first_and_only_the_best_are_kept() {
-        let walk = found(&["Ideas/Plan.md", "Website/Plan.md", "Plan.md"]);
+    fn on_a_tie_fewer_folders_down_comes_first_and_only_the_best_are_kept() {
+        let walk = found(&["Website/Plan.md", "Ideas/Plan.md", "Plan.md"]);
         assert_eq!(
-            best(&walk, "plan.md", Some("Website")),
-            ["Website/Plan.md", "Plan.md", "Ideas/Plan.md"]
+            best(&walk, "plan.md"),
+            ["Plan.md", "Ideas/Plan.md", "Website/Plan.md"]
         );
         let two: Vec<String> = walk
-            .best("plan.md", Some(Path::new("Website")), 2)
+            .best("plan.md", 2)
             .into_iter()
             .map(|(_, found)| found.relative)
             .collect();
-        assert_eq!(
-            two,
-            ["Website/Plan.md", "Plan.md"],
-            "the best two, in order"
-        );
-        assert!(walk.best("plan", None, 0).is_empty());
+        assert_eq!(two, ["Plan.md", "Ideas/Plan.md"], "the best two, in order");
+        assert!(walk.best("plan", 0).is_empty());
         assert_eq!(walk.count(), 3);
     }
 
