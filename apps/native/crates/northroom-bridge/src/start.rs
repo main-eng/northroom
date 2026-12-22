@@ -1,14 +1,14 @@
 //! Starting an agent the way the registry says: its own program, downloaded once and checked
 //! against the sum the registry gives, or its package, fetched and run by Node's or Python's
 //! runner. The agent is a child of the bridge and speaks the protocol on its standard input
-//! and output; what it logs goes to the session's terminal.
+//! and output; what it logs goes to the session's terminal. Which version of it is started,
+//! and when another is fetched, is `ready`'s to say.
 //!
 //! The registry and the programs are fetched with `curl` and unpacked with `unzip` or `tar`,
 //! which macOS and Linux have: the bridge links no network library of its own.
 
 use crate::client::Runs;
 use crate::registry::{self, How, Listed};
-use crate::tidy::{self, Tidied, Untidied};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -19,8 +19,7 @@ use std::time::{Duration, SystemTime};
 /// The registry as last fetched, and how long it is used before it is fetched again.
 const REGISTRY_FILE: &str = "registry.json";
 const REGISTRY_FRESH: Duration = Duration::from_secs(6 * 60 * 60);
-/// The longest the registry's fetch may take, in seconds: an agent starts from the one kept
-/// when the network is slow or away.
+/// The longest the registry's fetch may take, in seconds.
 const REGISTRY_PATIENCE: &str = "10";
 /// The folder the agents' own programs are kept in, inside the one the bridge keeps its files
 /// in, each under its agent and version.
@@ -40,33 +39,26 @@ const CLAUDE_PROGRAM: &str = "claude";
 /// reads is the bridge's, not the one the agent names.
 const REPORTS_TO_TERMINAL: &str = "NORTHROOM_TERMINAL";
 
-/// The registry: the one kept in `keeps_in` while it is fresh, else fetched and kept, else
-/// the one kept however old.
-pub fn registry(keeps_in: &Path) -> Result<Value, String> {
+/// The registry fetched and kept in `keeps_in`.
+pub(crate) fn fetched_registry(keeps_in: &Path) -> Result<Value, String> {
     let kept = keeps_in.join(REGISTRY_FILE);
-    if let Some(registry) = read(&kept).filter(|_| is_fresh(&kept)) {
-        return Ok(registry);
-    }
     // Several sessions can refresh at launch. A shared temporary file could be
     // renamed by one bridge while another curl was still writing through it.
     let fetched = keeps_in.join(format!("{REGISTRY_FILE}.{}.new", std::process::id()));
     let got = fetch(registry::ADDRESS, &fetched, Some(REGISTRY_PATIENCE))
         .and_then(|()| read(&fetched).ok_or_else(|| "it is not JSON".to_owned()));
-    match got {
-        Ok(registry) => {
-            if fs::rename(&fetched, &kept).is_err() {
-                let _ = fs::remove_file(&fetched);
-            }
-            Ok(registry)
-        }
-        Err(why) => {
-            let _ = fs::remove_file(&fetched);
-            read(&kept).ok_or(format!("The list of agents could not be fetched: {why}."))
-        }
+    if got.is_err() || fs::rename(&fetched, &kept).is_err() {
+        let _ = fs::remove_file(&fetched);
     }
+    got.map_err(|why| format!("The list of agents could not be fetched: {why}."))
 }
 
-fn read(file: &Path) -> Option<Value> {
+/// The registry as kept in `keeps_in` while it is fresh.
+pub(crate) fn fresh_registry(keeps_in: &Path) -> Option<Value> {
+    is_fresh(&keeps_in.join(REGISTRY_FILE)).then(|| kept_registry(keeps_in))?
+}
+
+pub(crate) fn read(file: &Path) -> Option<Value> {
     serde_json::from_slice(&fs::read(file).ok()?).ok()
 }
 
@@ -130,16 +122,9 @@ fn ran(command: &mut Command, name: &str) -> Result<(), String> {
     Err(format!("{name} failed: {said}"))
 }
 
-/// Starts the agent `listed` in `folder`, its own program fetched into `keeps_in` when it is
-/// not there yet; `fetching` is called before a download, which can take a while, with what
-/// was taken out to make room for it (`tidy::before_fetching`).
-pub fn start(
-    listed: &Listed,
-    keeps_in: &Path,
-    folder: &Path,
-    fetching: impl FnOnce(Result<Tidied, Untidied>),
-) -> Result<Child, String> {
-    command(listed, keeps_in, fetching)?
+/// Starts the agent `listed`, which is ready to be (`ready::ready`), in `folder`.
+pub fn start(listed: &Listed, keeps_in: &Path, folder: &Path) -> Result<Child, String> {
+    command(listed, keeps_in)?
         .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -161,7 +146,7 @@ pub fn sign_in(
     let failed = |error| format!("{} could not be started to sign in: {error}.", listed.name);
     let (reader, output) = std::io::pipe().map_err(failed)?;
     let errors = output.try_clone().map_err(failed)?;
-    let child = command(listed, keeps_in, |_| {})?
+    let child = command(listed, keeps_in)?
         .args(&runs.arguments)
         .envs(runs.environment.iter().cloned())
         .current_dir(folder)
@@ -174,15 +159,11 @@ pub fn sign_in(
 }
 
 /// The command that starts the agent `listed` as the registry says, in the environment the
-/// agent runs in (`surround`), its own program fetched into `keeps_in` when it is not there.
-fn command(
-    listed: &Listed,
-    keeps_in: &Path,
-    fetching: impl FnOnce(Result<Tidied, Untidied>),
-) -> Result<Command, String> {
+/// agent runs in (`surround`).
+fn command(listed: &Listed, keeps_in: &Path) -> Result<Command, String> {
     let mut command = match &listed.how {
         How::Package { runner, package } => runner_of(runner, package, &listed.name)?,
-        How::Program { .. } => Command::new(program(listed, keeps_in, fetching)?),
+        How::Program { .. } => Command::new(place(listed, keeps_in)?.program),
     };
     command.args(&listed.arguments);
     surround(&mut command, listed);
@@ -224,42 +205,56 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 
-/// The agent's own program in `keeps_in`, downloaded, checked and unpacked when it is not
-/// there. The versions of it that this one replaces, which no running program uses, are taken
-/// out first: a nearly full disk then holds the one fetched.
-fn program(
-    listed: &Listed,
-    keeps_in: &Path,
-    fetching: impl FnOnce(Result<Tidied, Untidied>),
-) -> Result<PathBuf, String> {
-    let How::Program {
-        archive,
-        sum,
-        command,
-    } = &listed.how
-    else {
+/// Where a version of an agent's own program is kept.
+pub(crate) struct Place {
+    /// The version's folder.
+    pub home: PathBuf,
+    /// The program in it.
+    pub program: PathBuf,
+}
+
+/// Where the program of the agent `listed`, at its version, is kept in `keeps_in`, whether or
+/// not it is there yet.
+pub(crate) fn place(listed: &Listed, keeps_in: &Path) -> Result<Place, String> {
+    let How::Program { command, .. } = &listed.how else {
         return Err("The agent has no program of its own.".to_owned());
     };
-    let wrong = || format!("The registry's entry for {} can't be used.", listed.name);
-    let inside = inside(command).ok_or_else(wrong)?;
-    if !(is_name(&listed.id) && is_name(&listed.version)) {
-        return Err(wrong());
-    }
+    let inside = inside(command).filter(|_| is_name(&listed.id) && is_name(&listed.version));
+    let inside = inside.ok_or_else(|| unusable(listed))?;
     let home = programs(keeps_in).join(&listed.id).join(&listed.version);
-    let program = home.join(inside);
-    if program.is_file() {
-        return Ok(program);
-    }
-    fetching(tidy::before_fetching(keeps_in, &listed.id, &listed.version));
+    Ok(Place {
+        program: home.join(inside),
+        home,
+    })
+}
+
+fn unusable(listed: &Listed) -> String {
+    format!("The registry's entry for {} can't be used.", listed.name)
+}
+
+/// Downloads the program of the agent `listed`, checks and unpacks it, and puts it in its
+/// place in `keeps_in` with what `keep` writes beside it.
+pub(crate) fn fetch_program(
+    listed: &Listed,
+    keeps_in: &Path,
+    keep: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let place = place(listed, keeps_in)?;
+    let How::Program { archive, sum, .. } = &listed.how else {
+        return Err(unusable(listed));
+    };
     // Fetched and unpacked in a folder of this bridge's own, then put in place whole: several
     // sessions start at once when the app opens, and none of them runs a program another is
     // still writing, or one a full disk cut short.
     let own = format!("{}{FETCHING}{}", listed.version, std::process::id());
-    let apart = home.with_file_name(own);
-    let fetched = fetched(archive, sum, &apart).and_then(|()| placed(&apart, &home, &program));
+    let apart = place.home.with_file_name(own);
+    let fetched = fetched(archive, sum, &apart)
+        .and_then(|()| keep(&apart))
+        .and_then(|()| placed(&apart, &place.home, &place.program));
     let _ = fs::remove_dir_all(&apart);
     fetched.map_err(|why| format!("{} could not be fetched: {why}.", listed.name))?;
-    program.is_file().then_some(program).ok_or_else(wrong)
+    let there = place.program.is_file().then_some(());
+    there.ok_or_else(|| unusable(listed))
 }
 
 /// Downloads `archive` into the folder `apart`, made anew, checks it against `sum` and
@@ -442,11 +437,17 @@ mod tests {
     }
 
     #[test]
-    fn a_registry_kept_fresh_is_used_as_it_is() {
+    fn a_registry_is_fresh_for_a_while_and_kept_after() {
         let folder = tempfile::tempdir().expect("folder");
-        fs::write(folder.path().join(REGISTRY_FILE), br#"{"agents":[]}"#).expect("kept");
-        let registry = registry(folder.path()).expect("registry");
-        assert_eq!(registry["agents"], serde_json::json!([]));
+        let kept = folder.path().join(REGISTRY_FILE);
+        assert_eq!(fresh_registry(folder.path()), None);
+        fs::write(&kept, br#"{"agents":[]}"#).expect("kept");
+        assert!(fresh_registry(folder.path()).is_some());
+        let old = SystemTime::now() - REGISTRY_FRESH - Duration::from_secs(1);
+        let file = fs::File::options().write(true).open(&kept).expect("open");
+        file.set_modified(old).expect("made old");
+        assert_eq!(fresh_registry(folder.path()), None);
+        assert!(kept_registry(folder.path()).is_some());
     }
 
     #[test]

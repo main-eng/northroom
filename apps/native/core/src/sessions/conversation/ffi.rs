@@ -135,13 +135,13 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
 /// The message box of terminal `number` as it is laid out everywhere: with the gap check's
 /// line over it while that shows, as last settled (`conversation_gap`), the row of what is
 /// attached over that, the tray over those while agents its agent started work (ADR-0026),
-/// the microphone when the app dictates (ADR-0022), and the line under it while the agent says
-/// what it is set to (`footer`).
+/// the microphone when the app dictates (ADR-0022), and the room of the line under it that says
+/// what the agent is set to (`footer`).
 fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
     let over = screen::shown(number, |shown| {
         let over = (shown.tiles(), shown.tray_lines(), shown.gap_shows());
-        (over, shown.footer_shows())
+        (over, shown.footer_has_room())
     });
     let ((tiles, tray, gap), footed) = over.unwrap_or_default();
     let message = match footed {

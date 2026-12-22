@@ -619,10 +619,6 @@ fn signing_noted(note: &Value, held: &mut Held) -> Option<String> {
 /// The step a note about the conversation is, where it is one.
 fn conversation_noted(note: &Value, held: &mut Held) -> Option<String> {
     let language = crate::ffi::interface_language();
-    if let Some(name) = text_at(note, "/fetching") {
-        let key = strings::key::SESSIONS_AGENT_FETCHING;
-        return Some(strings::format(language, key, &[("name", name)]));
-    }
     if note.get("anew").is_some() {
         // Its places were in the conversation that could not be taken up.
         back::forgotten(&mut held.log);

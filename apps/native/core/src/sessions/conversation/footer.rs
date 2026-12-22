@@ -5,8 +5,9 @@
 //! the value it has now. A press on one lists the values it can be set to, in the list over
 //! the box, as typing its name after the mark that begins a command does; Shift-Tab sets the
 //! mode to the next of its values. At its right, from `history::LIMIT_NEAR_PERCENT` of a
-//! limit used: which limit, how much of it is used, and when it starts over. An agent that
-//! says none of this has no line, and the box is where it was.
+//! limit used: which limit, how much of it is used, and when it starts over. The box keeps the
+//! line's room from when a session begins, so it does not move as its agent opens; an agent
+//! that then says none of this has no line.
 
 use super::commands;
 use crate::board::card::{plain, Font, Mark, Measure, Words};
@@ -61,10 +62,16 @@ pub struct Footer {
     pub words: Vec<Word>,
 }
 
-/// Whether the agent of `live` says anything the line shows at `now`, seconds since 1970: the
-/// box makes room for the line only then.
-pub fn shows(live: &Live, now: i64) -> bool {
-    !named(live).is_empty() || pressing(&live.limits, now).is_some()
+/// Whether the box makes room for the line at `now`, seconds since 1970: the agent of `live`
+/// says something the line shows, or has not opened yet and may.
+pub fn has_room(live: &Live, now: i64) -> bool {
+    opens(live) || !named(live).is_empty() || pressing(&live.limits, now).is_some()
+}
+
+/// Whether the agent of `live` is still opening: an open one says what it is set to, what it
+/// takes or which conversations it had. Which account it is signed in to it says before.
+pub fn opens(live: &Live) -> bool {
+    live.settings.is_empty() && live.commands.is_empty() && live.earlier.is_empty()
 }
 
 /// The options the line names, each with the name of the value it has now: the first of each
@@ -423,7 +430,7 @@ mod tests {
     #[test]
     fn the_line_names_the_model_the_effort_and_the_mode_as_the_agent_names_them() {
         let live = live();
-        assert!(shows(&live, NOON));
+        assert!(has_room(&live, NOON));
         let footer = laid(&live, LINE_AT).expect("a line");
         assert_eq!(texts(&footer), ["Fable 5.2", "·", "High", "·", "Auto"]);
         // Each is a word a press acts on, in the line, in order, none over another.
@@ -456,7 +463,18 @@ mod tests {
         };
         assert_eq!(texts(&laid(&modes, LINE_AT).expect("a line")), ["plan"]);
         assert_eq!(laid(&Live::default(), LINE_AT), None);
-        assert!(!shows(&Live::default(), NOON));
+        // Its room is there while the agent opens, which says who is signed in first, and goes
+        // when an open agent names nothing for it: the box moves for no other.
+        let mut opening = Live::default();
+        assert!(has_room(&opening, NOON));
+        opening.signs_out = true;
+        assert!(has_room(&opening, NOON));
+        opening.commands.push(crate::sessions::history::Command {
+            name: "review".to_owned(),
+            input: false,
+            about: String::new(),
+        });
+        assert!(!has_room(&opening, NOON));
         // A value the agent does not list is not named.
         let mut unlisted = live.clone();
         unlisted.settings[1].current = "ultra".to_owned();
@@ -510,7 +528,7 @@ mod tests {
             limits: live.limits.clone(),
             ..Live::default()
         };
-        assert!(shows(&alone, NOON));
+        assert!(has_room(&alone, NOON));
         assert_eq!(texts(&laid(&alone, LINE_AT).expect("a line")), [said]);
     }
 

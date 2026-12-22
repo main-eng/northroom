@@ -47,6 +47,9 @@ use std::time::{Duration, Instant};
 
 /// How often a conversation on screen is caught up while its agent works.
 const BEAT: Duration = Duration::from_millis(200);
+/// How often while its agent opens: a third of a second in all, which a `BEAT` would add most of
+/// itself to. The log is a few lines then.
+const OPENING_BEAT: Duration = Duration::from_millis(16);
 /// How long a conversation is still caught up after its agent was last seen working, and after
 /// it came on screen: what the agent says last may be written just after it reports its end.
 const LINGER: Duration = Duration::from_secs(2);
@@ -553,10 +556,10 @@ impl OnScreen {
 
     // MARK: The line under the box
 
-    /// Whether the line under the message box shows now (`footer::shows`): the box is laid
-    /// out over it then.
-    pub fn footer_shows(&self) -> bool {
-        footer::shows(&self.live, seconds_now())
+    /// Whether the message box is laid out over the room of the line under it now
+    /// (`footer::has_room`).
+    pub fn footer_has_room(&self) -> bool {
+        footer::has_room(&self.live, seconds_now())
     }
 
     /// The line under the message box, laid out at `line` from the view's top left corner
@@ -1496,15 +1499,25 @@ pub(super) fn stir() {
         .unpark();
 }
 
-/// Catches the conversations on screen up, never more often than `BEAT`, for as long as one of
-/// them is lively; then waits to be stirred.
+/// Catches the conversations on screen up, never more often than `beat` says, for as long as
+/// one of them is lively; then waits to be stirred.
 fn read_on() {
     loop {
         let lively = catch_all_up();
-        thread::sleep(BEAT);
+        thread::sleep(beat(on_screen().values()));
         if !lively {
             thread::park();
         }
+    }
+}
+
+/// How long until the conversations `shown` are caught up again: sooner while the agent of one
+/// is opening, for as long as that one is lively.
+fn beat<'a>(mut shown: impl Iterator<Item = &'a OnScreen>) -> Duration {
+    let now = Instant::now();
+    match shown.any(|shown| footer::opens(&shown.live) && now < shown.lively_until) {
+        true => OPENING_BEAT,
+        false => BEAT,
     }
 }
 
@@ -2197,6 +2210,24 @@ mod tests {
         let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
         shown.reading = Some(Arc::clone(reading));
         shown
+    }
+
+    #[test]
+    fn a_conversation_is_caught_up_sooner_while_its_agent_opens_and_only_then() {
+        let mut shown = OnScreen::of((Agent::Claude, "one".to_owned()));
+        assert_eq!(beat([&shown].into_iter()), OPENING_BEAT);
+        // One that never opens is not looked at so often for ever.
+        shown.lively_until = Instant::now();
+        assert_eq!(beat([&shown].into_iter()), BEAT);
+        // An open agent says what it takes.
+        shown.lively_until = Instant::now() + LINGER;
+        shown.live.commands.push(crate::sessions::history::Command {
+            name: "review".to_owned(),
+            input: false,
+            about: String::new(),
+        });
+        assert_eq!(beat([&shown].into_iter()), BEAT);
+        assert_eq!(beat(std::iter::empty()), BEAT);
     }
 
     #[test]

@@ -1,0 +1,271 @@
+//! Which version of its agent a session starts, and getting the one after it. A session never
+//! waits for an update: it starts the newest version that is here, and the bridge then brings
+//! the agent up to date behind it, for the session after. Only the first session ever started
+//! for an agent waits, since there is nothing of it to start yet.
+//!
+//! The registry says how the version it lists is started, and by the time an older one is
+//! started it may list another. So what the registry listed is kept beside each program
+//! (`LISTING`), and an older version is started as it was listed.
+//!
+//! An agent that comes as a package is fetched by its runner, which this has no say in.
+
+use crate::registry::{self, How, Listed};
+use crate::{start, tidy};
+use serde_json::{json, Value};
+use std::fs::{self, File, TryLockError};
+use std::io;
+use std::path::Path;
+use std::time::SystemTime;
+
+/// The registry's entry a version was fetched by, in the version's folder: a registry of that
+/// one agent.
+const LISTING: &str = "northroom-listing.json";
+/// What follows an agent's id in the name of the file, in the programs' folder, that the
+/// bridge bringing the agent up to date holds locked.
+const UPDATING: &str = ".updating";
+
+/// The agent `agent` as a session starts it now, its program in `keeps_in`: at the version the
+/// registry kept there lists, else at the newest one that is there. With neither, the listed
+/// version is fetched first, which can take a while; `note` is given what the log is to say.
+pub(crate) fn ready(
+    agent: &str,
+    keeps_in: &Path,
+    note: impl FnMut(Value),
+) -> Result<Listed, String> {
+    let registry = match start::kept_registry(keeps_in) {
+        Some(kept) => kept,
+        None => start::fetched_registry(keeps_in)?,
+    };
+    let listed = registry::listed(&registry, agent, registry::platform())
+        .ok_or_else(|| format!("The agent {agent} is not one that can be started here."))?;
+    if is_here(&listed, keeps_in)? {
+        keep_listing(&listed, &registry, keeps_in);
+        return Ok(listed);
+    }
+    if let Some(older) = newest_here(agent, keeps_in) {
+        return Ok(older);
+    }
+    get(&listed, &registry, keeps_in, note)?;
+    Ok(listed)
+}
+
+/// Brings `agent` up to date in `keeps_in`, for the sessions started after this: the registry
+/// fetched again once it is no longer fresh, and the version it lists where that is not there.
+/// One bridge does this for an agent at a time, and the others leave it to that one. Called
+/// once this bridge's own agent runs, so the version it runs is seen to be in use and stays.
+pub(crate) fn bring_up_to_date(agent: &str, keeps_in: &Path, mut note: impl FnMut(Value)) {
+    if let Err(why) = brought_up_to_date(agent, keeps_in, &mut note) {
+        note(json!({ "not-updated": why }));
+    }
+}
+
+fn brought_up_to_date(agent: &str, keeps_in: &Path, note: impl FnMut(Value)) -> Result<(), String> {
+    let Some(_alone) = alone(agent, keeps_in)? else {
+        return Ok(());
+    };
+    let registry = match start::fresh_registry(keeps_in) {
+        Some(fresh) => fresh,
+        None => start::fetched_registry(keeps_in)?,
+    };
+    match registry::listed(&registry, agent, registry::platform()) {
+        Some(listed) if !is_here(&listed, keeps_in)? => get(&listed, &registry, keeps_in, note),
+        _ => Ok(()),
+    }
+}
+
+/// The file that says this bridge is the one bringing `agent` up to date, for as long as it is
+/// held; `None` while another bridge holds it. The system lets go of it when its bridge ends,
+/// however it does.
+fn alone(agent: &str, keeps_in: &Path) -> Result<Option<File>, String> {
+    if !start::is_name(agent) {
+        return Ok(None);
+    }
+    let programs = start::programs(keeps_in);
+    let held = fs::create_dir_all(&programs)
+        .and_then(|()| File::create(programs.join(format!("{agent}{UPDATING}"))))
+        .map_err(|error| error.to_string())?;
+    match held.try_lock() {
+        Ok(()) => Ok(Some(held)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error.to_string()),
+    }
+}
+
+/// Whether nothing is to be fetched before `listed` is started: its program is in `keeps_in`,
+/// or it is a package, which its runner fetches.
+fn is_here(listed: &Listed, keeps_in: &Path) -> Result<bool, String> {
+    match listed.how {
+        How::Package { .. } => Ok(true),
+        How::Program { .. } => Ok(start::place(listed, keeps_in)?.program.is_file()),
+    }
+}
+
+/// Fetches the program of `listed`, an agent of `registry`, into `keeps_in`. The versions of
+/// it that this one replaces, which no running program uses, are taken out first: a nearly
+/// full disk then holds the one fetched.
+fn get(
+    listed: &Listed,
+    registry: &Value,
+    keeps_in: &Path,
+    mut note: impl FnMut(Value),
+) -> Result<(), String> {
+    note(json!({ "fetching": listed.name }));
+    match tidy::before_fetching(keeps_in, &listed.id, &listed.version) {
+        Ok(tidied) if tidied.is_empty() => {}
+        Ok(tidied) => note(tidied.noted()),
+        Err(why) => note(json!({ "tidied": { "unknown": why.to_string() } })),
+    }
+    start::fetch_program(listed, keeps_in, |folder| {
+        write_listing(folder, listed, registry).map_err(|error| error.to_string())
+    })
+}
+
+/// Keeps what `registry` lists of `listed` beside its program, where a bridge from before
+/// listings were kept fetched it. Without it that version could not be started once the
+/// registry lists another, which costs the next session a wait and nothing else.
+fn keep_listing(listed: &Listed, registry: &Value, keeps_in: &Path) {
+    if let Ok(place) = start::place(listed, keeps_in) {
+        if !place.home.join(LISTING).exists() {
+            let _ = write_listing(&place.home, listed, registry);
+        }
+    }
+}
+
+/// Writes what `registry` lists of `listed` in its version's `folder`, put in place whole: a
+/// bridge started meanwhile reads all of it or none.
+fn write_listing(folder: &Path, listed: &Listed, registry: &Value) -> io::Result<()> {
+    let agents = registry.get("agents").and_then(Value::as_array);
+    let entry = agents
+        .into_iter()
+        .flatten()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(&listed.id));
+    let apart = folder.join(format!("{LISTING}.{}", std::process::id()));
+    fs::write(&apart, json!({ "agents": [entry] }).to_string())?;
+    fs::rename(&apart, folder.join(LISTING))
+}
+
+/// The version of `agent`'s program in `keeps_in` that was fetched last, as the registry
+/// listed it then.
+fn newest_here(agent: &str, keeps_in: &Path) -> Option<Listed> {
+    if !start::is_name(agent) {
+        return None;
+    }
+    let versions = fs::read_dir(start::programs(keeps_in).join(agent)).ok()?;
+    let here = versions.flatten().filter_map(|version| {
+        let listing = version.path().join(LISTING);
+        let kept: SystemTime = fs::metadata(&listing).ok()?.modified().ok()?;
+        let listed = registry::listed(&start::read(&listing)?, agent, registry::platform())?;
+        // Not one a bridge is still unpacking, whose folder has another name.
+        let whole = *listed.version == *version.file_name() && is_here(&listed, keeps_in).ok()?;
+        whole.then_some((kept, listed))
+    });
+    here.max_by_key(|(kept, _)| *kept).map(|(_, listed)| listed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn registry(version: &str, argument: &str) -> Value {
+        let platform = registry::platform().expect("a platform the registry lists");
+        json!({ "agents": [
+            { "id": "other", "name": "Other", "version": "9", "distribution": {} },
+            { "id": "an-agent", "name": "An Agent", "version": version,
+              "distribution": { "binary": { platform: {
+                "archive": "http://nowhere.invalid/agent.zip", "cmd": "./agent",
+                "sha256": "00", "args": [argument] } } } },
+        ] })
+    }
+
+    fn list(keeps_in: &Path, version: &str, argument: &str) {
+        let registry = registry(version, argument).to_string();
+        fs::write(keeps_in.join("registry.json"), registry).expect("registry");
+    }
+
+    fn put(keeps_in: &Path, version: &str) -> std::path::PathBuf {
+        let home = keeps_in.join("programs/an-agent").join(version);
+        fs::create_dir_all(&home).expect("folder");
+        fs::write(home.join("agent"), "").expect("program");
+        home
+    }
+
+    /// What `ready` starts, and what it noted.
+    fn started(keeps_in: &Path) -> (Result<Listed, String>, Vec<Value>) {
+        let mut notes = Vec::new();
+        let listed = ready("an-agent", keeps_in, |note| notes.push(note));
+        (listed, notes)
+    }
+
+    #[test]
+    fn an_update_is_not_waited_for_and_the_older_version_starts_as_it_was_listed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let keeps_in = folder.path();
+        list(keeps_in, "1.0.0", "--first");
+        put(keeps_in, "1.0.0");
+        assert_eq!(started(keeps_in).0.expect("first").version, "1.0.0");
+        // The registry lists another, which is not here: nothing is fetched first.
+        list(keeps_in, "2.0.0", "--second");
+        let (older, notes) = started(keeps_in);
+        let older = older.expect("older");
+        assert_eq!((older.version.as_str(), &notes[..]), ("1.0.0", &[][..]));
+        assert_eq!(older.arguments, ["--first"]);
+        // Once it is here, it is the one started.
+        put(keeps_in, "2.0.0");
+        let newer = started(keeps_in).0.expect("newer");
+        assert_eq!(newer.version, "2.0.0");
+        assert_eq!(newer.arguments, ["--second"]);
+        // Of the two that are here, the one that came last goes on being it.
+        let first = File::options()
+            .write(true)
+            .open(keeps_in.join("programs/an-agent/1.0.0").join(LISTING))
+            .expect("listing");
+        let before = SystemTime::now() - Duration::from_secs(60);
+        first.set_modified(before).expect("made older");
+        list(keeps_in, "3.0.0", "--third");
+        assert_eq!(started(keeps_in).0.expect("newest").version, "2.0.0");
+    }
+
+    #[test]
+    fn with_no_version_that_can_be_started_the_listed_one_is_fetched_first() {
+        let folder = tempfile::tempdir().expect("folder");
+        let keeps_in = folder.path();
+        list(keeps_in, "2.0.0", "--second");
+        // One with nothing kept of how it is started, one without its program, and one that
+        // is still being unpacked.
+        put(keeps_in, "0.9.0");
+        for (name, version) in [("1.0.0", "1.0.0"), ("1.1.0.fetching-7", "1.1.0")] {
+            let home = put(keeps_in, name);
+            let listing = registry(version, "--it").to_string();
+            fs::write(home.join(LISTING), listing).expect("listing");
+        }
+        fs::remove_file(keeps_in.join("programs/an-agent/1.0.0/agent")).expect("removed");
+        let (listed, notes) = started(keeps_in);
+        // The address given is not one that is fetched from.
+        assert!(listed.expect_err("not fetched").contains("not an https"));
+        assert_eq!(notes[0], json!({ "fetching": "An Agent" }));
+    }
+
+    #[test]
+    fn one_bridge_at_a_time_brings_an_agent_up_to_date() {
+        let folder = tempfile::tempdir().expect("folder");
+        let keeps_in = folder.path();
+        list(keeps_in, "2.0.0", "--second");
+        let updated = || {
+            let mut notes = Vec::new();
+            bring_up_to_date("an-agent", keeps_in, |note| notes.push(note));
+            notes
+        };
+        let held = alone("an-agent", keeps_in).expect("held").expect("alone");
+        assert_eq!(updated(), Vec::<Value>::new());
+        assert!(alone("../an-agent", keeps_in).expect("no such").is_none());
+        drop(held);
+        // It fails here, and the log says why.
+        let notes = updated();
+        let why = notes.last().and_then(|note| note["not-updated"].as_str());
+        assert!(why.expect("why").contains("not an https"), "{notes:?}");
+        // With the listed version here there is nothing to do.
+        put(keeps_in, "2.0.0");
+        assert_eq!(updated(), Vec::<Value>::new());
+    }
+}

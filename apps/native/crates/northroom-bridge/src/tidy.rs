@@ -1,6 +1,6 @@
 //! Taking out of the bridge's folder what nothing uses any more (ADR-0021): the log of a
 //! conversation no session reads again, and a version of an agent's program that no running
-//! program came from and the registry no longer lists. Each version is a few hundred MB, and
+//! program came from and that the one the registry lists has taken the place of. Each version is a few hundred MB, and
 //! a log of a long session tens of MB.
 //!
 //! A session outlives the app under its keeper (ADR-0017), and one started before an update
@@ -74,7 +74,8 @@ impl std::error::Error for Untidied {}
 /// Takes out of `keeps_in`, the folder the bridge keeps its files in, the log of every
 /// conversation not `named` that no running program holds open, and every version of an
 /// agent's program that its registry, as kept there, does not list and no running program
-/// uses. With no registry to read, every version is kept. `named` are the conversations the
+/// uses. With no registry to read, every version is kept, and so is every version of an agent
+/// whose listed one is not there yet: the next session starts the newest (`ready`). `named` are the conversations the
 /// app's sessions read or take up again.
 pub fn tidy(keeps_in: &Path, named: &HashSet<String>) -> Result<Tidied, Untidied> {
     // A folder not made yet holds nothing.
@@ -85,8 +86,9 @@ pub fn tidy(keeps_in: &Path, named: &HashSet<String>) -> Result<Tidied, Untidied
     // log begun or a version fetched after is not among them, and a version is fetched only
     // after the registry that lists it is kept.
     let logs = logs_in(&keeps_in);
-    let programs = programs_in(&keeps_in, None);
+    let mut programs = programs_in(&keeps_in, None);
     let listed = start::kept_registry(&keeps_in).map(|kept| registry::versions(&kept));
+    keep_until_replaced(&mut programs, listed.as_deref().unwrap_or_default());
     let found = Found {
         logs,
         programs,
@@ -94,6 +96,24 @@ pub fn tidy(keeps_in: &Path, named: &HashSet<String>) -> Result<Tidied, Untidied
     };
     let used = uses::under(&keeps_in).map_err(Untidied::UsesUnknown)?;
     Ok(taken_out(&found.unused(named, &used, uses::is_running)))
+}
+
+/// Leaves out of `programs`, which a tidy may take out, the versions of each agent whose
+/// version in `listed` is not among them: nothing has taken their place yet.
+fn keep_until_replaced(programs: &mut Vec<Program>, listed: &[(String, String)]) {
+    let is_there = |agent: &str, version: &str| {
+        programs.iter().any(|program| {
+            program.agent == agent && program.holds == Holds::Version(version.to_owned())
+        })
+    };
+    let awaited: Vec<&str> = listed
+        .iter()
+        .filter(|(agent, version)| !is_there(agent, version))
+        .map(|(agent, _)| agent.as_str())
+        .collect();
+    programs.retain(|program| {
+        matches!(program.holds, Holds::Fetching(_)) || !awaited.contains(&program.agent.as_str())
+    });
 }
 
 /// Takes out of `keeps_in` the versions of `agent`'s program but `version`, the one about to be
@@ -428,6 +448,12 @@ mod tests {
         fs::write(logs.join("notes.txt"), "mine").expect("a file");
         fs::write(versions.join("README"), "mine").expect("a file");
         let held = fs::File::open(logs.join("kept-one.jsonl")).expect("held open");
+
+        // 2.0.0 is listed before it is fetched: 1.0.0 is what the next session starts.
+        fs::rename(versions.join("2.0.0"), keeps_in.join("apart")).expect("not fetched yet");
+        let early = HashSet::from(["3f2a-c91".to_owned()]);
+        assert!(tidy(keeps_in, &early).expect("tidied").is_empty());
+        fs::rename(keeps_in.join("apart"), versions.join("2.0.0")).expect("fetched");
 
         let tidied = tidy(keeps_in, &HashSet::new()).expect("tidied");
         assert_eq!(tidied.logs, ["3f2a-c91"]);

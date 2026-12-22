@@ -352,7 +352,6 @@
   "sessions_agent_earlier_pick": "Go on with an earlier conversation",
   "sessions_agent_earlier_untitled": "Untitled",
   "sessions_agent_failed": "Failed",
-  "sessions_agent_fetching": "Getting {name}…",
   "sessions_agent_file": "1 file changed",
   "sessions_agent_files": "{count} files changed",
   "sessions_agent_export": "Save the conversation as Markdown",

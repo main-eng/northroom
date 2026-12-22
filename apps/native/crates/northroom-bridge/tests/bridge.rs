@@ -761,6 +761,129 @@ fn versions(kept: &Path) -> Vec<String> {
     names
 }
 
+/// What the log of `conversation` has at `place` in a line of it, when one does.
+fn noted(kept: &Path, conversation: &str, place: &str) -> Option<Value> {
+    let lines = logged(kept, conversation);
+    lines.iter().find_map(|line| line.pointer(place).cloned())
+}
+
+/// Waits until `true_now` is, which is that `what`.
+fn until(what: &str, true_now: impl Fn() -> bool) {
+    let begun = std::time::Instant::now();
+    while !true_now() {
+        assert!(begun.elapsed() < PATIENCE, "waited too long: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Has bridges in `kept` download with a `curl` that gives the stand-in, packed, for any
+/// address, once the file `arrives` is there; the sum of what it gives.
+fn downloads(kept: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let packed = kept.join("packed.tar.gz");
+    let built = stand_in();
+    let tar = Command::new("tar")
+        .arg("-czf")
+        .arg(&packed)
+        .arg("-C")
+        .arg(built.parent().expect("the examples"))
+        .arg("stand-in-agent")
+        .status();
+    assert!(tar.expect("tar ran").success());
+    let bin = kept.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    let curl = bin.join("curl");
+    let script = format!(
+        "#!/bin/sh\nfor at; do [ \"$before\" = --output ] && to=$at; before=$at; done\n\
+         touch '{here}/asked'\nuntil [ -e '{here}/arrives' ]; do sleep 0.02; done\n\
+         exec cp '{here}/packed.tar.gz' \"$to\"\n",
+        here = kept.display()
+    );
+    fs::write(&curl, script).expect("curl");
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).expect("runnable");
+    let sum = Sha256::digest(fs::read(&packed).expect("packed"));
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `listed_at`, with what `downloads` gives, whose sum is `sum`.
+fn listed_to_download(kept: &Path, version: &str, sum: &str) {
+    listed_at(kept, version, "https://127.0.0.1:9/stand-in.tar.gz");
+    let file = kept.join("registry.json");
+    let registry = fs::read_to_string(&file).expect("registry");
+    let summed = registry.replace(r#""sha256":"00""#, &format!(r#""sha256":"{sum}""#));
+    assert_ne!(registry, summed);
+    fs::write(&file, summed).expect("registry");
+}
+
+#[test]
+fn a_session_never_waits_for_an_update_and_the_one_after_it_has_it() {
+    let kept = kept_as_program();
+    let kept = kept.path();
+    fetched(kept, "1.0.0");
+    let sum = downloads(kept);
+    let mut before = Running::start(kept, &[PROGRAM_ID]);
+    before.reported("activity=idle");
+    // The registry lists 2.0.0, whose download has not ended: a session opens and answers.
+    listed_to_download(kept, "2.0.0", &sum);
+    let mut session = Running::start(kept, &[PROGRAM_ID]);
+    let conversation = session.reported("session=");
+    session.reported("activity=idle");
+    until("the download began", || kept.join("asked").exists());
+    session.say("Hello", &[]);
+    assert!(session.reported("said=").starts_with("You said: Hello"));
+    assert!(!versions(kept).contains(&"2.0.0".to_owned()));
+    // It ends, and the version is there whole, beside the one the sessions run.
+    fs::write(kept.join("arrives"), "").expect("arrives");
+    until("2.0.0 is there", || {
+        versions(kept) == ["1.0.0".to_owned(), "2.0.0".to_owned()]
+    });
+    assert_eq!(noted(kept, &conversation, "/note/not-updated"), None);
+    // The next session runs it: with the others ended, nothing uses 1.0.0 any more.
+    let next = Running::start(kept, &[PROGRAM_ID]);
+    next.reported("activity=idle");
+    before.say("Still here?", &[]);
+    assert!(before
+        .reported("said=")
+        .starts_with("You said: Still here?"));
+    assert_eq!(before.end(), 0);
+    assert_eq!(session.end(), 0);
+    let tidied = northroom_bridge::tidy::tidy(kept, &std::collections::HashSet::new());
+    let programs = tidied.expect("tidied").programs;
+    assert_eq!(programs, [format!("{PROGRAM_ID}/1.0.0")]);
+    assert_eq!(next.end(), 0);
+}
+
+#[test]
+fn the_first_session_of_an_agent_waits_for_its_program_and_hears_what_was_said_meanwhile() {
+    let kept = kept_as_program();
+    let kept = kept.path();
+    let sum = downloads(kept);
+    listed_to_download(kept, "1.0.0", &sum);
+    let mut session = Running::start(kept, &[PROGRAM_ID]);
+    session.reported("session=");
+    until("the download began", || kept.join("asked").exists());
+    session.say("Hello", &[]);
+    fs::write(kept.join("arrives"), "").expect("arrives");
+    assert!(session.reported("said=").starts_with("You said: Hello"));
+    assert_eq!(session.end(), 0);
+    assert_eq!(versions(kept), ["1.0.0"]);
+}
+
+#[test]
+fn an_agent_with_no_version_here_that_can_t_be_fetched_ends_the_bridge_with_why() {
+    let kept = kept_as_program();
+    let kept = kept.path();
+    let session = Running::start(kept, &[PROGRAM_ID]);
+    let conversation = session.reported("session=");
+    session.reported("activity=finished");
+    assert_eq!(session.end(), 1);
+    let why = noted(kept, &conversation, "/note/error/text").expect("noted");
+    assert!(why
+        .as_str()
+        .expect("words")
+        .contains("could not be fetched"));
+}
+
 #[test]
 fn a_tidy_keeps_what_a_session_started_before_an_update_still_uses() {
     use northroom_bridge::tidy;
@@ -840,20 +963,19 @@ fn a_bridge_fetching_a_new_version_first_takes_out_the_old_ones_nothing_runs() {
     session.reported("session=");
     session.reported("activity=idle");
     fetched(kept, "0.9.0");
-    // The registry lists 2.0.0, which can't be fetched here: what the bridge took out first
-    // is in its log, and the version the running session uses is not.
+    // The registry lists 2.0.0, which can't be fetched here. The next session starts all the
+    // same, on the version that is here, and its log says what the bridge took out first and
+    // why it is not up to date.
     listed_at(kept, "2.0.0", "https://127.0.0.1:9/stand-in.zip");
     let next = Running::start(kept, &[PROGRAM_ID]);
     let conversation = next.reported("session=");
-    next.reported("activity=finished");
-    assert_eq!(next.end(), 1);
-    let lines = logged(kept, &conversation);
-    let tidied = lines.iter().find_map(|line| line.pointer("/note/tidied"));
-    let tidied = tidied.expect("noted");
+    next.reported("activity=idle");
+    until("the update failed", || {
+        noted(kept, &conversation, "/note/not-updated").is_some()
+    });
+    let tidied = noted(kept, &conversation, "/note/tidied").expect("noted");
     assert_eq!(tidied["programs"], json!([format!("{PROGRAM_ID}/0.9.0")]));
-    assert!(lines
-        .iter()
-        .any(|line| line.pointer("/note/error/text").is_some()));
+    assert_eq!(next.end(), 0);
     assert_eq!(versions(kept), ["1.0.0"]);
     session.say("Hello", &[]);
     assert!(session.reported("said=").starts_with("You said: Hello"));

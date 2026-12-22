@@ -4,9 +4,8 @@
 use crate::client::{Client, Out, StartsWith};
 use crate::log::{self, Log};
 use crate::order::Order;
-use crate::registry::Listed;
 use crate::sign_in::Program;
-use crate::{attach, registry, start, tty};
+use crate::{attach, ready, start, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -106,6 +105,8 @@ enum Event {
     Told(Order),
     /// The agent's program that signs the person in ended: well, or with what went wrong.
     SignedIn(Option<String>),
+    /// Something for the log to say.
+    Noted(Value),
     AgentGone,
     AppGone,
 }
@@ -202,26 +203,22 @@ fn new_id() -> std::io::Result<String> {
 /// Starts the conversation's agent and passes things on until one side is gone.
 fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, String> {
     let keeps_in = asked.keeps_in.as_path();
-    let listed = find(&conversation.agent, keeps_in)?;
-    let log = &mut conversation.log;
-    let mut child = start::start(&listed, keeps_in, &conversation.folder, |tidied| {
-        log.note(&json!({ "fetching": listed.name }));
-        match tidied {
-            Ok(tidied) if tidied.is_empty() => {}
-            Ok(tidied) => log.note(&tidied.noted()),
-            Err(why) => log.note(&json!({ "tidied": { "unknown": why.to_string() } })),
-        }
-    })?;
-    let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err(format!("{} could not be started.", listed.name));
-    };
     let (events, happened) = mpsc::channel();
-    listen(from_agent, events.clone(), Event::AgentGone, |line| {
-        serde_json::from_str(line).ok().map(Event::Heard)
-    });
+    // Read from the start: what the person says while the agent's first program is fetched is
+    // more than a terminal holds unread.
     listen(std::io::stdin(), events.clone(), Event::AppGone, |line| {
         Order::read(line).map(Event::Told)
     });
+    let log = &mut conversation.log;
+    let listed = ready::ready(&conversation.agent, keeps_in, |note| log.note(&note))?;
+    let mut child = start::start(&listed, keeps_in, &conversation.folder)?;
+    let (Some(to_agent), Some(from_agent)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(format!("{} could not be started.", listed.name));
+    };
+    listen(from_agent, events.clone(), Event::AgentGone, |line| {
+        serde_json::from_str(line).ok().map(Event::Heard)
+    });
+    update(&listed.id, keeps_in, events.clone());
 
     let folder = conversation.folder.to_string_lossy().into_owned();
     let (client, first) = Client::begin(
@@ -249,11 +246,15 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     ))
 }
 
-/// The agent as the registry lists it for this computer.
-fn find(agent: &str, keeps_in: &Path) -> Result<Listed, String> {
-    let registry = start::registry(keeps_in)?;
-    registry::listed(&registry, agent, registry::platform())
-        .ok_or_else(|| format!("The agent {agent} is not one that can be started here."))
+/// Brings `agent` up to date on a thread of its own, for the sessions begun after this one
+/// (`ready::bring_up_to_date`). It goes with the bridge, wherever it has got to.
+fn update(agent: &str, keeps_in: &Path, events: Sender<Event>) {
+    let (agent, keeps_in) = (agent.to_owned(), keeps_in.to_owned());
+    thread::spawn(move || {
+        ready::bring_up_to_date(&agent, &keeps_in, |note| {
+            let _ = events.send(Event::Noted(note));
+        });
+    });
 }
 
 /// Reads `from` a line at a time on a thread of its own, sending what `read` makes of each
@@ -310,6 +311,10 @@ impl Passing<'_> {
                 }
                 Event::Told(order) => self.client.told(&order),
                 Event::SignedIn(wrong) => self.client.ran(wrong.as_deref()),
+                Event::Noted(note) => {
+                    self.log.note(&note);
+                    Vec::new()
+                }
                 Event::AgentGone => return true,
                 Event::AppGone => return false,
             };

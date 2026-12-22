@@ -37,6 +37,8 @@ pub mod attach;
 #[cfg(unix)]
 pub mod client;
 #[cfg(unix)]
+mod ready;
+#[cfg(unix)]
 pub mod run;
 #[cfg(unix)]
 mod sign_in;
