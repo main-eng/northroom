@@ -322,11 +322,14 @@ impl ThemeChoice {
 #[serde(rename_all = "lowercase")]
 #[repr(C)]
 pub enum Border {
-    #[default]
-    Theme,
     Wave,
     Flow,
     Off,
+    /// The theme's own. Also what a name this version does not know reads as, one a later
+    /// version wrote, so the rest of the appearance is still read.
+    #[default]
+    #[serde(other)]
+    Theme,
 }
 
 const BORDERS: [(Border, &str, Key); 4] = [
@@ -1056,7 +1059,10 @@ impl Settings {
             || self.skin != read.skin
             || self.picture != read.picture
             || self.sounds != read.sounds
-            || self.rotate != read.rotate;
+            || self.rotate != read.rotate
+            || self.border != read.border
+            || self.edge_light != read.edge_light
+            || self.play_gif != read.play_gif;
         if differs {
             self.tried_from = None;
             self.theme = read.theme;
@@ -1065,6 +1071,9 @@ impl Settings {
             self.skin = read.skin;
             self.picture = read.picture;
             self.sounds = read.sounds;
+            self.border = read.border;
+            self.edge_light = read.edge_light;
+            self.play_gif = read.play_gif;
             self.rotate_as(read.rotate);
             // A skin put on as the file was read may still wait for its picture's colours.
             self.awaiting_picture = read.awaiting_picture;
@@ -2009,6 +2018,50 @@ mod tests {
         let read: Settings = serde_json::from_value(saved).expect("settings");
         assert!(!read.play_gif && read.edge_light);
         assert_eq!(read.border, Border::Flow);
+    }
+
+    #[test]
+    fn a_border_this_version_does_not_know_leaves_the_rest_of_the_appearance_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        std::fs::write(
+            &file,
+            r#"{ "appearance": { "theme": "dark", "border": "glow", "edgeLight": true } }"#,
+        )
+        .expect("written");
+        let read = Settings::read(&file).expect("read");
+        assert_eq!(read.border, Border::Theme, "the theme's own");
+        assert_eq!(read.theme, Choice::Dark, "the mode beside it");
+        assert!(read.edge_light, "the light beside it");
+    }
+
+    #[test]
+    fn a_border_light_or_still_picture_written_into_the_file_is_taken_up() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        let mut current = Settings::default();
+        std::fs::write(
+            &file,
+            r#"{ "appearance": { "border": "flow", "edgeLight": true, "playGif": false } }"#,
+        )
+        .expect("written");
+        assert!(current.adopt(Settings::read(&file).expect("read")));
+        assert_eq!(current.border, Border::Flow);
+        assert!(current.edge_light && !current.play_gif);
+        assert!(!current.adopt(Settings::read(&file).expect("read")), "once");
+        for (written, what) in [
+            (r#"{ "border": "flow", "edgeLight": true }"#, "the picture"),
+            (r#"{ "border": "flow" }"#, "the light"),
+            (r#"{}"#, "the border"),
+        ] {
+            std::fs::write(&file, format!(r#"{{ "appearance": {written} }}"#)).expect("written");
+            assert!(
+                current.adopt(Settings::read(&file).expect("read")),
+                "{what}"
+            );
+        }
+        assert_eq!(current.border, Border::Theme);
+        assert!(current.play_gif && !current.edge_light);
     }
 
     #[test]
