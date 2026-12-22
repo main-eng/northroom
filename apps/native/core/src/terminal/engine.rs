@@ -967,6 +967,10 @@ impl TappedPty {
             .observe(&String::from_utf8_lossy(output));
         if let Some(changes) = changes.but_the_title() {
             self.shared.heard(&changes);
+            if !changes.tools.is_empty() {
+                let shared = Arc::clone(&self.shared);
+                crate::sessions::tools::asked(super::Terminal { shared }, changes.tools);
+            }
         }
     }
 

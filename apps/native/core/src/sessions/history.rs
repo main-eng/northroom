@@ -670,6 +670,12 @@ impl Reading {
         })
     }
 
+    /// The history's file, and how far into it is read: whether there is more is asked of the
+    /// disk with these, while the reading is anyone's to use.
+    pub fn read_to(&self) -> (PathBuf, u64) {
+        (self.path.clone(), self.read)
+    }
+
     /// Reads what the agent has written since the last reading. A file that can't be read
     /// leaves the parts as they were; one shorter than what was read is read from its start.
     pub fn catch_up(&mut self) {

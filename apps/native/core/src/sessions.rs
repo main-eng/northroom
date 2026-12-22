@@ -14,6 +14,7 @@ pub mod kept;
 pub mod list;
 pub mod open;
 pub mod start;
+pub mod tools;
 
 use crate::terminal::activity::Activity;
 use std::collections::HashMap;

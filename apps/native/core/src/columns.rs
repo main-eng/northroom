@@ -16,7 +16,7 @@ mod web;
 mod widgets;
 pub use arrivals::Arrivals;
 pub use web::{WebAsk, WebShown};
-pub use widgets::{Resize, Widget, WidgetAction};
+pub use widgets::{Arrangement, Resize, Widget, WidgetAction};
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -943,6 +943,11 @@ impl Columns {
     /// yet. Its tab shows a dot until they go to it.
     pub fn tab_unseen(&self, index: usize) -> bool {
         self.tabs.get(index).is_some_and(|tab| tab.unseen)
+    }
+
+    /// Whether a tab shows the file at `path`.
+    pub(crate) fn shows(&mut self, path: &std::path::Path) -> bool {
+        self.tab_showing(path).is_some()
     }
 
     /// The tab that shows the file at `path`.

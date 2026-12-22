@@ -338,6 +338,15 @@ impl Workspace {
         // A conversation an agent has just opened again shows in the session already in it.
         northroom_core::sessions::ffi::merge_reopened();
         effects::carry_out_left(self, window, cx);
+        #[cfg(target_os = "macos")]
+        screens::looks::draw(cx);
+        // The web views of the other systems are drawn to a window's size only.
+        #[cfg(not(target_os = "macos"))]
+        for look in northroom_core::sessions::tools::take_looks() {
+            look.answer(Err(
+                "Northroom can't draw a widget for you on this computer.".into(),
+            ));
+        }
         if !self.sync(window, cx) {
             // Sessions also change independently of the drive revision.
             self.bar.update(cx, |bar, cx| bar.reload(window, cx));

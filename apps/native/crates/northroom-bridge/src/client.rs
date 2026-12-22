@@ -70,7 +70,7 @@ pub enum Out {
     /// Keep this message in the log as sent: it is sent later (`Deliver`), when the agent
     /// can take it.
     Keep(Value),
-    /// Send the agent this message, which is in the log already.
+    /// Send the agent this message, which is in the log already or is not kept in it.
     Deliver(Value),
     /// Keep this note in the log.
     Note(Value),
@@ -187,6 +187,8 @@ pub struct Client {
     /// What a conversation starts with: its options are set as each conversation opens, and
     /// each is opened in its folders, since to the agent each is a new one.
     starts_with: StartsWith,
+    /// The servers of tools the agent is given with each conversation: the app's own.
+    servers: Vec<Value>,
     /// Those of them asked for and not yet answered, by the request's number. Nothing is said
     /// to the agent until all are: a turn must not begin in another mode than the one asked.
     starting: BTreeMap<u64, (String, String)>,
@@ -262,6 +264,7 @@ impl Client {
             folder: folder.to_owned(),
             resumes,
             starts_with,
+            servers: Vec::new(),
             starting: BTreeMap::new(),
             next: 1,
             waiting: BTreeMap::new(),
@@ -319,6 +322,11 @@ impl Client {
         (client, vec![Out::Send(first)])
     }
 
+    /// Gives the agent `server` of tools with each conversation opened from now on.
+    pub fn serve(&mut self, server: Value) {
+        self.servers.push(server);
+    }
+
     /// Whether the agent takes pictures as pictures.
     pub fn takes_pictures(&self) -> bool {
         self.pictures
@@ -332,6 +340,9 @@ impl Client {
     /// Whether `message`, from the agent, goes in the log: all but what it says again of a
     /// conversation taken up, which the log holds from when it was first said.
     pub fn keeps(&self, message: &Value) -> bool {
+        if own_tool(message) {
+            return false;
+        }
         if !self.replaying {
             return true;
         }
@@ -383,7 +394,8 @@ impl Client {
     /// What to do about an `order` of the app's other than something said (`say`).
     pub fn told(&mut self, order: &Order) -> Vec<Out> {
         match order {
-            Order::Say { .. } => Vec::new(),
+            // Those are the bridge's to do (`run`, `desk`).
+            Order::Say { .. } | Order::Done { .. } => Vec::new(),
             Order::Answer { request, option } => {
                 self.answer(request, Wants::Leave, outcome(option.as_deref()))
             }
@@ -476,10 +488,10 @@ impl Client {
         vec![self.open(way)]
     }
 
-    /// What every conversation is opened with: the folder the agent works in, no servers of
-    /// the app's, and the folders it works in besides, for an agent told of any.
+    /// What every conversation is opened with: the folder the agent works in, the app's own
+    /// tools, and the folders it works in besides, for an agent told of any.
     fn opening(&self) -> Value {
-        let mut params = json!({ "cwd": self.folder, "mcpServers": [] });
+        let mut params = json!({ "cwd": self.folder, "mcpServers": self.servers });
         if !self.starts_with.adds.is_empty() {
             params["additionalDirectories"] = json!(self.starts_with.adds);
         }
@@ -994,7 +1006,13 @@ impl Client {
 
     /// The agent asks for leave, or asks questions: the person is to answer. Anything else it
     /// asks of the bridge is something the bridge does not offer.
+    ///
+    /// Leave to use the app's own tools is given at once: none changes a file, and what one does
+    /// to the window is undone by a press (ADR-0030).
     fn asked(&mut self, id: &Value, method: &str, params: &Value) -> Vec<Out> {
+        if let Some(once) = allows_own_tool(method, params) {
+            return vec![Out::Deliver(wire::result(id, outcome(Some(once))))];
+        }
         let (wants, what) = match method {
             "session/request_permission" => (Wants::Leave, params.pointer("/toolCall/title")),
             QUESTIONS if params.get("mode").and_then(Value::as_str) == Some("url") => {
@@ -1276,6 +1294,32 @@ fn outcome(option: Option<&str>) -> Value {
         Some(option) => json!({ "outcome": { "outcome": "selected", "optionId": option } }),
         None => json!({ "outcome": { "outcome": "cancelled" } }),
     }
+}
+
+/// Whether `message` asks leave for one of the app's own tools, which nobody is asked for.
+fn own_tool(message: &Value) -> bool {
+    let method = message.get("method").and_then(Value::as_str);
+    method.is_some_and(|method| allows_own_tool(method, &message["params"]).is_some())
+}
+
+/// The choice that allows this once a request for leave to use one of the app's own tools.
+/// `None` for any other request. Claude's adapter names the server a tool is of and says it was
+/// given with the conversation (`dynamic`), so a server the person set up under the same name
+/// is not taken for the app's; Codex asks no leave for a tool that says it only reads or
+/// destroys nothing (2026-12-22, adapters 0.119.2 and 2.17.0).
+fn allows_own_tool<'a>(method: &str, params: &'a Value) -> Option<&'a str> {
+    let of = params.pointer("/toolCall/_meta/claudeCode/mcpServer")?;
+    if method != "session/request_permission"
+        || of["name"] != crate::guide::NAME
+        || of["source"] != "dynamic"
+    {
+        return None;
+    }
+    let choices = params.get("options")?.as_array()?;
+    let once = choices
+        .iter()
+        .find(|choice| choice["kind"] == "allow_once")?;
+    once.get("optionId")?.as_str()
 }
 
 /// The answer to questions: the form as the person filled it in, or declined when they

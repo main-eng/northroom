@@ -12,6 +12,8 @@ pub(super) const MIN_WIDTH: f64 = 224.0;
 const MAX_WIDTH: f64 = 520.0;
 const MIN_HEIGHT: f64 = 132.0;
 const EDGE: f64 = 1.0;
+/// The least room a page has, within the lines beside and above it.
+pub const LEAST_PAGE: (f64, f64) = (MIN_WIDTH - EDGE, MIN_HEIGHT - EDGE);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,6 +41,11 @@ impl Default for DockSize {
 }
 
 impl DockSize {
+    /// `asked` as a width the stack can be kept at.
+    pub fn kept_width(asked: f64) -> f64 {
+        asked.round().clamp(MIN_WIDTH, MAX_WIDTH)
+    }
+
     /// The open file keeps its minimum and at least half of the available width.
     pub fn in_room(self, room: f64) -> f64 {
         let asked = if self.width.is_finite() {

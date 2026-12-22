@@ -2,10 +2,16 @@
 //! with an agent of the registry's, `northroom-bridge --resumes <id> --keeps-in <folder>`
 //! takes one up again, `--sets <option>=<value>` after either starts it with an option of the
 //! agent's set, and `--adds <folder>` has the agent work in that folder too (`northroom_bridge`).
+//! The agent starts it too, as `northroom-bridge --tools <socket>`, for the app's own tools.
 
 #[cfg(unix)]
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, socket] = arguments.as_slice() {
+        if flag == northroom_bridge::TOOLS {
+            std::process::exit(northroom_bridge::tools::serve(socket.as_ref()));
+        }
+    }
     let Some(asked) = northroom_bridge::run::asked(&arguments) else {
         eprintln!(
             "usage: {program} <agent> {keeps} <folder> [{sets} <option>=<value>]... \

@@ -15,6 +15,47 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+/// A page in no window is hidden, and WebKit gives it no frames to animate in. This gives it
+/// frames of its own, and tells what observes an element's size when the page's changes, which
+/// waits for a frame too. What its styles animate stands still without frames as well: it is
+/// put at its end when that is soon, as a person would see it, and else is moved on by the clock.
+const UNSEEN: &str = r#"(() => {
+    window.requestAnimationFrame = (draw) => setTimeout(() => draw(performance.now()), 16);
+    window.cancelAnimationFrame = (frame) => clearTimeout(frame);
+    Object.defineProperty(document, 'hidden', { get: () => false });
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
+    const watched = new Set();
+    window.ResizeObserver = class {
+        #tell; #on = new Set();
+        constructor(tell) { this.#tell = tell; }
+        observe(element) { this.#on.add(element); watched.add(this); setTimeout(() => this.look(), 0); }
+        unobserve(element) { this.#on.delete(element); }
+        disconnect() { this.#on.clear(); watched.delete(this); }
+        look() {
+            const seen = [...this.#on].map((target) => {
+                const around = getComputedStyle(target);
+                const pads = (...sides) => sides.reduce((sum, side) => sum + (parseFloat(around['padding' + side]) || 0), 0);
+                const width = target.clientWidth - pads('Left', 'Right');
+                const height = target.clientHeight - pads('Top', 'Bottom');
+                const size = [{ inlineSize: width, blockSize: height }];
+                return { target, contentRect: { x: 0, y: 0, top: 0, left: 0, width, height, right: width, bottom: height },
+                    contentBoxSize: size, borderBoxSize: size, devicePixelContentBoxSize: size };
+            });
+            if (seen.length) this.#tell(seen, this);
+        }
+    };
+    addEventListener('resize', () => watched.forEach((one) => one.look()));
+    const begun = new WeakMap();
+    setInterval(() => {
+        for (const one of document.getAnimations()) {
+            if (one.playState !== 'running') continue;
+            if (!begun.has(one)) begun.set(one, performance.now());
+            if (one.effect.getComputedTiming().endTime <= 2000) one.finish();
+            else one.currentTime = performance.now() - begun.get(one);
+        }
+    }, 16);
+})()"#;
+
 type Loaded = dyn Fn(Option<HostError>);
 
 struct Inner {
@@ -55,12 +96,23 @@ pub struct HtmlPage {
 }
 
 impl HtmlPage {
+    /// The page of `file` as it is shown in a window.
     pub fn new(file: &Path) -> Self {
+        Self::with_scripts(file, &[core::page_errors_script()])
+    }
+
+    /// The page of `file` for pictures of it only: it is in no window (`UNSEEN`). Give it a size
+    /// (`resize`) before it is started.
+    pub fn unseen(file: &Path) -> Self {
+        Self::with_scripts(file, &[core::page_errors_script(), UNSEEN.to_owned()])
+    }
+
+    fn with_scripts(file: &Path, scripts: &[String]) -> Self {
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let files = Files::new(core::HostCore::page(&file.to_string_lossy()));
         let events = WebEvents::new(files.clone());
         // Record script errors in the host log.
-        let configuration = web::configuration(&files, &[core::page_errors_script()], &events);
+        let configuration = web::configuration(&files, scripts, &events);
         let web_view = web::web_view(
             &configuration,
             super::pixels::rect(0.0, 0.0, 0.0, 0.0),
@@ -146,6 +198,12 @@ impl HtmlPage {
     /// The web view as a raw AppKit pointer, for a window that embeds it in its own views.
     pub fn view(&self) -> *mut std::ffi::c_void {
         Retained::as_ptr(&self.inner.web_view).cast_mut().cast()
+    }
+
+    /// Sizes the page, in points, for one that is not in a window that does.
+    pub fn resize(&self, width: f64, height: f64) {
+        let size = super::pixels::rect(0.0, 0.0, width, height).size;
+        self.inner.web_view.setFrameSize(size);
     }
 
     /// Whether the web view leaves clear what the page does not paint, so what is under it shows.

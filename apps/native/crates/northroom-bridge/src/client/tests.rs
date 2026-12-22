@@ -477,6 +477,52 @@ fn what_the_agent_calls_the_conversation_names_the_session() {
 }
 
 #[test]
+fn the_app_s_own_tools_are_given_and_need_no_leave() {
+    let (mut client, _) = open_with_earlier();
+    let server = json!({ "name": "northroom", "command": "/app/bridge", "args": [], "env": [] });
+    client.serve(server.clone());
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(new["params"]["mcpServers"], json!([server]));
+
+    let mut client = open();
+    client.say(words("A timer"));
+    let asks = |name: &str, source: &str| {
+        let of = json!({ "toolName": "mcp__northroom__pin_widget",
+            "mcpServer": { "name": name, "source": source } });
+        wire::request(
+            41,
+            "session/request_permission",
+            json!({
+                "sessionId": "theirs",
+                "toolCall": { "toolCallId": "t1", "_meta": { "claudeCode": of } },
+                "options": [
+                    { "optionId": "always", "name": "Always", "kind": "allow_always" },
+                    { "optionId": "allow-once", "name": "Allow once", "kind": "allow_once" },
+                ],
+            }),
+        )
+    };
+    // The person is not asked, nor told that they are, and the log does not say so.
+    let ours = asks("northroom", "dynamic");
+    assert!(!client.keeps(&ours));
+    let outs = client.heard(&ours);
+    let [Out::Deliver(given)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(given["id"], 41);
+    assert_eq!(given["result"]["outcome"]["optionId"], "allow-once");
+    // A server of the person's own is asked about, whatever it is called.
+    for theirs in [asks("northroom", "user"), asks("other", "dynamic")] {
+        assert!(client.keeps(&theirs));
+        let outs = client.heard(&theirs);
+        assert!(reports(&outs).contains(&"activity=needs-you"), "{outs:?}");
+    }
+}
+
+#[test]
 fn stopping_tells_the_agent_and_answers_what_it_asked_with_no_choice() {
     let mut client = open();
     // Nothing to stop.

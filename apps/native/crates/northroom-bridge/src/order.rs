@@ -23,7 +23,8 @@
 //! - `{"back":"before:6f1c…"}`: the conversation is to go back to before something the person
 //!   said, by the agent's id for that place (`client`, `session/rewind`): the agent forgets
 //!   what was said from there on, and leaves every file as it is.
-
+//! - `{"done":{"request":3,"done":{}}}`: the app did what the bridge asked in its request 3 (`desk`),
+//!   with what came of it; `"wrong":"…"` says why it did not.
 //!
 //! The line is written so that a shell would do nothing with it (`inert`): the bridge shares
 //! the terminal with the shell that started it, which reads what the bridge left unread when
@@ -66,6 +67,11 @@ pub enum Order {
     SignOut,
     /// Go back to before something the person said, by the agent's id for that place.
     Back(String),
+    /// The app did what the bridge asked of it in this request, or says in `done` why not.
+    Done {
+        request: u64,
+        done: Value,
+    },
 }
 
 impl Order {
@@ -90,6 +96,9 @@ impl Order {
             Self::SignIn(way) => json!({ "sign-in": way }),
             Self::SignOut => json!({ "sign-out": true }),
             Self::Back(place) => json!({ "back": place }),
+            Self::Done { request, done } => {
+                json!({ "done": { "request": request, "done": done } })
+            }
         };
         format!("\n{}\n", inert(&said.to_string()))
     }
@@ -112,6 +121,10 @@ impl Order {
             "sign-in" => Some(Self::SignIn(given.as_str()?.to_owned())),
             "sign-out" => Some(Self::SignOut),
             "back" => Some(Self::Back(given.as_str()?.to_owned())),
+            "done" => Some(Self::Done {
+                request: given.get("request")?.as_u64()?,
+                done: given.get("done").cloned().unwrap_or(Value::Null),
+            }),
             _ => None,
         }
     }
@@ -121,7 +134,7 @@ impl Order {
 /// for a backtick), which reads back as the same JSON: such a letter is only ever inside a
 /// string. What the person says may hold a command in backticks or after a `$`, and a shell
 /// handed the line would run it; like this the shell finds one word it does not know.
-fn inert(said: &str) -> String {
+pub(crate) fn inert(said: &str) -> String {
     let mut line = String::with_capacity(said.len());
     for letter in said.chars() {
         if !letter.is_ascii() || letter.is_ascii_alphanumeric() || PLAIN.contains(letter) {

@@ -19,6 +19,8 @@ pub mod details;
 pub mod fields;
 pub mod html;
 pub mod kept_scroll;
+#[cfg(target_os = "macos")]
+pub mod looks;
 pub mod model;
 pub mod onboarding;
 pub mod page;

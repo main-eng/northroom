@@ -29,6 +29,16 @@ pub struct Widget {
     pub weight: f64,
 }
 
+/// How the stack is to be arranged, each part as it is when `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Arrangement {
+    /// Every pin by its id, from the top down, with the weight of those that get another.
+    pub stack: Option<Vec<(String, Option<f64>)>>,
+    pub side: Option<Side>,
+    pub width: Option<f64>,
+    pub hidden: Option<bool>,
+}
+
 fn equal() -> f64 {
     1.0
 }
@@ -109,6 +119,11 @@ impl Columns {
             .map(|dock| dock.size)
     }
 
+    /// The stack's size and whether it is hidden; `None` with nothing pinned.
+    pub fn widget_dock(&self) -> Option<(DockSize, bool)> {
+        self.dock().map(|dock| (dock.size, dock.hidden))
+    }
+
     pub fn widgets_hidden(&self) -> Option<bool> {
         self.dock().map(|dock| dock.hidden)
     }
@@ -161,6 +176,32 @@ impl Columns {
         let page = dock.pages.remove(from);
         dock.pages.insert(to, page);
         self.widgets_changed();
+    }
+
+    /// Arranges the stack as `to` says, all of it or, when that is no arrangement of the pins
+    /// there are, none of it.
+    pub fn arrange_widgets(&mut self, to: Arrangement) -> bool {
+        let Some(dock) = self.dock.as_mut() else {
+            return false;
+        };
+        if to.width.is_some_and(|width| !width.is_finite()) {
+            return false;
+        }
+        if let Some(stack) = to.stack {
+            let Some(pages) = restacked(&dock.pages, &stack) else {
+                return false;
+            };
+            dock.pages = pages;
+        }
+        dock.size.side = to.side.unwrap_or(dock.size.side);
+        dock.size.width = to.width.map_or(dock.size.width, DockSize::kept_width);
+        let shows = dock.hidden && to.hidden == Some(false);
+        dock.hidden = to.hidden.unwrap_or(dock.hidden);
+        if shows {
+            self.refresh_widgets();
+        }
+        self.widgets_changed();
+        true
     }
 
     pub(crate) fn tab_widget(&mut self, tab: usize) -> Option<(String, WidgetAction)> {
@@ -303,6 +344,21 @@ fn temporarily_unavailable(path: &Path) -> bool {
         }
         _ => false,
     }
+}
+
+/// `pages` in the order and with the weights of `stack`; `None` unless it names each once.
+fn restacked(pages: &[Widget], stack: &[(String, Option<f64>)]) -> Option<Vec<Widget>> {
+    let mut left = pages.to_vec();
+    let mut pages = Vec::with_capacity(left.len());
+    for (id, weight) in stack {
+        let mut page = left.remove(left.iter().position(|page| page.id == *id)?);
+        page.weight = weight.unwrap_or(page.weight);
+        if !valid_weight(page.weight) {
+            return None;
+        }
+        pages.push(page);
+    }
+    left.is_empty().then_some(pages)
 }
 
 fn valid_weight(weight: f64) -> bool {

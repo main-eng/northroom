@@ -25,8 +25,12 @@
 //!   the agent's (`SETS`), set before anything is said in a conversation the bridge opens, and
 //!   folders besides the session's that the agent works in too (`ADDS`), named as it opens.
 //!
+//! - **The bridge asks the app** to do what the agent calls one of the app's own tools for
+//!   (`tools`, `desk`), through the terminal as it reports; the app answers with an order.
+//!
 //! Only macOS and Linux have a bridge. On Windows this crate holds only the two sides' words.
 
+pub mod guide;
 pub mod log;
 pub mod order;
 pub mod registry;
@@ -37,6 +41,8 @@ pub mod attach;
 #[cfg(unix)]
 pub mod client;
 #[cfg(unix)]
+mod desk;
+#[cfg(unix)]
 mod ready;
 #[cfg(unix)]
 pub mod run;
@@ -46,6 +52,8 @@ mod sign_in;
 pub mod start;
 #[cfg(unix)]
 pub mod tidy;
+#[cfg(unix)]
+pub mod tools;
 #[cfg(unix)]
 mod tty;
 
@@ -61,3 +69,6 @@ pub const SETS: &str = "--sets";
 /// The argument before a folder the agent works in besides the session's, by its whole path
 /// (`--adds /Users/me/notes`); once for each folder.
 pub const ADDS: &str = "--adds";
+/// The argument before the socket the app's tools are done through, when the agent starts this
+/// program to have them (`tools`): it then runs no agent.
+pub const TOOLS: &str = "--tools";

@@ -2,9 +2,11 @@
 //! the app orders, one thing at a time, until either is gone.
 
 use crate::client::{Client, Out, StartsWith};
+use crate::desk::Desk;
 use crate::log::{self, Log};
 use crate::order::Order;
 use crate::sign_in::Program;
+use crate::tools::{Call, Tools};
 use crate::{attach, ready, start, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -103,6 +105,8 @@ fn sets(arguments: &[String]) -> Option<Vec<(String, String)>> {
 enum Event {
     Heard(Value),
     Told(Order),
+    /// The agent called one of the app's own tools.
+    Called(Call),
     /// The agent's program that signs the person in ended: well, or with what went wrong.
     SignedIn(Option<String>),
     /// Something for the log to say.
@@ -221,13 +225,25 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     update(&listed.id, keeps_in, events.clone());
 
     let folder = conversation.folder.to_string_lossy().into_owned();
-    let (client, first) = Client::begin(
+    let (mut client, first) = Client::begin(
         &folder,
         conversation.theirs.take(),
         asked.starts_with.clone(),
     );
+    // The bridge's own name for the socket: the conversation's is another bridge's too, when it
+    // is taken up again before that one is gone.
+    let calls = events.clone();
+    let tools = new_id().ok().and_then(|name| {
+        Tools::listen(keeps_in, &name, move |call| {
+            let _ = calls.send(Event::Called(call));
+        })
+    });
+    if let Some(server) = tools.as_ref().and_then(Tools::server) {
+        client.serve(server);
+    }
     let mut passing = Passing {
         client,
+        desk: Desk::new(&conversation.folder),
         log: &mut conversation.log,
         to_agent,
         failed: None,
@@ -283,6 +299,8 @@ fn listen<R: Read + Send + 'static>(
 /// The two sides, and what passes between them.
 struct Passing<'a> {
     client: Client,
+    /// What the agent calls the app's own tools for.
+    desk: Desk,
     log: &'a mut Log,
     to_agent: ChildStdin,
     /// What the agent last said went wrong.
@@ -305,6 +323,14 @@ impl Passing<'_> {
                     }
                     self.client.heard(&message)
                 }
+                Event::Called(call) => {
+                    self.ask_app(call);
+                    Vec::new()
+                }
+                Event::Told(Order::Done { request, done }) => {
+                    self.desk.done(request, done);
+                    Vec::new()
+                }
                 Event::Told(Order::Say { text, files }) => {
                     let pictures = self.client.takes_pictures();
                     self.client.say(attach::blocks(&text, &files, pictures))
@@ -324,6 +350,13 @@ impl Passing<'_> {
             }
         }
         false
+    }
+
+    /// Asks the app for what one of its own tools was called for, if it is for the app to do.
+    fn ask_app(&mut self, call: Call) {
+        if let Some(asks) = self.desk.called(call, log::now()) {
+            tty::report(&asks);
+        }
     }
 
     fn perform(&mut self, outs: Vec<Out>) {

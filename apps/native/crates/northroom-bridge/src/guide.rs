@@ -1,0 +1,85 @@
+//! What the app tells an agent of itself, with the tools it gives it (`tools`): that it is in
+//! Northroom, and how a widget is made. An agent knows neither from its training. It is said
+//! by the program that does what it says, so it is never older than the app. The core's tests
+//! hold the sizes and the colours named here to its own (`window::widgets`, `theme`).
+
+/// The name the app's tools go by, to the agent and in its requests for leave.
+pub const NAME: &str = "northroom";
+
+pub const OPEN_FILE: &str = "open_file";
+pub const WIDGET_GUIDE: &str = "widget_guide";
+pub const SEE_WIDGET: &str = "see_widget";
+pub const PIN_WIDGET: &str = "pin_widget";
+pub const UNPIN_WIDGET: &str = "unpin_widget";
+pub const ARRANGE_WIDGETS: &str = "arrange_widgets";
+
+/// What the agent is told as a conversation opens. It is read in every conversation, so it
+/// holds only what an agent must know before it knows to ask.
+pub const INSTRUCTIONS: &str = "\
+You are working in Northroom, the app that shows the person this conversation beside their \
+files. When they ask for a widget, or for something to keep in sight while they work (a timer, \
+a list, a clock, a chart, a calculator), they mean a Northroom widget: one local HTML file, \
+pinned at the side of this window. Do not build an app, a menu bar item, a browser page or a \
+panel for another program instead, unless they ask for one or are working on such code. Call \
+widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
+yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
+unpin_widget. Change what is pinned only when they ask for something that needs it, and say what \
+you changed. To show them any other file you made, call open_file; it opens in Northroom.";
+
+/// How a widget is made, as `widget_guide` answers.
+pub const GUIDE: &str = r#"# Making a Northroom widget
+
+A widget is one HTML file in the person's folder, pinned in a stack beside whatever they have
+open. Its scripts run, and it stays as they switch tabs. Give it a plain name, such as Timer.html.
+
+## Size
+The stack starts 320 points wide and goes from 223 to 519. A widget alone has the window's whole
+height; up to four share it, down to 131 points each. Make it good at 320 × 300, let it use a tall
+pane well, and keep the one thing they look for in sight at 223 × 131: drop what matters less with
+`@media (max-height: 200px)`. Nothing scrolls sideways.
+
+## Look
+- The pane is already the card, often glass over a picture. Fill it. Draw no card, border or
+  shadow around the whole widget, and give the page `background: var(--nr-panel)`, which is clear
+  over glass.
+- Northroom adds no title. Add a heading only when the widget is unclear without one.
+- Take every colour from the person's theme, so it fits in light and dark and when they change it:
+  `--nr-foreground`, `--nr-muted-foreground`, `--nr-panel`, `--nr-secondary` with
+  `--nr-secondary-foreground` (quiet buttons, tracks), `--nr-primary` with
+  `--nr-primary-foreground` (the one main action, progress), `--nr-border`, `--nr-field`,
+  `--nr-status-success`, `--nr-status-warning`, `--nr-destructive`. Give each a fallback for when
+  the file is open in a tab: `var(--nr-foreground, light-dark(#202722, #f0f4f1))`, with
+  `color-scheme: light dark` on `:root`.
+- `system-ui`, 13 to 14 px for text, one large thing to look at, `font-variant-numeric:
+  tabular-nums` for numbers that change. Real buttons, with hover and `:focus-visible` states.
+
+## Offline
+There is no network: no CDN, web font, API or remote picture. Write styles and scripts in the
+file. It can read files of its own folder, `await (await fetch('sales.csv')).text()`, and is
+loaded again when one it read changes. Read the person's file; don't copy its contents in.
+
+## Keeping data
+`localStorage`, IndexedDB and cookies are thrown away when the page closes. What they type, tick
+or count goes in a small database beside the page, made by the first write:
+
+```js
+const db = (sql, values) => window.__nr.sql('Tasks.sqlite', sql, values);
+await db('CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, name TEXT, done INTEGER DEFAULT 0)');
+const { rows } = await db('SELECT * FROM tasks ORDER BY id');
+await db('INSERT INTO tasks (name) VALUES (?)', ['Buy milk']);
+addEventListener('nr:change', load); // something else changed it
+```
+
+Save as they go, with no Save button. See_widget runs the page for real: do not fill it with
+made-up entries. Start empty, with a line that says what to do.
+
+## Time
+A page out of sight has its timers slowed. Keep the time a countdown ends and work out what is
+left from `Date.now()`.
+
+## Then
+Call see_widget, look at the pictures, and fix what is cut off, cramped, empty or hard to read.
+When it is right, pin it yourself with pin_widget. It loads again by itself when you change the
+file, so a pinned widget is changed by editing it. If the person wants it larger, elsewhere or on
+the other side, use arrange_widgets. Then say in a sentence what it does.
+"#;

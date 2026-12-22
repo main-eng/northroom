@@ -153,6 +153,9 @@ pub(super) struct OnScreen {
     /// The view that shows it is another than the one that last did, so where its scrollbar
     /// says the view is means nothing yet.
     unplaced: bool,
+    /// It was drawn while its log was being read, so without what the log says: it is drawn
+    /// again once that is read, though nothing more was written.
+    missed: bool,
     pub view: View,
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
@@ -228,6 +231,7 @@ impl OnScreen {
             row: None,
             draft: String::new(),
             unplaced: false,
+            missed: false,
             view: View::led(LEAD),
             lent: BTreeMap::new(),
             working: None,
@@ -898,6 +902,7 @@ impl OnScreen {
         let language = interface_language();
         let reading = self.reading.clone();
         let reading = reading.as_ref().and_then(unless_read);
+        self.missed = self.reading.is_some() && reading.is_none();
         let full = reading
             .as_ref()
             .and_then(|reading| reading.log().context_full());
@@ -1632,6 +1637,7 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     };
     let now = Instant::now();
     let lively = shown(number, |shown| {
+        changed |= std::mem::take(&mut shown.missed);
         shown.held != held || shown.take_in(found, now)
     });
     if changed {
@@ -1668,6 +1674,12 @@ fn revised(reading: &Read, seen: u64) -> (Vec<usize>, u64) {
 /// Reads what was written to `reading`'s log since it was last read. True when that added to
 /// what was said or done.
 fn grows(reading: &Read) -> bool {
+    // The thread that draws gives up on a reading in use, and a computer that saves power wakes
+    // the two threads together: the reading is held only when there is something to read.
+    let (file, read) = reading.relock().read_to();
+    if std::fs::metadata(file).is_ok_and(|now| now.len() == read) {
+        return false;
+    }
     let mut reading = reading.relock();
     let before = reading.extent();
     reading.catch_up();
@@ -2273,6 +2285,19 @@ mod tests {
         let showing = shown.show(room, 0.0, false);
         assert!(showing.parts.is_empty());
         assert_eq!(replaced(&reading, shown.replaced_seen), None);
+    }
+
+    #[test]
+    fn a_conversation_drawn_while_its_log_is_read_is_to_be_drawn_again() {
+        let (_folder, reading) = bridged(&[]);
+        let mut shown = on_screen_with(&reading);
+        let room = (1000.0, 600.0);
+        let read = reading.relock();
+        assert!(shown.show(room, 0.0, true).parts.is_empty());
+        assert!(shown.missed);
+        drop(read);
+        assert_eq!(shown.show(room, 0.0, true).parts.len(), 1);
+        assert!(!shown.missed);
     }
 
     #[test]

@@ -230,6 +230,9 @@ pub struct Changes {
     pub asked: Option<Asked>,
     /// What the hook said the agent said as its turn ended, last (`hook_text`).
     pub said: Option<String>,
+    /// What the app's bridge asked the app to do for the agent, each as it came: several can
+    /// come in one chunk, and none stands for another.
+    pub tools: Vec<String>,
 }
 
 impl Changes {
@@ -367,6 +370,8 @@ const QUESTION_PREFIX: &str = "northroom;question=";
 const NOTICE_PREFIX: &str = "northroom;notice=";
 /// The start of what the agent said as its turn ended.
 const SAID_PREFIX: &str = "northroom;said=";
+/// Something the app's bridge asks the app to do for the agent (`sessions::tools`).
+const TOOL_PREFIX: &str = "northroom;tool=";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parser {
@@ -407,6 +412,8 @@ fn report_kind(osc: &str) -> Option<&'static str> {
         "0" | "2" => Some("title"),
         "9" if !text.starts_with("4;") => Some("notification"),
         "777" if text.starts_with("notify;") => Some("notification"),
+        // What was asked for once is not asked again.
+        ACTIVITY_OSC if text.starts_with(TOOL_PREFIX) => None,
         ACTIVITY_OSC => Some(hook_kind(text)),
         _ => None,
     }
@@ -530,6 +537,8 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes.asked = Some(asked);
     } else if let Some(said) = text.strip_prefix(SAID_PREFIX) {
         changes.said = hook_text(said);
+    } else if let Some(asks) = text.strip_prefix(TOOL_PREFIX) {
+        changes.tools.push(asks.to_owned());
     } else if let Some(id) = text
         .strip_prefix(SESSION_PREFIX)
         .filter(|id| crate::terminal::resume::is_conversation_id(id))
@@ -988,6 +997,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_bridge_asks_is_read_each_time_and_never_said_again() {
+        let mut signals = Signals::default();
+        let two = "\u{1b}]6973;northroom;tool={1}\u{7}\u{1b}]6973;northroom;tool={2}\u{7}";
+        let changes = signals.observe(two);
+        assert_eq!(changes.tools, ["{1}", "{2}"]);
+        assert_eq!(signals.again(), "");
+        assert!(changes.but_the_title().is_some());
+    }
 
     #[test]
     fn the_last_report_of_each_kind_is_said_again_in_order() {

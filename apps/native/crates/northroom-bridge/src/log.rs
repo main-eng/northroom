@@ -102,7 +102,7 @@ impl Log {
 }
 
 /// Now, in milliseconds since 1970; 0 on a clock set before then.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();

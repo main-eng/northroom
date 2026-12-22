@@ -13,6 +13,13 @@ a list of tasks, a chart or any other local HTML page that works in Northroom.
 A drive has one stack of up to four widgets. Northroom remembers the layout when
 you reopen your drive. Removing a widget leaves its file and any open tabs alone.
 
+## Ask for one
+
+Ask the agent in a conversation, such as "Make me a timer widget". It knows how a widget is made,
+looks at its own work in your theme, and pins it for you. Ask it to change one, move the stack to
+the other side, make one taller or take one out, and it does. Taking one out keeps its file. An
+agent you run in a plain terminal does not know about widgets; send it this page.
+
 ## Arrange widgets
 
 Right-click a widget to open its file in a tab, move it, or remove it. Hold Option
