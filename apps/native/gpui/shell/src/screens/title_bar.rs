@@ -1,4 +1,4 @@
-//! The title bar: back and forward, the open tabs, the new-tab button and the update button,
+//! The title bar: back, forward and home, the open tabs and the update button,
 //! laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
@@ -10,7 +10,7 @@
 //! the row and reorders the tabs (`nr_title_bar_hold`, `nr_title_bar_carry`,
 //! `nr_title_bar_let_go`).
 //!
-//! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, "+" and the update button
+//! Controls show tooltips (`nr_title_bar_tooltip`). Back, forward, home and the update button
 //! fade their background on hover (`nr_hover_level`). A hovered tab shows its close button over
 //! the end of its title, which fades out before it the way an overlong title fades at the tab's
 //! edge; the core says when and where (`nr_title_bar_tab`). A title that starts as another
@@ -181,7 +181,7 @@ impl TitleBar {
             NrBarControl::Back => nr_history_back(),
             NrBarControl::Forward => nr_history_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
-            NrBarControl::Plus => nr_tab_open(),
+            NrBarControl::Home => nr_tab_open(),
             NrBarControl::Tab => {
                 nr_tab_select(hit.tab as usize);
                 nr_title_bar_hold(hit.tab as usize, x, y);
@@ -513,16 +513,6 @@ fn paint(
             paint_tab(window, cx, read, &place, index, tab, tabs_frame);
         }
     });
-    let plus = rect(&bar.plus);
-    let plus_level = fade(window, c"plus", place.lit(plus));
-    place.light(window, plus, 0.08 * plus_level);
-    icons::draw(
-        window,
-        cx,
-        Glyph::Plus,
-        place.at(kit::core::inset(plus, 6.0, 6.0)),
-        color(Token::Foreground),
-    );
     paint_update(window, cx, read, rect(&bar.update), &place);
     Laid { bar, tabs }
 }
@@ -550,8 +540,8 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
     ));
 }
 
-/// Paints back and forward. Each highlights on hover when enabled and draws its arrow at 50%
-/// opacity when not.
+/// Paints back, forward and home. Back and forward each highlight on hover when enabled and draw
+/// their arrow at 50% opacity when not.
 fn paint_ways(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, place: &Placed) {
     let text_color = color(Token::Foreground);
     let (back, forward) = (rect(&bar.back), rect(&bar.forward));
@@ -580,6 +570,16 @@ fn paint_ways(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, p
         Glyph::ArrowRight,
         place.at(kit::core::inset(forward, 6.0, 6.0)),
         half(read.forward),
+    );
+    let home = rect(&bar.home);
+    let home_level = fade(window, c"home", place.lit(home));
+    place.light(window, home, 0.08 * home_level);
+    icons::draw(
+        window,
+        cx,
+        Glyph::House,
+        place.at(kit::core::inset(home, 6.0, 6.0)),
+        text_color,
     );
 }
 

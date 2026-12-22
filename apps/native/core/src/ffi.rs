@@ -2265,10 +2265,11 @@ pub extern "C" fn nr_tab_title(index: usize) -> NrText {
     NrText::lend_into(&TITLE, title)
 }
 
-/// Opens a new tab beside the active one and makes it active.
+/// Goes to the Home tab, opening it beside the active one when there is none
+/// (`Columns::open_home`): what the home button and New Tab do.
 #[no_mangle]
 pub extern "C" fn nr_tab_open() {
-    with_columns(|columns| columns.open_tab());
+    with_columns(|columns| columns.open_home());
     watch_open_columns();
 }
 

@@ -445,6 +445,7 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 pub struct NrTitleBar {
     pub back: NrRect,
     pub forward: NrRect,
+    pub home: NrRect,
     /// The visible part of the tab row.
     pub tabs: NrRect,
     /// The tabs overflow, so they are clipped and scroll.
@@ -453,7 +454,6 @@ pub struct NrTitleBar {
     /// sight (`Layout::row_fades`); empty where none are.
     pub fade_before: NrRect,
     pub fade_after: NrRect,
-    pub plus: NrRect,
     pub update: NrRect,
     /// How far the tabs are scrolled.
     pub offset: f64,
@@ -468,11 +468,11 @@ fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> 
     NrTitleBar {
         back: rect(layout.back),
         forward: rect(layout.forward),
+        home: rect(layout.home),
         tabs: rect(layout.tabs_view),
         clipped: layout.clipped,
         fade_before: rect(fade_before),
         fade_after: rect(fade_after),
-        plus: rect(layout.plus),
         update: rect(layout.update),
         offset: layout.offset,
         tab_count: layout.tabs.len(),
@@ -647,12 +647,11 @@ pub enum NrBarControl {
     Bar,
     Back,
     Forward,
+    Home,
     /// The update button.
     Update,
     /// A tab's cross.
     Close,
-    /// "+".
-    Plus,
     Tab,
 }
 
@@ -736,9 +735,9 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
         Control::Bar => (NrBarControl::Bar, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
+        Control::Home => (NrBarControl::Home, -1),
         Control::Update => (NrBarControl::Update, -1),
         Control::Close(tab) => (NrBarControl::Close, tab as i64),
-        Control::Plus => (NrBarControl::Plus, -1),
         Control::Tab(tab) => (NrBarControl::Tab, tab as i64),
     };
     NrTitleBarHit { control, tab }

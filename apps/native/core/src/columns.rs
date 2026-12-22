@@ -513,6 +513,7 @@ impl Columns {
             self.place_tab(closed);
         }
         self.active = kept.active.min(self.tabs.len().saturating_sub(1));
+        self.keep_one_home();
     }
 
     /// Keeps the open tabs for the next launch (`restore_tabs`). A failure to write is only
@@ -1242,8 +1243,46 @@ impl Columns {
         self.revision += 1;
     }
 
-    /// Opens a new tab beside the active one, showing nothing yet, and makes it active.
-    pub fn open_tab(&mut self) {
+    /// Whether tab `index` is Home: it shows no file, session or web page, and is not Settings.
+    pub fn is_home(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| tab.opened.is_none() && !tab.settings)
+    }
+
+    /// Selects the Home tab, or opens it beside the active tab and makes it active. There is
+    /// only ever one (`keep_one_home`), as a session has one tab.
+    pub fn open_home(&mut self) {
+        match (0..self.tabs.len()).find(|&index| self.is_home(index)) {
+            Some(index) => self.select_tab(index),
+            None => self.open_tab(),
+        }
+    }
+
+    /// Closes every Home tab but one, the active one if it is Home, else the first. More than
+    /// one comes of files that have gone from their tabs, and of tabs opened again.
+    fn keep_one_home(&mut self) {
+        let homes = (0..self.tabs.len()).filter(|&index| self.is_home(index));
+        let homes: Vec<usize> = homes.collect();
+        let kept = match homes.contains(&self.active) {
+            true => Some(self.active),
+            false => homes.first().copied(),
+        };
+        for index in homes.into_iter().rev() {
+            if Some(index) == kept {
+                continue;
+            }
+            self.tabs.remove(index);
+            if index < self.active {
+                self.active -= 1;
+            }
+            self.revision += 1;
+        }
+    }
+
+    /// Opens a new tab beside the active one, showing nothing yet, and makes it active, for
+    /// what is about to show in it.
+    fn open_tab(&mut self) {
         let tab = self.new_tab();
         self.tabs.insert(self.active + 1, tab);
         self.active += 1;
@@ -1326,6 +1365,7 @@ impl Columns {
     pub fn reopen_closed_tab(&mut self) {
         if let Some(closed) = self.closed.pop() {
             self.place_tab(closed);
+            self.keep_one_home();
         }
     }
 
@@ -2079,6 +2119,7 @@ impl Columns {
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
         }
+        self.keep_one_home();
         self.revision += 1;
         Ok(())
     }
@@ -2390,7 +2431,8 @@ mod tests {
     }
 
     /// Tabs kept by a version that had folder views name a `folder` and a `changes` path. The
-    /// file still loads: such a tab shows nothing, and Settings is still Settings.
+    /// file still loads: such tabs show nothing, so one Home tab stands for them, and Settings is
+    /// still Settings.
     #[test]
     fn tabs_kept_by_a_version_with_folder_views_still_load() {
         let (root, metadata, _columns) = columns();
@@ -2405,10 +2447,10 @@ mod tests {
         });
         fs::write(metadata.path().join(TABS_FILE), kept.to_string()).expect("kept");
         let columns = reopened(&root, &metadata);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
         assert_eq!(
-            (0..3).map(|tab| columns.tab_kind(tab)).collect::<Vec<_>>(),
-            [0, 0, 7]
+            (0..2).map(|tab| columns.tab_kind(tab)).collect::<Vec<_>>(),
+            [0, 7]
         );
     }
 
@@ -3055,12 +3097,13 @@ mod tests {
         assert_eq!(columns.tab_count(), 1);
         assert!(columns.can_reopen_closed_tab());
 
-        // The last closed comes back first, then the one before it, each where it stood.
+        // The last closed comes back first, as the one Home tab, then the one before it, where
+        // it stood.
+        columns.reopen_closed_tab();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, 0));
+        assert_eq!(columns.tab_terminal(0), None);
         columns.reopen_closed_tab();
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
-        assert_eq!(columns.tab_terminal(1), None);
-        columns.reopen_closed_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
         assert_eq!(
             columns.tab_terminal(1).map(|opened| opened.id.clone()),
             Some(terminal)
@@ -3068,7 +3111,7 @@ mod tests {
         assert!(!columns.can_reopen_closed_tab());
         // Nothing left: nothing changes.
         columns.reopen_closed_tab();
-        assert_eq!(columns.tab_count(), 3);
+        assert_eq!(columns.tab_count(), 2);
     }
 
     #[test]
@@ -3432,6 +3475,54 @@ mod tests {
         assert_eq!(columns.tab_count(), 1);
         columns.reopen_closed_tab();
         assert!(columns.active_settings());
+    }
+
+    #[test]
+    fn home_opens_in_one_tab_that_is_selected_again() {
+        let (_root, _metadata, mut columns) = columns();
+        assert!(columns.is_home(0));
+        columns.open_home();
+        assert_eq!(columns.tab_count(), 1, "the first tab is Home already");
+        press(&mut columns, "AGENTS");
+        assert!(!columns.is_home(0));
+        columns.open_home();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert!(columns.is_home(1));
+        columns.open_settings_tab();
+        assert!(!columns.is_home(2), "Settings is not Home");
+        columns.open_home();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
+    }
+
+    #[test]
+    fn a_tab_whose_file_goes_or_that_comes_back_empty_makes_no_second_home() {
+        let (root, metadata, mut columns) = columns();
+        press(&mut columns, "AGENTS");
+        let agents = id_of(&mut columns, "AGENTS");
+        let path = columns.workspace.path_of(&agents);
+        columns.open_home();
+        press(&mut columns, "Claude Code");
+        columns.open_home();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 2));
+        fs::remove_file(path.expect("a path")).expect("removed");
+        columns.refresh().expect("refreshed");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!(columns.tab_title(0), "Claude Code");
+        assert!(columns.is_home(1), "the Home tab in use is the one kept");
+
+        // Home closed, opened anew, and the closed one asked for again.
+        columns.close_tab(1);
+        columns.open_home();
+        columns.reopen_closed_tab();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+
+        // Several kept by a version that let them be open come back as one.
+        columns.open_tab();
+        columns.open_tab();
+        columns.keep_tabs();
+        let again = reopened(&root, &metadata);
+        assert_eq!((again.tab_count(), again.active_tab()), (2, 1));
+        assert!(again.is_home(1));
     }
 
     #[test]
