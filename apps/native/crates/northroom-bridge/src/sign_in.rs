@@ -7,7 +7,7 @@
 use crate::client::Runs;
 use crate::registry::Listed;
 use crate::start;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, PipeReader};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,13 +62,13 @@ impl Program {
         ended: impl FnOnce(Option<String>) + Send + 'static,
     ) {
         self.end();
-        let mut child = match start::sign_in(&self.listed, &self.keeps_in, &self.folder, runs) {
-            Ok(child) => child,
+        let (child, output) = match start::sign_in(&self.listed, &self.keeps_in, &self.folder, runs)
+        {
+            Ok(started) => started,
             Err(why) => return ended(Some(why)),
         };
         let (lines, said) = mpsc::channel();
-        hear(child.stdout.take(), lines.clone());
-        hear(child.stderr.take(), lines);
+        hear(output, lines);
         let running = Running {
             child: Arc::new(Mutex::new(child)),
             stopped: Arc::default(),
@@ -155,10 +155,7 @@ impl Running {
 
 /// Sends each line `from` the program that says something, cut to a line's length, on a
 /// thread of its own, until there is no more.
-fn hear<R: Read + Send + 'static>(from: Option<R>, lines: Sender<String>) {
-    let Some(from) = from else {
-        return;
-    };
+fn hear(from: PipeReader, lines: Sender<String>) {
     thread::spawn(move || {
         for line in BufReader::new(from).lines() {
             let Ok(line) = line else {
@@ -240,6 +237,16 @@ mod tests {
         let mut silent = self::program(kept.path(), "exit 1");
         let how = ended(&mut silent, &Runs::default());
         assert_eq!(how.recv_timeout(PATIENCE), Ok(Some(UNFINISHED.to_owned())));
+    }
+
+    #[test]
+    fn the_last_message_can_be_on_standard_output_after_a_diagnostic() {
+        let kept = tempfile::tempdir().expect("folder");
+        let script = "echo 'Opening browser' >&2; printf 'Login failed: cancelled'; exit 1";
+        let mut program = program(kept.path(), script);
+        let how = ended(&mut program, &Runs::default());
+        let wrong = how.recv_timeout(PATIENCE).expect("it ended");
+        assert_eq!(wrong.as_deref(), Some("Login failed: cancelled"));
     }
 
     #[test]

@@ -111,6 +111,9 @@ The Mac a review runs on never runs this code.
 
 ### Disk and processes
 
+- A child's last message can come from either standard output or standard error. When their
+  order matters, use one pipe. Separate readers can report an earlier progress line after the
+  error that ended sign-in.
 - Keep pending edits through closing a view, a disconnect and a failed write. Confirm each batch
   only after saving it. Test two writers changing the same paragraph and a retry after a restart.
 

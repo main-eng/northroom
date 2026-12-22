@@ -151,22 +151,26 @@ pub fn start(
 /// with the arguments and the environment one of its ways of signing in `runs` it with, after
 /// the agent's own. It is what the agent would have the person run in a terminal, so it opens
 /// their browser itself. It reads nothing: what reaches the bridge is the app's orders. What
-/// it says is the bridge's to read, for why it failed when it does.
+/// it says goes into one pipe so the bridge reads output and errors in the order written.
 pub fn sign_in(
     listed: &Listed,
     keeps_in: &Path,
     folder: &Path,
     runs: &Runs,
-) -> Result<Child, String> {
-    command(listed, keeps_in, |_| {})?
+) -> Result<(Child, std::io::PipeReader), String> {
+    let failed = |error| format!("{} could not be started to sign in: {error}.", listed.name);
+    let (reader, output) = std::io::pipe().map_err(failed)?;
+    let errors = output.try_clone().map_err(failed)?;
+    let child = command(listed, keeps_in, |_| {})?
         .args(&runs.arguments)
         .envs(runs.environment.iter().cloned())
         .current_dir(folder)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(output)
+        .stderr(errors)
         .spawn()
-        .map_err(|error| format!("{} could not be started to sign in: {error}.", listed.name))
+        .map_err(failed)?;
+    Ok((child, reader))
 }
 
 /// The command that starts the agent `listed` as the registry says, in the environment the
