@@ -7,7 +7,7 @@
 use crate::client::Runs;
 use crate::registry::Listed;
 use crate::start;
-use std::io::{BufRead, BufReader, PipeReader};
+use std::io::{BufRead, BufReader, PipeReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,11 @@ const UNFINISHED: &str = "The sign-in did not finish.";
 const STOPPED: &str = "The sign-in was stopped.";
 /// The most letters of what it said last that are passed on.
 const SAID_MOST_CHARS: usize = 300;
+/// The most of a line that is read as one: a longer one, as of a program that ends none, is
+/// heard in parts.
+const LINE_MOST_BYTES: u64 = 4096;
+/// How long a program asked to end is given to, before it is ended without being asked.
+const ENDS_WITHIN: Duration = Duration::from_secs(3);
 
 /// The agent's own program, as it is run to sign the person in.
 pub(crate) struct Program {
@@ -114,6 +119,7 @@ impl Running {
     /// Looks at the program until it has ended, keeping the `last` thing it `said`
     /// meanwhile. Whether it ended well.
     fn ended_well(&self, said: &Receiver<String>, last: &mut String) -> bool {
+        let mut asked = None;
         loop {
             match said.recv_timeout(LOOKS_EVERY) {
                 Ok(line) => *last = line,
@@ -121,12 +127,23 @@ impl Running {
                 // It closed what it says and has not ended yet: nothing more comes.
                 Err(RecvTimeoutError::Disconnected) => thread::sleep(LOOKS_EVERY),
             }
-            let status = self.child().try_wait();
-            match status {
-                Ok(None) => {}
+            let mut child = self.child();
+            match child.try_wait() {
+                Ok(None) => self.end_one_that_goes_on(&mut child, &mut asked),
                 Ok(Some(status)) => return status.success(),
                 Err(_) => return false,
             }
+        }
+    }
+
+    /// Ends a program that goes on `ENDS_WITHIN` after it was first seen `asked` to end: the
+    /// conversation waits on it, and the person stopped it.
+    fn end_one_that_goes_on(&self, child: &mut Child, asked: &mut Option<Instant>) {
+        if !self.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        if asked.get_or_insert_with(Instant::now).elapsed() >= ENDS_WITHIN {
+            let _ = child.kill();
         }
     }
 
@@ -154,15 +171,24 @@ impl Running {
 }
 
 /// Sends each line `from` the program that says something, cut to a line's length, on a
-/// thread of its own, until there is no more.
+/// thread of its own, until there is no more. What it says that is no text is passed on as
+/// far as it can be read, so that it goes on being heard.
 fn hear(from: PipeReader, lines: Sender<String>) {
     thread::spawn(move || {
-        for line in BufReader::new(from).lines() {
-            let Ok(line) = line else {
-                break;
-            };
-            let line: String = line.trim().chars().take(SAID_MOST_CHARS).collect();
-            if !line.is_empty() && lines.send(line).is_err() {
+        let mut from = BufReader::new(from);
+        let mut line = Vec::new();
+        while let Ok(1..) = from
+            .by_ref()
+            .take(LINE_MOST_BYTES)
+            .read_until(b'\n', &mut line)
+        {
+            let said: String = String::from_utf8_lossy(&line)
+                .trim()
+                .chars()
+                .take(SAID_MOST_CHARS)
+                .collect();
+            line.clear();
+            if !said.is_empty() && lines.send(said).is_err() {
                 break;
             }
         }
@@ -261,6 +287,30 @@ mod tests {
         assert_eq!(how.recv_timeout(PATIENCE), Ok(Some(STOPPED.to_owned())));
         // Ended, there is nothing more to end.
         program.end();
+    }
+
+    #[test]
+    fn a_program_that_will_not_end_when_asked_is_ended_anyway() {
+        let kept = tempfile::tempdir().expect("folder");
+        // It ignores being asked to end, and so does the `sleep` it becomes.
+        let script = "trap '' TERM; echo 'Opening browser to sign in'; exec sleep 600";
+        let mut program = program(kept.path(), script);
+        let how = ended(&mut program, &Runs::default());
+        assert!(how.recv_timeout(Duration::from_millis(400)).is_err());
+        program.end();
+        assert_eq!(how.recv_timeout(PATIENCE), Ok(Some(STOPPED.to_owned())));
+    }
+
+    #[test]
+    fn what_a_program_says_that_is_not_text_does_not_hide_its_last_words() {
+        let kept = tempfile::tempdir().expect("folder");
+        // A byte that is no UTF-8, then a line with no end to it, then why it failed.
+        let script = "printf 'caf\\351\\n'; head -c 70000 /dev/zero | tr '\\0' 'x'; \
+            echo; sleep 0.2; echo 'Login failed: no network' >&2; exit 3";
+        let mut program = program(kept.path(), script);
+        let how = ended(&mut program, &Runs::default());
+        let wrong = how.recv_timeout(PATIENCE).expect("it ended");
+        assert_eq!(wrong.as_deref(), Some("Login failed: no network"));
     }
 
     #[test]
