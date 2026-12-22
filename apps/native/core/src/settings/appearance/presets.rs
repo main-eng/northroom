@@ -13,6 +13,8 @@ type AnsiColors = [&'static str; 16];
 pub struct Preset {
     pub id: &'static str,
     pub name: Key,
+    /// Words a search of the themes finds it by, besides its name.
+    pub keywords: &'static str,
     pub light: PresetColors,
     pub dark: PresetColors,
     pub terminal: (PresetTerminal, PresetTerminal),
@@ -22,6 +24,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "northroom",
         name: key::APPEARANCE_PRESET_NORTHROOM,
+        keywords: "northroom’s neutral default black white simple minimal monochrome",
         light: ("#FAFAFB", "#111113", "#111113", 50.0),
         dark: ("#111111", "#EEEEF0", "#EEEEF0", 50.0),
         terminal: (None, None),
@@ -29,6 +32,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "terminal",
         name: key::APPEARANCE_PRESET_TERMINAL,
+        keywords: "shell green pale mint deep charcoal retro hacker",
         light: ("#F1F9F3", "#101911", "#30A054", 50.0),
         dark: ("#0B110D", "#DFECE1", "#30A054", 50.0),
         terminal: (None, None),
@@ -36,6 +40,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "nord",
         name: key::APPEARANCE_PRESET_NORD,
+        keywords: "cool gray blue accents scandinavian slate grey",
         light: ("#ECEFF4", "#2E3440", "#5E81AC", 50.0),
         dark: ("#2E3440", "#D8DEE9", "#88C0D0", 50.0),
         terminal: (Some(&[]), Some(&NORD)),
@@ -43,6 +48,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "rose-pine",
         name: key::APPEARANCE_PRESET_ROSE_PINE,
+        keywords: "dusty rose muted violet pastel pink purple rosepine warm",
         light: ("#FAF4ED", "#575279", "#907AA9", 50.0),
         dark: ("#191724", "#E0DEF4", "#C4A7E7", 50.0),
         terminal: (Some(&ROSE_PINE_DAWN), Some(&ROSE_PINE)),
@@ -50,6 +56,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "gruvbox",
         name: key::APPEARANCE_PRESET_GRUVBOX,
+        keywords: "warm neutrals earthy highlights brown vintage",
         light: ("#FBF1C7", "#3C3836", "#D65D0E", 50.0),
         dark: ("#282828", "#EBDBB2", "#FE8019", 50.0),
         terminal: (Some(&GRUVBOX_LIGHT), Some(&GRUVBOX_DARK)),
@@ -57,6 +64,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "solarized",
         name: key::APPEARANCE_PRESET_SOLARIZED,
+        keywords: "cream deep teal yellow warm solarized",
         light: ("#FDF6E3", "#586E75", "#268BD2", 50.0),
         dark: ("#002B36", "#93A1A1", "#268BD2", 50.0),
         terminal: (Some(&SOLARIZED), Some(&SOLARIZED)),
@@ -64,6 +72,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "github",
         name: key::APPEARANCE_PRESET_GITHUB,
+        keywords: "cool whites deep charcoal developer blue code editor",
         light: ("#FFFFFF", "#1F2328", "#0969DA", 50.0),
         dark: ("#0D1117", "#F0F6FC", "#1F6FEB", 50.0),
         terminal: (Some(&GITHUB_LIGHT), Some(&GITHUB_DARK)),
@@ -71,6 +80,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "one-dark-pro",
         name: key::APPEARANCE_PRESET_ONE_DARK_PRO,
+        keywords: "charcoal blue gray grey cool code editor",
         light: ("#FAFAFB", "#111113", "#4D78CC", 50.0),
         dark: ("#282C34", "#ABB2BF", "#4D78CC", 50.0),
         terminal: (Some(&[]), Some(&ONE_DARK_PRO)),
@@ -78,6 +88,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "dracula",
         name: key::APPEARANCE_PRESET_DRACULA,
+        keywords: "violet accents ivory charcoal vampire pink purple code editor",
         light: ("#FFFBEB", "#1F1F1F", "#644AC9", 50.0),
         dark: ("#282A36", "#F8F8F2", "#BD93F9", 50.0),
         terminal: (Some(&ALUCARD), Some(&DRACULA)),
@@ -85,6 +96,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "ayu",
         name: key::APPEARANCE_PRESET_AYU,
+        keywords: "warm gold quiet neutrals charcoal orange",
         light: ("#FCFCFC", "#5C6166", "#F29718", 50.0),
         dark: ("#10141C", "#BFBDB6", "#E6B450", 50.0),
         terminal: (Some(&AYU_LIGHT), Some(&AYU_DARK)),
@@ -92,6 +104,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "night-owl",
         name: key::APPEARANCE_PRESET_NIGHT_OWL,
+        keywords: "midnight blue cool highlights dark code",
         light: ("#FBFBFB", "#403F53", "#2AA298", 50.0),
         dark: ("#011627", "#D6DEEB", "#7E57C2", 50.0),
         terminal: (Some(&NIGHT_OWL_LIGHT), Some(&NIGHT_OWL)),
@@ -99,6 +112,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "tokyo-night",
         name: key::APPEARANCE_PRESET_TOKYO_NIGHT,
+        keywords: "blue violet city palette purple japan neon",
         light: ("#E6E7ED", "#343B59", "#2959AA", 50.0),
         dark: ("#1A1B26", "#A9B1D6", "#3D59A1", 50.0),
         terminal: (Some(&TOKYO_NIGHT_LIGHT), Some(&TOKYO_NIGHT)),
@@ -106,6 +120,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "synthwave-84",
         name: key::APPEARANCE_PRESET_SYNTHWAVE_84,
+        keywords: "coral accents violet night palette pink retro synth wave 80s",
         light: ("#FAFAFB", "#111113", "#F97E72", 50.0),
         dark: ("#262335", "#FFFFFF", "#F97E72", 50.0),
         terminal: (Some(&[]), Some(&[])),
@@ -113,6 +128,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "cobalt2",
         name: key::APPEARANCE_PRESET_COBALT2,
+        keywords: "saturated cobalt gold blue vivid orange",
         light: ("#FAFAFB", "#111113", "#FFC600", 50.0),
         dark: ("#193549", "#FFFFFF", "#FFC600", 50.0),
         terminal: (Some(&[]), Some(&COBALT2)),
@@ -120,6 +136,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "catppuccin",
         name: key::APPEARANCE_PRESET_CATPPUCCIN,
+        keywords: "soft pastel accents lilac pink purple cute",
         light: ("#EFF1F5", "#4C4F69", "#8839EF", 50.0),
         dark: ("#1E1E2E", "#CDD6F4", "#CBA6F7", 50.0),
         terminal: (Some(&CATPPUCCIN_LATTE), Some(&CATPPUCCIN_MOCHA)),
@@ -127,6 +144,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "high-contrast",
         name: key::APPEARANCE_PRESET_HIGH_CONTRAST,
+        keywords: "black white strong contrast high accessible bold",
         light: ("#FFFFFF", "#080808", "#003B98", 100.0),
         dark: ("#020304", "#FFFFFF", "#FFD84A", 100.0),
         terminal: (Some(&HIGH_CONTRAST_LIGHT), Some(&HIGH_CONTRAST_DARK)),
@@ -134,6 +152,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "graphite",
         name: key::APPEARANCE_PRESET_GRAPHITE,
+        keywords: "charcoal pale gray neutral black white simple monochrome grey minimal",
         light: ("#F1F1F1", "#232323", "#424242", 48.0),
         dark: ("#191919", "#E5E5E5", "#C3C3C3", 44.0),
         terminal: (Some(&GRAPHITE_LIGHT), Some(&GRAPHITE_DARK)),
@@ -141,6 +160,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "newsprint",
         name: key::APPEARANCE_PRESET_NEWSPRINT,
+        keywords: "warm paper near-black ink cream book beige reading minimal",
         light: ("#F8F3E7", "#29251C", "#8C2519", 63.0),
         dark: ("#1D1A17", "#EEE3CC", "#FF7968", 62.0),
         terminal: (Some(&NEWSPRINT_LIGHT), Some(&NEWSPRINT_DARK)),
@@ -148,6 +168,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "espresso",
         name: key::APPEARANCE_PRESET_ESPRESSO,
+        keywords: "coffee cream brown warm latte mocha",
         light: ("#F3E2D1", "#321E17", "#813D1A", 48.0),
         dark: ("#241713", "#F9E4CB", "#EFAF74", 44.0),
         terminal: (Some(&ESPRESSO_LIGHT), Some(&ESPRESSO_DARK)),
@@ -155,6 +176,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "sage",
         name: key::APPEARANCE_PRESET_SAGE,
+        keywords: "soft greens olive forest green nature pastel calm",
         light: ("#E7EFDF", "#1C3026", "#306441", 41.0),
         dark: ("#15221B", "#DCEAD8", "#A6D39B", 42.0),
         terminal: (Some(&SAGE_LIGHT), Some(&SAGE_DARK)),
@@ -162,6 +184,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "fog",
         name: key::APPEARANCE_PRESET_FOG,
+        keywords: "misty blue gray cool grey soft pastel clean",
         light: ("#E6EBF1", "#263443", "#36556E", 37.0),
         dark: ("#1E2730", "#DCE7ED", "#A6BFDA", 39.0),
         terminal: (Some(&FOG_LIGHT), Some(&FOG_DARK)),
@@ -169,6 +192,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "oyster",
         name: key::APPEARANCE_PRESET_OYSTER,
+        keywords: "warm blush neutral pink gray muted cream",
         light: ("#F3ECE8", "#372E33", "#6E535B", 36.0),
         dark: ("#282125", "#F7EAE2", "#D9ADA0", 38.0),
         terminal: (Some(&OYSTER_LIGHT), Some(&OYSTER_DARK)),
@@ -176,6 +200,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "fjord",
         name: key::APPEARANCE_PRESET_FJORD,
+        keywords: "polar blue deep teal ocean arctic sea green calm",
         light: ("#E1F2F1", "#113336", "#006566", 52.0),
         dark: ("#09292F", "#D0F3EF", "#57DED2", 53.0),
         terminal: (Some(&FJORD_LIGHT), Some(&FJORD_DARK)),
@@ -183,6 +208,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "amethyst",
         name: key::APPEARANCE_PRESET_AMETHYST,
+        keywords: "pale lilac rich plum purple violet pastel",
         light: ("#F1E9FC", "#321F53", "#7141AB", 47.0),
         dark: ("#241831", "#EEE6FE", "#C69EFF", 46.0),
         terminal: (Some(&AMETHYST_LIGHT), Some(&AMETHYST_DARK)),
@@ -190,6 +216,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "ultramarine",
         name: key::APPEARANCE_PRESET_ULTRAMARINE,
+        keywords: "cobalt ink powder blue ocean vibrant",
         light: ("#E7EFFF", "#111E49", "#194FE2", 62.0),
         dark: ("#101A40", "#E2EBFF", "#7AAEFF", 62.0),
         terminal: (Some(&ULTRAMARINE_LIGHT), Some(&ULTRAMARINE_DARK)),
@@ -197,6 +224,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "tangerine",
         name: key::APPEARANCE_PRESET_TANGERINE,
+        keywords: "soft orange dark cocoa peach warm brown",
         light: ("#FFF1DD", "#431F0D", "#B13F00", 57.0),
         dark: ("#23150C", "#FFE4C6", "#FF893D", 57.0),
         terminal: (Some(&TANGERINE_LIGHT), Some(&TANGERINE_DARK)),
@@ -204,6 +232,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "black-cherry",
         name: key::APPEARANCE_PRESET_BLACK_CHERRY,
+        keywords: "wine red pale rose pink burgundy crimson",
         light: ("#FCE8EF", "#460F22", "#9F1646", 53.0),
         dark: ("#2E0B19", "#FFE3E9", "#FF759C", 56.0),
         terminal: (Some(&BLACK_CHERRY_LIGHT), Some(&BLACK_CHERRY_DARK)),
@@ -211,6 +240,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "mint-chip",
         name: key::APPEARANCE_PRESET_MINT_CHIP,
+        keywords: "soft mint dark jade green pastel aqua teal",
         light: ("#DCFAEC", "#10382C", "#006745", 48.0),
         dark: ("#06251F", "#D2FBE8", "#5BF3B0", 51.0),
         terminal: (Some(&MINT_CHIP_LIGHT), Some(&MINT_CHIP_DARK)),
@@ -218,6 +248,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "amber-crt",
         name: key::APPEARANCE_PRESET_AMBER_CRT,
+        keywords: "amber phosphor vintage display orange gold terminal monochrome retro yellow",
         light: ("#FFF2CE", "#352106", "#8B4800", 66.0),
         dark: ("#160F05", "#FFD579", "#FFAD24", 68.0),
         terminal: (Some(&AMBER_CRT_LIGHT), Some(&AMBER_CRT_DARK)),
@@ -225,6 +256,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "phosphor",
         name: key::APPEARANCE_PRESET_PHOSPHOR,
+        keywords: "green vintage display retro hacker monochrome terminal matrix",
         light: ("#E1FADC", "#0C3112", "#175719", 62.0),
         dark: ("#041407", "#B5FFA0", "#4CF360", 65.0),
         terminal: (Some(&PHOSPHOR_LIGHT), Some(&PHOSPHOR_DARK)),
@@ -232,6 +264,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "bubblegum",
         name: key::APPEARANCE_PRESET_BUBBLEGUM,
+        keywords: "candy pinks plum pink pastel colorful",
         light: ("#FFE6F7", "#410E4D", "#A11174", 48.0),
         dark: ("#2D1137", "#FFE1FA", "#FF8BDD", 48.0),
         terminal: (Some(&BUBBLEGUM_LIGHT), Some(&BUBBLEGUM_DARK)),
@@ -239,6 +272,7 @@ pub const PRESETS: &[Preset] = &[
     Preset {
         id: "electric",
         name: key::APPEARANCE_PRESET_ELECTRIC,
+        keywords: "cyan violet deep navy bright colorful cyberpunk neon blue",
         light: ("#EBF7FF", "#131A3B", "#6633CB", 71.0),
         dark: ("#080C1B", "#EDF7FF", "#16DBFF", 73.0),
         terminal: (Some(&ELECTRIC_LIGHT), Some(&ELECTRIC_DARK)),

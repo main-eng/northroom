@@ -4272,16 +4272,26 @@ pub(crate) fn with_appearance<T>(
 pub(crate) fn change_appearance(
     action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
 ) -> bool {
-    let (changed, rotation_set) = with_appearance(|settings| {
+    let (changed, rotation_set, used) = with_appearance(|settings| {
         let rotate = settings.rotate;
+        let used = settings.used.clone();
         let changed = action(settings);
         if changed {
             if let Err(error) = settings.save() {
                 eprintln!("the appearance was not kept: {error}");
             }
         }
-        (changed, settings.rotate != rotate)
+        let used = (settings.used != used).then(|| settings.used.join("\n"));
+        (changed, settings.rotate != rotate, used)
     });
+    if let Some(used) = used {
+        let support = crate::paths::get().support;
+        let kept = std::fs::create_dir_all(&support)
+            .and_then(|()| std::fs::write(support.join(THEMES_USED), used));
+        if let Err(error) = kept {
+            eprintln!("the themes used were not kept: {error}");
+        }
+    }
     if changed {
         apply_appearance();
     }
@@ -4294,6 +4304,9 @@ pub(crate) fn change_appearance(
 /// The file in the app's folder (`paths::Paths::support`) that keeps the day the theme last
 /// took its daily turn, as `rotation::day_at` counts days.
 const THEME_DAY: &str = "theme-day";
+/// The file beside it that keeps the themes the person put on, newest first, an id to a
+/// line (`appearance::Settings::used`).
+const THEMES_USED: &str = "themes-used";
 
 /// Today, as the daily theme counts days. A check's day lasts as long as it says (`NR_DAY`).
 fn theme_day() -> Option<i64> {
@@ -4408,6 +4421,9 @@ pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
         settings.rotated = std::fs::read_to_string(crate::paths::get().support.join(THEME_DAY))
             .ok()
             .and_then(|day| day.trim().parse().ok());
+        settings.used = std::fs::read_to_string(crate::paths::get().support.join(THEMES_USED))
+            .map(|used| used.lines().map(str::to_owned).collect())
+            .unwrap_or_default();
         *app().appearance.relock() = (settings, system_is_dark);
         // A new day since the app last ran: it opens in the theme whose turn it is.
         if !turn_appearance() {

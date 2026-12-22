@@ -44,6 +44,7 @@ mod presets;
 pub use presets::PRESETS;
 pub mod rotation;
 pub use rotation::Rotate;
+pub mod themes;
 
 /// A theme's `terminal` that derives its colours from the theme's own.
 pub const THEME_TERMINAL: &str = "theme";
@@ -354,6 +355,16 @@ pub struct Settings {
     /// the check's reference image shows it selected.
     #[serde(skip)]
     check_choice: Option<Choice>,
+    /// The themes the person put on, newest first, which Yours shows (`themes`). The app
+    /// remembers them on its own, as it does the day of the last turn.
+    #[serde(skip)]
+    pub used: Vec<String>,
+    /// Whether the page shows the settings of the theme in use rather than the themes.
+    #[serde(skip)]
+    customizing: bool,
+    /// What was on before the person began trying themes on (`themes::TRY_ACTION`).
+    #[serde(skip)]
+    tried_from: Option<Box<themes::Worn>>,
 }
 
 impl Default for Settings {
@@ -371,6 +382,9 @@ impl Default for Settings {
             showing_dark: false,
             path: None,
             check_choice: None,
+            used: Vec::new(),
+            customizing: false,
+            tried_from: None,
         }
     }
 }
@@ -636,38 +650,22 @@ fn well_formed(value: &str) -> bool {
 }
 
 impl Settings {
-    /// The Appearance tab's page in `language`: which theme applies, then each mode's preset,
-    /// colours and contrast.
+    /// The Appearance tab's page in `language`: the themes to pick from, or, behind
+    /// Customize, the settings of the one in use (`themes`).
     pub fn page(&self, language: &str) -> Page {
+        if self.is_customizing() {
+            self.customize_page(language)
+        } else {
+            self.themes_page(language)
+        }
+    }
+
+    /// What the theme in use (`selected`, when it is a folder) lets the person set besides
+    /// its colours: how much of its picture shows, its style, its effects and its sounds, and
+    /// how its fonts stand.
+    fn theme_rows(&self, selected: Option<&Skin>, language: &str) -> Section {
         let say = |key: Key| strings::text(language, key);
-        let mut page = Page::titled(say(key::APPEARANCE_PAGE_TITLE));
-        page.summary = Some(say(key::APPEARANCE_PAGE_DESCRIPTION).to_owned());
-        let mut theme = Section::new(say(key::ACCOUNT_THEME_LABEL));
-        let shown = self.shown_choice();
-        theme.rows.push(
-            Row::new(say(key::APPEARANCE_DISPLAY_MODE)).with(Control::Theme {
-                action: THEME_ACTION.to_owned(),
-                labels: CHOICES
-                    .iter()
-                    .map(|(_, name)| say(*name).to_owned())
-                    .collect(),
-                selected: CHOICES
-                    .iter()
-                    .position(|(choice, _)| *choice == shown)
-                    .expect("every choice is offered"),
-            }),
-        );
-        // The gallery already has the active skin's description. Reuse it for the other
-        // controls as well, without unpacking it again on every settings refresh.
-        let mut skins = skin::list(self.skins_folder().as_deref(), language);
-        skins.sort_by_key(|each| !skin::shipped::is_shipped(&each.id));
-        let selected = skins
-            .iter()
-            .find(|each| each.id == self.skin && each.folder.is_some());
-        theme
-            .rows
-            .push(Row::new("").with(self.skins_control(language, &skins)));
-        theme.rows.push(self.rotation_row(&skins, language));
+        let mut theme = Section::new("");
         if let Some(chosen) = selected.filter(|chosen| chosen.has_picture()) {
             theme.rows.push(
                 Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
@@ -696,20 +694,7 @@ impl Settings {
                 .rows
                 .push(Row::new(say(key::APPEARANCE_FONTS)).with(Control::words(say(words))));
         }
-        page.sections.push(theme);
-        page.sections.push(self.mode_section(
-            selected,
-            Mode::Light,
-            say(key::APPEARANCE_LIGHT_THEME),
-            language,
-        ));
-        page.sections.push(self.mode_section(
-            selected,
-            Mode::Dark,
-            say(key::APPEARANCE_DARK_THEME),
-            language,
-        ));
-        page
+        theme
     }
 
     /// One mode's section: its preset's dropdown at the heading, then the accent (a named
@@ -803,27 +788,10 @@ impl Settings {
                 value: theme.contrast,
             }),
         ];
-        section.rows.extend(status_rows(theme, &action, language));
         section
-    }
-
-    /// Every skin as a tile in the colours it gives the theme shown, the one in use ringed.
-    fn skins_control(&self, language: &str, skins: &[Skin]) -> Control {
-        let mode = if self.showing_dark {
-            Mode::Dark
-        } else {
-            Mode::Light
-        };
-        let in_use = self.tile_in_use();
-        Control::Skins {
-            action: SKIN_ACTION.to_owned(),
-            selected: skins.iter().position(|each| each.id == in_use),
-            tiles: skins
-                .iter()
-                .map(|each| tile(each, mode, language))
-                .collect(),
-            add: strings::text(language, key::APPEARANCE_SKIN_FROM_PICTURE).to_owned(),
-        }
+            .rows
+            .extend(status_rows(theme, mode, &action, language));
+        section
     }
 
     /// A person used a control of the Appearance page: `action` is the control's
@@ -832,9 +800,15 @@ impl Settings {
     /// colour, a contrast. Returns whether the choices changed; a malformed colour or an id
     /// that is no preset or accent changes nothing.
     pub fn act(&mut self, action: &str, value: &str) -> bool {
+        // Anything but a theme tried on or kept, or the mode, ends the trying (`themes`).
+        if !matches!(action, themes::TRY_ACTION | SKIN_ACTION | THEME_ACTION) {
+            self.tried_from = None;
+        }
         match action {
             THEME_ACTION => self.choose_listed(value),
-            SKIN_ACTION => self.choose_skin(value),
+            SKIN_ACTION => self.keep_skin(value),
+            themes::TRY_ACTION => self.try_skin(value),
+            themes::VIEW_ACTION => self.show_view(value),
             rotation::ACTION => self.choose_rotation(value),
             PICTURE_ACTION => self.show_picture(value),
             SOUNDS_ACTION => self.let_sounds_play(value),
@@ -989,6 +963,7 @@ impl Settings {
             || self.sounds != read.sounds
             || self.rotate != read.rotate;
         if differs {
+            self.tried_from = None;
             self.theme = read.theme;
             self.light = read.light;
             self.dark = read.dark;
@@ -1023,6 +998,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
             collection: strings::text(language, group),
             id: each.id.clone(),
             name: each.name.clone(),
+            keywords: each.described.keywords.clone(),
             background: colors.background.clone(),
             foreground: colors.foreground.clone(),
             accent: colors.accent.clone(),
@@ -1061,6 +1037,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         collection: strings::text(language, collection_of(each)),
         id: each.id.clone(),
         name: each.name.clone(),
+        keywords: each.described.keywords.clone(),
         background: hex(|t| t.background, &theme.background),
         foreground: hex(|t| t.foreground, &theme.foreground),
         accent: hex(|t| t.primary, &theme.accent_color),
@@ -1077,8 +1054,14 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
 }
 
 /// The state colours' rows: whether they are the theme's or the person's own, and when their
-/// own, a row for each state with its colour.
-fn status_rows(theme: &ThemeChoice, action: &dyn Fn(&str) -> String, language: &str) -> Vec<Row> {
+/// own, a row for each state with its colour. A state left to the theme while others are the
+/// person's shows the colour the theme gives it.
+fn status_rows(
+    theme: &ThemeChoice,
+    mode: Mode,
+    action: &dyn Fn(&str) -> String,
+    language: &str,
+) -> Vec<Row> {
     let say = |key: Key| strings::text(language, key);
     let custom = theme.status_is_custom();
     let choice = |id: &str, key: Key| crate::settings::page::Choice {
@@ -1097,6 +1080,7 @@ fn status_rows(theme: &ThemeChoice, action: &dyn Fn(&str) -> String, language: &
         PRESET_SELECT_WIDTH,
     ))];
     if custom {
+        let given = theme.derived_status(mode);
         let states = [
             (
                 key::TERMINAL_ACTIVITY_NEEDS_YOU,
@@ -1107,10 +1091,17 @@ fn status_rows(theme: &ThemeChoice, action: &dyn Fn(&str) -> String, language: &
             (key::TERMINAL_ACTIVITY_WORKING, "working", &theme.working),
             (key::TERMINAL_ACTIVITY_IDLE, "idle", &theme.idle),
         ];
-        rows.extend(states.into_iter().map(|(name, field, hex)| {
+        let theirs = [
+            &given.needs_you,
+            &given.finished,
+            &given.working,
+            &given.idle,
+        ];
+        let shown = states.into_iter().zip(theirs);
+        rows.extend(shown.map(|((name, field, own), theirs)| {
             Row::new(say(name)).with(Control::Color {
                 action: action(field),
-                hex: hex.clone(),
+                hex: if own.is_empty() { theirs } else { own }.clone(),
             })
         }));
     }
@@ -1511,32 +1502,34 @@ mod tests {
         assert!(Settings::default().sounds);
     }
 
+    /// The page behind Customize while the theme of `mode` shows, and that mode's colours on
+    /// it: its last section, under what the theme in use lets the person set.
+    fn customized(settings: &Settings, mode: Mode) -> (Page, Section) {
+        let mut shown = settings.clone();
+        shown.showing_dark = mode == Mode::Dark;
+        shown.act(themes::VIEW_ACTION, themes::CUSTOMIZE);
+        let page = shown.page("en");
+        let colours = page.sections.last().expect("the mode's colours").clone();
+        (page, colours)
+    }
+
     #[test]
-    fn the_appearance_page_offers_the_theme_then_each_modes_colours() {
+    fn customize_offers_the_mode_then_the_colours_of_the_theme_shown() {
         use crate::settings::page::Choice as Named;
         let mut settings = Settings::default();
-        let page = settings.page("en");
+        let (page, dark) = customized(&settings, Mode::Dark);
+        let (_, light) = customized(&settings, Mode::Light);
         assert_eq!(
-            (page.title.as_str(), page.summary.is_some()),
-            ("Appearance", true)
-        );
-        let labels: Vec<&str> = page
-            .sections
-            .iter()
-            .map(|section| section.label.as_str())
-            .collect();
-        assert_eq!(labels, ["Theme", "Light theme", "Dark theme"]);
-        assert_eq!(
-            page.sections[0].action, None,
-            "the theme's section has no button"
+            (dark.label.as_str(), light.label.as_str()),
+            ("Dark theme", "Light theme")
         );
         assert_eq!(
-            page.sections[0].rows[0].controls,
-            [Control::Theme {
+            page.action,
+            Some(Control::Theme {
                 action: THEME_ACTION.into(),
                 labels: vec!["Light".into(), "Dark".into(), "System".into()],
                 selected: 2
-            }]
+            })
         );
         let Some(Control::Select {
             action,
@@ -1544,7 +1537,7 @@ mod tests {
             selected,
             width,
             ..
-        }) = &page.sections[2].action
+        }) = &dark.action
         else {
             panic!("the preset's dropdown")
         };
@@ -1557,7 +1550,7 @@ mod tests {
             ),
             ("appearance.dark.preset", PRESETS.len(), "northroom", 160.0)
         );
-        let accent = &page.sections[2].rows[0];
+        let accent = &dark.rows[0];
         let Control::Select {
             choices,
             selected,
@@ -1585,7 +1578,7 @@ mod tests {
             }
         );
         assert_eq!(
-            page.sections[1].rows[4].controls,
+            light.rows[4].controls,
             [Control::Slider {
                 action: "appearance.light.contrast".into(),
                 value: 50.0
@@ -1594,14 +1587,10 @@ mod tests {
 
         // A custom colour makes both the preset and the accent custom.
         assert!(settings.act("appearance.dark.accent-color", "#123456"));
-        let page = settings.page("en");
-        assert_eq!(
-            page.sections[0].action, None,
-            "no reset button; the presets put a theme back"
-        );
+        let (_, dark) = customized(&settings, Mode::Dark);
         let Some(Control::Select {
             choices, selected, ..
-        }) = &page.sections[2].action
+        }) = &dark.action
         else {
             panic!("the preset's dropdown")
         };
@@ -1615,7 +1604,7 @@ mod tests {
         );
         let Control::Select {
             choices, selected, ..
-        } = &page.sections[2].rows[0].controls[0]
+        } = &dark.rows[0].controls[0]
         else {
             panic!("the accent's dropdown")
         };
@@ -1626,11 +1615,7 @@ mod tests {
             ),
             ("custom", None)
         );
-        assert_eq!(
-            settings.page("en").sections[0].rows[0].label,
-            crate::strings::text("en", key::APPEARANCE_DISPLAY_MODE)
-        );
-        let english = choices_named(&settings.page("en"));
+        let english = choices_named(&customized(&settings, Mode::Light).1);
         let names: Vec<&str> = english.iter().map(|choice| choice.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1671,9 +1656,9 @@ mod tests {
         );
     }
 
-    /// The light section's preset dropdown choices.
-    fn choices_named(page: &Page) -> Vec<crate::settings::page::Choice> {
-        let Some(Control::Select { choices, .. }) = &page.sections[1].action else {
+    /// The choices of the preset dropdown at the heading of a mode's `colours`.
+    fn choices_named(colours: &Section) -> Vec<crate::settings::page::Choice> {
+        let Some(Control::Select { choices, .. }) = &colours.action else {
             panic!("the preset's dropdown")
         };
         choices.clone()
@@ -1802,7 +1787,7 @@ mod tests {
     #[test]
     fn state_colours_are_the_theme_s_until_the_person_makes_them_their_own() {
         let mut settings = Settings::default();
-        let dark_rows = |settings: &Settings| settings.page("en").sections[2].rows.len();
+        let dark_rows = |settings: &Settings| customized(settings, Mode::Dark).1.rows.len();
         let before = dark_rows(&settings);
         let derived = settings.dark.derived_status(Mode::Dark);
         assert!(settings.act("appearance.dark.status", CUSTOM));
@@ -2028,6 +2013,7 @@ mod tests {
         let page = settings.page("en");
         let (tiles, active) = skins_of(&page);
         assert_eq!(tiles[active.expect("active")].id, "koi-pond");
+        let (page, _) = customized(&settings, Mode::Light);
         assert!(page.controls().any(|c| c.action() == PICTURE_ACTION));
         assert!(page.controls().any(|c| c.action() == SOUNDS_ACTION));
         assert!(!file.exists(), "a refresh never needs to unpack scenes");
@@ -2068,26 +2054,41 @@ mod tests {
         let page = settings.page("en");
         assert_eq!(skins_of(&page).1, Some(PRESETS.len() + shipped));
         // Each theme's dropdown names the skin that coloured it.
+        let (page, dark) = customized(&settings, Mode::Dark);
         let Some(Control::Select {
             choices, selected, ..
-        }) = &page.sections[2].action
+        }) = &dark.action
         else {
             panic!("the dark theme's dropdown");
         };
         assert_eq!(choices[*selected].name, "Ink");
         // A skin with a picture has a row for how much of it shows.
-        assert!(page.sections[0]
-            .rows
-            .iter()
-            .any(|row| row.label == "Picture"));
+        assert!(page.control(PICTURE_ACTION).is_some());
         assert!(settings.choose_skin("solarized"));
         let page = settings.page("en");
         let (tiles, active) = skins_of(&page);
         assert_eq!(tiles[active.expect("selected preset")].id, "solarized");
-        assert!(!page.sections[0]
-            .rows
-            .iter()
-            .any(|row| row.label == "Picture"));
+        let (page, _) = customized(&settings, Mode::Dark);
+        assert!(page.control(PICTURE_ACTION).is_none());
+    }
+
+    #[test]
+    fn a_state_left_to_the_theme_beside_the_person_s_own_shows_the_theme_s_colour() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        // Kingdom names the colours of two states and leaves the others to the theme.
+        assert!(settings.choose_skin("kingdom"));
+        assert!(settings.dark.status_is_custom() && settings.dark.working.is_empty());
+        let given = settings.dark.derived_status(Mode::Dark);
+        let (page, _) = customized(&settings, Mode::Dark);
+        let shown = |field: &str| match page.control(&format!("appearance.dark.{field}")) {
+            Some(Control::Color { hex, .. }) => hex.clone(),
+            other => panic!("a colour, not {other:?}"),
+        };
+        assert_eq!(shown("needs-you"), settings.dark.needs_you);
+        assert_eq!(shown("working"), given.working);
+        assert_eq!(shown("idle"), given.idle);
+        assert!(well_formed(&shown("working")), "{}", shown("working"));
     }
 
     #[test]

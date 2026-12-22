@@ -9,13 +9,18 @@ of plain files, and nothing in it runs, so a skin from a stranger is safe to ope
 
 ## Choosing a look
 
-Open **Settings ▸ Appearance**. Browse a collection, then click a tile to apply its light
-and dark versions together. Switch modes to see each version or choose **System** to
-follow the computer. A tick marks the current theme. Click its name below the tiles to
-return to it from any collection. Use the arrows to browse longer collections.
+Open **Settings ▸ Appearance**. Every theme is in one grid that scrolls. Type to find a
+theme by its name, its collection or what is in its picture: "castle", "rain", "space". The
+row under the search field narrows the grid to one collection. **Yours** holds the theme you
+have on, the ones you have used, newest first, and the skins you made.
+
+Click a tile to keep its light and dark versions together. The arrow keys try the next tile
+on, the whole window with it. Return keeps it. Escape puts back what was on, then clears
+what you typed. Switch modes to see each version or choose **System** to follow the
+computer. The theme in use is named at the top of the page, and a tick marks its tile.
 
 The 168 illustrated themes come in 15 collections. Travel, Animals, Games, Fantasy,
-Sports and Abstract have two pages each.
+Sports and Abstract hold sixteen each, in two rows of this table.
 
 | Collection   | Themes                                                                                                    |
 | ------------ | --------------------------------------------------------------------------------------------------------- |
@@ -41,36 +46,40 @@ Sports and Abstract have two pages each.
 | Abstract · 1 | Paper Hills, Prism, Contour, Ring Theory, Silk, Bauhaus, Blueprint, Frequency                             |
 | Abstract · 2 | Chrome, Vaporwave, Tessera, Orbitals, Terrazzo, Opaline, Midcentury, Still Water                          |
 
-**Colors** has four pages of presets without pictures. Each tile previews a terminal in the
+**Colors** holds 32 presets without pictures. Each tile previews a terminal in the
 preset's own colours.
 
-| Page | Presets                                                                                   |
-| ---- | ----------------------------------------------------------------------------------------- |
-| 1    | Northroom, Terminal, Nord, Rosé Pine, Gruvbox, Solarized, GitHub, One Dark Pro            |
-| 2    | Dracula, Ayu, Night Owl, Tokyo Night, SynthWave ’84, Cobalt2, Catppuccin, High Contrast   |
-| 3    | Graphite, Newsprint, Espresso, Sage, Fog, Oyster, Fjord, Amethyst                         |
-| 4    | Ultramarine, Tangerine, Black Cherry, Mint Chip, Amber CRT, Phosphor, Bubblegum, Electric |
+| Presets                                                                                   |
+| ----------------------------------------------------------------------------------------- |
+| Northroom, Terminal, Nord, Rosé Pine, Gruvbox, Solarized, GitHub, One Dark Pro            |
+| Dracula, Ayu, Night Owl, Tokyo Night, SynthWave ’84, Cobalt2, Catppuccin, High Contrast   |
+| Graphite, Newsprint, Espresso, Sage, Fog, Oyster, Fjord, Amethyst                         |
+| Ultramarine, Tangerine, Black Cherry, Mint Chip, Amber CRT, Phosphor, Bubblegum, Electric |
 
 Try High Contrast for stronger separation between panels, Graphite for a neutral workspace
-or Newsprint for warmer paper. Use the **Light theme** and **Dark theme** controls below
-the gallery to adjust the two modes independently. For example, you can choose Newsprint
-during the day and Graphite at night. Choosing another tile sets both modes again.
+or Newsprint for warmer paper.
 
-**New theme daily**, under the tiles, puts on a different theme each day. Choose the
+**Customize**, beside the theme in use, opens the settings of that theme: how much of its
+picture shows, its borders and sounds, and the colours of the mode shown. Switch between
+**Light** and **Dark** there to adjust the two modes independently. For example, you can
+choose Newsprint during the day and Graphite at night. **Themes** goes back to the grid.
+Choosing another tile sets both modes again.
+
+**New theme daily**, beside the theme in use, puts on a different theme each day. Choose the
 collection of the theme you have on, which the menu names, to stay within it, or **All
-themes** for any tile in the gallery, your own skins among them. Every theme has its day
+themes** for any theme there is, your own skins among them. Every theme has its day
 before any has a second. The change comes at four in the morning, or the first time Northroom
 is open after that, and sets both modes as choosing a tile does. The day you turn it on keeps
 its theme. A tile you choose yourself stays for the rest of that day and takes the turns to
 its own collection. In the settings file it is `"rotate": "collection"` or `"rotate": "all"`
 under `appearance`.
 
-Choose **From a picture…** in any collection to make a skin. Northroom copies the picture
-into a new folder, writes a `skin.json` naming it and takes the colours from the picture.
-Your own skins appear together under **Yours**. Under **Style**, choose a collection and
-a theme to borrow its frames, materials, icons, marks, heading and sounds. Choose **None**
-to remove the borrowed style. **Picture** adjusts how much of the image shows. **Sounds**
-turns the notifications on or off.
+Choose **From a picture…**, beside the search field, to make a skin. Northroom copies the
+picture into a new folder, writes a `skin.json` naming it and takes the colours from the
+picture. Your own skins appear together under **Yours**. In **Customize**, under **Style**,
+choose a collection and a theme to borrow its frames, materials, icons, marks, heading and
+sounds. Choose **None** to remove the borrowed style. **Picture** adjusts how much of the
+image shows. **Sounds** turns the notifications on or off.
 
 ## Where skins live
 
@@ -101,6 +110,7 @@ each: their colours, and a picture, materials or frames of their own.
 ```json
 {
   "name": "My Castle",
+  "keywords": "castle bridge lake night",
   "picture": "scenes/night.svg",
   "strength": 90,
   "materials": { "titleBar": "materials/stone.svg", "sidebar": "materials/oak.svg" },
@@ -144,6 +154,8 @@ each: their colours, and a picture, materials or frames of their own.
   Programs still receive the exact terminal colours you picked.
 - **`strength`** (0 to 100) controls how much of the picture shows in open areas. Moving the
   Picture slider overrides this value.
+- **`keywords`** are words for what the picture shows, with spaces between them. Typing one
+  in Settings ▸ Appearance finds the skin, as its name and its collection do.
 - Every file is named from the skin's folder, and a name that leads out of it (`../x`, `/x`)
   names nothing.
 

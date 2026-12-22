@@ -4,7 +4,7 @@
 //! remembered, and that by the app (`Settings::rotated`), not in the settings file.
 
 use super::{collection_of, Settings, PRESET_SELECT_WIDTH};
-use crate::settings::page::{Choice, Control, Row};
+use crate::settings::page::{Choice, Control};
 use crate::skin::{self, Skin};
 use crate::strings::{self, key};
 use serde::{Deserialize, Serialize};
@@ -119,8 +119,9 @@ impl Settings {
             .map_or(key::APPEARANCE_COLLECTION_COLORS, collection_of)
     }
 
-    /// The row under the tiles: off, the collection in use by its name, or every theme.
-    pub(super) fn rotation_row(&self, skins: &[Skin], language: &str) -> Row {
+    /// The choice beside the theme in use: off, the collection in use by its name, or every
+    /// theme.
+    pub(super) fn rotation_control(&self, skins: &[Skin], language: &str) -> Control {
         let say = |key| strings::text(language, key);
         let choices = Rotate::EVERY
             .into_iter()
@@ -135,13 +136,7 @@ impl Settings {
                 swatch: None,
             })
             .collect();
-        Row::new(say(key::APPEARANCE_ROTATE)).with(Control::select(
-            ACTION,
-            true,
-            choices,
-            self.rotate.id(),
-            PRESET_SELECT_WIDTH,
-        ))
+        Control::select(ACTION, true, choices, self.rotate.id(), PRESET_SELECT_WIDTH)
     }
 
     /// The row's choice, by its id (`Rotate::id`). Whether it changed.
@@ -197,6 +192,8 @@ impl Settings {
         else {
             return false;
         };
+        // The turn is no theme the person was trying on: there is no going back from it.
+        self.tried_from = None;
         self.choose_skin(&next)
     }
 }
@@ -255,14 +252,9 @@ mod tests {
 
     fn rotation_choices(settings: &Settings) -> (Vec<String>, usize) {
         let page = settings.page("en");
-        let row = page.sections[0]
-            .rows
-            .iter()
-            .find(|row| row.label == "New theme daily")
-            .expect("the row");
-        let Control::Select {
+        let Some(Control::Select {
             choices, selected, ..
-        } = &row.controls[0]
+        }) = page.control(ACTION)
         else {
             panic!("a dropdown");
         };

@@ -1,8 +1,10 @@
 //! Layout of the settings window's page (`Page`). A scrolling column spans the window; the page
-//! sits 64 pt down in it, centred, at most 768 pt wide and at least 48 pt from the window's
-//! sides. It holds the title, the summary, then each section's heading over a box of rows. A
-//! shell builds a view for each control (`Page::controls`), reports its size, and draws the
-//! boxes, lines and text at these frames, in points from the page's top-left.
+//! sits 40 pt down in it, centred, at most 960 pt wide and at least 48 pt from the window's
+//! sides. It holds the control that leads back, the title with its control at the right, the
+//! summary, then each section's heading over a box of rows, or over the rows alone when the
+//! section is open. A shell builds a view for each control (`Page::controls`), reports its
+//! size, and draws the boxes, lines and text at these frames, in points from the page's
+//! top-left.
 
 use super::{Control, Page, Row, Section, CONTROL_GAP};
 use crate::board::card::Font;
@@ -13,10 +15,15 @@ use crate::theme::Token;
 
 /// The page's top offset in the column, its side margin and its width limits. It is centred
 /// and as wide as the column less the margins, within the limits.
-const PAGE_TOP: f64 = 64.0;
+const PAGE_TOP: f64 = 40.0;
 const PAGE_SIDE: f64 = 48.0;
-const PAGE_MAX: f64 = 768.0;
+const PAGE_MAX: f64 = 960.0;
 const PAGE_MIN: f64 = 200.0;
+/// Under the control that leads back, and under the title and its summary.
+const BACK_GAP: f64 = 8.0;
+const TITLE_GAP: f64 = 24.0;
+/// Between the rows of an open section.
+const OPEN_GAP: f64 = 16.0;
 
 const TITLE_FONT: Font = Font::sans(20.0, Font::SEMIBOLD);
 const TITLE_LINE: f64 = 28.0;
@@ -61,13 +68,10 @@ pub struct Placed {
     pub page_line: bool,
 }
 
-fn page_width(width: f64) -> f64 {
+/// How wide the page is in a window this wide, which is the room a control alone in a row of
+/// an open section has.
+pub fn page_width(width: f64) -> f64 {
     (width - 2.0 * PAGE_SIDE).clamp(PAGE_MIN, PAGE_MAX)
-}
-
-/// How much width a control in an unlabelled row can use in a window this wide.
-pub fn row_width(width: f64) -> f64 {
-    page_width(width) - 2.0 * INSET
 }
 
 /// Lays out `page` in a `width` by `height` settings window, with control sizes in
@@ -190,6 +194,12 @@ const NO_SIZE: Size = Size {
 };
 
 impl Sizes<'_> {
+    /// The next control: its index in page order, and its size.
+    fn one(&mut self) -> (usize, Size) {
+        let (first, sizes) = self.take(1);
+        (first, sizes[0])
+    }
+
     /// The next `count` controls: the first one's index in page order, and their sizes. A missing
     /// size is `NO_SIZE`.
     fn take(&mut self, count: usize) -> (usize, Vec<Size>) {
@@ -204,13 +214,27 @@ impl Sizes<'_> {
     }
 }
 
-/// A row's controls as one group, if it has any, and the first one's index in page order.
+/// A row's controls as one group, if it has any, and the first one's index in page order;
+/// before them the control in its label's place, with its index.
 struct RowControls {
+    lead: Option<(usize, Size)>,
     group: Option<Group>,
     first: usize,
 }
 
 impl RowControls {
+    /// The sizes of `row`'s controls, taken in page order: its lead, then the rest.
+    fn of(row: &Row, sizes: &mut Sizes) -> Self {
+        let lead = row.lead.as_ref().map(|_| sizes.one());
+        let (first, row_sizes) = sizes.take(row.controls.len());
+        let controls: Vec<&Control> = row.controls.iter().collect();
+        Self {
+            lead,
+            group: Group::of(&controls, &row_sizes),
+            first,
+        }
+    }
+
     fn size(&self) -> Size {
         self.group.as_ref().map_or(NO_SIZE, |group| group.size)
     }
@@ -265,7 +289,7 @@ fn lay_out(page: &Page, width: f64, sizes: &[Size], measure: &mut Measure) -> Pa
         measure,
     };
     let mut sizes = Sizes { sizes, next: 0 };
-    writer.put_title(page);
+    writer.put_title(page, &mut sizes);
     for section in &page.sections {
         writer.put_section(section, &mut sizes);
     }
@@ -279,19 +303,37 @@ impl PageWriter<'_, '_> {
         wrap::lines(text, width, breaks, &mut |line| (self.measure)(line, font))
     }
 
-    /// The title and its summary.
-    fn put_title(&mut self, page: &Page) {
+    /// The control that leads back, the title with its control at the right, and the summary.
+    fn put_title(&mut self, page: &Page, sizes: &mut Sizes) {
         let width = self.width;
+        if page.back.is_some() {
+            let (first, size) = sizes.one();
+            Group::one(size).put(0.0, self.y, first, &mut self.placed.controls);
+            self.y += size.height + BACK_GAP;
+        }
+        // The title's line is as tall as the control beside it, with the title centred in it.
+        let action = page.action.as_ref().map(|_| sizes.one());
+        let (header, room) = action.map_or((TITLE_LINE, width), |(_, size)| {
+            (TITLE_LINE.max(size.height), width - size.width - 16.0)
+        });
         self.placed.lines.push(Line::new(
             &page.title,
             0.0,
-            self.y,
-            width,
+            self.y + (header - TITLE_LINE) / 2.0,
+            room,
             TITLE_LINE,
             TITLE_FONT,
             Token::Foreground,
         ));
-        self.y += TITLE_LINE;
+        if let Some((first, size)) = action {
+            Group::one(size).put(
+                width - size.width,
+                self.y + (header - size.height) / 2.0,
+                first,
+                &mut self.placed.controls,
+            );
+        }
+        self.y += header;
         if let Some(summary) = &page.summary {
             self.y += 4.0;
             // The description wraps between words to the page's width.
@@ -307,34 +349,52 @@ impl PageWriter<'_, '_> {
             ));
             self.y += lines.len() as f64 * LINE;
         }
-        self.y += 32.0;
+        self.y += TITLE_GAP;
     }
 
-    /// A section's heading, then its box of rows.
+    /// A section's heading, when it has anything to say, then its rows: in a box, or on the
+    /// page itself when the section is open.
     fn put_section(&mut self, section: &Section, sizes: &mut Sizes) {
-        let action = section.action.as_ref().map(|_| sizes.take(1));
-        let rows: Vec<(usize, Vec<Size>)> = section
+        let action = section.action.as_ref().map(|_| sizes.one());
+        let rows: Vec<RowControls> = section
             .rows
             .iter()
-            .map(|row| sizes.take(row.controls.len()))
+            .map(|row| RowControls::of(row, sizes))
             .collect();
-        self.put_section_heading(section, action.map(|(first, size)| (first, size[0])));
+        if !section.label.is_empty() || section.description.is_some() || action.is_some() {
+            self.put_section_heading(section, action);
+        }
+        if section.open {
+            self.put_open_rows(&section.rows, &rows);
+        } else {
+            self.put_boxed_rows(&section.rows, &rows);
+        }
+        self.y += 40.0;
+    }
+
+    /// An open section's rows, on the page itself with a gap between them.
+    fn put_open_rows(&mut self, rows: &[Row], controls: &[RowControls]) {
+        for (index, (row, controls)) in rows.iter().zip(controls).enumerate() {
+            if index > 0 {
+                self.y += OPEN_GAP;
+            }
+            self.put_row(row, controls, 0.0, 0.0);
+        }
+    }
+
+    /// A section's rows in its box, with a line between them.
+    fn put_boxed_rows(&mut self, rows: &[Row], controls: &[RowControls]) {
         let top = self.y;
         // The box's 1 px edge is above its first row and below its last.
         self.y += 1.0;
-        for (index, (row, (first, row_sizes))) in section.rows.iter().zip(&rows).enumerate() {
-            let controls: Vec<&Control> = row.controls.iter().collect();
-            let controls = RowControls {
-                group: Group::of(&controls, row_sizes),
-                first: *first,
-            };
-            self.put_row(index, row, &controls);
+        for (index, (row, controls)) in rows.iter().zip(controls).enumerate() {
+            self.divide_from_above(index);
+            self.put_row(row, controls, INSET, 32.0);
         }
         self.y += 1.0;
         self.placed
             .boxes
             .push(Rect::new(0.0, top, self.width, self.y - top));
-        self.y += 40.0;
     }
 
     /// The section's label and description, and its action, `(first, size)`, at the right.
@@ -390,40 +450,99 @@ impl PageWriter<'_, '_> {
         }
     }
 
-    /// A row's label at the left, centred on its controls at the right. The row is 32 pt taller
-    /// than the taller of the two.
-    fn put_row(&mut self, index: usize, row: &Row, controls: &RowControls) {
-        self.divide_from_above(index);
-        let size = controls.size();
-        let room = self.width
-            - 2.0 * INSET
-            - if controls.group.is_some() {
-                size.width + 16.0
-            } else {
-                0.0
+    /// A row too narrow for its lead beside its controls: the lead, cut to the row's width,
+    /// then the controls under it from the left, on as many lines as they need.
+    fn put_flowed_row(
+        &mut self,
+        (lead_at, lead): (usize, Size),
+        group: &Group,
+        first: usize,
+        inset: f64,
+        around: f64,
+    ) {
+        let room = self.width - 2.0 * inset;
+        let mut y = self.y + around / 2.0;
+        let lead = Size {
+            width: lead.width.min(room),
+            height: lead.height,
+        };
+        Group::one(lead).put(inset, y, lead_at, &mut self.placed.controls);
+        y += lead.height + CONTROL_GAP;
+        let mut x = 0.0;
+        for (index, member) in group.members.iter().enumerate() {
+            let frame = member.frame;
+            if x > 0.0 && x + frame.width > room {
+                x = 0.0;
+                y += group.size.height + CONTROL_GAP;
+            }
+            self.placed.controls[first + index] = Placed {
+                frame: Rect::new(inset + x, y + frame.y, frame.width, frame.height),
+                ..*member
             };
-        let row_height = 32.0 + LINE.max(size.height);
-        self.placed.lines.push(Line::new(
-            &row.label,
-            INSET,
-            self.y + (row_height - LINE) / 2.0,
-            room,
-            LINE,
-            LABEL_FONT,
-            Token::Foreground,
-        ));
-        // A row with no label centres its controls: the skins' tiles.
-        let x = if row.label.is_empty() {
-            ((self.width - size.width) / 2.0).round()
+            x += frame.width + CONTROL_GAP;
+        }
+        self.y = y + group.size.height + around / 2.0;
+    }
+
+    /// A row's label, or its lead, at the left, centred on its controls at the right, `inset`
+    /// from the sides. The row is `around` taller than the tallest of them.
+    fn put_row(&mut self, row: &Row, controls: &RowControls, inset: f64, around: f64) {
+        if let (Some(lead), Some(group)) = (controls.lead, &controls.group) {
+            if lead.1.width + 16.0 + group.size.width > self.width - 2.0 * inset {
+                return self.put_flowed_row(lead, group, controls.first, inset, around);
+            }
+        }
+        let size = controls.size();
+        let lead = controls.lead.map_or(NO_SIZE, |(_, size)| size);
+        let said = !row.label.is_empty();
+        // A box's row is never shorter than a line of its label; an open one is as short as
+        // what is in it.
+        let least = if said || around > 0.0 { LINE } else { 0.0 };
+        let row_height = around + least.max(size.height).max(lead.height);
+        if said {
+            let beside = controls.group.as_ref().map_or(0.0, |_| size.width + 16.0);
+            self.placed.lines.push(Line::new(
+                &row.label,
+                inset,
+                self.y + (row_height - LINE) / 2.0,
+                self.width - 2.0 * inset - beside,
+                LINE,
+                LABEL_FONT,
+                Token::Foreground,
+            ));
+        }
+        self.put_row_controls(controls, said, inset, row_height);
+        self.y += row_height;
+    }
+
+    /// A row's lead at the left and its controls at the right, centred in `row_height`.
+    fn put_row_controls(
+        &mut self,
+        controls: &RowControls,
+        said: bool,
+        inset: f64,
+        row_height: f64,
+    ) {
+        let size = controls.size();
+        if let Some((first, lead)) = controls.lead {
+            Group::one(lead).put(
+                inset,
+                self.y + (row_height - lead.height) / 2.0,
+                first,
+                &mut self.placed.controls,
+            );
+        }
+        // Controls with nothing at their left are centred: the themes' tiles.
+        let x = if said || controls.lead.is_some() {
+            self.width - inset - size.width
         } else {
-            self.width - INSET - size.width
+            ((self.width - size.width) / 2.0).round()
         };
         controls.put(
             x,
             self.y + (row_height - size.height) / 2.0,
             &mut self.placed.controls,
         );
-        self.y += row_height;
     }
 }
 
@@ -445,12 +564,13 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_centred_at_most_768_wide_and_sits_64_down() {
+    fn the_page_is_centred_at_most_960_wide_and_sits_40_down() {
         let page = Page::titled("Appearance");
         let wide = window(&page, 1400.0, 900.0, &[], &mut sevens);
         assert_eq!(wide.column, Rect::new(0.0, 0.0, 1400.0, 900.0));
-        assert_eq!(wide.page_frame, Rect::new(316.0, 64.0, 768.0, 28.0 + 32.0));
-        assert_eq!(wide.document, Rect::new(0.0, 0.0, 1400.0, 60.0 + 128.0));
+        assert_eq!(wide.page_frame, Rect::new(220.0, 40.0, 960.0, 28.0 + 24.0));
+        assert_eq!(wide.document, Rect::new(0.0, 0.0, 1400.0, 52.0 + 80.0));
+        assert_eq!(page_width(1400.0), 960.0);
         // A narrower window keeps 48 pt either side of the page, and the page at least 200 pt wide.
         let narrow = window(&page, 600.0, 600.0, &[], &mut sevens);
         assert_eq!(
@@ -496,7 +616,7 @@ mod tests {
             (32.0 + 20.0, UNBOUNDED)
         );
         // The heading is as tall as Reset, which sits at the right of it.
-        let heading = 28.0 + 4.0 + 40.0 + 32.0;
+        let heading = 28.0 + 4.0 + 40.0 + 24.0;
         assert_eq!(
             placed.controls[0].frame,
             Rect::new(640.0, heading, 60.0, 26.0)
@@ -550,7 +670,7 @@ mod tests {
         page.sections.push(Section::new("Theme"));
         page.row(Row::new("Theme").with(Control::words("Dark")));
         let placed = lay_out(&page, 600.0, &[size(14.0, 20.0)], &mut sevens);
-        let top = 28.0 + 32.0 + 20.0 + 16.0;
+        let top = 28.0 + 24.0 + 20.0 + 16.0;
         assert_eq!(
             placed.controls[0],
             Placed {
@@ -558,5 +678,121 @@ mod tests {
                 page_line: true
             }
         );
+    }
+
+    #[test]
+    fn a_page_opened_from_another_leads_back_over_its_title_which_has_a_control_at_its_right() {
+        let mut page = Page::titled("Kingdom");
+        page.back = Some(slider("back"));
+        page.action = Some(slider("mode"));
+        let placed = lay_out(
+            &page,
+            900.0,
+            &[size(70.0, 26.0), size(240.0, 36.0)],
+            &mut sevens,
+        );
+        assert_eq!(placed.controls[0].frame, Rect::new(0.0, 0.0, 70.0, 26.0));
+        // The title is centred in a line as tall as the control beside it, and stops short of it.
+        let top = 26.0 + 8.0;
+        assert_eq!(placed.controls[1].frame, Rect::new(660.0, top, 240.0, 36.0));
+        let title = &placed.lines[0];
+        assert_eq!(
+            (title.frame.y, title.frame.width),
+            (top + 4.0, 900.0 - 240.0 - 16.0)
+        );
+        assert_eq!(placed.height, top + 36.0 + 24.0);
+    }
+
+    #[test]
+    fn an_open_section_lays_its_rows_on_the_page_with_no_heading_box_or_lines() {
+        let mut page = Page::titled("Appearance");
+        page.sections.push(Section::open());
+        page.row(
+            Row::led_by(slider("in use"))
+                .with(Control::words("New daily"))
+                .with(slider("daily")),
+        );
+        page.row(Row::new("").with(slider("tiles")));
+        let sizes = [
+            size(200.0, 46.0),
+            size(60.0, 20.0),
+            size(160.0, 26.0),
+            size(900.0, 5000.0),
+        ];
+        let placed = lay_out(&page, 900.0, &sizes, &mut sevens);
+        assert!(placed.boxes.is_empty() && placed.dividers.is_empty());
+        assert_eq!(
+            placed.lines.len(),
+            1,
+            "only the title: no heading, no label"
+        );
+        // The row is as tall as its lead, which is at the left; its controls at the right.
+        let top = 28.0 + 24.0;
+        assert_eq!(placed.controls[0].frame, Rect::new(0.0, top, 200.0, 46.0));
+        assert_eq!(
+            placed.controls[1].frame,
+            Rect::new(900.0 - 228.0, top + 10.0 + 3.0, 60.0, 20.0)
+        );
+        assert_eq!(
+            placed.controls[2].frame,
+            Rect::new(900.0 - 160.0, top + 10.0, 160.0, 26.0)
+        );
+        // The tiles take the page's whole width, 16 pt under the row above.
+        let tiles = top + 46.0 + 16.0;
+        assert_eq!(
+            placed.controls[3].frame,
+            Rect::new(0.0, tiles, 900.0, 5000.0)
+        );
+        assert_eq!(placed.height, tiles + 5000.0 + 40.0);
+    }
+
+    #[test]
+    fn a_row_too_narrow_for_its_lead_beside_its_controls_puts_them_under_it() {
+        let mut page = Page::titled("Appearance");
+        page.sections.push(Section::open());
+        page.row(
+            Row::led_by(slider("in use"))
+                .with(Control::words("New theme daily"))
+                .with(slider("daily"))
+                .with(slider("customize")),
+        );
+        let sizes = [
+            size(400.0, 46.0),
+            size(100.0, 20.0),
+            size(160.0, 26.0),
+            size(110.0, 26.0),
+        ];
+        // 400 + 16 + 386 fit in 900, and not in 300, where the third control does not fit
+        // beside the first two either.
+        let wide = lay_out(&page, 900.0, &sizes, &mut sevens);
+        assert_eq!(wide.controls[3].frame.x, 900.0 - 110.0);
+        let narrow = lay_out(&page, 300.0, &sizes, &mut sevens);
+        let top = 28.0 + 24.0;
+        assert_eq!(narrow.controls[0].frame, Rect::new(0.0, top, 300.0, 46.0));
+        let under = top + 46.0 + 8.0;
+        assert_eq!(
+            narrow.controls[1].frame,
+            Rect::new(0.0, under + 3.0, 100.0, 20.0)
+        );
+        assert_eq!(
+            narrow.controls[2].frame,
+            Rect::new(108.0, under, 160.0, 26.0)
+        );
+        assert_eq!(
+            narrow.controls[3].frame,
+            Rect::new(0.0, under + 26.0 + 8.0, 110.0, 26.0)
+        );
+        assert_eq!(narrow.height, under + 26.0 + 8.0 + 26.0 + 40.0);
+    }
+
+    #[test]
+    fn a_boxed_section_with_nothing_to_say_has_no_heading() {
+        let mut page = Page::titled("Kingdom");
+        page.sections.push(Section::new(""));
+        page.row(Row::new("Picture").with(slider("picture")));
+        let placed = lay_out(&page, 600.0, &[size(192.0, 26.0)], &mut sevens);
+        let top = 28.0 + 24.0;
+        assert_eq!(placed.boxes, [Rect::new(0.0, top, 600.0, 60.0)]);
+        assert_eq!(placed.lines.len(), 2, "the title and the row's label");
     }
 }

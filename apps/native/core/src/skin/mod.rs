@@ -236,6 +236,10 @@ pub struct Described {
     /// a picture of the person's in Kingdom's style.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub style: String,
+    /// Words a search of the themes finds it by, besides its name: what its picture shows,
+    /// its colours, its mood.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keywords: String,
 }
 
 /// The sounds a skin plays as a session comes to need the person or finishes, each a short file
@@ -444,6 +448,7 @@ fn shipped(language: &str) -> Vec<Skin> {
                 described: Described {
                     light: colors(preset.light),
                     dark: colors(preset.dark),
+                    keywords: preset.keywords.to_owned(),
                     ..Described::default()
                 },
                 style: None,

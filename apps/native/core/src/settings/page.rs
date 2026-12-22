@@ -1,11 +1,15 @@
 //! A settings page as a shell draws it: a title, the words under it, then sections of rows,
-//! each row a label with its controls. The core says every word, which control goes where,
-//! how wide it is and what using it does (`action`, handed back to `app_ffi::nr_settings_act`
-//! with the control's new value) and where everything goes (`layout`); a shell builds the
-//! controls and draws the page where the layout says. The shell takes these values as they
-//! are (`app_ffi::settings_page`, `app_ffi::settings_window`): no JSON between them, so the
-//! compiler holds both sides to one description.
+//! each row a label with its controls. A page another opened has a control over its title that
+//! leads back, a title may have a control at its right, and a section may lay its rows on the
+//! page itself, with no box around them, as the themes' tiles are. The core says every word,
+//! which control goes where, how wide it is and what using it does (`action`, handed back to
+//! `app_ffi::nr_settings_act` with the control's new value) and where everything goes
+//! (`layout`); a shell builds the controls and draws the page where the layout says. The
+//! shell takes these values as they are (`app_ffi::settings_page`,
+//! `app_ffi::settings_window`): no JSON between them, so the compiler holds both sides to one
+//! description.
 
+pub mod find;
 pub mod layout;
 
 /// Settings' one page: the appearance choices (`appearance::page`).
@@ -21,6 +25,10 @@ pub struct Page {
     pub title: String,
     /// Words under the title, wrapped to the page.
     pub summary: Option<String>,
+    /// A control over the title, which leads back to the page this one was opened from.
+    pub back: Option<Control>,
+    /// A control at the right of the title.
+    pub action: Option<Control>,
     pub sections: Vec<Section>,
 }
 
@@ -31,6 +39,9 @@ pub struct Section {
     pub description: Option<String>,
     /// A control at the right of the label: a preset's dropdown.
     pub action: Option<Control>,
+    /// Its rows lie on the page itself, as wide as the page, with no box around them and no
+    /// lines between them.
+    pub open: bool,
     pub rows: Vec<Row>,
 }
 
@@ -40,7 +51,16 @@ impl Section {
             label: label.to_owned(),
             description: None,
             action: None,
+            open: false,
             rows: Vec::new(),
+        }
+    }
+
+    /// A section with no heading whose rows lie on the page itself.
+    pub fn open() -> Self {
+        Self {
+            open: true,
+            ..Self::new("")
         }
     }
 }
@@ -49,6 +69,8 @@ impl Section {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub label: String,
+    /// A control in the label's place, at the left.
+    pub lead: Option<Control>,
     pub controls: Vec<Control>,
 }
 
@@ -56,7 +78,16 @@ impl Row {
     pub fn new(label: &str) -> Self {
         Self {
             label: label.to_owned(),
+            lead: None,
             controls: Vec::new(),
+        }
+    }
+
+    /// A row that starts with `lead` where its label would be.
+    pub fn led_by(lead: Control) -> Self {
+        Self {
+            lead: Some(lead),
+            ..Self::new("")
         }
     }
 
@@ -109,14 +140,43 @@ pub enum Control {
     Color { action: String, hex: String },
     /// 0 to 100; `act` is handed each value as it is dragged.
     Slider { action: String, value: f64 },
-    /// Skins grouped by collection, with the active tile ringed. A press returns a
-    /// skin's id, or `MAKE_SKIN` for the button labelled `add`.
+    /// Every theme as a tile under a search field and a row of collections, the one in use
+    /// ringed. A press hands `action` a tile's id; an arrow key hands `try_action` the next
+    /// tile's, which is put on without counting as one the person used, and Escape hands it
+    /// nothing, which puts back what was on. The button named `SkinWords::add` asks the shell
+    /// for a picture (`MAKE_SKIN`).
     Skins {
         action: String,
+        try_action: String,
         tiles: Vec<SkinTile>,
         selected: Option<usize>,
-        add: String,
+        /// What the person made or put on, newest first: indices of `tiles`.
+        yours: Vec<usize>,
+        words: SkinWords,
     },
+    /// The theme in use: its tile, small, beside its name and its collection.
+    InUse { tile: SkinTile },
+    /// A button; `act` is handed `value`.
+    Button {
+        action: String,
+        value: String,
+        title: String,
+        glyph: Option<crate::glyph::Glyph>,
+    },
+}
+
+/// What the themes' tiles say around them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SkinWords {
+    /// In the empty search field; `{count}` is how many themes there are.
+    pub search: String,
+    /// The collection of what the person made or used, and the one of every theme.
+    pub yours: String,
+    pub all: String,
+    /// The button that makes a theme of a picture.
+    pub add: String,
+    /// Where the tiles would be when no theme matches; `{query}` is what was typed.
+    pub nothing: String,
 }
 
 /// The shell asks for a picture and hands it to `app_ffi::nr_skin_from_picture`.
@@ -130,6 +190,8 @@ pub struct SkinTile {
     pub collection: &'static str,
     pub id: String,
     pub name: String,
+    /// Words a search finds the tile by besides its name and collection.
+    pub keywords: String,
     pub background: String,
     pub foreground: String,
     pub accent: String,
@@ -186,7 +248,9 @@ impl Control {
             | Self::Theme { action, .. }
             | Self::Color { action, .. }
             | Self::Slider { action, .. }
-            | Self::Skins { action, .. } => action,
+            | Self::Skins { action, .. }
+            | Self::Button { action, .. } => action,
+            Self::InUse { .. } => "",
         }
     }
 }
@@ -208,15 +272,18 @@ impl Page {
         self.section().rows.push(row);
     }
 
-    /// Every control on the page, the headings' too: each section's heading control, then its
-    /// rows' controls.
+    /// Every control on the page, the headings' too: the one that leads back, the title's,
+    /// then each section's heading control and its rows' controls, a row's lead first.
     pub fn controls(&self) -> impl Iterator<Item = &Control> {
-        self.sections.iter().flat_map(|section| {
-            section
-                .action
-                .iter()
-                .chain(section.rows.iter().flat_map(|row| row.controls.iter()))
-        })
+        let sections = self.sections.iter().flat_map(|section| {
+            section.action.iter().chain(
+                section
+                    .rows
+                    .iter()
+                    .flat_map(|row| row.lead.iter().chain(row.controls.iter())),
+            )
+        });
+        self.back.iter().chain(self.action.iter()).chain(sections)
     }
 
     /// The control whose action is `action`.
@@ -265,5 +332,26 @@ mod tests {
         assert_eq!(page.sections[0].rows[0].label, "Contrast");
         assert_eq!(page.control("contrast"), Some(&contrast));
         assert_eq!(page.control("missing"), None);
+    }
+
+    #[test]
+    fn a_page_lists_its_controls_in_the_order_they_are_laid_out() {
+        let button = |action: &str| Control::Button {
+            action: action.to_owned(),
+            value: String::new(),
+            title: String::new(),
+            glyph: None,
+        };
+        let mut page = Page::titled("Kingdom");
+        page.back = Some(button("back"));
+        page.action = Some(button("title"));
+        let mut section = Section::open();
+        section.action = Some(button("heading"));
+        section
+            .rows
+            .push(Row::led_by(button("lead")).with(button("row")));
+        page.sections.push(section);
+        let order: Vec<&str> = page.controls().map(Control::action).collect();
+        assert_eq!(order, ["back", "title", "heading", "lead", "row"]);
     }
 }

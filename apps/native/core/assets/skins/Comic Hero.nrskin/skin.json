@@ -1,5 +1,6 @@
 {
   "name": "Comic Hero",
+  "keywords": "caped hero watching city character comic superhero vigilante cape action red",
   "strength": 90,
   "frames": {
     "titleBar": "frames/ink.svg",

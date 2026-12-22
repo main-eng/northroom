@@ -14,7 +14,7 @@ use kit::controls::button::{Button, Look, Words};
 use kit::controls::input::{Field, Placeholder};
 use kit::controls::picker::{Picker, Swatch};
 use kit::controls::select::{Choice, Select, Swatch as Dot};
-use kit::controls::skins::Skins;
+use kit::controls::skins::{InUse, Place, Skins, Themes};
 use kit::controls::slider::Slider;
 use kit::controls::theme_choice::ThemeChoice;
 use kit::controls::{Drawn, Frame};
@@ -27,7 +27,7 @@ use kit::theme::{self, Token, color};
 use northroom_core::app_ffi::{settings_page, settings_window};
 use northroom_core::dialog::layout::Size;
 use northroom_core::settings::page::Control;
-use northroom_core::settings::page::layout::{PageLayout, row_width};
+use northroom_core::settings::page::layout::{PageLayout, page_width};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -187,7 +187,12 @@ fn save_window_picture(window: &mut Window, cx: &mut App, path: &Path) {
 // MARK: The core's descriptions
 
 /// A settings control as a kit view (none for words), with the size it takes.
-fn build(control: &Control, room: f32, cx: &mut Context<Stage>) -> ((f32, f32), Option<AnyView>) {
+fn build(
+    control: &Control,
+    room: f32,
+    window: &mut Window,
+    cx: &mut Context<Stage>,
+) -> ((f32, f32), Option<AnyView>) {
     {
         match control {
             Control::Words { text } => (
@@ -240,12 +245,34 @@ fn build(control: &Control, room: f32, cx: &mut Context<Stage>) -> ((f32, f32), 
             Control::Skins {
                 tiles,
                 selected,
-                add,
+                yours,
+                words,
                 ..
             } => {
-                let mut skins = Skins::new(tiles.clone(), *selected, add.clone());
-                let size = skins.fit(room);
-                (size, Some(cx.new(|_| skins).into()))
+                let themes = Themes {
+                    tiles: tiles.clone(),
+                    selected: *selected,
+                    yours: yours.clone(),
+                    words: words.clone(),
+                };
+                let skins = cx.new(|cx| Skins::new(themes, window, cx));
+                let (width, height) = skins.update(cx, |skins, _| skins.fit(room));
+                ((width as f32, height as f32), Some(skins.into()))
+            }
+            Control::InUse { tile } => {
+                let shown = InUse::new(tile.clone());
+                let size = shown.size();
+                (size, Some(cx.new(|_| shown).into()))
+            }
+            Control::Button { title, glyph, .. } => {
+                let words = Words::Title {
+                    title: title.clone(),
+                    icon: *glyph,
+                    inset: 10.0,
+                };
+                let button = Button::new(Look::Outline, words);
+                let size = button.size();
+                (size, Some(cx.new(|_| button).into()))
             }
         }
     }
@@ -290,23 +317,28 @@ impl Stage {
             "form-states" => Self::states(window, cx),
             "form-settings-picker" => Self::picker(false, window, cx),
             "form-settings-picker-rgb" => Self::picker(true, window, cx),
-            _ => Self::settings(cx),
+            _ => Self::settings(window, cx),
         }
     }
 
     /// The settings page as the core lays it out, with kit controls.
-    fn settings(cx: &mut Context<Self>) -> Self {
+    fn settings(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut stage = Self::new();
-        stage.settings_page(false, cx);
+        stage.settings_page(false, window, cx);
         stage
     }
 
-    /// Lays out the settings page, adds its controls, and returns them with their frames.
+    /// Lays out the settings page, adds its controls, and returns them with their frames:
+    /// the themes, or with `show_accent` the colours behind Customize.
     fn settings_page(
         &mut self,
         show_accent: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(Control, Bounds<Pixels>, Option<AnyView>)> {
+        let view = c(if show_accent { "customize" } else { "themes" });
+        // SAFETY: NUL-terminated strings.
+        unsafe { nr_settings_act(c("appearance.view").as_ptr(), view.as_ptr()) };
         let page = settings_page();
         let content = nr_window_layout(
             f64::from(WINDOW.0),
@@ -317,12 +349,12 @@ impl Stage {
             true,
         )
         .content;
-        let room = row_width(content.width) as f32;
+        let room = page_width(content.width) as f32;
         let controls: Vec<Control> = page.controls().cloned().collect();
         // Each control as a kit view, with the size it takes.
         let mut built: Vec<(Control, (f32, f32), Option<AnyView>)> = Vec::new();
         for control in controls {
-            let (size, view) = build(&control, room, cx);
+            let (size, view) = build(&control, room, window, cx);
             built.push((control, size, view));
         }
         let sizes: Vec<Size> = built
@@ -452,7 +484,15 @@ impl Stage {
         } else if let Ok(control) = view.clone().downcast::<Swatch>() {
             control.update(cx, |swatch, cx| swatch.place(at, cx));
         } else if let Ok(control) = view.clone().downcast::<Skins>() {
-            control.update(cx, |skins, cx| skins.place(at, cx));
+            let place = Place {
+                left: f32::from(at.origin.x),
+                top: f32::from(at.origin.y),
+                column: frame(0.0, 0.0, WINDOW.0, WINDOW.1),
+                scrolled: 0.0,
+            };
+            control.update(cx, |skins, cx| skins.place(place, cx));
+        } else if let Ok(control) = view.clone().downcast::<InUse>() {
+            control.update(cx, |shown, cx| shown.place(at, cx));
         } else if let Ok(control) = view.clone().downcast::<Slider>() {
             control.update(cx, |slider, cx| slider.place(at, cx));
         }
@@ -462,7 +502,7 @@ impl Stage {
     /// showing channel fields when `channels`.
     fn picker(channels: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut stage = Self::new();
-        let controls = stage.settings_page(true, cx);
+        let controls = stage.settings_page(true, window, cx);
         let (hex, swatch) = controls
             .iter()
             .find_map(|(control, _, view)| match control {

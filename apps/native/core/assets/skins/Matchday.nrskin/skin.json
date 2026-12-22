@@ -1,5 +1,6 @@
 {
   "name": "Matchday",
+  "keywords": "soccer ball stadium football pitch green",
   "strength": 90,
   "frames": {
     "titleBar": "frames/trim.svg",

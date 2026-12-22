@@ -6,17 +6,23 @@
 //! A colour swatch opens kit's picker beside it. The page follows the colour while picking and
 //! rebuilds once the picker closes. The page column scrolls on `kit::lists::scroll`, and the
 //! controls are placed again as it moves.
+//!
+//! The themes' tiles (`kit::controls::skins`) are as tall as their rows, however many, so the
+//! page's length and how far it has scrolled are kept at full precision. Their view outlives
+//! the page's other controls: it keeps what is typed, the collection shown and the keys while
+//! themes are tried on, and while the page shows the settings behind Customize.
 
 use super::{Ask, Screen, on_bubble};
 use crate::script::probe::Probe;
 use gpui::{
-    AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, Hitbox, HitboxBehavior,
-    IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window,
-    canvas, div,
+    AnyView, App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Hitbox,
+    HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, Styled,
+    Subscription, Window, canvas, div,
 };
+use kit::controls::button::{Button, Look, Pressed, Words};
 use kit::controls::picker::{self, ColourChanged, OpenPicker, Popover, Swatch};
 use kit::controls::select::{self, Choice, Opened, Select, Swatch as Dot};
-use kit::controls::skins::{self, Skins};
+use kit::controls::skins::{self, InUse, Skins};
 use kit::controls::slider::{self, Moved, Slider};
 use kit::controls::theme_choice::{Picked, ThemeChoice};
 use kit::controls::{Drawn, Frame};
@@ -44,6 +50,8 @@ enum View {
     Swatch(Entity<Swatch>),
     Slider(Entity<Slider>),
     Skins(Entity<Skins>),
+    InUse(Entity<InUse>),
+    Button(Entity<Button>),
 }
 
 impl View {
@@ -55,26 +63,38 @@ impl View {
             Self::Swatch(view) => view.clone().into(),
             Self::Slider(view) => view.clone().into(),
             Self::Skins(view) => view.clone().into(),
+            Self::InUse(view) => view.clone().into(),
+            Self::Button(view) => view.clone().into(),
         })
     }
 
-    /// Puts the control at `at` in the window.
+    /// Puts the control at `at` in the window. The themes' tiles are placed by where the
+    /// page put them and how far it has scrolled (`Settings::place_controls`).
     fn place(&self, at: Bounds<Pixels>, cx: &mut App) {
         match self {
-            Self::Words(_) => {}
+            Self::Words(_) | Self::Skins(_) => {}
             Self::Select(view) => view.update(cx, |select, cx| select.place(at, cx)),
             Self::Theme(view) => view.update(cx, |choice, cx| choice.place(at, cx)),
             Self::Swatch(view) => view.update(cx, |swatch, cx| swatch.place(at, cx)),
             Self::Slider(view) => view.update(cx, |slider, cx| slider.place(at, cx)),
-            Self::Skins(view) => view.update(cx, |skins, cx| skins.place(at, cx)),
+            Self::InUse(view) => view.update(cx, |shown, cx| shown.place(at, cx)),
+            Self::Button(view) => view.update(cx, |button, cx| button.place(at, cx)),
         }
+    }
+}
+
+/// A control's size as its view measures it.
+fn sized((width, height): (f32, f32)) -> Size {
+    Size {
+        width: f64::from(width),
+        height: f64::from(height),
     }
 }
 
 struct Built {
     view: View,
     /// The control's size, which the core lays the page out from.
-    size: (f32, f32),
+    size: Size,
     /// Where the core put it in the window, with the page scrolled to the top.
     laid: Bounds<Pixels>,
     /// Where it is now, at the current scroll offset.
@@ -93,10 +113,14 @@ pub struct Settings {
     /// The column the page scrolls in, in the window.
     column: Bounds<Pixels>,
     /// The height of the column's scrolling content.
-    document: f32,
+    document: f64,
     scroller: Scroller,
     /// The scroll offset when the controls were last placed.
-    placed_offset: f32,
+    placed_offset: f64,
+    /// The themes' tiles, kept while the page shows something else.
+    skins: Option<Entity<Skins>>,
+    /// How far the themes had scrolled when the page last left them.
+    themes_scrolled: f64,
     /// The open colour picker.
     picker: Option<Entity<Popover>>,
     picker_events: Vec<Subscription>,
@@ -114,6 +138,8 @@ impl Settings {
             document: 0.0,
             scroller: Scroller::default(),
             placed_offset: 0.0,
+            skins: None,
+            themes_scrolled: 0.0,
             picker: None,
             picker_events: Vec::new(),
             events: Vec::new(),
@@ -176,30 +202,66 @@ impl Settings {
         .detach();
     }
 
-    /// Does what a press on the skins' tiles asks: puts a skin on, makes one of a picture, or
-    /// shares one.
+    /// Does what the themes' tiles ask: keeps a theme (`keep`) or tries one on (`try_on`),
+    /// goes back to what was on, makes a theme of a picture, shares one, or follows the tiles
+    /// as they change height or ask to be seen.
     fn skins_picked(
         &mut self,
         picked: &skins::Picked,
-        ids: &[String],
-        action: &str,
+        (keep, try_on): (&str, &str),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match picked {
-            skins::Picked::Skin(index) => {
-                if let Some(id) = ids.get(*index) {
-                    self.act(action, id, true, window, cx);
-                }
-            }
+            skins::Picked::Skin(id) => self.act(keep, id, true, window, cx),
+            skins::Picked::Try(id) => self.act(try_on, id, true, window, cx),
+            skins::Picked::Back => self.act(try_on, "", true, window, cx),
             skins::Picked::FromPicture => self.skin_from_picture(window, cx),
             skins::Picked::Resized => self.lay_out(cx),
-            skins::Picked::Share(index, at) => {
-                if let Some(id) = ids.get(*index) {
-                    share_skin(id, *at, window);
-                }
-            }
+            skins::Picked::Share(id, at) => share_skin(id, *at, window),
+            skins::Picked::Reveal(from, to) => self.reveal_tiles(*from, *to, cx),
         }
+    }
+
+    /// The themes' tiles as the page has them now, if it shows them.
+    fn tiles(&self) -> Option<&Built> {
+        self.built
+            .iter()
+            .find(|built| matches!(built.view, View::Skins(_)))
+    }
+
+    /// Scrolls just far enough to show the tiles from `from` below their top to `to`.
+    fn reveal_tiles(&mut self, from: f64, to: f64, cx: &mut Context<Self>) {
+        let Some(top) = self.tiles().map(|built| built.laid.origin.y) else {
+            return;
+        };
+        let top = f64::from(f32::from(top - self.column.origin.y));
+        self.scroller.reveal_long(top + from, top + to);
+        self.place_controls(cx);
+    }
+
+    /// Gives the keys to the themes' search field, when the page shows the themes.
+    fn focus_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(keys) = self.keys(cx) {
+            window.focus(&keys, cx);
+        }
+    }
+
+    /// The themes' tiles for the page as it is now: the view the screen keeps, told what
+    /// the core now says, or a new one the first time.
+    fn themes(
+        &mut self,
+        tiles: skins::Themes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Skins> {
+        if let Some(kept) = &self.skins {
+            kept.update(cx, |skins, cx| skins.set(tiles, cx));
+            return kept.clone();
+        }
+        let made = cx.new(|cx| Skins::new(tiles, window, cx));
+        self.skins = Some(made.clone());
+        made
     }
 
     /// Builds the view for `control`, wired to the core, and returns its size.
@@ -302,21 +364,56 @@ impl Settings {
             }
             Control::Skins {
                 action,
+                try_action,
                 tiles,
                 selected,
-                add,
+                yours,
+                words,
             } => {
-                let ids: Vec<String> = tiles.iter().map(|tile| tile.id.clone()).collect();
-                let skins = Skins::new(tiles, selected, add);
-                let skins = cx.new(|_| skins);
+                let themes = skins::Themes {
+                    tiles,
+                    selected,
+                    yours,
+                    words,
+                };
+                let skins = self.themes(themes, window, cx);
                 self.events.push(cx.subscribe_in(
                     &skins,
                     window,
                     move |settings, _, picked: &skins::Picked, window, cx| {
-                        settings.skins_picked(picked, &ids, &action, window, cx)
+                        settings.skins_picked(picked, (&action, &try_action), window, cx)
                     },
                 ));
                 (View::Skins(skins), (0., 0.))
+            }
+            Control::InUse { tile } => {
+                let shown = InUse::new(tile);
+                let size = shown.size();
+                (View::InUse(cx.new(|_| shown)), size)
+            }
+            Control::Button {
+                action,
+                value,
+                title,
+                glyph,
+            } => {
+                let words = Words::Title {
+                    title,
+                    icon: glyph,
+                    inset: 10.0,
+                };
+                let button = Button::new(Look::Outline, words);
+                let size = button.size();
+                let button = cx.new(|_| button);
+                self.events.push(cx.subscribe_in(
+                    &button,
+                    window,
+                    move |settings, _, _: &Pressed, window, cx| {
+                        settings.act(&action, &value, true, window, cx);
+                        settings.focus_themes(window, cx);
+                    },
+                ));
+                (View::Button(button), size)
             }
         }
     }
@@ -324,20 +421,14 @@ impl Settings {
     /// Lays the page out from its controls' sizes and places them.
     fn lay_out(&mut self, cx: &mut Context<Self>) {
         let room =
-            northroom_core::settings::page::layout::row_width(f64::from(self.frame.size.width));
+            northroom_core::settings::page::layout::page_width(f64::from(self.frame.size.width));
         for built in &mut self.built {
             if let View::Skins(view) = &built.view {
-                built.size = view.update(cx, |skins, _| skins.fit(room as f32));
+                let (width, height) = view.update(cx, |skins, _| skins.fit(room as f32));
+                built.size = Size { width, height };
             }
         }
-        let sizes: Vec<Size> = self
-            .built
-            .iter()
-            .map(|built| Size {
-                width: f64::from(built.size.0),
-                height: f64::from(built.size.1),
-            })
-            .collect();
+        let sizes: Vec<Size> = self.built.iter().map(|built| built.size).collect();
         let content = self.frame;
         let laid = settings_window(
             &self.page,
@@ -347,9 +438,9 @@ impl Settings {
         );
         let (x0, y0) = (f32::from(content.origin.x), f32::from(content.origin.y));
         self.column = offset(laid.column.bounds(), x0, y0);
-        self.document = laid.document.height as f32;
+        self.document = laid.document.height;
         self.scroller
-            .set_extent(f32::from(self.column.size.height), self.document);
+            .set_long_extent(f64::from(f32::from(self.column.size.height)), self.document);
         let pane = self.pane(&laid, 0.0);
         let (px0, py0) = (f32::from(pane.origin.x), f32::from(pane.origin.y));
         for (built, placed) in self.built.iter_mut().zip(&laid.page.controls) {
@@ -362,22 +453,33 @@ impl Settings {
 
     /// Puts each control where the core laid it, shifted up by the scroll offset.
     fn place_controls(&mut self, cx: &mut Context<Self>) {
-        let scrolled = self.scroller.offset();
+        let scrolled = self.scroller.long_offset();
         self.placed_offset = scrolled;
+        let column = self.column;
         for built in &mut self.built {
-            built.at = offset(built.laid, 0.0, -scrolled);
+            built.at = offset(built.laid, 0.0, -scrolled as f32);
             built.view.place(built.at, cx);
+            if let View::Skins(view) = &built.view {
+                let place = skins::Place {
+                    left: f32::from(built.laid.origin.x),
+                    top: f32::from(built.laid.origin.y),
+                    column,
+                    scrolled,
+                };
+                view.update(cx, |skins, cx| skins.place(place, cx));
+            }
         }
         cx.notify();
     }
 
     /// The page pane in the window per `laid`, scrolled down by `scrolled`.
-    fn pane(&self, laid: &Laid, scrolled: f32) -> Bounds<Pixels> {
+    fn pane(&self, laid: &Laid, scrolled: f64) -> Bounds<Pixels> {
         let document = laid.document.bounds();
+        let top = f64::from(f32::from(self.column.origin.y + document.origin.y)) - scrolled;
         offset(
             laid.page_frame.bounds(),
             f32::from(self.column.origin.x) + f32::from(document.origin.x),
-            f32::from(self.column.origin.y) + f32::from(document.origin.y) - scrolled,
+            top as f32,
         )
     }
 
@@ -531,26 +633,40 @@ impl Screen for Settings {
         let controls: Vec<Control> = page.controls().cloned().collect();
         self.page = page;
         self.events.clear();
-        let previous = std::mem::take(&mut self.built)
-            .into_iter()
-            .find_map(|built| match built.view {
-                View::Skins(view) => Some(view),
-                _ => None,
-            });
+        let first = self.built.is_empty();
+        let had_themes = self.tiles().is_some();
+        let scrolled = self.scroller.long_offset();
+        self.built.clear();
         for control in controls {
             let (view, size) = self.build(control, window, cx);
-            if let (View::Skins(next), Some(old)) = (&view, &previous) {
-                next.update(cx, |skins, cx| skins.resume(old.read(cx)));
-            }
             self.built.push(Built {
                 view,
-                size,
+                size: sized(size),
                 laid: Bounds::default(),
                 at: Bounds::default(),
                 page_line: false,
             });
         }
         self.lay_out(cx);
+        // The themes and the settings behind Customize each open where they were left: the
+        // settings at their top, the themes as far down as the person had scrolled.
+        let has_themes = self.tiles().is_some();
+        if had_themes != has_themes {
+            if had_themes {
+                self.themes_scrolled = scrolled;
+            }
+            let to = if has_themes {
+                self.themes_scrolled
+            } else {
+                0.0
+            };
+            self.scroller.scroll_to_long(to);
+            self.place_controls(cx);
+        }
+        // Settings just opened: what is typed finds a theme, without a press on the field.
+        if first {
+            self.focus_themes(window, cx);
+        }
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
@@ -558,6 +674,15 @@ impl Screen for Settings {
             self.frame = frame;
             self.lay_out(cx);
         }
+    }
+
+    /// The themes' search field, while the page shows the themes: what is typed finds a
+    /// theme, and the arrow keys try the tiles on.
+    fn keys(&self, cx: &App) -> Option<FocusHandle> {
+        let View::Skins(skins) = &self.tiles()?.view else {
+            return None;
+        };
+        Some(skins.read(cx).keys(cx))
     }
 
     fn probe(&self, probe: &mut Probe, _: &Window, _: &App) {
@@ -570,7 +695,7 @@ impl Screen for Settings {
             (
                 self.scroller.offset(),
                 f32::from(self.column.size.height),
-                self.document,
+                self.document as f32,
             )
         })
     }
@@ -579,7 +704,7 @@ impl Screen for Settings {
 impl Render for Settings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The page scrolled since the controls were placed.
-        if self.scroller.offset() != self.placed_offset {
+        if self.scroller.long_offset() != self.placed_offset {
             self.place_controls(cx);
         }
         let settings = cx.entity();
