@@ -347,6 +347,13 @@ impl Skin {
             .any(|mode| self.picture(mode).is_some())
     }
 
+    pub fn has_gif(&self) -> bool {
+        [Mode::Light, Mode::Dark]
+            .into_iter()
+            .filter_map(|mode| self.picture(mode))
+            .any(|path| is_gif(&path))
+    }
+
     /// The material laid on `surface` in `mode`.
     pub fn material(&self, mode: Mode, surface: Surface) -> Option<PathBuf> {
         self.drawn(mode, |drawn| surface.of(&drawn.materials))
@@ -679,6 +686,16 @@ pub fn shown_material(surface: Surface) -> Option<PathBuf> {
 /// Says which picture the skin in use has, if any.
 fn show_picture(path: Option<PathBuf>) {
     *SHOWN.relock() = path;
+}
+
+pub fn is_gif(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+}
+
+/// An animation keeps the compressed file in memory so it can rewind without reopening it.
+pub fn gif_bytes(path: &Path) -> Option<Vec<u8>> {
+    file_at_most(path, 32 * 1024 * 1024)
 }
 
 /// The picture of the skin in use.

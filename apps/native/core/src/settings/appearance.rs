@@ -317,6 +317,25 @@ impl ThemeChoice {
     }
 }
 
+/// A person's border preference survives a switch to another skin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(C)]
+pub enum Border {
+    #[default]
+    Theme,
+    Wave,
+    Flow,
+    Off,
+}
+
+const BORDERS: [(Border, &str, Key); 4] = [
+    (Border::Theme, "theme", key::APPEARANCE_BORDER_THEME),
+    (Border::Wave, "wave", key::APPEARANCE_BORDER_WAVE),
+    (Border::Flow, "flow", key::APPEARANCE_BORDER_FLOW),
+    (Border::Off, "off", key::APPEARANCE_SOUNDS_OFF),
+];
+
 /// The settings file's `appearance` section. Missing fields take their defaults, so a person
 /// or agent only writes what they change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -343,6 +362,12 @@ pub struct Settings {
     /// (`skin::Sounds`): on until the person turns them off.
     #[serde(default = "sounds_on", skip_serializing_if = "is_on")]
     pub sounds: bool,
+    #[serde(skip_serializing_if = "Border::is_theme")]
+    pub border: Border,
+    #[serde(rename = "edgeLight", skip_serializing_if = "is_off")]
+    pub edge_light: bool,
+    #[serde(rename = "playGif", skip_serializing_if = "is_on")]
+    pub play_gif: bool,
     /// The skin was chosen before its picture was read, so its colours follow the reading.
     #[serde(skip)]
     awaiting_picture: bool,
@@ -378,6 +403,9 @@ impl Default for Settings {
             rotate: Rotate::Off,
             rotated: None,
             sounds: true,
+            border: Border::Theme,
+            edge_light: false,
+            play_gif: true,
             awaiting_picture: false,
             showing_dark: false,
             path: None,
@@ -601,17 +629,48 @@ pub const PICTURE_ACTION: &str = "appearance.picture";
 /// The style of the person's own skin (`skin::Described::style`): a shipped skin's id, or empty
 /// for none.
 pub const STYLE_ACTION: &str = "appearance.style";
-/// Whether a skin's sounds play: `SOUNDS_ON` or `SOUNDS_OFF`.
+/// Whether a skin's sounds play: `SWITCH_ON` or `SWITCH_OFF`.
 pub const SOUNDS_ACTION: &str = "appearance.sounds";
-const SOUNDS_ON: &str = "on";
-const SOUNDS_OFF: &str = "off";
+const BORDER_ACTION: &str = "appearance.border";
+const LIGHT_ACTION: &str = "appearance.edgeLight";
+const GIF_ACTION: &str = "appearance.playGif";
+const SWITCH_ON: &str = "on";
+const SWITCH_OFF: &str = "off";
 
 fn sounds_on() -> bool {
     true
 }
 
-fn is_on(sounds: &bool) -> bool {
-    *sounds
+fn is_on(value: &bool) -> bool {
+    *value
+}
+
+fn is_off(value: &bool) -> bool {
+    !value
+}
+
+impl Border {
+    fn is_theme(&self) -> bool {
+        *self == Self::Theme
+    }
+
+    fn control(self, language: &str) -> Control {
+        let mut selected = "theme";
+        let choices = BORDERS
+            .into_iter()
+            .map(|(kind, id, name)| {
+                if kind == self {
+                    selected = id;
+                }
+                crate::settings::page::Choice {
+                    id: id.to_owned(),
+                    name: strings::text(language, name).to_owned(),
+                    swatch: None,
+                }
+            })
+            .collect();
+        Control::select(BORDER_ACTION, true, choices, selected, PRESET_SELECT_WIDTH)
+    }
 }
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
@@ -679,10 +738,15 @@ impl Settings {
                 Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(chosen, language)),
             );
         }
+        self.add_effects(&mut theme, selected, language);
         if selected.is_some_and(Skin::has_sounds) {
             theme
                 .rows
-                .push(Row::new(say(key::APPEARANCE_SOUNDS)).with(self.sounds_control(language)));
+                .push(Row::new(say(key::APPEARANCE_SOUNDS)).with(Self::switch(
+                    language,
+                    SOUNDS_ACTION,
+                    self.sounds,
+                )));
         }
         let words = match skin::fonts::standing(selected) {
             skin::fonts::Standing::InUse => None,
@@ -811,7 +875,10 @@ impl Settings {
             themes::VIEW_ACTION => self.show_view(value),
             rotation::ACTION => self.choose_rotation(value),
             PICTURE_ACTION => self.show_picture(value),
-            SOUNDS_ACTION => self.let_sounds_play(value),
+            SOUNDS_ACTION => Self::toggle(&mut self.sounds, value),
+            LIGHT_ACTION => Self::toggle(&mut self.edge_light, value),
+            GIF_ACTION => Self::toggle(&mut self.play_gif, value),
+            BORDER_ACTION => self.set_border(value),
             STYLE_ACTION => self.style_own_skin(value),
             _ => self.set_theme_field(action, value),
         }
@@ -876,35 +943,63 @@ impl Settings {
         )
     }
 
-    /// The Sounds row's choice: on or off.
-    fn sounds_control(&self, language: &str) -> Control {
+    fn add_effects(&self, section: &mut Section, chosen: Option<&Skin>, language: &str) {
+        let say = |name| strings::text(language, name);
+        if chosen.is_some_and(Skin::has_gif) {
+            section
+                .rows
+                .push(Row::new(say(key::APPEARANCE_GIF)).with(Self::switch(
+                    language,
+                    GIF_ACTION,
+                    self.play_gif,
+                )));
+        }
+        section
+            .rows
+            .push(Row::new(say(key::APPEARANCE_BORDER)).with(self.border.control(language)));
+        if self.border != Border::Off {
+            section.rows.push(
+                Row::new(say(key::APPEARANCE_BORDER_LIGHT)).with(Self::switch(
+                    language,
+                    LIGHT_ACTION,
+                    self.edge_light,
+                )),
+            );
+        }
+    }
+
+    fn set_border(&mut self, value: &str) -> bool {
+        let Some((kind, _, _)) = BORDERS.into_iter().find(|(_, id, _)| *id == value) else {
+            return false;
+        };
+        std::mem::replace(&mut self.border, kind) != kind
+    }
+
+    fn switch(language: &str, action: &str, on: bool) -> Control {
         let choice = |id: &str, key: Key| crate::settings::page::Choice {
             id: id.to_owned(),
             name: strings::text(language, key).to_owned(),
             swatch: None,
         };
         Control::select(
-            SOUNDS_ACTION,
+            action,
             true,
             vec![
-                choice(SOUNDS_ON, key::APPEARANCE_SOUNDS_ON),
-                choice(SOUNDS_OFF, key::APPEARANCE_SOUNDS_OFF),
+                choice(SWITCH_ON, key::APPEARANCE_SOUNDS_ON),
+                choice(SWITCH_OFF, key::APPEARANCE_SOUNDS_OFF),
             ],
-            if self.sounds { SOUNDS_ON } else { SOUNDS_OFF },
+            if on { SWITCH_ON } else { SWITCH_OFF },
             PRESET_SELECT_WIDTH,
         )
     }
 
-    /// Lets a skin's sounds play, or not, as `value` (`SOUNDS_ON`, `SOUNDS_OFF`) says.
-    fn let_sounds_play(&mut self, value: &str) -> bool {
+    fn toggle(setting: &mut bool, value: &str) -> bool {
         let plays = match value {
-            SOUNDS_ON => true,
-            SOUNDS_OFF => false,
+            SWITCH_ON => true,
+            SWITCH_OFF => false,
             _ => return false,
         };
-        let changed = self.sounds != plays;
-        self.sounds = plays;
-        changed
+        std::mem::replace(setting, plays) != plays
     }
 
     /// The sound the skin in use plays at `moment`, when the person lets sounds play.
@@ -1490,8 +1585,8 @@ mod tests {
             Some(skin.join("horn.wav"))
         );
         assert_eq!(settings.sound(skin::Moment::Finished), None);
-        assert!(settings.act(SOUNDS_ACTION, SOUNDS_OFF));
-        assert!(!settings.act(SOUNDS_ACTION, SOUNDS_OFF), "already off");
+        assert!(settings.act(SOUNDS_ACTION, SWITCH_OFF));
+        assert!(!settings.act(SOUNDS_ACTION, SWITCH_OFF), "already off");
         assert!(!settings.act(SOUNDS_ACTION, "loud"));
         assert_eq!(settings.sound(skin::Moment::NeedsYou), None);
         // Kept in the file only once turned off, and read back so.
@@ -1888,6 +1983,32 @@ mod tests {
         assert!(settings.act(SKIN_ACTION, "Ink.nrskin"));
         assert_eq!(settings.dark.accent_color, "#5E81AC");
         assert_eq!(settings.dark.cta_color, "#EBCB8B");
+    }
+
+    #[test]
+    fn picture_motion_and_borders_are_independent_and_persist_across_skins() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut s = with_skins(
+            folder.path(),
+            &[("Lake.nrskin", r#"{ "dark":{"picture":"stars.GIF"} }"#)],
+        );
+        assert_eq!(s.border, Border::Theme);
+        assert!(s.play_gif && !s.edge_light);
+        assert!(s.choose_skin("Lake.nrskin"));
+        let has = |s: &Settings, id: &str| customized(s, Mode::Light).0.control(id).is_some();
+        assert!(has(&s, GIF_ACTION));
+        assert!(!s.act(BORDER_ACTION, "unknown"));
+        assert!(s.act(GIF_ACTION, "off"));
+        assert!(s.act(LIGHT_ACTION, "on"));
+        assert!(s.act(BORDER_ACTION, "off"));
+        assert!(!has(&s, LIGHT_ACTION));
+        assert!(s.act(BORDER_ACTION, "flow"));
+        assert!(s.choose_skin("nord"));
+        assert!(!has(&s, GIF_ACTION));
+        let saved = serde_json::to_value(&s).expect("json");
+        let read: Settings = serde_json::from_value(saved).expect("settings");
+        assert!(!read.play_gif && read.edge_light);
+        assert_eq!(read.border, Border::Flow);
     }
 
     #[test]

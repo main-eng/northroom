@@ -21,6 +21,13 @@ pub fn now() -> f64 {
     STARTED.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
+/// A scripted window acts as key without taking focus from the person using the computer.
+/// Both scripted and foreground windows respect Reduce Motion and a held animation clock.
+pub(crate) fn theme_moves(window: &Window) -> bool {
+    (window.is_window_active() || crate::nr::nr_script_run().scripted)
+        && crate::nr::nr_motion_spins(crate::platform::reduce_motion())
+}
+
 /// A core motion value: a duration or delay in ms, or the slide in pt.
 pub fn number(which: NrMotion) -> f64 {
     nr_motion_number(which)

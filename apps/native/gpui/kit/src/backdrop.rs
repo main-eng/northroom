@@ -10,6 +10,8 @@
 //! come out a touch less vivid there, which its palette, a starting point, can bear. A scene in
 //! vectors (an SVG, `skin::art::scene_svg`) is drawn with resvg at the size it shows.
 
+mod gif;
+
 use crate::core::{c, text};
 use crate::nr::{nr_skin_picture, nr_skin_picture_read};
 use crate::platform::Pixels as Read;
@@ -49,6 +51,9 @@ struct State {
     asked: u32,
     /// It, as it shows, once read.
     image: Option<Arc<RenderImage>>,
+    /// Only open areas animate. The first frame remains the ground measured under text.
+    player: Option<gif::Player>,
+    opened: bool,
     /// Where the window's ground drew it this frame, for `open` to draw it in the same place.
     area: Option<Bounds<Pixels>>,
     /// What a reader finished, for the UI thread to hand to the core.
@@ -76,9 +81,51 @@ pub fn picture(window: &mut Window, area: Bounds<Pixels>) -> Option<Arc<RenderIm
         hand_over(arrived);
     }
     state(|state| {
+        if state.player.is_some() {
+            state.advance(window);
+        } else {
+            state.opened = false;
+        }
         state.area = state.image.is_some().then_some(area);
         state.image.clone()
     })
+}
+
+impl State {
+    fn stop(&mut self) {
+        if let Some(player) = self.player.take() {
+            self.retired.extend(player.image());
+        }
+    }
+
+    fn advance(&mut self, window: &Window) {
+        let visible = std::mem::take(&mut self.opened);
+        if !visible || !self.motion_allowed(window) {
+            self.stop();
+        } else if let Some(player) = &mut self.player {
+            self.retired.extend(player.advance());
+        }
+    }
+
+    fn motion_allowed(&self, window: &Window) -> bool {
+        northroom_core::skin::is_gif(std::path::Path::new(&self.path))
+            && crate::nr::nr_skin_effects().play_gif
+            && crate::motion::theme_moves(window)
+    }
+
+    fn scene(&mut self, window: &Window) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
+        let area = self.area?;
+        if !self.opened && self.player.is_none() && self.motion_allowed(window) {
+            self.player = Some(gif::Player::start(self.path.clone()));
+        }
+        self.opened = true;
+        let image = self
+            .player
+            .as_ref()
+            .and_then(gif::Player::image)
+            .or_else(|| self.image.clone())?;
+        Some((image, area))
+    }
 }
 
 /// How many pixels on its long side a picture is read at to fill a window `long` pixels on its
@@ -94,6 +141,8 @@ fn shown_pixels(long: f32) -> u32 {
 fn follow(wanted: String, pixels: u32) -> (Option<Arrived>, Vec<Arc<RenderImage>>) {
     state(|state| {
         if state.path != wanted {
+            state.stop();
+            state.opened = false;
             state.retired.extend(state.image.take());
             state.arrived = None;
             if !wanted.is_empty() {
@@ -222,21 +271,33 @@ pub(crate) fn read_picture(path: &str, drawn: SvgDrawn) -> Option<Picture> {
 /// left of a pane. An empty tab has no words. Return whether the scene is showing, so the
 /// tab can give its search hint a ground of its own.
 pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> bool {
-    let Some((picture, area)) = state(|state| Some((state.image.clone()?, state.area?))) else {
-        return false;
-    };
     let scene = crate::theme::color(Token::Scene);
     if scene.a >= 1.0 {
         return false;
     }
-    let Some(covered) = crate::draw::covering(&picture, area) else {
-        return false;
-    };
     let ink = Bounds {
         origin: pane.origin,
         size: words,
     }
     .intersect(&pane);
+    let Some(area) = state(|s| s.area) else {
+        return false;
+    };
+    let mut parts = blank_parts(pane, ink)
+        .into_iter()
+        .map(|room| room.intersect(&area))
+        .filter(|room| !crate::core::is_empty(room))
+        .flat_map(crate::hosted::around)
+        .peekable();
+    if parts.peek().is_none() {
+        return true;
+    }
+    let Some((picture, area)) = state(|s| s.scene(window)) else {
+        return false;
+    };
+    let Some(covered) = crate::draw::covering(&picture, area) else {
+        return false;
+    };
     let ground = crate::theme::color(Token::Ground);
     // The two veils have the same hue. Only add the difference on top of the scene.
     let additional = extra_opacity(ground.a, scene.a);
@@ -247,11 +308,6 @@ pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> b
         spread_radius: px(SPREAD),
         inset: false,
     };
-    let parts = blank_parts(pane, ink)
-        .into_iter()
-        .map(|room| room.intersect(&area))
-        .filter(|room| !crate::core::is_empty(room))
-        .flat_map(crate::hosted::around);
     for part in parts {
         let _ = window.paint_image(part, covered, Default::default(), picture.clone(), 0, false);
         crate::draw::fill(window, part, scene);

@@ -238,6 +238,24 @@ pub unsafe extern "C" fn nr_settings_act(
     NrSettingsActed::Nothing
 }
 
+/// Motion preferences belong to the person, independent of the artwork they import.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NrSkinEffects {
+    pub border: crate::settings::appearance::Border,
+    pub edge_light: bool,
+    pub play_gif: bool,
+}
+
+#[no_mangle]
+pub extern "C" fn nr_skin_effects() -> NrSkinEffects {
+    crate::ffi::with_appearance(|s| NrSkinEffects {
+        border: s.border,
+        edge_light: s.edge_light,
+        play_gif: s.play_gif,
+    })
+}
+
 /// The picture of the skin in use, which the shell reads (`nr_skin_picture_read`) and draws
 /// behind the window; empty for none.
 #[no_mangle]

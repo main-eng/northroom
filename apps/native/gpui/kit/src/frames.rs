@@ -5,12 +5,15 @@
 //! in them (`colour_art`); one drawn in black takes the skin's accent, so a club's colour, picked
 //! as the accent, runs along the edges. An SVG's units are points.
 
+mod edge;
+
 use crate::core::{c, text};
 use crate::nr::{nr_skin_art_revision, nr_skin_frame};
 use crate::theme::{Token, color};
 use gpui::{
     App, Bounds, Pixels, SharedString, Size, TransformationMatrix, Window, point, px, size,
 };
+use northroom_core::settings::appearance::Border;
 use northroom_core::skin::Frame;
 use resvg::usvg;
 use std::cell::RefCell;
@@ -25,7 +28,7 @@ const DIVIDER_MOST: (f32, f32) = (160.0, 16.0);
 #[derive(Clone)]
 struct Drawn {
     key: SharedString,
-    svg: Vec<u8>,
+    svg: std::sync::Arc<[u8]>,
     points: Size<Pixels>,
 }
 
@@ -52,7 +55,7 @@ fn drawn(frame: Frame) -> Option<Drawn> {
                 let side = tree.size();
                 Some(Drawn {
                     key: SharedString::from(format!("frame/{revision}/{}.svg", frame.name())),
-                    svg: svg.into_bytes(),
+                    svg: svg.into_bytes().into(),
                     points: size(px(side.width()), px(side.height())),
                 })
             })
@@ -61,16 +64,62 @@ fn drawn(frame: Frame) -> Option<Drawn> {
 }
 
 /// Draws the skin's frame for `frame` in `room`: the title bar or the sidebar for a frame along
-/// an edge, the line above the sessions list for the divider. Nothing for a skin without one.
+/// an edge, the line above the sessions list for the divider. Border choices leave the divider alone.
 pub fn paint(window: &mut Window, cx: &App, frame: Frame, room: Bounds<Pixels>) {
-    let Some(drawn) = drawn(frame) else {
+    let art = drawn(frame);
+    if frame == Frame::Divider {
+        if let Some(art) = art {
+            paint_art(window, cx, frame, room, art, None);
+        }
         return;
-    };
+    }
+    let effects = crate::nr::nr_skin_effects();
+    if effects.border == Border::Off || crate::core::is_empty(&room) {
+        return;
+    }
+    let edge = edge::Edge::new(window, frame, room, effects);
+    if matches!(effects.border, Border::Wave | Border::Flow)
+        || art.as_ref().is_some_and(|a| edge::water(frame, &a.svg))
+    {
+        edge.wave(window);
+    } else if let Some(art) = art {
+        paint_art(
+            window,
+            cx,
+            frame,
+            room,
+            art,
+            effects.edge_light.then_some(&edge),
+        );
+    } else if effects.edge_light {
+        edge.plain(window);
+    }
+}
+
+fn paint_art(
+    window: &mut Window,
+    cx: &App,
+    frame: Frame,
+    room: Bounds<Pixels>,
+    drawn: Drawn,
+    edge: Option<&edge::Edge>,
+) {
     for at in placed(frame, drawn.points, room) {
         if !crate::colour_art::paint(window, &drawn.key, &drawn.svg, at, 0.0) {
             let unit = TransformationMatrix::unit();
             let accent = color(Token::Primary);
             let _ = window.paint_svg(at, drawn.key.clone(), Some(&drawn.svg), unit, accent, cx);
+        }
+        let light = edge.map_or(0., |edge| edge.brightness(at.center()));
+        if light > 0. {
+            let _ = window.paint_svg(
+                at,
+                drawn.key.clone(),
+                Some(&drawn.svg),
+                TransformationMatrix::unit(),
+                edge::glint().alpha(light),
+                cx,
+            );
         }
     }
 }

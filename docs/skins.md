@@ -159,9 +159,29 @@ each: their colours, and a picture, materials or frames of their own.
 - Every file is named from the skin's folder, and a name that leads out of it (`../x`, `/x`)
   names nothing.
 
+## Motion and borders
+
+Choose **From a picture…** and select a GIF to make a looping wallpaper. **Play GIF** appears
+when either mode uses a GIF. Turn it off to keep the first frame. The desktop app plays the
+loop in open areas, keeping the first frame behind text. It stops when the window is inactive,
+the picture is hidden or the system asks for reduced motion. The picker shows a still thumbnail.
+
+The player reads one frame ahead. For animation, keep the GIF within 32 MiB, 4096 pixels on
+either side and 8,847,360 pixels in total. A larger GIF can still supply a static picture.
+The loop repeats for as long as it is visible, with a minimum frame delay of 33 ms.
+
+**Borders** controls the bottom of the title bar and the right edge of the sidebar.
+**From the theme** keeps the artwork, fitting the panel to the waves on water themes.
+**Fitted wave** and **Moving wave** give any theme the same curved edge. **Off** hides the
+two edges and leaves the divider above sessions alone. **Edge light** adds a moving highlight.
+Reduce Motion keeps the wave and highlight still.
+
+These choices stay with the person across themes. Sharing a skin includes its GIF and leaves
+the recipient's motion and border preferences in place.
+
 ## The picture
 
-A picture file (anything the system reads: PNG, JPEG, HEIC, WebP) or a scene in vectors, an SVG
+A picture file (anything the system reads: PNG, JPEG, HEIC, WebP, GIF) or a scene in vectors, an SVG
 of at most 4 MB, drawn at the window's size so it is sharp on any screen. It covers the window,
 centred and cropped to fill it. An empty tab shows it at the chosen strength. So does the space
 below and beside terminal output and between a conversation and its message box. Behind words
