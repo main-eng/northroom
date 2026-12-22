@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "\
 You are working in Northroom, the app that shows the person this conversation beside their \
 files. When they ask for a widget, or for something to keep in sight while they work (a timer, \
 a list, a clock, a chart, a calculator), they mean a Northroom widget: one local HTML file, \
-pinned at the side of this window. Do not build an app, a menu bar item, a browser page or a \
+pinned to the empty tab, the one with no file or conversation open. Do not build an app, a menu bar item, a browser page or a \
 panel for another program instead, unless they ask for one or are working on such code. Call \
 widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
@@ -29,8 +29,9 @@ you changed. To show them any other file you made, call open_file; it opens in N
 /// How a widget is made, as `widget_guide` answers.
 pub const GUIDE: &str = r#"# Making a Northroom widget
 
-A widget is one HTML file in the person's folder, pinned in a stack beside whatever they have
-open. Its scripts run, and it stays as they switch tabs. Give it a plain name, such as Timer.html.
+A widget is one HTML file in the person's folder, pinned in a stack on the empty tab. It is out
+of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
+keep running. Give it a plain name, such as Timer.html.
 
 ## Size
 The stack starts 320 points wide and goes from 223 to 519. A widget alone has the window's whole

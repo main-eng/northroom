@@ -263,7 +263,8 @@ fn listed() -> Value {
         tool(
             guide::PIN_WIDGET,
             "Pin a widget",
-            "Pin a widget's HTML file beside the person's work, under any pinned already. Do it \
+            "Pin a widget's HTML file to the empty tab, under any pinned already. It shows there \
+             and not while a file or conversation is open, so tell the person where it is. Do it \
              when the person asked for a widget and see_widget shows that it looks right. Up to \
              four fit. Answers with what is pinned now.",
             widget(),

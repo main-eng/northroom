@@ -643,7 +643,9 @@ reason it was rejected.
   - A setting for the search engine: one good default; a person who wants another types its address.
   - A row of its own for Back, Forward and Reload: the title bar has Back and Forward, and ⌘R reloads.
 
-## ADR-0029: Pin a live page beside the open tab
+## ADR-0029: Pin a live page to the empty tab
+
+- Widgets show only on a tab with nothing open (amended 2026-12-22). As first built they stayed beside every file and session. Tanner: "I wanted it only on the 'home page'". An open file or session has all the room, and the stack, its order and its running pages are kept for the next empty tab. The sidebar keeps the same width in both, so nothing shifts as a file opens. What is said below of a widget beside an open file is how it was before.
 
 - Tanner wants to keep a small tool or task list in sight while working in another file or session. A widget is a second view of a local HTML file (ADR-0015). An agent can make one with the same tools it already uses. The file stays an ordinary page on disk.
 - The file menu, tab menu and View menu offer Pin as Widget on one HTML file. Removing it leaves the file, its data and its tabs alone. Right-click a widget to open its file, move it or remove it. Option-drag moves a widget directly. Option-right-click passes through to the page. A space without pins gives all the room back to the file.

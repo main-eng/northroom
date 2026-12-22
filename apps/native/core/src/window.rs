@@ -203,8 +203,10 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         height: below,
     };
     let beside = !holds.sidebar_hidden && holds.opened.is_some();
-    let stack = holds.widgets.filter(|_| !holds.settings);
-    let sidebar = fit_sidebar(holds.sidebar_width, width, stack);
+    let pinned = holds.widgets.filter(|_| !holds.settings);
+    // The sidebar keeps its width as a file opens over the widgets and closes again.
+    let sidebar = fit_sidebar(holds.sidebar_width, width, pinned);
+    let stack = pinned.filter(|_| holds.opened.is_none());
     let start = if holds.sidebar_hidden { 0.0 } else { sidebar };
     let (opened, widgets) = beside_widgets(content, start, holds, stack);
     Layout {
@@ -383,9 +385,37 @@ mod tests {
     }
 
     #[test]
-    fn widgets_leave_the_file_room_on_either_side_and_stay_out_of_settings() {
+    fn widgets_show_only_on_an_empty_tab_and_an_open_file_has_all_the_room() {
+        use widgets::DockSize;
+        for sidebar_hidden in [false, true] {
+            let mut holds = Holds {
+                widgets: Some(DockSize::default()),
+                sidebar_hidden,
+                ..shown(None)
+            };
+            let empty = layout(1280.0, 800.0, holds);
+            assert!(empty.widgets.is_some());
+            for view in OpenedView::TRIED
+                .into_iter()
+                .chain([OpenedView::Terminal, OpenedView::Details])
+            {
+                holds.opened = Some(view);
+                let laid = layout(1280.0, 800.0, holds);
+                assert_eq!(laid.widgets, None, "{view:?}");
+                assert_eq!(laid.sidebar, empty.sidebar);
+                let unpinned = Holds {
+                    widgets: None,
+                    ..holds
+                };
+                assert_eq!(laid.opened, layout(1280.0, 800.0, unpinned).opened);
+            }
+        }
+    }
+
+    #[test]
+    fn widgets_leave_the_empty_tab_room_on_either_side_and_stay_out_of_settings() {
         use widgets::{DockSize, Side};
-        let mut holds = shown(Some(OpenedView::Page));
+        let mut holds = shown(None);
         holds.widgets = Some(DockSize::default());
         let laid = layout(1280.0, 800.0, holds);
         assert_eq!((laid.opened.x, laid.opened.width), (240.0, 720.0));
@@ -406,10 +436,8 @@ mod tests {
         assert_eq!(dragged, narrow.sidebar.width);
         assert_eq!(fit_sidebar(dragged, WINDOW_MIN_SIZE.0, None), dragged);
         holds.sidebar_hidden = true;
-        holds.opened = Some(OpenedView::Terminal);
         let full = layout(1280.0, 800.0, holds);
-        assert_eq!(full.opened.x, 520.0 + INSET);
-        assert_eq!(full.opened.x + full.opened.width, 1280.0 - INSET);
+        assert_eq!((full.opened.x, full.opened.width), (520.0, 760.0));
         holds.settings = true;
         let settings = layout(1280.0, 800.0, holds);
         assert!(settings.widgets.is_none());
