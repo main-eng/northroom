@@ -13,7 +13,9 @@ use kit::draw::{cover, rounded, stroke};
 use kit::icons;
 use kit::lists::{clips, thumbs};
 use kit::nr::*;
-use kit::text::{Setting, browser_baseline, draw_line, draw_word_lines, metrics, runs_of};
+use kit::text::{
+    Layer, Setting, browser_baseline, draw_line, draw_word_layer, draw_word_lines, metrics, runs_of,
+};
 use kit::theme::{Face, Token, color, faded, named};
 
 fn mark_color(mark: &NrCardMark) -> Hsla {
@@ -52,6 +54,36 @@ fn words(
         setting,
         clip,
     );
+}
+
+/// Draws one `layer` of a page mark's `words`, with the page's top-left at `origin`, for a
+/// selection to go between the two.
+pub fn paint_layer(
+    window: &mut Window,
+    cx: &mut App,
+    words: &NrCardWords,
+    origin: Point<Pixels>,
+    layer: Layer,
+) {
+    let (dx, dy) = (f32::from(origin.x), f32::from(origin.y));
+    let clip = words.clips.then(|| gpui::ContentMask {
+        bounds: offset(rect(&words.clip), dx, dy),
+    });
+    window.with_content_mask(clip, |window| {
+        draw_word_layer(
+            window,
+            cx,
+            &runs_of(words, true),
+            words.x as f32 + dx,
+            words.top as f32 + dy,
+            words.width as f32,
+            words.wraps,
+            words.line_height as f32,
+            Face::of(&words.line_font),
+            Setting::Page,
+            layer,
+        );
+    });
 }
 
 /// Draws glyph mark `mark` in `frame`. The circle-notch is the busy spinner wherever it is

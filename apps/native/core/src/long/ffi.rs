@@ -12,7 +12,7 @@ use crate::sheets::spreadsheet::{column_width, sheet, Workbook};
 use crate::strings::key;
 use crate::workspace::TextForm;
 use std::io::{self, Read as _};
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -142,6 +142,19 @@ impl LongTable {
             })
         };
         self.long.row_by(row as u64, field).flatten()
+    }
+
+    /// All that the fields at `columns` of `row` say, as `field` reads one.
+    pub fn fields(&self, row: usize, columns: RangeInclusive<usize>) -> Option<Vec<String>> {
+        let said = |records: &Records, held: &[u8]| {
+            let mut fields = records.fields(held);
+            let whole = (held.len() as u64) < super::ROW_MOST || columns.end() + 1 < fields.len();
+            whole.then(|| {
+                fields.resize(fields.len().max(columns.end() + 1), String::new());
+                fields.drain(columns).collect()
+            })
+        };
+        self.long.row_by(row as u64, said).flatten()
     }
 
     pub fn long(&self) -> &Long<Records> {

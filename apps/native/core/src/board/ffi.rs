@@ -1071,11 +1071,6 @@ pub(crate) fn page_drop_at(
     })
 }
 
-/// The block of `view`'s last layout whose row is nearest `y` (`page::layout::Layout::row_near`).
-pub(crate) fn page_row_near(view: usize, y: f64) -> Option<usize> {
-    pages(|pages| pages.get(&view).and_then(|page| page.layout.row_near(y)))
-}
-
 /// The size the picture file `id` is drawn at in a line `width` wide
 /// (`page::media::picture_drawn_size`), in `drawn_width` and `drawn_height`; false when it is no
 /// picture the platform reads.

@@ -9,6 +9,7 @@
 //! that format (`database::edit`). Each change is written to the file at once and can be taken
 //! back while the file is still as the last change left it.
 
+use super::block::{self, Block};
 use super::database::{self, edit::Changed};
 use super::delimited::set_field;
 use super::layout::{self, Chosen, Toward};
@@ -24,13 +25,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// The open table whose cells can be chosen, and all but a long file's changed.
+/// The open table whose cells can be chosen, and all but a long file's and a `Seen` workbook's
+/// changed.
 enum Held {
     Delimited,
     /// Delimited text too large to read whole: its cells are chosen and copied, and take no
     /// change.
     Long(LongTable),
     Workbook(PathBuf),
+    /// An Excel workbook with a formula that is not worked out here (`workbook_takes_changes`):
+    /// its cells are chosen and copied, and take no change.
+    Seen(PathBuf),
     /// An OpenDocument spreadsheet, whose text cells are typed over.
     OpenSheet(PathBuf),
     /// An Excel 97–2003 workbook, whose numbers are written over in place.
@@ -107,7 +112,11 @@ fn held_workbook(path: PathBuf) -> Option<Held> {
     if super::archive::is_archive_name(&extension) {
         return Some(Held::Archive(path));
     }
-    workbook_takes_changes(&path).then_some(Held::Workbook(path))
+    Some(if workbook_takes_changes(&path) {
+        Held::Workbook(path)
+    } else {
+        Held::Seen(path)
+    })
 }
 
 /// The delimited file whose cells were last changed here: its id, what it said after the last
@@ -427,6 +436,7 @@ fn with_sheet<T>(sheet: usize, action: impl FnOnce(&Sheet) -> Option<T>) -> Opti
         Held::Delimited
         | Held::Long(_)
         | Held::Workbook(_)
+        | Held::Seen(_)
         | Held::OpenSheet(_)
         | Held::Directory(_)
         | Held::Legacy(_)
@@ -451,31 +461,28 @@ pub fn table_refused_note(refused: Refused) -> &'static str {
 }
 
 /// What the table says under the cell at `row`, `column` of sheet `sheet` when it cannot be
-/// typed over for a reason worth saying: a formula works it out, or the file is too large to
-/// change here. `None` for any other cell.
+/// typed over for a reason worth saying: a formula works it out, one in its workbook cannot be
+/// read, or the file is too large to change here. `None` for any other cell.
 pub fn table_locked_note(sheet: usize, row: usize, column: usize) -> Option<&'static str> {
-    let path = match held()? {
-        Held::Workbook(path) => path,
-        Held::Long(_) => return Some(table_refused_note(Refused::Long)),
+    let formula = |path: &Path| {
+        std::fs::read(path)
+            .is_ok_and(|file| workbook_edit::holds_formula(&file, sheet, row, column))
+    };
+    match held()? {
+        Held::Workbook(path) | Held::Seen(path) if formula(&path) => Some(crate::strings::text(
+            crate::ffi::interface_language(),
+            crate::strings::key::TABLE_FORMULA_CELL,
+        )),
+        Held::Seen(_) => Some(table_refused_note(Refused::Formula)),
+        Held::Long(_) => Some(table_refused_note(Refused::Long)),
         Held::Delimited
+        | Held::Workbook(_)
         | Held::OpenSheet(_)
         | Held::Legacy(_)
         | Held::Archive(_)
         | Held::Directory(_)
-        | Held::Database(_) => return None,
-    };
-    let bytes = std::fs::read(path).ok()?;
-    workbook_edit::holds_formula(&bytes, sheet, row, column).then(|| {
-        crate::strings::text(
-            crate::ffi::interface_language(),
-            crate::strings::key::TABLE_FORMULA_CELL,
-        )
-    })
-}
-
-/// Whether the open table's cells can be changed.
-pub fn table_takes_changes() -> bool {
-    held().is_some_and(|held| !matches!(held, Held::Long(_)))
+        | Held::Database(_) => None,
+    }
 }
 
 /// What copying a cell takes.
@@ -494,6 +501,7 @@ pub fn table_copied(sheet: usize, row: usize, column: usize) -> Option<Copied> {
             table_chosen(sheet, row, column)?;
             Some(Copied::Read(table.clone()))
         }
+        Held::Seen(_) => shown_text(sheet, row, column).map(Copied::Said),
         Held::Delimited
         | Held::Workbook(_)
         | Held::OpenSheet(_)
@@ -504,9 +512,71 @@ pub fn table_copied(sheet: usize, row: usize, column: usize) -> Option<Copied> {
     }
 }
 
+/// What copying the cells `block` of sheet `sheet` takes: each says what it shows.
+pub fn table_block_copied(sheet: usize, block: Block) -> Option<block::Copied> {
+    match held()? {
+        Held::Long(table) => Some(block::Copied::Long(table, block)),
+        Held::Database(path) => {
+            database::Copied::of(&path, sheet, block).map(block::Copied::Database)
+        }
+        Held::Delimited
+        | Held::Workbook(_)
+        | Held::Seen(_)
+        | Held::OpenSheet(_)
+        | Held::Legacy(_)
+        | Held::Archive(_)
+        | Held::Directory(_) => {
+            let lines = with_sheet(sheet, |shown| {
+                let mut lines = block::Lines::default();
+                for row in block.rows() {
+                    let held = row.checked_sub(shown.first_row);
+                    let cells = held.and_then(|held| shown.rows.get(held));
+                    let said = |column: usize| match cells.and_then(|cells| cells.get(column)) {
+                        Some(Some(cell)) => cell.text.as_str(),
+                        Some(None) | None => "",
+                    };
+                    lines.add(block.columns().map(said))?;
+                }
+                Some(lines.text())
+            })?;
+            Some(block::Copied::Said(lines))
+        }
+    }
+}
+
+/// The cell of sheet `sheet` nearest (`x`, `y`) in the grid's view, scrolled `across` and
+/// `down`, for a drag over its cells (`layout::cell_near`).
+pub fn table_cell_near(
+    sheet: usize,
+    x: f64,
+    y: f64,
+    across: f64,
+    down: f64,
+) -> Option<(usize, usize)> {
+    with_sheet(sheet, |shown| {
+        let visible = Rect::new(across, down, 0.0, 0.0);
+        layout::cell_near(shown, visible, x, y, &mut crate::text::typeset::width)
+    })
+}
+
+/// Where the cells `block` of sheet `sheet` stand in the grid's view, whose part of the grid is
+/// `visible` (`layout::block_frame`).
+pub fn table_block_frame(sheet: usize, block: Block, visible: Rect) -> Option<Rect> {
+    with_sheet(sheet, |shown| {
+        layout::block_frame(shown, block, visible, &mut crate::text::typeset::width)
+    })
+}
+
+/// What the table says when a block of cells is asked to change.
+pub fn table_one_cell_note() -> &'static str {
+    crate::strings::text(
+        crate::ffi::interface_language(),
+        crate::strings::key::TABLE_ONE_CELL,
+    )
+}
+
 /// The cell of sheet `sheet` at (`x`, `y`) in the grid's view, scrolled `across` and `down`:
-/// its row and column. `None` over the headings, past the last row or column, and in a table
-/// whose cells cannot be changed.
+/// its row and column. `None` over the headings and past the last row or column.
 pub fn table_cell_at(
     sheet: usize,
     x: f64,
@@ -537,6 +607,20 @@ pub fn table_stepped(sheet: usize, row: usize, column: usize, toward: Toward) ->
     .unwrap_or((row, column))
 }
 
+/// What the cell at `row`, `column` of sheet `sheet` shows, of a table held whole; `None` when
+/// there is no such cell.
+fn shown_text(sheet: usize, row: usize, column: usize) -> Option<String> {
+    with_sheet(sheet, |shown| {
+        layout::chosen(shown, row, column, &mut crate::text::typeset::width)?;
+        let cell = row
+            .checked_sub(shown.first_row)
+            .and_then(|held| shown.rows.get(held))
+            .and_then(|cells| cells.get(column))
+            .and_then(Option::as_ref);
+        Some(cell.map_or_else(String::new, |cell| cell.text.clone()))
+    })
+}
+
 /// What the cell at `row`, `column` of sheet `sheet` is typed over: what it says, empty for an
 /// empty cell, or for a workbook's number the number as the file holds it. `None` when there is
 /// no such cell to change.
@@ -546,15 +630,7 @@ pub fn table_cell_text(sheet: usize, row: usize, column: usize) -> Option<String
         table_chosen(sheet, row, column)?;
         return database::edit::cell_text(&path, sheet, row, column);
     }
-    let shown = with_sheet(sheet, |shown| {
-        layout::chosen(shown, row, column, &mut crate::text::typeset::width)?;
-        let cell = row
-            .checked_sub(shown.first_row)
-            .and_then(|held| shown.rows.get(held))
-            .and_then(|cells| cells.get(column))
-            .and_then(Option::as_ref);
-        Some(cell.map_or_else(String::new, |cell| cell.text.clone()))
-    })?;
+    let shown = shown_text(sheet, row, column)?;
     match held()? {
         Held::Delimited => Some(shown),
         Held::Workbook(path) => {
@@ -575,7 +651,7 @@ pub fn table_cell_text(sheet: usize, row: usize, column: usize) -> Option<String
             let (extension, text) = directory_text(&path)?;
             super::directory::takes_change(&extension, &text, row, column).then_some(shown)
         }
-        Held::Database(_) | Held::Long(_) => None,
+        Held::Database(_) | Held::Long(_) | Held::Seen(_) => None,
     }
 }
 
@@ -599,8 +675,10 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
         })
         .ok_or(Refused::Value);
     }
-    if matches!(held(), Some(Held::Long(_))) {
-        return Err(Refused::Long);
+    match held() {
+        Some(Held::Long(_)) => return Err(Refused::Long),
+        Some(Held::Seen(_)) => return Err(Refused::Formula),
+        _ => {}
     }
     if table_cell_text(sheet, row, column).is_none() {
         return Err(Refused::Value);
@@ -673,7 +751,7 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
             history.record(splice, at);
             Some((after.into_bytes(), ()))
         }),
-        Some(Held::Database(_) | Held::Long(_)) | None => None,
+        Some(Held::Database(_) | Held::Long(_) | Held::Seen(_)) | None => None,
     }
     .ok_or(why)
 }
@@ -692,7 +770,7 @@ pub fn table_undo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, false),
         Held::Archive(path) => step_archive(&path, false),
         Held::Database(path) => step_database(&path, false),
-        Held::Long(_) => None,
+        Held::Long(_) | Held::Seen(_) => None,
     }
 }
 
@@ -710,6 +788,6 @@ pub fn table_redo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, true),
         Held::Archive(path) => step_archive(&path, true),
         Held::Database(path) => step_database(&path, true),
-        Held::Long(_) => None,
+        Held::Long(_) | Held::Seen(_) => None,
     }
 }

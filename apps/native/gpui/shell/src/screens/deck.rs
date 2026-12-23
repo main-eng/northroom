@@ -9,6 +9,7 @@
 //! of text of a document is typed over where it stands: a press on it puts the caret there,
 //! and the page sets what is typed as it sets the file's own text (`deck::edit`).
 
+use super::drag_edge::{DragEdge, DragSelects, Room, drag};
 use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
@@ -37,12 +38,13 @@ use northroom_core::deck::ffi::{
     typing_caret, typing_chosen, typing_line_from, typing_marks, typing_offset_at,
 };
 use northroom_core::deck::layout::{Mark, Page, Words};
-use northroom_core::deck::text::{glyph_at, text_between};
+use northroom_core::deck::text::{glyph_at, lines_of, text_between};
 use northroom_core::deck::{Colour, Command, Deck as Read, Form, Origin, Stroke};
 use northroom_core::geometry::Rect;
 use northroom_core::pdf::forms::Value;
 use northroom_core::pdf::links::Target;
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -114,18 +116,22 @@ pub struct Deck {
     down: Scroller,
     /// Where the tab left the slides, and where they are now (`kept_scroll`).
     kept: KeptScroll,
-    /// Selected text: the slide, and the glyph the drag began on and the one it reached.
-    selection: Option<(usize, usize, usize)>,
+    /// Selected text: the glyph the drag began on and the one it reached.
+    selection: Option<(GlyphAt, GlyphAt)>,
     /// Whether a drag is selecting text.
     selecting: bool,
+    edge: DragEdge,
     /// Where the left button went down on a page, until it comes up, for following a link
     /// when the press didn't drag.
     pressed_at: Option<Point<Pixels>>,
     finder: Option<Finder>,
     fill: Option<Fill>,
-    /// Whether a drag is selecting in the run being typed.
-    selecting_typed: bool,
+    /// Where a press in the run being typed was, while a drag from it selects there.
+    typed_from: Option<Point<Pixels>>,
 }
+
+/// A glyph of the deck's text: its slide, and its place among the slide's.
+type GlyphAt = (usize, usize);
 
 /// The key context of a deck view, where ⌘C copies the selected text, ⌘A selects a page's and
 /// ⌘Z takes back the last fill of a form field.
@@ -157,6 +163,8 @@ struct Finder {
 
 /// How far the pointer moves from a press, in points, before it is a drag that selects.
 const DRAG_MIN: f32 = 4.0;
+/// How far left of a line of the run being typed a drag is still in it, in points.
+const DRAG_MIN_ACROSS: f64 = 4.0;
 
 /// The find field's size and its inset from the view's top right corner.
 const FIND_WIDTH: f32 = 240.0;
@@ -344,10 +352,11 @@ impl Deck {
             kept: KeptScroll::opened(),
             selection: None,
             selecting: false,
+            edge: DragEdge::default(),
             pressed_at: None,
             finder: None,
             fill: None,
-            selecting_typed: false,
+            typed_from: None,
         };
         nr_unlock_forget_asked();
         deck.reload(window, cx);
@@ -403,14 +412,20 @@ impl Deck {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting_typed {
-            if let Some((field, at)) = self.typed_at(event.position, cx) {
+        if let Some(from) = self.typed_from {
+            if self.leaves_typed(event.position, window, cx) {
+                self.typed_from = None;
+                self.pressed_at = Some(from);
+                self.selection = None;
+                self.selecting = true;
+                drag(self, event.position, window, cx);
+            } else if let Some((field, at)) = self.typed_at(event.position, cx) {
                 field.update(cx, |field, cx| field.drag_to(at, window, cx));
             }
             return;
         }
         if self.selecting {
-            self.extend_selection(event.position, cx);
+            drag(self, event.position, window, cx);
             return;
         }
         if self.down.pointer(event.position, self.frame, now()) || self.down.is_held() {
@@ -418,27 +433,10 @@ impl Deck {
         }
     }
 
-    /// Selects from the glyph the drag began on to the one under `at`, once the press has
-    /// moved far enough to be a drag.
-    fn extend_selection(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.selection.is_none() && self.dragged(at) {
-            let start = self
-                .pressed_at
-                .and_then(|pressed| self.glyph_under(pressed));
-            self.selection = start.map(|(slide, glyph)| (slide, glyph, glyph));
-        }
-        let Some((slide, anchor, _)) = self.selection else {
-            return;
-        };
-        if let Some(glyph) = self.glyph_on(slide, at) {
-            self.selection = Some((slide, anchor, glyph));
-            cx.notify();
-        }
-    }
-
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.selecting_typed = false;
+        self.typed_from = None;
         self.selecting = false;
+        self.edge.release();
         // A press that didn't drag fills the form field under it, or follows the link there.
         if self.pressed_at.is_some()
             && !self.dragged(event.position)
@@ -547,7 +545,40 @@ impl Deck {
         };
         let field = fill.field.clone();
         field.update(cx, |field, cx| field.press(at, event, window, cx));
-        self.selecting_typed = true;
+        self.typed_from = Some(event.position);
+        true
+    }
+
+    /// Whether a drag from the run being typed has left its lines, which closes the run and
+    /// keeps its text, so the drag selects on across the page. One whose text the file refused
+    /// stays open, and so does a form field's.
+    fn leaves_typed(
+        &mut self,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (Some(fill), Some(slide)) = (self.fill.as_ref(), self.fill_slide()) else {
+            return false;
+        };
+        let content = fill.field.read(cx).editing.content.clone();
+        let Some(typing) = fill.typing(&content) else {
+            return false;
+        };
+        let (x, y) = self.local(at);
+        let lines = typing_chosen(typing, slide, 0..content.len());
+        let inside = |line: &Rect| {
+            let across = x >= line.x - DRAG_MIN_ACROSS && x <= line.x + line.width;
+            across && y >= line.y && y <= line.y + line.height
+        };
+        if lines.is_empty() || lines.iter().any(inside) {
+            return false;
+        }
+        self.keep_field(cx);
+        if self.fill.is_some() {
+            return false;
+        }
+        window.focus(&self.focus, cx);
         true
     }
 
@@ -765,12 +796,6 @@ impl Deck {
         )
     }
 
-    /// The slide under window point `at`, and the glyph of its text there.
-    fn glyph_under(&self, at: Point<Pixels>) -> Option<(usize, usize)> {
-        let slide = self.slide_under(at)?;
-        Some((slide, self.glyph_on(slide, at)?))
-    }
-
     /// The slide under window point `at`.
     fn slide_under(&self, at: Point<Pixels>) -> Option<usize> {
         let page = self.page.as_ref()?;
@@ -792,11 +817,45 @@ impl Deck {
         glyph_at(&deck_text(slide, frame), self.local(at))
     }
 
-    /// The selected text, as it reads.
+    /// The glyph nearest window point `at`: on the slide under it, or else the slide nearest
+    /// in height. A slide with no text is passed as if it had one glyph.
+    fn glyph_near(&self, at: Point<Pixels>) -> Option<GlyphAt> {
+        let slides = &self.page.as_ref()?.slides;
+        let y = self.local(at).1 + f64::from(self.down.offset());
+        let away = |slide: &Rect| (slide.y - y).max(y - slide.y - slide.height).max(0.0);
+        let slide = (0..slides.len())
+            .min_by(|&one, &other| away(&slides[one]).total_cmp(&away(&slides[other])))?;
+        Some((slide, self.glyph_on(slide, at).unwrap_or(0)))
+    }
+
+    /// The glyphs selected of slide `slide`, both ends included; past the slide's last glyph
+    /// where the selection goes on to another.
+    fn chosen_on(&self, slide: usize) -> Option<Range<usize>> {
+        let (anchor, reached) = self.selection?;
+        let (first, last) = (anchor.min(reached), anchor.max(reached));
+        if !(first.0..=last.0).contains(&slide) {
+            return None;
+        }
+        let from = if slide == first.0 { first.1 } else { 0 };
+        let until = if slide == last.0 {
+            last.1 + 1
+        } else {
+            usize::MAX
+        };
+        Some(from..until)
+    }
+
+    /// The selected text, as it reads, a line between two slides' text.
     fn selected_text(&self) -> Option<String> {
-        let (slide, anchor, reached) = self.selection?;
-        let frame = slide_frame(self.page.as_ref()?, slide, 0.0)?;
-        Some(text_between(&deck_text(slide, frame), anchor, reached))
+        let (anchor, reached) = self.selection?;
+        let page = self.page.as_ref()?;
+        let texts = (anchor.0.min(reached.0)..=anchor.0.max(reached.0)).filter_map(|slide| {
+            let glyphs = deck_text(slide, slide_frame(page, slide, 0.0)?);
+            let chosen = self.chosen_on(slide)?;
+            let last = chosen.end.min(glyphs.len()).checked_sub(1)?;
+            (chosen.start <= last).then(|| text_between(&glyphs, chosen.start, last))
+        });
+        Some(texts.collect::<Vec<_>>().join("\n"))
     }
 
     fn copy(&mut self, _: &kit::controls::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -827,7 +886,7 @@ impl Deck {
         };
         let count = slide_frame(page, slide, 0.0).map_or(0, |frame| deck_text(slide, frame).len());
         if count > 0 {
-            self.selection = Some((slide, 0, count - 1));
+            self.selection = Some(((slide, 0), (slide, count - 1)));
             cx.notify();
         }
     }
@@ -957,23 +1016,15 @@ impl Deck {
 
     /// Paints the selection's glyphs on slide `index`, placed at `slide`.
     fn paint_selection(&self, index: usize, slide: Rect, window: &mut Window) {
-        let Some((selected, anchor, reached)) =
-            self.selection.filter(|selection| selection.0 == index)
-        else {
+        let Some(chosen) = self.chosen_on(index) else {
             return;
         };
-        let _ = selected;
         let tint = Hsla {
             a: 0.3,
             ..color(Token::Accent)
         };
-        let glyphs = deck_text(index, slide);
-        for glyph in glyphs
-            .iter()
-            .skip(anchor.min(reached))
-            .take(anchor.max(reached) + 1 - anchor.min(reached))
-        {
-            fill(window, glyph.frame.at(self.frame.origin), tint);
+        for line in lines_of(&deck_text(index, slide), chosen) {
+            fill(window, line.at(self.frame.origin), tint);
         }
     }
 
@@ -1153,6 +1204,31 @@ impl Deck {
         on_bubble_over(window, hitbox, move |event: &ScrollEvent, _, cx| {
             deck.update(cx, |deck, cx| deck.scroll(event, cx));
         });
+    }
+}
+
+impl DragSelects for Deck {
+    fn room(&mut self) -> Option<Room<'_>> {
+        Some(Room {
+            shown: self.frame,
+            down: &mut self.down,
+            across: None,
+            edge: &mut self.edge,
+        })
+    }
+
+    /// Selects from the glyph the drag began on to the one nearest `at`, across slides, once
+    /// the press has moved far enough to be a drag.
+    fn select_to(&mut self, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        let anchor = match self.selection {
+            Some((anchor, _)) => Some(anchor),
+            None if self.dragged(at) => self.pressed_at.and_then(|from| self.glyph_near(from)),
+            None => None,
+        };
+        if let (Some(anchor), Some(reached)) = (anchor, self.glyph_near(at)) {
+            self.selection = Some((anchor, reached));
+            cx.notify();
+        }
     }
 }
 

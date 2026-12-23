@@ -2,8 +2,10 @@
 //! does, checked through the effects left for the shell and the page and saves afterwards.
 
 use super::*;
+use crate::menus;
 use crate::page::edit::History;
 use crate::page::inline_edit::Construct;
+use crate::page::keys;
 
 /// A page held in memory with its undo steps, counting its saves.
 struct Memory {
@@ -58,6 +60,10 @@ impl Pages for Memory {
             self.saves += 1;
         }
         stepped
+    }
+
+    fn join_next(&mut self) {
+        self.history.join_next();
     }
 
     fn read_only(&self) -> bool {
@@ -515,19 +521,61 @@ fn a_shift_press_selects_from_the_block_typed_in_or_the_anchor_to_the_one_presse
     assert_eq!(chosen(&editor), Some((2, 2, 2)));
 }
 
+fn at(field: Field, at: usize) -> Place {
+    Place { field, at }
+}
+
+fn in_block(block: usize, offset: usize) -> Place {
+    at(Field::Block(block), offset)
+}
+
+fn in_cell(row: usize, column: usize, offset: usize) -> Place {
+    let field = Field::Cell {
+        block: 1,
+        row,
+        column,
+    };
+    at(field, offset)
+}
+
+/// An editor with the words of `pages` from `from` to `to` selected.
+fn selected(pages: &mut Memory, from: Place, to: Place) -> Editor {
+    let mut editor = Editor::new();
+    assert!(editor.select(pages, from, to, &Typing::NONE).taken);
+    editor
+}
+
+/// What copying the words from `from` to `to` puts on the clipboard.
+fn copied(pages: &mut Memory, from: Place, to: Place) -> String {
+    let mut editor = selected(pages, from, to);
+    let answer = editor.shortcut(pages, Key::Character('c'), keys::held(menus::COMMAND));
+    assert!(answer.taken);
+    match answer.effects.as_slice() {
+        [Effect::Copy { text }] => text.clone(),
+        [] => String::new(),
+        other => panic!("copying did {other:?}"),
+    }
+}
+
 #[test]
-fn a_drag_out_of_the_block_typed_in_selects_whole_blocks_and_back_in_it_selects_words_again() {
+fn a_drag_selects_words_from_one_line_into_another_and_back() {
     let mut pages = page(vec![words("A"), words("B"), words("C"), words("D")]);
     let mut editor = typing_in(&pages, Field::Block(1));
     // In its own block the field selects its words itself.
-    let answer = editor.sweep(&mut pages, 1, 1, &typing("Bee", 1, 3));
-    assert_eq!((answer.taken, answer.effects), (false, vec![]));
-    assert_eq!(
-        (editor.editing, chosen(&editor)),
-        (Some(Field::Block(1)), None)
+    let answer = editor.select(
+        &mut pages,
+        in_block(1, 1),
+        in_block(1, 3),
+        &typing("Bee", 1, 3),
     );
-    // Over another block, what was typed is kept and the blocks between are selected whole.
-    let answer = editor.sweep(&mut pages, 3, 1, &typing("Bee", 1, 3));
+    assert_eq!((answer.taken, answer.effects), (false, vec![]));
+    // Into another, what was typed is kept and the words between are selected.
+    let answer = editor.select(
+        &mut pages,
+        in_block(1, 1),
+        in_block(3, 1),
+        &typing("Bee", 1, 3),
+    );
     assert!(answer.taken);
     assert_eq!(
         answer.effects,
@@ -538,57 +586,254 @@ fn a_drag_out_of_the_block_typed_in_selects_whole_blocks_and_back_in_it_selects_
             Effect::TakeKeys
         ]
     );
-    assert_eq!(
-        (editor.editing, chosen(&editor), texts(&pages)[1].as_str()),
-        (None, Some((1, 3, 1)), "Bee")
-    );
-    // Staying over the same block asks nothing more of the shell.
-    let answer = editor.sweep(&mut pages, 3, 0, &Typing::NONE);
+    assert_eq!((editor.editing, chosen(&editor)), (None, None));
+    assert_eq!(texts(&pages)[1], "Bee");
+    let ends = editor.words.expect("words").ends();
+    assert_eq!(ends, (in_block(1, 1), in_block(3, 1)));
+    // To the other side of where it began, the ends are the other way round.
+    let answer = editor.select(&mut pages, in_block(1, 1), in_block(0, 0), &Typing::NONE);
     assert_eq!((answer.taken, answer.effects), (true, vec![]));
-    // It follows the pointer to the other side of the block it began in.
-    assert!(editor.sweep(&mut pages, 0, 0, &Typing::NONE).taken);
-    assert_eq!(chosen(&editor), Some((0, 1, 1)));
-    // Back in that block, typing resumes with the caret where the selection was anchored.
-    let answer = editor.sweep(&mut pages, 1, 0, &Typing::NONE);
+    let ends = editor.words.expect("words").ends();
+    assert_eq!(ends, (in_block(0, 0), in_block(1, 1)));
+    // Back in the block, typing resumes with the caret where the selection began.
+    let answer = editor.select(&mut pages, in_block(1, 1), in_block(1, 2), &Typing::NONE);
     assert_eq!(
         (answer.taken, answer.effects),
         (false, vec![begin(1, "Bee", 1)])
     );
     assert_eq!(
-        (editor.editing, chosen(&editor)),
+        (editor.editing, editor.words),
         (Some(Field::Block(1)), None)
     );
-    // And out again, from wherever the selection is anchored now.
-    assert!(editor.sweep(&mut pages, 2, 3, &typing("Bee", 0, 3)).taken);
-    assert_eq!(chosen(&editor), Some((1, 2, 1)));
-    // The next press starts over: with no field open, a stray drag selects nothing.
+    // The next press selects nothing.
+    editor.select(&mut pages, in_block(1, 0), in_block(2, 1), &Typing::NONE);
     editor.press(&mut pages, Hit::default(), false, &Typing::NONE);
-    let answer = editor.sweep(&mut pages, 3, 0, &Typing::NONE);
-    assert_eq!((answer.taken, chosen(&editor)), (false, None));
+    assert_eq!(editor.words, None);
 }
 
 #[test]
-fn a_drag_from_the_title_selects_only_its_words_and_one_from_a_cell_selects_from_its_table() {
-    let mut pages = page(vec![words("A"), table(&[&["x", "y"]]), words("C")]);
-    let mut editor = typing_in(&pages, Field::Title);
-    let answer = editor.sweep(&mut pages, 2, 0, &typing("Notes", 0, 5));
-    assert_eq!((answer.taken, answer.effects), (false, vec![]));
+fn words_are_copied_as_markdown_with_the_title_and_half_marks_closed() {
+    let mut pages = page(vec![
+        words("Some **bold words** here"),
+        bullet("first"),
+        BlockKind::Divider,
+        bullet("second"),
+    ]);
+    // From the title's start it is the heading; from inside it, only its words.
     assert_eq!(
-        (editor.editing, chosen(&editor)),
-        (Some(Field::Title), None)
+        copied(&mut pages, at(Field::Title, 0), in_block(0, 4)),
+        "# Notes\n\nSome"
     );
-    let cell_field = Field::Cell {
-        block: 1,
-        row: 0,
-        column: 1,
+    assert_eq!(
+        copied(&mut pages, at(Field::Title, 2), in_block(0, 4)),
+        "tes\n\nSome"
+    );
+    // A mark cut in half is closed; a line selected from its start keeps its bullet.
+    let from_bold = "Some **bold ".encode_utf16().count();
+    assert_eq!(
+        copied(&mut pages, in_block(0, from_bold), in_block(1, 5)),
+        "**words** here\n\n- first"
+    );
+    assert_eq!(
+        copied(&mut pages, in_block(1, 2), in_block(3, 3)),
+        "rst\n\n---\n\n- sec"
+    );
+    // The same the other way round, and nothing from the end of a line to the next one's start.
+    assert_eq!(
+        copied(&mut pages, in_block(3, 3), in_block(1, 2)),
+        "rst\n\n---\n\n- sec"
+    );
+    let end = "Some **bold words** here".len();
+    assert_eq!(copied(&mut pages, in_block(0, end), in_block(1, 0)), "");
+}
+
+#[test]
+fn a_tables_cells_are_copied_as_a_spreadsheet_takes_them_or_whole_as_the_table() {
+    let mut pages = page(vec![
+        words("A"),
+        table(&[&["n", "v"], &["one", "1"], &["two", "2"]]),
+        words("C"),
+    ]);
+    assert_eq!(
+        copied(&mut pages, in_cell(1, 0, 0), in_cell(2, 0, 3)),
+        "one\t1\ntwo"
+    );
+    let whole = copied(&mut pages, in_block(0, 0), in_block(2, 1));
+    assert!(whole.starts_with("A\n\n| n"), "{whole}");
+    assert!(whole.ends_with("\n\nC"), "{whole}");
+}
+
+#[test]
+fn deleting_words_across_lines_joins_what_is_left_as_one_step() {
+    let mut pages = page(vec![
+        bullet("Keep **this** one"),
+        words("gone"),
+        BlockKind::Divider,
+        words("and that rest"),
+    ]);
+    let before = pages.page.blocks.clone();
+    let from = "Keep **th".len();
+    let mut editor = selected(&mut pages, in_block(0, from), in_block(3, "and that".len()));
+    let answer = editor.key(&mut pages, Key::Backspace, Held::default());
+    assert_eq!(
+        pages
+            .page
+            .blocks
+            .iter()
+            .map(|b| b.kind.clone())
+            .collect::<Vec<_>>(),
+        [bullet("Keep **th** rest")]
+    );
+    assert_eq!(
+        (editor.editing, editor.words),
+        (Some(Field::Block(0)), None)
+    );
+    assert_eq!(answer.effects[0], Effect::Relayout);
+    assert!(matches!(answer.effects[1], Effect::Begin { block: 0, .. }));
+    assert!(pages.undo(false));
+    assert_eq!(pages.page.blocks, before);
+}
+
+#[test]
+fn deleting_words_from_the_title_leaves_a_title_and_a_line_to_type_in() {
+    let everything = |pages: &mut Memory| {
+        let last = pages.page.blocks.len() - 1;
+        selected(pages, at(Field::Title, 0), in_block(last, 1))
     };
-    let mut editor = typing_in(&pages, cell_field);
-    assert!(!editor.sweep(&mut pages, 1, 0, &typing("y", 0, 1)).taken);
-    assert!(editor.sweep(&mut pages, 2, 0, &typing("y", 0, 1)).taken);
-    assert_eq!(chosen(&editor), Some((1, 2, 1)));
-    let answer = editor.sweep(&mut pages, 1, 0, &Typing::NONE);
-    assert_eq!(answer.effects, [cell(1, 0, 1, "y", 0)]);
-    assert_eq!(editor.editing, Some(cell_field));
+    let mut pages = page(vec![words("A"), words("B")]);
+    let mut editor = everything(&mut pages);
+    editor.key(&mut pages, Key::Delete, Held::default());
+    assert_eq!(
+        (pages.page.title.as_str(), texts(&pages)),
+        ("Notes", vec![String::new()])
+    );
+    assert_eq!(editor.editing, Some(Field::Block(0)));
+    // The title's own selected words go when the file states it, not when it is the file's name.
+    for (states, title) in [(true, "No"), (false, "Notes")] {
+        let mut pages = page(vec![words("A"), words("Bee")]);
+        pages.page.states_title = states;
+        let mut editor = selected(&mut pages, at(Field::Title, 2), in_block(1, 1));
+        editor.key(&mut pages, Key::Backspace, Held::default());
+        assert_eq!(
+            (pages.page.title.as_str(), texts(&pages)),
+            (title, vec!["ee".to_owned()])
+        );
+    }
+}
+
+#[test]
+fn deleting_into_a_table_empties_its_cells_and_keeps_the_table() {
+    let mut pages = page(vec![
+        words("Above"),
+        table(&[&["n", "v"], &["one", "1"]]),
+        words("Below"),
+    ]);
+    let mut editor = selected(&mut pages, in_block(0, 2), in_cell(1, 0, 2));
+    editor.key(&mut pages, Key::Backspace, Held::default());
+    let kinds: Vec<BlockKind> = pages.page.blocks.iter().map(|b| b.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            words("Ab"),
+            table(&[&["", ""], &["e", "1"]]),
+            words("Below")
+        ]
+    );
+    assert_eq!(editor.editing, Some(Field::Block(0)));
+    // A line taken whole goes, and the caret goes to what took its place.
+    let mut editor = selected(&mut pages, in_block(0, 0), in_cell(0, 0, 0));
+    editor.key(&mut pages, Key::Backspace, Held::default());
+    assert_eq!(pages.page.blocks.len(), 2);
+    assert_eq!(
+        editor.editing,
+        Some(Field::Cell {
+            block: 0,
+            row: 0,
+            column: 0
+        })
+    );
+}
+
+#[test]
+fn typing_pasting_and_return_go_over_the_selected_words() {
+    let lines = || page(vec![words("Hello there"), words("big world")]);
+    let over = |pages: &mut Memory| selected(pages, in_block(0, 6), in_block(1, 4));
+    let mut pages = lines();
+    let mut editor = over(&mut pages);
+    let answer = editor.type_over_words(&mut pages, "x");
+    assert!(answer.taken);
+    assert_eq!(texts(&pages), ["Hello world"]);
+    let insert = Effect::Insert {
+        text: "x".into(),
+        start: 6,
+        end: 6,
+    };
+    assert_eq!(answer.effects.last(), Some(&insert));
+    // What was typed is taken back with the words it went over, in one step.
+    let undo = Key::Character('z');
+    let command = keys::held(menus::COMMAND);
+    editor.field_shortcut(&mut pages, undo, command, &typing("Hello xworld", 7, 7));
+    assert_eq!(texts(&pages), ["Hello there", "big world"]);
+    // Paste asks the shell for the clipboard, then goes the same way.
+    let mut pages = lines();
+    let mut editor = over(&mut pages);
+    let answer = editor.shortcut(&mut pages, Key::Character('v'), command);
+    assert_eq!(answer.effects, [Effect::Paste]);
+    let answer = editor.paste_blocks(&mut pages, "x");
+    assert_eq!(answer.effects.last(), Some(&insert));
+    // Return splits the line there.
+    let mut pages = lines();
+    let mut editor = over(&mut pages);
+    editor.key(&mut pages, Key::Return, Held::default());
+    assert_eq!(texts(&pages), ["Hello ", "world"]);
+    assert_eq!(editor.editing, Some(Field::Block(1)));
+    editor.field_shortcut(&mut pages, undo, command, &typing("world", 0, 0));
+    assert_eq!(texts(&pages), ["Hello there", "big world"]);
+    // With no words selected, typing is the field's.
+    assert!(!Editor::new().type_over_words(&mut pages, "x").taken);
+}
+
+#[test]
+fn selected_words_take_the_arrows_escape_select_all_and_undo() {
+    let mut pages = page(vec![words("One"), words("Two"), words("Three")]);
+    let none = Held::default();
+    let command = keys::held(menus::COMMAND);
+    for (key, block, text, caret) in [(Key::Left, 0, "One", 1), (Key::Down, 1, "Two", 2)] {
+        let mut editor = selected(&mut pages, in_block(1, 2), in_block(0, 1));
+        let answer = editor.key(&mut pages, key, none);
+        assert_eq!(answer.effects, [begin(block, text, caret)]);
+    }
+    let mut editor = selected(&mut pages, in_block(0, 1), in_block(1, 1));
+    editor.shortcut(&mut pages, Key::Character('a'), command);
+    let ends = editor.words.expect("words").ends();
+    assert_eq!(ends, (at(Field::Title, 0), in_block(2, 5)));
+    // A key that is not theirs goes on, to type over them or to the menu bar.
+    let answer = editor.key(&mut pages, Key::Character('x'), none);
+    assert_eq!(answer.effects, [Effect::Pass]);
+    assert!(editor.words.is_some());
+    editor.key(&mut pages, Key::Escape, none);
+    assert_eq!((editor.words, texts(&pages).len()), (None, 3));
+    let mut editor = selected(&mut pages, in_block(0, 1), in_block(1, 1));
+    assert!(
+        editor
+            .shortcut(&mut pages, Key::Character('z'), command)
+            .taken
+    );
+    assert_eq!(editor.words, None);
+}
+
+#[test]
+fn a_page_that_cannot_be_typed_in_is_selected_and_copied_but_not_cut() {
+    let mut pages = page(vec![words("One"), words("Two")]);
+    pages.read_only = true;
+    // Inside one line too, since no field opens there.
+    assert_eq!(copied(&mut pages, in_block(0, 1), in_block(0, 3)), "ne");
+    let mut editor = selected(&mut pages, in_block(0, 1), in_block(1, 1));
+    let answer = editor.key(&mut pages, Key::Backspace, Held::default());
+    assert_eq!(answer.effects, [Effect::Beep]);
+    assert_eq!((editor.words.is_some(), texts(&pages).len()), (true, 2));
+    editor.press(&mut pages, Hit::default(), false, &Typing::NONE);
+    assert_eq!(editor.words, None);
 }
 
 #[test]

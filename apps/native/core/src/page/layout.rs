@@ -1683,18 +1683,6 @@ impl Layout {
         Some((over, y >= frame.y + frame.height / 2.0))
     }
 
-    /// The block whose row is at `y` of the page: the nearest one when `y` is between rows or
-    /// past either end, so a drag that runs off the page still reaches its first or last block.
-    pub fn row_near(&self, y: f64) -> Option<usize> {
-        let away =
-            |placed: &Placed| (placed.frame.y - y).max(y - placed.frame.y - placed.frame.height);
-        self.blocks
-            .iter()
-            .enumerate()
-            .min_by(|(_, one), (_, other)| away(one).total_cmp(&away(other)))
-            .map(|(block, _)| block)
-    }
-
     /// The marks drawn over the blocks for `state`: the selection, rings, the gutter and the drop
     /// indicator.
     pub fn overlay(&self, state: &Overlay) -> Vec<Mark> {
@@ -2383,14 +2371,6 @@ mod tests {
             Some((1, true))
         );
         assert_eq!(laid.drop_at(row.y + 1.0, (0, 1)), None);
-        // A drag that selects reaches the block whose row it is on, and the first or last block
-        // from past either end of the page.
-        assert_eq!(laid.row_near(second.y + 1.0), Some(1));
-        assert_eq!(laid.row_near(row.y - 500.0), Some(0));
-        assert_eq!(
-            laid.row_near(laid.height + 500.0),
-            Some(laid.blocks.len() - 1)
-        );
     }
 
     #[test]

@@ -138,6 +138,42 @@ pub fn blocks_key(key: Key, held: Held) -> Option<BlocksKey> {
     })
 }
 
+/// What a key does to words selected across lines (`page::words`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordsKey {
+    /// ⌫ and ⌦: take them out.
+    Delete,
+    /// Return: take them out and start a line there.
+    Split,
+    /// ← and ↑ put the caret where they start, → and ↓ where they end.
+    Caret {
+        start: bool,
+    },
+    /// Escape: select nothing.
+    Clear,
+    Copy,
+    Cut,
+    Paste,
+    SelectAll,
+}
+
+/// What `key` does to words selected across lines when exactly the modifiers it names are
+/// `held`.
+pub fn words_key(key: Key, held: Held) -> Option<WordsKey> {
+    Some(match (key, held) {
+        (Key::Backspace | Key::Delete, NONE) => WordsKey::Delete,
+        (Key::Return, NONE) => WordsKey::Split,
+        (Key::Left | Key::Up, NONE) => WordsKey::Caret { start: true },
+        (Key::Right | Key::Down, NONE) => WordsKey::Caret { start: false },
+        (Key::Escape, NONE) => WordsKey::Clear,
+        (Key::Character('c'), COMMAND) => WordsKey::Copy,
+        (Key::Character('x'), COMMAND) => WordsKey::Cut,
+        (Key::Character('v'), COMMAND) => WordsKey::Paste,
+        (Key::Character('a'), COMMAND) => WordsKey::SelectAll,
+        _ => return None,
+    })
+}
+
 /// A shortcut the selected blocks take before the menu bar does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlocksShortcut {

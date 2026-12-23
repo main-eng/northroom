@@ -10,6 +10,7 @@
 use crate::board::card::Font;
 use crate::dialog::layout::{Line, Measure, UNBOUNDED};
 use crate::geometry::Rect;
+use crate::sheets::block::Block;
 use crate::sheets::chart::drawing::{Anchor, Corner, EXCEL_COLUMN_POINTS, EXCEL_ROW_POINTS};
 use crate::sheets::chart::layout::{self as chart_layout, Look, Mark};
 use crate::sheets::spreadsheet::{
@@ -603,6 +604,53 @@ pub fn cell_at(
     (row < sheet.row_count).then_some((row, column))
 }
 
+/// The row and column of the cell of `sheet` nearest (`x`, `y`) in the part of the grid shown
+/// from `visible`'s corner, for a drag that has begun: over a heading, a chart or past the last
+/// row or column too. `None` in a sheet with no cells.
+pub fn cell_near(
+    sheet: &Sheet,
+    visible: Rect,
+    x: f64,
+    y: f64,
+    measure: &mut Measure,
+) -> Option<(usize, usize)> {
+    let last_row = sheet.row_count.checked_sub(1)?;
+    let last_column = sheet.column_count.checked_sub(1)?;
+    let numbers = numbers_width(sheet, measure);
+    let row = ((visible.y + y.max(ROW)) / ROW).trunc() as usize - 1;
+    let column = Across::of(sheet, numbers).at(visible.x + x.max(numbers));
+    Some((row.min(last_row), column.unwrap_or(last_column)))
+}
+
+/// Where the cells of `block` stand in the part of the grid shown at `visible`, from its
+/// corner. What lies beyond that part is left out, so a block of millions of rows is placed as
+/// precisely as one cell. `None` when `sheet` has no such cells.
+pub fn block_frame(
+    sheet: &Sheet,
+    block: Block,
+    visible: Rect,
+    measure: &mut Measure,
+) -> Option<Rect> {
+    let (rows, columns) = (block.rows(), block.columns());
+    if *rows.end() >= sheet.row_count || *columns.end() >= sheet.column_count {
+        return None;
+    }
+    let numbers = numbers_width(sheet, measure);
+    let (left, width) = Across::of(sheet, numbers).reach(*columns.start()..columns.end() + 1);
+    let (top, bottom) = (
+        (rows.start() + 1) as f64 * ROW,
+        (rows.end() + 2) as f64 * ROW,
+    );
+    let across = |x: f64| (x - visible.x).clamp(0.0, visible.width);
+    let down = |y: f64| (y - visible.y).clamp(0.0, visible.height);
+    Some(Rect::new(
+        across(left),
+        down(top),
+        across(left + width) - across(left),
+        down(bottom) - down(top),
+    ))
+}
+
 /// A step from one cell to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Toward {
@@ -727,6 +775,40 @@ mod tests {
             rows,
             charts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_drag_past_the_cells_takes_the_nearest_and_its_block_is_placed_in_view() {
+        let row = || {
+            vec![
+                field("a", Alignment::Start),
+                None,
+                field("1", Alignment::End),
+            ]
+        };
+        let shown = sheet("Sheet1", vec![row(), row(), row()]);
+        // Row numbers are 52 wide and the letters 26 tall; columns are 100, 80 and 60 wide.
+        let at_top = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let near = |x, y| cell_near(&shown, at_top, x, y, &mut sevens);
+        assert_eq!(near(160.0, 60.0), Some((1, 1)));
+        assert_eq!(near(10.0, 5.0), Some((0, 0)));
+        assert_eq!(near(399.0, 299.0), Some((2, 2)));
+        let empty = sheet("Sheet1", Vec::new());
+        assert_eq!(cell_near(&empty, at_top, 60.0, 30.0, &mut sevens), None);
+
+        let block = Block::between((2, 1), (0, 0));
+        let placed = |block, visible| block_frame(&shown, block, visible, &mut sevens);
+        assert_eq!(
+            placed(block, at_top),
+            Some(Rect::new(52.0, 26.0, 180.0, 78.0))
+        );
+        // Scrolled, what is out of view is left out.
+        let scrolled = Rect::new(100.0, 52.0, 50.0, 300.0);
+        assert_eq!(
+            placed(block, scrolled),
+            Some(Rect::new(0.0, 0.0, 50.0, 52.0))
+        );
+        assert_eq!(placed(Block::between((0, 0), (3, 0)), at_top), None);
     }
 
     #[test]

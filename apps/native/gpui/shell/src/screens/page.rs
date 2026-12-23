@@ -12,7 +12,9 @@
 mod field;
 pub(super) mod marks;
 mod slash;
+mod words;
 
+use super::drag_edge::{drag, is_drag};
 use super::kept_scroll::KeptScroll;
 use super::page_players::{KeyHolder, PagePlayers, PageState, key_holder};
 use super::{Ask, Screen, on_bubble, on_bubble_over};
@@ -37,11 +39,14 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::theme::{Token, color};
+use northroom_core::ffi::{page_type_over_words, page_words, page_words_key};
 use northroom_core::page::editor::{Answer, Effect, TYPING_SAVED_AFTER, Typing};
+use northroom_core::page::keys::WordsKey;
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
+use words::{Drag, Resting, Selected};
 
 actions!(
     page_field,
@@ -157,6 +162,8 @@ struct Laid {
     width: f32,
     /// The open field's text at layout time, which the edited block held.
     typed: Option<String>,
+    /// The middle of each diagram drawn in place of its source.
+    diagrams: Vec<Point<Pixels>>,
 }
 
 impl Laid {
@@ -204,9 +211,11 @@ pub struct Page {
     /// The open `/` menu and the block it hangs under.
     slash: Option<(i64, northroom_core::menus::slash::Layout)>,
     following: Option<Following>,
-    /// A press in the field is held, so a drag selects: the field's words, or whole blocks once
-    /// it leaves the field's block.
+    /// A press that selects is held: a drag from it selects the words between.
     selecting: bool,
+    drag: Drag,
+    /// The words of the slots at rest, laid out for a selection across them.
+    resting: Resting,
     /// Whether the pointer is over the page.
     hovering: bool,
     caret_shown: bool,
@@ -280,6 +289,8 @@ impl Page {
             slash: None,
             following: None,
             selecting: false,
+            drag: Drag::default(),
+            resting: Resting::default(),
             hovering: false,
             caret_shown: true,
             blink_epoch: 0,
@@ -346,6 +357,7 @@ impl Page {
         self.players.update(cx, |players, cx| players.end(cx));
         let (slots, blocks) = (slots_of(&layout), blocks_of(&layout));
         let (side, height) = (layout.side as f32, layout.height as f32);
+        self.resting.clear();
         self.scroller.set_extent(viewport, height.max(viewport));
         self.laid = Some(Laid {
             layout,
@@ -355,7 +367,15 @@ impl Page {
             height,
             width,
             typed,
+            diagrams: Vec::new(),
         });
+        if let Some(laid) = &mut self.laid {
+            let diagrams = laid.marks().into_iter();
+            let diagrams = diagrams.filter(|(mark, _)| mark.kind == NrMarkKind::Diagram);
+            laid.diagrams = diagrams
+                .map(|(_, shown)| rect(&shown.bounds).center())
+                .collect();
+        }
         self.field_follows();
     }
 
@@ -1158,6 +1178,22 @@ impl Page {
         kit::platform::stop_speaking();
     }
 
+    // MARK: Words selected across the page
+
+    /// Types `text` over them (`page_type_over_words`).
+    fn type_over_words(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let said = page_type_over_words(text);
+        if self.run(said, window, cx).taken {
+            self.reveal_caret();
+        }
+    }
+
+    /// Does what the Edit menu asks of them.
+    fn words_menu(&mut self, asked: WordsKey, window: &mut Window, cx: &mut Context<Self>) {
+        let said = page_words_key(asked);
+        self.run(said, window, cx);
+    }
+
     // MARK: Page keys
 
     /// Handles a key while the page has focus: shortcuts first (`page_shortcut`), else
@@ -1173,7 +1209,12 @@ impl Page {
             }
             return;
         }
+        let selected = page_words().is_some();
         let outcome = self.run(page_key(press), window, cx);
+        // The caret comes into view where the selected words were.
+        if selected && self.field.is_some() {
+            self.reveal_caret();
+        }
         if !outcome.passed {
             cx.stop_propagation();
         }
@@ -1248,8 +1289,9 @@ impl Page {
     }
 
     /// Handles a press on the page as the core says (`page_press`). A press on a link opens it.
-    /// A press on text goes to the field, which places the caret, selects the word on a double
-    /// click and tracks drags.
+    /// A press on text goes to the field, which places the caret and selects the word on a double
+    /// click; a drag from a press anywhere but a button, picture or player selects
+    /// (`drag_edge::drag`). A link opens when the button comes up, so a drag from one selects.
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.lay_out(window, cx);
         if self.scroller.press(event.position, self.frame, now()) {
@@ -1263,13 +1305,11 @@ impl Page {
             return;
         }
         let at = self.in_page(event.position);
-        if let Some(address) = self.link_pressed(event, at, cx) {
-            if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
-                cx.emit(Ask::Changed);
-            }
+        if self.press_selects(event, at, window, cx) {
             return;
         }
         let press = self.press_at(at, cx);
+        let on_words = press.button == 0 && press.todo < 0 && press.media < 0;
         let said = page_press(press, event.modifiers.shift, &self.typing());
         let outcome = self.run(said, window, cx);
         // A press that opened no field gives the page focus, as AppKit makes the pressed view
@@ -1287,6 +1327,36 @@ impl Page {
         if outcome.forward {
             self.press_field(event, at, window, cx);
         }
+        // A press on a player chose it, and one with ⇧ chose the blocks up to it.
+        if on_words && event.click_count == 1 && nr_page_editor().chosen_first < 0 {
+            self.drag.from = self.place_at(at);
+            self.selecting = true;
+        }
+    }
+
+    /// Handles a press at page point `at` that the page's words take before anything else: one on
+    /// a link, and one with ⇧ while words are selected across the page, which takes them to it.
+    fn press_selects(
+        &mut self,
+        event: &MouseDownEvent,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.drag = Drag::default();
+        self.selecting = false;
+        if let Some(address) = self.link_pressed(event, at, cx) {
+            self.drag.link = Some((address, event.modifiers.alt, event.position));
+            self.drag.from = self.place_at(at);
+            return true;
+        }
+        let Some(words) = page_words().filter(|_| event.modifiers.shift) else {
+            return false;
+        };
+        self.drag.from = Some(words.from);
+        self.selecting = true;
+        drag(self, event.position, window, cx);
+        true
     }
 
     /// Handles a press the editor forwarded to the open field at page point `at`, if it lands on
@@ -1322,7 +1392,6 @@ impl Page {
                 field.move_to(index);
             }
             field.goal = None;
-            self.selecting = true;
             self.selection_changed(window, cx);
             if let Some((_, on)) = pressed {
                 self.caret_after_image(on, window, cx);
@@ -1371,8 +1440,14 @@ impl Page {
             self.follow_drag(event.position - start, at, window, cx);
             return;
         }
+        // Dragged away from, a link is selected from and not opened.
+        let dragged = |(_, _, from): &(String, bool, Point<Pixels>)| is_drag(*from, event.position);
+        if self.drag.link.as_ref().is_some_and(dragged) {
+            self.drag.link = None;
+            self.selecting = true;
+        }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
-            self.select_by_drag(at, window, cx);
+            drag(self, event.position, window, cx);
             return;
         }
         if self.light_slash_row(event.position, cx) {
@@ -1398,24 +1473,6 @@ impl Page {
             && let Some(following) = &mut self.following
         {
             following.dragging = true;
-        }
-    }
-
-    /// A drag from a press in the field selects to page point `at`: the field's words while it
-    /// stays in the field's block, and whole blocks from that one once it leaves
-    /// (`page_sweep`). Back in the block, the core opens the field again at the selection's
-    /// anchor and the words are selected from there.
-    fn select_by_drag(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let anchor = self.field.as_ref().map_or(0, Field::anchor_units);
-        let said = page_sweep(self.key(cx), f64::from(at.y), anchor, &self.typing());
-        if self.run(said, window, cx).taken {
-            return;
-        }
-        if let Some(field) = &mut self.field {
-            let corner = field.slot.frame.origin;
-            let index = field.laid().index_at(at - corner);
-            field.select_to(index);
-            self.selection_changed(window, cx);
         }
     }
 
@@ -1456,6 +1513,13 @@ impl Page {
             cx.notify();
         }
         self.selecting = false;
+        self.drag.edge.release();
+        if let Some((address, elsewhere, _)) = self.drag.link.take() {
+            if kit::platform::follow_address(&address, elsewhere, cx) {
+                cx.emit(Ask::Changed);
+            }
+            return;
+        }
         if let Some(following) = self.following.take() {
             let said = page_handle_up(following.shift, &self.typing());
             self.run(said, window, cx);
@@ -1566,8 +1630,9 @@ impl Page {
         let state = nr_page_editor();
         let key = self.key(cx);
         let typed = self.field.as_mut().and_then(Field::on_glass);
+        let selected = self.selected();
         window.with_content_mask(Some(gpui::ContentMask { bounds: frame }), |window| {
-            self.paint_marks(window, cx, &state, (key, typed));
+            self.paint_marks(window, cx, &state, (key, typed), &selected);
         });
         self.listen(hitbox, window, cx);
     }
@@ -1581,6 +1646,7 @@ impl Page {
         cx: &mut Context<Self>,
         state: &NrPageEditor,
         (key, typed): (usize, Option<Bounds<Pixels>>),
+        selected: &Selected,
     ) {
         let Some(laid) = &self.laid else { return };
         let (frame, origin) = (self.frame, self.origin());
@@ -1597,13 +1663,15 @@ impl Page {
                 width: f64::from(laid.width),
             },
         );
+        let mut drawn = Vec::new();
         for (mark, shown) in laid.marks() {
             let said = mark.kind == NrMarkKind::PageWords
                 && typed.is_some_and(|typed| typed.contains(&rect(&shown.bounds).center()));
             if !said && near_frame(&shown.bounds, origin, frame) && self.shows(shown, state) {
-                marks::paint(window, cx, mark, origin);
+                drawn.push((mark, &shown.bounds));
             }
         }
+        selected.paint(&drawn, origin, window, cx);
         for mark in marks::lent(&overlay) {
             marks::paint(window, cx, mark, origin);
         }
@@ -1630,6 +1698,11 @@ impl Page {
                 cx,
             );
         }
+        // What is typed goes over the words selected across the page.
+        if self.field.is_none() && page_words().is_some() {
+            let input = ElementInputHandler::new(frame, cx.entity());
+            window.handle_input(&self.focus, input, cx);
+        }
         if let (Some((_, menu)), Some(placed)) = (&self.slash, self.slash_frame()) {
             slash::paint(menu, window, cx, placed.origin);
         }
@@ -1653,7 +1726,8 @@ impl Page {
     }
 
     /// Sets the cursor over the page: a closed hand while dragging a block, a pointing one
-    /// over a link, else an I-beam while a field is open with its top-left visible.
+    /// over a link, else an I-beam while words are selected across the page, or while a field is
+    /// open with its top-left visible.
     fn set_cursor(&self, hitbox: &Hitbox, window: &mut Window) {
         if self
             .following
@@ -1663,6 +1737,8 @@ impl Page {
             window.set_cursor_style(CursorStyle::ClosedHand, hitbox);
         } else if self.over_link {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
+        } else if page_words().is_some() {
+            window.set_cursor_style(CursorStyle::IBeam, hitbox);
         } else if let Some(field) = &self.field {
             let placed = field.slot.frame;
             let over = Bounds {
@@ -1773,6 +1849,9 @@ impl Screen for Page {
             }
             return;
         }
+        // Blocks and words selected by their place are let go when someone else changed the file.
+        let said = page_file_changed_under(&Typing::NONE);
+        self.run(said, window, cx);
         nr_page_load();
         self.stale = true;
         cx.notify();
@@ -1877,6 +1956,10 @@ impl EntityInputHandler for Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.field.is_none() {
+            self.type_over_words(text, window, cx);
+            return;
+        }
         let Some(field) = &self.field else { return };
         let range = range.map(|range| range_from_utf16(&field.text, &range));
         self.type_over(range, text, window, cx);
@@ -1891,6 +1974,13 @@ impl EntityInputHandler for Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Words selected across the page go first, and what is composed starts in their place.
+        let range = if self.field.is_none() {
+            self.type_over_words("", window, cx);
+            None
+        } else {
+            range
+        };
         let Some(field) = &self.field else { return };
         let range = range
             .map(|range| range_from_utf16(&field.text, &range))
@@ -1962,6 +2052,25 @@ impl Render for Page {
         let mut placed = kit::controls::placed("page", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::page_key))
+            .when(page_words().is_some(), |placed| {
+                use WordsKey::{Copy, Cut, Delete, Paste, SelectAll};
+                placed
+                    .on_action(cx.listener(|page, _: &input::Copy, window, cx| {
+                        page.words_menu(Copy, window, cx);
+                    }))
+                    .on_action(cx.listener(|page, _: &input::Cut, window, cx| {
+                        page.words_menu(Cut, window, cx);
+                    }))
+                    .on_action(cx.listener(|page, _: &input::Paste, window, cx| {
+                        page.words_menu(Paste, window, cx);
+                    }))
+                    .on_action(cx.listener(|page, _: &input::SelectAll, window, cx| {
+                        page.words_menu(SelectAll, window, cx);
+                    }))
+                    .on_action(cx.listener(|page, _: &input::DeleteSelection, window, cx| {
+                        page.words_menu(Delete, window, cx);
+                    }))
+            })
             .child(
                 canvas(
                     |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),

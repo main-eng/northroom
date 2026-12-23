@@ -2,6 +2,7 @@
 //! placed for a view, and its pictures as files a shell can load.
 
 use super::layout::{self, Mark, Page};
+use super::text::Glyph;
 use super::{Deck, Kind, ReadError, Source};
 use crate::ffi::with_columns;
 use crate::geometry::Rect;
@@ -132,11 +133,47 @@ fn cached<T>(
         .clone()
 }
 
-static TEXT: Mutex<Option<PageCache<crate::pdf::TextGlyph>>> = Mutex::new(None);
+static TEXT: Mutex<Option<PageCache<Glyph>>> = Mutex::new(None);
 static LINKS: Mutex<Option<PageCache<crate::pdf::Link>>> = Mutex::new(None);
 
-fn page_glyphs(slide: usize) -> Arc<Vec<crate::pdf::TextGlyph>> {
-    cached(&TEXT, slide, crate::pdf::page_text)
+/// The letters of each slide of the deck last asked, laid out at its own size.
+type Letters = (Arc<Deck>, std::collections::HashMap<usize, Arc<Vec<Glyph>>>);
+static LETTERS: Mutex<Option<Letters>> = Mutex::new(None);
+
+/// The text of slide `slide` of the open deck, in the slide's own points: a PDF's as the file
+/// places it, any other's as the view sets it (`layout::letters`).
+fn page_glyphs(slide: usize) -> Arc<Vec<Glyph>> {
+    if matches!(opened_path(), Some((_, Kind::Pdf))) {
+        return cached(&TEXT, slide, |bytes, password, page| {
+            crate::pdf::page_text(bytes, password, page).map(as_glyphs)
+        });
+    }
+    let Some(deck) = opened_deck() else {
+        return Arc::default();
+    };
+    let mut known = LETTERS.relock();
+    if known.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &deck)) {
+        *known = Some((deck.clone(), std::collections::HashMap::new()));
+    }
+    let slides = &mut known.as_mut().expect("just set").1;
+    let own = Rect::new(0.0, 0.0, deck.width, deck.height);
+    slides
+        .entry(slide)
+        .or_insert_with(|| {
+            let width = &mut crate::text::typeset::width;
+            Arc::new(layout::letters(&deck, slide, own, width))
+        })
+        .clone()
+}
+
+fn as_glyphs(text: Vec<crate::pdf::TextGlyph>) -> Vec<Glyph> {
+    text.into_iter()
+        .map(|glyph| Glyph {
+            text: glyph.text,
+            frame: glyph.frame,
+            reads_on: false,
+        })
+        .collect()
 }
 
 fn page_links(slide: usize) -> Arc<Vec<crate::pdf::Link>> {
@@ -144,16 +181,17 @@ fn page_links(slide: usize) -> Arc<Vec<crate::pdf::Link>> {
 }
 
 /// The text of slide `slide` of the open deck, placed in a view of it at `frame`, as the
-/// view's marks are (`layout::marks`). Only a PDF's pages have text to select.
-pub fn deck_text(slide: usize, frame: Rect) -> Vec<super::text::Glyph> {
+/// view's marks are (`layout::marks`).
+pub fn deck_text(slide: usize, frame: Rect) -> Vec<Glyph> {
     let Some(deck) = opened_deck() else {
         return Vec::new();
     };
     let zoom = frame.width / deck.width;
     page_glyphs(slide)
         .iter()
-        .map(|glyph| super::text::Glyph {
+        .map(|glyph| Glyph {
             text: glyph.text.clone(),
+            reads_on: glyph.reads_on,
             frame: Rect::new(
                 frame.x + glyph.frame.x * zoom,
                 frame.y + glyph.frame.y * zoom,
@@ -597,7 +635,7 @@ pub fn find_placeholder() -> &'static str {
     )
 }
 
-/// Where `query` occurs in the open PDF's text, page by page: each match's page and its first
+/// Where `query` occurs in the open deck's text, page by page: each match's page and its first
 /// and last glyph (`text::find`).
 pub fn deck_find(query: &str) -> Vec<(usize, usize, usize)> {
     let Some(deck) = opened_deck() else {
@@ -606,14 +644,7 @@ pub fn deck_find(query: &str) -> Vec<(usize, usize, usize)> {
     read_all_text(deck.slides.len());
     (0..deck.slides.len())
         .flat_map(|slide| {
-            let glyphs: Vec<super::text::Glyph> = page_glyphs(slide)
-                .iter()
-                .map(|glyph| super::text::Glyph {
-                    text: glyph.text.clone(),
-                    frame: glyph.frame,
-                })
-                .collect();
-            super::text::find(&glyphs, query)
+            super::text::find(&page_glyphs(slide), query)
                 .into_iter()
                 .map(move |(first, last)| (slide, first, last))
         })
@@ -644,7 +675,11 @@ fn read_all_text(count: usize) {
     *TEXT.relock() = Some(PageCache {
         path: path.clone(),
         version: version_of(&path),
-        pages: pages.into_iter().map(Arc::new).enumerate().collect(),
+        pages: pages
+            .into_iter()
+            .map(|page| Arc::new(as_glyphs(page)))
+            .enumerate()
+            .collect(),
     });
 }
 

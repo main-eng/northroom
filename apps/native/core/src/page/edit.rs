@@ -187,7 +187,7 @@ pub fn find_slash_query(text: &str, caret: usize) -> Option<(usize, String)> {
     .then_some((start, query))
 }
 
-fn text_of(kind: &BlockKind) -> Option<&str> {
+pub(super) fn text_of(kind: &BlockKind) -> Option<&str> {
     match kind {
         BlockKind::Paragraph { text }
         | BlockKind::Heading { text, .. }
@@ -310,7 +310,12 @@ fn at_start(kind: &BlockKind, text: &str, offset: usize) -> bool {
 
 /// A block's text before and after a selection. In formatted text a mark the split crosses stays
 /// intact on both sides; source text is split verbatim.
-fn split_text(kind: &BlockKind, text: &str, start: usize, end: usize) -> (String, String) {
+pub(super) fn split_text(
+    kind: &BlockKind,
+    text: &str,
+    start: usize,
+    end: usize,
+) -> (String, String) {
     if is_source(kind) {
         return (
             text[..byte_offset(text, start)].to_owned(),
@@ -325,7 +330,12 @@ fn split_text(kind: &BlockKind, text: &str, start: usize, end: usize) -> (String
 }
 
 /// Two blocks' text joined into one line, and the offset of the seam.
-fn join_texts(first: &BlockKind, left: &str, second: &BlockKind, right: &str) -> (String, usize) {
+pub(super) fn join_texts(
+    first: &BlockKind,
+    left: &str,
+    second: &BlockKind,
+    right: &str,
+) -> (String, usize) {
     if is_source(first) || is_source(second) {
         return (format!("{left}{right}"), utf16_length(left));
     }
@@ -869,7 +879,7 @@ impl Page {
     }
 }
 
-fn text_mut(kind: &mut BlockKind) -> Option<&mut String> {
+pub(super) fn text_mut(kind: &mut BlockKind) -> Option<&mut String> {
     match kind {
         BlockKind::Paragraph { text }
         | BlockKind::Heading { text, .. }
@@ -915,24 +925,43 @@ impl Step {
 pub struct History {
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The next change goes with the last one, as one step.
+    joins: bool,
+    /// The change last recorded went with the one before it.
+    joined: bool,
 }
 
 impl History {
     /// Records the page as it is before a change.
     pub fn record(&mut self, page: &Page) {
+        self.redo.clear();
+        self.joined = std::mem::take(&mut self.joins) && self.can_undo();
+        if self.joined {
+            return;
+        }
         self.undo.push(Step::of(page));
         if self.undo.len() > MAX_HISTORY_STEPS {
             self.undo.remove(0);
         }
-        self.redo.clear();
     }
 
     /// Drops the last recorded step when its change turned out to change nothing.
     pub fn forget_last(&mut self) {
-        self.undo.pop();
+        if std::mem::take(&mut self.joined) {
+            self.joins = true;
+        } else {
+            self.undo.pop();
+        }
+    }
+
+    /// Takes the next change back together with the last one: what is typed over words that
+    /// were selected goes with their removal.
+    pub fn join_next(&mut self) {
+        self.joins = true;
     }
 
     pub fn undo(&mut self, page: &mut Page) -> bool {
+        self.joins = false;
         let Some(previous) = self.undo.pop() else {
             return false;
         };
@@ -942,6 +971,7 @@ impl History {
     }
 
     pub fn redo(&mut self, page: &mut Page) -> bool {
+        self.joins = false;
         let Some(next) = self.redo.pop() else {
             return false;
         };
@@ -962,8 +992,7 @@ impl History {
 
     /// Forgets every step, for when the file changed on disk.
     pub fn clear(&mut self) {
-        self.undo.clear();
-        self.redo.clear();
+        *self = Self::default();
     }
 }
 

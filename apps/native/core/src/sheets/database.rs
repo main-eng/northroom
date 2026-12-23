@@ -9,7 +9,10 @@
 //! the database: a folder lists them only when showing hidden files, and they move with it
 //! (`workspace`).
 
+mod copied;
 pub mod edit;
+
+pub use copied::Copied;
 
 use crate::sheets::layout::{Held, Table};
 use crate::sheets::spreadsheet::{Alignment, Cell, Sheet, Workbook};

@@ -17,6 +17,7 @@
 //! until it is coloured, and coloured again in another theme. The core shapes each line and
 //! `kit::text` draws it; hit testing and selection use the same shaped lines.
 
+use super::drag_edge::{DragEdge, DragSelects, Room, drag};
 use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
@@ -303,6 +304,7 @@ pub struct Source {
     anchor: Spot,
     head: Spot,
     selecting: bool,
+    edge: DragEdge,
     /// The pending colouring for the shown text.
     _colouring: Option<Task<()>>,
     /// What the text was last coloured in, which another theme changes.
@@ -335,6 +337,7 @@ impl Source {
             anchor: Spot::default(),
             head: Spot::default(),
             selecting: false,
+            edge: DragEdge::default(),
             _colouring: None,
             coloured_in: None,
             spans: std::iter::once(0..0).collect(),
@@ -934,7 +937,13 @@ impl Source {
         cx.notify();
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
+    fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        over: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = now();
         if self.down.is_held() {
             self.down.pointer(event.position, self.frame, now);
@@ -942,8 +951,7 @@ impl Source {
             return;
         }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
-            self.head = self.spot(self.offset(self.spot_at(event.position)));
-            cx.notify();
+            drag(self, event.position, window, cx);
             return;
         }
         if over && self.down.pointer(event.position, self.frame, now) {
@@ -953,6 +961,7 @@ impl Source {
 
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.edge.release();
         if self.down.release(now()) {
             cx.notify();
         }
@@ -1179,7 +1188,9 @@ impl Source {
         let (source, over) = (entity.clone(), hitbox.clone());
         on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
             let hovered = over.is_hovered(window);
-            source.update(cx, |source, cx| source.mouse_move(event, hovered, cx));
+            source.update(cx, |source, cx| {
+                source.mouse_move(event, hovered, window, cx)
+            });
         });
         let source = entity.clone();
         on_bubble(window, move |event: &MouseUpEvent, _, cx| {
@@ -1204,6 +1215,22 @@ fn face_of(piece: &Piece) -> Face {
         }
     } else {
         face()
+    }
+}
+
+impl DragSelects for Source {
+    fn room(&mut self) -> Option<Room<'_>> {
+        Some(Room {
+            shown: self.frame,
+            down: &mut self.down,
+            across: Some(&mut self.across),
+            edge: &mut self.edge,
+        })
+    }
+
+    fn select_to(&mut self, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        self.head = self.spot(self.offset(self.spot_at(at)));
+        cx.notify();
     }
 }
 

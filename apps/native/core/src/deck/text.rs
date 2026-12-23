@@ -8,6 +8,8 @@ use crate::geometry::Rect;
 pub struct Glyph {
     pub text: String,
     pub frame: Rect,
+    /// It begins a line only because the one before had no room left, so it reads on from it.
+    pub reads_on: bool,
 }
 
 fn middle(frame: &Rect) -> (f64, f64) {
@@ -38,23 +40,28 @@ pub fn glyph_at(glyphs: &[Glyph], (x, y): (f64, f64)) -> Option<usize> {
     (0..glyphs.len()).min_by(|&a, &b| distance(&glyphs[a]).total_cmp(&distance(&glyphs[b])))
 }
 
-/// Glyphs as they read, character by character, each with the glyph it came from: a line
-/// break where a glyph starts a new line and a space where it stands apart from the last by a
-/// fifth of its height (unless one of them is already a space), those belonging to no glyph.
+/// What reads between glyph `before` and the one after it: a line break where that starts a new
+/// line (a space where the line was broken only to fit) and a space where it stands apart by a
+/// fifth of its height, unless one of them is already a space.
+fn between(before: &Glyph, glyph: &Glyph) -> Option<char> {
+    let on_line = same_line(&before.frame, &glyph.frame);
+    if !on_line && !glyph.reads_on {
+        return Some('\n');
+    }
+    let gap = glyph.frame.x - (before.frame.x + before.frame.width);
+    let apart = !on_line || gap > glyph.frame.height * 0.2;
+    let spaced = before.text.ends_with(' ') || glyph.text.starts_with(' ');
+    (apart && !spaced).then_some(' ')
+}
+
+/// Glyphs as they read, character by character, each with the glyph it came from; what reads
+/// `between` two belongs to neither.
 fn reading(glyphs: &[Glyph]) -> Vec<(char, Option<usize>)> {
     let mut out = Vec::new();
     let mut previous: Option<&Glyph> = None;
     for (index, glyph) in glyphs.iter().enumerate() {
-        if let Some(before) = previous {
-            let spaced = before.text.ends_with(' ') || glyph.text.starts_with(' ');
-            if !same_line(&before.frame, &glyph.frame) {
-                out.push(('\n', None));
-            } else if !spaced
-                && glyph.frame.x - (before.frame.x + before.frame.width) > glyph.frame.height * 0.2
-            {
-                out.push((' ', None));
-            }
-        }
+        let read = previous.and_then(|before| between(before, glyph));
+        out.extend(read.map(|character| (character, None)));
         out.extend(glyph.text.chars().map(|character| (character, Some(index))));
         previous = Some(glyph);
     }
@@ -72,6 +79,27 @@ pub fn text_between(glyphs: &[Glyph], from: usize, to: usize) -> String {
         .into_iter()
         .map(|(character, _)| character)
         .collect()
+}
+
+/// The room glyphs `chosen` take, one frame a line, so a selection shows no seams between its
+/// letters.
+pub fn lines_of(glyphs: &[Glyph], chosen: std::ops::Range<usize>) -> Vec<Rect> {
+    let chosen = chosen.start.min(glyphs.len())..chosen.end.min(glyphs.len());
+    let mut lines: Vec<Rect> = Vec::new();
+    for glyph in &glyphs[chosen] {
+        let frame = glyph.frame;
+        match lines.last_mut() {
+            Some(line) if same_line(line, &frame) && frame.x >= line.x => {
+                let right = (line.x + line.width).max(frame.x + frame.width);
+                let bottom = (line.y + line.height).max(frame.y + frame.height);
+                line.y = line.y.min(frame.y);
+                line.width = right - line.x;
+                line.height = bottom - line.y;
+            }
+            _ => lines.push(frame),
+        }
+    }
+    lines
 }
 
 fn folded(character: char) -> char {
@@ -125,6 +153,7 @@ mod tests {
         Glyph {
             text: text.into(),
             frame: Rect::new(x, y, 6.0, 10.0),
+            reads_on: false,
         }
     }
 
@@ -143,6 +172,22 @@ mod tests {
         assert_eq!(find(&glyphs, "TO no"), [(2, 5)]);
         assert_eq!(find(&glyphs, "o"), [(3, 3), (5, 5)]);
         assert!(find(&glyphs, "").is_empty());
+    }
+
+    #[test]
+    fn a_selection_takes_one_frame_a_line() {
+        let glyphs = vec![
+            glyph("a", 0.0, 0.0),
+            glyph("b", 20.0, 1.0),
+            glyph("c", 0.0, 20.0),
+        ];
+        let lines = [
+            Rect::new(0.0, 0.0, 26.0, 11.0),
+            Rect::new(0.0, 20.0, 6.0, 10.0),
+        ];
+        assert_eq!(lines_of(&glyphs, 0..3), lines);
+        assert_eq!(lines_of(&glyphs, 2..9), lines[1..]);
+        assert!(lines_of(&glyphs, 1..1).is_empty());
     }
 
     #[test]

@@ -19,9 +19,10 @@ use crate::page::edit::{
 };
 use crate::page::inline_edit as inline;
 use crate::page::keys::{
-    blocks_key, blocks_shortcut, cell_move, field_key, media_key, slash_key, BlocksKey,
-    BlocksShortcut, CellMove, Command, FieldKey, Held, Key, MediaKey,
+    blocks_key, blocks_shortcut, cell_move, field_key, media_key, slash_key, words_key, BlocksKey,
+    BlocksShortcut, CellMove, Command, FieldKey, Held, Key, MediaKey, WordsKey,
 };
+use crate::page::words::{Place, Words};
 use crate::page::{BlockKind, Page};
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -42,6 +43,8 @@ pub trait Pages {
     fn rename(&mut self, title: &str) -> bool;
     /// Undoes one change, or redoes it.
     fn undo(&mut self, redo: bool) -> bool;
+    /// The next change is undone together with the last one.
+    fn join_next(&mut self);
     /// Whether the page is read-only: a plain-text file shown as a page.
     fn read_only(&self) -> bool;
     /// Brings the page up to its file when someone else changed the file since the page last
@@ -147,7 +150,7 @@ impl Field {
 
 /// The first field of block `at` (the title for `None`), as the page lays out its slots: a
 /// table's first cell, a media block's caption. Dividers and players have none.
-fn first_field(page: &Page, at: Option<usize>) -> Option<Field> {
+pub(super) fn first_field(page: &Page, at: Option<usize>) -> Option<Field> {
     let Some(block) = at else {
         return Some(Field::Title);
     };
@@ -164,7 +167,7 @@ fn first_field(page: &Page, at: Option<usize>) -> Option<Field> {
 }
 
 /// The page's last field, excluding the title.
-fn last_field(page: &Page) -> Option<Field> {
+pub(super) fn last_field(page: &Page) -> Option<Field> {
     (0..page.blocks.len())
         .rev()
         .find_map(|block| match shape(page, block)? {
@@ -178,7 +181,7 @@ fn last_field(page: &Page) -> Option<Field> {
 }
 
 /// A field's raw text, inline marks included.
-fn field_text(page: &Page, field: Field) -> String {
+pub(crate) fn field_text(page: &Page, field: Field) -> String {
     match field {
         Field::Title => page.title.clone(),
         Field::Block(block) => page.text(block).unwrap_or_default().to_owned(),
@@ -378,19 +381,13 @@ struct Handle {
     dragging: bool,
 }
 
-/// A drag that began in a field's words, kept from when it leaves the field's block.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Sweep {
-    field: Field,
-    /// Where in the field its selection is anchored (UTF-16), for when the drag comes back.
-    anchor: usize,
-}
-
 #[derive(Debug, Default)]
 pub struct Editor {
     pub editing: Option<Field>,
     /// The selected whole blocks: contiguous, with the anchor at one end.
     pub chosen: Option<Selected>,
+    /// The words selected across fields; a selection inside one is the open field's own.
+    pub words: Option<Words>,
     /// The focused media block, and whether it was reached by keyboard, which alone shows its ring
     /// (`:focus-visible`).
     pub media: Option<(usize, bool)>,
@@ -403,7 +400,6 @@ pub struct Editor {
     menu_block: Option<usize>,
     menu_cell: Option<(usize, usize, usize)>,
     handle: Option<Handle>,
-    sweep: Option<Sweep>,
     effects: Vec<Effect>,
 }
 
@@ -412,6 +408,7 @@ impl Editor {
         Self {
             editing: None,
             chosen: None,
+            words: None,
             media: None,
             slash: None,
             hovered: None,
@@ -420,7 +417,6 @@ impl Editor {
             menu_block: None,
             menu_cell: None,
             handle: None,
-            sweep: None,
             effects: Vec::new(),
         }
     }
@@ -459,6 +455,7 @@ impl Editor {
     /// Selects only blocks `first..=last`, anchored at `anchor`, and gives the page focus.
     fn choose(&mut self, first: usize, last: usize, anchor: usize) {
         self.media = None;
+        self.words = None;
         let focus = if anchor == first { last } else { first };
         self.chosen = Some(Selected {
             rows: (first..=last).collect(),
@@ -472,6 +469,7 @@ impl Editor {
     fn reach<P: Pages>(&mut self, pages: &P, from: usize, to: usize) {
         let count = pages.read(|page| page.blocks.len()).unwrap_or(0);
         self.media = None;
+        self.words = None;
         self.chosen = Some(
             Selected {
                 rows: Vec::new(),
@@ -494,6 +492,7 @@ impl Editor {
 
     fn focus_media(&mut self, block: usize, ring: bool) {
         self.chosen = None;
+        self.words = None;
         self.media = Some((block, ring));
         self.emit(Effect::TakeKeys);
     }
@@ -513,6 +512,7 @@ impl Editor {
             Caret::At(at) => at.min(length),
         };
         self.media = None;
+        self.words = None;
         self.editing = Some(field);
         let (block, row, column) = match field {
             Field::Title => (-1, -1, -1),
@@ -606,13 +606,13 @@ impl Editor {
             return;
         };
         self.chosen = None;
+        self.words = None;
         self.media = None;
         self.hovered = None;
         self.drop = None;
         self.menu_block = None;
         self.menu_cell = None;
         self.handle = None;
-        self.sweep = None;
         self.close_slash();
         if let Some((field, block)) = self.editing.and_then(|field| Some((field, field.block()?))) {
             match moved.get(block).copied().flatten() {
@@ -697,10 +697,10 @@ impl Editor {
         shift: bool,
         typing: &Typing,
     ) -> Answer {
+        self.words = None;
         if pages.read_only() {
             return self.answer(false);
         }
-        self.sweep = None;
         self.hover(pages, hit.row, hit.button);
         if let Some(row) = hit.row {
             match hit.button {
@@ -759,42 +759,157 @@ impl Editor {
         self.answer(true)
     }
 
-    /// A drag that began in a field's words is over block `over`, the field's selection anchored
-    /// at `anchor` (UTF-16). In the field's own block it selects words, which the field does
-    /// itself. Over any other it selects whole blocks, from the field's to that one, as Notion
-    /// does: a field holds one block's words, so a selection of words can't run on into the next
-    /// block. Back in the block it began in, typing resumes there with the caret at the anchor,
-    /// and the field selects from it again. A drag from the title, which is no block, selects
-    /// only the title's words. `taken`: whole blocks are selected, so the field selects nothing.
-    pub fn sweep<P: Pages>(
+    /// A drag has gone from `from` to `to`, two places in the page's words. Inside one field the
+    /// field selects them itself, opened there again when it was left. From one field to
+    /// another the words between are selected (`page::words`), as a browser selects a page and
+    /// a conversation is selected. A page that can't be typed in opens no field, so all of its
+    /// selections are of this kind. `taken`: the page selects, so the field does not.
+    pub fn select<P: Pages>(
         &mut self,
         pages: &mut P,
-        over: usize,
-        anchor: usize,
+        from: Place,
+        to: Place,
         typing: &Typing,
     ) -> Answer {
-        let began = match (self.editing, self.sweep) {
-            (Some(field), _) => Sweep { field, anchor },
-            (None, Some(sweep)) => sweep,
-            (None, None) => return self.answer(false),
-        };
-        let Some(home) = began.field.block() else {
-            return self.answer(false);
-        };
-        if over == home {
-            if self.editing.is_none() {
+        if from.field == to.field && !pages.read_only() {
+            if self.editing != Some(from.field) {
+                self.commit(pages, typing.text);
                 self.chosen = None;
-                self.begin(pages, began.field, Caret::At(began.anchor));
+                self.begin(pages, from.field, Caret::At(from.at));
             }
             return self.answer(false);
         }
         self.commit(pages, typing.text);
-        self.sweep = Some(began);
-        let reached = (home.min(over), home.max(over), home);
-        if self.chosen_range() != Some(reached) {
-            self.reach(pages, home, over);
+        if self.words.is_none() {
+            self.chosen = None;
+            self.media = None;
+            self.emit(Effect::TakeKeys);
+        }
+        self.words = Some(Words { from, to });
+        self.answer(true)
+    }
+
+    /// Takes the selected words out of the page and puts the caret where they were. Returns
+    /// whether it did: a page that can't be typed in keeps them.
+    fn cut_words<P: Pages>(&mut self, pages: &mut P) -> bool {
+        self.cut(pages).is_some()
+    }
+
+    /// Cuts them for what goes in their place, which is undone with them.
+    fn cut_words_for_more<P: Pages>(&mut self, pages: &mut P) -> bool {
+        let cut = self.cut(pages);
+        if cut == Some(true) {
+            pages.join_next();
+        }
+        cut.is_some()
+    }
+
+    /// Whether cutting the words changed the page; `None` when they were not cut.
+    fn cut<P: Pages>(&mut self, pages: &mut P) -> Option<bool> {
+        let words = self.words?;
+        if pages.read_only() {
+            self.emit(Effect::Beep);
+            return None;
+        }
+        self.words = None;
+        let (changed, landing) = pages
+            .edit(|page| {
+                let before = (page.title.clone(), page.blocks.clone());
+                let landing = page.cut_words(&words);
+                let changed = before.0 != page.title || before.1 != page.blocks;
+                (changed, (changed, landing))
+            })
+            .unwrap_or_default();
+        self.emit(Effect::Relayout);
+        if let Some(place) = landing {
+            self.begin(pages, place.field, Caret::At(place.at));
+        }
+        Some(changed)
+    }
+
+    /// Typed or pasted `text` goes over the words selected across fields. `taken`: some were.
+    pub fn type_over_words<P: Pages>(&mut self, pages: &mut P, text: &str) -> Answer {
+        if self.words.is_none() {
+            return self.answer(false);
+        }
+        if self.cut_words_for_more(pages) {
+            // The field the cut opened says where its caret is in the effect that opens it.
+            let caret = self.effects.iter().rev().find_map(|effect| match effect {
+                Effect::Begin { caret, .. } => Some(*caret),
+                _ => None,
+            });
+            if let (Some(caret), false) = (caret, text.is_empty()) {
+                self.emit(Effect::Insert {
+                    text: text.to_owned(),
+                    start: caret,
+                    end: caret,
+                });
+            }
         }
         self.answer(true)
+    }
+
+    /// What the Edit menu asks of the words selected across fields.
+    pub fn words_command<P: Pages>(&mut self, pages: &mut P, asked: WordsKey) -> Answer {
+        self.words_key(pages, asked);
+        self.answer(true)
+    }
+
+    fn words_key<P: Pages>(&mut self, pages: &mut P, intent: WordsKey) {
+        let Some(words) = self.words else {
+            return;
+        };
+        match intent {
+            WordsKey::Delete => {
+                self.cut_words(pages);
+            }
+            WordsKey::Split => {
+                if self.cut_words_for_more(pages) {
+                    self.split_at_caret(pages);
+                }
+            }
+            WordsKey::Caret { start } => {
+                let (first, last) = words.ends();
+                let place = if start { first } else { last };
+                if !pages.read_only() {
+                    self.begin(pages, place.field, Caret::At(place.at));
+                }
+            }
+            WordsKey::Clear => self.words = None,
+            WordsKey::Copy => self.copy_words(pages, &words),
+            WordsKey::Cut => {
+                self.copy_words(pages, &words);
+                self.cut_words(pages);
+            }
+            WordsKey::Paste if pages.read_only() => self.emit(Effect::Beep),
+            WordsKey::Paste => self.emit(Effect::Paste),
+            WordsKey::SelectAll => {
+                self.words = pages.read(Words::all).flatten().or(Some(words));
+            }
+        }
+    }
+
+    /// Return over selected words: the line the cut left the caret in is split there. The title,
+    /// a cell and a caption hold one line, so there the cut is all it does.
+    fn split_at_caret<P: Pages>(&mut self, pages: &mut P) {
+        let caret = self.effects.iter().rev().find_map(|effect| match effect {
+            Effect::Begin { caret, .. } => Some(*caret),
+            _ => None,
+        });
+        let (Some(Field::Block(block)), Some(caret)) = (self.editing, caret) else {
+            return;
+        };
+        self.editing = None;
+        self.emit(Effect::EndEdit);
+        let landing = step(pages, |page| page.split(block, caret, caret));
+        self.land(pages, landing);
+    }
+
+    fn copy_words<P: Pages>(&mut self, pages: &P, words: &Words) {
+        let text = pages.read(|page| words.copied(page)).unwrap_or_default();
+        if !text.is_empty() {
+            self.emit(Effect::Copy { text });
+        }
     }
 
     /// The `+`: adds an empty line below block `row` with the `/` menu open, as if `/` were typed.
@@ -928,9 +1043,16 @@ impl Editor {
 
     // Keys on the page itself ------------------------------------------------------------------
 
-    /// A key while the page has focus and no field is open: a focused media block's keys, then the
-    /// selected blocks'. Any other key passes on (`Effect::Pass`).
+    /// A key while the page has focus and no field is open: the selected words' keys, a focused
+    /// media block's, then the selected blocks'. Any other key passes on (`Effect::Pass`).
     pub fn key<P: Pages>(&mut self, pages: &mut P, key: Key, held: Held) -> Answer {
+        if self.words.is_some() {
+            match words_key(key, held) {
+                Some(intent) => self.words_key(pages, intent),
+                None => self.emit(Effect::Pass),
+            }
+            return self.answer(true);
+        }
         if self.chosen.is_none() {
             if let (Some((block, _)), Some(intent)) = (self.media, media_key(key, held)) {
                 self.media_key(pages, intent, block);
@@ -947,13 +1069,17 @@ impl Editor {
     /// A shortcut while the page has focus: the selected blocks handle theirs before the menu bar.
     /// Returns whether they did.
     pub fn shortcut<P: Pages>(&mut self, pages: &mut P, key: Key, held: Held) -> Answer {
-        if self.chosen.is_none() {
+        if self.words.is_some() && blocks_shortcut(key, held) == Some(BlocksShortcut::Key) {
+            return self.key(pages, key, held);
+        }
+        if self.chosen.is_none() && self.words.is_none() {
             return self.answer(false);
         }
         match blocks_shortcut(key, held) {
             None => return self.answer(false),
             Some(BlocksShortcut::Undo { redo }) => {
                 self.chosen = None;
+                self.words = None;
                 pages.undo(redo);
                 self.emit(Effect::Relayout);
             }
@@ -1092,8 +1218,11 @@ impl Editor {
     }
 
     /// Pastes the clipboard's Markdown as blocks after the selected ones, then selects the pasted
-    /// blocks.
+    /// blocks. Over selected words it goes in their place.
     pub fn paste_blocks<P: Pages>(&mut self, pages: &mut P, markdown: &str) -> Answer {
+        if self.words.is_some() {
+            return self.type_over_words(pages, markdown);
+        }
         let Some((_, last, _)) = self.chosen_range() else {
             return self.answer(false);
         };

@@ -16,6 +16,7 @@ pub mod media;
 pub mod merge;
 pub mod players;
 pub mod watch;
+pub mod words;
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag};
 use serde::{Deserialize, Serialize};

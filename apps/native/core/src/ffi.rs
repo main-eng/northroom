@@ -3438,6 +3438,10 @@ impl crate::page::editor::Pages for OpenPage {
         undo_page(redo)
     }
 
+    fn join_next(&mut self) {
+        app().page_history.relock().join_next();
+    }
+
     fn read_only(&self) -> bool {
         page_read_only()
     }
@@ -3463,7 +3467,12 @@ fn with_page_editor<T>(
 
 /// A field as the boundary numbers it: 0 none, 1 the title, 2 a block's words, 3 a table's
 /// cell (`row`, `column`), 4 a media block's caption.
-fn field_of(kind: u32, block: i64, row: i64, column: i64) -> Option<crate::page::editor::Field> {
+pub fn field_of(
+    kind: u32,
+    block: i64,
+    row: i64,
+    column: i64,
+) -> Option<crate::page::editor::Field> {
     use crate::page::editor::Field;
     let at = |value: i64| usize::try_from(value).ok();
     match kind {
@@ -3634,19 +3643,52 @@ pub fn page_handle_move(
     with_page_editor(|editor, pages| editor.handle_move(pages, dx, dy, scale, drop_at, typing))
 }
 
-/// A drag that began in the field's words is at `y` of the page as `view` last laid it out, the
-/// field's selection anchored at `anchor` (UTF-16; `page::editor::Editor::sweep`). `taken`: it
-/// selects whole blocks, from the field's to the one whose row is nearest `y`.
-pub fn page_sweep(
-    view: usize,
-    y: f64,
-    anchor: usize,
+/// A drag has gone from one place in the page's words to another
+/// (`page::editor::Editor::select`). `taken`: the page selects the words between, so the field
+/// does not.
+pub fn page_select(
+    from: crate::page::words::Place,
+    to: crate::page::words::Place,
     typing: &crate::page::editor::Typing,
 ) -> crate::page::editor::Answer {
-    let Some(over) = crate::board::ffi::page_row_near(view, y) else {
-        return crate::page::editor::Answer::default();
-    };
-    with_page_editor(|editor, pages| editor.sweep(pages, over, anchor, typing))
+    with_page_editor(|editor, pages| editor.select(pages, from, to, typing))
+}
+
+/// The words selected across the page's fields, if any.
+pub fn page_words() -> Option<crate::page::words::Words> {
+    with_page_editor(|editor, _| editor.words)
+}
+
+/// `text` goes over the words selected across the page's fields. `taken`: some were.
+pub fn page_type_over_words(text: &str) -> crate::page::editor::Answer {
+    with_page_editor(|editor, pages| editor.type_over_words(pages, text))
+}
+
+/// What the Edit menu asks of the words selected across the page's fields.
+pub fn page_words_key(asked: crate::page::keys::WordsKey) -> crate::page::editor::Answer {
+    with_page_editor(|editor, pages| editor.words_command(pages, asked))
+}
+
+/// A field of the open page as a shell lays its words out to select in them.
+pub struct PageFieldWords {
+    pub text: String,
+    /// They are a block's formatted words (`inline_style` shows them).
+    pub formatted: bool,
+    /// What is selected of them by a selection across fields (`page_words`), in UTF-16 offsets.
+    pub selected: Option<std::ops::Range<usize>>,
+}
+
+/// The words of `field` of the open page, as the page last kept them.
+pub fn page_field_words(field: crate::page::editor::Field) -> Option<PageFieldWords> {
+    let words = page_words();
+    let page = app().page.relock();
+    let page = page.as_ref()?;
+    let text = crate::page::editor::field_text(page, field);
+    Some(PageFieldWords {
+        formatted: crate::page::words::is_formatted(page, field),
+        selected: words.and_then(|words| words.within(page, field, &text)),
+        text,
+    })
 }
 
 /// A handle's press ends, ⇧ held or not. `taken`: it was a drag.
@@ -3804,7 +3846,8 @@ pub fn page_slash_choose(
     with_page_editor(|editor, pages| editor.choose_slash(pages, command, typing))
 }
 
-/// The clipboard's text, pasted after the selected blocks (`Effect::Paste`).
+/// The clipboard's text, pasted after the selected blocks or over the selected words
+/// (`Effect::Paste`).
 pub fn page_paste_blocks(markdown: &str) -> crate::page::editor::Answer {
     with_page_editor(|editor, pages| editor.paste_blocks(pages, markdown))
 }

@@ -9,6 +9,7 @@
 //! A selection is kept as bytes of the file, so it holds when the view's width breaks the lines
 //! elsewhere.
 
+use super::drag_edge::{DragEdge, DragSelects, Room, drag};
 use super::kept_scroll::KeptScroll;
 use super::source::{COLUMNS_MIN, INSET, LINE, Line, face, places, x_of};
 use super::{Ask, Screen, note, on_bubble, on_bubble_over};
@@ -63,6 +64,7 @@ pub struct LongText {
     across: Scroller,
     selection: Selection,
     selecting: bool,
+    edge: DragEdge,
     /// What is said where the person last pressed: why the text did not change, or was not
     /// copied.
     note: Option<&'static str>,
@@ -82,6 +84,7 @@ impl LongText {
             across: Scroller::default(),
             selection: Selection::default(),
             selecting: false,
+            edge: DragEdge::default(),
             note: None,
             copying: None,
         };
@@ -276,7 +279,13 @@ impl LongText {
         cx.notify();
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, over: bool, cx: &mut Context<Self>) {
+    fn mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        over: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = now();
         if self.down.is_held() || self.across.is_held() {
             self.down.pointer(event.position, self.frame, now);
@@ -285,10 +294,7 @@ impl LongText {
             return;
         }
         if self.selecting && event.pressed_button == Some(MouseButton::Left) {
-            if let Some(byte) = self.byte_near(event.position) {
-                self.selection.head = byte;
-                cx.notify();
-            }
+            drag(self, event.position, window, cx);
             return;
         }
         // Both bars hear the pointer, so each shows its track while the pointer is on it.
@@ -302,6 +308,7 @@ impl LongText {
 
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.edge.release();
         if self.down.release(now()) | self.across.release(now()) {
             cx.notify();
         }
@@ -516,7 +523,7 @@ impl LongText {
         let (long, over) = (entity.clone(), hitbox.clone());
         on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
             let hovered = over.is_hovered(window);
-            long.update(cx, |long, cx| long.mouse_move(event, hovered, cx));
+            long.update(cx, |long, cx| long.mouse_move(event, hovered, window, cx));
         });
         let long = entity.clone();
         on_bubble(window, move |event: &MouseUpEvent, _, cx| {
@@ -528,6 +535,24 @@ impl LongText {
         on_bubble_over(window, hitbox, move |event: &ScrollEvent, _, cx| {
             long.update(cx, |long, cx| long.scroll(event, cx));
         });
+    }
+}
+
+impl DragSelects for LongText {
+    fn room(&mut self) -> Option<Room<'_>> {
+        Some(Room {
+            shown: self.frame,
+            down: &mut self.down,
+            across: Some(&mut self.across),
+            edge: &mut self.edge,
+        })
+    }
+
+    fn select_to(&mut self, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(byte) = self.byte_near(at) {
+            self.selection.head = byte;
+            cx.notify();
+        }
     }
 }
 

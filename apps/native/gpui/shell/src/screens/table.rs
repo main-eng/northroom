@@ -11,18 +11,22 @@
 //! and a 2 px primary-colour line below; the others sit under a line and highlight on hover. The
 //! core lays out the table, cells, text and tabs (`table_view`, `table_grid`, `nr_table_tab_at`).
 //!
-//! Where the core says a table's cells can be changed (`table_takes_changes`, ADR-0015), a
-//! press chooses a cell, drawn under a 2 px primary-colour ring, and the arrow keys and Tab move
+//! A press chooses a cell, drawn under a 2 px primary-colour ring, and the arrow keys and Tab move
 //! the choice. Return, a second press or typing opens the cell as a text field in the cell's own
 //! type. Return there keeps the text and moves down, Tab and ⇧Tab keep it and move across,
 //! Escape drops it, and scrolling or pressing elsewhere keeps it. Delete empties the chosen
 //! cell, ⌘C and ⌘V copy and paste its text, and ⌘Z and ⇧⌘Z take a change back and make it
 //! again. Every change is written to the file at once by the core.
 //!
+//! A drag from the chosen cell takes in the block of cells up to the pointer, scrolling past the
+//! grid's edges (`drag_edge`), as ⇧ does with a press or an arrow key. ⌘C copies the block as
+//! rows of cells. A change is still to one cell: Delete says so of a block.
+//!
 //! A delimited file too large to read whole (`Table::Long`) is read a piece at a time as it
 //! scrolls, and drawn as far as it is counted. Its cells are chosen and copied; typing in one
 //! says the file is too large to change here.
 
+use super::drag_edge::{DragEdge, DragSelects, Room, drag, is_drag};
 use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
 use crate::script::probe::Probe;
@@ -44,12 +48,19 @@ use kit::platform::{read_clipboard, write_clipboard};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::geometry::Rect;
 use northroom_core::long::ffi::copy_refused_note;
+use northroom_core::sheets::block::{self, Block};
 use northroom_core::sheets::chart::layout::{Ink, Mark};
-use northroom_core::sheets::ffi::{Copied, table_copied, table_refused_note};
+use northroom_core::sheets::ffi::{
+    Copied, table_block_copied, table_block_frame, table_cell_near, table_copied,
+    table_one_cell_note, table_refused_note,
+};
 use northroom_core::sheets::layout::{self, Tabs, Toward, View};
 
 /// The ring around the chosen cell.
 const RING: f32 = 2.0;
+/// How strong the tint over a block of cells is: as over selected words, light enough to read
+/// through.
+const TINT: f32 = 0.18;
 /// A cell's text as it is typed: the grid's own 14 px regular.
 const CELL_SIZE: f32 = 14.0;
 const CELL_WEIGHT: f32 = 400.0;
@@ -84,6 +95,11 @@ pub struct Table {
     across: Scroller,
     /// The chosen cell's row and column.
     chosen: Option<(usize, usize)>,
+    /// The cell at the other end of the block chosen, when that is more than one cell.
+    reach: Option<(usize, usize)>,
+    /// Where the button went down on a cell, until it comes up.
+    pressed: Option<Point<Pixels>>,
+    edge: DragEdge,
     editor: Option<Editor>,
     /// What is said under the chosen cell: why it did not take a change.
     note: Option<&'static str>,
@@ -104,6 +120,9 @@ impl Table {
             kept: KeptScroll::opened(),
             across: Scroller::default(),
             chosen: None,
+            reach: None,
+            pressed: None,
+            edge: DragEdge::default(),
             editor: None,
             note: None,
             copying: None,
@@ -128,6 +147,7 @@ impl Table {
         self.down = Scroller::default();
         self.across = Scroller::default();
         self.chosen = None;
+        self.reach = None;
         self.editor = None;
         self.place_parts();
         cx.notify();
@@ -167,13 +187,32 @@ impl Table {
         Some((shown(cell.frame), shown(cell.words), cells))
     }
 
-    /// Chooses the cell at `row`, `column` and scrolls just far enough to show it clear of the
-    /// pinned headings.
+    /// Chooses the cell at `row`, `column` alone and scrolls to it.
     fn choose(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
+        if table_chosen(self.sheet, row, column).is_some() {
+            self.chosen = Some((row, column));
+            self.reach = None;
+            self.show_cell(row, column, cx);
+        }
+    }
+
+    /// Takes the block chosen from the chosen cell to the one at `row`, `column`.
+    fn choose_to(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
+        self.reach = Some((row, column)).filter(|reach| Some(*reach) != self.chosen);
+        self.note = None;
+        cx.notify();
+    }
+
+    /// The cells chosen, when they are more than one.
+    fn block(&self) -> Option<Block> {
+        Some(Block::between(self.chosen?, self.reach?))
+    }
+
+    /// Scrolls just far enough to show the cell at `row`, `column` clear of the pinned headings.
+    fn show_cell(&mut self, row: usize, column: usize, cx: &mut Context<Self>) {
         let Some(cell) = table_chosen(self.sheet, row, column) else {
             return;
         };
-        self.chosen = Some((row, column));
         self.note = None;
         self.down
             .reveal_long(cell.frame.y - cell.pinned_height, cell.frame.max_y());
@@ -187,6 +226,15 @@ impl Table {
         if let Some((row, column)) = self.chosen {
             let (row, column) = table_stepped(self.sheet, row, column, toward);
             self.choose(row, column, cx);
+        }
+    }
+
+    /// Moves the block's other end one cell `toward`.
+    fn stretch(&mut self, toward: Toward, cx: &mut Context<Self>) {
+        if let Some((row, column)) = self.reach.or(self.chosen) {
+            let (row, column) = table_stepped(self.sheet, row, column, toward);
+            self.choose_to(row, column, cx);
+            self.show_cell(row, column, cx);
         }
     }
 
@@ -323,6 +371,9 @@ impl Table {
     }
 
     fn copy_cell(&mut self, cx: &mut Context<Self>) {
+        if let Some(block) = self.block() {
+            return self.copy_block(block, cx);
+        }
         // One still being read for an earlier copy would replace this one.
         self.copying = None;
         let Some((row, column)) = self.chosen else {
@@ -333,14 +384,35 @@ impl Table {
             Some(Copied::Read(file)) => file,
             None => return,
         };
-        let read = cx
-            .background_executor()
-            .spawn(async move { file.field(row, column) });
+        self.copy_read(move || file.field(row, column), cx);
+    }
+
+    /// Copies the block of cells chosen.
+    fn copy_block(&mut self, block: Block, cx: &mut Context<Self>) {
+        self.copying = None;
+        match table_block_copied(self.sheet, block) {
+            Some(block::Copied::Said(text)) => write_clipboard(&text, cx),
+            Some(copied) => self.copy_read(move || copied.read(), cx),
+            None => {
+                self.note = Some(copy_refused_note());
+                cx.notify();
+            }
+        }
+    }
+
+    /// Copies what `read` reads from the file, off the window's thread.
+    fn copy_read(
+        &mut self,
+        read: impl FnOnce() -> Option<String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let asked = (self.chosen, self.reach);
+        let read = cx.background_executor().spawn(async move { read() });
         self.copying = Some(cx.spawn(async move |table, cx| {
             let copied = read.await;
             let _ = table.update(cx, |table, cx| match copied {
                 Some(copied) => write_clipboard(&copied, cx),
-                None if table.chosen == Some((row, column)) => {
+                None if (table.chosen, table.reach) == asked => {
                     table.note = Some(copy_refused_note());
                     cx.notify();
                 }
@@ -360,6 +432,10 @@ impl Table {
     }
 
     fn empty_cell(&mut self, cx: &mut Context<Self>) {
+        if self.reach.is_some() {
+            self.note = Some(table_one_cell_note());
+            return cx.notify();
+        }
         if let Some((row, column)) = self.chosen {
             self.set_cell(row, column, "", cx);
         }
@@ -398,6 +474,10 @@ impl Table {
             ("right", false, false) => self.step(Toward::Right, cx),
             ("up", false, false) => self.step(Toward::Up, cx),
             ("down", false, false) => self.step(Toward::Down, cx),
+            ("left", false, true) => self.stretch(Toward::Left, cx),
+            ("right", false, true) => self.stretch(Toward::Right, cx),
+            ("up", false, true) => self.stretch(Toward::Up, cx),
+            ("down", false, true) => self.stretch(Toward::Down, cx),
             ("tab", false, false) => self.step(Toward::Right, cx),
             ("tab", false, true) => self.step(Toward::Left, cx),
             ("enter", false, false) => self.open_cell(None, window, cx),
@@ -418,6 +498,7 @@ impl Table {
     fn put_away(&mut self, cx: &mut Context<Self>) {
         if self.note.take().is_none() {
             self.chosen = None;
+            self.reach = None;
         }
         cx.notify();
     }
@@ -504,41 +585,69 @@ impl Table {
             return;
         }
         if let Some((row, column)) = self.cell_at(event.position) {
-            self.choose(row, column, cx);
             window.focus(&self.focus, cx);
-            if event.click_count > 1 {
-                self.open_cell(None, window, cx);
-            }
+            self.press_cell((row, column), event, window, cx);
         }
     }
 
-    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let now = now();
-        if let Some(grid) = self.grid_frame() {
-            if self.down.is_held() || self.across.is_held() {
-                self.down.pointer(event.position, grid, now);
-                self.across.pointer_across(event.position, grid, now);
-                cx.notify();
-                return;
-            }
-            // Both bars hear the pointer, so each shows its track while the pointer is on it.
-            if self.down.pointer(event.position, grid, now)
-                | self.across.pointer_across(event.position, grid, now)
-            {
-                cx.notify();
+    /// A press on the cell at `row`, `column`: it is chosen, or with ⇧ the block up to it is,
+    /// and a second press opens it.
+    fn press_cell(
+        &mut self,
+        (row, column): (usize, usize),
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.modifiers.shift && self.chosen.is_some() {
+            self.choose_to(row, column, cx);
+        } else {
+            self.choose(row, column, cx);
+            if event.click_count > 1 {
+                return self.open_cell(None, window, cx);
             }
         }
+        self.pressed = Some(event.position);
+    }
+
+    fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(from) = self.pressed
+            && event.pressed_button == Some(MouseButton::Left)
+        {
+            if self.reach.is_some() || is_drag(from, event.position) {
+                drag(self, event.position, window, cx);
+            }
+            return;
+        }
         let hovered = self.tab_at(event.position);
-        if hovered != self.hovered {
+        if !self.move_bars(event.position, cx) && hovered != self.hovered {
             self.hovered = hovered;
             self.place_parts();
             cx.notify();
         }
     }
 
+    /// The scroll bars hear that the pointer is at `at`; whether one of them is held.
+    fn move_bars(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(grid) = self.grid_frame() else {
+            return false;
+        };
+        let (now, held) = (now(), self.down.is_held() || self.across.is_held());
+        // Both hear it, so each shows its track while the pointer is on it.
+        let moved = self.down.pointer(at, grid, now) | self.across.pointer_across(at, grid, now);
+        if held || moved {
+            cx.notify();
+        }
+        held
+    }
+
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         if self.down.release(now()) | self.across.release(now()) {
             cx.notify();
+            return;
+        }
+        self.edge.release();
+        if self.pressed.take().is_some() {
             return;
         }
         // A press on a sheet tab; the core keeps the choice.
@@ -593,6 +702,7 @@ impl Table {
                 .set_long_extent(across, placed.grid_width.max(across));
             window.with_content_mask(Some(gpui::ContentMask { bounds: grid }), |window| {
                 self.paint_grid(grid, window, cx);
+                self.paint_block(grid, window);
                 self.paint_chosen(window);
                 self.paint_refusal(window, cx);
                 self.down.paint_bar(window, grid, now);
@@ -658,6 +768,24 @@ impl Table {
         }
     }
 
+    /// The tint over the block of cells chosen, under the pinned headings.
+    fn paint_block(&self, grid: Bounds<Pixels>, window: &mut Window) {
+        let (Some(block), Some((_, _, cells))) = (self.block(), self.chosen_frames()) else {
+            return;
+        };
+        let visible = Rect::new(
+            self.across.long_offset(),
+            self.down.long_offset(),
+            f64::from(grid.size.width),
+            f64::from(grid.size.height),
+        );
+        if let Some(tinted) = table_block_frame(self.sheet, block, visible) {
+            window.with_content_mask(Some(ContentMask { bounds: cells }), |window| {
+                fill(window, tinted.at(grid.origin), mixed(Token::Primary, TINT));
+            });
+        }
+    }
+
     /// The ring around the chosen cell, on the cell's background while it is open so the text
     /// typed there covers what the cell said. The pinned headings stay over both.
     fn paint_chosen(&self, window: &mut Window) {
@@ -697,15 +825,15 @@ impl Table {
             }
         });
         let table = entity.clone();
-        on_bubble(window, move |event: &MouseMoveEvent, _, cx| {
-            table.update(cx, |table, cx| table.mouse_move(event, cx));
+        on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
+            table.update(cx, |table, cx| table.mouse_move(event, window, cx));
         });
         let (table, over) = (entity.clone(), hitbox.clone());
         on_bubble(window, move |event: &MouseUpEvent, window, cx| {
             if event.button == MouseButton::Left
                 && (over.is_hovered(window) || {
                     let table = table.read(cx);
-                    table.down.is_held() || table.across.is_held()
+                    table.down.is_held() || table.across.is_held() || table.pressed.is_some()
                 })
             {
                 table.update(cx, |table, cx| table.mouse_up(event, cx));
@@ -827,6 +955,34 @@ fn mark_open_tab(at: Bounds<Pixels>, window: &mut Window) {
     fill(window, foot, color(Token::Primary));
 }
 
+impl DragSelects for Table {
+    fn room(&mut self) -> Option<Room<'_>> {
+        let (_, _, shown) = self.chosen_frames()?;
+        Some(Room {
+            shown,
+            down: &mut self.down,
+            across: Some(&mut self.across),
+            edge: &mut self.edge,
+        })
+    }
+
+    fn select_to(&mut self, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(grid) = self.grid_frame() else {
+            return;
+        };
+        let near = table_cell_near(
+            self.sheet,
+            f64::from(at.x - grid.origin.x),
+            f64::from(at.y - grid.origin.y),
+            self.across.long_offset(),
+            self.down.long_offset(),
+        );
+        if let Some((row, column)) = near {
+            self.choose_to(row, column, cx);
+        }
+    }
+}
+
 impl EventEmitter<Ask> for Table {}
 
 impl Screen for Table {
@@ -844,6 +1000,9 @@ impl Screen for Table {
         if self.chosen.is_some_and(gone) {
             self.chosen = None;
             self.editor = None;
+        }
+        if self.chosen.is_none() || self.reach.is_some_and(gone) {
+            self.reach = None;
         }
         let sheet = nr_table_sheet();
         if sheet == self.sheet {

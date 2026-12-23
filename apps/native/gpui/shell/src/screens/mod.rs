@@ -16,6 +16,7 @@ pub mod begin;
 pub mod controls;
 pub mod deck;
 pub mod details;
+pub mod drag_edge;
 pub mod fields;
 pub mod html;
 pub mod kept_scroll;

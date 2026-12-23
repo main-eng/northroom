@@ -75,6 +75,8 @@ pub struct Words {
     pub font: Font,
     pub line_font: Font,
     pub colour: Colour,
+    /// They begin a line only because the one before had no room left, so they read on from it.
+    pub reads_on: bool,
 }
 
 /// One thing a slide's view draws, in the view's points.
@@ -187,6 +189,8 @@ struct Line<'a> {
     segments: Vec<Segment<'a>>,
     width: f64,
     size: f64,
+    /// It was begun because the line before had no room left.
+    reads_on: bool,
 }
 
 impl<'a> Line<'a> {
@@ -249,7 +253,10 @@ fn break_lines<'a>(
             let fits = width - measure(" ", font) * f64::from(u8::from(word.ends_with(' ')));
             let line = lines.last().expect("a line");
             if !line.segments.is_empty() && line.width + fits > room(lines.len() - 1) {
-                lines.push(Line::default());
+                lines.push(Line {
+                    reads_on: true,
+                    ..Line::default()
+                });
             }
             lines
                 .last_mut()
@@ -379,6 +386,7 @@ impl Setting<'_> {
                 ..font
             }),
             colour: run.colour,
+            reads_on: false,
         }));
         if run.underline {
             let under = Rect::new(
@@ -414,10 +422,14 @@ impl Setting<'_> {
                 x += width + measure(" ", font_of(first.run, self.body.scale));
             }
         }
+        let first = self.marks.len();
         for segment in &line.segments {
             let stretch = (Some(segment.start), segment.text.as_str());
             self.add_words(segment.run, stretch, (x, top), sizes, segment.width);
             x += segment.width;
+        }
+        if let Some(Mark::Words(words)) = self.marks.get_mut(first) {
+            words.reads_on = line.reads_on;
         }
     }
 
@@ -508,6 +520,32 @@ pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> V
     deck.slides.get(slide).map_or_else(Vec::new, |slide| {
         slide_marks(slide, deck.width, frame, measure)
     })
+}
+
+/// The letters slide `slide` of `deck` shows at `frame`, in the order they are drawn, each with
+/// the room it takes: what a view selects, copies and finds in.
+pub fn letters(
+    deck: &Deck,
+    slide: usize,
+    frame: Rect,
+    measure: &mut Measure,
+) -> Vec<super::text::Glyph> {
+    let mut letters = Vec::new();
+    for mark in marks(deck, slide, frame, measure) {
+        let Mark::Words(words) = mark else { continue };
+        let mut left = 0.0;
+        for (index, character) in words.text.char_indices() {
+            let end = index + character.len_utf8();
+            let right = measure(&words.text[..end], words.font);
+            letters.push(super::text::Glyph {
+                text: character.to_string(),
+                frame: Rect::new(words.x + left, words.top, right - left, words.height),
+                reads_on: index == 0 && words.reads_on,
+            });
+            left = right;
+        }
+    }
+    letters
 }
 
 /// A run's text as it is being typed, not yet in the file.
@@ -795,6 +833,25 @@ mod tests {
         assert_eq!((end.x, end.y), (50.0, 48.0));
         // An untyped page is as it was.
         assert_eq!(set(&deck).len(), 2);
+    }
+
+    #[test]
+    fn letters_read_as_the_paragraph_they_are_set_from() {
+        // "one two three" sets as two lines and reads as one; a break and a paragraph part.
+        let (mut deck, _) = typed_deck();
+        let Item::Shape(shape) = &mut deck.slides[0].items[0] else {
+            panic!("the deck's one shape");
+        };
+        let text = shape.text.as_mut().expect("its text");
+        let broken = vec![run("a"), run("\n"), run("b")];
+        text.paragraphs.push(paragraph(broken));
+        let frame = Rect::new(100.0, 0.0, 800.0, 600.0);
+        let letters = letters(&deck, 0, frame, &mut measure);
+        let read = super::super::text::text_between(&letters, 0, letters.len() - 1);
+        assert_eq!(read, "one two three\na\nb");
+        // Each has its own room, at the size the slide is drawn.
+        assert_eq!(letters[1].frame, Rect::new(120.0, 0.0, 20.0, 48.0));
+        assert_eq!(letters[7].frame, Rect::new(100.0, 48.0, 20.0, 48.0));
     }
 
     #[test]

@@ -843,7 +843,7 @@ impl Laid {
     }
 
     /// The field frames of the selected pictures.
-    fn pictures_selected(&self, selected: &Range<usize>) -> Vec<Bounds<Pixels>> {
+    pub fn pictures_selected(&self, selected: &Range<usize>) -> Vec<Bounds<Pixels>> {
         self.lines
             .iter()
             .filter_map(|line| match self.stretches.get(line.stretch) {
@@ -999,16 +999,6 @@ impl Field {
     pub fn select_units(&mut self, start: usize, end: usize) {
         self.selected = range_from_utf16(&self.text, &(start..end.max(start)));
         self.reversed = false;
-    }
-
-    /// The selection's fixed end (UTF-16), which a drag keeps while the other follows the pointer.
-    pub fn anchor_units(&self) -> usize {
-        let anchor = if self.reversed {
-            self.selected.end
-        } else {
-            self.selected.start
-        };
-        to_utf16(&self.text, anchor)
     }
 
     /// Moves the selection's caret end to `index`, keeping the other end.
