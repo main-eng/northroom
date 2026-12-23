@@ -171,6 +171,23 @@ fn drawn_in(area: Bounds<Pixels>, whole: gpui::Size<Pixels>) -> Bounds<Pixels> {
     )
 }
 
+/// The window's title bar in `frame`, as glass: one strip from edge to edge of the window, whose
+/// only edge in sight is its foot, so the panes under it are all that float.
+pub fn title_bar(window: &Window, frame: Bounds<Pixels>) -> bool {
+    pane(window, strip(frame), 0.0)
+}
+
+fn strip(frame: Bounds<Pixels>) -> Bounds<Pixels> {
+    // Its other edges, and the light they catch, are out of the window.
+    let out = px(24.0);
+    // The panes under it stand as far from its foot as from the window's edges.
+    let foot = frame.bottom() + px(GAP / 2.0 - EDGE);
+    Bounds::from_corners(
+        gpui::point(frame.left() - out, frame.top() - out),
+        gpui::point(frame.right() + out, foot),
+    )
+}
+
 /// A pane of glass at `frame` this frame, over those already said. Without a scene it is none,
 /// and the caller draws its ground. Whether it is glass.
 pub fn pane(window: &Window, frame: Bounds<Pixels>, radius: f32) -> bool {
@@ -276,10 +293,10 @@ mod tests {
     #[test]
     fn panes_stand_apart_evenly_and_clear_of_the_window_s_edge() {
         let whole = size(px(1000.0), px(700.0));
-        let bar = drawn_in(
-            Bounds::from_corners(point(px(0.0), px(0.0)), point(px(1000.0), px(42.0))),
-            whole,
-        );
+        let bar = strip(Bounds::from_corners(
+            point(px(0.0), px(0.0)),
+            point(px(1000.0), px(42.0)),
+        ));
         let side = drawn_in(
             Bounds::from_corners(point(px(0.0), px(42.0)), point(px(240.0), px(700.0))),
             whole,
@@ -288,13 +305,11 @@ mod tests {
             Bounds::from_corners(point(px(240.0), px(42.0)), point(px(1000.0), px(700.0))),
             whole,
         );
-        assert_eq!(side.top() - bar.bottom(), px(GAP));
+        assert!(bar.left() < px(0.0) && bar.top() < px(0.0) && bar.right() > whole.width);
         assert_eq!(open.left() - side.right(), px(GAP));
         for edge in [
-            bar.left(),
-            bar.top(),
+            side.top() - bar.bottom(),
             side.left(),
-            whole.width - bar.right(),
             whole.height - side.bottom(),
             whole.width - open.right(),
         ] {

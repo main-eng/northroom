@@ -563,7 +563,12 @@ impl Shown {
         let glass = kit::scene::inset(window, screen);
         kit::scene::pane(window, glass, kit::scene::RADIUS);
         self.sheet = bounds.intersect(&glass);
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // What scrolls ends at the glass, inside its rim, not in the gap round it.
+        let rim = if kit::scene::live() { 1.0 } else { 0.0 };
+        let within = ContentMask {
+            bounds: kit::core::inset(self.sheet, rim, rim),
+        };
+        window.with_content_mask(Some(within), |window| {
             for part in &shown.parts {
                 let under = point(px(0.0), px(part.top as f32));
                 paint_part(part, corner + under, height, window, cx);
