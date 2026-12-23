@@ -164,9 +164,39 @@ pub fn skin(skins: &Path, id: &str) -> Option<Skin> {
         }
         write_if_changed(&folder.join(path), bytes)?;
     }
+    tidy(&folder, Path::new(""), bundle);
     let mut skin = super::read(&folder)?;
     skin.id = bundle.id.to_owned();
     Some(skin)
+}
+
+/// Takes out of `folder`, a shipped skin's, what the skin no longer has under `within`: an
+/// earlier version's icons and marks would go on being drawn. A link is taken away itself.
+fn tidy(folder: &Path, within: &Path, bundle: &Bundle) {
+    let Ok(entries) = std::fs::read_dir(folder.join(within)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = within.join(entry.file_name());
+        if bundle.files.iter().any(|(path, _)| Path::new(path) == name) {
+            continue;
+        }
+        let holds = bundle
+            .files
+            .iter()
+            .any(|(path, _)| Path::new(path).starts_with(&name));
+        let gone = match entry.file_type() {
+            Ok(kind) if kind.is_dir() && holds => {
+                tidy(folder, &name, bundle);
+                Ok(())
+            }
+            Ok(kind) if kind.is_dir() => std::fs::remove_dir_all(entry.path()),
+            _ => std::fs::remove_file(entry.path()),
+        };
+        if let Err(error) = gone {
+            eprintln!("what a skin no longer has was not taken out: {error}");
+        }
+    }
 }
 
 fn directory(path: &Path) -> Option<()> {
@@ -201,6 +231,25 @@ fn write_if_changed(at: &Path, bytes: &[u8]) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shipped_skins_folder_holds_only_what_it_has_now() {
+        let folder = tempfile::tempdir().expect("temporary skins");
+        let home = skin(folder.path(), "kingdom")
+            .expect("shipped")
+            .folder
+            .expect("a folder");
+        std::fs::create_dir_all(home.join("icons")).expect("an old folder");
+        std::fs::write(home.join("icons/folder.svg"), "old").expect("an old icon");
+        std::fs::write(home.join("sounds/old.m4a"), "old").expect("an old sound");
+        skin(folder.path(), "kingdom").expect("shipped");
+        assert!(!home.join("icons").exists() && !home.join("sounds/old.m4a").exists());
+        let bundle = find("kingdom").expect("shipped");
+        assert!(bundle
+            .files
+            .iter()
+            .all(|(path, _)| home.join(path).is_file()));
+    }
 
     #[test]
     fn every_gallery_entry_has_one_identity_and_both_of_its_own_scenes() {

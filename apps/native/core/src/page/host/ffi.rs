@@ -169,6 +169,21 @@ pub unsafe extern "C" fn nr_host_open_page(
     NrHost::opened(host)
 }
 
+/// As `nr_host_open_page`, for pictures of the page only: it can change no database
+/// (`Host::changing_nothing`), and nothing is watched for it.
+///
+/// # Safety
+/// `file` and `resources` must point to NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn nr_host_open_look(
+    file: *const c_char,
+    resources: *const c_char,
+) -> *mut NrHost {
+    // SAFETY: as documented.
+    let (file, resources) = unsafe { (text_of(file), text_of(resources)) };
+    NrHost::opened(Host::page(Path::new(&file), Path::new(&resources)).changing_nothing())
+}
+
 /// # Safety
 /// `host` must be null or a host from `nr_host_open_*`; it is not used again.
 #[no_mangle]

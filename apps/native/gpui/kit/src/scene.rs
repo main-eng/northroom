@@ -13,6 +13,7 @@ use northroom_core::Relock;
 use northroom_core::scene::{Art, Pane, Pixels as Read, Stage, View};
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The space between two panes, half of it on each side of the line they share, and between a
@@ -31,6 +32,9 @@ const DEPTH_DETAIL: u32 = 960;
 
 /// The scene's thread, while the skin in use has one. The reader hands it what it read.
 static VIEW: Mutex<Option<Arc<View>>> = Mutex::new(None);
+
+/// How many times a picture was asked for.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
 struct Shown {
     /// Dropped before `host`, whose layer it draws into.
@@ -111,25 +115,36 @@ fn close() {
 /// The picture at `path` and its depth, read on a thread of their own and handed to the scene
 /// if it is still the one asked for.
 fn read(path: String, scene: northroom_core::skin::ShownScene) {
+    let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+    // What a reader comes to counts only while nothing was asked for after it.
+    let view = move || {
+        let last = ASKED.load(Ordering::Relaxed) == asked;
+        VIEW.relock().clone().filter(|_| last)
+    };
     std::thread::spawn(move || {
         let pixels = |path: &str, most: u32| {
             crate::backdrop::read_picture(path, Drawn::Long(most))
                 .and_then(crate::backdrop::Picture::in_window)
         };
-        let Some(picture) = pixels(&path, DETAIL) else {
+        let Some(picture) = pixels(&path, DETAIL).map(whole) else {
+            eprintln!("the skin's picture could not be read: {path}");
+            if let Some(view) = view() {
+                view.bare();
+            }
             return;
         };
-        let depth = scene
-            .depth
-            .as_ref()
-            .and_then(|depth| pixels(&depth.to_string_lossy(), DEPTH_DETAIL));
-        if crate::core::text(&nr_skin_picture()) != path {
-            return;
-        }
-        if let Some(view) = VIEW.relock().clone() {
+        let depth = scene.depth.as_ref().and_then(|depth| {
+            let depth = depth.to_string_lossy();
+            let read = pixels(&depth, DEPTH_DETAIL).map(whole);
+            if read.is_none() {
+                eprintln!("the depth of the skin's picture could not be read: {depth}");
+            }
+            read
+        });
+        if let Some(view) = view() {
             view.wear(Art {
-                picture: whole(picture),
-                depth: depth.map(whole),
+                picture,
+                depth,
                 moves: scene.moves,
             });
         }
@@ -224,11 +239,13 @@ pub fn lay(window: &mut Window) {
     let tint: gpui::Rgba = color(Token::Ground).into();
     let ink: gpui::Rgba = color(Token::Foreground).into();
     let dark = ink.r + ink.g + ink.b > tint.r + tint.g + tint.b;
-    let edge = if dark {
-        [ink.r, ink.g, ink.b, RIM_DARK]
+    // The theme's lightest colour is its text on a dark ground, and its raised one on a light.
+    let (light, strength) = if dark {
+        (ink, RIM_DARK)
     } else {
-        [1.0, 1.0, 1.0, RIM_LIGHT]
+        (color(Token::Popover).into(), RIM_LIGHT)
     };
+    let edge = [light.r, light.g, light.b, strength];
     let moves = crate::nr::nr_skin_effects().motion && crate::motion::theme_moves(window);
     let scale = window.scale_factor();
     let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
@@ -239,6 +256,7 @@ pub fn lay(window: &mut Window) {
         panes: PANES.with_borrow_mut(std::mem::take),
         tint: [tint.r, tint.g, tint.b, tint.a],
         edge,
+        veil: color(Token::Scene).a,
         moves,
     };
     let view = SHOWN.with_borrow_mut(|shown| {

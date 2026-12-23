@@ -23,6 +23,7 @@ use crate::Relock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 /// The skins folder's name, beside the settings file.
@@ -333,14 +334,18 @@ impl Skin {
     /// What `pick` takes of what the skin draws in `mode`: the mode's own, else the skin's for both,
     /// else its style's.
     fn drawn(&self, mode: Mode, pick: impl Fn(&Drawn) -> &String + Copy) -> Option<PathBuf> {
+        self.own(mode, pick)
+            .or_else(|| self.style.as_ref()?.drawn(mode, pick))
+    }
+
+    /// `drawn` with nothing of its style's.
+    fn own(&self, mode: Mode, pick: impl Fn(&Drawn) -> &String) -> Option<PathBuf> {
         let own = pick(&self.colors(mode).drawn);
-        let named = if own.is_empty() {
+        self.inside(if own.is_empty() {
             pick(&self.described.drawn)
         } else {
             own
-        };
-        self.inside(named)
-            .or_else(|| self.style.as_ref()?.drawn(mode, pick))
+        })
     }
 
     /// The picture behind the window in `mode`, when the skin names one inside its own folder.
@@ -348,9 +353,13 @@ impl Skin {
         self.drawn(mode, |drawn| &drawn.picture)
     }
 
-    /// The depth of `picture` in `mode`.
+    /// The depth of `picture` in `mode`. A style's is of the style's own picture, and no other.
     pub fn depth(&self, mode: Mode) -> Option<PathBuf> {
-        self.drawn(mode, |drawn| &drawn.depth)
+        let style = || {
+            let pictured = self.own(mode, |drawn| &drawn.picture).is_some();
+            self.style.as_ref().filter(|_| !pictured)?.depth(mode)
+        };
+        self.own(mode, |drawn| &drawn.depth).or_else(style)
     }
 
     /// What moves in `picture` in `mode`: the mode's own, else the skin's for both. A style lends
@@ -749,7 +758,18 @@ pub fn shown_scene() -> ShownScene {
 /// it (`crate::scene`). An animation keeps its own frames, and off a Mac there is no layer to
 /// draw a scene in, so both show behind the window's veil.
 pub fn is_scene(path: &Path) -> bool {
-    cfg!(target_os = "macos") && !is_gif(path)
+    cfg!(target_os = "macos") && !is_gif(path) && !SCENE_REFUSED.load(Ordering::Relaxed)
+}
+
+/// Whether this computer turned out not to draw scenes. It is not asked again until the app is
+/// opened anew.
+static SCENE_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// This computer draws no scene. The picture shows as it does off a Mac from now on, behind the
+/// veil measured for it sharp, or text would stand on more of it than it can be read over.
+pub(crate) fn refuse_scenes() {
+    SCENE_REFUSED.store(true, Ordering::Relaxed);
+    crate::ffi::apply_appearance();
 }
 
 /// What each picture read so far gave, by its path. Kept for as long as the app runs: reading
@@ -989,6 +1009,12 @@ mod tests {
             Some(path.join("beach.jpg")),
             "its own"
         );
+        assert_eq!(
+            skin.depth(Mode::Dark),
+            None,
+            "the style's is of another picture"
+        );
+        assert!(style.depth(Mode::Dark).is_some());
         assert_eq!(
             skin.frame(Mode::Dark, Frame::Divider),
             Some(path.join("shell.svg"))

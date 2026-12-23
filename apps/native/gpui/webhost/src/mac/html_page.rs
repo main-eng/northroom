@@ -14,6 +14,7 @@ use objc2_web_kit::WKWebView;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 /// A page in no window is hidden, and WebKit gives it no frames to animate in. This gives it
 /// frames of its own, and tells what observes an element's size when the page's changes, which
@@ -98,18 +99,20 @@ pub struct HtmlPage {
 impl HtmlPage {
     /// The page of `file` as it is shown in a window.
     pub fn new(file: &Path) -> Self {
-        Self::with_scripts(file, &[core::page_errors_script()])
+        let host = core::HostCore::page(&file.to_string_lossy());
+        Self::on(host, file, &[core::page_errors_script()])
     }
 
     /// The page of `file` for pictures of it only: it is in no window (`UNSEEN`). Give it a size
     /// (`resize`) before it is started.
     pub fn unseen(file: &Path) -> Self {
-        Self::with_scripts(file, &[core::page_errors_script(), UNSEEN.to_owned()])
+        let host = core::HostCore::look(&file.to_string_lossy());
+        Self::on(host, file, &[core::page_errors_script(), UNSEEN.to_owned()])
     }
 
-    fn with_scripts(file: &Path, scripts: &[String]) -> Self {
+    fn on(host: Arc<core::HostCore>, file: &Path, scripts: &[String]) -> Self {
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        let files = Files::new(core::HostCore::page(&file.to_string_lossy()));
+        let files = Files::new(host);
         let events = WebEvents::new(files.clone());
         // Record script errors in the host log.
         let configuration = web::configuration(&files, scripts, &events);

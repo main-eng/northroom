@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How much of a delimited file's start is looked at for its delimiter, which its first line
-/// says.
-const DELIMITER_BYTES: u64 = 64 * 1024;
+/// says: as much as is read of any one row.
+const DELIMITER_BYTES: u64 = super::ROW_MOST;
 
 /// What the window holds of the open long file.
 pub enum Opened {
@@ -220,3 +220,18 @@ pub fn copy_refused_note() -> &'static str {
 
 /// Rows of a long text file as read.
 pub type TextRows = Rows<super::lines::Line>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_first_line_of_any_length_says_the_delimiter() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("a.csv");
+        let text = format!("{};Value\n{}", "x".repeat(70_000), "a;b\n".repeat(300_000));
+        std::fs::write(&path, text).expect("a file");
+        let table = LongTable::open(&path).expect("open");
+        assert_eq!(table.rows_now(1..2)[0].len(), 2);
+    }
+}

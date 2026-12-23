@@ -174,12 +174,12 @@ impl LineScan {
     }
 }
 
-/// How many characters `bytes` hold: every byte but those that go on with one.
+/// How many characters `bytes`, which are whole ones, say (`words::text`).
 fn count_characters(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .map(|byte| usize::from(byte & 0xc0 != 0x80))
-        .sum()
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.chars().count(),
+        Err(_) => words::characters(bytes).count(),
+    }
 }
 
 impl Scan for LineScan {
@@ -254,6 +254,17 @@ mod tests {
         );
         let shown: Vec<&str> = rows.iter().map(|line| line.shown.as_str()).collect();
         assert_eq!(shown, ["one", "    two", ""]);
+    }
+
+    #[test]
+    fn a_line_of_bytes_that_are_not_utf_8_is_as_wide_as_it_shows() {
+        let kind = Lines {
+            columns: COLUMNS,
+            tab: 4,
+        };
+        let line = [&[0x80; 511][..], b"\n"].concat();
+        assert_eq!(rows_of(&kind, &line)[0].shown.chars().count(), 511);
+        assert_eq!(crate::long::test_reads::tally_of(&kind, &line), 511);
     }
 
     #[test]

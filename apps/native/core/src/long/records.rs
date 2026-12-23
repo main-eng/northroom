@@ -6,7 +6,7 @@ use crate::sheets::delimited;
 use crate::sheets::spreadsheet::{cell_of, Cell};
 use std::ops::{ControlFlow, Range};
 
-/// The most columns counted. A file with more is not a table a person reads, and each column
+/// The most columns counted, and the most cells a row holds. A file with more is not a table a person reads, and each column
 /// takes a place in the grid.
 const COLUMNS_MOST: usize = 100_000;
 
@@ -42,6 +42,7 @@ impl Kind for Records {
     fn row(&self, _: Range<u64>, held: &[u8]) -> Cells {
         self.fields(held)
             .into_iter()
+            .take(COLUMNS_MOST)
             .map(|text| cell_of(text).map(shortened))
             .collect()
     }
@@ -92,8 +93,18 @@ pub struct RecordScan {
     longest: Vec<usize>,
 }
 
-/// How many UTF-16 units `bytes` say: one for each character, two for one of four bytes.
-fn count_units(bytes: &[u8]) -> usize {
+/// How many UTF-16 units `bytes` say: one for each character, two for one of four bytes. They
+/// may end inside a character, which is counted where it begins, and those `inside` a field may
+/// begin in one.
+fn count_units(bytes: &[u8], inside: bool) -> usize {
+    let goes_on = |byte: &&u8| inside && **byte & 0xc0 == 0x80;
+    let whole = &bytes[bytes.iter().take_while(goes_on).count().min(3)..];
+    let broken = std::str::from_utf8(whole).is_err_and(|error| error.error_len().is_some());
+    if broken {
+        return words::characters(bytes)
+            .map(|(_, character)| character.len_utf16())
+            .sum();
+    }
     bytes
         .iter()
         .map(|byte| usize::from(byte & 0xc0 != 0x80) + usize::from(*byte >= 0xf0))
@@ -121,7 +132,7 @@ impl RecordScan {
     fn take_quoted(&mut self, rest: &[u8]) -> usize {
         let quote = rest.iter().position(|byte| *byte == b'"');
         let before = quote.unwrap_or(rest.len());
-        self.units += count_units(&rest[..before]);
+        self.units += count_units(&rest[..before], self.units > 0);
         if quote.is_some() {
             self.place = Place::QuoteMet;
             before + 1
@@ -138,7 +149,7 @@ impl RecordScan {
             .iter()
             .position(|byte| *byte == delimiter || *byte == b'\n' || *byte == b'\r');
         let before = end.unwrap_or(rest.len());
-        self.units += count_units(&rest[..before]);
+        self.units += count_units(&rest[..before], self.units > 0);
         self.started |= before > 0;
         let Some(end) = end else {
             return (before, false);
@@ -260,6 +271,25 @@ mod tests {
                 .collect();
             assert_eq!(widths, whole.column_widths, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_row_holds_no_more_cells_than_are_counted() {
+        let row = COMMAS.row(0..9, ",".repeat(2 * COLUMNS_MOST).as_bytes());
+        assert_eq!(row.len(), COLUMNS_MOST);
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf_8_have_a_width() {
+        assert_eq!(count_units(b"\x80\x80\x80", false), 3);
+        assert_eq!(count_units(b"\xe9t\xe9", false), 3);
+        // A character cut in two is one.
+        let cut = "\u{e9}t".as_bytes().split_at(1);
+        assert_eq!(
+            (count_units(cut.0, false), count_units(cut.1, true)),
+            (1, 1)
+        );
+        assert_eq!(tally_of(&COMMAS, "\u{e9}\u{1f600},a\n".as_bytes()), [3, 1]);
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub mod edit;
 
 use crate::sheets::layout::{Held, Table};
 use crate::sheets::spreadsheet::{Alignment, Cell, Sheet, Workbook};
-pub use crate::sheets::sqlite::Access;
+pub use crate::sheets::sqlite::{copy, Access};
 use crate::sheets::sqlite::{Connection, Failure, Statement, Value};
 use crate::Relock;
 use std::collections::BTreeMap;

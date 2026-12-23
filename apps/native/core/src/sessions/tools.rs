@@ -77,7 +77,21 @@ struct Placed {
 pub struct Look {
     pub path: PathBuf,
     request: u64,
+    by: Asker,
+}
+
+/// The bridge that asked, by the terminal it runs in and its process there. An answer is typed
+/// into that terminal, so there is none once the bridge is gone: the shell would run it, and
+/// what the person has at its prompt.
+struct Asker {
     terminal: Terminal,
+    bridge: Option<i32>,
+}
+
+impl Asker {
+    fn hears(&self) -> bool {
+        self.terminal.bridged() && self.terminal.bridge() == self.bridge
+    }
 }
 
 /// The sizes a widget is drawn at for an agent to see, across and down in points, and what each
@@ -98,6 +112,10 @@ pub struct Seen {
     pub png: Vec<u8>,
 }
 
+/// What the name of a picture's file starts with, and how long one is left there.
+const PICTURE: &str = "northroom-widget-";
+const LEFT: Duration = Duration::from_secs(120);
+
 static LOOKS: Mutex<Vec<Look>> = Mutex::new(Vec::new());
 
 /// The widgets agents asked to see since this was last asked, for the shell to draw.
@@ -110,7 +128,7 @@ impl Look {
     /// could not be drawn.
     pub fn answer(self, drew: Result<(Vec<Seen>, Vec<String>), String>) {
         let done = drew.and_then(|(seen, errors)| told(&seen, &errors, self.request));
-        reply(&self.terminal, self.request, done);
+        reply(&self.by, self.request, done);
     }
 }
 
@@ -118,12 +136,12 @@ impl Look {
 /// the agent asked removes as it reads it (`northroom_bridge::tools`).
 fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String> {
     let folder = std::env::temp_dir();
+    tidy(&folder, LEFT);
     let stamp = format!("{}-{request}", since_1970().as_micros());
     let mut pictures = Vec::with_capacity(seen.len());
     for (index, one) in seen.iter().enumerate() {
-        let file = folder.join(format!("northroom-widget-{stamp}-{index}.png"));
-        std::fs::write(&file, &one.png)
-            .map_err(|why| format!("The picture could not be kept: {why}"))?;
+        let file = folder.join(format!("{PICTURE}{stamp}-{index}.png"));
+        keep(&file, &one.png).map_err(|why| format!("The picture could not be kept: {why}"))?;
         pictures.push(json!({
             "file": file,
             "width": one.width,
@@ -134,6 +152,28 @@ fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String>
         }));
     }
     Ok(json!({ "pictures": pictures, "errors": errors }))
+}
+
+/// Writes `picture` to the new `file`, which only the person can read: it shows their own data.
+fn keep(file: &Path, picture: &[u8]) -> std::io::Result<()> {
+    let mut made = std::fs::File::options();
+    made.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut made, 0o600);
+    std::io::Write::write_all(&mut made.open(file)?, picture)
+}
+
+/// Removes the pictures in `folder` older than `left`, which a program that ended first never
+/// took.
+fn tidy(folder: &Path, left: Duration) {
+    for found in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let ours = found.file_name().to_string_lossy().starts_with(PICTURE);
+        let made = found.metadata().and_then(|about| about.modified()).ok();
+        let old = made.is_some_and(|made| made.elapsed().is_ok_and(|age| age >= left));
+        if ours && old {
+            let _ = std::fs::remove_file(found.path());
+        }
+    }
 }
 
 fn since_1970() -> Duration {
@@ -148,14 +188,16 @@ pub(crate) fn asked(terminal: Terminal, tools: Vec<String>) {
     if !terminal.runs_here() || !terminal.bridged() {
         return;
     }
+    let bridge = terminal.bridge();
+    let by = Asker { terminal, bridge };
     std::thread::spawn(move || {
         for tool in tools {
-            does(&terminal, &tool);
+            does(&by, &tool);
         }
     });
 }
 
-fn does(terminal: &Terminal, tool: &str) {
+fn does(by: &Asker, tool: &str) {
     let Some(Asked { request, does, .. }) = read(tool, since_1970()) else {
         return;
     };
@@ -164,12 +206,15 @@ fn does(terminal: &Terminal, tool: &str) {
         Does::PinWidget { path, place } => in_drive(|columns| pin(columns, &path, place)),
         Does::UnpinWidget { path } => in_drive(|columns| unpin(columns, &path)),
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
-        Does::SeeWidget { path } => match in_drive(|columns| page(columns, &path)) {
-            Ok(_) => {
+        Does::SeeWidget { path } => match in_drive(|columns| seen_at(columns, &path)) {
+            Ok(path) => {
                 LOOKS.relock().push(Look {
                     path,
                     request,
-                    terminal: terminal.same(),
+                    by: Asker {
+                        terminal: by.terminal.same(),
+                        bridge: by.bridge,
+                    },
                 });
                 return crate::notify_changed();
             }
@@ -177,7 +222,7 @@ fn does(terminal: &Terminal, tool: &str) {
         },
     };
     crate::notify_changed();
-    reply(terminal, request, done);
+    reply(by, request, done);
 }
 
 /// Runs `action` on the drive the window shows, or says that it shows none.
@@ -192,9 +237,12 @@ fn read(tool: &str, now: Duration) -> Option<Asked> {
     (age <= FRESH).then_some(asked)
 }
 
-fn reply(terminal: &Terminal, request: u64, done: Result<Value, String>) {
+fn reply(to: &Asker, request: u64, done: Result<Value, String>) {
+    if !to.hears() {
+        return;
+    }
     let done = done.unwrap_or_else(|why| json!({ "wrong": why }));
-    terminal.order(&Order::Done { request, done });
+    to.terminal.order(&Order::Done { request, done });
 }
 
 /// Opens the file at `path` in a tab beside the one in use, marked until the person goes to it.
@@ -215,6 +263,14 @@ fn page(columns: &mut Columns, path: &Path) -> Result<(String, WidgetAction), St
     let id = columns.workspace().id_at(path).ok();
     id.and_then(|id| columns.widget_action(&id).map(|action| (id, action)))
         .ok_or_else(|| NOT_A_PAGE.to_owned())
+}
+
+/// Where the page at `path` is, for a picture of it: the file that was found to be in the drive,
+/// which the path as it was asked for can lead away from.
+fn seen_at(columns: &mut Columns, path: &Path) -> Result<PathBuf, String> {
+    let (id, _) = page(columns, path)?;
+    let found = columns.workspace().path_of(&id);
+    found.map_err(|_| NOT_A_PAGE.to_owned())
 }
 
 /// Pins the page at `path`, at `place` when one is asked for, the others making way. One pinned
@@ -330,6 +386,41 @@ mod tests {
         }
         let drive = Workspace::open(root.path(), metadata.path()).expect("open");
         (root, metadata, Columns::open(drive).expect("columns"))
+    }
+
+    /// A path that climbs out of a link's folder names one file to the disk and another to who
+    /// only reads the path: the one that is seen is the one in the drive.
+    #[cfg(unix)]
+    #[test]
+    fn what_is_seen_is_the_file_that_was_found_in_the_drive() {
+        let (root, _metadata, mut columns) = drive(&["card.html"]);
+        std::fs::create_dir_all(root.path().join("a/b")).expect("folders");
+        std::os::unix::fs::symlink(root.path().join("a/b"), root.path().join("link"))
+            .expect("a link");
+        let found = seen_at(&mut columns, &root.path().join("link/../../card.html"));
+        let real = std::fs::canonicalize(root.path().join("card.html")).expect("real");
+        assert_eq!(found, Ok(real));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_picture_is_the_persons_alone_and_one_no_one_took_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join(format!("{PICTURE}1-0.png"));
+        let other = folder.path().join("other.png");
+        keep(&file, b"seen").expect("kept");
+        keep(&other, b"seen").expect("kept");
+        let mode = std::fs::metadata(&file)
+            .expect("about")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(keep(&file, b"again").is_err(), "one that is there is left");
+        tidy(folder.path(), LEFT);
+        assert!(file.exists());
+        tidy(folder.path(), Duration::ZERO);
+        assert!(!file.exists() && other.exists());
     }
 
     #[test]

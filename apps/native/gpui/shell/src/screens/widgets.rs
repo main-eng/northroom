@@ -481,7 +481,10 @@ impl Widgets {
             self.press_for_menu(on, event, cx);
         } else if left && self.edited {
             cx.stop_propagation();
-            self.press_edited(on, at, cx);
+            // The second press of two on what takes a widget off meets what was under it.
+            if event.click_count < 2 || matches!(on, On::Space(_)) {
+                self.press_edited(on, at, cx);
+            }
         } else if left {
             self.press_at_rest(on, event, window, cx);
         }
@@ -700,9 +703,10 @@ impl Screen for Widgets {
         cx.notify();
     }
 
-    fn place(&mut self, _: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut Context<Self>) {
-        let home = &laid.widgets;
-        let home = Rect::new(home.x, home.y, home.width, home.height);
+    fn place(&mut self, home: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut Context<Self>) {
+        let (x, y) = xy(home.origin);
+        let (width, height) = xy(home.bottom_right() - home.origin);
+        let home = Rect::new(x, y, width, height);
         let tab = &laid.opened;
         self.tab = Rect::new(tab.x, tab.y, tab.width, tab.height);
         self.bar = bar(self.tab);

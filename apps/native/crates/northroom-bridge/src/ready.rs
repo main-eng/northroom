@@ -32,20 +32,46 @@ pub(crate) fn ready(
     keeps_in: &Path,
     note: impl FnMut(Value),
 ) -> Result<Listed, String> {
-    let registry = match start::kept_registry(keeps_in) {
-        Some(kept) => kept,
-        None => start::fetched_registry(keeps_in)?,
-    };
-    let listed = registry::listed(&registry, agent, registry::platform())
-        .ok_or_else(|| format!("The agent {agent} is not one that can be started here."))?;
-    if is_here(&listed, keeps_in)? {
-        keep_listing(&listed, &registry, keeps_in);
-        return Ok(listed);
+    let fetched = || start::fetched_registry(keeps_in);
+    ready_by(agent, keeps_in, fetched, note)
+}
+
+/// As `ready`, with `fetched` to get the registry anew: when none is kept, and when no version
+/// can be started by one that is no longer fresh, which may be only because it is old.
+fn ready_by(
+    agent: &str,
+    keeps_in: &Path,
+    fetched: impl Fn() -> Result<Value, String>,
+    mut note: impl FnMut(Value),
+) -> Result<Listed, String> {
+    if let Some(kept) = start::kept_registry(keeps_in) {
+        let started = started_by(&kept, agent, keeps_in, &mut note);
+        if started.is_ok() || start::fresh_registry(keeps_in).is_some() {
+            return started;
+        }
+    }
+    started_by(&fetched()?, agent, keeps_in, note)
+}
+
+fn started_by(
+    registry: &Value,
+    agent: &str,
+    keeps_in: &Path,
+    note: impl FnMut(Value),
+) -> Result<Listed, String> {
+    let listed = registry::listed(registry, agent, registry::platform());
+    if let Some(listed) = &listed {
+        if is_here(listed, keeps_in)? {
+            keep_listing(listed, registry, keeps_in);
+            return Ok(listed.clone());
+        }
     }
     if let Some(older) = newest_here(agent, keeps_in) {
         return Ok(older);
     }
-    get(&listed, &registry, keeps_in, note)?;
+    let listed =
+        listed.ok_or_else(|| format!("The agent {agent} is not one that can be started here."))?;
+    get(&listed, registry, keeps_in, note)?;
     Ok(listed)
 }
 
@@ -244,6 +270,34 @@ mod tests {
         // The address given is not one that is fetched from.
         assert!(listed.expect_err("not fetched").contains("not an https"));
         assert_eq!(notes[0], json!({ "fetching": "An Agent" }));
+    }
+
+    /// A registry that is old may not list the agent yet, or list a program that is gone.
+    #[test]
+    fn an_old_registry_that_starts_nothing_is_fetched_again() {
+        let folder = tempfile::tempdir().expect("folder");
+        let keeps_in = folder.path();
+        let kept = keeps_in.join("registry.json");
+        fs::write(&kept, r#"{"agents":[]}"#).expect("registry");
+        put(keeps_in, "2.0.0");
+        let times = std::cell::Cell::new(0);
+        let fetched = || {
+            times.set(times.get() + 1);
+            Ok(registry("2.0.0", "--second"))
+        };
+        let started = || ready_by("an-agent", keeps_in, fetched, |_| ());
+        // A fresh one is believed.
+        assert!(started().is_err() && times.get() == 0);
+        let long_ago = SystemTime::now() - Duration::from_secs(7 * 60 * 60);
+        let file = File::options().write(true).open(&kept).expect("registry");
+        file.set_modified(long_ago).expect("made older");
+        assert_eq!(started().expect("started").version, "2.0.0");
+        assert_eq!(times.get(), 1);
+        // One that starts it is not fetched again, however old it is.
+        list(keeps_in, "2.0.0", "--second");
+        let file = File::options().write(true).open(&kept).expect("registry");
+        file.set_modified(long_ago).expect("made older");
+        assert!(started().is_ok() && times.get() == 1);
     }
 
     #[test]

@@ -17,6 +17,7 @@ const FOLLOWS: f32 = 3.2;
 const ARRIVED: f32 = 0.002;
 /// How long to wait before drawing again when the layer gave no drawable, as when the window
 /// is covered.
+#[cfg(target_os = "macos")]
 const RETRY: Duration = Duration::from_millis(250);
 
 /// A drawn frame, for a check's window captures: BGRA in the window's colour space.
@@ -73,7 +74,7 @@ impl View {
             .spawn(move || run(&running))
             .ok();
         if thread.is_none() {
-            shared.state.relock().failed = true;
+            fail(&shared, "its thread did not start");
         }
         Self { shared, thread }
     }
@@ -81,6 +82,15 @@ impl View {
     /// Shows `art`; what showed before stays until it is up.
     pub fn wear(&self, art: Art) {
         self.shared.change(|state| state.art = Some(art));
+    }
+
+    /// Shows nothing: the picture could not be read, and the one before it is another skin's.
+    pub fn bare(&self) {
+        self.shared.change(|state| {
+            state.art = None;
+            state.ready = false;
+        });
+        crate::notify_changed();
     }
 
     /// Draws `stage` into `layer`, a `CAMetalLayer` the shell keeps alive until this view stops.
@@ -157,6 +167,7 @@ fn keeps_frames() -> bool {
 
 /// What the thread draws next.
 struct Work {
+    #[cfg(target_os = "macos")]
     layer: Option<usize>,
     stage: Stage,
     art: Option<Art>,
@@ -217,6 +228,7 @@ fn fail(shared: &Shared, why: &str) {
         &serde_json::json!({ "why": why }),
     );
     shared.state.relock().failed = true;
+    crate::skin::refuse_scenes();
     crate::notify_changed();
 }
 
@@ -260,6 +272,7 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
     state.changed = false;
     clock.step(state.pointer, state.stage.moves);
     Some(Work {
+        #[cfg(target_os = "macos")]
         layer: state.layer,
         stage: state.stage.clone(),
         art: state.art.take(),

@@ -64,6 +64,8 @@ pub struct Begin {
     picked: Option<String>,
     /// The button the pointer is over.
     over: Option<Control>,
+    /// How many lines the widgets were told the box has.
+    lines: usize,
     _events: [Subscription; 2],
 }
 
@@ -94,6 +96,7 @@ impl Begin {
             begins: None,
             picked: None,
             over: None,
+            lines: 1,
             _events: events,
         }
     }
@@ -113,13 +116,13 @@ impl Begin {
 
     /// Where the box is in the tab at `area`, laid out for the lines typed in it.
     fn placed(&self, area: Bounds<Pixels>, cx: &App) -> Placed {
-        let area = Frame {
-            x: f64::from(f32::from(area.origin.x)),
-            y: f64::from(f32::from(area.origin.y)),
-            width: f64::from(f32::from(area.size.width)),
-            height: f64::from(f32::from(area.size.height)),
-        };
-        begin::place(area, self.field.read(cx).line_count())
+        begin::place(framed(area), self.field.read(cx).line_count())
+    }
+
+    /// How much taller the box is than with one line typed in it, in a tab at `area`.
+    pub fn grows(&self, area: Bounds<Pixels>, cx: &App) -> f64 {
+        let one = begin::place(framed(area), 1).frame;
+        one.y - self.placed(area, cx).frame.y
     }
 
     /// Where the tab's hint goes (`Hinted`): in the box while it is empty, as what it takes
@@ -325,6 +328,11 @@ impl Screen for Begin {
 
 impl Render for Begin {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The widgets over the box make room for its lines, which are known once it was drawn.
+        let lines = self.field.read(cx).line_count();
+        if std::mem::replace(&mut self.lines, lines) != lines {
+            cx.emit(Ask::Changed);
+        }
         let root = div().absolute().top_0().left_0().size_full();
         let Some(area) = self.area.filter(|_| self.begins.is_some()) else {
             return root;
@@ -384,5 +392,14 @@ impl Render for Begin {
                 .size_full(),
             );
         root.child(self.field.clone()).child(agent).child(says)
+    }
+}
+
+fn framed(area: Bounds<Pixels>) -> Frame {
+    Frame {
+        x: f64::from(f32::from(area.origin.x)),
+        y: f64::from(f32::from(area.origin.y)),
+        width: f64::from(f32::from(area.size.width)),
+        height: f64::from(f32::from(area.size.height)),
     }
 }

@@ -11,7 +11,7 @@
 use crate::guide;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -99,12 +99,16 @@ impl Drop for Tools {
     }
 }
 
-/// Listens at `socket` in `folder`, which only the person can enter.
+/// Listens at `socket` in `folder`, which only the person can enter. The folder is a real one:
+/// a link in its place could lead to anything of theirs.
 fn open(folder: &Path, socket: &Path) -> io::Result<UnixListener> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(folder)?;
+    if !std::fs::symlink_metadata(folder)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
     clear(folder, LEFT);
     UnixListener::bind(socket)
@@ -114,7 +118,9 @@ fn open(folder: &Path, socket: &Path) -> io::Result<UnixListener> {
 /// and it is older than `left`, so it is not one another bridge is just making.
 fn clear(folder: &Path, left: Duration) {
     for found in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let made = found.metadata().and_then(|about| about.modified()).ok();
+        let about = found.metadata().ok();
+        let about = about.filter(|about| about.file_type().is_socket());
+        let made = about.and_then(|about| about.modified().ok());
         let old = made.is_some_and(|made| made.elapsed().is_ok_and(|age| age >= left));
         if old && UnixStream::connect(found.path()).is_err() {
             let _ = std::fs::remove_file(found.path());
@@ -595,5 +601,23 @@ mod tests {
         assert!(!socket.exists());
         // With nobody there, the agent is told so.
         assert_eq!(ask(&socket, "open_file", &json!({})), wrong(AWAY));
+    }
+
+    /// What stands where the sockets go may lead to the person's own files.
+    #[test]
+    fn a_link_is_not_followed_and_only_a_socket_is_ever_removed() {
+        let theirs = tempfile::tempdir().expect("theirs");
+        let kept = theirs.path().join("kept");
+        std::fs::write(&kept, "").expect("a file");
+        std::fs::set_permissions(theirs.path(), std::fs::Permissions::from_mode(0o755))
+            .expect("open to all");
+        let folder = tempfile::tempdir().expect("folder");
+        let link = folder.path().join("t");
+        std::os::unix::fs::symlink(theirs.path(), &link).expect("a link");
+        assert!(open(&link, &link.join("s")).is_err());
+        let mode = std::fs::metadata(theirs.path()).expect("about");
+        assert_eq!(mode.permissions().mode() & 0o777, 0o755);
+        clear(theirs.path(), Duration::ZERO);
+        assert!(kept.exists());
     }
 }

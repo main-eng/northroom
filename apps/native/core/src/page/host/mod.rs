@@ -21,7 +21,9 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// The scheme, and single origin, that serves every file a page reads.
 pub const SCHEME: &str = "nr";
@@ -43,6 +45,9 @@ pub const BLOCK_RULES_NAME: &str = "northroom-no-network-1";
 pub const BLOCK_RULES: &str = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}]"#;
 
 /// Where a page's database queries are answered (`Host::ask`).
+/// The largest page, script or stylesheet that is read whole to be rewritten. A larger one is
+/// served as it is on disk, and to a page that is only looked at not at all.
+const REWRITTEN_MOST_BYTES: u64 = 64 << 20;
 const DATABASE_PATH: &str = "__nr/sql";
 const JSON: &str = "application/json; charset=utf-8";
 const HTML: &str = "text/html; charset=utf-8";
@@ -906,6 +911,76 @@ pub struct Host {
     log: Mutex<Log>,
     /// Told of each database the page asks (`Host::telling_asked`).
     database_asked: Option<DatabaseAsked>,
+    /// For a page that is only looked at (`Host::changing_nothing`).
+    copies: Option<Copies>,
+}
+
+/// Copies of the databases a page asks, which it reads and writes in their place. They go with
+/// its host.
+#[derive(Default)]
+struct Copies {
+    made: Mutex<Option<Copied>>,
+}
+
+struct Copied {
+    folder: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+/// The largest database that is copied. A larger one is only read.
+const COPIES_MOST_BYTES: u64 = 256 << 20;
+const COPY_PATIENCE: Duration = Duration::from_secs(5);
+
+impl Copies {
+    /// The copy of `file`, made the first time it is asked for, and what may be done to it.
+    fn of(&self, file: &Path) -> Result<(PathBuf, Access), String> {
+        if std::fs::metadata(file).is_ok_and(|about| about.len() > COPIES_MOST_BYTES) {
+            return Ok((file.to_path_buf(), Access::Reads));
+        }
+        let mut made = self.made.relock();
+        let copied = match &mut *made {
+            Some(copied) => copied,
+            none => none.insert(Copied::new().map_err(|why| why.to_string())?),
+        };
+        copied.copy_of(file).map(|copy| (copy, Access::Creates))
+    }
+}
+
+impl Copied {
+    fn new() -> std::io::Result<Self> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("northroom-looks-{}-{count}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        // Only the person can enter it: it holds their data.
+        let mut maker = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
+        maker.create(&folder)?;
+        Ok(Self {
+            folder,
+            files: Vec::new(),
+        })
+    }
+
+    fn copy_of(&mut self, file: &Path) -> Result<PathBuf, String> {
+        let known = self.files.iter().position(|known| known == file);
+        let at = known.unwrap_or(self.files.len());
+        let copy = self.folder.join(format!("{at}.sqlite"));
+        if known.is_none() {
+            if file.exists() {
+                database::copy(file, &copy, COPY_PATIENCE).map_err(|why| why.to_string())?;
+            }
+            self.files.push(file.to_path_buf());
+        }
+        Ok(copy)
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 /// Told of a database a page asked, each time it asks it. This computer's own web views pass it
@@ -925,7 +1000,16 @@ impl Host {
             entry,
             log: Mutex::new(Log::default()),
             database_asked: None,
+            copies: None,
         }
+    }
+
+    /// The same host for a page that is only looked at: what it writes to a database goes to a
+    /// copy, which it goes on reading, and the file stays as it is.
+    #[must_use]
+    pub fn changing_nothing(mut self) -> Self {
+        self.copies = Some(Copies::default());
+        self
     }
 
     /// The same host, telling `told` of each database its page asks from now on.
@@ -1201,7 +1285,6 @@ impl Host {
     /// returns `database::ask`'s JSON; failure returns the message the page rejects with. A live
     /// page can read and write, and its first write creates a missing database. Neither the path nor the SQL can reach a file outside the folder.
     fn ask(&self, query: &str) -> Result<String, String> {
-        let access = Access::Creates;
         let malformed = || "the call is not {file, run}".to_owned();
         let call = query
             .split('&')
@@ -1223,7 +1306,11 @@ impl Host {
         // Changes made by others since the page's last query are still reported after this
         // call; the call's own changes are not.
         let before = Version::of(&file);
-        let answer = database::ask(&file, &statements, access);
+        let (runs_on, access) = match &self.copies {
+            Some(copies) => copies.of(&file)?,
+            None => (file.clone(), Access::Creates),
+        };
+        let answer = database::ask(&runs_on, &statements, access);
         let mut log = self.log();
         if log.asked.get(&file).is_some_and(|known| *known != before) {
             log.asked_changed = true;
@@ -1254,16 +1341,21 @@ impl Host {
     /// A served file's content: rewritten when it is a UTF-8 page, script or stylesheet, otherwise
     /// left on disk for the shell to read.
     fn read(&self, file: &Path, rewrite: Rewrite) -> Option<Content> {
-        let mut handle = File::open(file).ok()?;
+        let handle = File::open(file).ok()?;
         let metadata = handle.metadata().ok()?;
         if !metadata.is_file() {
             return None;
         }
+        let whole = || Content::File(file.to_path_buf(), metadata.len());
         if rewrite == Rewrite::Not {
-            return Some(Content::File(file.to_path_buf(), metadata.len()));
+            return Some(whole());
         }
-        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or_default());
-        handle.read_to_end(&mut bytes).ok()?;
+        if metadata.len() > REWRITTEN_MOST_BYTES {
+            return self.copies.is_none().then(whole);
+        }
+        let mut bytes = Vec::new();
+        let mut reads = handle.take(REWRITTEN_MOST_BYTES);
+        reads.read_to_end(&mut bytes).ok()?;
         let Ok(text) = std::str::from_utf8(&bytes) else {
             return Some(Content::Bytes(bytes));
         };

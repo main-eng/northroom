@@ -227,7 +227,19 @@ pub struct Program {
     name: Option<String>,
 }
 
+/// Whether the process group `group` has a process that runs.
+#[cfg(unix)]
+pub fn runs(group: i32) -> bool {
+    // SAFETY: signal 0 only checks that the group exists; nothing is sent.
+    unsafe { libc::killpg(group, 0) == 0 }
+}
+
 impl Program {
+    /// The process group in the foreground, `None` while the shell has it.
+    pub fn group(&self) -> Option<i32> {
+        self.seen.map(|(group, _)| group)
+    }
+
     /// Takes the process group in the foreground at `now`, `None` while the shell has it. A
     /// program's arguments (`arguments_of`) are read as it takes the foreground, and again until
     /// it has had `SETTLE` to exec, since a fork shows its shell's arguments until then. Returns

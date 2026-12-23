@@ -17,7 +17,13 @@ struct Sqlite3Statement {
     _private: [u8; 0],
 }
 
+#[repr(C)]
+struct Sqlite3Backup {
+    _private: [u8; 0],
+}
+
 const OK: c_int = 0;
+const ERROR: c_int = 1;
 const INTERRUPT: c_int = 9;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
@@ -59,6 +65,14 @@ extern "system" {
         handler: Option<unsafe extern "system" fn(*mut c_void) -> c_int>,
         argument: *mut c_void,
     );
+    fn sqlite3_backup_init(
+        to: *mut Sqlite3,
+        to_name: *const c_char,
+        from: *mut Sqlite3,
+        from_name: *const c_char,
+    ) -> *mut Sqlite3Backup;
+    fn sqlite3_backup_step(backup: *mut Sqlite3Backup, pages: c_int) -> c_int;
+    fn sqlite3_backup_finish(backup: *mut Sqlite3Backup) -> c_int;
     fn sqlite3_changes(db: *mut Sqlite3) -> c_int;
     fn sqlite3_last_insert_rowid(db: *mut Sqlite3) -> i64;
     fn sqlite3_prepare_v2(
@@ -280,6 +294,29 @@ impl Connection {
     pub fn last_insert_rowid(&self) -> i64 {
         // SAFETY: a live connection.
         unsafe { sqlite3_last_insert_rowid(self.handle) }
+    }
+}
+
+/// Copies the database at `from` to the new file `to` as it is at one moment, whoever else is
+/// writing to it.
+pub fn copy(from: &Path, to: &Path, patience: Duration) -> Result<(), Failure> {
+    let from = Connection::open(from, Access::Reads, patience)?;
+    let to = Connection::open(to, Access::Creates, patience)?;
+    let main = c"main".as_ptr();
+    // SAFETY: two live connections, which outlive the copying, and NUL-terminated names.
+    let copying = unsafe { sqlite3_backup_init(to.handle, main, from.handle, main) };
+    if copying.is_null() {
+        return Err(to.failure(ERROR));
+    }
+    // SAFETY: a live backup, finished once; -1 is every page.
+    let code = unsafe {
+        sqlite3_backup_step(copying, -1);
+        sqlite3_backup_finish(copying)
+    };
+    if code == OK {
+        Ok(())
+    } else {
+        Err(to.failure(code))
     }
 }
 

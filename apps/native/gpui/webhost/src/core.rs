@@ -180,6 +180,16 @@ impl HostCore {
         }))
     }
 
+    /// A host serving `file` for pictures of it only, which changes no database.
+    #[cfg(target_os = "macos")]
+    pub fn look(file: &str) -> Arc<Self> {
+        let (file, resources) = (c(file), c(&resources().to_string_lossy()));
+        // SAFETY: NUL-terminated strings.
+        Arc::new(Self(unsafe {
+            nr::nr_host_open_look(file.as_ptr(), resources.as_ptr())
+        }))
+    }
+
     pub fn web(&self) -> Web {
         // SAFETY: a live host.
         let web = unsafe { nr::nr_host_web(self.0) };

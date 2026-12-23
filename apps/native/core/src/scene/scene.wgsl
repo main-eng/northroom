@@ -31,7 +31,7 @@ struct Scene {
     drift_colour: vec4f,
     // Leaves and cloth: how far they sway, from this depth on; how far the pointer moves it.
     motion: vec4f,
-    // The glass's tint, and its bright edge.
+    // The glass's tint, with how much of its colour lies over the open picture, and its bright edge.
     tint: vec4f,
     edge: vec4f,
     // Place in the picture, radius, strength; then colour and how much it flickers.
@@ -259,7 +259,7 @@ fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
     }
     var colour = vec3f(0.0);
     if !hidden {
-        colour = seen(pixel);
+        colour = mix(seen(pixel), scene.tint.rgb, scene.tint.a);
     }
     for (var i = 0u; i < panes; i++) {
         let pane = scene.panes[i];

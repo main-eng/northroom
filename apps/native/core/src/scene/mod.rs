@@ -74,6 +74,8 @@ pub struct Stage {
     pub tint: [f32; 4],
     /// The light on a pane's rim, and how bright.
     pub edge: [f32; 4],
+    /// How much of the tint's colour lies over the picture where there is no pane, 0 to 1.
+    pub veil: f32,
     /// Whether it moves: the window is the one in use and the person lets themes move.
     pub moves: bool,
 }
@@ -419,7 +421,7 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     put(&moves.drift_colour);
     put(&[1.0]);
     put(&[moves.sway[0], moves.sway[1], moves.parallax, 0.0]);
-    put(&[stage.tint[0], stage.tint[1], stage.tint[2], 1.0]);
+    put(&[stage.tint[0], stage.tint[1], stage.tint[2], stage.veil]);
     put(&stage.edge);
     let light = |index: usize| moves.lights.get(index).copied().unwrap_or_default();
     for index in 0..MOST_LIGHTS {
@@ -566,6 +568,7 @@ mod tests {
             }],
             tint: [0.0, 0.5, 0.0, 1.0],
             edge: [1.0, 1.0, 1.0, 0.2],
+            veil: 0.0,
             moves: false,
         };
         let frame = view::Drawing::with(renderer)

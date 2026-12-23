@@ -32,7 +32,7 @@ const SOUGHT_BYTES: usize = 64 * 1024;
 /// of its file) shows what these say. It is more than a stride, so the next row has a mark.
 const ROW_MOST: u64 = 1024 * 1024;
 /// Rows read past the ones asked for on each side, so a scroll meets rows already read, and
-/// the bytes they may come to, for a file of very long rows.
+/// the most bytes they may come to, for a file of very long rows.
 const ROWS_AROUND: u64 = 400;
 const BYTES_AROUND: u64 = 2 * 1024 * 1024;
 /// How long the window waits for rows not read yet before it draws without them: long enough
@@ -103,6 +103,9 @@ pub struct Count<Tally> {
 pub struct Rows<Row> {
     pub first: u64,
     pub rows: Vec<Row>,
+    /// The rows these were read for: more than they are where the rows around the ones asked for
+    /// came to too many bytes.
+    sought: Range<u64>,
 }
 
 impl<Row> Rows<Row> {
@@ -111,8 +114,7 @@ impl<Row> Rows<Row> {
     }
 
     fn covers(&self, asked: &Range<u64>) -> bool {
-        let held = self.range();
-        asked.is_empty() || (held.start <= asked.start && asked.end <= held.end)
+        holds_all(&self.range(), asked)
     }
 
     /// Row `row`, when it is among these.
@@ -120,6 +122,16 @@ impl<Row> Rows<Row> {
         let index = usize::try_from(row.checked_sub(self.first)?).ok()?;
         self.rows.get(index)
     }
+}
+
+fn holds_all(held: &Range<u64>, asked: &Range<u64>) -> bool {
+    asked.is_empty() || (held.start <= asked.start && asked.end <= held.end)
+}
+
+/// The rows to read: the ones asked for, and more on each side of them.
+struct Wanted {
+    asked: Range<u64>,
+    around: Range<u64>,
 }
 
 type TallyOf<K> = <<K as Kind>::Scan as Scan>::Tally;
@@ -130,8 +142,9 @@ struct State<K: Kind> {
     count: Count<TallyOf<K>>,
     seen: Seen,
     /// The rows to read next.
-    wanted: Option<Range<u64>>,
-    reading: bool,
+    wanted: Option<Wanted>,
+    /// The rows asked for that are being read.
+    reading: Option<Range<u64>>,
     read: Arc<Rows<K::Row>>,
     /// No view has the file open: both threads end.
     closed: bool,
@@ -202,6 +215,10 @@ impl<K: Kind> Long<K> {
         if !self.shared.grew_into(&file)? {
             return Self::open(path, self.shared.kind);
         }
+        if file.metadata()?.len() == self.shared.length {
+            // Written over in place: each byte is where it was, and any row may begin elsewhere.
+            return self.by(path, self.shared.kind);
+        }
         let state = self.shared.state.relock();
         let begun = Begun {
             seen: state.seen.clone(),
@@ -237,10 +254,11 @@ impl<K: Kind> Long<K> {
                     whole: false,
                 },
                 wanted: None,
-                reading: false,
+                reading: None,
                 read: Arc::new(Rows {
                     first: 0,
                     rows: Vec::new(),
+                    sought: 0..0,
                 }),
                 closed: false,
             }),
@@ -298,9 +316,14 @@ impl<K: Kind> Long<K> {
         let around = self.shared.rows_around(known);
         // Half the rows around are read again before the view reaches the last of them.
         let near = asked.start.saturating_sub(around / 2)..(asked.end + around / 2).min(known);
-        if !state.read.covers(&near) {
-            state.wanted =
-                Some(asked.start.saturating_sub(around)..(asked.end + around).min(known));
+        let reading = state.reading.as_ref();
+        let comes = reading.is_some_and(|reading| holds_all(reading, &asked));
+        if !comes && !(state.read.covers(&asked) && holds_all(&state.read.sought, &near)) {
+            let around = asked.start.saturating_sub(around)..(asked.end + around).min(known);
+            state.wanted = Some(Wanted {
+                asked: asked.clone(),
+                around,
+            });
             self.shared.changed.notify_all();
         }
         if !state.read.covers(&asked) {
@@ -320,7 +343,7 @@ impl<K: Kind> Long<K> {
     /// Whether rows asked for are still being read.
     pub fn is_reading(&self) -> bool {
         let state = self.shared.state.relock();
-        state.reading || state.wanted.is_some()
+        state.reading.is_some() || state.wanted.is_some()
     }
 
     /// Row `row` read by itself, as `read` makes it of its bytes; `None` when there is none.
@@ -360,8 +383,8 @@ impl<K: Kind> Shared<K> {
             .0
     }
 
-    /// Whether `file` is this file with more written after its end: the same file on the
-    /// disk, no shorter, holding what was read of this one at its start and where the count is.
+    /// Whether `file` is this file, as it was or with more written after its end: the same file
+    /// on the disk, no shorter, holding what was read of this one at its start and where the count is.
     fn grew_into(&self, file: &File) -> io::Result<bool> {
         if file.metadata()?.len() < self.length || !is_same_file(&self.file, file)? {
             return Ok(false);
@@ -470,28 +493,49 @@ impl<K: Kind> Shared<K> {
 
     /// The reading thread: reads the rows last asked for, until no view has the file open.
     fn read_on(&self) {
-        while let Some(asked) = self.next_asked() {
-            let rows = self.read_rows(asked.clone());
+        while let Some(wanted) = self.next_asked() {
+            let rows = self.read_around(wanted);
             let mut state = self.state.relock();
-            state.read = Arc::new(Rows {
-                first: asked.start,
-                rows,
-            });
-            state.reading = false;
+            state.read = Arc::new(rows);
+            state.reading = None;
             drop(state);
-            self.changed.notify_all();
+            // The window too: it may have drawn just before without them.
+            self.tell();
+        }
+    }
+
+    /// Reads the rows asked for, and of those around them the nearest that come to no more than
+    /// `BYTES_AROUND` on each side.
+    fn read_around(&self, Wanted { asked, around }: Wanted) -> Rows<K::Row> {
+        let places = self.places(around.clone());
+        let index = |row: u64| {
+            let index = usize::try_from(row - around.start).unwrap_or(usize::MAX);
+            index.min(places.len())
+        };
+        let (start, end) = (index(asked.start), index(asked.end));
+        let above = near_enough(places[..start].iter().rev());
+        let below = near_enough(places[end..].iter());
+        let first = start - above;
+        Rows {
+            first: around.start + first as u64,
+            rows: self.rows_at(&places[first..end + below]),
+            sought: around,
         }
     }
 
     fn read_rows(&self, asked: Range<u64>) -> Vec<K::Row> {
-        self.places(asked)
-            .into_iter()
-            .map(|place| self.kind.row(place.clone(), &self.bytes(&place)))
+        self.rows_at(&self.places(asked))
+    }
+
+    fn rows_at(&self, places: &[Range<u64>]) -> Vec<K::Row> {
+        places
+            .iter()
+            .map(|place| self.kind.row(place.clone(), &self.bytes(place)))
             .collect()
     }
 
     /// Waits for rows to be asked for; `None` once the file is closed.
-    fn next_asked(&self) -> Option<Range<u64>> {
+    fn next_asked(&self) -> Option<Wanted> {
         let idle = |state: &mut State<K>| state.wanted.is_none() && !state.closed;
         let mut state = self
             .changed
@@ -500,8 +544,9 @@ impl<K: Kind> Shared<K> {
         if state.closed {
             return None;
         }
-        state.reading = true;
-        state.wanted.take()
+        let wanted = state.wanted.take();
+        state.reading = wanted.as_ref().map(|wanted| wanted.asked.clone());
+        wanted
     }
 
     /// The last mark at or before row `row`.
@@ -597,6 +642,17 @@ impl<K: Kind> Shared<K> {
         held.truncate(read);
         held
     }
+}
+
+/// How many of the rows at `places`, in turn, come to no more than `BYTES_AROUND`.
+fn near_enough<'a>(places: impl Iterator<Item = &'a Range<u64>>) -> usize {
+    let mut bytes = 0;
+    places
+        .take_while(|place| {
+            bytes += place.end - place.start;
+            bytes <= BYTES_AROUND
+        })
+        .count()
 }
 
 /// The rows of a file found so far of those asked for.

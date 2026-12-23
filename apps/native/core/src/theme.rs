@@ -816,19 +816,26 @@ impl Veil {
             MAX_BEHIND_TEXT
         };
         let under_text = shown * most;
+        // Glass stands over the picture itself, all of it in sight at what a skin asks when it
+        // does not say. Less than that fades it, and none leaves the ground alone.
+        let open = if picture.glass {
+            (shown * 100.0 / crate::skin::STRENGTH).min(1.0)
+        } else {
+            shown
+        };
         (0..=VEIL_STEPS)
             .map(|step| 1.0 - under_text * (1.0 - f64::from(step) / f64::from(VEIL_STEPS)))
             .map(|alpha| Self {
                 alpha,
                 ground: veiled(background, picture.worst, alpha),
-                scene: 1.0 - shown,
+                scene: 1.0 - open,
                 glass: picture.glass,
             })
             .find(|veil| contrast_ratio(text_extreme, veil.ground) >= FOREGROUND_MINIMUM_RATIO)
             .unwrap_or(Self {
                 alpha: 1.0,
                 ground: background,
-                scene: 1.0 - shown,
+                scene: 1.0 - open,
                 glass: picture.glass,
             })
     }
@@ -1333,6 +1340,16 @@ mod token_tests {
         ] {
             assert_eq!(clear.token(token).1, 0.0, "{token:?}");
         }
+        // The open picture is all in sight at the strength a skin has unless it says, and fades
+        // to nothing from there.
+        let open = |strength| {
+            behind([40; 3], strength, true, Mode::Dark)
+                .token(Token::Scene)
+                .1
+        };
+        assert_eq!((open(crate::skin::STRENGTH), open(100.0)), (0.0, 0.0));
+        assert!((open(crate::skin::STRENGTH / 2.0) - 0.5).abs() < 1e-9);
+        assert_eq!(open(0.0), 1.0);
         for (worst, mode) in [([255; 3], Mode::Dark), ([0; 3], Mode::Light)] {
             let held = behind(worst, 100.0, true, mode);
             let ground = held.veil.expect("glass").ground;

@@ -1137,6 +1137,19 @@ impl Terminal {
         self.shared.state.relock().session.bridged()
     }
 
+    /// The process of the bridge that runs here, looked at now: what holds the foreground is only
+    /// looked at each second. `None` when it is gone or was not seen yet.
+    #[cfg(unix)]
+    pub(crate) fn bridge(&self) -> Option<i32> {
+        let group = self.shared.program.relock().group()?;
+        crate::terminal::agent::runs(group).then_some(group)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn bridge(&self) -> Option<i32> {
+        None
+    }
+
     /// Orders the bridge that runs this session's agent, by the line it reads from the
     /// session's terminal (`northroom_bridge::order`).
     pub fn order(&self, order: &northroom_bridge::order::Order) {

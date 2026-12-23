@@ -992,6 +992,51 @@ fn a_page_is_told_once_when_something_else_changes_a_database_it_asked() {
     assert!(!page.data_changed());
 }
 
+/// An agent's look at a widget runs the page, which often writes as it starts.
+#[test]
+fn a_page_that_is_only_looked_at_changes_no_database() {
+    let fixture = fixture();
+    let shown = || Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    let count = |page: &Host| {
+        let run = json!([["SELECT count(*) FROM visits", []]]);
+        asked(page, "seen.sqlite", run)["results"][0]["rows"].clone()
+    };
+    let visit = json!([
+        ["CREATE TABLE IF NOT EXISTS visits (id)", []],
+        ["INSERT INTO visits VALUES (1)", []]
+    ]);
+    asked(&shown(), "seen.sqlite", visit.clone());
+    let before = count(&shown());
+    let looked = shown().changing_nothing();
+    asked(&looked, "seen.sqlite", visit.clone());
+    // It finds what it wrote, and what was there, but the file has none of it.
+    assert_ne!(count(&looked), before);
+    assert_eq!(count(&shown()), before);
+    // One it would have made is not made beside the page.
+    asked(&looked, "new.sqlite", visit);
+    assert!(!fixture.root.join("scenes/new.sqlite").exists());
+    let folder = looked.copies.as_ref().and_then(|copies| {
+        let made = copies.made.relock();
+        made.as_ref().map(|copied| copied.folder.clone())
+    });
+    let folder = folder.expect("copies");
+    assert!(folder.exists());
+    drop(looked);
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_script_too_large_to_rewrite_is_served_as_it_is_and_not_to_a_look() {
+    let fixture = fixture();
+    let page = || Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    let file = fixture.root.join("scenes/huge.js");
+    let huge = File::create(&file).expect("a file");
+    huge.set_len(REWRITTEN_MOST_BYTES + 1).expect("sparse");
+    let read = |host: &Host| host.read(&file, Rewrite::Script);
+    assert!(matches!(read(&page()), Some(Content::File(..))));
+    assert!(read(&page().changing_nothing()).is_none());
+}
+
 /// The window's pages have the folder of a database they ask watched, and a device's page does
 /// not: who is told is the host's maker's to say, so the host reaches into no list of its own.
 #[test]

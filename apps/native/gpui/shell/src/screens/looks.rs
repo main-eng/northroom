@@ -44,14 +44,14 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
     let [_, (width, height, _), _] = SEEN_AT;
     page.resize(f64::from(width), f64::from(height));
     load(&page, cx).await?;
-    page.evaluate(&super::widgets::skin_script()).await?;
+    asked(&page, &super::widgets::skin_script(), cx).await?;
     cx.background_executor().timer(READS).await;
     let mut seen = Vec::new();
     for (width, height, when) in SEEN_AT {
         page.resize(f64::from(width), f64::from(height));
         within(DRAWS, page.first_paint(0.0), cx).await;
         cx.background_executor().timer(SETTLES).await;
-        let measured = page.evaluate(MEASURE).await?.unwrap_or_default();
+        let measured = asked(&page, MEASURE, cx).await?.unwrap_or_default();
         let (below, beside): (u32, u32) = serde_json::from_str(&measured).unwrap_or_default();
         let picture = within(DRAWS, page.snapshot(), cx).await.flatten();
         let picture = picture.ok_or("The page did not draw in time.")?;
@@ -73,6 +73,12 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
     errors.extend(missing.map(|file| format!("{file} was not found beside the page")));
     errors.truncate(ERRORS);
     Ok((seen, errors))
+}
+
+/// What `script` comes to in `page`. One of the page's own that never ends holds this one up too.
+async fn asked(page: &HtmlPage, script: &str, cx: &AsyncApp) -> Result<Option<String>, String> {
+    let answer = within(DRAWS, page.evaluate(script), cx).await;
+    answer.ok_or("A script of the page's keeps it busy, so it can't be drawn.")?
 }
 
 /// Loads `page`, or says why it did not.

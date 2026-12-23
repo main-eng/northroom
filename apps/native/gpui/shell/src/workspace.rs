@@ -677,7 +677,12 @@ impl Workspace {
             && self.onboarding.is_none()
             && screens::preview::filling_screen(cx).is_none()
         {
-            self.widgets.place(rect(&laid.widgets), laid, cx);
+            let mut room = rect(&laid.widgets);
+            if !self.widgets.read(cx).edited() {
+                let grows = self.begin.read(cx).grows(rect(&laid.opened), cx);
+                room.size.height -= gpui::px(grows as f32);
+            }
+            self.widgets.place(room, laid, cx);
         } else {
             let widgets = self.widgets.read(cx);
             if widgets.has_keys(window, cx) || widgets.waits_for_escape(window) {
