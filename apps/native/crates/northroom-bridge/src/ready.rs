@@ -50,7 +50,11 @@ fn ready_by(
             return started;
         }
     }
-    started_by(&fetched()?, agent, keeps_in, note)
+    match fetched() {
+        Ok(registry) => started_by(&registry, agent, keeps_in, note),
+        // What is here starts with no network and no registry kept.
+        Err(why) => newest_here(agent, keeps_in).ok_or(why),
+    }
 }
 
 fn started_by(
@@ -108,7 +112,12 @@ fn alone(agent: &str, keeps_in: &Path) -> Result<Option<File>, String> {
     }
     let programs = start::programs(keeps_in);
     let held = fs::create_dir_all(&programs)
-        .and_then(|()| File::create(programs.join(format!("{agent}{UPDATING}"))))
+        .and_then(|()| {
+            // Only held, never written: whatever is there keeps what it says.
+            let mut held = File::options();
+            held.write(true).create(true).truncate(false);
+            held.open(programs.join(format!("{agent}{UPDATING}")))
+        })
         .map_err(|error| error.to_string())?;
     match held.try_lock() {
         Ok(()) => Ok(Some(held)),
@@ -272,6 +281,30 @@ mod tests {
         assert_eq!(notes[0], json!({ "fetching": "An Agent" }));
     }
 
+    #[test]
+    fn an_agent_that_is_here_starts_with_no_network_and_no_registry() {
+        let folder = tempfile::tempdir().expect("folder");
+        let fetched = || Err("no network".to_owned());
+        let started = || ready_by("an-agent", folder.path(), fetched, |_| ());
+        assert_eq!(started().err().as_deref(), Some("no network"));
+        let home = put(folder.path(), "1.0.0");
+        let listing = registry("1.0.0", "--it").to_string();
+        fs::write(home.join(LISTING), listing).expect("listing");
+        assert_eq!(started().expect("started").version, "1.0.0");
+    }
+
+    #[test]
+    fn saying_which_bridge_updates_an_agent_empties_no_file() {
+        let folder = tempfile::tempdir().expect("folder");
+        let programs = start::programs(folder.path());
+        fs::create_dir_all(&programs).expect("a folder");
+        let there = programs.join(format!("an-agent{UPDATING}"));
+        fs::write(&there, "words").expect("a file");
+        let held = alone("an-agent", folder.path()).expect("held");
+        assert!(held.is_some());
+        assert_eq!(fs::read_to_string(&there).expect("read"), "words");
+    }
+
     /// A registry that is old may not list the agent yet, or list a program that is gone.
     #[test]
     fn an_old_registry_that_starts_nothing_is_fetched_again() {
@@ -314,8 +347,13 @@ mod tests {
         assert_eq!(updated(), Vec::<Value>::new());
         assert!(alone("../an-agent", keeps_in).expect("no such").is_none());
         drop(held);
-        // It fails here, and the log says why.
-        let notes = updated();
+        // It fails here, and the log says why. A program another test is just starting holds
+        // the file too until it runs.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut notes = updated();
+        while notes.is_empty() && std::time::Instant::now() < until {
+            notes = updated();
+        }
         let why = notes.last().and_then(|note| note["not-updated"].as_str());
         assert!(why.expect("why").contains("not an https"), "{notes:?}");
         // With the listed version here there is nothing to do.

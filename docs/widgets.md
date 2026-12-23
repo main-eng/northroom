@@ -35,7 +35,7 @@ Hold a widget down for a moment, as on a phone's home screen. You can also choos
 | Change its size   | Drag its bottom right corner, to any shape. The others give it room.                |
 | Space them        | Press **−** or **+** at the bottom, from 0 to 48 points between them.               |
 | Take one off      | Press the **−** at its top left. Its file stays.                                    |
-| Finish            | Press the **✓** at the top right, press Escape, or click beside them.               |
+| Finish            | Press the **✓** at the bottom, press Escape, or click beside them.                  |
 | Hide or show them | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**. |
 
 Right-click a widget to open its file in a tab, to edit the widgets or to take it off. Hold

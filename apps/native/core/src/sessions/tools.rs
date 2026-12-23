@@ -19,11 +19,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How old a request may be. A keeper made before the bridge had tools says a session's last
-/// reports again as the app comes back to it, and what was asked then was done then.
+/// How old a request may be: the bridge waits no longer than this for its answer
+/// (`northroom_bridge::tools`), so one done later would be done with nobody told.
 const FRESH: Duration = Duration::from_secs(30);
+
+/// The most of a page's errors the agent is told of, and the most of each: a page can throw
+/// words without end, and what is told goes through the session's terminal.
+const ERRORS_MOST: usize = 5;
+const ERROR_MOST_CHARS: usize = 500;
 
 const OUTSIDE: &str = "There is no such file in the folder the person has open in Northroom.";
 const NOT_SHOWN: &str = "Northroom can't show that kind of file.";
@@ -112,9 +117,11 @@ pub struct Seen {
     pub png: Vec<u8>,
 }
 
-/// What the name of a picture's file starts with, and how long one is left there.
-const PICTURE: &str = "northroom-widget-";
+/// How long a picture's file is left there.
 const LEFT: Duration = Duration::from_secs(120);
+
+/// The pictures' files, and when each was made.
+static PICTURES: Mutex<Vec<(Instant, PathBuf)>> = Mutex::new(Vec::new());
 
 static LOOKS: Mutex<Vec<Look>> = Mutex::new(Vec::new());
 
@@ -125,10 +132,12 @@ pub fn take_looks() -> Vec<Look> {
 
 impl Look {
     /// Answers with how the widget looks and the `errors` its scripts reported, or why it
-    /// could not be drawn.
+    /// could not be drawn. The pictures are written on a thread of their own.
     pub fn answer(self, drew: Result<(Vec<Seen>, Vec<String>), String>) {
-        let done = drew.and_then(|(seen, errors)| told(&seen, &errors, self.request));
-        reply(&self.by, self.request, done);
+        std::thread::spawn(move || {
+            let done = drew.and_then(|(seen, errors)| told(&seen, &errors, self.request));
+            reply(&self.by, self.request, done);
+        });
     }
 }
 
@@ -136,14 +145,15 @@ impl Look {
 /// the agent asked removes as it reads it (`northroom_bridge::tools`).
 fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String> {
     let folder = std::env::temp_dir();
-    tidy(&folder, LEFT);
+    tidy(LEFT);
     let stamp = format!("{}-{request}", since_1970().as_micros());
     let mut pictures = Vec::with_capacity(seen.len());
     for (index, one) in seen.iter().enumerate() {
-        let file = folder.join(format!("{PICTURE}{stamp}-{index}.png"));
+        let file = folder.join(format!("northroom-widget-{stamp}-{index}.png"));
         keep(&file, &one.png).map_err(|why| format!("The picture could not be kept: {why}"))?;
+        PICTURES.relock().push((Instant::now(), file.clone()));
         pictures.push(json!({
-            "file": file,
+            "file": file.to_string_lossy(),
             "width": one.width,
             "height": one.height,
             "when": one.when,
@@ -151,6 +161,10 @@ fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String>
             "beside": one.beside,
         }));
     }
+    let errors = errors.iter().take(ERRORS_MOST);
+    let errors: Vec<_> = errors
+        .map(|error| crate::sessions::shortened(error, ERROR_MOST_CHARS))
+        .collect();
     Ok(json!({ "pictures": pictures, "errors": errors }))
 }
 
@@ -163,17 +177,15 @@ fn keep(file: &Path, picture: &[u8]) -> std::io::Result<()> {
     std::io::Write::write_all(&mut made.open(file)?, picture)
 }
 
-/// Removes the pictures in `folder` older than `left`, which a program that ended first never
-/// took.
-fn tidy(folder: &Path, left: Duration) {
-    for found in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let ours = found.file_name().to_string_lossy().starts_with(PICTURE);
-        let made = found.metadata().and_then(|about| about.modified()).ok();
-        let old = made.is_some_and(|made| made.elapsed().is_ok_and(|age| age >= left));
-        if ours && old {
-            let _ = std::fs::remove_file(found.path());
+/// Removes the pictures made longer than `left` ago, which a program that ended first never took.
+fn tidy(left: Duration) {
+    PICTURES.relock().retain(|(made, file)| {
+        let stays = made.elapsed() < left;
+        if !stays {
+            let _ = std::fs::remove_file(file);
         }
-    }
+        stays
+    });
 }
 
 fn since_1970() -> Duration {
@@ -280,16 +292,15 @@ fn pin(columns: &mut Columns, path: &Path, place: Option<Cells>) -> Result<Value
     if place.is_some_and(|place| !place.can_be()) {
         return Err(format!("{NOT_SO}{}", pinned(columns)));
     }
-    match action {
-        WidgetAction::Pin => columns.change_widget(&id, WidgetAction::Pin),
-        WidgetAction::Remove => {}
-        WidgetAction::Full => return Err(format!("{FULL}{}", pinned(columns))),
-    }
-    match place {
-        Some(place) if !columns.put_widget(&id, place) => {
-            Err(format!("{NO_ROOM}{}", pinned(columns)))
-        }
-        _ => Ok(pinned(columns)),
+    let there = match (action, place) {
+        (WidgetAction::Pin, _) => columns.pin_widget(&id, place),
+        (WidgetAction::Remove, Some(place)) => columns.put_widget(&id, place),
+        (WidgetAction::Remove, None) => true,
+        (WidgetAction::Full, _) => return Err(format!("{FULL}{}", pinned(columns))),
+    };
+    match there {
+        true => Ok(pinned(columns)),
+        false => Err(format!("{NO_ROOM}{}", pinned(columns))),
     }
 }
 
@@ -328,7 +339,7 @@ fn arrange(columns: &mut Columns, to: Arrange) -> Result<Value, String> {
 fn pinned(columns: &Columns) -> Value {
     let pages = columns.widgets().iter();
     let widgets: Vec<Value> = pages
-        .map(|page| json!({ "path": page.path, "place": page.cells }))
+        .map(|page| json!({ "path": page.path.to_string_lossy(), "place": page.cells }))
         .collect();
     let grid = json!({ "across": ACROSS, "down": DOWN, "least": [LEAST.0, LEAST.1] });
     match columns.widgets_hidden() {
@@ -402,25 +413,45 @@ mod tests {
         assert_eq!(found, Ok(real));
     }
 
+    /// A Mac shows some folders as one file, and so does the app.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_agent_opens_a_document_that_is_a_folder_and_no_other_folder() {
+        let (root, _metadata, mut columns) = drive(&["a.html"]);
+        let letter = root.path().join("Letter.rtfd");
+        std::fs::create_dir(&letter).expect("a folder");
+        std::fs::write(letter.join("TXT.rtf"), b"{\\rtf1 A}").expect("its text");
+        let plain = root.path().join("plain");
+        std::fs::create_dir(&plain).expect("a folder");
+        assert_eq!(open(&mut columns, &letter), Ok(json!({})));
+        assert_eq!(open(&mut columns, &plain), Err(OUTSIDE.into()));
+    }
+
+    /// Linux lets a file's name be any bytes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_widget_whose_name_is_no_text_is_still_told() {
+        use std::os::unix::ffi::OsStrExt;
+        let (root, _metadata, mut columns) = drive(&[]);
+        let page = root.path().join(std::ffi::OsStr::from_bytes(b"a\xff.html"));
+        std::fs::write(&page, "words").expect("a file");
+        let now = pin(&mut columns, &page, None).expect("pinned");
+        assert_eq!(now["widgets"].as_array().map(Vec::len), Some(1));
+    }
+
     #[cfg(unix)]
     #[test]
-    fn a_picture_is_the_persons_alone_and_one_no_one_took_is_removed() {
+    fn a_picture_is_the_persons_alone() {
         use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().expect("folder");
-        let file = folder.path().join(format!("{PICTURE}1-0.png"));
-        let other = folder.path().join("other.png");
+        let file = folder.path().join("1-0.png");
         keep(&file, b"seen").expect("kept");
-        keep(&other, b"seen").expect("kept");
         let mode = std::fs::metadata(&file)
             .expect("about")
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
         assert!(keep(&file, b"again").is_err(), "one that is there is left");
-        tidy(folder.path(), LEFT);
-        assert!(file.exists());
-        tidy(folder.path(), Duration::ZERO);
-        assert!(!file.exists() && other.exists());
     }
 
     #[test]
@@ -475,6 +506,15 @@ mod tests {
         let off = place(40, 0, 16, 16);
         assert!(pin(&mut columns, &at(3), Some(off)).is_err());
         assert_eq!(columns.widgets().len(), 2);
+        // One pinned in a free place moves and shrinks no other.
+        let wide = place(0, 0, 40, 32);
+        pin(&mut columns, &at(2), Some(wide)).expect("moved");
+        unpin(&mut columns, &at(1)).expect("taken out");
+        let now = pin(&mut columns, &at(1), Some(tall)).expect("pinned");
+        is(&now, &[(2, wide), (1, tall)]);
+        unpin(&mut columns, &at(2)).expect("taken out");
+        let now = pin(&mut columns, &at(2), Some(first)).expect("pinned");
+        is(&now, &[(1, tall), (2, first)]);
 
         // Only what is named is changed, and nothing is done by half.
         let to = asks(json!({ "space": 24, "widgets": [{ "path": at(2), "place": next }] }));
@@ -522,12 +562,55 @@ mod tests {
             beside: 0,
             png: b"png".to_vec(),
         };
-        let told = told(&[seen], &["x is not defined".to_owned()], 7).expect("told");
+        let mut errors = vec!["x is not defined".to_owned()];
+        errors.resize(ERRORS_MOST + 1, "é".repeat(1 << 20));
+        let told = told(&[seen], &errors, 7).expect("told");
         let file = told["pictures"][0]["file"].as_str().expect("a file");
         assert_eq!(std::fs::read(file).expect("the picture"), b"png");
-        std::fs::remove_file(file).expect("removed");
         assert_eq!(told["pictures"][0]["below"], 4);
+        // One no one took goes, and nothing else that is there does, whatever its name.
+        let folder = Path::new(file).parent().expect("a folder");
+        let theirs = tempfile::Builder::new()
+            .prefix("northroom-widget-")
+            .tempfile_in(folder)
+            .expect("a file");
+        tidy(LEFT);
+        assert!(Path::new(file).exists());
+        tidy(Duration::ZERO);
+        assert!(!Path::new(file).exists() && theirs.path().exists());
         assert_eq!(told["errors"][0], "x is not defined");
+        let errors = told["errors"].as_array().expect("errors");
+        assert_eq!(errors.len(), ERRORS_MOST);
+        let long = errors[1].as_str().expect("words");
+        assert!(
+            long.chars().count() <= ERROR_MOST_CHARS + 1,
+            "{}",
+            long.len()
+        );
+    }
+
+    /// The bridge can't read the grid's numbers: the core is built on it.
+    #[test]
+    fn the_tools_say_the_grid_and_the_space_there_are() {
+        let tools = northroom_bridge::tools::listed();
+        let takes = |name: &str| {
+            let mut tools = tools.as_array().expect("tools").iter();
+            let tool = tools.find(|tool| tool["name"] == name).expect("a tool");
+            tool["inputSchema"]["properties"].clone()
+        };
+        let place = &takes(guide::PIN_WIDGET)["place"];
+        assert_eq!(
+            place["description"],
+            format!("On Home's grid of {ACROSS} cells across and {DOWN} down.")
+        );
+        let least = |side: &str| place["properties"][side]["description"].clone();
+        assert_eq!(
+            least("width"),
+            format!("Cells across, {} or more.", LEAST.0)
+        );
+        assert_eq!(least("height"), format!("Cells down, {} or more.", LEAST.1));
+        let space = &takes(guide::ARRANGE_WIDGETS)["space"];
+        assert_eq!(space["maximum"], widgets::MOST_SPACE);
     }
 
     /// The guide is the bridge's to say and the app's to keep to.

@@ -17,7 +17,7 @@ use crate::remote::protocol::{
     Tell, Wrote,
 };
 use crate::remote::screen::Screen;
-use crate::remote::tables::{Head, Row, ROWS_MOST};
+use crate::remote::tables::{self, Head, Row, ROWS_MOST};
 use crate::sessions::history::{Part, Which};
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
@@ -434,18 +434,24 @@ struct Window {
     count: usize,
 }
 
-/// A window of a sheet's rows, no more than one message holds, or that `file` is no table.
-fn rows(file: String, window: Window, desk: &dyn Desk) -> Tell {
+/// A window of a sheet's rows, in as many messages as hold them, or that `file` is no table.
+fn rows(file: String, window: Window, desk: &dyn Desk) -> Vec<Tell> {
     let Window { sheet, from, count } = window;
-    match desk.rows(&file, sheet, from, count.min(ROWS_MOST)) {
-        Some(rows) => Tell::Rows {
-            file,
+    let Some(rows) = desk.rows(&file, sheet, from, count.min(ROWS_MOST)) else {
+        return vec![Tell::NoTable { file }];
+    };
+    let mut from = from;
+    let pieces = tables::pieces(rows).into_iter().map(|rows| {
+        let first = from;
+        from += rows.len();
+        Tell::Rows {
+            file: file.clone(),
             sheet,
-            from,
+            from: first,
             rows,
-        },
-        None => Tell::NoTable { file },
-    }
+        }
+    });
+    pieces.collect()
 }
 
 /// `file`'s pages, or that it has none to show.
@@ -994,7 +1000,10 @@ impl Service {
                 count,
             } => {
                 let window = Window { sheet, from, count };
-                vec![Out::Tell(link, rows(file, window, desk))]
+                rows(file, window, desk)
+                    .into_iter()
+                    .map(|tell| Out::Tell(link, tell))
+                    .collect()
             }
             Ask::Pages { file } => vec![Out::Tell(link, pages(file, desk))],
             Ask::Page { file, page, width } => {

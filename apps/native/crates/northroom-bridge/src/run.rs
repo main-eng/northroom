@@ -233,14 +233,24 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
     // The bridge's own name for the socket: the conversation's is another bridge's too, when it
     // is taken up again before that one is gone.
     let calls = events.clone();
-    let tools = new_id().ok().and_then(|name| {
-        Tools::listen(keeps_in, &name, move |call| {
+    let tools = new_id().and_then(|name| {
+        let tools = Tools::listen(keeps_in, &name, move |call| {
             let _ = calls.send(Event::Called(call));
-        })
+        })?;
+        Ok((tools.server()?, tools))
     });
-    if let Some(server) = tools.as_ref().and_then(Tools::server) {
-        client.serve(server);
-    }
+    // It goes on without the tools, and the log says why.
+    let _tools = match tools {
+        Ok((server, tools)) => {
+            client.serve(server);
+            Some(tools)
+        }
+        Err(why) => {
+            let note = json!({ "no-tools": why.to_string() });
+            conversation.log.note(&note);
+            None
+        }
+    };
     let mut passing = Passing {
         client,
         desk: Desk::new(&conversation.folder),

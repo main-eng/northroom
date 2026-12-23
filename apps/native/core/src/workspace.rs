@@ -440,7 +440,7 @@ impl Shape {
 
 /// Whether `path` is listed as a folder: a folder, and not one Finder treats as a file (an
 /// `.app` or a document package), as `Shape::of` decides for the tree.
-fn lists_as_folder(path: &Path) -> bool {
+pub(crate) fn lists_as_folder(path: &Path) -> bool {
     let extension = path
         .extension()
         .map(|extension| extension.to_string_lossy().to_lowercase())
@@ -2053,7 +2053,7 @@ impl Workspace {
         let canonical =
             fs::canonicalize(path).map_err(|cause| io_error("resolve", path, &cause))?;
         self.assert_contained(&canonical)?;
-        if canonical.is_dir() {
+        if lists_as_folder(&canonical) {
             return Err(refusal_naming(
                 key::DRIVE_NOT_A_FILE,
                 canonical.to_string_lossy().into_owned(),

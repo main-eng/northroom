@@ -54,13 +54,12 @@ pub struct Tools {
 impl Tools {
     /// Listens for calls at a socket of its own in the folder the bridge `keeps_in`, named
     /// `name`, or in the system's folder for passing files when that path is too long for a
-    /// socket. Each call is handed to `called`. `None` when it can't: the conversation then
-    /// goes on without the tools.
+    /// socket. Each call is handed to `called`.
     pub fn listen(
         keeps_in: &Path,
         name: &str,
         called: impl Fn(Call) + Clone + Send + 'static,
-    ) -> Option<Self> {
+    ) -> io::Result<Self> {
         let short: String = name.chars().filter(|c| *c != '-').take(12).collect();
         let folders = [
             keeps_in.join(FOLDER),
@@ -68,23 +67,24 @@ impl Tools {
         ];
         let folder = folders
             .into_iter()
-            .find(|folder| folder.as_os_str().len() + 1 + short.len() <= MOST_PATH_BYTES)?;
+            .find(|folder| folder.as_os_str().len() + 1 + short.len() <= MOST_PATH_BYTES)
+            .ok_or(io::ErrorKind::InvalidFilename)?;
         let socket = folder.join(&short);
-        let listener = open(&folder, &socket).ok()?;
+        let listener = open(&folder, &socket)?;
         thread::spawn(move || {
             for stream in listener.incoming().map_while(Result::ok) {
                 let called = called.clone();
                 thread::spawn(move || drop(pass_on(&stream, called)));
             }
         });
-        Some(Self { socket })
+        Ok(Self { socket })
     }
 
-    /// The server of tools the agent is given, as the Agent Client Protocol names one. `None`
-    /// when this program can't say where it is.
-    pub fn server(&self) -> Option<Value> {
-        let program = std::env::current_exe().ok()?;
-        Some(json!({
+    /// The server of tools the agent is given, as the Agent Client Protocol names one, or why
+    /// this program can't say where it is.
+    pub fn server(&self) -> io::Result<Value> {
+        let program = std::env::current_exe()?;
+        Ok(json!({
             "name": guide::NAME,
             "command": program,
             "args": [crate::TOOLS, self.socket],
@@ -213,7 +213,8 @@ fn answer(message: &Value, does: impl Fn(&str, &Value) -> Value) -> Option<Value
 
 /// The tools as the agent is told of them. Each is there from the start, not found by a
 /// search first (`anthropic/alwaysLoad`): an agent that must look for them does not know to.
-fn listed() -> Value {
+/// The app's core holds the grid's numbers in them to its own.
+pub fn listed() -> Value {
     let tool = |name: &str, title: &str, about: &str, takes: Value| {
         json!({
             "name": name,
@@ -595,7 +596,12 @@ mod tests {
         drop(UnixListener::bind(&left).expect("bound"));
         let other = Tools::listen(folder.path(), "ffff", does).expect("listening");
         assert!(left.exists(), "it may be one just being made");
-        clear(&folder.path().join("t"), Duration::ZERO);
+        // A program another test is just starting holds every open socket until it runs.
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while left.exists() && std::time::Instant::now() < until {
+            clear(&folder.path().join("t"), Duration::ZERO);
+            thread::sleep(Duration::from_millis(5));
+        }
         assert!(!left.exists() && socket.exists());
         drop((tools, other));
         assert!(!socket.exists());
@@ -615,6 +621,11 @@ mod tests {
         let link = folder.path().join("t");
         std::os::unix::fs::symlink(theirs.path(), &link).expect("a link");
         assert!(open(&link, &link.join("s")).is_err());
+        let refused = Tools::listen(folder.path(), "s", |_| {}).err();
+        assert_eq!(
+            refused.map(|why| why.kind()),
+            Some(io::ErrorKind::NotADirectory)
+        );
         let mode = std::fs::metadata(theirs.path()).expect("about");
         assert_eq!(mode.permissions().mode() & 0o777, 0o755);
         clear(theirs.path(), Duration::ZERO);

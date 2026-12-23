@@ -221,19 +221,22 @@ impl Desk for FakeDesk {
         })
     }
 
-    /// Each row of `t1` holds its own number.
+    /// Each cell of `t1` and of `wide` holds its row's number.
     fn rows(&self, file: &str, _sheet: usize, from: usize, count: usize) -> Option<Vec<Row>> {
-        (file == "t1").then(|| {
-            (from..(from + count).min(500))
-                .map(|row| {
-                    vec![Some(Shown {
-                        text: row.to_string(),
-                        align: None,
-                        bold: false,
-                    })]
-                })
-                .collect()
-        })
+        let columns = match file {
+            "t1" => 1,
+            "wide" => 2000,
+            _ => return None,
+        };
+        let row = |row: usize| {
+            let cell = Some(Shown {
+                text: row.to_string(),
+                align: Some("end"),
+                bold: false,
+            });
+            vec![cell; columns]
+        };
+        Some((from..(from + count).min(500)).map(row).collect())
     }
 
     /// The document `d1` has two pages.
@@ -894,6 +897,23 @@ fn a_table_is_its_sheets_and_a_window_of_rows_no_longer_than_a_message_holds() {
         rows[0][0].as_ref().map(|cell| cell.text.as_str()),
         Some("10")
     );
+    // A wide sheet's rows are more than one message holds: they come in several, none left out.
+    let out = fixture.ask(
+        1,
+        r#"{"type":"rows","file":"wide","sheet":0,"from":10,"count":100}"#,
+    );
+    assert!(out.len() > 1);
+    let mut next = 10;
+    for told in &out {
+        let Out::Tell(1, tell @ Tell::Rows { from, rows, .. }) = told else {
+            panic!("expected rows: {told:?}");
+        };
+        assert!(tell.encoded().len() <= northroom_link::MOST_MESSAGE_BYTES);
+        assert_eq!(*from, next);
+        assert!(rows.iter().all(|row| row.len() == 2000));
+        next += rows.len();
+    }
+    assert_eq!(next, 110);
     let out = fixture.ask(1, r#"{"type":"table","file":"p1"}"#);
     assert_eq!(
         out,

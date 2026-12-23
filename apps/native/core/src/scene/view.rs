@@ -34,6 +34,8 @@ struct State {
     stage: Stage,
     /// Art not on the GPU yet.
     art: Option<Art>,
+    /// Nothing is to show until there is other art.
+    bare: bool,
     /// Where the pointer is, from the window's middle, -1 to 1 each way.
     pointer: [f32; 2],
     changed: bool,
@@ -81,14 +83,17 @@ impl View {
 
     /// Shows `art`; what showed before stays until it is up.
     pub fn wear(&self, art: Art) {
-        self.shared.change(|state| state.art = Some(art));
+        self.shared.change(|state| {
+            state.art = Some(art);
+            state.bare = false;
+        });
     }
 
     /// Shows nothing: the picture could not be read, and the one before it is another skin's.
     pub fn bare(&self) {
         self.shared.change(|state| {
             state.art = None;
-            state.ready = false;
+            state.bare = true;
         });
         crate::notify_changed();
     }
@@ -126,7 +131,8 @@ impl View {
 
     /// Its first frame is up, so the shell can leave its own frame clear over it.
     pub fn ready(&self) -> bool {
-        self.shared.state.relock().ready
+        let state = self.shared.state.relock();
+        state.ready && !state.bare
     }
 
     /// It cannot be drawn here; the shell draws the picture itself.
@@ -142,7 +148,8 @@ impl View {
     /// Everything it was told is in its last frame.
     pub fn settled(&self) -> bool {
         let state = self.shared.state.relock();
-        state.failed || (state.ready && !state.changed && state.frame.is_some())
+        let shown = state.bare || (state.ready && state.frame.is_some());
+        state.failed || (shown && !state.changed)
     }
 
     fn end(&mut self) {
@@ -171,6 +178,7 @@ struct Work {
     layer: Option<usize>,
     stage: Stage,
     art: Option<Art>,
+    bare: bool,
     moment: Moment,
 }
 
@@ -232,9 +240,9 @@ fn fail(shared: &Shared, why: &str) {
     crate::notify_changed();
 }
 
-/// How long until the next frame is due: none when there is something new to draw, and `None`
+/// How long from `now` until the next frame is due: none when there is something new to draw, and `None`
 /// when nothing is due until something changes.
-fn due(state: &State, clock: &Clock) -> Option<Duration> {
+fn due(state: &State, clock: &Clock, now: Instant) -> Option<Duration> {
     if state.stage.width == 0 || state.stage.height == 0 {
         return None;
     }
@@ -246,7 +254,7 @@ fn due(state: &State, clock: &Clock) -> Option<Duration> {
     } else {
         PACE
     };
-    (state.stage.moves).then(|| pace.saturating_sub(clock.last.elapsed()))
+    (state.stage.moves).then(|| pace.saturating_sub(now.saturating_duration_since(clock.last)))
 }
 
 /// Waits for something to draw: a change now, or the next frame of a scene that moves. `None`
@@ -257,7 +265,7 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
         if state.stop {
             return None;
         }
-        state = match due(&state, clock) {
+        state = match due(&state, clock, Instant::now()) {
             Some(Duration::ZERO) => break,
             Some(left) => {
                 let waited = shared.wake.wait_timeout(state, left);
@@ -276,6 +284,7 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
         layer: state.layer,
         stage: state.stage.clone(),
         art: state.art.take(),
+        bare: state.bare,
         moment: clock.moment,
     })
 }
@@ -310,6 +319,14 @@ impl Drawing {
     }
 
     fn show(&mut self, shared: &Shared, work: Work) -> Result<(), String> {
+        if work.bare {
+            // What it drew before is another skin's, and must not come back.
+            self.laid = None;
+            let mut state = shared.state.relock();
+            state.ready = false;
+            state.frame = None;
+            return Ok(());
+        }
         if let Some(art) = &work.art {
             self.laid = self.renderer.lay(art);
             self.room = None;
@@ -485,18 +502,65 @@ mod tests {
             changed: true,
             ..State::default()
         };
-        assert_eq!(due(&state, &clock), None, "no window yet");
+        assert_eq!(due(&state, &clock, clock.last), None, "no window yet");
         (state.stage.width, state.stage.height) = (800, 600);
-        assert_eq!(due(&state, &clock), Some(Duration::ZERO), "a change");
+        assert_eq!(
+            due(&state, &clock, clock.last),
+            Some(Duration::ZERO),
+            "a change"
+        );
         state.changed = false;
-        assert_eq!(due(&state, &clock), None, "still, so nothing is due");
+        assert_eq!(
+            due(&state, &clock, clock.last),
+            None,
+            "still, so nothing is due"
+        );
         state.pointer = [1.0, 0.0];
-        assert_eq!(due(&state, &clock), None, "nor for the pointer");
+        assert_eq!(due(&state, &clock, clock.last), None, "nor for the pointer");
         state.stage.moves = true;
-        let following = due(&state, &clock).expect("moving");
+        let following = due(&state, &clock, clock.last).expect("moving");
         assert!(following <= FOLLOWING_PACE);
         state.pointer = [0.0, 0.0];
-        let left = due(&state, &clock).expect("moving");
-        assert!(left > FOLLOWING_PACE && left <= PACE, "{left:?}");
+        let left = due(&state, &clock, clock.last).expect("moving");
+        assert_eq!(left, PACE);
+    }
+
+    /// The picture a skin's own could not be read in place of is not shown under it again.
+    #[test]
+    fn a_bare_scene_lets_go_of_the_picture_before_it() {
+        let Ok(renderer) = Renderer::new() else {
+            // A machine without a GPU has no scene.
+            return;
+        };
+        let view = View {
+            shared: Arc::default(),
+            thread: None,
+        };
+        view.shared.change(|state| {
+            (state.stage.width, state.stage.height) = (8, 8);
+            state.ready = true;
+        });
+        let mut drawing = Drawing::with(renderer);
+        let mut clock = Clock {
+            last: Instant::now(),
+            moment: Moment::default(),
+        };
+        let mut draw = || {
+            let work = next_work(&view.shared, &mut clock).expect("work");
+            drawing.show(&view.shared, work).expect("drawn");
+            drawing.laid.is_some()
+        };
+        view.wear(Art {
+            picture: super::super::Pixels {
+                width: 2,
+                height: 2,
+                bgra: vec![255; 16],
+            },
+            ..Art::default()
+        });
+        assert!(draw() && view.ready());
+        view.bare();
+        assert!(!view.ready());
+        assert!(!draw() && !view.ready() && view.settled());
     }
 }

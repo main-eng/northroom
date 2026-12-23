@@ -627,8 +627,8 @@ impl Workspace {
     }
 }
 
-/// Whether the screen of a `kind` lays its own glass over a skin's scene: a session's is as wide
-/// as its words (`conversation`), and a live page is a pane itself. The others are placed on one.
+/// Whether the screen of a `kind` lays its own glass over a skin's scene: a session's
+/// fills the tab (`conversation`), and a live page is a pane itself. The others are placed on one.
 fn lays_glass(kind: NrOpenedViewKind) -> bool {
     matches!(
         kind,

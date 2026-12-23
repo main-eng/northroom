@@ -301,13 +301,8 @@ impl Columns {
     pub fn change_widget(&mut self, id: &str, action: WidgetAction) {
         match action {
             WidgetAction::Pin => {
-                if self.offer_widget(id) != Some(WidgetAction::Pin) {
-                    return;
-                }
-                let Some(page) = Widget::resolve(&mut self.workspace, id) else {
-                    return;
-                };
-                self.pin_widget(page);
+                self.pin_widget(id, None);
+                return;
             }
             WidgetAction::Remove => {
                 let Some(dock) = self.dock_mut() else { return };
@@ -319,7 +314,15 @@ impl Columns {
         self.widgets_changed();
     }
 
-    fn pin_widget(&mut self, page: Widget) {
+    /// Pins the page `id`, at `place` when one is given, those in it making way. Whether it is
+    /// pinned there: with no room for it there it is pinned where one is without a place.
+    pub fn pin_widget(&mut self, id: &str, place: Option<Cells>) -> bool {
+        if self.offer_widget(id) != Some(WidgetAction::Pin) {
+            return false;
+        }
+        let Some(page) = Widget::resolve(&mut self.workspace, id) else {
+            return false;
+        };
         let dock = self.dock.get_or_insert(Dock {
             hidden: false,
             editing: false,
@@ -327,9 +330,18 @@ impl Columns {
             pages: Vec::new(),
         });
         dock.hidden = false;
-        let now = widgets::with_one_more(&dock.places());
+        let places = dock.places();
+        let there = place.map(|place| {
+            let with = [&places[..], &[place]].concat();
+            widgets::make_way(&with, places.len(), place, widgets::Change::Sized)
+        });
+        let put = !matches!(there, Some(None));
+        let now = there.flatten();
+        let now = now.unwrap_or_else(|| widgets::with_one_more(&places));
         dock.pages.push(page);
         dock.put(&now);
+        self.widgets_changed();
+        put
     }
 
     pub(super) fn restore_widgets(&mut self, kept: Option<KeptDock>) {

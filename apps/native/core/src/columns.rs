@@ -846,7 +846,7 @@ impl Columns {
     pub fn go_to_path(&mut self, path: &std::path::Path) -> DriveResult<()> {
         // An external open can arrive before the file watcher.
         self.children.clear();
-        if path.is_dir() {
+        if crate::workspace::lists_as_folder(path) {
             let folder = self.workspace.location_at(path)?;
             let folders = self.workspace.path(&folder)?;
             self.open_folders(&folders);
@@ -897,7 +897,7 @@ impl Columns {
 
     /// Opens `path` as `open_from_outside` says, choosing in the tree what it opens.
     fn open_outside(&mut self, path: &std::path::Path, opening: Opening) -> DriveResult<()> {
-        if path.is_dir() {
+        if crate::workspace::lists_as_folder(path) {
             return self.go_to_path(path);
         }
         if let Some(index) = self.tab_showing(path) {

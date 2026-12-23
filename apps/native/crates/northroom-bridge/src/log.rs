@@ -12,6 +12,8 @@
 //!   conversation when no version of it was here, else for the ones begun after it (`ready`).
 //! - `{"not-updated":"…"}`: a newer version of the agent could not be looked for or fetched,
 //!   for this reason. The conversation goes on with the version it began with.
+//! - `{"no-tools":"…"}`: the agent has none of the app's own tools (`tools`) in this run, for
+//!   this reason.
 //! - `{"anew":true}`: the agent could not take its conversation up again and began another.
 //! - `{"error":{"text":"…","code":-32000}}`: something failed, in the agent's or the system's
 //!   words, with the agent's code when it gave one.

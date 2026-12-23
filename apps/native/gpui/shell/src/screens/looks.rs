@@ -18,8 +18,6 @@ const DRAWS: Duration = Duration::from_secs(2);
 const READS: Duration = Duration::from_millis(400);
 /// How long it is left at each size, to draw itself again for it.
 const SETTLES: Duration = Duration::from_millis(150);
-/// The most errors the agent is told of.
-const ERRORS: usize = 5;
 
 /// How much of the page is out of sight, below its foot and past its side.
 const MEASURE: &str = "(() => { const all = [document.documentElement, document.body].filter(Boolean);\
@@ -71,7 +69,6 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
         .extend(blocked.map(|address| format!("{address} was not loaded: a page has no network")));
     let missing = page.log().missing().into_iter();
     errors.extend(missing.map(|file| format!("{file} was not found beside the page")));
-    errors.truncate(ERRORS);
     Ok((seen, errors))
 }
 

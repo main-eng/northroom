@@ -9,8 +9,13 @@ use serde::Serialize;
 use std::path::Path;
 use std::time::Duration;
 
-/// The most rows one `rows` message is answered with.
+/// The most rows a device's `rows` is answered with.
 pub const ROWS_MOST: usize = 200;
+
+/// The most bytes of rows one message holds, which leaves room in the link's for its other
+/// fields, and the most a whole answer comes to, which a phone can hold.
+const MESSAGE_ROWS_BYTES: usize = northroom_link::MOST_MESSAGE_BYTES / 4 * 3;
+const ANSWER_ROWS_BYTES: usize = 4 * MESSAGE_ROWS_BYTES;
 
 /// How long a device waits for the rows of a long file to be counted: a gigabyte takes a second
 /// or two. A file not counted by then is shown as far as it is.
@@ -95,6 +100,55 @@ pub fn row_of(row: &[Option<Cell>]) -> Row {
         .collect()
 }
 
+/// `rows` in pieces of a message each, at least one. A row with more than its share of the answer
+/// is cut there, and its last cell says so: a phone shows a few of its columns at a time.
+pub fn pieces(rows: Vec<Row>) -> Vec<Vec<Row>> {
+    let share = (ANSWER_ROWS_BYTES / rows.len().max(1)).min(MESSAGE_ROWS_BYTES);
+    let mut pieces = vec![Vec::new()];
+    let mut filled = 0;
+    for mut row in rows {
+        let bytes = cut(&mut row, share);
+        if filled + bytes > MESSAGE_ROWS_BYTES {
+            pieces.push(Vec::new());
+            filled = 0;
+        }
+        filled += bytes;
+        if let Some(piece) = pieces.last_mut() {
+            piece.push(row);
+        }
+    }
+    pieces
+}
+
+/// Cuts `row` where it passes `most_bytes` of a message, and says how many it takes.
+fn cut(row: &mut Row, most_bytes: usize) -> usize {
+    let cut_short = Some(Shown {
+        text: "…".to_owned(),
+        align: None,
+        bold: false,
+    });
+    let room = most_bytes.saturating_sub(bytes_of(&cut_short) + ROW_ENDS_BYTES);
+    let mut bytes = 0;
+    for column in 0..row.len() {
+        let cell = bytes_of(&row[column]);
+        if bytes + cell > room {
+            row.truncate(column);
+            row.push(cut_short);
+            return most_bytes;
+        }
+        bytes += cell;
+    }
+    bytes + ROW_ENDS_BYTES
+}
+
+/// The brackets of a row and the comma after it.
+const ROW_ENDS_BYTES: usize = 3;
+
+/// What `cell` takes of a message, with the comma after it.
+fn bytes_of(cell: &Option<Shown>) -> usize {
+    serde_json::to_vec(cell).map_or(0, |cell| cell.len()) + 1
+}
+
 /// Up to `count` rows of `sheet` from row `from`, of the rows it holds.
 pub fn rows_held(sheet: &Sheet, from: usize, count: usize) -> Vec<Row> {
     let start = from.saturating_sub(sheet.first_row).min(sheet.rows.len());
@@ -173,6 +227,31 @@ mod tests {
             alignment: Alignment::Start,
             bold: false,
         })
+    }
+
+    #[test]
+    fn a_row_past_its_share_of_an_answer_is_cut_and_says_so() {
+        let cell = |text: &str| {
+            Some(Shown {
+                text: text.to_owned(),
+                align: None,
+                bold: false,
+            })
+        };
+        let wide: Row = vec![cell("1"); 1_000_000];
+        let rows = vec![wide.clone(), vec![cell("1"); 3], wide];
+        let pieces = pieces(rows);
+        let sizes = pieces.iter().map(|piece| {
+            let sent = serde_json::to_vec(piece).expect("sent").len();
+            assert!(sent <= MESSAGE_ROWS_BYTES + ROW_ENDS_BYTES, "{sent}");
+            sent
+        });
+        assert!(sizes.sum::<usize>() <= ANSWER_ROWS_BYTES);
+        let rows: Vec<Row> = pieces.concat();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].last(), Some(&cell("…")));
+        assert_eq!(rows[1].len(), 3);
+        assert_eq!(super::pieces(Vec::new()), [Vec::<Row>::new()]);
     }
 
     #[test]

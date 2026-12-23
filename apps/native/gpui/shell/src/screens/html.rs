@@ -431,6 +431,7 @@ impl Html {
 
     /// Where the page is: over a skin's scene it stands as a pane does, but a pinned one is given
     /// a place that is already clear of the others.
+    #[cfg(target_os = "macos")]
     fn stands(&self, window: &Window) -> Bounds<Pixels> {
         match self.showing {
             Showing::Widget { .. } => self.frame,

@@ -12,7 +12,7 @@
 
 pub mod ffi;
 
-use crate::sheets::database::{self, Access, Version};
+use crate::sheets::database::{self, Access, Failure, Version};
 use crate::Relock;
 
 use serde_json::{json, Value};
@@ -44,10 +44,10 @@ pub const START_TIMEOUT_SECONDS: f64 = 30.0;
 pub const BLOCK_RULES_NAME: &str = "northroom-no-network-1";
 pub const BLOCK_RULES: &str = r#"[{"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^wss?://"},"action":{"type":"block"}},{"trigger":{"url-filter":"^ftp://"},"action":{"type":"block"}}]"#;
 
-/// Where a page's database queries are answered (`Host::ask`).
 /// The largest page, script or stylesheet that is read whole to be rewritten. A larger one is
 /// served as it is on disk, and to a page that is only looked at not at all.
 const REWRITTEN_MOST_BYTES: u64 = 64 << 20;
+/// Where a page's database queries are answered (`Host::ask`).
 const DATABASE_PATH: &str = "__nr/sql";
 const JSON: &str = "application/json; charset=utf-8";
 const HTML: &str = "text/html; charset=utf-8";
@@ -924,25 +924,26 @@ struct Copies {
 
 struct Copied {
     folder: PathBuf,
-    files: Vec<PathBuf>,
+    /// Each database asked, and whether it was copied: its copy is named by its place here.
+    files: Vec<(PathBuf, bool)>,
+    /// How much more may be copied.
+    left_bytes: u64,
 }
 
-/// The largest database that is copied. A larger one is only read.
+/// The most that is copied for one page. A database past it is only read, as is one that takes
+/// longer than `COPY_PATIENCE`.
 const COPIES_MOST_BYTES: u64 = 256 << 20;
 const COPY_PATIENCE: Duration = Duration::from_secs(5);
 
 impl Copies {
     /// The copy of `file`, made the first time it is asked for, and what may be done to it.
     fn of(&self, file: &Path) -> Result<(PathBuf, Access), String> {
-        if std::fs::metadata(file).is_ok_and(|about| about.len() > COPIES_MOST_BYTES) {
-            return Ok((file.to_path_buf(), Access::Reads));
-        }
         let mut made = self.made.relock();
         let copied = match &mut *made {
             Some(copied) => copied,
             none => none.insert(Copied::new().map_err(|why| why.to_string())?),
         };
-        copied.copy_of(file).map(|copy| (copy, Access::Creates))
+        copied.copy_of(file)
     }
 }
 
@@ -953,27 +954,50 @@ impl Copied {
         let name = format!("northroom-looks-{}-{count}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         // Only the person can enter it: it holds their data.
-        let mut maker = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut maker, 0o700);
-        maker.create(&folder)?;
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new().mode(0o700).create(&folder)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(&folder)?;
         Ok(Self {
             folder,
             files: Vec::new(),
+            left_bytes: COPIES_MOST_BYTES,
         })
     }
 
-    fn copy_of(&mut self, file: &Path) -> Result<PathBuf, String> {
-        let known = self.files.iter().position(|known| known == file);
+    fn copy_of(&mut self, file: &Path) -> Result<(PathBuf, Access), String> {
+        let known = self.files.iter().position(|(known, _)| known == file);
         let at = known.unwrap_or(self.files.len());
         let copy = self.folder.join(format!("{at}.sqlite"));
         if known.is_none() {
-            if file.exists() {
-                database::copy(file, &copy, COPY_PATIENCE).map_err(|why| why.to_string())?;
-            }
-            self.files.push(file.to_path_buf());
+            let copied = !file.exists() || self.copy(file, &copy)?;
+            self.files.push((file.to_path_buf(), copied));
         }
-        Ok(copy)
+        Ok(if self.files[at].1 {
+            (copy, Access::Creates)
+        } else {
+            (file.to_path_buf(), Access::Reads)
+        })
+    }
+
+    /// Copies `file` to `copy`. `false` when that is too much, and nothing of it is left.
+    fn copy(&mut self, file: &Path, copy: &Path) -> Result<bool, String> {
+        match database::copy(file, copy, self.left_bytes, COPY_PATIENCE) {
+            Ok(bytes) => {
+                self.left_bytes = self.left_bytes.saturating_sub(bytes);
+                Ok(true)
+            }
+            Err(why) => {
+                let _ = std::fs::remove_file(copy);
+                match why {
+                    Failure::TooLarge | Failure::TookTooLong => Ok(false),
+                    Failure::Said(words) => Err(words),
+                }
+            }
+        }
     }
 }
 

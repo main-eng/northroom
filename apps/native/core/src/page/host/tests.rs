@@ -1025,6 +1025,28 @@ fn a_page_that_is_only_looked_at_changes_no_database() {
     assert!(!folder.exists());
 }
 
+/// Its writer may have yet to move most of a database into the file: the file is then small, and
+/// what is beside it is not.
+#[test]
+fn a_database_too_large_to_copy_for_a_look_is_only_read() {
+    let fixture = fixture();
+    let page = Host::page(&fixture.root.join("scenes/a.html"), &fixture.resources);
+    let made = json!([["CREATE TABLE t (i)", []], ["INSERT INTO t VALUES (7)", []]]);
+    asked(&page, "grown.sqlite", made);
+    let file = fixture.root.join("scenes/grown.sqlite");
+    let mut copied = Copied::new().expect("a folder");
+    copied.left_bytes = 4096;
+    let (at, access) = copied.copy_of(&file).expect("asked");
+    assert_eq!((at.as_path(), access), (file.as_path(), Access::Reads));
+    assert_eq!(fs::read_dir(&copied.folder).expect("listed").count(), 0);
+    // It is asked once: what is read stays read, whatever room there is.
+    copied.left_bytes = COPIES_MOST_BYTES;
+    assert_eq!(copied.copy_of(&file).expect("asked").1, Access::Reads);
+    let mut other = Copied::new().expect("a folder");
+    assert_eq!(other.copy_of(&file).expect("asked").1, Access::Creates);
+    assert!(other.left_bytes < COPIES_MOST_BYTES);
+}
+
 #[test]
 fn a_script_too_large_to_rewrite_is_served_as_it_is_and_not_to_a_look() {
     let fixture = fixture();

@@ -85,7 +85,8 @@ pub fn stand_apart(places: &[Cells]) -> bool {
     each.all(|(at, cells)| cells.can_be() && cells.apart_from(&places[..at]))
 }
 
-/// The grid as it is laid in a window: Home's room, and the points between two widgets.
+/// The grid as it is laid in a window: Home's room, and the points the person wants between two
+/// widgets.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Grid {
     pub room: Rect,
@@ -93,10 +94,21 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// The points there are between two widgets: what the person wants, as far as it leaves the
+    /// least widget half of its cells in a small window.
+    fn space(self) -> f64 {
+        let half = |side: f64, cells: u16, least: u16| {
+            side.max(0.0) / f64::from(cells) * f64::from(least) / 2.0
+        };
+        f64::from(self.space)
+            .min(half(self.room.width, ACROSS, LEAST.0))
+            .min(half(self.room.height, DOWN, LEAST.1))
+    }
+
     /// The grid's top left corner and a cell's points across and down. Half the space is outside
     /// the grid on each side of a widget, and at Home's edge the rest of it, or more.
     fn laid(self) -> (f64, f64, f64, f64) {
-        let space = f64::from(self.space);
+        let space = self.space();
         let margin = space.max(EDGE) - space / 2.0;
         let across = (self.room.width - 2.0 * margin).max(0.0) / f64::from(ACROSS);
         let down = (self.room.height - 2.0 * margin).max(0.0) / f64::from(DOWN);
@@ -106,7 +118,7 @@ impl Grid {
     /// Where a widget with `cells` is, in whole points.
     pub fn tile(self, cells: Cells) -> Rect {
         let (left, top, across, down) = self.laid();
-        let half = f64::from(self.space) / 2.0;
+        let half = self.space() / 2.0;
         let x = (left + f64::from(cells.x) * across + half).round();
         let y = (top + f64::from(cells.y) * down + half).round();
         let right = (left + f64::from(cells.right()) * across - half).round();
@@ -117,7 +129,7 @@ impl Grid {
     /// `cells` where their widget's top left corner is nearest to `at`, all of it on the grid.
     pub fn moved(self, cells: Cells, at: (f64, f64)) -> Cells {
         let (left, top, across, down) = self.laid();
-        let half = f64::from(self.space) / 2.0;
+        let half = self.space() / 2.0;
         Cells {
             x: nearest(at.0 - half - left, across, 0, ACROSS - cells.width),
             y: nearest(at.1 - half - top, down, 0, DOWN - cells.height),
@@ -128,7 +140,7 @@ impl Grid {
     /// `cells` as wide and as tall as brings their widget's bottom right corner nearest to `at`.
     pub fn sized(self, cells: Cells, at: (f64, f64)) -> Cells {
         let (left, top, across, down) = self.laid();
-        let half = f64::from(self.space) / 2.0;
+        let half = self.space() / 2.0;
         let right = nearest(at.0 + half - left, across, cells.x + LEAST.0, ACROSS);
         let foot = nearest(at.1 + half - top, down, cells.y + LEAST.1, DOWN);
         Cells {
@@ -357,6 +369,10 @@ mod tests {
                 let least = Grid { room, space }.tile(Cells::new(0, 0, LEAST.0, LEAST.1));
                 assert!(least.width >= 40.0 && least.height >= 50.0, "{least:?}");
             }
+            // The most space gives way before the least widget is too small to be picked up.
+            let space = MOST_SPACE;
+            let least = Grid { room, space }.tile(Cells::new(0, 0, LEAST.0, LEAST.1));
+            assert!(least.width >= 25.0 && least.height >= 35.0, "{least:?}");
         }
         // A window too small for anything draws nothing outside itself.
         let tiny = Grid {

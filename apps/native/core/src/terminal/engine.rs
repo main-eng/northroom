@@ -218,7 +218,8 @@ impl Engine {
         // The agent is found before its earlier reports are heard, as it would have been.
         pty.follow_agent();
         self.feed(&earlier);
-        pty.tap(&earlier);
+        // What an agent asked of the app then was done then, or its bridge no longer waits.
+        let _ = pty.hear(&earlier);
         self.read_from(shared, pty)?;
         Ok(grid)
     }
@@ -958,20 +959,29 @@ impl TappedPty {
         self.shared.foreground(agent, busy, launched);
     }
 
-    /// Reads what the program reports about itself in `output` and tells the session.
+    /// Reads what the program reports about itself in `output`, tells the session, and does what
+    /// an agent's bridge asks of the app.
     fn tap(&mut self, output: &[u8]) {
+        let tools = self.hear(output);
+        if !tools.is_empty() {
+            let shared = Arc::clone(&self.shared);
+            crate::sessions::tools::asked(super::Terminal { shared }, tools);
+        }
+    }
+
+    /// Reads what the program reports about itself in `output` and tells the session. Returns
+    /// what an agent's bridge asks of the app in it.
+    fn hear(&mut self, output: &[u8]) -> Vec<String> {
         let changes = self
             .shared
             .signals
             .relock()
             .observe(&String::from_utf8_lossy(output));
-        if let Some(changes) = changes.but_the_title() {
-            self.shared.heard(&changes);
-            if !changes.tools.is_empty() {
-                let shared = Arc::clone(&self.shared);
-                crate::sessions::tools::asked(super::Terminal { shared }, changes.tools);
-            }
-        }
+        let Some(changes) = changes.but_the_title() else {
+            return Vec::new();
+        };
+        self.shared.heard(&changes);
+        changes.tools
     }
 
     /// Reads from whatever runs the shell.

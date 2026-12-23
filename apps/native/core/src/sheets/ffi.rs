@@ -478,14 +478,21 @@ pub fn table_takes_changes() -> bool {
     held().is_some_and(|held| !matches!(held, Held::Long(_)))
 }
 
-/// What copying the cell at `row`, `column` of sheet `sheet` takes: what the cell is typed over
-/// (`table_cell_text`), or all that a long file's field says, of which the grid holds only what
-/// it shows.
-pub fn table_copied_text(sheet: usize, row: usize, column: usize) -> Option<String> {
+/// What copying a cell takes.
+pub enum Copied {
+    Said(String),
+    /// All a long file's field says, of which the grid holds only what it shows: it is read from
+    /// the file, off the window's thread (`LongTable::field`).
+    Read(LongTable),
+}
+
+/// What copying the cell at `row`, `column` of sheet `sheet` takes. Of a table held whole it is
+/// what the cell is typed over (`table_cell_text`).
+pub fn table_copied(sheet: usize, row: usize, column: usize) -> Option<Copied> {
     match held()? {
         Held::Long(table) => {
             table_chosen(sheet, row, column)?;
-            table.field(row, column)
+            Some(Copied::Read(table.clone()))
         }
         Held::Delimited
         | Held::Workbook(_)
@@ -493,7 +500,7 @@ pub fn table_copied_text(sheet: usize, row: usize, column: usize) -> Option<Stri
         | Held::Legacy(_)
         | Held::Archive(_)
         | Held::Directory(_)
-        | Held::Database(_) => table_cell_text(sheet, row, column),
+        | Held::Database(_) => table_cell_text(sheet, row, column).map(Copied::Said),
     }
 }
 

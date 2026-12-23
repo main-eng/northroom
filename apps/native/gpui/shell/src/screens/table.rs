@@ -30,7 +30,7 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, Rgba, ScrollDelta, ScrollEvent, Styled, Subscription, Window, canvas, point, px,
+    Render, Rgba, ScrollDelta, ScrollEvent, Styled, Subscription, Task, Window, canvas, point, px,
 };
 use kit::controls::input::{self, Command as FieldKey, Committed, Field, Ground, Keys};
 use kit::controls::{Drawn, Frame};
@@ -43,8 +43,9 @@ use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::geometry::Rect;
+use northroom_core::long::ffi::copy_refused_note;
 use northroom_core::sheets::chart::layout::{Ink, Mark};
-use northroom_core::sheets::ffi::table_refused_note;
+use northroom_core::sheets::ffi::{Copied, table_copied, table_refused_note};
 use northroom_core::sheets::layout::{self, Tabs, Toward, View};
 
 /// The ring around the chosen cell.
@@ -86,6 +87,8 @@ pub struct Table {
     editor: Option<Editor>,
     /// What is said under the chosen cell: why it did not take a change.
     note: Option<&'static str>,
+    /// What is being copied from a long file.
+    copying: Option<Task<()>>,
 }
 
 impl Table {
@@ -103,6 +106,7 @@ impl Table {
             chosen: None,
             editor: None,
             note: None,
+            copying: None,
         };
         table.reload(window, cx);
         table
@@ -318,13 +322,31 @@ impl Table {
         }
     }
 
-    fn copy_cell(&self, cx: &mut Context<Self>) {
-        let text = self
-            .chosen
-            .and_then(|(row, column)| table_copied_text(self.sheet, row, column));
-        if let Some(text) = text {
-            write_clipboard(&text, cx);
-        }
+    fn copy_cell(&mut self, cx: &mut Context<Self>) {
+        // One still being read for an earlier copy would replace this one.
+        self.copying = None;
+        let Some((row, column)) = self.chosen else {
+            return;
+        };
+        let file = match table_copied(self.sheet, row, column) {
+            Some(Copied::Said(text)) => return write_clipboard(&text, cx),
+            Some(Copied::Read(file)) => file,
+            None => return,
+        };
+        let read = cx
+            .background_executor()
+            .spawn(async move { file.field(row, column) });
+        self.copying = Some(cx.spawn(async move |table, cx| {
+            let copied = read.await;
+            let _ = table.update(cx, |table, cx| match copied {
+                Some(copied) => write_clipboard(&copied, cx),
+                None if table.chosen == Some((row, column)) => {
+                    table.note = Some(copy_refused_note());
+                    cx.notify();
+                }
+                None => {}
+            });
+        }));
     }
 
     /// Pastes the clipboard's text into the chosen cell, without the line break that ends it.

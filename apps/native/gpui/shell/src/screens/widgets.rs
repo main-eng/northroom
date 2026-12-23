@@ -65,7 +65,36 @@ fn on_glass(token: Token, color: gpui::Rgba) -> gpui::Rgba {
         Token::Card | Token::PanelHeader => 0.05,
         Token::Muted | Token::Frame | Token::Secondary | Token::Input | Token::Field => 0.08,
         Token::Accent => 0.12,
-        _ => return color,
+        Token::Paper
+        | Token::Ink
+        | Token::OnAccent
+        | Token::Foreground
+        | Token::CardForeground
+        | Token::PopoverForeground
+        | Token::FieldForeground
+        | Token::Popover
+        | Token::SecondaryForeground
+        | Token::AccentForeground
+        | Token::MutedForeground
+        | Token::Primary
+        | Token::Ring
+        | Token::StatusInfo
+        | Token::PrimaryForeground
+        | Token::Cta
+        | Token::CtaForeground
+        | Token::Destructive
+        | Token::StatusSuccess
+        | Token::StatusWarning
+        | Token::StatusWarningForeground
+        | Token::StatusIdle
+        | Token::Added
+        | Token::Ground
+        | Token::Scene
+        | Token::Sheet
+        | Token::PanelSheet
+        | Token::TitleBar
+        | Token::Sidebar
+        | Token::Border => return color,
     };
     gpui::Rgba {
         a: share,
@@ -231,8 +260,11 @@ fn remove_button(tile: Rect) -> Rect {
 
 fn corner(tile: Rect) -> Rect {
     let past = 8.0;
+    // A small widget keeps a place to be picked up by.
+    let side = |side: f64| CORNER.min(side / 2.0 + past);
+    let (width, height) = (side(tile.width), side(tile.height));
     let (x, y) = (tile.max_x() + past, tile.max_y() + past);
-    Rect::new(x - CORNER, y - CORNER, CORNER, CORNER)
+    Rect::new(x - width, y - height, width, height)
 }
 
 /// The buttons on `bar`: the one that ends it at its right end, and beside it the two that

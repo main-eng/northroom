@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 /// How often the program is looked at for having ended, and how long what it said last is
 /// waited for once it has.
 const LOOKS_EVERY: Duration = Duration::from_millis(100);
+/// How long its last words are waited for at the most, once it has ended.
+const LAST_WORDS: Duration = Duration::from_secs(2);
 /// What went wrong when the program says nothing of what did, and when the person stopped it.
 const UNFINISHED: &str = "The sign-in did not finish.";
 const STOPPED: &str = "The sign-in was stopped.";
@@ -103,8 +105,9 @@ impl Running {
     fn wait(&self, said: &Receiver<String>) -> Option<String> {
         let mut last = String::new();
         let ended_well = self.ended_well(said, &mut last);
-        // What it said as it ended may arrive a moment after it has.
-        let until = Instant::now() + LOOKS_EVERY;
+        // What it said as it ended may arrive a moment after it has, and later while a program
+        // it left still holds what it speaks through.
+        let until = Instant::now() + LAST_WORDS;
         while let Ok(line) = said.recv_timeout(until.saturating_duration_since(Instant::now())) {
             last = line;
         }

@@ -126,16 +126,22 @@ impl LongTable {
     }
 
     /// All the field at `row`, `column` says, empty for a field the row lacks; `None` when
-    /// there is no such row. It reads the file on the calling thread.
+    /// there is no such row, and when the row is one too long to read whole, whose field may go
+    /// on past what is read. It reads the file on the calling thread.
     pub fn field(&self, row: usize, column: usize) -> Option<String> {
-        self.long.row_by(row as u64, |records, held| {
+        let field = |records: &Records, held: &[u8]| {
             let mut fields = records.fields(held);
-            if column < fields.len() {
-                fields.swap_remove(column)
-            } else {
-                String::new()
-            }
-        })
+            // The last field read of a row that goes on, and those after it, are not all there.
+            let whole = (held.len() as u64) < super::ROW_MOST || column + 1 < fields.len();
+            whole.then(|| {
+                if column < fields.len() {
+                    fields.swap_remove(column)
+                } else {
+                    String::new()
+                }
+            })
+        };
+        self.long.row_by(row as u64, field).flatten()
     }
 
     pub fn long(&self) -> &Long<Records> {
@@ -233,5 +239,21 @@ mod tests {
         std::fs::write(&path, text).expect("a file");
         let table = LongTable::open(&path).expect("open");
         assert_eq!(table.rows_now(1..2)[0].len(), 2);
+    }
+
+    /// What is copied is all of a cell, or nothing.
+    #[test]
+    fn a_field_of_a_row_too_long_to_read_whole_is_not_given_in_part() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("a.csv");
+        let text = format!("A,B,C\n1,{},tail\n1,2\n", "x".repeat(2 << 20));
+        std::fs::write(&path, text).expect("a file");
+        let table = LongTable::open(&path).expect("open");
+        table.long().wait_whole(std::time::Duration::from_secs(10));
+        assert_eq!(table.field(1, 0).as_deref(), Some("1"));
+        assert_eq!(table.field(1, 1), None);
+        assert_eq!(table.field(1, 2), None);
+        assert_eq!(table.field(2, 1).as_deref(), Some("2"));
+        assert_eq!(table.field(2, 2).as_deref(), Some(""));
     }
 }

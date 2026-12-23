@@ -32,6 +32,9 @@ const OPEN_READONLY: c_int = 0x1;
 const OPEN_READWRITE: c_int = 0x2;
 const OPEN_CREATE: c_int = 0x4;
 
+/// How many pages of a database are copied between deadline checks.
+const PAGES_AT_ONCE: c_int = 1024;
+
 const LIMIT_ATTACHED: c_int = 7;
 
 const INTEGER: c_int = 1;
@@ -56,6 +59,7 @@ extern "system" {
         vfs: *const c_char,
     ) -> c_int;
     fn sqlite3_close(db: *mut Sqlite3) -> c_int;
+    fn sqlite3_errstr(code: c_int) -> *const c_char;
     fn sqlite3_errmsg(db: *mut Sqlite3) -> *const c_char;
     fn sqlite3_busy_timeout(db: *mut Sqlite3, ms: c_int) -> c_int;
     fn sqlite3_limit(db: *mut Sqlite3, limit: c_int, value: c_int) -> c_int;
@@ -72,6 +76,7 @@ extern "system" {
         from_name: *const c_char,
     ) -> *mut Sqlite3Backup;
     fn sqlite3_backup_step(backup: *mut Sqlite3Backup, pages: c_int) -> c_int;
+    fn sqlite3_backup_pagecount(backup: *mut Sqlite3Backup) -> c_int;
     fn sqlite3_backup_finish(backup: *mut Sqlite3Backup) -> c_int;
     fn sqlite3_changes(db: *mut Sqlite3) -> c_int;
     fn sqlite3_last_insert_rowid(db: *mut Sqlite3) -> i64;
@@ -111,6 +116,8 @@ extern "system" {
 pub enum Failure {
     /// The statement passed the connection's deadline and was interrupted.
     TookTooLong,
+    /// The database is larger than was to be copied.
+    TooLarge,
     Said(String),
 }
 
@@ -118,6 +125,7 @@ impl std::fmt::Display for Failure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TookTooLong => formatter.write_str("the query took too long and was stopped"),
+            Self::TooLarge => formatter.write_str("the database is too large to copy"),
             Self::Said(words) => formatter.write_str(words),
         }
     }
@@ -233,6 +241,18 @@ impl Connection {
         unsafe { said(self.handle) }
     }
 
+    /// How large each page of the file is.
+    fn page_bytes(&self) -> Result<u64, Failure> {
+        let mut asked = self.prepare("PRAGMA page_size")?;
+        asked.step()?;
+        match asked.value(0) {
+            Value::Integer(bytes) => Ok(u64::try_from(bytes).unwrap_or(0)),
+            _ => Err(Failure::Said(
+                "the size of its pages is not known".to_owned(),
+            )),
+        }
+    }
+
     /// Prepares the single statement in `sql`. Several statements are refused, since the later
     /// ones would run unseen.
     pub fn prepare(&self, sql: &str) -> Result<Statement<'_>, Failure> {
@@ -298,26 +318,40 @@ impl Connection {
 }
 
 /// Copies the database at `from` to the new file `to` as it is at one moment, whoever else is
-/// writing to it.
-pub fn copy(from: &Path, to: &Path, patience: Duration) -> Result<(), Failure> {
+/// writing to it, and says how many bytes it is. Stops when that is over `most_bytes`, what its
+/// writer has yet to move into the file counted, and when it takes longer than `patience`; what
+/// is in `to` is then of no use.
+pub fn copy(from: &Path, to: &Path, most_bytes: u64, patience: Duration) -> Result<u64, Failure> {
+    let until = Instant::now() + patience;
     let from = Connection::open(from, Access::Reads, patience)?;
     let to = Connection::open(to, Access::Creates, patience)?;
+    let page_bytes = from.page_bytes()?;
     let main = c"main".as_ptr();
     // SAFETY: two live connections, which outlive the copying, and NUL-terminated names.
     let copying = unsafe { sqlite3_backup_init(to.handle, main, from.handle, main) };
     if copying.is_null() {
         return Err(to.failure(ERROR));
     }
-    // SAFETY: a live backup, finished once; -1 is every page.
-    let code = unsafe {
-        sqlite3_backup_step(copying, -1);
-        sqlite3_backup_finish(copying)
+    // The first step copies nothing, and counts the pages.
+    let mut pages = 0;
+    let stopped = loop {
+        // SAFETY: a live backup.
+        let (code, count) = unsafe {
+            let code = sqlite3_backup_step(copying, pages);
+            (code, sqlite3_backup_pagecount(copying))
+        };
+        let bytes = u64::try_from(count).unwrap_or(0) * page_bytes;
+        match code {
+            OK | DONE if bytes > most_bytes => break Err(Failure::TooLarge),
+            DONE => break Ok(bytes),
+            OK if Instant::now() >= until => break Err(Failure::TookTooLong),
+            OK => pages = PAGES_AT_ONCE,
+            _ => break Err(Failure::Said(words_of(code))),
+        }
     };
-    if code == OK {
-        Ok(())
-    } else {
-        Err(to.failure(code))
-    }
+    // SAFETY: a live backup, finished once. What went wrong was said by its last step.
+    unsafe { sqlite3_backup_finish(copying) };
+    stopped
 }
 
 impl Drop for Connection {
@@ -325,6 +359,13 @@ impl Drop for Connection {
         // SAFETY: a live connection whose statements have all been finalized (each borrows it).
         unsafe { sqlite3_close(self.handle) };
     }
+}
+
+/// What SQLite calls the error `code`.
+fn words_of(code: c_int) -> String {
+    // SAFETY: it has words for any number, a NUL-terminated string it keeps.
+    let words = unsafe { CStr::from_ptr(sqlite3_errstr(code)) };
+    words.to_string_lossy().into_owned()
 }
 
 /// The last error SQLite reported on `handle`.
@@ -606,6 +647,32 @@ mod tests {
                        SELECT count(*) FROM n";
         let mut statement = connection.prepare(endless).expect("prepare");
         assert_eq!(statement.step().err(), Some(Failure::TookTooLong));
+    }
+
+    #[test]
+    fn a_copy_counts_what_is_not_yet_in_the_file_and_stops_at_its_limits() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("a.sqlite");
+        let writer = Connection::open(&file, Access::Creates, PATIENT).expect("open");
+        for sql in [
+            "PRAGMA journal_mode = WAL",
+            "PRAGMA wal_autocheckpoint = 0",
+            "CREATE TABLE t (b)",
+            "INSERT INTO t VALUES (zeroblob(8000000))",
+        ] {
+            writer.run(sql).expect("run");
+        }
+        let in_file = std::fs::metadata(&file).expect("about").len();
+        assert!(in_file < 1 << 20, "{in_file}");
+        let to = folder.path().join("b.sqlite");
+        let copied = copy(&file, &to, 1 << 20, PATIENT);
+        assert_eq!(copied, Err(Failure::TooLarge));
+        assert!(std::fs::metadata(&to).map_or(0, |about| about.len()) < 1 << 20);
+        let copied = copy(&file, &to, 1 << 30, Duration::ZERO);
+        assert_eq!(copied, Err(Failure::TookTooLong));
+        let bytes = copy(&file, &to, 1 << 30, PATIENT).expect("copied");
+        assert!(bytes > 8_000_000);
+        assert_eq!(std::fs::metadata(&to).expect("about").len(), bytes);
     }
 
     #[test]

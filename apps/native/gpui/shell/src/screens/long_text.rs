@@ -16,8 +16,8 @@ use crate::script::probe::Probe;
 use gpui::{
     App, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Hitbox, HitboxBehavior,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Window,
-    canvas, point, px,
+    MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent, Styled, Task,
+    Window, canvas, point, px,
 };
 use kit::controls::input;
 use kit::controls::placed;
@@ -66,6 +66,7 @@ pub struct LongText {
     /// What is said where the person last pressed: why the text did not change, or was not
     /// copied.
     note: Option<&'static str>,
+    copying: Option<Task<()>>,
 }
 
 impl LongText {
@@ -82,6 +83,7 @@ impl LongText {
             selection: Selection::default(),
             selecting: false,
             note: None,
+            copying: None,
         };
         long.reload(window, cx);
         long
@@ -232,14 +234,14 @@ impl LongText {
         let read = cx
             .background_executor()
             .spawn(async move { text.text(range) });
-        cx.spawn(async move |long, cx| {
+        // One still being read for an earlier copy would replace this one.
+        self.copying = Some(cx.spawn(async move |long, cx| {
             let copied = read.await;
             let _ = long.update(cx, |long, cx| match copied {
                 Some(copied) => write_clipboard(&copied, cx),
                 None => long.say(copy_refused_note(), cx),
             });
-        })
-        .detach();
+        }));
     }
 
     fn say(&mut self, note: &'static str, cx: &mut Context<Self>) {

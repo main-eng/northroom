@@ -13,8 +13,8 @@ pub mod edit;
 
 use crate::sheets::layout::{Held, Table};
 use crate::sheets::spreadsheet::{Alignment, Cell, Sheet, Workbook};
-pub use crate::sheets::sqlite::{copy, Access};
-use crate::sheets::sqlite::{Connection, Failure, Statement, Value};
+pub use crate::sheets::sqlite::{copy, Access, Failure};
+use crate::sheets::sqlite::{Connection, Statement, Value};
 use crate::Relock;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
