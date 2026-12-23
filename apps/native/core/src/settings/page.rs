@@ -187,7 +187,7 @@ pub const MAKE_SKIN: &str = "picture";
 #[derive(Clone, Debug, PartialEq)]
 pub struct SkinTile {
     /// A single run of tiles with this label makes up a collection.
-    pub collection: &'static str,
+    pub collection: std::borrow::Cow<'static, str>,
     pub id: String,
     pub name: String,
     /// Words a search finds the tile by besides its name and collection.
@@ -199,6 +199,8 @@ pub struct SkinTile {
     /// Green, yellow, blue and magenta as terminal text against the preview's background.
     pub terminal: [String; 4],
     pub picture: Option<SkinPicture>,
+    /// Whether it is on its way from the library (`skin::library`).
+    pub coming: bool,
 }
 
 /// The gallery can read a shipped scene before its folder exists.
@@ -206,6 +208,9 @@ pub struct SkinTile {
 pub enum SkinPicture {
     Bundled(crate::theme::Mode),
     File(String),
+    /// The small picture of a theme the library has and this computer does not, by its name
+    /// there (`skin::library::preview`).
+    Library(String),
 }
 
 impl Control {

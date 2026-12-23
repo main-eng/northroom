@@ -1,4 +1,6 @@
 {
+  "id": "sentinel",
+  "version": 1,
   "name": "Sentinel",
   "keywords": "armor hero suit hangar workshop storm red iron flight mountain",
   "strength": 79,

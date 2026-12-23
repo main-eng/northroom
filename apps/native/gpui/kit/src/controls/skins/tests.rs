@@ -11,7 +11,7 @@ fn start(cx: &mut TestAppContext) {
 
 fn tile(id: &str, name: &str, collection: &'static str, keywords: &str) -> SkinTile {
     SkinTile {
-        collection,
+        collection: collection.into(),
         id: id.to_owned(),
         name: name.to_owned(),
         keywords: keywords.to_owned(),
@@ -21,6 +21,7 @@ fn tile(id: &str, name: &str, collection: &'static str, keywords: &str) -> SkinT
         needs_you: "#f0f0f0".to_owned(),
         terminal: ["#f0f0f0"; 4].map(str::to_owned),
         picture: None,
+        coming: false,
     }
 }
 
@@ -446,7 +447,7 @@ fn a_count_is_said_with_its_thousands_apart() {
 
 #[test]
 fn every_theme_in_turn_takes_one_of_each_collection_at_a_time() {
-    let groups = [("A", 0..3), ("B", 3..4), ("C", 4..6)];
+    let groups = [("A", 0..3), ("B", 3..4), ("C", 4..6)].map(|(name, tiles)| (name.into(), tiles));
     assert_eq!(in_turn(&groups), [0, 3, 4, 1, 5, 2]);
     assert!(in_turn(&[]).is_empty());
 }

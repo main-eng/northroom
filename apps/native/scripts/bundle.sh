@@ -102,6 +102,14 @@ cat >"$app/Contents/Info.plist" <<PLIST
       <key>LSItemContentTypes</key>
       <array><string>$identifier.skin</string></array>
     </dict>
+    <!-- A theme sent to someone: the same as one plain file, which any chat or browser carries. -->
+    <dict>
+      <key>CFBundleTypeName</key><string>Northroom theme</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>LSHandlerRank</key><string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array><string>$identifier.theme</string></array>
+    </dict>
     <dict>
       <key>CFBundleTypeName</key><string>Folder or file</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
@@ -119,6 +127,14 @@ cat >"$app/Contents/Info.plist" <<PLIST
       <array><string>com.apple.package</string><string>public.directory</string></array>
       <key>UTTypeTagSpecification</key>
       <dict><key>public.filename-extension</key><array><string>nrskin</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>$identifier.theme</string>
+      <key>UTTypeDescription</key><string>Northroom theme</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.data</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>nrtheme</string></array></dict>
     </dict>
   </array>
   <!-- The drive is any folder the person picks, and its terminals run their commands there:

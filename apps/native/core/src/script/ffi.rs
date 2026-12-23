@@ -828,9 +828,13 @@ fn theme_line() -> String {
             crate::theme::oklch_to_srgb8(theme.background),
         )
     };
-    let choice = match crate::ffi::with_appearance(|settings| settings.shown_choice()) {
+    let (shown, by_day) = crate::ffi::with_appearance(|settings| {
+        (settings.shown_choice(), settings.follows_the_day())
+    });
+    let choice = match shown {
         Choice::Light => "light",
         Choice::Dark => "dark",
+        Choice::System if by_day => "daylight",
         Choice::System => "system",
     };
     script::theme_line(dark, background, choice)

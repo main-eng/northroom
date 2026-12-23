@@ -25,11 +25,13 @@ struct Scene {
     rain: vec4f,
     // Amount, how high it lies (0 to 1 up the picture), speed, and nothing.
     mist: vec4f,
+    // And how warm a low sun makes the picture, 0 to 1.
     mist_colour: vec4f,
     // Amount, kind (1 snow, 2 embers, 3 petals, 4 dust), size, speed.
     drift: vec4f,
     drift_colour: vec4f,
-    // Leaves and cloth: how far they sway, from this depth on; how far the pointer moves it.
+    // Leaves and cloth: how far they sway, from this depth on; how far the pointer moves it; and
+    // how much of the night there is over the day, 0 to 1.
     motion: vec4f,
     // The glass's tint, with how much of its colour lies over the open picture, and its bright edge.
     tint: vec4f,
@@ -48,6 +50,7 @@ struct Scene {
 @group(0) @binding(2) var depth: texture_2d<f32>;
 @group(0) @binding(3) var smooth_sampler: sampler;
 @group(0) @binding(4) var frosted: texture_2d<f32>;
+@group(0) @binding(5) var night: texture_2d<f32>;
 
 @vertex
 fn cover(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
@@ -60,6 +63,18 @@ const FROST_SHRINKS: f32 = 8.0;
 const FROST_LEVEL: f32 = 5.2;
 // How strongly rain and flakes show in a pane at work.
 const AT_WORK: f32 = 0.6;
+
+// What a low sun does to the picture at its warmest (`skin::picture::WARM`).
+const WARM: vec3f = vec3f(1.08, 0.96, 0.82);
+
+// The painting: the day's, the night's, or one through the other as the sun goes.
+fn painted(uv: vec2f, level: f32) -> vec3f {
+    var colour = textureSampleLevel(art, smooth_sampler, uv, level).rgb;
+    if scene.motion.w > 0.0 {
+        colour = mix(colour, textureSampleLevel(night, smooth_sampler, uv, level).rgb, scene.motion.w);
+    }
+    return colour * mix(vec3f(1.0), WARM, scene.mist_colour.a);
+}
 
 fn hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.xyx) * 0.1031);
@@ -223,11 +238,11 @@ fn frost(@builtin(position) place: vec4f) -> @location(0) vec4f {
     let level = FROST_LEVEL;
     let uv = moved(covering(place.xy * FROST_SHRINKS));
     let spread = exp2(level) / scene.art * 1.1;
-    var colour = textureSampleLevel(art, smooth_sampler, uv, level).rgb;
+    var colour = painted(uv, level);
     for (var i = 0; i < 8; i++) {
         let turn = f32(i) * 0.7853982 + 0.39;
         let at = uv + vec2f(cos(turn), sin(turn)) * spread;
-        colour += textureSampleLevel(art, smooth_sampler, at, level).rgb;
+        colour += painted(at, level);
     }
     return vec4f(misted(lit(colour / 9.0, uv), uv, 0.2), 1.0);
 }
@@ -246,7 +261,7 @@ fn outside(pixel: vec2f, pane: Pane) -> f32 {
 fn seen(pixel: vec2f) -> vec3f {
     let uv = moved(covering(pixel));
     let near = sharp_nearness(uv);
-    var colour = lit(textureSampleLevel(art, smooth_sampler, uv, 0.0).rgb, uv);
+    var colour = lit(painted(uv, 0.0), uv);
     colour = misted(colour, uv, near);
     colour = rained(colour, pixel, near);
     return drifted(colour, pixel, near);

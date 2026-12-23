@@ -8,6 +8,7 @@ use crate::settings::page::{Choice, Control};
 use crate::skin::{self, Skin};
 use crate::strings::{self, key};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Which tiles take turns: `appearance.rotate` in the settings file, left out when off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,38 +102,34 @@ pub fn pick<'a>(pool: &[&'a str], day: i64, on: &str) -> Option<&'a str> {
 }
 
 impl Settings {
-    /// The tile in use: the skin, or with none on, the preset of the theme shown.
+    /// The tile in use: the skin, or the colour theme of the mode shown.
     pub(super) fn tile_in_use(&self) -> &str {
-        match self.skin.as_str() {
-            "" if self.showing_dark => &self.dark.preset,
-            "" => &self.light.preset,
-            chosen => chosen,
-        }
+        self.base(self.shown_mode())
     }
 
-    /// The collection the tile in use is of, among `skins`; colours made by hand are colours.
-    fn collection_in_use(&self, skins: &[Skin]) -> strings::Key {
+    /// The collection the tile in use is of, among `skins`; one that is gone counts as colours.
+    fn collection_in_use(&self, skins: &[Skin], language: &str) -> Cow<'static, str> {
         let in_use = self.tile_in_use();
-        skins
-            .iter()
-            .find(|each| each.id == in_use)
-            .map_or(key::APPEARANCE_COLLECTION_COLORS, collection_of)
+        skins.iter().find(|each| each.id == in_use).map_or_else(
+            || strings::text(language, key::APPEARANCE_COLLECTION_COLORS).into(),
+            |each| collection_of(each, language),
+        )
     }
 
     /// The choice beside the theme in use: off, the collection in use by its name, or every
     /// theme.
     pub(super) fn rotation_control(&self, skins: &[Skin], language: &str) -> Control {
-        let say = |key| strings::text(language, key);
+        let say = |key| strings::text(language, key).into();
         let choices = Rotate::EVERY
             .into_iter()
             .map(|rotate| Choice {
                 id: rotate.id().to_owned(),
-                name: say(match rotate {
-                    Rotate::Off => key::APPEARANCE_SOUNDS_OFF,
-                    Rotate::Collection => self.collection_in_use(skins),
-                    Rotate::All => key::APPEARANCE_ROTATE_ALL,
-                })
-                .to_owned(),
+                name: match rotate {
+                    Rotate::Off => say(key::APPEARANCE_SOUNDS_OFF),
+                    Rotate::Collection => self.collection_in_use(skins, language),
+                    Rotate::All => say(key::APPEARANCE_ROTATE_ALL),
+                }
+                .into_owned(),
                 swatch: None,
             })
             .collect();
@@ -166,12 +163,15 @@ impl Settings {
     fn pool<'a>(&self, skins: &'a [Skin]) -> Vec<&'a str> {
         let within = match self.rotate {
             Rotate::Off => return Vec::new(),
-            Rotate::Collection => Some(self.collection_in_use(skins)),
+            Rotate::Collection => Some(self.collection_in_use(skins, "en")),
             Rotate::All => None,
         };
         skins
             .iter()
-            .filter(|each| within.is_none_or(|within| collection_of(each) == within))
+            .filter(|each| {
+                let within = within.as_ref();
+                within.is_none_or(|within| collection_of(each, "en") == *within)
+            })
             .map(|each| each.id.as_str())
             .collect()
     }

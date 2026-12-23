@@ -5,10 +5,11 @@
 //!
 //! A tile pressed is kept (`keep_skin`) and remembered among the themes the person used
 //! (`Settings::used`), which Yours shows first. An arrow key only tries the next one on
-//! (`try_skin`): what was on before the first try is held, so Escape puts back exactly that,
-//! colours made by hand included.
+//! (`try_skin`): what was on before the first try is held, so Escape puts back exactly that.
+//! What the person changed of a theme stays with it whatever is tried or kept (`changes`).
 
-use super::{tile, Settings, ThemeChoice, CHOICES, SKIN_ACTION, THEME_ACTION};
+use super::sharing::SHARE_ACTION;
+use super::{online, tile, Choice, Pair, Settings, CHOICES, SKIN_ACTION, THEME_ACTION};
 use crate::glyph::Glyph;
 use crate::settings::page::{Control, Page, Row, Section, SkinTile, SkinWords};
 use crate::skin::{self, Skin};
@@ -25,29 +26,26 @@ pub const TRY_ACTION: &str = "appearance.skin.try";
 /// How many of the themes the person used are remembered.
 const USED_MOST: usize = 24;
 
-/// What a person has on: both themes' colours, the skin and how much of its picture shows.
+/// What a person has on: a theme, or one for each mode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worn {
-    light: ThemeChoice,
-    dark: ThemeChoice,
     skin: String,
-    picture: Option<f64>,
-    awaiting_picture: bool,
+    pair: Option<Pair>,
 }
 
 impl Worn {
     /// The tile that was in use, as `Settings::tile_in_use` names it.
-    fn tile(&self, dark: bool) -> &str {
-        match self.skin.as_str() {
-            "" if dark => &self.dark.preset,
-            "" => &self.light.preset,
-            chosen => chosen,
+    fn tile(&self, mode: Mode) -> &str {
+        match &self.pair {
+            _ if !self.skin.is_empty() => &self.skin,
+            Some(pair) => pair.of(mode),
+            None => super::NORTHROOM,
         }
     }
 }
 
 impl Settings {
-    fn shown_mode(&self) -> Mode {
+    pub(super) fn shown_mode(&self) -> Mode {
         if self.showing_dark {
             Mode::Dark
         } else {
@@ -55,18 +53,20 @@ impl Settings {
         }
     }
 
-    /// Light, Dark and System, at the right of the title on both views.
+    /// Light, Dark, System and Daylight, at the right of the title on both views.
     fn mode_control(&self, language: &str) -> Control {
+        // The sun has only what is left to the system, and a check's own look nothing has.
         let shown = self.shown_choice();
+        let by_day = shown == Choice::System && self.follow_day;
         Control::Theme {
             action: THEME_ACTION.to_owned(),
             labels: CHOICES
                 .iter()
-                .map(|(_, name)| strings::text(language, *name).to_owned())
+                .map(|(_, _, name)| strings::text(language, *name).to_owned())
                 .collect(),
             selected: CHOICES
                 .iter()
-                .position(|(choice, _)| *choice == shown)
+                .position(|(choice, day, _)| (*choice, *day) == (shown, by_day))
                 .expect("every choice is offered"),
         }
     }
@@ -85,15 +85,16 @@ impl Settings {
         let say = |key: Key| strings::text(language, key);
         let skins = self.listed(language);
         let mode = self.shown_mode();
-        let tiles: Vec<SkinTile> = skins
+        let mut tiles: Vec<SkinTile> = skins
             .iter()
             .map(|each| tile(each, mode, language))
             .collect();
+        tiles.extend(self.tiles_online(&skins, mode, language));
         let in_use = self.tile_in_use();
         let selected = skins.iter().position(|each| each.id == in_use);
         let mut page = Page::titled(say(key::APPEARANCE_PAGE_TITLE));
         page.action = Some(self.mode_control(language));
-        // Colours made by hand are no tile: the row says so where the tile would be.
+        // A theme that is gone is no tile: the row says so where the tile would be.
         let lead = match selected {
             Some(index) => Row::led_by(Control::InUse {
                 tile: tiles[index].clone(),
@@ -105,17 +106,28 @@ impl Settings {
             lead.with(Control::words(say(key::APPEARANCE_ROTATE)))
                 .with(self.rotation_control(&skins, language))
                 .with(Control::Button {
+                    action: SHARE_ACTION.to_owned(),
+                    value: String::new(),
+                    title: say(key::APPEARANCE_SHARE).to_owned(),
+                    glyph: Some(Glyph::Export),
+                })
+                .with(Control::Button {
                     action: VIEW_ACTION.to_owned(),
                     value: CUSTOMIZE.to_owned(),
                     title: say(key::APPEARANCE_CUSTOMIZE).to_owned(),
                     glyph: Some(Glyph::SlidersHorizontal),
                 }),
         );
+        let yours = self.yours(&skins, selected);
+        // One picked in the library is the one the arrow keys go on from.
+        let coming = (self.coming.as_ref())
+            .and_then(|coming| tiles.iter().position(|tile| tile.id == coming.id));
+        let (tiles, place) = online::in_collections(tiles);
         themes.rows.push(Row::new("").with(Control::Skins {
             action: SKIN_ACTION.to_owned(),
             try_action: TRY_ACTION.to_owned(),
-            yours: self.yours(&skins, selected),
-            selected,
+            yours: yours.into_iter().map(|index| place[index]).collect(),
+            selected: coming.or(selected).map(|index| place[index]),
             words: SkinWords {
                 search: say(key::APPEARANCE_SEARCH).replace("{count}", &tiles.len().to_string()),
                 yours: say(key::APPEARANCE_COLLECTION_YOURS).to_owned(),
@@ -130,7 +142,8 @@ impl Settings {
     }
 
     /// Yours, as indices of `skins`: the theme in use, the ones the person put on, newest
-    /// first, then the ones they made.
+    /// first, then the ones they made or were sent. One of the library's they only tried on is
+    /// not theirs.
     fn yours(&self, skins: &[Skin], selected: Option<usize>) -> Vec<usize> {
         let used = self
             .used
@@ -140,6 +153,7 @@ impl Settings {
             .iter()
             .enumerate()
             .filter(|(_, each)| each.folder.is_some() && !skin::shipped::is_shipped(&each.id))
+            .filter(|(_, each)| skin::library::entry(&each.described.id).is_none())
             .map(|(index, _)| index);
         let mut yours: Vec<usize> = Vec::new();
         for index in selected.into_iter().chain(used).chain(made) {
@@ -173,7 +187,8 @@ impl Settings {
         let selected = skins
             .iter()
             .find(|each| each.id == self.skin && each.folder.is_some());
-        let theme = self.theme_rows(selected, language);
+        let mut theme = self.theme_rows(selected, language);
+        theme.rows.extend(self.changes_row(language));
         if !theme.rows.is_empty() {
             page.sections.push(theme);
         }
@@ -182,7 +197,7 @@ impl Settings {
             Mode::Dark => (Mode::Dark, key::APPEARANCE_DARK_THEME),
         };
         page.sections
-            .push(self.mode_section(selected, mode, say(label), language));
+            .push(self.mode_section(mode, say(label), language));
         page
     }
 
@@ -203,11 +218,8 @@ impl Settings {
 
     fn worn(&self) -> Worn {
         Worn {
-            light: self.light.clone(),
-            dark: self.dark.clone(),
             skin: self.skin.clone(),
-            picture: self.picture,
-            awaiting_picture: self.awaiting_picture,
+            pair: self.pair.clone(),
         }
     }
 
@@ -218,6 +230,9 @@ impl Settings {
         if id.is_empty() {
             return self.put_back();
         }
+        if self.comes_from_the_library(id, false) {
+            return false;
+        }
         let before = self.worn();
         if !self.choose_skin(id) {
             return false;
@@ -227,32 +242,27 @@ impl Settings {
     }
 
     fn put_back(&mut self) -> bool {
+        self.coming = None;
         let Some(worn) = self.tried_from.take() else {
             return false;
         };
-        let Worn {
-            light,
-            dark,
-            skin,
-            picture,
-            awaiting_picture,
-        } = *worn;
-        self.light = light;
-        self.dark = dark;
-        self.skin = skin;
-        self.picture = picture;
-        self.awaiting_picture = awaiting_picture;
+        self.skin = worn.skin;
+        self.pair = worn.pair;
+        self.wear();
         true
     }
 
     /// Puts the theme `id` on to stay, as its tile pressed does, and remembers it as one the
     /// person used. Whether it is a theme.
     pub(super) fn keep_skin(&mut self, id: &str) -> bool {
+        if self.comes_from_the_library(id, true) {
+            return false;
+        }
         // The theme this one takes over from was in use, so it too is one the person used:
         // the one on before the trying began, when this one was tried on first.
-        let dark = self.showing_dark;
+        let mode = self.shown_mode();
         let before = match self.tried_from.take() {
-            Some(worn) => worn.tile(dark).to_owned(),
+            Some(worn) => worn.tile(mode).to_owned(),
             None => self.tile_in_use().to_owned(),
         };
         if !self.choose_skin(id) {
@@ -270,7 +280,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::appearance::CUSTOM;
+    use crate::settings::appearance::RESET_ACTION;
 
     /// Settings beside a skins folder holding the person's `own` skins.
     fn settings_in(folder: &std::path::Path, own: &[&str]) -> Settings {
@@ -336,7 +346,7 @@ mod tests {
             panic!("the theme in use");
         };
         assert_eq!(
-            (tile.name.as_str(), tile.collection),
+            (tile.name.as_str(), &*tile.collection),
             ("Kingdom", "Fantasy")
         );
         let beside: Vec<&str> = themes.rows[0]
@@ -351,7 +361,7 @@ mod tests {
             .collect();
         assert_eq!(
             beside,
-            ["New theme daily", "appearance.rotate", "Customize"]
+            ["New theme daily", "appearance.rotate", "Share", "Customize"]
         );
         let shown = tiles_of(&page);
         assert_eq!(shown.tiles.len(), 56);
@@ -417,17 +427,20 @@ mod tests {
     }
 
     #[test]
-    fn colours_made_by_hand_are_named_where_the_tile_in_use_would_be() {
+    fn a_theme_changed_by_hand_is_still_the_one_in_use_with_the_way_back_on_its_page() {
         let folder = tempfile::tempdir().expect("folder");
         let mut settings = settings_in(folder.path(), &[]);
-        assert!(settings.act("appearance.light.background", "#123456"));
-        assert_eq!(settings.light.preset, CUSTOM);
-        let page = settings.page("en");
-        let row = &page.sections[0].rows[0];
-        assert_eq!((row.label.as_str(), &row.lead), ("Custom", &None));
-        assert_eq!(tiles_of(&page).selected, None);
+        let way_back = |settings: &Settings| settings.page("en").control(RESET_ACTION).is_some();
         settings.act(VIEW_ACTION, CUSTOMIZE);
-        assert_eq!(settings.page("en").title, "Custom");
+        assert!(!way_back(&settings));
+        assert!(settings.act("appearance.light.background", "#123456"));
+        assert_eq!(settings.light.preset, "northroom");
+        assert!(way_back(&settings));
+        assert_eq!(settings.page("en").title, "Northroom");
+        settings.act(VIEW_ACTION, THEMES);
+        let shown = tiles_of(&settings.page("en"));
+        let selected = shown.selected.expect("its tile is ringed");
+        assert_eq!(shown.tiles[selected].id, "northroom");
     }
 
     #[test]
@@ -517,8 +530,8 @@ mod tests {
         assert!(settings.act(SKIN_ACTION, "kingdom"));
         assert!(settings.act(super::super::PICTURE_ACTION, "40"));
         assert!(settings.act("appearance.dark.background", "#123456"));
-        let before = settings.worn();
-        assert_eq!(before.dark.preset, CUSTOM);
+        let before = (settings.worn(), settings.dark.clone(), settings.changed());
+        assert_eq!((before.1.background.as_str(), before.2), ("#123456", 2));
         assert!(settings.act(TRY_ACTION, "nord"));
         assert!(settings.act(TRY_ACTION, "matchday"));
         // The mode may change while themes are tried.
@@ -531,7 +544,11 @@ mod tests {
             "trying is not using"
         );
         assert!(settings.act(TRY_ACTION, ""), "escape");
-        assert_eq!(settings.worn(), before, "the colours made by hand too");
+        assert_eq!(
+            (settings.worn(), settings.dark.clone(), settings.changed()),
+            before,
+            "the colours made by hand too"
+        );
         assert!(!settings.act(TRY_ACTION, ""), "nothing more to put back");
         // One kept is used, and there is no going back from it.
         assert!(settings.act(TRY_ACTION, "nord"));

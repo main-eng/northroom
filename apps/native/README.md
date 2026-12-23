@@ -99,6 +99,10 @@ filesystem. The test has no clock-based pass threshold.
   The scribe gets its speech model (740 MB) on the first press unless it is already in
   `<NR_SUPPORT>/voice`.
 - `NR_AUTOPLAY=1` starts playback.
+- `NR_DAY=<seconds>` is how long a check's day lasts, for the daily theme and for Daylight, and
+  `NR_SKY=<0 to 1>` holds Daylight at that much of the night. `NR_LIBRARY="<address> <key>"` is
+  a check's theme library, served on this computer and signed with that minisign key.
+  `cargo run --release --example theme-library` in `core` makes its files.
 - `gpui/target/release/window-time 6 "$PWD/gpui/target/release/northroom-gpui"` times the first
   window from outside the app. Build it with `cargo build --release -p mac-tools` in `gpui`,
   through the build lock.

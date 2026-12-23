@@ -1629,6 +1629,13 @@ fn finish_compress(plan: &crate::archive::Compress, written: std::io::Result<Pat
     crate::transport::wake();
 }
 
+/// Leaves a notice for the shell to show, of something that failed where no view waits for the
+/// answer.
+pub(crate) fn leave_notice(title: &'static str, detail: String) {
+    WORK_LEFT.relock().push_back(Effect::Toast(title, detail));
+    crate::transport::wake();
+}
+
 /// Takes the oldest effect left by background drive work: `Toast` with why a Compress failed,
 /// or `Nothing` once the queue is empty. The shell calls it whenever the core wakes it
 /// (`nr_transport_open`).

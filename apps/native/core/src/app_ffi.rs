@@ -161,6 +161,8 @@ pub unsafe extern "C" fn nr_transport_done(id: u64, failure: *const c_char) {
 /// The settings page (`appearance::page`). The shell builds a control for each of
 /// `Page::controls` and lays the page out with `settings_window`.
 pub fn settings_page() -> crate::settings::page::Page {
+    // Its themes are the library's too, whose list is asked for once a day at most.
+    crate::skin::library::look();
     let language = crate::ffi::interface_language();
     crate::ffi::with_appearance(|settings| settings.page(language))
 }
@@ -306,17 +308,24 @@ pub unsafe extern "C" fn nr_skin_picture_read(
             std::slice::from_raw_parts(bgra, length),
         )
     };
-    let pixels = crate::skin::picture::Pixels {
-        width: width as usize,
-        height: height as usize,
-        bgra,
-    };
-    let Some(reading) = crate::skin::picture::read(&pixels) else {
+    picture_read(
+        &path,
+        &crate::skin::picture::Pixels {
+            width: width as usize,
+            height: height as usize,
+            bgra,
+        },
+    )
+}
+
+/// `nr_skin_picture_read`, from any thread.
+pub fn picture_read(path: &std::path::Path, pixels: &crate::skin::picture::Pixels) -> bool {
+    let Some(reading) = crate::skin::picture::read(pixels) else {
         return false;
     };
-    crate::skin::keep_reading(&path, reading);
+    crate::skin::keep_reading(path, reading);
     crate::ffi::with_appearance(|settings| {
-        if settings.picture_read(&path) {
+        if settings.picture_read(path) {
             if let Err(error) = settings.save() {
                 eprintln!("the skin's colours were not kept: {error}");
             }
@@ -325,6 +334,12 @@ pub unsafe extern "C" fn nr_skin_picture_read(
     // The picture's worst spot now sets the veil, whether or not the choices changed.
     crate::ffi::apply_appearance();
     true
+}
+
+/// The person pressed a key. A theme that follows the sun waits for a pause before it turns from
+/// light to dark (`Settings::look_up`).
+pub fn person_typed() {
+    crate::ffi::person_typed();
 }
 
 /// How many times the skin's glyphs and marks have changed (`skin::art`): a shell drops the ones
@@ -394,44 +409,56 @@ pub unsafe extern "C" fn nr_skin_frame(name: *const c_char) -> crate::ffi::NrTex
     )
 }
 
-/// The folder of the skin `id`, for the shell to share it; empty for a preset or none.
-///
-/// # Safety
-/// `id` is NUL-terminated.
-#[no_mangle]
-pub unsafe extern "C" fn nr_skin_folder(id: *const c_char) -> crate::ffi::NrText {
-    // SAFETY: the caller passes a NUL-terminated string.
-    let id = unsafe { text_of(id) };
-    let folder = crate::ffi::with_appearance(|settings| settings.folder_skin_of(&id)?.folder);
-    crate::ffi::lend(
-        folder
-            .map(|folder| folder.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    )
+/// Makes the file of the theme `id` to send to someone, or of what is in use for an empty one, as
+/// the person sees it (`Settings::send`), and returns where it is. `None` when it could not be
+/// made, with a notice left of why. It reads and packs pictures, so the shell calls it away from
+/// the UI thread.
+pub fn theme_file(id: &str) -> Option<std::path::PathBuf> {
+    let settings = crate::ffi::with_appearance(|settings| settings.clone());
+    let outbox = crate::paths::get().caches.join(SHARED_THEMES);
+    settings
+        .send(id, &outbox, crate::ffi::interface_language())
+        .map_err(|error| theme_refused(crate::strings::key::APPEARANCE_SHARE_FAILED, &error))
+        .ok()
 }
 
-/// A skin folder another program asked the app to open (a double click on a `.nrskin` sent to
-/// the person): installed in the skins folder and put on. `None` for a path that is no skin, which
-/// opens as any other; else what refused it, empty when it was put on.
+/// The folder in the app's caches that holds the files of the themes sent.
+const SHARED_THEMES: &str = "Shared themes";
+
+fn theme_refused(title: crate::strings::Key, error: &std::io::Error) {
+    let title = crate::strings::text(crate::ffi::interface_language(), title);
+    crate::menus::ffi::leave_notice(title, error.to_string());
+}
+
+/// What the button says that puts the theme in the file at `path` on, when it is one.
+pub fn theme_at(path: &str) -> Option<&'static str> {
+    let title = crate::strings::key::APPEARANCE_USE_THEME;
+    crate::skin::share::is_theme(std::path::Path::new(path))
+        .then(|| crate::strings::text(crate::ffi::interface_language(), title))
+}
+
+/// Puts the theme in the file at `path` on (`open_skin`), which leaves a notice of one it refuses.
+pub fn use_theme(path: &str) {
+    if open_skin(std::path::Path::new(path)).is_some() {
+        crate::notify_changed();
+    }
+}
+
+/// A theme another program asked the app to open (a double click on one sent to the person), or
+/// one used from its view (`use_theme`): taken in and put on (`Settings::receive`). `None` for a path that
+/// is no theme, which opens as any other; else what refused it, empty when it was put on. A
+/// refusal is shown as a notice too.
 pub(crate) fn open_skin(path: &std::path::Path) -> Option<String> {
-    if path.extension()? != crate::skin::EXTENSION || !path.is_dir() {
+    if !crate::skin::share::is_theme(path) {
         return None;
     }
     let mut refusal = String::new();
     crate::ffi::change_appearance(|settings| {
-        let Some(skins) = settings.skins_folder() else {
-            return false;
-        };
-        // One already among the person's skins is put on as it is.
-        let installed = match path.parent() == Some(skins.as_path()) {
-            true => path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned()),
-            false => crate::skin::install(&skins, path)
-                .map_err(|error| refusal = error.to_string())
-                .ok(),
-        };
-        installed.is_some_and(|id| settings.choose_skin(&id))
+        settings.receive(path).unwrap_or_else(|error| {
+            refusal = error.to_string();
+            theme_refused(crate::strings::key::APPEARANCE_OPEN_FAILED, &error);
+            false
+        })
     });
     Some(refusal)
 }

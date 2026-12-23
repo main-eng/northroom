@@ -23,7 +23,7 @@ use kit::controls::button::{Button, Look, Pressed, Words};
 use kit::controls::picker::{self, ColourChanged, OpenPicker, Popover, Swatch};
 use kit::controls::select::{self, Choice, Opened, Select, Swatch as Dot};
 use kit::controls::skins::{self, InUse, Skins};
-use kit::controls::slider::{self, Moved, Slider};
+use kit::controls::slider::{self, Moved, Released, Slider};
 use kit::controls::theme_choice::{Picked, ThemeChoice};
 use kit::controls::{Drawn, Frame};
 use kit::core::{c, inset, offset};
@@ -34,8 +34,9 @@ use kit::motion::now;
 use kit::nr::*;
 use kit::text::{draw_line, width};
 use kit::theme::{self, Face, Token, color};
-use northroom_core::app_ffi::{settings_menu, settings_page, settings_window};
+use northroom_core::app_ffi::{settings_menu, settings_page, settings_window, theme_file};
 use northroom_core::dialog::layout::Size;
+use northroom_core::settings::appearance::sharing::SHARE_ACTION;
 use northroom_core::settings::page::layout::{PageLayout, Window as Laid};
 use northroom_core::settings::page::{Control, Page};
 use std::rc::Rc;
@@ -221,7 +222,10 @@ impl Settings {
             skins::Picked::Back => self.act(try_on, "", true, window, cx),
             skins::Picked::FromPicture => self.skin_from_picture(window, cx),
             skins::Picked::Resized => self.lay_out(cx),
-            skins::Picked::Share(id, at) => share_skin(id, *at, window),
+            skins::Picked::Share(id, at) => {
+                let at = Bounds::new(*at, gpui::size(gpui::px(1.0), gpui::px(1.0)));
+                share_theme(id.clone(), at, window, cx);
+            }
             skins::Picked::Reveal(from, to) => self.reveal_tiles(*from, *to, cx),
         }
     }
@@ -379,6 +383,13 @@ impl Settings {
                         settings.act(&action, &moved.0.to_string(), false, window, cx);
                     },
                 ));
+                // The rest of the page follows once the thumb is let go: what was changed has
+                // Reset beside it, and the page is not built again under the pointer.
+                self.events.push(cx.subscribe_in(
+                    &slider,
+                    window,
+                    |settings, _, _: &Released, window, cx| settings.reload(window, cx),
+                ));
                 (View::Slider(slider), slider::SIZE)
             }
             Control::Skins {
@@ -428,7 +439,11 @@ impl Settings {
                 self.events.push(cx.subscribe_in(
                     &button,
                     window,
-                    move |settings, _, _: &Pressed, window, cx| {
+                    move |settings, button, _: &Pressed, window, cx| {
+                        if action == SHARE_ACTION {
+                            let at = button.read(cx).frame;
+                            return share_theme(value.clone(), at, window, cx);
+                        }
                         settings.act(&action, &value, true, window, cx);
                         settings.focus_themes(window, cx);
                     },
@@ -775,18 +790,18 @@ impl Render for Settings {
     }
 }
 
-/// Opens the share sheet for the skin `id`'s folder, which the system sends as one file, pointing
-/// at `at`; nothing for a preset, which has no folder.
-fn share_skin(id: &str, at: gpui::Point<Pixels>, window: &Window) {
-    let named = kit::core::c(id);
-    // SAFETY: a NUL-terminated id.
-    let folder = kit::core::text(&unsafe { kit::nr::nr_skin_folder(named.as_ptr()) });
-    if folder.is_empty() {
-        return;
-    }
-    let anchor = gpui::Bounds {
-        origin: at,
-        size: gpui::size(gpui::px(1.0), gpui::px(1.0)),
-    };
-    crate::effects::share(&[std::path::PathBuf::from(folder)], anchor, window);
+/// Makes the file of the theme `id`, or of what is in use for none (`app_ffi::theme_file`), away
+/// from the UI thread since it packs pictures, and hands it to the system's share sheet beside
+/// `at`. The core leaves a notice of a file it could not make.
+fn share_theme(id: String, at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Settings>) {
+    let made = cx.background_spawn(async move { theme_file(&id) });
+    cx.spawn_in(window, async move |settings, cx| {
+        let Some(file) = made.await else {
+            return;
+        };
+        let _ = settings.update_in(cx, |_, window, _| {
+            crate::effects::share(&[file], at, window);
+        });
+    })
+    .detach();
 }

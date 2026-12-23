@@ -57,8 +57,14 @@ pub struct Launch {
     /// by default so snapshots don't depend on render timing.
     pub posters: bool,
     /// `NR_DAY=<seconds>`: how long a check's day lasts, so it can watch the theme take its
-    /// daily turn (`settings::appearance::rotation`).
+    /// daily turn (`settings::appearance::rotation`) and follow the sun (`skin::daylight`).
     pub day_seconds: Option<f64>,
+    /// `NR_LIBRARY=<address> <key>`: a check's theme library (`skin::library`), on this computer
+    /// alone, and the key its list is signed with. A check without one has none.
+    pub library: Option<(String, String)>,
+    /// `NR_SKY=<night>`: holds the sky a theme follows at this much of the night, 0 to 1, for a
+    /// snapshot.
+    pub held_night: Option<f32>,
 }
 
 impl Launch {
@@ -80,6 +86,11 @@ impl Launch {
             day_seconds: set("NR_DAY")
                 .and_then(|seconds| seconds.parse::<f64>().ok())
                 .filter(|seconds| *seconds >= 1.0),
+            library: set("NR_LIBRARY").and_then(|library| {
+                let (address, key) = library.split_once(' ')?;
+                crate::update::is_local(address).then(|| (address.to_owned(), key.to_owned()))
+            }),
+            held_night: set("NR_SKY").and_then(|night| night.parse().ok()),
         }
     }
 
@@ -166,6 +177,8 @@ mod tests {
                 trace_page: false,
                 posters: false,
                 day_seconds: None,
+                library: None,
+                held_night: None,
             }
         );
         assert!(

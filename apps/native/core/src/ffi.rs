@@ -1457,6 +1457,10 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
 /// just before, which is what brought it forward, shows now.
 #[no_mangle]
 pub extern "C" fn nr_window_came_forward() {
+    look_at_the_day();
+    if crate::skin::library::is_open() && with_appearance(|settings| settings.has_received()) {
+        crate::skin::library::look();
+    }
     let Some(path) = ARRIVALS.relock().came_forward(std::time::Instant::now()) else {
         return;
     };
@@ -1846,8 +1850,9 @@ pub fn picture_thumbnail(path: &str, max_pixels: u32) -> Option<VideoStill> {
 #[no_mangle]
 pub extern "C" fn nr_take_opened_elsewhere() -> NrText {
     let path = take_opened_elsewhere();
-    if path.is_empty() {
-        return lend(path);
+    // A theme's file is this application's own: it is put on.
+    if path.is_empty() || crate::app_ffi::open_skin(std::path::Path::new(&path)).is_some() {
+        return lend(String::new());
     }
     if let Ok(log) = std::env::var("NR_OPEN_LOG") {
         use std::io::Write;
@@ -4398,11 +4403,15 @@ pub extern "C" fn nr_theme_revision() -> u64 {
 pub(crate) fn apply_appearance() {
     let theme = {
         let mut appearance = app().appearance.relock();
+        if appearance.0.follows_the_day() && appearance.0.sky().is_none() {
+            // It was left to the sun just now, or the app just opened.
+            appearance.0.look_up(sky_now(), true);
+        }
         let mode = appearance.0.mode(appearance.1);
         let settings = &mut appearance.0;
         settings.showing_dark = mode == Mode::Dark;
         let chosen = settings.folder_skin();
-        crate::skin::show(chosen.as_ref(), mode);
+        crate::skin::show(chosen.as_ref(), mode, settings.sky());
         let mut look = settings.theme_of(mode).appearance();
         look.picture = settings.backdrop(mode);
         derive(&look, mode).map(|theme| theme.over_materials(&settings.materials(mode)))
@@ -4444,8 +4453,11 @@ pub(crate) fn with_appearance<T>(
 pub(crate) fn change_appearance(
     action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
 ) -> bool {
-    let (changed, rotation_set, used) = with_appearance(|settings| {
-        let rotate = settings.rotate;
+    let (changed, follows_anew, used) = with_appearance(|settings| {
+        let follows = |settings: &crate::settings::appearance::Settings| {
+            (settings.rotate, settings.follows_the_day())
+        };
+        let before = follows(settings);
         let used = settings.used.clone();
         let changed = action(settings);
         if changed {
@@ -4454,7 +4466,7 @@ pub(crate) fn change_appearance(
             }
         }
         let used = (settings.used != used).then(|| settings.used.join("\n"));
-        (changed, settings.rotate != rotate, used)
+        (changed, follows(settings) != before, used)
     });
     if let Some(used) = used {
         let support = crate::paths::get().support;
@@ -4467,7 +4479,7 @@ pub(crate) fn change_appearance(
     if changed {
         apply_appearance();
     }
-    if rotation_set {
+    if follows_anew {
         look_at_the_day();
     }
     changed
@@ -4531,42 +4543,150 @@ fn keep_theme_day(day: Option<i64>) -> std::io::Result<()> {
     }
 }
 
-static DAY_FOLLOWER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
-/// How often the follower looks at the clock while a theme rotates.
-const DAY_LOOK_SECONDS: f64 = 60.0;
-/// A check's short day (`NR_DAY`) is looked at this many times, so none is missed.
-const LOOKS_IN_A_CHECK_DAY: f64 = 4.0;
+/// The light outside (`skin::daylight`), or a check's own.
+fn sky_now() -> crate::skin::daylight::Light {
+    use crate::skin::daylight;
+    let launch = crate::launch::get();
+    if let Some(night) = launch.held_night {
+        return daylight::Light::by(night);
+    }
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64());
+    match launch.day_seconds {
+        Some(length) => daylight::in_a_check((seconds / length).fract()),
+        None => daylight::here(seconds),
+    }
+}
 
-/// Looks for a new day for as long as the app runs, so a theme that rotates takes its turn in
-/// an app left open overnight: once a minute, since a computer asleep counts no time and the
-/// day may have changed whenever it wakes. While nothing rotates it sleeps until something
-/// does (`look_at_the_day`).
+/// Brings a theme that follows the day to where the sun is now. Whether anything changed.
+fn look_at_the_sky() -> bool {
+    if !with_appearance(|settings| settings.follows_the_day()) {
+        return false;
+    }
+    let light = sky_now();
+    let changed = with_appearance(|settings| settings.look_up(light, has_rested()));
+    if changed {
+        apply_appearance();
+    }
+    changed
+}
+
+/// When the person last pressed a key: what they write in does not turn from light to dark under
+/// their hands (`Settings::look_up`).
+static TYPED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Whether the person has pressed no key for a minute.
+fn has_rested() -> bool {
+    TYPED
+        .relock()
+        .is_none_or(|typed| typed.elapsed() >= day_look())
+}
+
+pub(crate) fn person_typed() {
+    *TYPED.relock() = Some(std::time::Instant::now());
+}
+
+/// Whether the theme in use has another version in the library and waits for a pause.
+static THEME_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Fetches the versions the library has of the themes that are here (`skin::library`): of the one
+/// in use only while the person rests, since it changes what they look at.
+pub(crate) fn bring_themes_up_to_date() {
+    let behind = with_appearance(|settings| settings.themes_behind());
+    let rested = has_rested();
+    let mut waits = false;
+    for (id, in_use) in behind {
+        if in_use && !rested {
+            waits = true;
+        } else {
+            crate::skin::library::get(&id);
+        }
+    }
+    let waited = THEME_WAITS.swap(waits, std::sync::atomic::Ordering::AcqRel);
+    if waits && !waited {
+        look_at_the_day();
+    }
+}
+
+/// The theme `id` of the library's came, in `file` (`Settings::theme_came`).
+pub(crate) fn theme_came(id: &str, version: u64, file: &Path) {
+    let mut refused = None;
+    change_appearance(|settings| {
+        settings
+            .theme_came(id, version, file)
+            .unwrap_or_else(|error| {
+                refused = Some(error.to_string());
+                false
+            })
+    });
+    if let Some(why) = refused {
+        theme_did_not_come(id, why);
+    }
+}
+
+/// The theme `id` did not come. The person is told if they picked it; a new version of one they
+/// have is tried again with the next list.
+pub(crate) fn theme_did_not_come(id: &str, why: String) {
+    if with_appearance(|settings| settings.theme_did_not_come(id)) {
+        let title = crate::strings::key::APPEARANCE_NOT_FETCHED;
+        let title = crate::strings::text(interface_language(), title);
+        crate::menus::ffi::leave_notice(title, why);
+    } else {
+        eprintln!("the theme {id} was not brought up to date: {why}");
+    }
+}
+
+static DAY_FOLLOWER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+
+/// How often the follower looks at the clock and the sky: once a minute, which goes by as fast in
+/// a check's short day (`NR_DAY`) as its hours do.
+fn day_look() -> std::time::Duration {
+    const DAY: f64 = 86_400.0;
+    const LOOKS: f64 = 1440.0;
+    let day = crate::launch::get().day_seconds.unwrap_or(DAY);
+    std::time::Duration::from_secs_f64((day / LOOKS).clamp(1.0 / 60.0, 60.0))
+}
+
+/// Follows the day for as long as the app runs: a theme that rotates takes its turn in an app
+/// left open overnight, and one that follows the sun goes with it. Neither the date nor the sun
+/// tells anyone it moved, and a computer asleep counts no time, so it looks once a minute and as
+/// the window comes forward (`look_at_the_day`), and most looks change nothing. A new version of
+/// the theme in use waits here for the person to rest. While there is none of these it sleeps
+/// until there is.
 fn follow_days() {
-    let look = crate::launch::get()
-        .day_seconds
-        .map_or(DAY_LOOK_SECONDS, |day| {
-            (day / LOOKS_IN_A_CHECK_DAY).min(DAY_LOOK_SECONDS)
-        });
-    let look = std::time::Duration::from_secs_f64(look);
+    let look = day_look();
     let follower = std::thread::Builder::new()
         .name("theme day".to_owned())
         .spawn(move || loop {
-            if with_appearance(|settings| settings.rotates()) {
-                std::thread::park_timeout(look);
-            } else {
-                std::thread::park();
-            }
-            if turn_appearance() {
-                crate::notify_changed();
-            }
+            follow_until_the_next(look);
         });
     if let Ok(follower) = follower {
         let _ = DAY_FOLLOWER.set(follower.thread().clone());
     }
 }
 
-/// The person turned the daily theme on or off: the follower looks at once, so the day it was
-/// turned on is the day seen, and its theme stays until the next.
+/// Waits for `look`, or for as long as there is nothing to follow, then brings the theme to where
+/// the day is.
+fn follow_until_the_next(look: std::time::Duration) {
+    let waits = THEME_WAITS.load(std::sync::atomic::Ordering::Acquire);
+    if waits || with_appearance(|settings| settings.rotates() || settings.follows_the_day()) {
+        std::thread::park_timeout(look);
+    } else {
+        std::thread::park();
+    }
+    if waits {
+        bring_themes_up_to_date();
+    }
+    let turned = turn_appearance();
+    if look_at_the_sky() || turned {
+        crate::notify_changed();
+    }
+}
+
+/// The person turned the daily theme on or off, left the theme to the sun, or came back to the
+/// window: the follower looks at once. So the day the daily theme was turned on is the day seen,
+/// and its theme stays until the next.
 fn look_at_the_day() {
     if let Some(follower) = DAY_FOLLOWER.get() {
         follower.unpark();
@@ -4668,7 +4788,7 @@ fn settings_file_changed(file: &Path) {
         with_columns(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
         apply_appearance();
-        // The file may have turned the daily theme on or off.
+        // The file may have turned the daily theme on or off, or left the theme to the sun.
         look_at_the_day();
     }
     if changed || icons_changed {

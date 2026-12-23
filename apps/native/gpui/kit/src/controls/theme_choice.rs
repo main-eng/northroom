@@ -1,4 +1,4 @@
-//! Light, Dark, System: three equal-width muted buttons in a row, 36 pt tall. The chosen one is
+//! Light, Dark, System, Daylight: equal-width muted buttons in a row, 36 pt tall. The chosen one is
 //! filled with the secondary colour and the hovered one is shaded. Each has 8 pt padding, a
 //! 14 px glyph, an 8 pt gap and a 14 px medium label.
 
@@ -14,7 +14,7 @@ use gpui::{
     Styled, Window, canvas,
 };
 
-const GLYPHS: [Glyph; 3] = [Glyph::Sun, Glyph::Moon, Glyph::Monitor];
+const GLYPHS: [Glyph; 4] = [Glyph::Sun, Glyph::Moon, Glyph::Monitor, Glyph::Sunset];
 /// Trailing space after the label. It adds to the width and shifts the glyph and label that
 /// far left of centre.
 const TRAILING: f32 = 4.9;
@@ -47,14 +47,14 @@ impl ThemeChoice {
         }
     }
 
-    /// Each button's width: the mean width the three need.
+    /// Each button's width: what the longest label needs.
     pub fn each(&self) -> f32 {
-        let total: f32 = self
+        let widest = self
             .labels
             .iter()
-            .map(|label| width(label, face()) + 14.0 + 8.0 + 16.0 + TRAILING)
-            .sum();
-        total / self.labels.len().max(1) as f32
+            .map(|label| width(label, face()))
+            .fold(0.0, f32::max);
+        widest + 14.0 + 8.0 + 16.0 + TRAILING
     }
 
     pub fn size(&self) -> (f32, f32) {

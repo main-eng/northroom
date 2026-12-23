@@ -10,7 +10,8 @@ use crate::svg_picture::Drawn;
 use crate::theme::{Token, color};
 use gpui::{Bounds, Pixels, Window, px};
 use northroom_core::Relock;
-use northroom_core::scene::{Art, Pane, Pixels as Read, Stage, View};
+use northroom_core::scene::{Air, Art, Pane, Pixels as Read, Stage, View};
+use northroom_core::skin::{Painted, ShownScene, shown_scene};
 use northroom_core::window::widgets::SPACE;
 use std::cell::RefCell;
 use std::path::Path;
@@ -41,9 +42,8 @@ struct Shown {
     /// Dropped before `host`, whose layer it draws into.
     view: Arc<View>,
     host: HostedView,
-    /// The picture it was asked to show, and with which depth and moves.
-    worn: String,
-    scene: northroom_core::skin::ShownScene,
+    /// What it was asked to show.
+    scene: ShownScene,
 }
 
 thread_local! {
@@ -75,8 +75,7 @@ pub(crate) fn begin(window: &mut Window) {
         close();
         return;
     }
-    let path = crate::core::text(&nr_skin_picture());
-    let scene = northroom_core::skin::shown_scene();
+    let scene = shown_scene();
     SHOWN.with_borrow_mut(|shown| {
         let shown = shown.get_or_insert_with(|| {
             let view = Arc::new(View::open());
@@ -86,15 +85,21 @@ pub(crate) fn begin(window: &mut Window) {
             Shown {
                 view,
                 host: HostedView::metal_lowest(window, rgb),
-                worn: String::new(),
                 scene: Default::default(),
             }
         });
-        if shown.worn != path || shown.scene != scene {
-            shown.worn.clone_from(&path);
-            shown.scene = scene.clone();
-            read(path, scene);
+        if shown.scene == scene {
+            return;
         }
+        if shown.scene.painted == scene.painted {
+            shown.view.pass(air_of(&scene));
+        } else if let Some(picture) = &scene.painted.picture {
+            read(
+                picture.to_string_lossy().into_owned(),
+                scene.painted.clone(),
+            );
+        }
+        shown.scene = scene;
     });
 }
 
@@ -113,9 +118,16 @@ fn close() {
     }
 }
 
-/// The picture at `path` and its depth, read on a thread of their own and handed to the scene
-/// if it is still the one asked for.
-fn read(path: String, scene: northroom_core::skin::ShownScene) {
+fn air_of(scene: &ShownScene) -> Air {
+    Air {
+        moves: scene.moves.clone(),
+        light: scene.light,
+    }
+}
+
+/// The picture at `path`, its depth and the night it passes into, read on a thread of their own
+/// and handed to the scene if it is still the one asked for.
+fn read(path: String, painted: Painted) {
     let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
     // What a reader comes to counts only while nothing was asked for after it.
     let view = move || {
@@ -123,41 +135,44 @@ fn read(path: String, scene: northroom_core::skin::ShownScene) {
         VIEW.relock().clone().filter(|_| last)
     };
     std::thread::spawn(move || {
-        let pixels = |path: &str, most: u32| {
-            crate::backdrop::read_picture(path, Drawn::Long(most))
-                .and_then(crate::backdrop::Picture::in_window)
-        };
-        let Some(picture) = pixels(&path, DETAIL).map(whole) else {
-            eprintln!("the skin's picture could not be read: {path}");
+        let Some(picture) = pixels("skin's picture", Path::new(&path), DETAIL) else {
             if let Some(view) = view() {
                 view.bare();
             }
             return;
         };
-        let depth = scene.depth.as_ref().and_then(|depth| {
-            let depth = depth.to_string_lossy();
-            let read = pixels(&depth, DEPTH_DETAIL).map(whole);
-            if read.is_none() {
-                eprintln!("the depth of the skin's picture could not be read: {depth}");
-            }
-            read
+        let depth =
+            (painted.depth.as_ref()).and_then(|file| pixels("skin's depth", file, DEPTH_DETAIL));
+        let night = painted.night.as_ref().and_then(|file| {
+            let night = pixels("skin's night", file, DETAIL)?;
+            // Text is measured over the two as they pass, before they show.
+            crate::backdrop::read_colours(file);
+            Some(night)
         });
         if let Some(view) = view() {
+            // The sun may have moved while they were read.
             view.wear(Art {
                 picture,
                 depth,
-                moves: scene.moves,
+                night,
+                air: air_of(&shown_scene()),
             });
         }
     });
 }
 
-fn whole(read: crate::platform::Pixels) -> Read {
-    Read {
+/// The picture in `file`, `most` pixels on its long side.
+fn pixels(what: &str, file: &Path, most: u32) -> Option<Read> {
+    let read = crate::backdrop::read_picture(&file.to_string_lossy(), Drawn::Long(most))
+        .and_then(crate::backdrop::Picture::in_window);
+    if read.is_none() {
+        eprintln!("the {what} could not be read: {}", file.display());
+    }
+    read.map(|read| Read {
         width: read.width,
         height: read.height,
         bgra: read.bgra,
-    }
+    })
 }
 
 /// `area` drawn in from its neighbours and the window's edges, as a pane of glass stands in its

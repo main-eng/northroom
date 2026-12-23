@@ -8,6 +8,7 @@ mod view;
 
 pub use view::{Frame, View};
 
+use crate::skin::daylight::Light;
 use crate::skin::scene::{Moves, MOST_LIGHTS};
 use northroom_media::gpu::Gpu;
 use std::sync::Arc;
@@ -44,7 +45,16 @@ pub struct Art {
     pub picture: Pixels,
     /// How near each spot is, white the nearest; without one the picture is flat.
     pub depth: Option<Pixels>,
+    /// The same place by night, while the day passes into it (`Air::light`).
+    pub night: Option<Pixels>,
+    pub air: Air,
+}
+
+/// What is in the air of a scene, which changes as the day goes by over the same pictures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Air {
     pub moves: Moves,
+    pub light: Light,
 }
 
 /// A pane of glass, in pixels of the window.
@@ -95,8 +105,9 @@ struct Renderer {
 struct Laid {
     picture: wgpu::TextureView,
     depth: wgpu::TextureView,
+    night: Option<wgpu::TextureView>,
     size: (u32, u32),
-    moves: Moves,
+    air: Air,
 }
 
 /// What a window of one size draws into on its way: the frosted copy, and what binds it.
@@ -149,6 +160,7 @@ impl Renderer {
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
                 entry(4, texture),
+                entry(5, texture),
             ],
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -213,8 +225,11 @@ impl Renderer {
         Some(Laid {
             picture: self.upload(picture, true),
             depth: self.upload(&depth.map_or(flat, eased), false),
+            night: (art.night.as_ref())
+                .filter(|night| fits(night))
+                .map(|night| self.upload(&shaped(night, picture), true)),
             size: (picture.width, picture.height),
-            moves: art.moves.clone(),
+            air: art.air.clone(),
         })
     }
 
@@ -333,6 +348,12 @@ impl Renderer {
                             binding: 4,
                             resource: wgpu::BindingResource::TextureView(frosted),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(
+                                laid.night.as_ref().unwrap_or(&laid.picture),
+                            ),
+                        },
                     ],
                 })
         };
@@ -372,6 +393,31 @@ impl Renderer {
     }
 }
 
+/// The middle of `night` in the shape of `day`, so the two stand on each other unstretched.
+fn shaped<'a>(night: &'a Pixels, day: &Pixels) -> std::borrow::Cow<'a, Pixels> {
+    let (width, height) = (u64::from(night.width), u64::from(night.height));
+    let (wide, high) = (u64::from(day.width), u64::from(day.height));
+    let kept = (
+        width.min((height * wide / high).max(1)),
+        height.min((width * high / wide).max(1)),
+    );
+    // A row or two is no shape of its own.
+    if width - kept.0 <= width / 200 && height - kept.1 <= height / 200 {
+        return std::borrow::Cow::Borrowed(night);
+    }
+    let (left, top) = ((width - kept.0) / 2, (height - kept.1) / 2);
+    let mut bgra = Vec::with_capacity((kept.0 * kept.1 * 4) as usize);
+    for y in top..top + kept.1 {
+        let from = ((y * width + left) * 4) as usize;
+        bgra.extend_from_slice(&night.bgra[from..from + kept.0 as usize * 4]);
+    }
+    std::borrow::Cow::Owned(Pixels {
+        width: kept.0 as u32,
+        height: kept.1 as u32,
+        bgra,
+    })
+}
+
 /// `pixels` at half its size each way, each pixel the mean of the four it stands for.
 fn halved(pixels: &Pixels) -> Pixels {
     let (width, height) = ((pixels.width / 2).max(1), (pixels.height / 2).max(1));
@@ -400,7 +446,7 @@ fn halved(pixels: &Pixels) -> Pixels {
 
 /// The shader's `Scene`, number by number.
 fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
-    let moves = &laid.moves;
+    let Air { moves, light: day } = &laid.air;
     let mut numbers = [0.0; FLOATS];
     let mut at = 0;
     let mut put = |values: &[f32]| {
@@ -418,11 +464,12 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     put(&moves.rain);
     put(&moves.mist);
     put(&moves.mist_colour);
-    put(&[1.0]);
+    put(&[day.warm]);
     put(&moves.drift);
     put(&moves.drift_colour);
     put(&[1.0]);
-    put(&[moves.sway[0], moves.sway[1], moves.parallax, 0.0]);
+    let night = if laid.night.is_some() { day.night } else { 0.0 };
+    put(&[moves.sway[0], moves.sway[1], moves.parallax, night]);
     put(&[stage.tint[0], stage.tint[1], stage.tint[2], stage.veil]);
     put(&stage.edge);
     let light = |index: usize| moves.lights.get(index).copied().unwrap_or_default();
@@ -529,6 +576,71 @@ mod tests {
         let slope: Vec<u8> = (150..160).map(|x| at(x)[2]).collect();
         assert!(slope.is_sorted_by(|near, far| near >= far));
         assert_eq!(slope[9], 0);
+    }
+
+    #[test]
+    fn the_day_passes_into_the_night_through_a_warm_light() {
+        use crate::skin::picture::WARM;
+        let Ok(renderer) = Renderer::new() else {
+            // A machine without a GPU has no scene.
+            return;
+        };
+        let plain = |width: u32, height: u32, tone: u8| Pixels {
+            width,
+            height,
+            bgra: vec![tone; (width * height * 4) as usize],
+        };
+        let mut laid = renderer
+            .lay(&Art {
+                picture: plain(64, 32, 200),
+                night: Some(plain(40, 40, 40)),
+                ..Default::default()
+            })
+            .expect("a picture");
+        let stage = Stage {
+            width: 64,
+            height: 32,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let mut drawing = view::Drawing::with(renderer);
+        let mut at = |night: f32| {
+            laid.air.light = Light::by(night);
+            let frame = drawing
+                .frame(&laid, &stage, Moment::default())
+                .expect("a frame");
+            let middle = (16 * 64 + 32) * 4;
+            [2, 1, 0].map(|channel| f32::from(frame.bgra[middle + channel]))
+        };
+        let near = |seen: [f32; 3], wanted: [f32; 3]| {
+            let close = seen.iter().zip(wanted).all(|(a, b)| (a - b).abs() <= 2.0);
+            assert!(close, "{seen:?} for {wanted:?}");
+        };
+        near(at(0.0), [200.0; 3]);
+        near(at(1.0), [40.0; 3]);
+        // As text is measured over it (`skin::picture::Reading::passing`).
+        near(at(0.5), WARM.map(|warm| 120.0 * warm));
+    }
+
+    #[test]
+    fn a_night_of_another_shape_is_cut_to_the_day_s() {
+        let picture = |width: u32, height: u32| Pixels {
+            width,
+            height,
+            bgra: (0..width * height)
+                .flat_map(|at| [(at % width) as u8, (at / width) as u8, 0, 255])
+                .collect(),
+        };
+        let day = picture(20, 10);
+        let tall = picture(20, 20);
+        let cut = shaped(&tall, &day);
+        assert_eq!((cut.width, cut.height), (20, 10));
+        assert_eq!(cut.bgra[..2], [0, 5]);
+        let long = picture(40, 10);
+        let cut = shaped(&long, &day);
+        assert_eq!((cut.width, cut.height), (20, 10));
+        assert_eq!(cut.bgra[..2], [10, 0]);
+        assert_eq!(*shaped(&day, &picture(200, 100)), day);
     }
 
     #[test]

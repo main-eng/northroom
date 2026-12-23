@@ -1,4 +1,5 @@
-//! The app's only network path (ADR-0001), used by the updater for its feed and zip (`update`).
+//! The app's only network path (ADR-0001), used by the updater for its feed and zip (`update`)
+//! and by the theme library for its list and files (`skin::library`).
 //! The core specifies the whole request: absolute URL, every header, the file to fill (or none,
 //! for text) and a delay before sending. The shell's executor sends it as a `GET`, follows
 //! redirects as a browser does, and streams back the status, the bytes, then the end
@@ -145,10 +146,16 @@ impl Receiving {
 
 // MARK: The app's one transport
 
+/// Who a request is for, and what it answers there.
+enum Asker {
+    Update(crate::update::Step),
+    Library(crate::skin::library::Step),
+}
+
 struct Transport {
     last_id: u64,
-    /// The updater step each sent request answers.
-    waiting: HashMap<u64, crate::update::Step>,
+    /// What each sent request answers.
+    waiting: HashMap<u64, Asker>,
     outbox: VecDeque<(u64, Request)>,
     /// What the executor has streamed for each request.
     receiving: HashMap<u64, Receiving>,
@@ -181,15 +188,21 @@ pub(crate) fn wake() {
     }
 }
 
-/// Moves the updater's next request into the outbox. False when there is none.
+/// Moves the next request of the updater or the theme library into the outbox. False when there
+/// is none.
 fn gather() -> bool {
-    let Some((step, request)) = crate::update::ffi::next_request() else {
+    let update =
+        crate::update::ffi::next_request().map(|(step, request)| (Asker::Update(step), request));
+    let next = update.or_else(|| {
+        crate::skin::library::next_request().map(|(step, request)| (Asker::Library(step), request))
+    });
+    let Some((asker, request)) = next else {
         return false;
     };
     with(|transport| {
         transport.last_id += 1;
         let id = transport.last_id;
-        transport.waiting.insert(id, step);
+        transport.waiting.insert(id, asker);
         transport.outbox.push_back((id, request));
     });
     true
@@ -233,17 +246,22 @@ pub fn receive(id: u64, bytes: &[u8]) -> bool {
     })
 }
 
-/// Ends request `id`, with `failure` empty on success, and answers the updater on this thread
+/// Ends request `id`, with `failure` empty on success, and answers who asked on this thread
 /// (`Receiving::finish`).
 pub fn finished(id: u64, failure: &str) {
-    let (receiving, step) = with(|transport| {
+    let (receiving, asker) = with(|transport| {
         (
             transport.receiving.remove(&id),
             transport.waiting.remove(&id),
         )
     });
-    if let (Some(receiving), Some(step)) = (receiving, step) {
-        crate::update::ffi::answered(step, &receiving.finish(failure));
+    let Some((receiving, asker)) = receiving.zip(asker) else {
+        return;
+    };
+    let reply = receiving.finish(failure);
+    match asker {
+        Asker::Update(step) => crate::update::ffi::answered(step, &reply),
+        Asker::Library(step) => crate::skin::library::answered(step, &reply),
     }
 }
 

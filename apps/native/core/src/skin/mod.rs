@@ -4,7 +4,7 @@
 //! so a skin from anyone is safe to open, and an agent can write one.
 //!
 //! ```json
-//! { "name": "Sakura Dusk", "picture": "wallpaper.jpg", "strength": 45,
+//! { "id": "0b9c…", "version": 1, "name": "Sakura Dusk", "picture": "wallpaper.jpg", "strength": 45,
 //!   "dark": { "accent": "#FF8FB1", "needsYou": "#FFB347" } }
 //! ```
 //!
@@ -12,9 +12,13 @@
 //! (`picture::read`), then from Northroom's own look.
 
 pub mod art;
+pub mod daylight;
 pub mod fonts;
+pub mod library;
 pub mod picture;
+mod place;
 pub mod scene;
+pub mod share;
 pub mod shipped;
 
 use crate::settings::appearance::PRESETS;
@@ -32,8 +36,20 @@ pub const FOLDER: &str = "skins";
 pub const EXTENSION: &str = "nrskin";
 /// The file in a skin folder that describes it.
 pub const FILE: &str = "skin.json";
+/// The version of a skin that names none, and of one just made.
+const FIRST_VERSION: u64 = 1;
 /// How much of a skin's picture shows when neither the skin nor the person says, 0 to 100.
 pub const STRENGTH: f64 = 45.0;
+/// Whether `id` is the app's to give: a preset's, or that of a skin it ships.
+pub(crate) fn is_named_by_the_app(id: &str) -> bool {
+    is_shipped(id) || shipped::is_shipped(id)
+}
+
+/// A name for a skin made here that no other skin has.
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// A `skin.json` larger than this is left out: its colours and names take a few hundred bytes.
 const MOST_DESCRIBED: u64 = 1024 * 1024;
 
@@ -225,6 +241,14 @@ impl Colors {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Described {
+    /// Who it is, for good, whatever it or its folder is called: what a person changed of it is
+    /// kept by this, and a later version of it is known by it. One made here gets a random one;
+    /// the ones the app ships have words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// A whole number that rises each time it is sent out changed; none is the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
     pub name: String,
     /// What it draws in both modes: its picture, its materials and frames.
     #[serde(flatten)]
@@ -319,6 +343,30 @@ pub struct Skin {
 }
 
 impl Skin {
+    /// The name what a person changed of it is kept by: its own id, which a folder keeps when it
+    /// is renamed or brought up to date, else the one the app knows it by. A copy of one the app
+    /// ships has that one's id until it is given its own, and is not it.
+    pub fn key(&self) -> &str {
+        let own = &self.described.id;
+        if own.is_empty() || is_named_by_the_app(own) {
+            &self.id
+        } else {
+            own
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.described.version.unwrap_or(FIRST_VERSION)
+    }
+
+    /// Whether `mode` leaves none of the colours a picture would give to its picture.
+    pub fn names_its_colours(&self, mode: Mode) -> bool {
+        let colors = self.colors(mode);
+        [&colors.background, &colors.foreground, &colors.accent]
+            .into_iter()
+            .all(|named| crate::settings::appearance::well_formed(named))
+    }
+
     /// The file `named` in the skin's own folder. A name that leaves the folder (`../x`, `/x`)
     /// names nothing.
     pub fn inside(&self, named: &str) -> Option<PathBuf> {
@@ -454,16 +502,20 @@ pub fn list(folder: Option<&Path>, language: &str) -> Vec<Skin> {
         shipped::retire(folder);
         skins.extend(shipped::listed(folder));
     }
-    let mut own: Vec<Skin> = folder
-        .and_then(|folder| std::fs::read_dir(folder).ok())
+    skins.extend(folder.map(own).unwrap_or_default());
+    skins
+}
+
+/// The person's own skins, by name.
+fn own(folder: &Path) -> Vec<Skin> {
+    let mut own: Vec<Skin> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|entry| read(&entry.path()))
         .collect();
     own.sort_by_key(|skin| (skin.name.to_lowercase(), skin.id.clone()));
-    skins.extend(own);
-    skins
+    own
 }
 
 /// The presets as skins: colours only.
@@ -535,58 +587,6 @@ const INSTALL_MOST_BYTES: u64 = 64 * 1024 * 1024;
 const INSTALL_MOST_FILES: usize = 2_000;
 const INSTALL_MOST_DEPTH: usize = 6;
 
-/// Installs the skin folder at `path`, one sent to the person and opened, in `skins` under a free
-/// name (`Castle.nrskin`, `Castle 2.nrskin`), and returns its id. Only plain files and folders
-/// are copied: a link is left behind, never followed, and a skin past the limits is refused, so a
-/// stranger's skin can neither reach outside itself nor fill the disk.
-pub fn install(skins: &Path, path: &Path) -> std::io::Result<String> {
-    let found = std::fs::symlink_metadata(path)?;
-    if !found.is_dir() || path.extension().is_none_or(|ending| ending != EXTENSION) {
-        return Err(std::io::Error::other("not a skin folder"));
-    }
-    let mut files = Vec::new();
-    gather(path, Path::new(""), 0, &mut files)?;
-    let bytes: u64 = files.iter().map(|(_, length)| length).sum();
-    if files.len() > INSTALL_MOST_FILES || bytes > INSTALL_MOST_BYTES {
-        return Err(std::io::Error::other(
-            "the skin is larger than a skin may be",
-        ));
-    }
-    let stem = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .map(str::trim)
-        .filter(|stem| !stem.is_empty())
-        .unwrap_or("Skin");
-    std::fs::create_dir_all(skins)?;
-    let target = (1..)
-        .map(|count| match count {
-            1 => skins.join(format!("{stem}.{EXTENSION}")),
-            _ => skins.join(format!("{stem} {count}.{EXTENSION}")),
-        })
-        .find(|candidate| !candidate.exists())
-        .expect("a free name");
-    // Copied beside the skins and moved into place, so a skin half copied never lists.
-    let beside = skins.join(format!(".{}.installing", uuid::Uuid::new_v4()));
-    std::fs::create_dir(&beside)?;
-    let result = (|| {
-        for (inner, _) in &files {
-            let to = beside.join(inner);
-            std::fs::create_dir_all(to.parent().unwrap_or(&beside))?;
-            std::fs::copy(path.join(inner), to)?;
-        }
-        std::fs::rename(&beside, &target)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&beside);
-    }
-    result?;
-    Ok(target
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default())
-}
-
 /// The plain files under `folder` (at `inner` from the skin's top, `depth` folders down), each
 /// with its length. A link or anything else is skipped; a skin too deep is refused.
 fn gather(
@@ -633,14 +633,20 @@ pub fn set_style(folder: &Path, style: Option<&str>) -> std::io::Result<()> {
         None => kept.remove("style"),
     };
     let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
-    // Written beside it and moved into place, so a reader never meets half a file.
+    write_whole(&file, &written)
+}
+
+/// Writes `file` beside where it goes and moves it into place, so a reader never meets half of
+/// it.
+fn write_whole(file: &Path, written: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let beside = folder.join(format!(".{FILE}.{}", uuid::Uuid::new_v4()));
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let beside = file.with_file_name(format!(".{name}.{}", new_id()));
     let mut temporary = std::fs::File::create_new(&beside)?;
-    let result = temporary.write_all(&written);
+    let result = temporary.write_all(written);
     drop(temporary);
     result
-        .and_then(|()| std::fs::rename(&beside, &file))
+        .and_then(|()| std::fs::rename(&beside, file))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&beside);
         })
@@ -672,6 +678,8 @@ pub fn from_picture(folder: &Path, picture: &Path) -> std::io::Result<String> {
     let file = format!("picture.{extension}");
     std::fs::copy(picture, skin.join(&file))?;
     let described = Described {
+        id: new_id(),
+        version: Some(FIRST_VERSION),
         name: stem.to_owned(),
         drawn: Drawn {
             picture: file,
@@ -698,8 +706,75 @@ static SHOWN_SCENE: Mutex<Option<ShownScene>> = Mutex::new(None);
 /// What the scene of the skin in use is made of (`crate::scene`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShownScene {
-    pub depth: Option<PathBuf>,
+    /// What to read: another of these is another scene.
+    pub painted: Painted,
+    pub light: daylight::Light,
     pub moves: scene::Moves,
+}
+
+/// The files of a scene.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Painted {
+    pub picture: Option<PathBuf>,
+    pub depth: Option<PathBuf>,
+    /// The same place by night, while the sun is low and both show (`ShownScene::light`).
+    pub night: Option<PathBuf>,
+}
+
+/// A skin's two pictures, of the day and of the night, under one light of a day it follows.
+pub(crate) struct Passing {
+    pub day: PathBuf,
+    pub night: PathBuf,
+    pub light: daylight::Light,
+}
+
+impl Skin {
+    /// The skin's pictures as `light` has them, when it has a scene for each mode: the light then
+    /// says which shows and not the mode, which waits for the person (`Settings::sky_is`).
+    pub(crate) fn passing(&self, light: daylight::Light) -> Option<Passing> {
+        let (day, night) = (self.picture(Mode::Light)?, self.picture(Mode::Dark)?);
+        (day != night && is_scene(&day) && is_scene(&night)).then_some(Passing {
+            day,
+            night,
+            light,
+        })
+    }
+
+    /// What its scene is made of in `mode`, or under the `sky` it follows.
+    pub(crate) fn shown_scene(&self, mode: Mode, sky: Option<daylight::Light>) -> ShownScene {
+        let moves = |mode| self.scene(mode).moves();
+        let Some(passing) = sky.and_then(|light| self.passing(light)) else {
+            return ShownScene {
+                painted: Painted {
+                    picture: self.picture(mode),
+                    depth: self.depth(mode),
+                    night: None,
+                },
+                light: daylight::Light::default(),
+                moves: moves(mode),
+            };
+        };
+        let share = passing.light.night;
+        let mode = if passing.light.is_dark() {
+            Mode::Dark
+        } else {
+            Mode::Light
+        };
+        let both = share > 0.0 && share < 1.0;
+        ShownScene {
+            painted: Painted {
+                picture: Some(if both || share <= 0.0 {
+                    passing.day
+                } else {
+                    passing.night.clone()
+                }),
+                depth: self.depth(mode),
+                night: both.then_some(passing.night),
+            },
+            light: passing.light,
+            moves: moves(Mode::Light).passing(&moves(Mode::Dark), share),
+        }
+    }
 }
 
 /// The materials of the skin in use, which the shell reads and lays under the title bar and the
@@ -707,13 +782,16 @@ pub struct ShownScene {
 static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(None);
 
 /// Puts `chosen` on in `mode`, or a preset's look for none (`ffi::apply_appearance`): its picture
-/// behind the window, its materials, its heading face and its glyphs and marks.
-pub fn show(chosen: Option<&Skin>, mode: Mode) {
-    show_picture(chosen.and_then(|chosen| chosen.picture(mode)));
-    *SHOWN_SCENE.relock() = chosen.map(|chosen| ShownScene {
-        depth: chosen.depth(mode),
-        moves: chosen.scene(mode).moves(),
-    });
+/// behind the window, as the `sky` has it for one that follows the day, its materials, its
+/// heading face and its glyphs and marks.
+pub fn show(chosen: Option<&Skin>, mode: Mode, sky: Option<daylight::Light>) {
+    let scene = chosen.map(|chosen| chosen.shown_scene(mode, sky));
+    show_picture(
+        scene
+            .as_ref()
+            .and_then(|scene| scene.painted.picture.clone()),
+    );
+    *SHOWN_SCENE.relock() = scene;
     *SHOWN_MATERIALS.relock() = Some(
         Surface::ALL
             .into_iter()
@@ -1044,49 +1122,6 @@ mod tests {
         let path = write_skin(folder.path(), "Castle.nrskin", "{");
         assert!(set_style(&path, Some("kingdom")).is_err());
         assert_eq!(std::fs::read_to_string(path.join(FILE)).unwrap(), "{");
-    }
-
-    #[test]
-    fn installing_and_styling_a_skin_leave_another_writers_files_alone() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = write_skin(folder.path(), "Castle.nrskin", "{}");
-        let other = path.join(".skin.json.new");
-        std::fs::write(&other, "mine").unwrap();
-        let skins = folder.path().join("skins");
-        let beside = skins.join(".Castle.installing");
-        std::fs::create_dir_all(&beside).unwrap();
-        std::fs::write(beside.join("mine"), "mine").unwrap();
-        install(&skins, &path).unwrap();
-        assert!(beside.join("mine").exists());
-        set_style(&path, Some("kingdom")).unwrap();
-        assert_eq!(std::fs::read_to_string(other).unwrap(), "mine");
-    }
-
-    #[test]
-    fn a_skin_sent_to_the_person_is_copied_in_beside_any_of_its_name_without_its_links() {
-        let folder = tempfile::tempdir().expect("folder");
-        let sent = write_skin(folder.path(), "Castle.nrskin", r#"{ "name": "Castle" }"#);
-        std::fs::create_dir_all(sent.join("marks")).expect("marks");
-        std::fs::write(sent.join("marks/idle.svg"), "<svg/>").expect("mark");
-        let skins = folder.path().join(FOLDER);
-        assert_eq!(install(&skins, &sent).expect("installed"), "Castle.nrskin");
-        assert_eq!(install(&skins, &sent).expect("again"), "Castle 2.nrskin");
-        let installed = read(&skins.join("Castle.nrskin")).expect("a skin");
-        assert_eq!(installed.name, "Castle");
-        assert!(skins.join("Castle.nrskin/marks/idle.svg").exists());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink("/etc/hosts", sent.join("hosts.svg")).expect("link");
-            let id = install(&skins, &sent).expect("again");
-            assert!(
-                !skins.join(id).join("hosts.svg").exists(),
-                "a link is left behind"
-            );
-        }
-        let not_a_skin = folder.path().join("Castle");
-        std::fs::create_dir_all(&not_a_skin).expect("folder");
-        assert!(install(&skins, &not_a_skin).is_err());
-        assert!(!skins.join(".Castle.installing").exists());
     }
 
     #[test]

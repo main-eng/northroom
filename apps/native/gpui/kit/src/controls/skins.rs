@@ -28,6 +28,7 @@ use gpui::{
 use grid::{CHIPS, Grid, HEAD, PAD, SEARCH};
 use northroom_core::settings::page::find::Index;
 use northroom_core::settings::page::{SkinPicture, SkinTile, SkinWords};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -118,7 +119,7 @@ pub struct Skins {
     yours: Vec<usize>,
     words: SkinWords,
     /// The collections in the tiles' order, each a run of tiles with one label.
-    groups: Vec<(&'static str, Range<usize>)>,
+    groups: Vec<Group>,
     /// Every tile, a collection at a time in turn, so the first rows show one of each.
     all: Vec<usize>,
     sets: Vec<Set>,
@@ -139,21 +140,24 @@ pub struct Skins {
 
 impl EventEmitter<Picked> for Skins {}
 
+/// A collection's name and its tiles.
+type Group = (Cow<'static, str>, Range<usize>);
+
 /// The runs of tiles with one label.
-fn groups_of(tiles: &[SkinTile]) -> Vec<(&'static str, Range<usize>)> {
+fn groups_of(tiles: &[SkinTile]) -> Vec<Group> {
     let mut start = 0;
     tiles
         .chunk_by(|a, b| a.collection == b.collection)
         .map(|run| {
             let tiles = start..start + run.len();
             start = tiles.end;
-            (run[0].collection, tiles)
+            (run[0].collection.clone(), tiles)
         })
         .collect()
 }
 
 /// Every tile of `groups`, the first of each, then the second of each, and so on.
-fn in_turn(groups: &[(&'static str, Range<usize>)]) -> Vec<usize> {
+fn in_turn(groups: &[Group]) -> Vec<usize> {
     let longest = groups.iter().map(|(_, tiles)| tiles.len()).max();
     (0..longest.unwrap_or(0))
         .flat_map(|turn| {
@@ -245,7 +249,7 @@ impl Skins {
         } = themes;
         let shown = self.sets.get(self.chip).cloned();
         let label = |skins: &Self, set: &Set| match set {
-            Set::Group(group) => Some(skins.groups[*group].0),
+            Set::Group(group) => Some(skins.groups[*group].0.clone()),
             _ => None,
         };
         let group = shown.as_ref().and_then(|set| label(self, set));
@@ -322,7 +326,7 @@ impl Skins {
         match &self.sets[chip] {
             Set::Yours => &self.words.yours,
             Set::All => &self.words.all,
-            Set::Group(group) => self.groups[*group].0,
+            Set::Group(group) => &self.groups[*group].0,
         }
     }
 
@@ -682,8 +686,10 @@ impl Skins {
             let tile = &self.tiles[self.shown[slot]];
             let preview = self.preview(slot);
             paint_preview(window, tile, preview, RADIUS);
-            if in_use == Some(slot) {
-                paint_selected(window, cx, preview);
+            if tile.coming {
+                paint_marked(window, cx, preview, Glyph::ArrowDown);
+            } else if in_use == Some(slot) {
+                paint_marked(window, cx, preview, Glyph::Check);
             } else if self.hovered == Some(Target::Tile(slot)) {
                 let around = inset(preview, -2.);
                 stroke(
@@ -859,7 +865,8 @@ fn same_members(a: &[usize], b: &[usize]) -> bool {
     a.len() == b.len() && a.iter().all(|index| b.contains(index))
 }
 
-fn paint_selected(window: &mut Window, cx: &mut App, preview: Bounds<Pixels>) {
+/// A ring round the tile in use, or the one on its way from the library, with its `glyph`.
+fn paint_marked(window: &mut Window, cx: &mut App, preview: Bounds<Pixels>, glyph: Glyph) {
     let ring = inset(preview, -(RING + 1.));
     stroke(window, ring, color(Token::Ring), RADIUS + RING + 1., RING);
     let (x, y) = origin_of(preview);
@@ -869,7 +876,7 @@ fn paint_selected(window: &mut Window, cx: &mut App, preview: Bounds<Pixels>) {
     icons::draw(
         window,
         cx,
-        Glyph::Check,
+        glyph,
         inset(badge, 3.),
         color(Token::PrimaryForeground),
     );
@@ -888,6 +895,9 @@ fn paint_preview(window: &mut Window, tile: &SkinTile, preview: Bounds<Pixels>, 
         let image = match source {
             SkinPicture::File(path) => picture_file(path, pixels),
             SkinPicture::Bundled(mode) => skin_scene(&tile.id, *mode, pixels),
+            // Asked for as its tile comes into sight, and not before.
+            SkinPicture::Library(digest) => northroom_core::skin::library::preview(digest)
+                .and_then(|path| picture_file(&path.to_string_lossy(), pixels)),
         };
         if let Some(picture) = image {
             cover(window, &picture, preview, Corners::all(px(radius)));
@@ -1054,7 +1064,7 @@ impl InUse {
     }
 
     pub fn size(&self) -> (f32, f32) {
-        let words = width(&self.tile.name, in_use_name()).max(width(self.tile.collection, face()));
+        let words = width(&self.tile.name, in_use_name()).max(width(&self.tile.collection, face()));
         (IN_USE.0 + IN_USE_GAP + words.ceil() + 2.0, IN_USE.1 + 1.0)
     }
 
@@ -1086,7 +1096,7 @@ impl InUse {
             None,
         );
         let quiet = color(Token::MutedForeground);
-        let collection = self.tile.collection;
+        let collection = &self.tile.collection;
         draw_line(
             window,
             cx,

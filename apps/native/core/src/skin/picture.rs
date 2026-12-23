@@ -3,9 +3,12 @@
 //! spot text is worst over, since the picture shows sharp behind the window. The shell decodes the
 //! picture with the system's codecs (ADR-0004) and hands its pixels here.
 
+use super::daylight::Light;
 use crate::theme::{
     contrast_ratio, oklch_to_srgb8, raise_contrast, relative_luminance, srgb8_to_oklch, Mode, Oklch,
 };
+
+use std::sync::Arc;
 
 /// A picture's pixels, `width` × `height`, four bytes each in the order the shell's decoders
 /// give them: blue, green, red, alpha.
@@ -35,6 +38,9 @@ pub struct Reading {
     /// The same where the picture shows only through frosted glass (`crate::scene`).
     pub frosted_light: [u8; 3],
     pub frosted_dark: [u8; 3],
+    /// What the worst spots were looked for in, to look again while two pictures show at once.
+    spots: Arc<[[u8; 3]]>,
+    frosted: Arc<[[u8; 3]]>,
 }
 
 impl Reading {
@@ -58,7 +64,37 @@ impl Reading {
             Mode::Dark => self.frosted_dark,
         }
     }
+
+    /// The spot text of `mode` is worst over while this picture of the day passes into that of
+    /// the `night` under `light`, sharp or through glass (`glass`).
+    pub fn passing(&self, night: &Self, light: Light, mode: Mode, glass: bool) -> [u8; 3] {
+        let cells = |reading: &Self| match glass {
+            true => reading.frosted.clone(),
+            false => reading.spots.clone(),
+        };
+        let (day, night) = (cells(self), cells(night));
+        if day.len() != night.len() {
+            // Of pictures too small to compare spot by spot, the worse is the worst.
+            return worst(&[worst(&day, mode), worst(&night, mode)], mode);
+        }
+        let mixed: Vec<[u8; 3]> = day
+            .iter()
+            .zip(night.iter())
+            .map(|(day, night)| {
+                [0, 1, 2].map(|at| {
+                    let between = f32::from(day[at])
+                        + (f32::from(night[at]) - f32::from(day[at])) * light.night;
+                    let warmed = between * (1.0 + (WARM[at] - 1.0) * light.warm);
+                    warmed.round().clamp(0.0, 255.0) as u8
+                })
+            })
+            .collect();
+        worst(&mixed, mode)
+    }
 }
+
+/// What a low sun does to a picture's red, green and blue at its warmest, as `scene.wgsl` does it.
+pub const WARM: [f32; 3] = [1.08, 0.96, 0.82];
 
 /// The palette is read from the picture shrunk to this many cells a side.
 const SAMPLE: usize = 48;
@@ -105,6 +141,8 @@ pub fn read(pixels: &Pixels) -> Option<Reading> {
         worst_dark: worst(&spots, Mode::Dark),
         frosted_light: worst(&frosted, Mode::Light),
         frosted_dark: worst(&frosted, Mode::Dark),
+        spots: spots.into(),
+        frosted: frosted.into(),
     })
 }
 
@@ -350,6 +388,24 @@ mod tests {
             (90..=110).contains(&reading.worst(Mode::Light)[0]),
             "{:?}",
             reading.worst_light
+        );
+    }
+
+    #[test]
+    fn while_two_pictures_pass_the_worst_spot_is_that_of_what_shows() {
+        let plain = |tone: u8| read_of(100, 60, &picture(100, 60, |_, _| [tone; 3]));
+        let (day, night) = (plain(220), plain(20));
+        let at = |share: f32, glass| day.passing(&night, Light::by(share), Mode::Dark, glass);
+        assert_eq!(at(0.0, false), [220; 3]);
+        assert_eq!(at(1.0, true), [20; 3]);
+        let [red, green, blue] = at(0.5, true);
+        assert!(red > green && green > blue, "warm at sunset");
+        assert_eq!(green, 115);
+        // A picture too small to have the same cells.
+        let small = read_of(3, 2, &picture(3, 2, |_, _| [250; 3]));
+        assert_eq!(
+            day.passing(&small, Light::by(0.5), Mode::Dark, false),
+            [250; 3]
         );
     }
 

@@ -2,7 +2,7 @@
 //! scene moves, at `PACE`, into the layer the shell keeps under its window; so the picture lives
 //! without the shell drawing anything again.
 
-use super::{numbers, Art, Laid, Moment, Renderer, Room, Stage, SURFACE};
+use super::{numbers, Air, Art, Laid, Moment, Renderer, Room, Stage, SURFACE};
 use crate::Relock;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -34,6 +34,8 @@ struct State {
     stage: Stage,
     /// Art not on the GPU yet.
     art: Option<Art>,
+    /// What is in the air now, over the art there is.
+    air: Option<Air>,
     /// Nothing is to show until there is other art.
     bare: bool,
     /// Where the pointer is, from the window's middle, -1 to 1 each way.
@@ -85,7 +87,16 @@ impl View {
     pub fn wear(&self, art: Art) {
         self.shared.change(|state| {
             state.art = Some(art);
+            state.air = None;
             state.bare = false;
+        });
+    }
+
+    /// The day went on: the same pictures under another `air`.
+    pub fn pass(&self, air: Air) {
+        self.shared.change(|state| match &mut state.art {
+            Some(art) => art.air = air,
+            None => state.air = Some(air),
         });
     }
 
@@ -93,6 +104,7 @@ impl View {
     pub fn bare(&self) {
         self.shared.change(|state| {
             state.art = None;
+            state.air = None;
             state.bare = true;
         });
         crate::notify_changed();
@@ -178,6 +190,7 @@ struct Work {
     layer: Option<usize>,
     stage: Stage,
     art: Option<Art>,
+    air: Option<Air>,
     bare: bool,
     moment: Moment,
 }
@@ -284,6 +297,7 @@ fn next_work(shared: &Shared, clock: &mut Clock) -> Option<Work> {
         layer: state.layer,
         stage: state.stage.clone(),
         art: state.art.take(),
+        air: state.air.take(),
         bare: state.bare,
         moment: clock.moment,
     })
@@ -334,9 +348,12 @@ impl Drawing {
                 return Err("the picture is not one this GPU takes".to_owned());
             }
         }
-        let Some(laid) = self.laid.take() else {
+        let Some(mut laid) = self.laid.take() else {
             return Ok(());
         };
+        if let Some(air) = &work.air {
+            laid.air.clone_from(air);
+        }
         let shown = self.show_laid(shared, &laid, &work);
         self.laid = Some(laid);
         if !shown? {

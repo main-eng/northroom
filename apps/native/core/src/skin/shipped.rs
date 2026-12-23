@@ -271,6 +271,11 @@ mod tests {
                 "{id} reuses a folder"
             );
             assert_eq!(description.name, bundle.name);
+            assert_eq!(description.id, id, "it is known by one name everywhere");
+            assert!(
+                description.version.is_some(),
+                "{id} can be brought up to date"
+            );
             let original = SHIPPED
                 .iter()
                 .find(|b| b.name == bundle.heading_source)
@@ -322,10 +327,13 @@ mod tests {
         let source = chosen.folder.as_deref().expect("its folder");
         let entries = std::fs::read_dir(folder.path().join(FOLDER)).expect("gallery cache");
         assert_eq!(entries.count(), 1);
-        let received = super::super::install(other.path(), source).expect("copy");
+        // One that has not this theme takes in the whole of it.
+        let received = crate::skin::share::receive(other.path(), source, |_, _| Ok(()));
+        let received = received.expect("copy");
         let imported = super::super::read(&other.path().join(received)).expect("the copy");
         let bundle = find(&chosen.id).expect("the bundled data");
-        for (path, bytes) in bundle.files {
+        assert_eq!(imported.name, bundle.name);
+        for (path, bytes) in bundle.files.iter().filter(|(path, _)| *path != FILE) {
             let actual = std::fs::read(imported.inside(path).expect("inside")).expect("present");
             assert!(
                 actual == *bytes,

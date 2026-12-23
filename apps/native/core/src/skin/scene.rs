@@ -273,9 +273,139 @@ impl Scene {
     }
 }
 
+impl Moves {
+    /// What moves while the day's scene passes into the `night`'s, `share` of the way: what both
+    /// have goes from one to the other, and what one alone has is gone by the middle, before the
+    /// other's comes.
+    pub fn passing(&self, night: &Self, share: f32) -> Self {
+        let (near, far) = if share < 0.5 {
+            (self, night)
+        } else {
+            (night, self)
+        };
+        let way = Way {
+            lasts: (2.0 * share - 1.0).abs(),
+            away: share.min(1.0 - share),
+        };
+        let mut moves = near.clone();
+        moves.parallax = way.between(near.parallax, far.parallax);
+        moves.at_work = way.between(near.at_work, far.at_work);
+        moves.rain[0] = way.amount(near.rain[0], far.rain[0]);
+        moves.mist[0] = way.amount(near.mist[0], far.mist[0]);
+        if far.mist[0] > 0.0 {
+            way.colour(&mut moves.mist_colour, &far.mist_colour);
+        }
+        let floats_alike = near.drift[1] == far.drift[1];
+        let floats = if floats_alike { far.drift[0] } else { 0.0 };
+        moves.drift[0] = way.amount(near.drift[0], floats);
+        moves.sway[0] = way.between(near.sway[0], far.sway[0]);
+        for light in &mut moves.lights {
+            way.light(light, &far.lights);
+        }
+        moves
+    }
+}
+
+/// How far the nearer of two scenes is on the way to the other (`Moves::passing`).
+#[derive(Clone, Copy)]
+struct Way {
+    /// How much there is left of what the nearer alone has.
+    lasts: f32,
+    /// How far what both have is from the nearer's to the other's.
+    away: f32,
+}
+
+impl Way {
+    fn between(self, near: f32, far: f32) -> f32 {
+        near + (far - near) * self.away
+    }
+
+    fn amount(self, near: f32, far: f32) -> f32 {
+        if near > 0.0 && far > 0.0 {
+            self.between(near, far)
+        } else {
+            near * self.lasts
+        }
+    }
+
+    fn colour(self, near: &mut [f32], far: &[f32]) {
+        for (near, far) in near.iter_mut().zip(far) {
+            *near = self.between(*near, *far);
+        }
+    }
+
+    /// A light, which the other scene has too if one of its `others` is in the same place.
+    fn light(self, light: &mut ([f32; 4], [f32; 4]), others: &[([f32; 4], [f32; 4])]) {
+        let (place, colour) = light;
+        let near_by = |at: usize, other: &[f32; 4]| (other[at] - place[at]).abs() < SAME_LIGHT;
+        let same = others
+            .iter()
+            .find(|(other, _)| near_by(0, other) && near_by(1, other));
+        place[3] = self.amount(place[3], same.map_or(0.0, |(other, _)| other[3]));
+        if let Some((_, other)) = same {
+            self.colour(colour, other);
+        }
+    }
+}
+
+/// Lights of the day and of the night this near each other, as a share of the picture, are one.
+const SAME_LIGHT: f32 = 0.03;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_passes_from_day_to_night_without_a_jump() {
+        let read = |json| {
+            serde_json::from_str::<Scene>(json)
+                .expect("a scene")
+                .moves()
+        };
+        let day = read(
+            r#"{ "mist": { "amount": 0.2 }, "drift": { "kind": "petals", "amount": 0.8 },
+                 "lights": [{ "x": 0.5, "y": 0.5, "strength": 0.2 }] }"#,
+        );
+        let night = read(
+            r#"{ "mist": { "amount": 0.6 }, "drift": { "kind": "dust", "amount": 0.4 },
+                 "rain": { "amount": 1 },
+                 "lights": [{ "x": 0.51, "y": 0.5, "strength": 0.6 }, { "x": 0.1, "strength": 1 }] }"#,
+        );
+        assert_eq!(day.passing(&night, 0.0), day);
+        assert_eq!(day.passing(&night, 1.0), night);
+        let amounts = |share: f32| {
+            let moves = day.passing(&night, share);
+            let light = |at: usize| moves.lights.get(at).map_or(0.0, |(place, _)| place[3]);
+            // A kind of flake is a thing of its own.
+            let floats = |kind: f32| (moves.drift[1] == kind).then_some(moves.drift[0]);
+            [
+                moves.mist[0],
+                moves.rain[0],
+                floats(3.0).unwrap_or(0.0),
+                floats(4.0).unwrap_or(0.0),
+                light(0),
+                light(1),
+            ]
+        };
+        for step in 0..100 {
+            let (now, next) = (
+                amounts(step as f32 / 100.0),
+                amounts((step + 1) as f32 / 100.0),
+            );
+            for (now, next) in now.into_iter().zip(next) {
+                assert!((now - next).abs() < 0.03, "{step}: {now} to {next}");
+            }
+        }
+        assert_eq!(
+            amounts(0.5)[1..4],
+            [0.0; 3],
+            "one is gone before the other comes"
+        );
+        assert!(
+            (amounts(0.5)[0] - 0.4).abs() < 0.001,
+            "what both have stays"
+        );
+    }
 
     #[test]
     fn a_scene_from_anyone_is_held_to_what_draws_well() {

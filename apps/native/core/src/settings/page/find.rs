@@ -47,7 +47,7 @@ impl Index {
                 .iter()
                 .map(|tile| {
                     let mut said = words(&tile.name);
-                    said.extend(words(tile.collection));
+                    said.extend(words(&tile.collection));
                     said.extend(words(&tile.keywords));
                     said
                 })
@@ -77,7 +77,7 @@ mod tests {
 
     fn tile(name: &str, collection: &'static str, keywords: &str) -> SkinTile {
         SkinTile {
-            collection,
+            collection: collection.into(),
             id: name.to_lowercase(),
             name: name.to_owned(),
             keywords: keywords.to_owned(),
@@ -87,6 +87,7 @@ mod tests {
             needs_you: String::new(),
             terminal: Default::default(),
             picture: None,
+            coming: false,
         }
     }
 

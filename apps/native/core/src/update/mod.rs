@@ -101,7 +101,7 @@ const LOOPBACK_HOSTS: [&str; 3] = ["127.0.0.1", "localhost", "[::1]"];
 /// True for a plain `http://` loopback URL, with or without a port: the only feed override a
 /// check may use. A check's local server speaks plain HTTP; an `https://` URL is never a local
 /// check server.
-fn is_local(address: &str) -> bool {
+pub(crate) fn is_local(address: &str) -> bool {
     let Some(rest) = address.strip_prefix("http://") else {
         return false;
     };

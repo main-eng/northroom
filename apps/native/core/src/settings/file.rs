@@ -5,7 +5,7 @@
 //! ```json
 //! {
 //!   "drive": "/Users/ada/Northroom",
-//!   "appearance": { "theme": "system", "light": { … }, "dark": { … } },
+//!   "appearance": { "theme": "system", "skin": "ronin", "changes": { "ronin": { … } } },
 //!   "phone_relay": "https://relay.example.com",
 //!   "agents": [{ "name": "Aider", "command": "aider" }]
 //! }

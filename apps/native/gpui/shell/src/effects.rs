@@ -161,11 +161,11 @@ pub fn share(paths: &[PathBuf], at: Bounds<Pixels>, window: &Window) {
     }
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     kit::platform::share(paths, window, at);
-    // Linux has no share sheet; the core offers no Share there.
+    // Linux has no share sheet: the file is shown in its folder, to send from there.
     #[cfg(target_os = "linux")]
     {
         let _ = (at, window);
-        eprintln!("gpui\tLinux has no share sheet");
+        kit::platform::reveal(paths);
     }
 }
 

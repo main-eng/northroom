@@ -94,6 +94,15 @@ fn xterm(background: [u8; 3]) -> [Rgb; 16] {
     }
 }
 
+/// xterm's sixteen as `#RRGGBB`, those that suit the ground `background`.
+pub(crate) fn xterm_on(background: &str) -> Vec<String> {
+    let ground = crate::theme::hex_to_oklch(background).map_or([0; 3], oklch_to_srgb8);
+    xterm(ground)
+        .iter()
+        .map(|colour| format!("#{:02X}{:02X}{:02X}", colour.r, colour.g, colour.b))
+        .collect()
+}
+
 impl Palette {
     /// The terminal and its preview share the same palette. A program still sees the exact
     /// colours the theme names. Its text must also read over the veiled picture.

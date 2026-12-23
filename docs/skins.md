@@ -16,8 +16,18 @@ have on, the ones you have used, newest first, and the skins you made.
 
 Click a tile to keep its light and dark versions together. The arrow keys try the next tile
 on, the whole window with it. Return keeps it. Escape puts back what was on, then clears
-what you typed. Switch modes to see each version or choose **System** to follow the
-computer. The theme in use is named at the top of the page, and a tick marks its tile.
+what you typed. The theme in use is named at the top of the page, and a tick marks its tile.
+
+**Light**, **Dark**, **System** and **Daylight**, at the top right, say which version shows.
+**System** follows the computer. **Daylight** follows the sun: the light version from sunrise,
+the dark one from sunset. On a Mac an illustrated theme goes with it. Over the hour or so the
+sun is low, the painting of the day passes into that of the night under a warm light, its rain,
+mist and lamps with it. Words and panels change once, when you have typed nothing for a minute.
+
+Northroom works out the sun from the date and your computer's time zone. It asks for no location
+and sends nothing. At the edge of a wide time zone, sunset can come about an hour early or late.
+Where the sun stays up or down for days, the day is that of a place at 59.5 degrees. In the
+settings file it is `"theme": "system"` with `"followDay": true` under `appearance`.
 
 The 24 illustrated themes come in six collections. Each is one place painted twice, by day and
 by night, and each one moves.
@@ -48,9 +58,16 @@ or Newsprint for warmer paper.
 
 **Customize**, beside the theme in use, opens the settings of that theme: how much of its
 picture shows, its borders and sounds, and the colours of the mode shown. Switch between
-**Light** and **Dark** there to adjust the two modes independently. For example, you can
-choose Newsprint during the day and Graphite at night. **Themes** goes back to the grid.
-Choosing another tile sets both modes again.
+**Light** and **Dark** there to adjust the two modes independently. While a theme of colours is
+on, each mode can have one of its own: Newsprint during the day and Graphite at night.
+**Themes** goes back to the grid.
+
+What you change stays yours and stays with that theme. Another theme starts as its maker made
+it, and the first one has your changes again when you come back. A newer version of a theme keeps
+them too: a colour you picked stays, and everything you left alone is the new version's.
+**Reset** beside a setting puts the theme's own back. **Your changes** says how many there are,
+with **Reset all** beside it. In the settings file they are under `changes` in `appearance`, by
+the theme's id, and only what you changed is there.
 
 **New theme daily**, beside the theme in use, puts on a different theme each day. Choose the
 collection of the theme you have on, which the menu names, to stay within it, or **All
@@ -95,6 +112,8 @@ each: their colours, and a picture, materials or frames of their own.
 
 ```json
 {
+  "id": "5f0c6a52-6a3e-4d6b-9a57-0c1d2e3f4a5b",
+  "version": 1,
   "name": "My Castle",
   "keywords": "castle bridge lake night",
   "picture": "scenes/night.svg",
@@ -132,6 +151,11 @@ each: their colours, and a picture, materials or frames of their own.
 }
 ```
 
+- **`id`** is who the theme is, for good, whatever its name or folder is called. A person's
+  changes are kept by it, and a newer version is known by it. Use a random one, up to 64 letters,
+  digits and hyphens. A theme made by copying another needs an id of its own, or none.
+- **`version`** is a whole number. **Share** raises it by itself when the theme has changed since
+  it was last sent, so leave it alone.
 - **Colours** are `#RRGGBB`: `background`, `foreground`, `accent`, `cta` (the filled buttons,
   the accent when left out), `contrast` (0 to 100, 50 the usual ladder), and a session's four
   states, `needsYou`, `finished`, `working` and `idle`. `terminal` may list the terminal's
@@ -217,7 +241,7 @@ of at most 4 MB, drawn at the window's size so it is sharp on any screen. It cov
 centred and cropped to fill it. A painting 3840 pixels wide is sharp on every Mac's screen.
 
 For a day and night pair, set `light.picture` and `dark.picture` separately and keep the place
-the same in both, so one `depth` serves them. Put the subject right of centre: the sidebar and
+the same in both, so one `depth` serves them and **Daylight** can pass one into the other. Put the subject right of centre: the sidebar and
 the open file cover the left. Leave room at the edges for narrow windows.
 
 A GIF, and any picture on Linux and Windows, shows behind a plain veil: at the chosen strength
@@ -257,7 +281,7 @@ SVGs in `icons/` replace a glyph by its name. The names: `arrowLeft` `arrowRight
 `caretRight` `filePlus` `folderPlus` `chartLine` `creditCard` `gamepad` `squaresFour`
 `terminalWindow` `terminalPlus` `copyPlus` `clipboardPaste` `arrowUpDown` `import` `microphone`
 `microphoneOff` `arrowUp` `arrowDown` `eye` `folderOpen` `pencilSimple` `trash` `fileText`
-`fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `moon` `monitor` `play`
+`fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `sunset` `moon` `monitor` `play`
 `playFill` `pause` `dotsSixVertical` `copy` `fileZip` `arrowSquareOut` `export` `textT`
 `textHOne` `textHTwo` `textHThree` `listBullets` `listNumbers` `checkSquare` `quotes` `code`
 `minus` `table` `circleNotch` `magnifyingGlass` `arrowCircleUp`, and the media player's:
@@ -290,11 +314,33 @@ Settings ▸ Appearance ▸ Sounds. Only a Mac plays them yet.
 
 ## Sharing
 
-On a Mac, Control-click an illustrated or personal skin in **Settings ▸ Appearance** to
-open the share sheet. Finder, AirDrop and Mail treat the folder as one file. A built-in
-illustration can be shared before you select it. Its pictures, fonts, licence and sounds
-travel with it. When the recipient double-clicks the file, Northroom makes its own copy
-and applies it. Colour presets have no folder to send.
+Choose **Share** beside the theme in use, or Control-click any tile. Northroom makes one file,
+`<name>.nrtheme`, and opens the system's share sheet: send it by AirDrop, Messages, Mail, Slack,
+Teams or a shared folder. On Linux and Windows it shows the file in its folder. Only the people
+you send it to have it. Nothing goes to Northroom, and there is no account and no public page.
+
+- The file holds the theme as you see it, with your changes in it: pictures, faces and their
+  licence, sounds and colours. Your settings and other files stay out. The place a photo was
+  taken is blanked in the copy that goes.
+- Colour themes can be shared too, and a different one for each mode goes as one theme.
+- A theme of someone else's, or one of Northroom's, that you changed goes out as a theme of your
+  own: "Ronin Remix".
+
+Whoever gets the file double-clicks it on a Mac. Or, on any system, they put it in their
+Northroom folder, open it there and choose **Use theme**. The theme is added under **Yours** and
+put on. Nothing in it runs.
+
+**Updating it.** Change your theme and send it again. For whoever has it, opening the new file
+updates the one they have and keeps their own changes to it. In **Customize**, **Version** then
+has the way back to the one before. A file older than what they have changes nothing.
+
+**Themes online.** Northroom can also show themes from a library of its own, once that opens.
+A tile with an arrow is not on this computer yet: choose it and it is downloaded and put on. Then
+it is under **Yours** and is brought up to date by itself, with your changes kept. After **Go
+back**, that version stays until there is a newer one.
+
+A theme's folder still opens too: `<name>.nrskin`, as earlier versions sent it. The file is a
+zip of that folder.
 
 ## What is refused
 

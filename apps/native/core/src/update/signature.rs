@@ -7,6 +7,8 @@
 //! The signed trusted comment carries `version:<version>`, which must equal the version the
 //! channel file offers, itself newer than the running app. A feed serving an older signed
 //! AppImage under a newer version is refused, so control of the feed cannot downgrade the app.
+//!
+//! The theme library's list is signed the same way, with a key of its own (`check_text`).
 
 use minisign_verify::{Error, PublicKey, Signature};
 use std::io::Read;
@@ -58,12 +60,7 @@ pub fn check_file(
     let key = key_of(key).ok_or(Refusal::NoKey)?;
     let signature =
         signature.ok_or_else(|| Refusal::Unreadable("the update names no signature".into()))?;
-    let text = decoded_base64(signature.trim())
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .ok_or_else(|| Refusal::Unreadable("the update's signature is not base64 text".into()))?;
-    let signature = Signature::decode(&text).map_err(|error| {
-        Refusal::Unreadable(format!("the update's signature cannot be read: {error}"))
-    })?;
+    let signature = signature_of(signature)?;
     let mut verifier = key.verify_stream(&signature).map_err(failed)?;
     let mut opened =
         std::fs::File::open(file).map_err(|error| Refusal::Unreadable(error.to_string()))?;
@@ -86,6 +83,23 @@ pub fn check_file(
         )));
     }
     Ok(())
+}
+
+/// Checks `signed`, text already in memory, against `signature` (base64 `.minisig`) and `key`:
+/// the list of the theme library (`skin::library`), which has a key of its own.
+pub fn check_text(signed: &[u8], signature: &str, key: &str) -> Result<(), Refusal> {
+    let key = key_of(key).ok_or(Refusal::NoKey)?;
+    key.verify(signed, &signature_of(signature)?, false)
+        .map_err(failed)
+}
+
+fn signature_of(encoded: &str) -> Result<Signature, Refusal> {
+    let text = decoded_base64(encoded.trim())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| Refusal::Unreadable("the update's signature is not base64 text".into()))?;
+    Signature::decode(&text).map_err(|error| {
+        Refusal::Unreadable(format!("the update's signature cannot be read: {error}"))
+    })
 }
 
 fn failed(error: Error) -> Refusal {

@@ -109,6 +109,9 @@ impl Workspace {
         workspace
             .subscriptions
             .push(cx.observe_window_activation(window, Self::activation_changed));
+        workspace
+            .subscriptions
+            .push(cx.observe_keystrokes(|_, _, _, _| northroom_core::app_ffi::person_typed()));
         workspace.sync(window, cx);
         workspace
     }

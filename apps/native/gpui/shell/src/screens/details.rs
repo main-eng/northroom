@@ -2,7 +2,8 @@
 //! what shows and where (`nr_details_load`, `details_layout`). A picture, video or sound shows
 //! alone, as large as the pane allows, beside the sidebar or filling the tab (on black,
 //! `NrWindowLayout::details_fills`). Any other file shows its system thumbnail or kind glyph
-//! above its name, kind and size.
+//! above its name, kind and size. A theme's file has a button under them that puts it on: a
+//! press on its row shows the file, as a press on any row does, and changes nothing.
 //!
 //! Video and sound play in the core's preview. Its player (`preview`) sits where the layout puts
 //! the media (`Layout::media`), laid out again at the video's own size once it opens.
@@ -12,15 +13,16 @@ use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Render, Styled, Window, canvas, div, point,
+    IntoElement, ParentElement, Pixels, Render, Styled, Window, canvas, point, px, size,
 };
-use kit::controls::placed;
-use kit::controls::{Drawn, Frame};
+use kit::controls::button::{Button, Look, Pressed, Words};
+use kit::controls::{Drawn, Frame, at_window_frames, placed};
 use kit::core::{text, zeroed};
 use kit::icons::{self, Glyph};
 use kit::lists::thumbs;
 use kit::nr::*;
 use kit::theme::{Token, color};
+use northroom_core::app_ffi::{theme_at, use_theme};
 use northroom_core::preview::details::{Layout, Media};
 
 pub struct Details {
@@ -39,6 +41,8 @@ pub struct Details {
     fills: bool,
     /// The playing video or sound, at the media's place.
     player: Option<Entity<Player>>,
+    /// Puts the theme in the file on, for a theme's file.
+    theme: Option<Entity<Button>>,
 }
 
 impl Details {
@@ -54,6 +58,7 @@ impl Details {
             picture_pixels: 0,
             fills: false,
             player: None,
+            theme: None,
         }
     }
 
@@ -155,6 +160,50 @@ impl Details {
     }
 }
 
+/// Between the words under the file and the button that puts a theme on.
+const BUTTON_GAP: f32 = 16.0;
+
+impl Details {
+    /// The button that puts the theme in the file at `path` on, when it is one.
+    fn offer_theme(&mut self, path: String, cx: &mut Context<Self>) {
+        self.theme = theme_at(&path).map(|title| {
+            let title = title.to_owned();
+            let words = Words::Title {
+                title,
+                icon: None,
+                inset: 10.0,
+            };
+            let button = cx.new(|_| Button::new(Look::Primary, words));
+            cx.subscribe(&button, move |_, _, _: &Pressed, _| use_theme(&path))
+                .detach();
+            button
+        });
+    }
+
+    /// Places the button in the middle, under the last of the words.
+    fn place_theme(&self, laid: Option<&Layout>, cx: &mut Context<Self>) {
+        let Some((button, line)) = self
+            .theme
+            .as_ref()
+            .zip(laid.and_then(|laid| laid.words.last()))
+        else {
+            return;
+        };
+        let under = line.frame.at(self.frame.origin).bottom() + px(BUTTON_GAP);
+        let middle = self.frame.center().x;
+        button.update(cx, |button, cx| {
+            let (width, height) = button.size();
+            let frame = Bounds::new(
+                point(middle - px(width / 2.0), under),
+                size(px(width), px(height)),
+            );
+            if button.frame != frame {
+                button.place(frame, cx);
+            }
+        });
+    }
+}
+
 impl EventEmitter<Ask> for Details {}
 
 impl Screen for Details {
@@ -176,6 +225,9 @@ impl Screen for Details {
         }
         if id != self.id || rewritten {
             self.open_player(&loaded, id != self.id, window, cx);
+        }
+        if id != self.id || rewritten {
+            self.offer_theme(text(&loaded.path), cx);
         }
         self.written = written;
         self.id = id;
@@ -209,21 +261,19 @@ impl Screen for Details {
 impl Render for Details {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let details = cx.entity();
-        let media = self
-            .laid(self.picture().as_ref(), cx)
+        let laid = self.laid(self.picture().as_ref(), cx);
+        self.place_theme(laid.as_ref(), cx);
+        let media = laid
             .and_then(|laid| laid.media)
             .map(|media| media.at(self.frame.origin));
         if let (Some(player), Some(media)) = (&self.player, media) {
             player.update(cx, |player, cx| player.place(media, cx));
         }
-        // The player draws in window points.
-        let player = self.player.clone().map(|player| {
-            div()
-                .absolute()
-                .left(-self.frame.origin.x)
-                .top(-self.frame.origin.y)
-                .child(player)
-        });
+        // The player and the button draw in window points.
+        let player = self.player.clone();
+        let player = player.map(|player| at_window_frames(self.frame).child(player));
+        let theme = self.theme.clone();
+        let theme = theme.map(|button| at_window_frames(self.frame).child(button));
         placed("details", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .child(
@@ -236,5 +286,6 @@ impl Render for Details {
                 .size_full(),
             )
             .children(player)
+            .children(theme)
     }
 }

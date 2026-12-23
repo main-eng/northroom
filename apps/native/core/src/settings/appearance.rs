@@ -1,8 +1,9 @@
-//! Appearance settings: whether the light or dark theme applies, and each theme's colours and
-//! contrast, edited independently. Saved in the settings file and fed to the theme kernel.
+//! Appearance settings: whether the light or dark theme applies, the theme in use, and what the
+//! person changed of it, mode by mode (`changes`). Saved in the settings file and fed to the
+//! theme kernel.
 
 use crate::settings::page::{Control, Page, Row, Section, SkinPicture, SkinTile};
-use crate::skin::{self, picture::Palette, Skin};
+use crate::skin::{self, daylight::Light, picture::Palette, Skin};
 use crate::strings::{self, key, Key};
 use crate::theme::{
     hex_to_oklch, oklch_to_srgb8, Appearance, Backdrop, Mode, Oklch, Status, TerminalColors,
@@ -16,15 +17,19 @@ use std::path::{Path, PathBuf};
 pub enum Choice {
     Light,
     Dark,
+    /// Also what a name this version does not know reads as, one a later version wrote, so the
+    /// rest of the appearance is still read.
+    #[serde(other)]
     System,
 }
 
-/// Id stored for a preset or accent that was hand-edited away from every named one.
+/// The choice an accent of no name shows as, and what files up to 1.16 called a mode whose
+/// colours the person had changed.
 pub const CUSTOM: &str = "custom";
+/// Northroom's own look: the theme in use until one is chosen.
+pub const NORTHROOM: &str = "northroom";
 /// Id of the accent that uses the theme's text colour.
 pub const NEUTRAL: &str = "neutral";
-/// Id of the state colours the theme gives (`theme::Status`); the other choice is `CUSTOM`.
-pub const STATUS_THEME: &str = "theme";
 
 /// Accents in dropdown order: id, name key and colour. `neutral` has no fixed colour; it uses
 /// the theme's text colour.
@@ -40,7 +45,11 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
     ("pink", key::APPEARANCE_ACCENT_PINK, Some("#D64B97")),
 ];
 
+pub mod changes;
+mod online;
 mod presets;
+pub mod sharing;
+use changes::{ByTheme, Changes, Copied, Field, Given};
 pub use presets::PRESETS;
 pub mod rotation;
 pub use rotation::Rotate;
@@ -84,10 +93,10 @@ pub fn accent_for_color(color: &str, foreground: &str) -> &'static str {
         .map_or(CUSTOM, |(id, _, _)| id)
 }
 
-/// One mode's theme settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// One mode's look: the colours the theme in use gives it, with the person's changes.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ThemeChoice {
+    /// The theme it is of.
     pub preset: String,
     pub accent_preset: String,
     pub accent_color: String,
@@ -96,18 +105,13 @@ pub struct ThemeChoice {
     pub foreground: String,
     pub contrast: f64,
     /// A session's four state colours, each `#RRGGBB` or empty for the theme's own
-    /// (`theme::Status`). Empty ones are left out of the file.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// (`theme::Status`).
     pub needs_you: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub finished: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub working: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub idle: String,
     /// The terminal's sixteen named colours: none for xterm's, `["theme"]` to derive them from
     /// the theme's own, or sixteen `#RRGGBB` in the ANSI order (`terminal_colors`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub terminal: Vec<String>,
 }
 
@@ -127,7 +131,7 @@ impl ThemeChoice {
             idle: String::new(),
             terminal: Vec::new(),
         };
-        theme.apply_preset("northroom", mode);
+        theme.apply_preset(NORTHROOM, mode);
         theme
     }
 
@@ -158,53 +162,24 @@ impl ThemeChoice {
         true
     }
 
-    /// Marks the theme custom after a manual edit.
-    fn mark_custom(&mut self) {
-        self.preset = CUSTOM.to_owned();
-    }
-
-    /// Picks a named accent and marks the theme custom.
-    pub fn set_accent(&mut self, accent: &str) -> bool {
-        let Some(color) = accent_color(accent, &self.foreground) else {
-            return false;
+    /// Whether `other` looks the same, however its colours are spelled.
+    fn same(&self, other: &Self) -> bool {
+        let colours = |look: &Self| {
+            [
+                &look.accent_color,
+                &look.cta_color,
+                &look.background,
+                &look.foreground,
+                &look.needs_you,
+                &look.finished,
+                &look.working,
+                &look.idle,
+            ]
+            .map(|colour| colour.to_lowercase())
         };
-        self.accent_color = color;
-        self.accent_preset = accent.to_owned();
-        self.mark_custom();
-        true
-    }
-
-    pub fn set_accent_color(&mut self, color: &str) {
-        self.accent_preset = accent_for_color(color, &self.foreground).to_owned();
-        self.accent_color = color.to_owned();
-        self.mark_custom();
-    }
-
-    pub fn set_cta_color(&mut self, color: &str) {
-        self.cta_color = color.to_owned();
-        self.mark_custom();
-    }
-
-    pub fn set_background(&mut self, color: &str) {
-        self.background = color.to_owned();
-        self.mark_custom();
-    }
-
-    /// A monochrome accent or call to action follows the text colour.
-    pub fn set_foreground(&mut self, color: &str) {
-        if accent_for_color(&self.accent_color, &self.foreground) == NEUTRAL {
-            self.accent_color = color.to_owned();
-        }
-        if self.cta_color.eq_ignore_ascii_case(&self.foreground) {
-            self.cta_color = color.to_owned();
-        }
-        self.foreground = color.to_owned();
-        self.mark_custom();
-    }
-
-    pub fn set_contrast(&mut self, contrast: f64) {
-        self.contrast = contrast.clamp(0.0, 100.0).round();
-        self.mark_custom();
+        colours(self) == colours(other)
+            && self.contrast == other.contrast
+            && self.terminal == other.terminal
     }
 
     /// The input the theme kernel derives every colour from.
@@ -236,24 +211,6 @@ impl ThemeChoice {
         self.finished = status.finished.clone();
         self.working = status.working.clone();
         self.idle = status.idle.clone();
-    }
-
-    /// Whether any state colour is the person's own rather than the theme's.
-    pub fn status_is_custom(&self) -> bool {
-        self.status() != Status::default()
-    }
-
-    /// `custom` writes down the state colours the theme gives now, so choosing it changes
-    /// nothing until a colour is picked; `theme` hands them back to the theme.
-    fn choose_status(&mut self, choice: &str, mode: Mode) -> bool {
-        let status = match choice {
-            STATUS_THEME => Status::default(),
-            CUSTOM => self.derived_status(mode),
-            _ => return false,
-        };
-        self.set_status(&status);
-        self.mark_custom();
-        true
     }
 
     /// Takes `chosen`'s colours for `mode`: each the skin names, else its picture's (`palette`),
@@ -339,21 +296,64 @@ const BORDERS: [(Border, &str, Key); 4] = [
     (Border::Off, "off", key::APPEARANCE_SOUNDS_OFF),
 ];
 
+/// The colour theme each mode is in, by id, where the two differ.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pair {
+    pub light: String,
+    pub dark: String,
+}
+
+impl Pair {
+    fn of(&self, mode: Mode) -> &str {
+        match mode {
+            Mode::Light => &self.light,
+            Mode::Dark => &self.dark,
+        }
+    }
+}
+
+/// The light a theme that follows the day is under.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sky {
+    light: Light,
+    /// Whether the dark theme is on. It goes on and off as the sun sets and rises, but not under
+    /// the person's hands (`Settings::look_up`).
+    dark: bool,
+}
+
+const MODES: [Mode; 2] = [Mode::Light, Mode::Dark];
+
 /// The settings file's `appearance` section. Missing fields take their defaults, so a person
 /// or agent only writes what they change.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Choice,
+    /// Whether, with the theme left to the system, the sun has it instead: light by day and dark
+    /// by night. A key of its own, so a version that does not know it still reads the rest.
+    #[serde(rename = "followDay", skip_serializing_if = "is_off")]
+    pub follow_day: bool,
+    /// What the sky gives a theme that follows the day, once it was looked at (`look_up`).
+    #[serde(skip)]
+    sky: Option<Sky>,
+    /// The look of each mode, worked out from the theme in use and the person's changes to it
+    /// (`wear`). Neither is kept in the file.
+    #[serde(skip)]
     pub light: ThemeChoice,
+    #[serde(skip)]
     pub dark: ThemeChoice,
-    /// The skin in use (`skin::Skin::id`); empty before one is chosen.
+    #[serde(skip)]
+    given: [Given; 2],
+    /// The skin in use (`skin::Skin::id`); empty before one is chosen, and while each mode has a
+    /// colour theme of its own (`pair`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub skin: String,
-    /// How much of the skin's picture shows, 0 to 100, once the person has moved it; until
-    /// then the skin's own (`Skin::strength`).
+    /// The colour theme of each mode, when the person gave them different ones.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub picture: Option<f64>,
+    pub pair: Option<Pair>,
+    /// What the person changed, theme by theme (`changes`).
+    #[serde(skip_serializing_if = "ByTheme::is_empty")]
+    pub changes: ByTheme,
     /// Which tiles take turns as the theme, a new one each day (`rotation`).
     #[serde(skip_serializing_if = "Rotate::is_off")]
     pub rotate: Rotate,
@@ -372,9 +372,9 @@ pub struct Settings {
     /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
     pub motion: bool,
-    /// The skin was chosen before its picture was read, so its colours follow the reading.
-    #[serde(skip)]
-    awaiting_picture: bool,
+    /// What a later version wrote, kept as it is.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
     /// Whether the theme shown is the dark one, for the tiles' colours.
     #[serde(skip)]
     pub showing_dark: bool,
@@ -394,29 +394,37 @@ pub struct Settings {
     /// What was on before the person began trying themes on (`themes::TRY_ACTION`).
     #[serde(skip)]
     tried_from: Option<Box<themes::Worn>>,
+    /// The theme of the library's the person picked, until it is here (`online`).
+    #[serde(skip)]
+    coming: Option<online::Coming>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: Choice::System,
+            follow_day: false,
+            sky: None,
             light: ThemeChoice::shipped(Mode::Light),
             dark: ThemeChoice::shipped(Mode::Dark),
+            given: MODES.map(Given::shipped),
             skin: String::new(),
-            picture: None,
+            pair: None,
+            changes: ByTheme::new(),
             rotate: Rotate::Off,
             rotated: None,
             sounds: true,
             border: Border::Theme,
             edge_light: false,
             motion: true,
-            awaiting_picture: false,
+            other: serde_json::Map::new(),
             showing_dark: false,
             path: None,
             check_choice: None,
             used: Vec::new(),
             customizing: false,
             tried_from: None,
+            coming: None,
         }
     }
 }
@@ -434,40 +442,141 @@ impl Settings {
     /// Like `open`, but fails if `file` is not a valid settings file at all (say, a bad hand
     /// edit), so the caller can keep its current choices.
     pub fn read(file: &Path) -> Result<Self, String> {
-        let kept = crate::settings::file::read(file)?
-            .remove(crate::settings::file::APPEARANCE)
-            .and_then(|kept| serde_json::from_value::<Self>(kept).ok());
+        let mut kept = crate::settings::file::read(file)?.remove(crate::settings::file::APPEARANCE);
+        let copied = kept.as_mut().map(Copy::taken_from).unwrap_or_default();
         let mut settings = Self {
             path: Some(file.to_path_buf()),
-            ..kept.unwrap_or_default()
+            ..kept
+                .and_then(|kept| serde_json::from_value::<Self>(kept).ok())
+                .unwrap_or_default()
         };
-        settings.settle_skin();
+        settings.take_copy(copied);
+        settings.wear();
         Ok(settings)
     }
 
-    /// Puts on a skin the file names but that is not yet on, as when the person or their agent
-    /// writes its id into the file: each theme takes its colours unless the person made that
-    /// theme's colours their own. A skin with a picture takes the picture's colours again once
-    /// it is read.
-    fn settle_skin(&mut self) {
-        if self.skin.is_empty() {
-            return;
+    /// Takes a file from 1.16 or before, which kept a copy of the theme's colours for each mode:
+    /// what the person had changed becomes a change to the theme, once `wear` lets go of what is
+    /// the theme's own.
+    fn take_copy(&mut self, copied: Copy) {
+        if self.skin.is_empty() && self.pair.is_none() {
+            self.take_themes_of(&copied);
         }
-        let id = self.skin.clone();
-        let unsettled = |theme: &ThemeChoice| theme.preset != id && theme.preset != CUSTOM;
-        if skin::is_shipped(&id) {
-            for mode in [Mode::Light, Mode::Dark] {
-                if unsettled(self.theme_of(mode)) {
-                    self.theme_mut(mode).apply_preset(&id, mode);
-                }
+        let known = skin::is_named_by_the_app;
+        let gone =
+            !self.skin.is_empty() && !skin::is_shipped(&self.skin) && self.folder_skin().is_none();
+        for (mode, copied) in MODES.into_iter().zip(copied.modes) {
+            let Some(copied) = copied else { continue };
+            let base = self.base(mode).to_owned();
+            // A mode in the theme's own colours changed nothing. The colours of a theme that is
+            // no longer here are the last there is of it, so they stay.
+            if known(&copied.preset) || (copied.preset == base && !gone) {
+                continue;
             }
+            let key = self.key(&base);
+            *self.changes.entry(key).or_default().of_mut(mode) = copied.changes();
+        }
+        if let Some(picture) = copied.picture.filter(|_| !self.skin.is_empty()) {
+            let key = self.key(&self.skin);
+            self.changes.entry(key).or_default().picture = Some(picture);
+        }
+    }
+
+    /// The colour theme each mode of a file from 1.16 or before was in, where it named no skin.
+    fn take_themes_of(&mut self, copied: &Copy) {
+        if copied.modes.iter().all(Option::is_none) {
             return;
         }
-        let Some(chosen) = self.folder_skin() else {
-            return;
+        let [light, dark] = [&copied.modes[0], &copied.modes[1]].map(|mode| {
+            let preset = mode.as_ref().map_or("", |copied| copied.preset.as_str());
+            let known = skin::is_named_by_the_app(preset);
+            if known { preset } else { NORTHROOM }.to_owned()
+        });
+        if light == dark {
+            self.skin = light;
+        } else {
+            self.pair = Some(Pair { light, dark });
+        }
+    }
+
+    /// The theme `mode` is in, by id.
+    fn base(&self, mode: Mode) -> &str {
+        match &self.pair {
+            _ if !self.skin.is_empty() => &self.skin,
+            Some(pair) => pair.of(mode),
+            None => NORTHROOM,
+        }
+    }
+
+    /// The name the changes to the theme `id` are kept by.
+    fn key(&self, id: &str) -> String {
+        self.folder_skin_of(id)
+            .map_or_else(|| id.to_owned(), |skin| skin.key().to_owned())
+    }
+
+    /// Reads what the theme in use gives each mode and lays the person's changes over it: as the
+    /// file is read, a theme is put on or brought up to date, and a picture that gives its theme
+    /// its colours has been read.
+    fn wear(&mut self) {
+        self.given = MODES.map(|mode| self.give(self.base(mode), mode));
+        self.dress();
+    }
+
+    /// What the theme `id` gives `mode`.
+    fn give(&self, id: &str, mode: Mode) -> Given {
+        let mut given = Given::shipped(mode);
+        if given.look.apply_preset(id, mode) {
+            id.clone_into(&mut given.key);
+            return given;
+        }
+        let Some(chosen) = self.folder_skin_of(id) else {
+            // Its folder is gone: Northroom's own colours, under what the person changed.
+            id.clone_into(&mut given.key);
+            id.clone_into(&mut given.look.preset);
+            return given;
         };
-        self.apply_skin(&chosen, unsettled);
-        self.awaiting_picture = chosen.has_picture();
+        let picture = chosen.picture(mode);
+        let reading = picture.as_deref().and_then(skin::reading);
+        let palette = reading.as_ref().map(|reading| reading.palette(mode));
+        given.look.apply_skin(&chosen, mode, palette);
+        given.settled = picture.is_none() || reading.is_some() || chosen.names_its_colours(mode);
+        chosen.key().clone_into(&mut given.key);
+        given
+    }
+
+    /// Lays the person's changes over what the theme gives.
+    fn dress(&mut self) {
+        for (mode, given) in MODES.into_iter().zip(self.given.clone()) {
+            *self.theme_mut(mode) = given.changed_by(&mut self.changes, mode);
+        }
+    }
+
+    fn given(&self, mode: Mode) -> &Given {
+        &self.given[usize::from(mode == Mode::Dark)]
+    }
+
+    /// The person's changes to the theme `mode` is in.
+    fn changes_of(&self, mode: Mode) -> Option<&Changes> {
+        self.changes.get(&self.given(mode).key)
+    }
+
+    /// How much of the skin's picture shows, 0 to 100, once the person has moved it.
+    pub fn picture(&self) -> Option<f64> {
+        let shown = self.changes_of(Mode::Light)?.picture?;
+        (!self.skin.is_empty() && shown.is_finite()).then(|| shown.clamp(0.0, 100.0))
+    }
+
+    /// How many things the person changed of what is in use, both modes together.
+    pub fn changed(&self) -> usize {
+        let [light, dark] = &self.given;
+        let count = |key: &String| self.changes.get(key).map_or(0, Changes::count);
+        if light.key == dark.key {
+            return count(&light.key);
+        }
+        MODES
+            .into_iter()
+            .filter_map(|mode| self.changes_of(mode).map(|mine| mine.count_of(mode)))
+            .sum()
     }
 
     /// Shows a check's theme (`dark` or light) as selected; `None` shows the saved one.
@@ -483,7 +592,37 @@ impl Settings {
     /// Sets the theme and drops any check override.
     pub fn choose(&mut self, choice: Choice) {
         self.theme = choice;
+        self.follow_day = false;
+        self.sky = None;
         self.check_choice = None;
+    }
+
+    /// Whether the sun has the theme.
+    pub fn follows_the_day(&self) -> bool {
+        self.follow_day && self.theme == Choice::System
+    }
+
+    /// Takes the sky as it is now, for a theme that follows the day. Its pictures go with the
+    /// `light` at once; what everything is written in turns light or dark only when it `may_turn`,
+    /// so it never does while the person types, or when the sky was not looked at before. Whether
+    /// anything looks different for it.
+    pub fn look_up(&mut self, light: Light, may_turn: bool) -> bool {
+        if !self.follows_the_day() {
+            return self.sky.take().is_some();
+        }
+        let dark = match self.sky {
+            Some(sky) if !may_turn => sky.dark,
+            _ => light.is_dark(),
+        };
+        let now = Some(Sky { light, dark });
+        std::mem::replace(&mut self.sky, now) != now
+    }
+
+    /// The light the theme's pictures are under, when it follows the day.
+    pub fn sky(&self) -> Option<Light> {
+        self.sky
+            .filter(|_| self.follows_the_day())
+            .map(|sky| sky.light)
     }
 
     pub fn theme_mut(&mut self, mode: Mode) -> &mut ThemeChoice {
@@ -504,6 +643,9 @@ impl Settings {
 
     /// The active mode, given the system's appearance.
     pub fn mode(&self, system_is_dark: bool) -> Mode {
+        if let Some(sky) = self.sky.filter(|_| self.follows_the_day()) {
+            return if sky.dark { Mode::Dark } else { Mode::Light };
+        }
         match self.theme {
             Choice::Light => Mode::Light,
             Choice::Dark => Mode::Dark,
@@ -551,51 +693,31 @@ impl Settings {
     /// Puts the skin `id` on: its colours for both themes, its picture behind the window.
     /// Whether it is one.
     pub fn choose_skin(&mut self, id: &str) -> bool {
-        if skin::is_shipped(id) {
-            self.light.apply_preset(id, Mode::Light);
-            self.dark.apply_preset(id, Mode::Dark);
-        } else {
-            let Some(chosen) = self.folder_skin_of(id) else {
-                return false;
-            };
-            self.awaiting_picture = self.apply_skin(&chosen, |_| true);
+        if !skin::is_shipped(id) && self.folder_skin_of(id).is_none() {
+            return false;
         }
-        self.skin = id.to_owned();
-        self.picture = None;
+        id.clone_into(&mut self.skin);
+        self.pair = None;
+        self.coming = None;
+        self.wear();
         true
     }
 
-    /// Gives `chosen`'s colours to each theme `takes` says. Whether its picture is still to be
-    /// read, so its colours may change once it is.
-    fn apply_skin(&mut self, chosen: &Skin, takes: impl Fn(&ThemeChoice) -> bool) -> bool {
-        let mut awaiting = false;
-        for mode in [Mode::Light, Mode::Dark] {
-            let picture = chosen.picture(mode);
-            let reading = picture.as_deref().and_then(skin::reading);
-            awaiting |= picture.is_some() && reading.is_none();
-            if takes(self.theme_of(mode)) {
-                let palette = reading.as_ref().map(|reading| reading.palette(mode));
-                self.theme_mut(mode).apply_skin(chosen, mode, palette);
-            }
-        }
-        awaiting
-    }
-
-    /// The picture at `path` has been read: the skin waiting for it takes its colours. Whether
-    /// the choices changed.
+    /// The picture at `path` has been read: a skin that was waiting for it takes its colours.
+    /// Whether the choices changed.
     pub fn picture_read(&mut self, path: &std::path::Path) -> bool {
-        let Some(chosen) = self.folder_skin().filter(|_| self.awaiting_picture) else {
-            return false;
-        };
-        let named = [Mode::Light, Mode::Dark]
-            .into_iter()
-            .any(|mode| chosen.picture(mode).as_deref() == Some(path));
-        if !named {
+        if self.given.iter().all(|given| given.settled) {
             return false;
         }
-        // A theme whose colours the person made their own keeps them.
-        self.awaiting_picture = self.apply_skin(&chosen, |theme| theme.preset == chosen.id);
-        true
+        let named = self.folder_skin().is_some_and(|chosen| {
+            MODES
+                .into_iter()
+                .any(|mode| chosen.picture(mode).as_deref() == Some(path))
+        });
+        if named {
+            self.wear();
+        }
+        named
     }
 
     /// Where the words on each of the skin's materials read worst in `mode`, for each one that
@@ -615,16 +737,20 @@ impl Settings {
     /// The picture behind the window and how much of it shows, once it has been read.
     pub fn backdrop(&self, mode: Mode) -> Option<Backdrop> {
         let chosen = self.folder_skin()?;
-        let picture = chosen.picture(mode)?;
+        let scene = chosen.shown_scene(mode, self.sky());
+        let picture = scene.painted.picture?;
         let reading = skin::reading(&picture)?;
         let glass = skin::is_scene(&picture);
+        // Two pictures at once are measured as they show, one through the other.
+        let night = scene.painted.night.as_deref().and_then(skin::reading);
+        let worst = match night {
+            Some(night) => reading.passing(&night, scene.light, mode, glass),
+            None if glass => reading.frosted(mode),
+            None => reading.worst(mode),
+        };
         Some(Backdrop {
-            worst: if glass {
-                reading.frosted(mode)
-            } else {
-                reading.worst(mode)
-            },
-            strength: self.picture.unwrap_or_else(|| chosen.strength()),
+            worst,
+            strength: self.picture().unwrap_or_else(|| chosen.strength()),
             glass,
         })
     }
@@ -645,6 +771,11 @@ pub const SOUNDS_ACTION: &str = "appearance.sounds";
 const BORDER_ACTION: &str = "appearance.border";
 const LIGHT_ACTION: &str = "appearance.edgeLight";
 const MOTION_ACTION: &str = "appearance.playGif";
+/// Takes back something the person changed of the theme in use (`Settings::reset`):
+/// `<mode>.<field>`, `RESET_PICTURE` or `RESET_ALL`.
+pub const RESET_ACTION: &str = "appearance.reset";
+const RESET_PICTURE: &str = "picture";
+const RESET_ALL: &str = "all";
 const SWITCH_ON: &str = "on";
 const SWITCH_OFF: &str = "off";
 
@@ -686,11 +817,12 @@ impl Border {
 /// The preset and accent dropdowns are narrower than the page default (`SELECT_WIDTH`).
 const PRESET_SELECT_WIDTH: f64 = 160.0;
 const ACCENT_SELECT_WIDTH: f64 = 144.0;
-/// Options of the theme control, in order.
-const CHOICES: [(Choice, Key); 3] = [
-    (Choice::Light, key::ACCOUNT_THEME_LIGHT),
-    (Choice::Dark, key::ACCOUNT_THEME_DARK),
-    (Choice::System, key::ACCOUNT_THEME_SYSTEM),
+/// Options of the theme control, in order: the choice, and whether the sun has it.
+const CHOICES: [(Choice, bool, Key); 4] = [
+    (Choice::Light, false, key::ACCOUNT_THEME_LIGHT),
+    (Choice::Dark, false, key::ACCOUNT_THEME_DARK),
+    (Choice::System, false, key::ACCOUNT_THEME_SYSTEM),
+    (Choice::System, true, key::ACCOUNT_THEME_DAYLIGHT),
 ];
 
 /// A personal skin can borrow any illustrated theme's style. Keep the same collection
@@ -715,7 +847,7 @@ pub(crate) fn group_styles(menu: &mut crate::menus::Menu, language: &str) {
 }
 
 /// Whether `value` is a valid theme colour: `#` and six hex digits.
-fn well_formed(value: &str) -> bool {
+pub(crate) fn well_formed(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].chars().all(|c| c.is_ascii_hexdigit())
 }
 
@@ -737,14 +869,21 @@ impl Settings {
         let say = |key: Key| strings::text(language, key);
         let mut theme = Section::new("");
         if let Some(chosen) = selected.filter(|chosen| chosen.has_picture()) {
-            theme.rows.push(
-                Row::new(say(key::APPEARANCE_PICTURE)).with(Control::Slider {
-                    action: PICTURE_ACTION.to_owned(),
-                    value: self.picture.unwrap_or_else(|| chosen.strength()),
-                }),
-            );
+            let mut row = Row::new(say(key::APPEARANCE_PICTURE));
+            if self.picture().is_some() {
+                row = row.with(reset(
+                    RESET_PICTURE.to_owned(),
+                    key::APPEARANCE_RESET,
+                    language,
+                ));
+            }
+            theme.rows.push(row.with(Control::Slider {
+                action: PICTURE_ACTION.to_owned(),
+                value: self.picture().unwrap_or_else(|| chosen.strength()),
+            }));
         }
         if let Some(chosen) = selected.filter(|chosen| !skin::shipped::is_shipped(&chosen.id)) {
+            theme.rows.extend(self.version_row(chosen, language));
             theme.rows.push(
                 Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(chosen, language)),
             );
@@ -772,101 +911,113 @@ impl Settings {
         theme
     }
 
-    /// One mode's section: its preset's dropdown at the heading, then the accent (a named
-    /// one, with the colour each stands for, beside the colour itself), the call to action,
-    /// the background, the text and the contrast. A theme that is none of the named presets
-    /// or accents shows the custom choice, listed last.
-    fn mode_section(
-        &self,
-        selected: Option<&Skin>,
-        mode: Mode,
-        label: &str,
-        language: &str,
-    ) -> Section {
+    /// One mode's section: the accent (a named one, with the colour each stands for, beside the
+    /// colour itself), the call to action, the background, the text, the contrast and a
+    /// session's four states. What the person changed has Reset beside it. While colours alone
+    /// are in use, the heading has the mode's own colour theme, so day and night can differ.
+    fn mode_section(&self, mode: Mode, label: &str, language: &str) -> Section {
         let say = |key: Key| strings::text(language, key);
         let theme = self.theme_of(mode);
-        let action = |field: &str| {
-            format!(
-                "appearance.{}.{field}",
-                if mode == Mode::Light { "light" } else { "dark" }
-            )
+        let mine = self.changes_of(mode).map(|changes| changes.of(mode));
+        let side = if mode == Mode::Light { "light" } else { "dark" };
+        let action = |field: &str| format!("appearance.{side}.{field}");
+        let row = |label: Key, field: Field| {
+            let row = Row::new(say(label));
+            if !mine.is_some_and(|mine| mine.has(field)) {
+                return row;
+            }
+            let taken = format!("{side}.{}", field.name());
+            row.with(reset(taken, key::APPEARANCE_RESET, language))
         };
-        let color = |field: &str, hex: &str| Control::Color {
-            action: action(field),
+        let color = |field: Field, hex: &str| Control::Color {
+            action: action(field.name()),
             hex: hex.to_owned(),
         };
-        let custom = |key: Key| crate::settings::page::Choice {
-            id: CUSTOM.to_owned(),
-            name: say(key).to_owned(),
-            swatch: None,
-        };
-
-        let mut presets: Vec<_> = PRESETS
-            .iter()
-            .map(|preset| crate::settings::page::Choice {
-                id: preset.id.to_owned(),
-                name: say(preset.name).to_owned(),
-                swatch: None,
-            })
-            .collect();
-        // A mode using a skin's palette names that skin in the preset menu.
-        if let Some(own) = selected.filter(|own| own.id == theme.preset) {
-            presets.push(crate::settings::page::Choice {
-                id: own.id.clone(),
-                name: own.name.clone(),
-                swatch: None,
-            });
-        }
-        let named_preset = presets.iter().any(|choice| choice.id == theme.preset);
-        if !named_preset {
-            presets.push(custom(key::APPEARANCE_PRESET_CUSTOM));
-        }
-        let mut accents: Vec<_> = ACCENTS
-            .iter()
-            .map(|(id, name, fixed)| crate::settings::page::Choice {
-                id: (*id).to_owned(),
-                name: say(*name).to_owned(),
-                swatch: Some(fixed.unwrap_or(&theme.foreground).to_owned()),
-            })
-            .collect();
-        let named_accent = ACCENTS.iter().any(|(id, ..)| *id == theme.accent_preset);
-        if !named_accent {
-            accents.push(custom(key::APPEARANCE_ACCENT_CUSTOM));
-        }
         let mut section = Section::new(label);
-        section.action = Some(Control::select(
-            &action("preset"),
-            true,
-            presets,
-            if named_preset { &theme.preset } else { CUSTOM },
-            PRESET_SELECT_WIDTH,
-        ));
+        if self.skin.is_empty() || skin::is_shipped(&self.skin) {
+            let presets = PRESETS
+                .iter()
+                .map(|preset| crate::settings::page::Choice {
+                    id: preset.id.to_owned(),
+                    name: say(preset.name).to_owned(),
+                    swatch: None,
+                })
+                .collect();
+            section.action = Some(Control::select(
+                &action("preset"),
+                true,
+                presets,
+                &theme.preset,
+                PRESET_SELECT_WIDTH,
+            ));
+        }
         section.rows = vec![
-            Row::new(say(key::APPEARANCE_ACCENT))
-                .with(Control::select(
-                    &action("accent"),
-                    true,
-                    accents,
-                    if named_accent {
-                        &theme.accent_preset
-                    } else {
-                        CUSTOM
-                    },
-                    ACCENT_SELECT_WIDTH,
-                ))
-                .with(color("accent-color", &theme.accent_color)),
-            Row::new(say(key::APPEARANCE_CTA)).with(color("cta", &theme.cta_color)),
-            Row::new(say(key::APPEARANCE_BACKGROUND)).with(color("background", &theme.background)),
-            Row::new(say(key::APPEARANCE_FOREGROUND)).with(color("foreground", &theme.foreground)),
-            Row::new(say(key::APPEARANCE_CONTRAST)).with(Control::Slider {
-                action: action("contrast"),
+            row(key::APPEARANCE_ACCENT, Field::Accent)
+                .with(accent_control(theme, &action("accent"), language))
+                .with(color(Field::Accent, &theme.accent_color)),
+            row(key::APPEARANCE_CTA, Field::Cta).with(color(Field::Cta, &theme.cta_color)),
+            row(key::APPEARANCE_BACKGROUND, Field::Background)
+                .with(color(Field::Background, &theme.background)),
+            row(key::APPEARANCE_FOREGROUND, Field::Foreground)
+                .with(color(Field::Foreground, &theme.foreground)),
+            row(key::APPEARANCE_CONTRAST, Field::Contrast).with(Control::Slider {
+                action: action(Field::Contrast.name()),
                 value: theme.contrast,
             }),
         ];
+        // A state no one named a colour for shows the one worked out for it.
+        let worked_out = theme.derived_status(mode);
+        for (label, field, named, otherwise) in [
+            (
+                key::TERMINAL_ACTIVITY_NEEDS_YOU,
+                Field::NeedsYou,
+                &theme.needs_you,
+                &worked_out.needs_you,
+            ),
+            (
+                key::TERMINAL_ACTIVITY_FINISHED,
+                Field::Finished,
+                &theme.finished,
+                &worked_out.finished,
+            ),
+            (
+                key::TERMINAL_ACTIVITY_WORKING,
+                Field::Working,
+                &theme.working,
+                &worked_out.working,
+            ),
+            (
+                key::TERMINAL_ACTIVITY_IDLE,
+                Field::Idle,
+                &theme.idle,
+                &worked_out.idle,
+            ),
+        ] {
+            let shown = if named.is_empty() { otherwise } else { named };
+            section
+                .rows
+                .push(row(label, field).with(color(field, shown)));
+        }
         section
-            .rows
-            .extend(status_rows(theme, mode, &action, language));
-        section
+    }
+
+    /// How much the person changed of what is in use, with the way back to all of it as its
+    /// maker made it; none while there is nothing to take back.
+    fn changes_row(&self, language: &str) -> Option<Row> {
+        let count = self.changed();
+        if count == 0 {
+            return None;
+        }
+        let label = strings::text(language, key::APPEARANCE_CHANGES);
+        Some(
+            Row::new(label)
+                .with(Control::words(&count.to_string()))
+                .with(reset(
+                    RESET_ALL.to_owned(),
+                    key::APPEARANCE_RESET_ALL,
+                    language,
+                )),
+        )
     }
 
     /// A person used a control of the Appearance page: `action` is the control's
@@ -891,6 +1042,8 @@ impl Settings {
             MOTION_ACTION => Self::toggle(&mut self.motion, value),
             BORDER_ACTION => self.set_border(value),
             STYLE_ACTION => self.style_own_skin(value),
+            RESET_ACTION => self.reset(value),
+            sharing::VERSION_ACTION => self.swap_version(),
             _ => self.set_theme_field(action, value),
         }
     }
@@ -899,7 +1052,12 @@ impl Settings {
     fn show_picture(&mut self, value: &str) -> bool {
         match value.parse::<f64>() {
             Ok(strength) if strength.is_finite() => {
-                self.picture = Some(strength.clamp(0.0, 100.0).round());
+                if self.skin.is_empty() {
+                    return false;
+                }
+                let key = self.given(Mode::Light).key.clone();
+                self.changes.entry(key).or_default().picture =
+                    Some(strength.clamp(0.0, 100.0).round());
                 true
             }
             _ => false,
@@ -1023,7 +1181,7 @@ impl Settings {
 
     /// Chooses the theme at the index `value` names, as `CHOICES` lists them.
     fn choose_listed(&mut self, value: &str) -> bool {
-        let Some((choice, _)) = value
+        let Some((choice, follow_day, _)) = value
             .parse::<usize>()
             .ok()
             .and_then(|index| CHOICES.get(index))
@@ -1031,41 +1189,107 @@ impl Settings {
             return false;
         };
         self.choose(*choice);
+        self.follow_day = *follow_day;
         true
     }
 
-    /// A mode's own control, `appearance.<mode>.<field>`, sets that field of the mode's theme.
+    /// A mode's own control, `appearance.<mode>.<field>`, changes that field of what the mode's
+    /// theme gives, or, for `preset`, the colour theme the mode is in.
     fn set_theme_field(&mut self, action: &str, value: &str) -> bool {
         let Some((mode, field)) = action
             .strip_prefix("appearance.")
             .and_then(|rest| rest.split_once('.'))
+            .and_then(|(mode, field)| Some((mode_named(mode)?, field)))
         else {
             return false;
         };
-        let mode = match mode {
-            "light" => Mode::Light,
-            "dark" => Mode::Dark,
-            _ => return false,
-        };
-        let changed = self.theme_mut(mode).set_field(field, value, mode);
-        if changed && field == "preset" && value != self.skin {
-            // A theme picked by name is the person's choice over the skin's: the skin comes off,
-            // or it would be put on again as the file is next read (`settle_skin`).
-            self.skin.clear();
-            self.picture = None;
-            self.awaiting_picture = false;
+        if field == "preset" {
+            return self.choose_preset(mode, value);
         }
+        let key = self.given(mode).key.clone();
+        let now = self.theme_of(mode).clone();
+        let mine = self.changes.entry(key).or_default().of_mut(mode);
+        let changed = if field == "accent" {
+            // An accent picked by name is kept by it.
+            let known = ACCENTS.iter().any(|(id, ..)| *id == value);
+            if known {
+                mine.accent = Some(value.to_owned());
+            }
+            known
+        } else {
+            Field::named(field).is_some_and(|field| mine.set(field, value, &now))
+        };
+        self.dress();
         changed
+    }
+
+    /// Puts `mode` alone in the colour theme `id`. Whether it is one.
+    fn choose_preset(&mut self, mode: Mode, id: &str) -> bool {
+        if !skin::is_shipped(id) {
+            return false;
+        }
+        let [mut light, mut dark] = MODES.map(|mode| self.base(mode).to_owned());
+        match mode {
+            Mode::Light => id.clone_into(&mut light),
+            Mode::Dark => id.clone_into(&mut dark),
+        }
+        if light == dark {
+            return self.choose_skin(id);
+        }
+        // The skin comes off: a picture goes with the colours of both its modes.
+        self.skin.clear();
+        self.pair = Some(Pair { light, dark });
+        self.wear();
+        true
+    }
+
+    /// Takes back what the person changed of what is in use, so the theme's own shows: one field
+    /// of a mode, how much of the picture shows, or everything. Whether there was such a change.
+    fn reset(&mut self, what: &str) -> bool {
+        let before = self.changes.clone();
+        let [light, dark] = self.given.clone().map(|given| given.key);
+        match what {
+            RESET_ALL if light == dark => {
+                self.changes.remove(&light);
+            }
+            RESET_ALL => {
+                self.take_back(&light, |mine| mine.light = Default::default());
+                self.take_back(&dark, |mine| mine.dark = Default::default());
+            }
+            RESET_PICTURE => self.take_back(&light, |mine| mine.picture = None),
+            _ => {
+                let Some((mode, field)) = what
+                    .split_once('.')
+                    .and_then(|(mode, field)| Some((mode_named(mode)?, Field::named(field)?)))
+                else {
+                    return false;
+                };
+                let key = if mode == Mode::Light { light } else { dark };
+                self.take_back(&key, |mine| mine.of_mut(mode).clear(field));
+            }
+        }
+        self.changes.retain(|_, mine| !mine.is_empty());
+        self.dress();
+        self.changes != before
+    }
+
+    /// Takes something back of what the person changed of the theme kept as `key`.
+    fn take_back(&mut self, key: &str, what: impl FnOnce(&mut Changes)) {
+        if let Some(mine) = self.changes.get_mut(key) {
+            what(mine);
+        }
     }
 
     /// Takes the appearance of `read`, the settings file as it is now on disk, where it differs
     /// from this one. Whether it did.
     pub fn adopt(&mut self, read: Self) -> bool {
         let differs = self.theme != read.theme
+            || self.follow_day != read.follow_day
             || self.light != read.light
             || self.dark != read.dark
             || self.skin != read.skin
-            || self.picture != read.picture
+            || self.pair != read.pair
+            || self.changes != read.changes
             || self.sounds != read.sounds
             || self.rotate != read.rotate
             || self.border != read.border
@@ -1074,30 +1298,36 @@ impl Settings {
         if differs {
             self.tried_from = None;
             self.theme = read.theme;
+            self.follow_day = read.follow_day;
             self.light = read.light;
             self.dark = read.dark;
+            self.given = read.given;
             self.skin = read.skin;
-            self.picture = read.picture;
+            self.pair = read.pair;
+            self.changes = read.changes;
             self.sounds = read.sounds;
             self.border = read.border;
             self.edge_light = read.edge_light;
             self.motion = read.motion;
             self.rotate_as(read.rotate);
-            // A skin put on as the file was read may still wait for its picture's colours.
-            self.awaiting_picture = read.awaiting_picture;
         }
+        self.other = read.other;
         differs
     }
 }
 
-/// The collection `each` is a tile of: an illustrated theme's own, Colors for a preset and
-/// Yours for a folder of the person's.
-fn collection_of(each: &Skin) -> Key {
-    skin::shipped::collection(&each.id).unwrap_or(if each.folder.is_none() {
-        key::APPEARANCE_COLLECTION_COLORS
-    } else {
-        key::APPEARANCE_COLLECTION_YOURS
-    })
+/// The collection `each` is a tile of: an illustrated theme's own, Colors for a preset, the one
+/// the library has it in, and Yours for any other folder of the person's.
+fn collection_of(each: &Skin, language: &str) -> std::borrow::Cow<'static, str> {
+    let say = |key| strings::text(language, key).into();
+    match skin::shipped::collection(&each.id) {
+        Some(key) => say(key),
+        None if each.folder.is_none() => say(key::APPEARANCE_COLLECTION_COLORS),
+        None => skin::library::entry(&each.described.id).map_or_else(
+            || say(key::APPEARANCE_COLLECTION_YOURS),
+            |entry| online::collection(&entry.collection, language),
+        ),
+    }
 }
 
 /// `each` as its tile shows it in `mode`: the colours its theme derives, over its picture.
@@ -1107,7 +1337,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         // outline show while the picture loads. No terminal miniature is needed.
         let colors = each.colors(mode);
         return SkinTile {
-            collection: strings::text(language, group),
+            collection: strings::text(language, group).into(),
             id: each.id.clone(),
             name: each.name.clone(),
             keywords: each.described.keywords.clone(),
@@ -1117,6 +1347,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
             needs_you: colors.needs_you.clone(),
             terminal: Default::default(),
             picture: Some(SkinPicture::Bundled(mode)),
+            coming: false,
         };
     }
     let mut theme = ThemeChoice::shipped(mode);
@@ -1146,7 +1377,7 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
         .filter(|_| picture.is_none())
         .map(crate::terminal::Palette::from_theme);
     SkinTile {
-        collection: strings::text(language, collection_of(each)),
+        collection: collection_of(each, language),
         id: each.id.clone(),
         name: each.name.clone(),
         keywords: each.described.keywords.clone(),
@@ -1162,117 +1393,72 @@ fn tile(each: &Skin, mode: Mode, language: &str) -> SkinTile {
                 .unwrap_or_else(|| theme.foreground.clone())
         }),
         picture: picture.map(|path| SkinPicture::File(path.to_string_lossy().into_owned())),
+        coming: false,
     }
 }
 
-/// The state colours' rows: whether they are the theme's or the person's own, and when their
-/// own, a row for each state with its colour. A state left to the theme while others are the
-/// person's shows the colour the theme gives it.
-fn status_rows(
-    theme: &ThemeChoice,
-    mode: Mode,
-    action: &dyn Fn(&str) -> String,
-    language: &str,
-) -> Vec<Row> {
-    let say = |key: Key| strings::text(language, key);
-    let custom = theme.status_is_custom();
-    let choice = |id: &str, key: Key| crate::settings::page::Choice {
-        id: id.to_owned(),
-        name: say(key).to_owned(),
-        swatch: None,
-    };
-    let mut rows = vec![Row::new(say(key::APPEARANCE_STATUS)).with(Control::select(
-        &action("status"),
+fn mode_named(name: &str) -> Option<Mode> {
+    match name {
+        "light" => Some(Mode::Light),
+        "dark" => Some(Mode::Dark),
+        _ => None,
+    }
+}
+
+/// The button that takes back what the person changed (`RESET_ACTION`).
+fn reset(what: String, title: Key, language: &str) -> Control {
+    Control::Button {
+        action: RESET_ACTION.to_owned(),
+        value: what,
+        title: strings::text(language, title).to_owned(),
+        glyph: None,
+    }
+}
+
+/// The accents by name; a colour that is none of them shows as custom, last.
+fn accent_control(theme: &ThemeChoice, action: &str, language: &str) -> Control {
+    let mut accents: Vec<_> = ACCENTS
+        .iter()
+        .map(|(id, name, fixed)| crate::settings::page::Choice {
+            id: (*id).to_owned(),
+            name: strings::text(language, *name).to_owned(),
+            swatch: Some(fixed.unwrap_or(&theme.foreground).to_owned()),
+        })
+        .collect();
+    if !accents.iter().any(|named| named.id == theme.accent_preset) {
+        accents.push(crate::settings::page::Choice {
+            id: CUSTOM.to_owned(),
+            name: strings::text(language, key::APPEARANCE_ACCENT_CUSTOM).to_owned(),
+            swatch: None,
+        });
+    }
+    Control::select(
+        action,
         true,
-        vec![
-            choice(STATUS_THEME, key::APPEARANCE_STATUS_THEME),
-            choice(CUSTOM, key::APPEARANCE_STATUS_CUSTOM),
-        ],
-        if custom { CUSTOM } else { STATUS_THEME },
-        PRESET_SELECT_WIDTH,
-    ))];
-    if custom {
-        let given = theme.derived_status(mode);
-        let states = [
-            (
-                key::TERMINAL_ACTIVITY_NEEDS_YOU,
-                "needs-you",
-                &theme.needs_you,
-            ),
-            (key::TERMINAL_ACTIVITY_FINISHED, "finished", &theme.finished),
-            (key::TERMINAL_ACTIVITY_WORKING, "working", &theme.working),
-            (key::TERMINAL_ACTIVITY_IDLE, "idle", &theme.idle),
-        ];
-        let theirs = [
-            &given.needs_you,
-            &given.finished,
-            &given.working,
-            &given.idle,
-        ];
-        let shown = states.into_iter().zip(theirs);
-        rows.extend(shown.map(|((name, field, own), theirs)| {
-            Row::new(say(name)).with(Control::Color {
-                action: action(field),
-                hex: if own.is_empty() { theirs } else { own }.clone(),
-            })
-        }));
-    }
-    rows
+        accents,
+        &theme.accent_preset,
+        ACCENT_SELECT_WIDTH,
+    )
 }
 
-impl ThemeChoice {
-    /// Sets the theme's `field` (a preset, an accent, a colour, the contrast, whose state colours
-    /// apply or one of them) to `value`, for `mode`. Whether it changed: a malformed colour or an
-    /// unknown id changes nothing.
-    fn set_field(&mut self, field: &str, value: &str, mode: Mode) -> bool {
-        let colour = well_formed(value);
-        match field {
-            "preset" => self.apply_preset(value, mode),
-            "accent" => self.set_accent(value),
-            "status" => self.choose_status(value, mode),
-            "needs-you" | "finished" | "working" | "idle" if colour => {
-                self.set_state_color(field, value);
-                true
-            }
-            "accent-color" if colour => {
-                self.set_accent_color(value);
-                true
-            }
-            "cta" if colour => {
-                self.set_cta_color(value);
-                true
-            }
-            "background" if colour => {
-                self.set_background(value);
-                true
-            }
-            "foreground" if colour => {
-                self.set_foreground(value);
-                true
-            }
-            "contrast" => match value.parse::<f64>() {
-                Ok(contrast) if contrast.is_finite() => {
-                    self.set_contrast(contrast);
-                    true
-                }
-                _ => false,
-            },
-            _ => false,
-        }
-    }
+/// What a settings file from 1.16 or before kept beside the theme's name (`Copied`), taken out
+/// of its section so the section reads as this version's.
+#[derive(Default)]
+struct Copy {
+    modes: [Option<Copied>; 2],
+    picture: Option<f64>,
 }
 
-impl ThemeChoice {
-    /// Sets one state's colour (`needs-you`, `finished`, `working` or `idle`).
-    fn set_state_color(&mut self, field: &str, color: &str) {
-        let slot = match field {
-            "needs-you" => &mut self.needs_you,
-            "finished" => &mut self.finished,
-            "working" => &mut self.working,
-            _ => &mut self.idle,
+impl Copy {
+    fn taken_from(section: &mut serde_json::Value) -> Self {
+        let Some(section) = section.as_object_mut() else {
+            return Self::default();
         };
-        *slot = color.to_owned();
-        self.mark_custom();
+        let mut mode = |name| serde_json::from_value(section.remove(name)?).ok();
+        Self {
+            modes: [mode("light"), mode("dark")],
+            picture: section.remove("picture").and_then(|kept| kept.as_f64()),
+        }
     }
 }
 
@@ -1492,6 +1678,7 @@ pub mod picker {
 
 #[cfg(test)]
 mod tests {
+    use super::changes::ModeChanges;
     use super::*;
 
     #[test]
@@ -1642,7 +1829,9 @@ mod tests {
             page.action,
             Some(Control::Theme {
                 action: THEME_ACTION.into(),
-                labels: vec!["Light".into(), "Dark".into(), "System".into()],
+                labels: ["Light", "Dark", "System", "Daylight"]
+                    .map(String::from)
+                    .into(),
                 selected: 2
             })
         );
@@ -1700,7 +1889,7 @@ mod tests {
             }]
         );
 
-        // A custom colour makes both the preset and the accent custom.
+        // A colour changed by hand leaves the theme on, with the way back beside the colour.
         assert!(settings.act("appearance.dark.accent-color", "#123456"));
         let (_, dark) = customized(&settings, Mode::Dark);
         let Some(Control::Select {
@@ -1715,11 +1904,20 @@ mod tests {
                 choices[*selected].id.as_str(),
                 choices[*selected].name.as_str()
             ),
-            (PRESETS.len() + 1, "custom", "Custom")
+            (PRESETS.len(), "northroom", "Northroom")
+        );
+        assert_eq!(
+            dark.rows[0].controls[0],
+            Control::Button {
+                action: RESET_ACTION.into(),
+                value: "dark.accent-color".into(),
+                title: "Reset".into(),
+                glyph: None,
+            }
         );
         let Control::Select {
             choices, selected, ..
-        } = &dark.rows[0].controls[0]
+        } = &dark.rows[0].controls[1]
         else {
             panic!("the accent's dropdown")
         };
@@ -1787,7 +1985,7 @@ mod tests {
             (settings.theme, settings.shown_choice()),
             (Choice::Dark, Choice::Dark)
         );
-        assert!(!settings.act(THEME_ACTION, "3"), "no fourth choice");
+        assert!(!settings.act(THEME_ACTION, "4"), "no fifth choice");
         assert!(settings.act("appearance.light.preset", "nord"));
         assert_eq!(
             (
@@ -1811,7 +2009,6 @@ mod tests {
         assert_eq!(settings.light.contrast, 62.0);
         assert!(!settings.act("appearance.light.contrast", "loud"));
         assert!(!settings.act("appearance.sepia.background", "#000000"));
-        assert!(!settings.act("appearance.reset", ""), "there is no reset");
     }
 
     #[test]
@@ -1854,27 +2051,41 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_by_hand_ends_the_preset_and_monochrome_follows_the_text() {
-        let mut theme = ThemeChoice::shipped(Mode::Light);
-        theme.set_foreground("#202020");
-        assert_eq!(theme.preset, "custom");
+    fn an_edit_by_hand_stays_a_change_and_monochrome_follows_the_text() {
+        let mut settings = Settings::default();
+        let light = |settings: &Settings| {
+            let look = &settings.light;
+            (
+                look.accent_color.clone(),
+                look.cta_color.clone(),
+                look.accent_preset.clone(),
+            )
+        };
+        assert!(settings.act("appearance.light.foreground", "#202020"));
+        assert_eq!(settings.light.preset, NORTHROOM, "the theme is still on");
         assert_eq!(
-            (theme.accent_color.as_str(), theme.cta_color.as_str()),
-            ("#202020", "#202020")
+            light(&settings),
+            ("#202020".into(), "#202020".into(), "neutral".into())
         );
-        theme.set_accent_color("#e34a49");
+        assert!(settings.act("appearance.light.accent-color", "#e34a49"));
         assert_eq!(
-            theme.accent_preset, "red",
+            settings.light.accent_preset, "red",
             "a typed hex shows as its name in any case"
         );
-        theme.set_foreground("#101010");
-        assert_eq!(theme.accent_color, "#e34a49", "a coloured accent stays");
-        theme.set_accent_color("#123456");
-        assert_eq!(theme.accent_preset, "custom");
-        assert!(theme.set_accent("neutral"));
-        assert_eq!(theme.accent_color, "#101010");
-        theme.set_contrast(140.0);
-        assert_eq!(theme.contrast, 100.0);
+        assert!(settings.act("appearance.light.foreground", "#101010"));
+        assert_eq!(settings.light.accent_color, "#e34a49", "a colour stays");
+        assert_eq!(settings.light.cta_color, "#101010");
+        assert!(settings.act("appearance.light.accent-color", "#123456"));
+        assert_eq!(settings.light.accent_preset, CUSTOM);
+        // Picked by its name, or as the colour the text has now, the accent follows the text.
+        for (field, value) in [("accent", "neutral"), ("accent-color", "#101010")] {
+            assert!(settings.act(&format!("appearance.light.{field}"), value));
+            assert!(settings.act("appearance.light.foreground", "#303030"));
+            assert_eq!(settings.light.accent_color, "#303030", "{field}");
+            assert!(settings.act("appearance.light.foreground", "#101010"));
+        }
+        assert!(settings.act("appearance.light.contrast", "140"));
+        assert_eq!(settings.light.contrast, 100.0);
     }
 
     #[test]
@@ -1887,7 +2098,7 @@ mod tests {
         assert_eq!(settings.dark, ThemeChoice::shipped(Mode::Dark));
         assert_eq!(settings.mode(true), Mode::Dark);
         settings.theme = Choice::Light;
-        settings.dark.apply_preset("nord", Mode::Dark);
+        assert!(settings.act("appearance.dark.preset", "nord"));
         settings.save().expect("save");
 
         let again = Settings::open(&file);
@@ -1896,36 +2107,42 @@ mod tests {
         assert_eq!(again.mode(true), Mode::Light);
         let kept = crate::settings::file::read(&file).expect("settings");
         assert_eq!(kept["drive"], "/a", "the other keys are left as they were");
-        assert_eq!(kept["appearance"]["theme"], "light");
+        assert_eq!(
+            kept["appearance"],
+            serde_json::json!({
+                "theme": "light",
+                "pair": { "light": "northroom", "dark": "nord" }
+            }),
+            "no colour of a theme is copied into the file"
+        );
     }
 
     #[test]
-    fn state_colours_are_the_theme_s_until_the_person_makes_them_their_own() {
+    fn state_colours_are_the_theme_s_until_the_person_changes_one() {
         let mut settings = Settings::default();
-        let dark_rows = |settings: &Settings| customized(settings, Mode::Dark).1.rows.len();
-        let before = dark_rows(&settings);
+        let shown = |settings: &Settings, field: &str| {
+            let page = customized(settings, Mode::Dark).0;
+            match page.control(&format!("appearance.dark.{field}")) {
+                Some(Control::Color { hex, .. }) => hex.clone(),
+                other => panic!("a colour, not {other:?}"),
+            }
+        };
         let derived = settings.dark.derived_status(Mode::Dark);
-        assert!(settings.act("appearance.dark.status", CUSTOM));
-        // Written down as the theme gives them, so nothing looks different until one is picked.
-        assert_eq!(settings.dark.status(), derived);
-        assert_eq!(dark_rows(&settings), before + 4);
+        // Each shows what the theme gives it, and says nothing of it in the file.
+        assert_eq!(shown(&settings, "needs-you"), derived.needs_you);
+        assert_eq!(shown(&settings, "idle"), derived.idle);
+        assert!(settings.dark.status().needs_you.is_empty());
         assert!(settings.act("appearance.dark.needs-you", "#FF8FB1"));
         assert_eq!(settings.dark.appearance().status.needs_you, "#FF8FB1");
+        assert_eq!(shown(&settings, "needs-you"), "#FF8FB1");
+        assert_eq!(shown(&settings, "idle"), derived.idle);
         assert!(!settings.act("appearance.dark.needs-you", "pink"));
         assert!(
             settings.light.status().needs_you.is_empty(),
-            "each theme has its own"
+            "each mode has its own"
         );
-        assert!(settings.act("appearance.dark.status", STATUS_THEME));
-        assert!(!settings.dark.status_is_custom());
-        assert_eq!(dark_rows(&settings), before);
-        assert!(!settings.act("appearance.dark.status", "loud"));
-        assert!(settings.act("appearance.dark.status", CUSTOM));
-        assert!(settings.act("appearance.dark.preset", "nord"));
-        assert!(
-            !settings.dark.status_is_custom(),
-            "a preset brings its theme's"
-        );
+        assert!(settings.act(RESET_ACTION, "dark.needs-you"));
+        assert_eq!(shown(&settings, "needs-you"), derived.needs_you);
     }
 
     /// Settings kept in `folder`, with a skins folder beside them holding `skins` (folder name,
@@ -2239,32 +2456,27 @@ mod tests {
         assert!(settings.choose_skin("Ink.nrskin"));
         let page = settings.page("en");
         assert_eq!(skins_of(&page).1, Some(PRESETS.len() + shipped));
-        // Each theme's dropdown names the skin that coloured it.
+        // A colour theme for one mode is offered beside colours alone: a picture theme is both.
         let (page, dark) = customized(&settings, Mode::Dark);
-        let Some(Control::Select {
-            choices, selected, ..
-        }) = &dark.action
-        else {
-            panic!("the dark theme's dropdown");
-        };
-        assert_eq!(choices[*selected].name, "Ink");
+        assert_eq!((page.title.as_str(), &dark.action), ("Ink", &None));
         // A skin with a picture has a row for how much of it shows.
         assert!(page.control(PICTURE_ACTION).is_some());
         assert!(settings.choose_skin("solarized"));
         let page = settings.page("en");
         let (tiles, active) = skins_of(&page);
         assert_eq!(tiles[active.expect("selected preset")].id, "solarized");
-        let (page, _) = customized(&settings, Mode::Dark);
+        let (page, dark) = customized(&settings, Mode::Dark);
         assert!(page.control(PICTURE_ACTION).is_none());
+        assert!(matches!(&dark.action, Some(Control::Select { .. })));
     }
 
     #[test]
-    fn a_state_left_to_the_theme_beside_the_person_s_own_shows_the_theme_s_colour() {
+    fn a_state_the_theme_names_no_colour_for_shows_the_one_worked_out() {
         let folder = tempfile::tempdir().expect("folder");
         let mut settings = with_skins(folder.path(), &[]);
-        // Kingdom names the colours of two states and leaves the others to the theme.
+        // Kingdom names the colours of two states and leaves the others.
         assert!(settings.choose_skin("kingdom"));
-        assert!(settings.dark.status_is_custom() && settings.dark.working.is_empty());
+        assert!(!settings.dark.needs_you.is_empty() && settings.dark.working.is_empty());
         let given = settings.dark.derived_status(Mode::Dark);
         let (page, _) = customized(&settings, Mode::Dark);
         let shown = |field: &str| match page.control(&format!("appearance.dark.{field}")) {
@@ -2278,7 +2490,7 @@ mod tests {
     }
 
     #[test]
-    fn a_skin_written_into_the_file_is_put_on_except_where_the_person_made_colours_their_own() {
+    fn a_skin_written_into_the_file_is_put_on_with_the_person_s_changes() {
         let folder = tempfile::tempdir().expect("folder");
         with_skins(
             folder.path(),
@@ -2288,21 +2500,210 @@ mod tests {
             )],
         );
         let file = folder.path().join("settings.json");
-        let mut light = serde_json::to_value(ThemeChoice::shipped(Mode::Light)).expect("json");
-        light["preset"] = serde_json::json!(CUSTOM);
-        light["background"] = serde_json::json!("#FFFFFF");
-        let written = serde_json::json!({ "appearance": { "skin": "Ink.nrskin", "light": light } });
-        std::fs::write(&file, written.to_string()).expect("written");
-        let settings = Settings::open(&file);
+        let read = |written: serde_json::Value| {
+            std::fs::write(&file, written.to_string()).expect("written");
+            Settings::open(&file)
+        };
+        let settings = read(serde_json::json!({ "appearance": {
+            "skin": "Ink.nrskin",
+            "changes": {
+                "Ink.nrskin": { "light": { "background": "#FFFFFF", "accent": "teal" } }
+            }
+        } }));
         assert_eq!(settings.dark.background, "#101820");
         assert_eq!(settings.dark.preset, "Ink.nrskin");
-        assert_eq!(
-            settings.light.background, "#FFFFFF",
-            "the person's own colours stay"
-        );
+        assert_eq!(settings.light.background, "#FFFFFF");
+        assert_eq!(settings.light.accent_color, "#009B9B", "an accent by name");
         // A preset named so is put on too.
-        std::fs::write(&file, r#"{ "appearance": { "skin": "nord" } }"#).expect("written");
-        assert_eq!(Settings::open(&file).dark.preset, "nord");
+        let settings = read(serde_json::json!({ "appearance": { "skin": "nord" } }));
+        assert_eq!(settings.dark.preset, "nord");
+    }
+
+    /// One mode as versions up to 1.16 wrote it, every colour of `look` spelled out.
+    fn copied(look: &ThemeChoice, preset: &str) -> serde_json::Value {
+        let mut written = serde_json::json!({
+            "preset": preset,
+            "accentPreset": look.accent_preset,
+            "accentColor": look.accent_color,
+            "ctaColor": look.cta_color,
+            "background": look.background,
+            "foreground": look.foreground,
+            "contrast": look.contrast,
+        });
+        for (state, colour) in [
+            ("needsYou", &look.needs_you),
+            ("finished", &look.finished),
+            ("working", &look.working),
+            ("idle", &look.idle),
+        ] {
+            if !colour.is_empty() {
+                written[state] = serde_json::json!(colour);
+            }
+        }
+        if !look.terminal.is_empty() {
+            written["terminal"] = serde_json::json!(look.terminal);
+        }
+        written
+    }
+
+    /// `appearance` read from a file of an earlier version in `folder`, and what this one then
+    /// keeps in its place.
+    fn moved_over(folder: &Path, appearance: serde_json::Value) -> (Settings, serde_json::Value) {
+        let file = folder.join("settings.json");
+        let written = serde_json::json!({ "drive": "/a", "appearance": appearance });
+        std::fs::write(&file, written.to_string()).expect("written");
+        let settings = Settings::open(&file);
+        settings.save().expect("save");
+        let kept = crate::settings::file::read(&file).expect("settings");
+        assert_eq!(kept["drive"], "/a");
+        let again = Settings::open(&file);
+        assert_eq!(
+            (&again.light, &again.dark, again.picture()),
+            (&settings.light, &settings.dark, settings.picture()),
+            "it reads back as it was"
+        );
+        (settings, kept["appearance"].clone())
+    }
+
+    #[test]
+    fn a_file_of_an_earlier_version_keeps_its_look_and_only_what_the_person_changed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut worn = with_skins(folder.path(), &[]);
+        assert!(worn.choose_skin("ronin"));
+        let (light, dark) = (worn.light.clone(), worn.dark.clone());
+
+        // Nothing changed: the theme's name is all there is to keep.
+        let (settings, kept) = moved_over(
+            folder.path(),
+            serde_json::json!({
+                "theme": "system", "skin": "ronin",
+                "light": copied(&light, "ronin"), "dark": copied(&dark, "ronin"),
+            }),
+        );
+        assert_eq!((&settings.light, &settings.dark), (&light, &dark));
+        assert_eq!(
+            kept,
+            serde_json::json!({ "theme": "system", "skin": "ronin" })
+        );
+
+        // One colour of one mode, and how much of the picture shows.
+        let mut mine = dark.clone();
+        mine.background = "#0A0B0C".into();
+        let (settings, kept) = moved_over(
+            folder.path(),
+            serde_json::json!({
+                "theme": "dark", "skin": "ronin", "picture": 40.0,
+                "light": copied(&light, "ronin"), "dark": copied(&mine, CUSTOM),
+            }),
+        );
+        assert!(settings.dark.same(&mine));
+        assert_eq!(settings.light, light);
+        assert_eq!(settings.picture(), Some(40.0));
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "theme": "dark", "skin": "ronin",
+                "changes": {
+                    "ronin": { "dark": { "background": "#0A0B0C" }, "picture": 40.0 }
+                }
+            })
+        );
+    }
+
+    #[test]
+    fn colours_of_an_earlier_version_with_no_theme_beside_them_are_northroom_s_changed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let shipped = MODES.map(ThemeChoice::shipped);
+        let mut mine = shipped[1].clone();
+        mine.foreground = "#FAFAFA".into();
+        mine.accent_color = "#FAFAFA".into();
+        mine.cta_color = "#FF0000".into();
+        mine.contrast = 62.0;
+        let (settings, kept) = moved_over(
+            folder.path(),
+            serde_json::json!({
+                "theme": "dark",
+                "light": copied(&shipped[0], "northroom"), "dark": copied(&mine, CUSTOM),
+            }),
+        );
+        assert!(settings.dark.same(&mine));
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "theme": "dark", "skin": "northroom",
+                "changes": {
+                    "northroom": {
+                        "dark": { "foreground": "#FAFAFA", "cta": "#FF0000", "contrast": 62.0 }
+                    }
+                }
+            }),
+            "an accent in the text's colour is no change: it follows the text"
+        );
+    }
+
+    #[test]
+    fn each_mode_s_own_colour_theme_moves_over_as_a_pair() {
+        let folder = tempfile::tempdir().expect("folder");
+        let look = |id: &str, mode| {
+            let mut look = ThemeChoice::shipped(mode);
+            assert!(look.apply_preset(id, mode));
+            look
+        };
+        let (light, dark) = (look("github", Mode::Light), look("dracula", Mode::Dark));
+        let (settings, kept) = moved_over(
+            folder.path(),
+            serde_json::json!({
+                "theme": "system",
+                "light": copied(&light, "github"), "dark": copied(&dark, "dracula"),
+            }),
+        );
+        assert_eq!((&settings.light, &settings.dark), (&light, &dark));
+        assert_eq!(
+            kept,
+            serde_json::json!({
+                "theme": "system", "pair": { "light": "github", "dark": "dracula" }
+            })
+        );
+    }
+
+    #[test]
+    fn a_theme_no_longer_here_leaves_the_colours_an_earlier_version_copied() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut mine = ThemeChoice::shipped(Mode::Dark);
+        mine.background = "#201030".into();
+        let light = ThemeChoice::shipped(Mode::Light);
+        let (settings, kept) = moved_over(
+            folder.path(),
+            serde_json::json!({
+                "theme": "dark", "skin": "Gone.nrskin",
+                "light": copied(&light, "Gone.nrskin"), "dark": copied(&mine, "Gone.nrskin"),
+            }),
+        );
+        assert!(settings.dark.same(&mine));
+        assert_eq!(
+            kept["changes"]["Gone.nrskin"]["dark"]["background"],
+            "#201030"
+        );
+    }
+
+    #[test]
+    fn what_a_later_version_wrote_is_left_in_the_file() {
+        let folder = tempfile::tempdir().expect("folder");
+        let later = serde_json::json!({
+            "theme": "sunset", "skin": "nord", "seasons": { "winter": "aurora-bay" },
+            "changes": {
+                "nord": { "dark": { "idle": "#777777", "glow": 3 }, "weather": "rain" }
+            }
+        });
+        let (settings, kept) = moved_over(folder.path(), later.clone());
+        assert_eq!(settings.theme, Choice::System, "a name not known yet");
+        assert_eq!(
+            settings.dark.preset, "nord",
+            "the rest is read all the same"
+        );
+        assert_eq!(settings.dark.idle, "#777777");
+        assert_eq!(kept["seasons"], later["seasons"]);
+        assert_eq!(kept["changes"], later["changes"]);
     }
 
     #[test]
@@ -2318,13 +2719,9 @@ mod tests {
         assert!(settings.choose_skin("nord"));
         assert_eq!(named(&settings.dark), Some([0xBF, 0x61, 0x6A]));
         assert_eq!(settings.light.appearance().terminal, TerminalColors::Theme);
-        // Northroom keeps xterm's, as before skins, and writes nothing for it.
+        // Northroom keeps xterm's, as before skins.
         assert!(settings.choose_skin("northroom"));
         assert_eq!(settings.dark.appearance().terminal, TerminalColors::Xterm);
-        assert!(serde_json::to_value(&settings.dark)
-            .expect("json")
-            .get("terminal")
-            .is_none());
         let folder = tempfile::tempdir().expect("folder");
         let sixteen: Vec<String> = (0..16).map(|n| format!("#{n:02X}{n:02X}{n:02X}")).collect();
         let json = serde_json::json!({ "dark": { "terminal": sixteen } }).to_string();
@@ -2374,7 +2771,7 @@ mod tests {
         settings.save().expect("save");
         let again = Settings::open(&folder.path().join("settings.json"));
         assert_eq!(again.skin, "Ink.nrskin");
-        assert_eq!(again.picture, Some(30.0));
+        assert_eq!(again.picture(), Some(30.0));
         let written = serde_json::to_value(Settings::default()).expect("json");
         assert!(
             written.get("skin").is_none(),
@@ -2430,17 +2827,157 @@ mod tests {
         assert_eq!(current.dark.background, reading.dark.background);
     }
 
+    /// Writes `Ink.nrskin` in `folder`'s skins as its maker has it now.
+    fn made(folder: &Path, skin: serde_json::Value) {
+        let ink = folder.join(crate::skin::FOLDER).join("Ink.nrskin");
+        std::fs::create_dir_all(&ink).expect("skin");
+        std::fs::write(ink.join(crate::skin::FILE), skin.to_string()).expect("skin.json");
+    }
+
     #[test]
-    fn state_colours_the_theme_gives_are_left_out_of_the_file() {
-        let written = serde_json::to_value(ThemeChoice::shipped(Mode::Dark)).expect("json");
-        assert!(written.get("needsYou").is_none());
-        let mut own = ThemeChoice::shipped(Mode::Dark);
-        own.set_state_color("idle", "#777777");
-        let written = serde_json::to_value(&own).expect("json");
-        assert_eq!(written["idle"], "#777777");
-        let read: ThemeChoice = serde_json::from_value(written).expect("read back");
-        assert_eq!(read.idle, "#777777");
-        assert!(read.needs_you.is_empty());
+    fn a_theme_brought_up_to_date_brings_all_but_what_the_person_changed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        made(
+            folder.path(),
+            serde_json::json!({ "id": "ink", "version": 1, "dark": {
+                "background": "#101820", "foreground": "#F0F0F0", "accent": "#3366FF"
+            } }),
+        );
+        assert!(settings.choose_skin("Ink.nrskin"));
+        assert!(settings.act("appearance.dark.accent-color", "#FF8800"));
+        settings.save().expect("save");
+        made(
+            folder.path(),
+            serde_json::json!({ "id": "ink", "version": 2, "dark": {
+                "background": "#1A1030", "foreground": "#FFF0E0", "accent": "#22AA66"
+            } }),
+        );
+        let mut settings = Settings::open(&folder.path().join("settings.json"));
+        assert_eq!(
+            (
+                settings.dark.background.as_str(),
+                settings.dark.foreground.as_str(),
+                settings.dark.accent_color.as_str()
+            ),
+            ("#1A1030", "#FFF0E0", "#FF8800"),
+            "the new colours, with the person's own accent"
+        );
+        assert!(settings.act(RESET_ACTION, "dark.accent-color"));
+        assert_eq!(settings.dark.accent_color, "#22AA66", "the new theme's");
+        assert_eq!(settings.changed(), 0);
+        assert!(settings.changes.is_empty(), "nothing is left in the file");
+    }
+
+    #[test]
+    fn a_copy_of_a_theme_the_app_ships_has_changes_of_its_own() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        made(
+            folder.path(),
+            serde_json::json!({ "id": "ronin", "version": 1 }),
+        );
+        assert!(settings.choose_skin("ronin"));
+        assert!(settings.act("appearance.dark.background", "#0A0B0C"));
+        assert!(settings.choose_skin("Ink.nrskin"));
+        assert_eq!(settings.changed(), 0);
+    }
+
+    #[test]
+    fn a_theme_put_back_on_has_the_person_s_changes_still() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        assert!(settings.choose_skin("ronin"));
+        assert!(settings.act("appearance.dark.background", "#0A0B0C"));
+        assert!(settings.act(PICTURE_ACTION, "30"));
+        assert!(settings.choose_skin("nord"));
+        assert_eq!((settings.changed(), settings.picture()), (0, None));
+        assert_ne!(settings.dark.background, "#0A0B0C");
+        assert!(settings.choose_skin("ronin"));
+        assert_eq!(settings.dark.background, "#0A0B0C");
+        assert_eq!((settings.changed(), settings.picture()), (2, Some(30.0)));
+    }
+
+    #[test]
+    fn reset_takes_back_one_change_or_all_of_this_theme_s() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        assert!(settings.choose_skin("nord"));
+        assert!(settings.act("appearance.dark.idle", "#777777"));
+        assert!(settings.choose_skin("ronin"));
+        let theirs = (settings.light.clone(), settings.dark.clone());
+        let resets = |settings: &Settings| -> Vec<String> {
+            let mut customizing = settings.clone();
+            customizing.showing_dark = true;
+            customizing.act(themes::VIEW_ACTION, themes::CUSTOMIZE);
+            let page = customizing.page("en");
+            let rows = page.sections.iter().flat_map(|section| &section.rows);
+            rows.flat_map(|row| &row.controls)
+                .filter_map(|control| match control {
+                    Control::Button { action, value, .. } if action == RESET_ACTION => {
+                        Some(value.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(resets(&settings).is_empty(), "nothing to take back");
+        assert!(settings.act("appearance.dark.background", "#0A0B0C"));
+        assert!(settings.act("appearance.dark.contrast", "71"));
+        assert!(settings.act("appearance.light.cta", "#FF0000"));
+        assert!(settings.act(PICTURE_ACTION, "30"));
+        assert_eq!(settings.changed(), 4);
+        assert_eq!(
+            resets(&settings),
+            ["picture", "all", "dark.background", "dark.contrast"],
+            "beside what was changed of the mode shown"
+        );
+        assert!(settings.act(RESET_ACTION, "dark.background"));
+        assert_eq!(settings.dark.background, theirs.1.background);
+        assert_eq!(settings.dark.contrast, 71.0, "the rest stays");
+        assert!(!settings.act(RESET_ACTION, "dark.background"), "once");
+        assert!(settings.act(RESET_ACTION, "picture"));
+        assert_eq!(settings.picture(), None);
+        assert!(settings.act(RESET_ACTION, "all"));
+        assert_eq!((settings.light.clone(), settings.dark.clone()), theirs);
+        assert_eq!(settings.changed(), 0);
+        for nothing in ["all", "", "dark", "dark.mood", "dusk.background"] {
+            assert!(!settings.act(RESET_ACTION, nothing), "{nothing:?}");
+        }
+        assert!(settings.choose_skin("nord"));
+        assert_eq!(
+            settings.dark.idle, "#777777",
+            "another theme's changes stay"
+        );
+    }
+
+    #[test]
+    fn a_change_set_back_by_hand_to_the_theme_s_own_is_no_change() {
+        let mut settings = Settings::default();
+        assert!(settings.act("appearance.dark.contrast", "71"));
+        assert_eq!(settings.changed(), 1);
+        assert!(settings.act("appearance.dark.contrast", "50"));
+        assert_eq!(settings.changed(), 0);
+        assert!(settings.changes.is_empty());
+    }
+
+    #[test]
+    fn each_of_a_pair_of_colour_themes_has_its_own_changes() {
+        let mut settings = Settings::default();
+        assert!(settings.act("appearance.light.preset", "github"));
+        assert!(settings.act("appearance.dark.preset", "dracula"));
+        assert!(settings.act("appearance.light.idle", "#777777"));
+        assert!(settings.act("appearance.dark.idle", "#888888"));
+        assert_eq!(settings.changed(), 2);
+        assert_eq!(settings.changes["github"].dark, ModeChanges::default());
+        assert!(settings.act("appearance.light.preset", "dracula"));
+        assert_eq!((settings.skin.as_str(), &settings.pair), ("dracula", &None));
+        assert_eq!(settings.changed(), 1, "Dracula's alone");
+        assert!(settings.act("appearance.light.preset", "github"));
+        assert_eq!(settings.light.idle, "#777777");
+        assert!(settings.act(RESET_ACTION, "all"));
+        assert!(settings.light.idle.is_empty() && settings.dark.idle.is_empty());
+        assert!(settings.changes.is_empty());
     }
 
     #[test]
@@ -2483,6 +3020,96 @@ mod tests {
         assert_eq!(switch_thumb(false, false), Token::Background);
         assert_eq!(switch_thumb(true, true), Token::PrimaryForeground);
         assert_eq!(switch_thumb(true, false), Token::Foreground);
+    }
+
+    #[test]
+    fn a_theme_that_follows_the_day_goes_with_the_sun_but_never_under_the_person_s_hands() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("settings.json");
+        let mut settings = Settings::open(&file);
+        assert!(!settings.look_up(Light::by(1.0), true), "the system has it");
+        assert!(settings.act(THEME_ACTION, "3"));
+        assert_eq!(
+            settings.mode(true),
+            Mode::Dark,
+            "the system's, until it is looked at"
+        );
+        // Its first look needs no pause.
+        assert!(settings.look_up(Light::by(0.2), false));
+        assert_eq!(settings.mode(true), Mode::Light);
+        assert!(!settings.look_up(Light::by(0.2), true), "nothing moved");
+        // The sun sets while the person types: the picture goes with it and the theme waits.
+        assert!(settings.look_up(Light::by(0.6), false));
+        assert_eq!(
+            (settings.mode(true), settings.sky()),
+            (Mode::Light, Some(Light::by(0.6)))
+        );
+        assert!(settings.look_up(Light::by(0.6), true));
+        assert_eq!(settings.mode(false), Mode::Dark);
+
+        settings.save().expect("save");
+        let kept = crate::settings::file::read(&file).expect("settings");
+        assert_eq!(
+            kept["appearance"],
+            serde_json::json!({ "theme": "system", "followDay": true })
+        );
+        let mut again = Settings::default();
+        assert!(again.adopt(Settings::open(&file)));
+        assert!(again.follows_the_day() && !again.adopt(Settings::open(&file)));
+        let Some(Control::Theme { selected, .. }) = settings.page("en").action else {
+            panic!("the theme's control")
+        };
+        assert_eq!(selected, 3);
+
+        // Any other choice takes it from the sun.
+        assert!(settings.act(THEME_ACTION, "2"));
+        assert_eq!((settings.follow_day, settings.sky()), (false, None));
+        assert_eq!(settings.mode(false), Mode::Light);
+        // One a person wrote beside a fixed theme changes nothing.
+        settings.theme = Choice::Dark;
+        settings.follow_day = true;
+        assert!(!settings.look_up(Light::by(0.0), true));
+        assert_eq!(settings.mode(false), Mode::Dark);
+    }
+
+    #[test]
+    fn text_is_measured_over_the_two_pictures_as_they_pass() {
+        if !skin::is_scene(Path::new("day.png")) {
+            // Without scenes the picture changes at once.
+            return;
+        }
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("settings.json");
+        let skin = directory.path().join("skins").join("Passing.nrskin");
+        std::fs::create_dir_all(&skin).expect("folder");
+        std::fs::write(
+            skin.join("skin.json"),
+            r#"{ "light": { "picture": "day.png" }, "dark": { "picture": "night.png" } }"#,
+        )
+        .expect("skin");
+        for (name, tone) in [("day.png", 240u8), ("night.png", 10)] {
+            std::fs::write(skin.join(name), name).expect("picture");
+            let bgra = vec![tone; 100 * 60 * 4];
+            let pixels = skin::picture::Pixels {
+                width: 100,
+                height: 60,
+                bgra: &bgra,
+            };
+            let reading = skin::picture::read(&pixels).expect("a reading");
+            skin::keep_reading(&skin.join(name), reading);
+        }
+        let mut settings = Settings::open(&file);
+        assert!(settings.choose_skin("Passing.nrskin"));
+        assert!(settings.act(THEME_ACTION, "3"));
+        let mut at = |night: f32, mode: Mode| {
+            settings.look_up(Light::by(night), true);
+            settings.backdrop(mode).expect("a backdrop").worst
+        };
+        assert_eq!(at(0.0, Mode::Light), [240; 3]);
+        assert_eq!(at(1.0, Mode::Dark), [10; 3]);
+        // The night's picture under a light theme that waits for the person.
+        assert_eq!(at(1.0, Mode::Light), [10; 3]);
+        assert_eq!(at(0.5, Mode::Dark)[1], 120);
     }
 
     #[test]

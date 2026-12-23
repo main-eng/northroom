@@ -217,6 +217,25 @@ fn start(path: String, pixels: Option<u32>, colours: bool) {
     });
 }
 
+/// Reads the picture at `path` small and hands the core its colours, unless it has them. For a
+/// thread of its own.
+pub(crate) fn read_colours(path: &std::path::Path) {
+    if northroom_core::skin::reading(path).is_some() {
+        return;
+    }
+    let Some(small) = read_picture(&path.to_string_lossy(), SvgDrawn::Long(COLOUR_PIXELS)) else {
+        return;
+    };
+    let pixels = northroom_core::skin::picture::Pixels {
+        width: small.read.width as usize,
+        height: small.read.height as usize,
+        bgra: &small.read.bgra,
+    };
+    if northroom_core::app_ffi::picture_read(path, &pixels) {
+        crate::wake::wake();
+    }
+}
+
 /// A picture of the skin's as read: its pixels, and whether they are already in the window's
 /// colours (a picture file, through the system's decoders) or in sRGB (a scene drawn with resvg).
 pub(crate) struct Picture {
