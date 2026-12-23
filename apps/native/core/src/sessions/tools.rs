@@ -590,6 +590,7 @@ mod tests {
     }
 
     /// The bridge can't read the grid's numbers: the core is built on it.
+    #[cfg(unix)]
     #[test]
     fn the_tools_say_the_grid_and_the_space_there_are() {
         let tools = northroom_bridge::tools::listed();
