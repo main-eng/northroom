@@ -107,6 +107,7 @@
   "common_save": "Save",
   "deck_find": "Find",
   "diagram_not_drawn": "Not drawn: {why}",
+  "table_copy_unread": "The file changed or can't be read, so this wasn't copied.",
   "table_formula_cell": "A formula works this cell out, so it can't be typed over.",
   "table_formula_refused": "A formula that uses this cell can't be worked out here, so the cell can't change. Press Esc.",
   "table_one_cell": "Cells are changed one at a time. Choose one.",

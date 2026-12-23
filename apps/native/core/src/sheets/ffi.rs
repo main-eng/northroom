@@ -523,6 +523,17 @@ pub fn table_copied(sheet: usize, row: usize, column: usize) -> Option<Copied> {
     }
 }
 
+/// What the view says when a block was not copied.
+pub fn table_copy_note(refused: block::Refused) -> &'static str {
+    match refused {
+        block::Refused::TooLong => crate::long::ffi::copy_refused_note(),
+        block::Refused::Unread => crate::strings::text(
+            crate::ffi::interface_language(),
+            crate::strings::key::TABLE_COPY_UNREAD,
+        ),
+    }
+}
+
 /// What copying the cells `block` of sheet `sheet` takes: each says what it shows.
 pub fn table_block_copied(sheet: usize, block: Block) -> Option<block::Copied> {
     match held()? {

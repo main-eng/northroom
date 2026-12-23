@@ -5,45 +5,65 @@
 use crate::nr::nr_launch;
 use gpui::{App, ClipboardItem};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// How often the clipboard was written, by a count that grows with each copy: what takes a while
-/// to read is not put over what was copied meanwhile. Linux does not count other programs'
-/// copies, so there it is this app's alone.
-pub fn clipboard_turn() -> u64 {
-    #[cfg(target_os = "macos")]
-    {
-        use super::mac::pasteboard::{check_change_count, general_change_count};
-        let count = match nr_launch().unattended {
-            true => check_change_count(),
-            false => general_change_count(),
-        };
-        count.unsigned_abs() as u64
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let own = WRITTEN.load(std::sync::atomic::Ordering::Relaxed);
-        #[cfg(target_os = "windows")]
-        if !nr_launch().unattended {
-            // SAFETY: takes nothing and reads a number.
-            let count =
-                unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
-            return u64::from(count);
+/// A copy the person asked for whose text takes a while to read: it goes on the clipboard unless
+/// something was copied, or asked to be, after it.
+pub struct ClaimedClipboard {
+    asked: u64,
+    held: u64,
+}
+
+impl ClaimedClipboard {
+    /// The person asks for a copy now.
+    pub fn now(cx: &App) -> Self {
+        let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+        Self {
+            asked,
+            held: other_copies(cx),
         }
-        own
+    }
+
+    /// Puts `text` on the clipboard, unless what is there or on its way was asked for later.
+    pub fn write(self, text: &str, cx: &mut App) {
+        if ASKED.load(Ordering::Relaxed) == self.asked && other_copies(cx) == self.held {
+            write_clipboard(text, cx);
+        }
     }
 }
 
-/// How often this app wrote the clipboard.
-#[cfg(not(target_os = "macos"))]
-static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How often this app was asked to copy something.
+static ASKED: AtomicU64 = AtomicU64::new(0);
 
-fn count_write() {
-    #[cfg(not(target_os = "macos"))]
-    WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// A number that changes as any program copies: the system's count of them, or on Linux, which
+/// keeps none, one made of the words copied.
+fn other_copies(cx: &App) -> u64 {
+    if nr_launch().unattended {
+        return 0;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = cx;
+        super::mac::pasteboard::general_change_count().unsigned_abs() as u64
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = cx;
+        // SAFETY: takes nothing and reads a number.
+        let count = unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+        u64::from(count)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut words = DefaultHasher::new();
+        read_clipboard(cx).hash(&mut words);
+        words.finish()
+    }
 }
 
 pub fn write_clipboard(text: &str, cx: &mut App) {
-    count_write();
+    ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write(text);
     } else {
@@ -64,7 +84,7 @@ pub fn read_clipboard(cx: &App) -> Option<String> {
 /// and text fields.
 #[cfg(not(target_os = "linux"))]
 pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
-    count_write();
+    ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write_files(paths);
     } else {
@@ -77,7 +97,7 @@ pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
 /// remembers what it wrote (`Copied`) so its own folders can paste the files.
 #[cfg(target_os = "linux")]
 pub fn write_clipboard_files(paths: &[PathBuf], cx: &mut App) {
-    count_write();
+    ASKED.fetch_add(1, Ordering::Relaxed);
     if nr_launch().unattended {
         check::write_files(paths);
         return;
@@ -348,5 +368,42 @@ mod tests {
         let copied = "a check's copy ✓\nsecond line";
         check::write(copied);
         assert_eq!(check::read().as_deref(), Some(copied));
+    }
+
+    /// Of two slow copies the one asked for last is pasted, whichever is read first, and neither
+    /// is put over one made since.
+    #[gpui::test]
+    fn the_copy_asked_for_last_is_the_one_kept(cx: &mut gpui::TestAppContext) {
+        use super::{ClaimedClipboard, read_clipboard, write_clipboard};
+        let _turn = TURN.lock().expect("no test panicked holding the turn");
+        let pasted = cx.update(|cx| {
+            let first = ClaimedClipboard::now(cx);
+            let second = ClaimedClipboard::now(cx);
+            first.write("first", cx);
+            second.write("second", cx);
+            let pasted = read_clipboard(cx);
+            let slow = ClaimedClipboard::now(cx);
+            write_clipboard("since", cx);
+            slow.write("slow", cx);
+            (pasted, read_clipboard(cx))
+        });
+        let words = |words: &str| Some(words.to_owned());
+        assert_eq!(pasted, (words("second"), words("since")));
+    }
+
+    /// Linux counts no copies: one made in another program is known by its words.
+    #[gpui::test]
+    #[cfg(target_os = "linux")]
+    fn a_copy_made_in_another_program_is_not_written_over(cx: &mut gpui::TestAppContext) {
+        use super::{ClaimedClipboard, read_clipboard, write_clipboard};
+        let _turn = TURN.lock().expect("no test panicked holding the turn");
+        cx.update(|cx| {
+            write_clipboard("before", cx);
+            let slow = ClaimedClipboard::now(cx);
+            let theirs = gpui::ClipboardItem::new_string("another program's".to_owned());
+            cx.write_to_clipboard(theirs);
+            slow.write("slow", cx);
+            assert_eq!(read_clipboard(cx).as_deref(), Some("another program's"));
+        });
     }
 }

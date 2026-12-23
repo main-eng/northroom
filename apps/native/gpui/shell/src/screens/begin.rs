@@ -409,10 +409,9 @@ impl Begin {
                 microphone::put_in(field, &heard.words, window, cx);
             });
             if heard.then == Then::AreSaid {
-                // What was heard is said, and not the row lit in a list a button opened.
-                if self.menu.take().is_some() {
-                    self.list.gone();
-                }
+                // What was heard is said, and not the row lit in a list.
+                self.menu = None;
+                self.list.gone();
                 self.start(window, cx);
             }
         }

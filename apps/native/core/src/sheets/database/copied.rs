@@ -2,7 +2,7 @@
 //! of a long value, so the block is read from the file, every value whole.
 
 use super::{quoted, real_text, with_shown, Reading, Shape, Version, PAGE_PATIENCE};
-use crate::sheets::block::{Block, Lines};
+use crate::sheets::block::{Block, Lines, Refused};
 use crate::sheets::layout::Table;
 use crate::sheets::sqlite::{Access, Connection, Failure, Value};
 use std::fmt::Write as _;
@@ -51,30 +51,34 @@ impl Copied {
         })
     }
 
-    /// What the cells say, a row to a line (`Lines`); `None` when that is more than a copy
-    /// holds, or the file cannot be read. It reads the file on the calling thread.
-    pub fn read(&self) -> Option<String> {
+    /// What the cells say, a row to a line (`Lines`). It reads the file on the calling thread.
+    pub fn read(&self) -> Result<String, Refused> {
         self.lines().unwrap_or_else(|failure| {
             eprintln!("the database's cells were not copied: {failure}");
-            None
+            Err(Refused::Unread)
         })
     }
 
-    fn lines(&self) -> Result<Option<String>, Failure> {
+    fn lines(&self) -> Result<Result<String, Refused>, Failure> {
         let connection = Connection::open(&self.path, Access::Reads, PAGE_PATIENCE)?;
-        let same = Version::of(&self.path) == self.version;
+        // All of it is asked of the file as it is now, whatever is written meanwhile. That begins
+        // with the first row read: neither BEGIN nor asking for a table's columns holds the file.
+        connection.run("BEGIN")?;
+        connection.run("SELECT 1 FROM sqlite_schema LIMIT 1")?;
         // SQLite takes the quoted name of a column that is no longer there for the words
         // themselves, and would answer with it row after row.
-        if !same && Shape::of(&connection, &self.table)?.0 != self.shape {
+        if Shape::of(&connection, &self.table)?.0 != self.shape {
             eprintln!("the database's cells were not copied: its columns changed");
-            return Ok(None);
+            return Ok(Err(Refused::Unread));
         }
         let names: Vec<String> = self.columns.iter().map(|name| quoted(name)).collect();
         let (names, table) = (names.join(", "), &self.shape.table);
         let integer = |number: usize| Value::Integer(i64::try_from(number).unwrap_or(i64::MAX));
         // A row known by its number may have another since the file changed: they are counted
         // from the first again.
-        let anchor = self.anchor.filter(|_| same);
+        let anchor = self
+            .anchor
+            .filter(|_| Version::of(&self.path) == self.version);
         // In the order the view reads them (`Shape::rows`).
         let (from, skipped) = match (self.shape.key, anchor) {
             (None, _) => (self.shape.order.clone(), self.first),
@@ -91,10 +95,10 @@ impl Copied {
         let mut lines = Lines::default();
         while statement.step()? {
             if lines.add(statement.row().iter().map(said)).is_none() {
-                return Ok(None);
+                return Ok(Err(Refused::TooLong));
             }
         }
-        Ok(Some(lines.text()))
+        Ok(Ok(lines.text()))
     }
 }
 
@@ -143,12 +147,76 @@ mod tests {
         let block = Block::between((900, 0), (901, 0));
         let copied = Copied::shown(&reading, 0, block).expect("cells");
         assert!(copied.anchor.is_some());
-        assert_eq!(copied.read().as_deref(), Some("911\n912"));
+        assert_eq!(copied.read().as_deref(), Ok("911\n912"));
         connection
             .run("ALTER TABLE t RENAME COLUMN n TO m")
             .expect("renamed");
         drop(connection);
-        assert_eq!(copied.read(), None, "the column it was asked of is gone");
+        let gone = copied.read();
+        assert_eq!(gone, Err(Refused::Unread), "the column it was asked of");
+    }
+
+    #[test]
+    fn a_block_too_long_is_told_from_one_whose_columns_changed() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("made.db");
+        let connection = Connection::open(&path, Access::Creates, PAGE_PATIENCE).expect("open");
+        for sql in [
+            "CREATE TABLE t (n INTEGER, big TEXT)",
+            "INSERT INTO t VALUES (1, hex(zeroblob(40000000))), (2, 'x')",
+        ] {
+            connection.run(sql).expect(sql);
+        }
+        let reading = Reading::of(&path);
+        let read = |column| {
+            let block = Block::between((0, column), (1, column));
+            Copied::shown(&reading, 0, block).expect("cells").read()
+        };
+        assert_eq!(read(1).err(), Some(Refused::TooLong));
+        connection
+            .run("ALTER TABLE t RENAME COLUMN n TO m")
+            .expect("renamed");
+        assert_eq!(read(0).err(), Some(Refused::Unread));
+    }
+
+    /// SQLite answers the quoted name of a column that is gone with the name itself.
+    #[test]
+    fn a_column_renamed_while_a_block_is_copied_is_never_copied_as_its_name() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("made.db");
+        let connection = Connection::open(&path, Access::Creates, PAGE_PATIENCE).expect("open");
+        for sql in [
+            "CREATE TABLE t (n INTEGER)",
+            "INSERT INTO t VALUES (1), (2)",
+        ] {
+            connection.run(sql).expect(sql);
+        }
+        let reading = Reading::of(&path);
+        let copied = Copied::shown(&reading, 0, Block::between((0, 0), (1, 0))).expect("cells");
+        let copying = std::sync::atomic::AtomicBool::new(true);
+        let ordered = std::sync::atomic::Ordering::Relaxed;
+        drop(connection);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let connection =
+                    Connection::open(&path, Access::Creates, PAGE_PATIENCE).expect("open");
+                while copying.load(ordered) {
+                    for sql in [
+                        "ALTER TABLE t RENAME COLUMN n TO m",
+                        "ALTER TABLE t RENAME COLUMN m TO n",
+                    ] {
+                        // One refused while the copy reads is run the next time round.
+                        let _ = connection.run(sql);
+                        std::thread::sleep(std::time::Duration::from_micros(300));
+                    }
+                }
+            });
+            let said: Vec<String> = (0..600).filter_map(|_| copied.read().ok()).collect();
+            copying.store(false, ordered);
+            let wrong = said.iter().find(|text| *text != "1\n2");
+            assert_eq!(wrong, None, "of {} copies", said.len());
+            assert!(!said.is_empty(), "none was copied");
+        });
     }
 
     #[test]
@@ -173,7 +241,8 @@ mod tests {
         }
         drop(connection);
         let copied = |sheet, one, other| {
-            Copied::of(&path, sheet, Block::between(one, other)).and_then(|copied| copied.read())
+            Copied::of(&path, sheet, Block::between(one, other))
+                .and_then(|copied| copied.read().ok())
         };
         let start = copied(0, (0, 0), (1, 1));
         assert_eq!(start.as_deref(), Some("1\trow 1\n3\trow 3"));
@@ -209,8 +278,8 @@ mod tests {
             .into_iter()
             .map(|row| row[2].as_ref().expect("a note").text.clone())
             .collect();
-        let copied =
-            Copied::of(&path, 0, Block::between((0, 2), (1, 2))).and_then(|copied| copied.read());
+        let copied = Copied::of(&path, 0, Block::between((0, 2), (1, 2)))
+            .and_then(|copied| copied.read().ok());
         assert_eq!(copied, Some(shown.join("\n")));
     }
 }

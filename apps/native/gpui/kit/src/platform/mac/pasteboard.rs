@@ -133,7 +133,8 @@ pub fn general_change_count() -> isize {
     unsafe { msg_send![general(), changeCount] }
 }
 
-/// The checks' pasteboard change count.
+/// The checks' pasteboard change count, for tests.
+#[cfg(test)]
 pub fn check_change_count() -> isize {
     // SAFETY: reads a live pasteboard's change count.
     unsafe { msg_send![check(), changeCount] }

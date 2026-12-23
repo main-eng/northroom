@@ -27,7 +27,7 @@ use kit::draw::fill;
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
-use kit::platform::write_clipboard;
+use kit::platform::ClaimedClipboard;
 use kit::text::{Setting, draw_set_lines};
 use kit::theme::{Token, color, mixed};
 use northroom_core::long::Long;
@@ -234,7 +234,7 @@ impl LongText {
         let Some(text) = self.text.clone().filter(|_| !range.is_empty()) else {
             return;
         };
-        let held = kit::platform::clipboard_turn();
+        let copy = ClaimedClipboard::now(cx);
         let read = cx
             .background_executor()
             .spawn(async move { text.text(range) });
@@ -242,9 +242,7 @@ impl LongText {
         self.copying = Some(cx.spawn(async move |long, cx| {
             let copied = read.await;
             let _ = long.update(cx, |long, cx| match copied {
-                // Something else was copied while this was read: that is what is pasted.
-                Some(_) if kit::platform::clipboard_turn() != held => {}
-                Some(copied) => write_clipboard(&copied, cx),
+                Some(copied) => copy.write(&copied, cx),
                 None => long.say(copy_refused_note(), cx),
             });
         }));

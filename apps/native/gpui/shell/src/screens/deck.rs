@@ -29,6 +29,7 @@ use kit::lists::scroll::Scroller;
 use kit::lists::thumbs;
 use kit::motion::now;
 use kit::nr::*;
+use kit::platform::ClaimedClipboard;
 use kit::text::draw_line;
 use kit::theme::{Face, Token, color};
 use northroom_core::board::card::Font;
@@ -909,15 +910,15 @@ impl Deck {
             let text = copied(&chosen, |slide| read.page(slide).to_vec());
             Some((read, text))
         });
-        let held = kit::platform::clipboard_turn();
+        let copy = ClaimedClipboard::now(cx);
         self.copying = Some(cx.spawn(async move |_, cx| {
             let Some((read, text)) = read.await else {
                 return;
             };
             cx.update(|cx| {
                 keep_text(read);
-                if kit::platform::clipboard_turn() == held {
-                    keep_copied(&text, cx);
+                if !text.is_empty() {
+                    copy.write(&text, cx);
                 }
             });
         }));
@@ -999,19 +1000,26 @@ impl Deck {
             return;
         }
         let slides = self.page.as_ref().map_or(0, |page| page.slides.len());
-        let unread = text_unread(0..slides).filter(|_| !query.is_empty());
+        let unread = match query {
+            "" => None,
+            _ => text_unread(0..slides),
+        };
         let Some(unread) = unread else {
             return self.found(northroom_core::deck::ffi::deck_find(query), cx);
         };
+        let shown = self.shown.clone();
         let read = cx.background_executor().spawn(async move { unread.read() });
         self.searching = Some(cx.spawn(async move |deck, cx| {
             let read = read.await;
             let _ = deck.update(cx, |deck, cx| {
                 deck.searching = None;
-                let Some(read) = read else {
-                    return deck.found(Vec::new(), cx);
-                };
-                keep_text(read);
+                match read {
+                    Some(read) => keep_text(read),
+                    // Another file, or another of its versions, took its place: that is read.
+                    None if deck.shown.as_ref().map(Arc::as_ptr)
+                        != shown.as_ref().map(Arc::as_ptr) => {}
+                    None => return deck.found(Vec::new(), cx),
+                }
                 let typed = deck.finder.as_ref().map(|finder| finder.field.clone());
                 if let Some(field) = typed {
                     let query = field.read(cx).editing.content.clone();

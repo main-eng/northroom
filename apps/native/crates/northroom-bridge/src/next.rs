@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{fs, io};
 
@@ -28,8 +29,10 @@ pub const CARRIED: [&str; 2] = [MODEL, EFFORT];
 const MODEL: &str = "model";
 const EFFORT: &str = "thought_level";
 const MODE: &str = "mode";
-/// How long keeping waits for another program that keeps at the same time.
+/// How long a pick waits for another program that keeps at the same time.
 const PATIENCE: Duration = Duration::from_millis(250);
+/// The largest file read: many times what the longest lists of models and commands take.
+const LARGEST: u64 = 16 * 1024 * 1024;
 /// The effort that is only for the conversation it was picked in.
 pub const MOST: &str = "max";
 /// The folder the files are in, inside the one the bridge keeps its files in.
@@ -212,11 +215,28 @@ fn file(keeps_in: &Path, agent: &str) -> Option<PathBuf> {
 /// What `agent`'s next conversation opens with, as far as is known: nothing before its first,
 /// or when the file can't be read.
 pub fn read(keeps_in: &Path, agent: &str) -> Next {
-    let kept = file(keeps_in, agent).and_then(|file| fs::read(file).ok());
-    let kept = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok());
-    let Some(kept) = kept else {
-        return Next::default();
+    let kept = file(keeps_in, agent).and_then(|file| held(&file).ok().flatten());
+    kept.as_ref().map(understood).unwrap_or_default()
+}
+
+/// What `file` holds; `None` when there is no such file. It is asked for on the window's
+/// thread, so only a plain file of a size it could have is opened: a pipe would be waited for.
+fn held(file: &Path) -> io::Result<Option<Value>> {
+    let about = match fs::metadata(file) {
+        Ok(about) => about,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
     };
+    if !about.is_file() || about.len() > LARGEST {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let kept = serde_json::from_slice(&fs::read(file)?);
+    kept.map(Some)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+/// What a kept file says.
+fn understood(kept: &Value) -> Next {
     let picked = kept.get("picked").and_then(Value::as_object);
     let picked = picked
         .into_iter()
@@ -234,33 +254,102 @@ pub fn read(keeps_in: &Path, agent: &str) -> Next {
 
 /// Keeps `change` for `agent`, over what other conversations kept since.
 pub fn keep(keeps_in: &Path, agent: &str, change: &Change) -> io::Result<()> {
-    keep_with(keeps_in, agent, |next| next.take(change))
+    keep_with(keeps_in, agent, fs::File::lock, |next| next.take(change))
 }
 
 /// Keeps the `commands` that `agent` says it takes, in place of those it said before.
 pub fn keep_commands(keeps_in: &Path, agent: &str, commands: &Value) -> io::Result<()> {
-    keep_with(keeps_in, agent, |next| next.commands = commands.clone())
+    keep_with(keeps_in, agent, fs::File::lock, |next| {
+        next.commands = commands.clone();
+    })
 }
 
 /// The person picked `value` for option `id` of `agent` with no conversation open: its next
 /// starts with it. Nothing for an option that is not carried, a value the agent does not list,
 /// or the effort that is for one conversation alone (`MOST`).
+///
+/// The app picks on its window's thread, which a bridge stopped while it held the lock would
+/// stop too: a pick that waits longer than keeping one small file takes is kept behind it,
+/// unless another of the same option was made since.
 pub fn pick(keeps_in: &Path, agent: &str, id: &str, value: &str) -> io::Result<()> {
-    keep_with(keeps_in, agent, |next| next.pick(id, value))
+    let turn = Turn::next(keeps_in, agent, id);
+    match keep_with(keeps_in, agent, lock_soon, |next| next.pick(id, value)) {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
+        kept => return kept,
+    }
+    let folder = keeps_in.to_owned();
+    let [agent, id, value] = [agent, id, value].map(str::to_owned);
+    std::thread::spawn(move || {
+        let kept = keep_with(&folder, &agent, fs::File::lock, |next| {
+            if turn.is_last() {
+                next.pick(&id, &value);
+            }
+        });
+        if let Err(error) = kept {
+            eprintln!("what {agent} starts with was not kept: {error}");
+        }
+    });
+    Ok(())
+}
+
+/// Which of the picks of one option this is.
+struct Turn {
+    of: (PathBuf, String, String),
+    number: u64,
+}
+
+/// How many picks were made of each option, by its agent and the folder that is kept in.
+static PICKS: Mutex<BTreeMap<(PathBuf, String, String), u64>> = Mutex::new(BTreeMap::new());
+
+impl Turn {
+    fn next(keeps_in: &Path, agent: &str, id: &str) -> Self {
+        let of = (keeps_in.to_owned(), agent.to_owned(), id.to_owned());
+        let mut picks = PICKS.lock().unwrap_or_else(PoisonError::into_inner);
+        let number = picks.entry(of.clone()).or_default();
+        *number += 1;
+        Self {
+            of,
+            number: *number,
+        }
+    }
+
+    fn is_last(&self) -> bool {
+        let picks = PICKS.lock().unwrap_or_else(PoisonError::into_inner);
+        picks.get(&self.of) == Some(&self.number)
+    }
 }
 
 /// Changes what is kept for `agent`. The file is put in place whole: a conversation begun
-/// meanwhile reads all of it.
-fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io::Result<()> {
+/// meanwhile reads all of it. `lock` waits for its turn.
+fn keep_with(
+    keeps_in: &Path,
+    agent: &str,
+    lock: impl FnOnce(&fs::File) -> io::Result<()>,
+    change: impl FnOnce(&mut Next),
+) -> io::Result<()> {
     let Some(file) = file(keeps_in, agent) else {
         return Ok(());
     };
     fs::create_dir_all(keeps_in.join(FOLDER))?;
     // Another conversation's bridge may be keeping its own meanwhile: one at a time, until the
     // lock is dropped at the end.
-    let turn = fs::File::create(file.with_extension("lock"))?;
-    wait_for(&turn)?;
-    let before = read(keeps_in, agent);
+    let turn = file.with_extension("lock");
+    if fs::metadata(&turn).is_ok_and(|about| !about.is_file()) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let turn = fs::File::create(turn)?;
+    lock(&turn)?;
+    let before = match held(&file) {
+        Ok(kept) => kept.as_ref().map(understood).unwrap_or_default(),
+        // Words that say nothing would never be read again: they are set aside, for a person to
+        // look at, and what is kept begins anew.
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            fs::rename(&file, file.with_extension("damaged"))?;
+            Next::default()
+        }
+        // One that can't be read now may be the next time, and is not written over.
+        Err(error) => return Err(error),
+    };
     let mut next = before.clone();
     change(&mut next);
     if next == before {
@@ -273,9 +362,10 @@ fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io
         "commands": next.commands,
     });
     // Which models and commands someone has is nobody else's on the computer to read, as what
-    // they say is not (`log`).
+    // they say is not (`log`). One left by a write that was cut short is not written into.
+    let _ = fs::remove_file(&apart);
     let mut writes = fs::OpenOptions::new();
-    writes.write(true).create(true).truncate(true);
+    writes.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut writes, 0o600);
     writes
@@ -284,10 +374,8 @@ fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io
     fs::rename(&apart, file)
 }
 
-/// Waits for the lock of `turn` as long as keeping one small file takes and no longer: the app
-/// picks on its window's thread, and a bridge that was stopped while it held the lock would
-/// stop that too.
-fn wait_for(turn: &fs::File) -> io::Result<()> {
+/// Locks `turn`, or gives up once keeping one small file would long be done (`TimedOut`).
+fn lock_soon(turn: &fs::File) -> io::Result<()> {
     let until = Instant::now() + PATIENCE;
     loop {
         match turn.try_lock() {
@@ -500,25 +588,109 @@ mod tests {
     }
 
     #[test]
-    fn a_pick_waits_for_no_bridge_that_stopped_while_it_kept_its_own() {
-        let folder = tempfile::tempdir().expect("folder");
-        keep_commands(folder.path(), "claude", &json!([])).expect("nothing to keep");
-        keep_commands(folder.path(), "claude", &json!([{ "name": "a" }])).expect("kept");
-        let kept = file(folder.path(), "claude").expect("a file");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&kept).expect("there").permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        let held = fs::File::open(kept.with_extension("lock")).expect("the lock");
+    fn a_pick_waits_for_no_bridge_that_holds_the_lock_and_is_not_lost() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        let change = opened(&said("opus", "medium", "auto"), &[]).expect("opened");
+        keep(folder, "claude", &change).expect("kept");
+        let file = file(folder, "claude").expect("a file");
+        let held = fs::File::open(file.with_extension("lock")).expect("the lock");
         held.lock().expect("held");
-        let late = keep_commands(folder.path(), "claude", &json!([{ "name": "b" }]));
-        assert_eq!(
-            late.map_err(|error| error.kind()),
-            Err(io::ErrorKind::TimedOut)
-        );
+        pick(folder, "claude", "model", "opus").expect("taken");
+        pick(folder, "claude", "model", "fable").expect("taken");
+        // Both came back with the lock still held.
+        assert!(read(folder, "claude").picked.is_empty());
         drop(held);
-        keep_commands(folder.path(), "claude", &json!([{ "name": "b" }])).expect("kept");
+        let until = Instant::now() + Duration::from_secs(10);
+        while read(folder, "claude").picked.is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let picked = read(folder, "claude").picked;
+        assert_eq!(picked.get(MODEL).map(String::as_str), Some("fable"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn what_is_kept_is_for_the_person_alone_whatever_was_left_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let kept = tempfile::tempdir().expect("folder");
+        let file = file(kept.path(), "claude").expect("a file");
+        fs::create_dir_all(kept.path().join(FOLDER)).expect("the folder");
+        let theirs = kept.path().join("theirs");
+        fs::write(&theirs, "theirs").expect("written");
+        let apart = file.with_extension(std::process::id().to_string());
+        std::os::unix::fs::symlink(&theirs, apart).expect("a link");
+        keep_commands(kept.path(), "claude", &json!([{ "name": "a" }])).expect("kept");
+        assert_eq!(fs::read_to_string(theirs).expect("read"), "theirs");
+        let mode = fs::symlink_metadata(&file)
+            .expect("there")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    fn with_picks() -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().expect("folder");
+        let change = picked(&said("fable", "high", "auto"), "model", &[]).expect("picked");
+        keep(folder.path(), "claude", &change).expect("kept");
+        let file = file(folder.path(), "claude").expect("a file");
+        (folder, file)
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_not_lost() {
+        let (folder, file) = with_picks();
+        let whole = fs::read_to_string(&file).expect("read");
+        let damaged = whole.strip_suffix('}').expect("an object");
+        fs::write(&file, damaged).expect("damaged");
+        let commands = json!([{ "name": "review" }]);
+        keep_commands(folder.path(), "claude", &commands).expect("kept");
+        assert_eq!(read(folder.path(), "claude").commands, commands);
+        let aside = fs::read_to_string(file.with_extension("damaged"));
+        assert_eq!(aside.expect("set aside"), damaged);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_file_that_cannot_be_read_now_keeps_what_was_picked() {
+        use std::os::unix::fs::PermissionsExt;
+        let (folder, file) = with_picks();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("closed");
+        if fs::read(&file).is_ok() {
+            // Root reads it all the same.
+            return;
+        }
+        assert!(keep_commands(folder.path(), "claude", &json!([{ "name": "a" }])).is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("opened");
+        let next = read(folder.path(), "claude");
+        assert_eq!(picks(&next), [("model", "fable"), (EFFORT, "high")]);
+    }
+
+    /// What `asked` answers, on a thread of its own: a test that waits for good says so.
+    #[cfg(unix)]
+    fn soon<T: Send + 'static>(asked: impl FnOnce() -> T + Send + 'static) -> T {
+        let (done, waits) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(asked()));
+        let answer = waits.recv_timeout(Duration::from_secs(5));
+        answer.expect("it still waits")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_pipe_in_place_of_a_file_is_not_waited_for() {
+        let pipe = |at: &Path| {
+            let made = std::process::Command::new("mkfifo").arg(at).status();
+            assert!(made.expect("mkfifo").success());
+        };
+        let (folder, file) = with_picks();
+        let keeps_in = folder.path().to_owned();
+        let lock = file.with_extension("lock");
+        fs::remove_file(&lock).expect("removed");
+        pipe(&lock);
+        let within = keeps_in.clone();
+        assert!(soon(move || pick(&within, "claude", "model", "opus")).is_err());
+        fs::remove_file(&file).expect("removed");
+        pipe(&file);
+        assert_eq!(soon(move || read(&keeps_in, "claude")), Next::default());
     }
 }

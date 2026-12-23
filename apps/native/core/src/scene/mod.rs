@@ -702,4 +702,47 @@ mod tests {
         assert!(pixel(260, 300)[1] > 245);
         assert!(pixel(600, 160)[1] < 10);
     }
+
+    #[test]
+    fn the_largest_flakes_are_not_cut_at_the_edge_of_their_cell() {
+        let Ok(renderer) = Renderer::new() else {
+            // A machine without a GPU has no scene.
+            return;
+        };
+        let black = Pixels {
+            width: 64,
+            height: 32,
+            bgra: [0, 0, 0, 255].repeat(64 * 32),
+        };
+        let art = Art {
+            picture: black.clone(),
+            depth: Some(black),
+            air: Air {
+                moves: Moves {
+                    drift: [1.0, 1.0, 8.0, 0.0],
+                    drift_colour: [1.0; 3],
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let laid = renderer.lay(&art).expect("a picture");
+        let stage = Stage {
+            width: 1840,
+            height: 920,
+            scale: 1.0,
+            ..Default::default()
+        };
+        let moment = Moment {
+            seconds: 3.56,
+            ..Default::default()
+        };
+        let mut drawing = view::Drawing::with(renderer);
+        let frame = drawing.frame(&laid, &stage, moment).expect("a frame");
+        let tone = |y: usize| i32::from(frame.bgra[(y * 1840 + 1771) * 4]);
+        // The next cell of the far layer, 46 points each, begins at row 276.
+        let (above, below) = (tone(275), tone(276));
+        assert!((above - below).abs() <= 30, "{above} then {below}");
+    }
 }

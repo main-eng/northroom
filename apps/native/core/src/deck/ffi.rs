@@ -147,14 +147,15 @@ static LETTERS: Mutex<Option<Letters>> = Mutex::new(None);
 /// The text of slide `slide` of the open deck, in the slide's own points: a PDF's as the file
 /// places it, any other's as the view sets it (`layout::letters`).
 fn page_glyphs(slide: usize) -> Arc<Vec<Glyph>> {
+    // The view may still show the file as it was, with more pages: none is read for those.
+    let Some(deck) = opened_deck().filter(|deck| slide < deck.slides.len()) else {
+        return Arc::default();
+    };
     if matches!(opened_path(), Some((_, Kind::Pdf))) {
         return cached(&TEXT, slide, |bytes, password, page| {
             crate::pdf::page_text(bytes, password, page).map(as_glyphs)
         });
     }
-    let Some(deck) = opened_deck() else {
-        return Arc::default();
-    };
     let mut known = LETTERS.relock();
     if known
         .as_ref()

@@ -44,14 +44,14 @@ use kit::draw::{fill, oval, stroke};
 use kit::lists::scroll::Scroller;
 use kit::motion::now;
 use kit::nr::*;
-use kit::platform::{read_clipboard, write_clipboard};
+use kit::platform::{ClaimedClipboard, read_clipboard, write_clipboard};
 use kit::theme::{Face, Token, color, mixed};
 use northroom_core::geometry::Rect;
 use northroom_core::long::ffi::copy_refused_note;
 use northroom_core::sheets::block::{self, Block};
 use northroom_core::sheets::chart::layout::{Ink, Mark};
 use northroom_core::sheets::ffi::{
-    Copied, table_block_copied, table_block_frame, table_cell_near, table_copied,
+    Copied, table_block_copied, table_block_frame, table_cell_near, table_copied, table_copy_note,
     table_one_cell_note, table_refused_note,
 };
 use northroom_core::sheets::layout::{self, Tabs, Toward, View};
@@ -387,7 +387,8 @@ impl Table {
             Some(Copied::Read(file)) => file,
             None => return,
         };
-        self.copy_read(move || file.field(row, column), cx);
+        let read = move || file.field(row, column).ok_or(block::Refused::TooLong);
+        self.copy_read(read, cx);
     }
 
     /// Copies the block of cells chosen.
@@ -406,23 +407,21 @@ impl Table {
     /// Copies what `read` reads from the file, off the window's thread.
     fn copy_read(
         &mut self,
-        read: impl FnOnce() -> Option<String> + Send + 'static,
+        read: impl FnOnce() -> Result<String, block::Refused> + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let asked = (self.chosen, self.reach);
-        let held = kit::platform::clipboard_turn();
+        let copy = ClaimedClipboard::now(cx);
         let read = cx.background_executor().spawn(async move { read() });
         self.copying = Some(cx.spawn(async move |table, cx| {
             let copied = read.await;
             let _ = table.update(cx, |table, cx| match copied {
-                // Something else was copied while this was read: that is what is pasted.
-                Some(_) if kit::platform::clipboard_turn() != held => {}
-                Some(copied) => write_clipboard(&copied, cx),
-                None if (table.chosen, table.reach) == asked => {
-                    table.note = Some(copy_refused_note());
+                Ok(copied) => copy.write(&copied, cx),
+                Err(refused) if (table.chosen, table.reach) == asked => {
+                    table.note = Some(table_copy_note(refused));
                     cx.notify();
                 }
-                None => {}
+                Err(_) => {}
             });
         }));
     }

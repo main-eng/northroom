@@ -73,6 +73,15 @@ fn push_cell(line: &mut String, cell: &str) {
     }
 }
 
+/// Why a block was not copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It is more than a copy holds, or has a cell of a row too long to read whole.
+    TooLong,
+    /// Its file has other columns than were shown, or can't be read.
+    Unread,
+}
+
 /// A block being copied.
 pub enum Copied {
     Said(String),
@@ -82,12 +91,12 @@ pub enum Copied {
 }
 
 impl Copied {
-    /// What it says; `None` when that is more than a copy holds, or cannot be read. It may read
-    /// the file on the calling thread, which is not to be the window's.
-    pub fn read(self) -> Option<String> {
+    /// What it says. It may read the file on the calling thread, which is not to be the
+    /// window's.
+    pub fn read(self) -> Result<String, Refused> {
         match self {
-            Self::Said(text) => Some(text),
-            Self::Long(table, block) => long_text(&table, block),
+            Self::Said(text) => Ok(text),
+            Self::Long(table, block) => long_text(&table, block).ok_or(Refused::TooLong),
             Self::Database(rows) => rows.read(),
         }
     }
@@ -137,8 +146,8 @@ mod tests {
         let table = LongTable::open(&path).expect("opened");
         table.long().wait_whole(std::time::Duration::from_secs(5));
         let copied = Copied::Long(table.clone(), Block::between((2, 1), (0, 0))).read();
-        assert_eq!(copied, Some(format!("a\tb\n1\t{long}\n4\t")));
+        assert_eq!(copied, Ok(format!("a\tb\n1\t{long}\n4\t")));
         let past = Copied::Long(table, Block::between((0, 0), (9, 0))).read();
-        assert_eq!(past, None);
+        assert_eq!(past, Err(Refused::TooLong));
     }
 }
