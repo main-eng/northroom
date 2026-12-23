@@ -14,7 +14,8 @@
 use super::find;
 use super::hit::{target, Target};
 use super::layout::{
-    copy_button, ends_turn, scroll_code, source_button, speak_button, Laid, Looks, LATEST_FAR,
+    copy_button, ends_turn, scroll_code, sheet_button, source_button, speak_button, Laid, Looks,
+    LATEST_FAR,
 };
 use super::select::{answer, around, copied, marked_with, place_at, selected_ink, At, Selected};
 use crate::board::card::{Ink, Mark};
@@ -71,6 +72,15 @@ pub struct CodeAt {
     pub part: usize,
     pub code: usize,
     pub ground: Frame,
+}
+
+/// The button in view that opens a table as a sheet: the table's part, its place among the
+/// part's code blocks, and the button's square, `y` from the view's top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SheetAt {
+    pub part: usize,
+    pub code: usize,
+    pub square: Frame,
 }
 
 /// A button in view that copies: its part, the code block it copies (none for the answer the
@@ -705,6 +715,23 @@ impl View {
         })
     }
 
+    /// The button at (`x`, `y`) of the view last shown that opens the table there as a sheet,
+    /// beside the one that copies it. None on a code block.
+    pub fn sheet_button(&self, x: f64, y: f64) -> Option<SheetAt> {
+        let found = self.code_at(x, y)?;
+        // Only a table's cells show in a part of its ground.
+        self.laid
+            .get(&found.part)?
+            .codes
+            .get(found.code)?
+            .shows
+            .map(|_| SheetAt {
+                part: found.part,
+                code: found.code,
+                square: sheet_button(found.ground),
+            })
+    }
+
     /// Shows code block `code` of part `part` as its source, or as its diagram again. Nothing
     /// stays selected: the part is other marks now. False when it is no diagram.
     pub fn show_other(&mut self, part: usize, code: usize) -> bool {
@@ -1307,6 +1334,35 @@ mod tests {
         view.forget(0);
         view.show(&parts, (300.0, 400.0), 0.0, &mut lay);
         assert_eq!(x(&view), at_rest - over);
+    }
+
+    #[test]
+    fn a_table_has_a_button_that_opens_it_beside_the_one_that_copies_it_and_code_has_none() {
+        let text = "| Plan | Price |\n|---|---|\n| Team | $9 |\n\n```\ncargo run\n```";
+        let said = vec![Part::Said {
+            text: text.to_owned(),
+        }];
+        let mut view = View::default();
+        view.show(&said, (600.0, 400.0), 0.0, &mut drawn(600.0));
+        let codes = &view.laid(0).expect("laid out").codes;
+        let (table, code) = (codes[0].clone(), codes[1].clone());
+        let opens = view
+            .sheet_button(table.ground.x + 1.0, table.ground.y + 1.0)
+            .expect("a button on the table");
+        assert_eq!((opens.part, opens.code), (0, 0));
+        let copies = view.copy_buttons(&said, table.ground.x + 1.0, table.ground.y + 1.0)[0].square;
+        assert_eq!(opens.square.y, copies.y);
+        assert!(opens.square.x + opens.square.width < copies.x);
+        // It never covers a cell.
+        let shows = table
+            .shows
+            .expect("a table's cells show in a part of its ground");
+        assert!(opens.square.x >= shows.x + shows.width);
+        assert_eq!(
+            view.sheet_button(code.ground.x + 1.0, code.ground.y + 1.0),
+            None
+        );
+        assert_eq!(view.sheet_button(590.0, 390.0), None);
     }
 
     #[test]

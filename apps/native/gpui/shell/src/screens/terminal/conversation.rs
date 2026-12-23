@@ -69,7 +69,7 @@ use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
     Answered, Buttons, Commands, CopyButton, Dictating, EditButton, Footer, FooterWord, GapLine,
     Latest, Lead, Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends,
-    SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
+    SheetButton, SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
     conversation_begins, conversation_buttons, conversation_command, conversation_commands,
     conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
@@ -81,10 +81,10 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_picks_files, conversation_picks_files_with, conversation_pressed,
     conversation_presses, conversation_put_away, conversation_read_out, conversation_recalled,
     conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
-    conversation_select_all, conversation_sends_back, conversation_show_other, conversation_shown,
-    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
-    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
-    conversation_verdict_at,
+    conversation_select_all, conversation_sends_back, conversation_sheet_button,
+    conversation_show_other, conversation_shown, conversation_source_button, conversation_speak,
+    conversation_speak_button, conversation_stop, conversation_to_latest, conversation_tray,
+    conversation_tray_point, conversation_tray_press, conversation_verdict_at,
 };
 use northroom_core::sessions::conversation::layout::GLASS_BESIDE;
 
@@ -180,6 +180,9 @@ pub struct Shown {
     /// How the diagram the pointer is on shows, and where its button is, as last drawn: the
     /// button shows its source, or its diagram again.
     sourced: Option<(Diagram, f64, f64)>,
+    /// Where the button that opens the table the pointer is on as a sheet is, as last drawn, and
+    /// whether the pointer was on it.
+    sheeted: Option<(f64, f64, bool)>,
     /// Where the button that edits what the person said is, as last drawn, and whether the
     /// pointer was on it: it shows while the pointer is level with those words.
     edit: Option<(f64, f64, bool)>,
@@ -335,6 +338,7 @@ impl Shown {
             copies: Vec::new(),
             copied: None,
             sourced: None,
+            sheeted: None,
             edit: None,
             speak: None,
             recalled: None,
@@ -569,6 +573,7 @@ impl Shown {
             self.paint_copy(number, bounds, window, cx);
             self.paint_speak(number, bounds, window, cx);
             self.paint_source(number, bounds, window, cx);
+            self.paint_sheet(number, bounds, window, cx);
             self.paint_edit(number, bounds, window, cx);
             self.paint_verdict(number, bounds, window);
         });
@@ -674,6 +679,41 @@ impl Shown {
     ) -> Option<(Diagram, f64, f64)> {
         self.source_at(number, at, bounds)
             .map(|button| (button.shows, button.square.x, button.square.y))
+    }
+
+    /// The button that opens the table at window point `at` of the conversation at `bounds` as a
+    /// sheet: none while selecting, or off a table.
+    fn sheet_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<SheetButton> {
+        if self.selecting || !kit::core::contains(&bounds, at) {
+            return None;
+        }
+        let (x, y) = within(at, bounds);
+        conversation_sheet_button(number, x, y)
+    }
+
+    /// Where that button is, and whether `at` is on it, to tell when either changed.
+    fn sheeted_at(
+        &self,
+        number: u64,
+        at: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<(f64, f64, bool)> {
+        let button = self.sheet_at(number, at, bounds)?;
+        let on = kit::core::contains(&placed(&button.square, bounds), at);
+        Some((button.square.x, button.square.y, on))
+    }
+
+    /// What the pointer resting on that button is told it does, and where the button is in the
+    /// window. `None` off it.
+    pub fn sheet_hint(&self, number: u64) -> Option<(Bounds<Pixels>, String)> {
+        let button = self.sheet_at(number, self.pointer, self.room)?;
+        let square = placed(&button.square, self.room);
+        kit::core::contains(&square, self.pointer).then(|| (square, button.hint.to_owned()))
     }
 
     /// The button that edits what the person said level with window point `at` of the
@@ -801,6 +841,27 @@ impl Shown {
         };
         let lit = kit::core::contains(&square, at).then_some(square);
         paint_quiet(glyph, placed(&button.mark, bounds), lit, window, cx);
+    }
+
+    /// Draws the button that opens the table the pointer is on as a sheet, in the conversation
+    /// at `bounds`: a small table, beside the button that copies it.
+    fn paint_sheet(
+        &mut self,
+        number: u64,
+        bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let at = self.pointer;
+        self.sheeted = self.sheeted_at(number, at, bounds);
+        let Some(button) = self.sheet_at(number, at, bounds) else {
+            return;
+        };
+        let square = placed(&button.square, bounds);
+        // As the button that copies stands on one.
+        kit::draw::rounded(window, square, color(Token::Muted), CONTROL_RADIUS);
+        let lit = kit::core::contains(&square, at).then_some(square);
+        paint_quiet(Glyph::Table, placed(&button.mark, bounds), lit, window, cx);
     }
 
     /// Draws the buttons that copy what the pointer is on, in the conversation at `bounds`: a
@@ -967,13 +1028,15 @@ impl Shown {
         };
         let now_copies = copies(&self.copies_at(number, at, bounds));
         let sourced = self.sourced_at(number, at, bounds) != self.sourced;
+        let sheeted = self.sheeted_at(number, at, bounds) != self.sheeted;
         let changed = list_changed
             || tray.changed
             || presses != self.presses
             || now_copies != copies(&self.copies)
             || edit != self.edit
             || speak != self.speak
-            || sourced;
+            || sourced
+            || sheeted;
         self.presses = presses;
         changed
     }

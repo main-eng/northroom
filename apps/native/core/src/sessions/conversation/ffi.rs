@@ -908,6 +908,11 @@ pub enum Pressed {
     /// A receipt's Send back: the shell puts these words at the start of the message box, which
     /// keeps the keys, for the person to say or type why.
     SendBack(String),
+    /// The shell shows this notice: a table was not saved, and why.
+    Notice {
+        title: &'static str,
+        detail: String,
+    },
 }
 
 /// What is at (`x`, `y`) of the conversation terminal `number` shows, from the view's top
@@ -1177,6 +1182,70 @@ pub fn conversation_source_button(number: u64, x: f64, y: f64) -> Option<SourceB
     .flatten()
 }
 
+/// The button that opens the table the pointer is on as a sheet, beside the one that copies it.
+pub struct SheetButton {
+    /// Its square and where its mark is drawn, from the view's top left corner.
+    pub square: NrRect,
+    pub mark: NrRect,
+    /// What the pointer resting on it is told it does.
+    pub hint: &'static str,
+}
+
+/// The button that opens the table at (`x`, `y`) of the conversation terminal `number` shows,
+/// from the view's top left corner, as a sheet. None off a table.
+pub fn conversation_sheet_button(number: u64, x: f64, y: f64) -> Option<SheetButton> {
+    let (left, button) = screen::shown(number, |shown| {
+        let left = shown.left();
+        Some((left, shown.sheet_button(x - left, y)?))
+    })
+    .flatten()?;
+    let square = crate::board::Frame {
+        x: button.square.x + left,
+        ..button.square
+    };
+    let language = crate::ffi::interface_language();
+    Some(SheetButton {
+        square: rect(square),
+        mark: rect(layout::copy_mark(square)),
+        hint: crate::strings::text(language, crate::strings::key::SESSIONS_SHEET),
+    })
+}
+
+/// The table whose button that opens it as a sheet is at (`x`, `y`) of the conversation
+/// terminal `number` shows: its part, and its place among the part's code blocks.
+fn sheet_at(number: u64, x: f64, y: f64) -> Option<(usize, usize)> {
+    screen::shown(number, |shown| {
+        let across = x - shown.left();
+        let button = shown.sheet_button(across, y)?;
+        let square = button.square;
+        let on = (square.x..square.x + square.width).contains(&across)
+            && (square.y..square.y + square.height).contains(&y);
+        on.then_some((button.part, button.code))
+    })
+    .flatten()
+}
+
+/// Saves table `code` of part `part` in the folder of terminal `number`'s session and opens it
+/// in a tab of its own (`as_sheet`), or says why not.
+fn opened_as_sheet(number: u64, (part, code): (usize, usize)) -> Pressed {
+    let language = crate::ffi::interface_language();
+    let notice = |title, detail| Pressed::Notice {
+        title: crate::strings::text(language, title),
+        detail,
+    };
+    know_folder(number);
+    match screen::shown(number, |shown| shown.save_sheet(part, code)) {
+        None => Pressed::Nothing,
+        Some(Err(why)) => notice(crate::strings::key::SESSIONS_SHEET_FAILED, why),
+        Some(Ok(path)) if crate::ffi::open_in_tab(&path) => Pressed::Opened,
+        // A session's folder outside the drive has no tabs: where the table is, is said.
+        Some(Ok(path)) => notice(
+            crate::strings::key::SESSIONS_SHEET_SAVED,
+            path.to_string_lossy().into_owned(),
+        ),
+    }
+}
+
 /// A press at (`x`, `y`) of the conversation terminal `number` shows, from the view's top left
 /// corner: on the button beside a diagram's, it shows as its source, or as its diagram again.
 /// True when it did, and the conversation is drawn again.
@@ -1335,12 +1404,15 @@ pub fn conversation_recalled(number: u64, back: usize) -> Option<String> {
 }
 
 /// The button came up at (`x`, `y`) of the conversation terminal `number` shows. A press that
-/// selected nothing did what a press there does: a link opens, as does the file a word or a
+/// selected nothing did what a press there does: a table opens as a sheet, a link opens, as does the file a word or a
 /// link names, and steps are listed or folded.
 pub fn conversation_released(number: u64, x: f64, y: f64) -> Pressed {
     let selects = screen::shown(number, |shown| shown.view.selected().is_some());
     if selects != Some(false) {
         return Pressed::Nothing;
+    }
+    if let Some(table) = sheet_at(number, x, y) {
+        return opened_as_sheet(number, table);
     }
     let word = match target_at(number, x, y) {
         Some((part, steps @ (Target::Steps | Target::Step(_)))) => {
@@ -1390,7 +1462,7 @@ fn opened_at(path: &std::path::Path) -> Pressed {
 /// something, so the pointer says so. Whether a word names a file is asked once while the
 /// pointer stays on it.
 pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
-    if copy_at(number, x, y).is_some() {
+    if copy_at(number, x, y).is_some() || sheet_at(number, x, y).is_some() {
         return true;
     }
     let (word, drawn) = match target_at(number, x, y) {

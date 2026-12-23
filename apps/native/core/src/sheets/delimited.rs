@@ -189,6 +189,20 @@ fn written(value: &str, delimiter: char, quoted: bool) -> String {
     }
 }
 
+/// `rows` as the text of a `.csv`: a comma between two fields, a line end after each row.
+pub fn csv<Field: AsRef<str>>(rows: &[Vec<Field>]) -> String {
+    let mut text = String::new();
+    for row in rows {
+        let fields: Vec<String> = row
+            .iter()
+            .map(|field| written(field.as_ref(), ',', false))
+            .collect();
+        text.push_str(&fields.join(","));
+        text.push('\n');
+    }
+    text
+}
+
 /// Whether `after`, the text of the file named `name`, reads as `before` did with the cell at
 /// `row`, `column` saying `value`: the same rows, each as wide as it was (the changed one
 /// reaching its cell), and every other field saying what it said.

@@ -66,6 +66,9 @@ every agent it started. Where they were started, one line says so, then "Ran 3 a
 press it to see how each ended. An agent's own log does not open: the main agent says what its
 agents found (ADR-0026).
 
+Rest the pointer on a table the agent wrote to copy it, or to open it as a sheet: that saves it
+as a `.csv` in the session's folder, named after its first heading, and opens it in a tab.
+
 ## Layout
 
 | Path          | What                                                         |

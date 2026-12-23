@@ -82,6 +82,9 @@ pub struct Terminal {
     finder: find::Finder,
     /// A press opened a link, so its release is not the terminal's either.
     opened_link: bool,
+    /// Whether the pointer rests on the button that opens a table of the conversation as a sheet,
+    /// which is then told what it does.
+    on_sheet: bool,
     /// A press where the pointer is opens a link, so it shows a pointing hand.
     over_link: bool,
     _message: [gpui::Subscription; 6],
@@ -136,6 +139,7 @@ impl Terminal {
             conversation,
             finder,
             opened_link: false,
+            on_sheet: false,
             over_link: false,
             _message: message,
         }
@@ -885,7 +889,7 @@ impl Terminal {
     }
 
     /// The left button came up: a press on the conversation that selected nothing opens the
-    /// link, the file's name, the picture or film, or the agent's steps it was on, or presses
+    /// link, the file's name, the table as a sheet, the picture or film, or the agent's steps it was on, or presses
     /// the receipt's button.
     fn release_conversation(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         use northroom_core::sessions::conversation::ffi::Pressed;
@@ -895,7 +899,16 @@ impl Terminal {
         match self.conversation.released(self.shown, event.position, cx) {
             Pressed::Nothing => {}
             Pressed::Changed | Pressed::SendBack(_) => cx.notify(),
-            Pressed::Opened => cx.emit(Ask::Changed),
+            Pressed::Opened => {
+                self.on_sheet = false;
+                cx.emit(Ask::Tooltip(None));
+                cx.emit(Ask::Changed);
+            }
+            Pressed::Notice { title, detail } => cx.emit(Ask::Said(kit::lists::rename::Said {
+                effect: NrEffect::Toast,
+                text: title.to_owned(),
+                detail,
+            })),
             Pressed::Address(address) => {
                 if kit::platform::follow_address(&address, event.modifiers.alt, cx) {
                     cx.emit(Ask::Changed);
@@ -1017,6 +1030,10 @@ impl Terminal {
         if self.conversation.shows() {
             if self.conversation.moved(self.shown, event.position) {
                 cx.notify();
+            }
+            let hint = self.conversation.sheet_hint(self.shown);
+            if hint.is_some() != std::mem::replace(&mut self.on_sheet, hint.is_some()) {
+                cx.emit(Ask::Tooltip(hint));
             }
             return;
         }

@@ -333,6 +333,12 @@ pub fn source_button(ground: Frame) -> Frame {
     }
 }
 
+/// The square of the button that opens a table as a sheet, on the table's `ground`: left of the
+/// button that copies it, in the room the table keeps for both (`page::layout::table`).
+pub fn sheet_button(ground: Frame) -> Frame {
+    source_button(ground)
+}
+
 /// The square of the button that reads an answer aloud, beside the one at `copy` that copies
 /// the answer: at its right.
 pub fn speak_button(copy: Frame) -> Frame {

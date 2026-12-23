@@ -11,6 +11,7 @@
 //! and what it reports of the session (`terminal::activity`) draws the window again, which
 //! stirs the thread. The thread has the window drawn again when a conversation has changed.
 
+use super::as_sheet;
 use super::commands::{self, Listed, Lists, Offers, Place};
 use super::export;
 use super::find;
@@ -27,7 +28,7 @@ use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
 use super::skills;
-use super::view::{CopyAt, EditAt, SourceAt, SpeakAt, Unfolded, View};
+use super::view::{CopyAt, EditAt, SheetAt, SourceAt, SpeakAt, Unfolded, View};
 use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
@@ -387,6 +388,24 @@ impl OnScreen {
     /// shows the diagram there as its source, or as its diagram again (`View::source_button`).
     pub fn source_button(&self, x: f64, y: f64) -> Option<SourceAt> {
         self.view.source_button(x, y)
+    }
+
+    /// The button at (`x`, `y`) of the view last shown, `x` from the column's left edge, that
+    /// opens the table there as a sheet (`View::sheet_button`).
+    pub fn sheet_button(&self, x: f64, y: f64) -> Option<SheetAt> {
+        self.view.sheet_button(x, y)
+    }
+
+    /// Saves table `code` of part `part` in the conversation's session's folder
+    /// (`as_sheet::save`). Why not, as the person is told, when it was not saved.
+    pub fn save_sheet(&self, part: usize, code: usize) -> Result<std::path::PathBuf, String> {
+        let language = interface_language();
+        let Some(folder) = self.folder.as_deref() else {
+            return Err(as_sheet::no_folder(language).to_owned());
+        };
+        let cells = self.view.code_source(part, code).unwrap_or_default();
+        as_sheet::save(folder, cells, language)
+            .map_err(|error| as_sheet::why(&error, folder, language))
     }
 
     /// A press at (`x`, `y`) of the view last shown, `x` from the column's left edge: on the

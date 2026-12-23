@@ -29,9 +29,9 @@ use std::ops::Range;
 /// words are in from the ends of the lines under the rows: as far as a paragraph's are in.
 const GAP: f64 = 24.0;
 const EDGE: f64 = 2.0;
-/// The room kept at a table's right for the button that copies it, so the button never covers
-/// the last column's header (`sessions::conversation::layout::copy_button`).
-const BESIDE: f64 = 34.0;
+/// The room kept at a table's right for the buttons that open it as a sheet and copy it, so
+/// neither covers the last column's header (`sessions::conversation::layout::sheet_button`).
+const BESIDE: f64 = 64.0;
 /// The least a column of words that wrap is wide while the table still fits, and the least
 /// once it scrolls across anyway.
 const TIGHT: f64 = 96.0;
@@ -503,7 +503,7 @@ mod tests {
         );
         assert_eq!(table.over, 0.0);
         // The button that copies it has its room at the table's right, and no bar is under it.
-        assert_eq!(table.ground, frame(0.0, 4.0, 70.0 + 34.0, 102.0));
+        assert_eq!(table.ground, frame(0.0, 4.0, 70.0 + BESIDE, 102.0));
         // A line under each row but the last, as wide as the table and no wider.
         assert_eq!(
             rules(&laid),
@@ -615,11 +615,11 @@ mod tests {
         assert_eq!(cells[3].1.width, 7.0);
         assert_eq!(cells[4].1.width, 19.0 * 7.0);
         // The sentence takes what is left of the 400 pt, less the button's room, and wraps.
-        let left = 400.0 - 34.0 - (2.0 + 7.0 + 24.0 + 133.0 + 24.0) - 2.0;
+        let left = 400.0 - BESIDE - (2.0 + 7.0 + 24.0 + 133.0 + 24.0) - 2.0;
         assert_eq!(cells[5].1.width, left);
         assert!(cells[5].0.wraps);
         assert_eq!(cells[5].0.width, left);
-        assert_eq!((table.shows.width, table.over), (366.0, 0.0));
+        assert_eq!((table.shows.width, table.over), (336.0, 0.0));
         // Its row is as tall as the sentence's lines.
         let lines = sevens(cells[5].0).lines;
         assert!(lines > 1);
@@ -647,23 +647,23 @@ mod tests {
         // The notes keep a width that reads easily, since the table scrolls anyway.
         assert_eq!(cells[17].1.width, 170.0);
         let wide: f64 = cells[..9].iter().map(|cell| cell.1.width).sum::<f64>() + 8.0 * 24.0 + 4.0;
-        assert_eq!(table.shows.width, 400.0 - 34.0);
-        assert_eq!(table.over, wide - 366.0);
+        assert_eq!(table.shows.width, 400.0 - BESIDE);
+        assert_eq!(table.over, wide - 336.0);
         // The bar that shows how far it is scrolled has its room under the rows.
         assert_eq!(table.ground.height, table.shows.height + 10.0);
         assert_eq!(table.ground.width, 400.0);
         // A cell past what shows is cut to nothing; one across the edge, to the edge.
         let (last, within) = cells[8];
-        assert!(within.x > 366.0);
-        assert_eq!(last.clip, Some(frame(366.0, within.y, 0.0, within.height)));
+        assert!(within.x > 336.0);
+        assert_eq!(last.clip, Some(frame(336.0, within.y, 0.0, within.height)));
         let across = cells
             .iter()
-            .find(|(_, within)| within.x < 366.0 && within.x + within.width > 366.0)
+            .find(|(_, within)| within.x < 336.0 && within.x + within.width > 336.0)
             .expect("a cell across the edge");
         let clip = across.0.clip.expect("cut");
-        assert_eq!((clip.x, clip.x + clip.width), (across.1.x, 366.0));
+        assert_eq!((clip.x, clip.x + clip.width), (across.1.x, 336.0));
         // The lines under the rows are as wide as what shows, and stay there.
-        assert_eq!(rules(&laid), [frame(0.0, 4.0 + 34.0, 366.0, 1.0)]);
+        assert_eq!(rules(&laid), [frame(0.0, 4.0 + 34.0, 336.0, 1.0)]);
     }
 
     #[test]

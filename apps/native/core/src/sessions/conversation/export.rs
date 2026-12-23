@@ -4,16 +4,11 @@
 //! were written, and each step and each agent it started as one short line. Nothing of the log
 //! itself is written: no ids, no tool's input or output, no thoughts.
 
+use super::new_file::{self, Name};
 use crate::sessions::history::Part;
 use crate::strings;
-use std::fs::OpenOptions;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
-
-/// The most files a folder is looked in for a free name: "Title 2.md" up to this.
-const NAMES_MOST: usize = 100;
-/// The longest a file's name is, before its date, in letters.
-const NAME_LONGEST: usize = 80;
 
 /// `parts` as Markdown under `title`, with `you` and `agent` heading what each said.
 pub fn markdown(parts: &[Part], title: &str, (you, agent): (&str, &str)) -> String {
@@ -66,57 +61,19 @@ fn escaped(words: &str) -> String {
 }
 
 /// Writes `markdown` to a new file in `folder` named for `title` and the moment `seconds` (since
-/// 1970) in the local time zone: "Title 2026-12-19 1840.md", "… 2.md" when that is taken. A file
-/// already there is never written over, nor one that a link stands for.
+/// 1970) in the local time zone: "Title 2026-12-19 1840.md", "… 2.md" when that is taken
+/// (`new_file::write`).
 pub fn save(folder: &Path, title: &str, markdown: &str, seconds: i64) -> io::Result<PathBuf> {
-    let title = file_name_of(title);
-    let date = dated(seconds);
-    // Leave space for the date, the largest collision number and the extension in 255 bytes.
-    let room = 255 - format!(" {date} {NAMES_MOST}.md").len();
-    let stem = format!("{} {date}", &title[..title.floor_char_boundary(room)]);
-    for count in 1..=NAMES_MOST {
-        let name = match count {
-            1 => format!("{stem}.md"),
-            count => format!("{stem} {count}.md"),
-        };
-        let path = folder.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                file.write_all(markdown.as_bytes())?;
-                return Ok(path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "every name is taken",
-    ))
-}
-
-/// `title` as a file's name every system can hold: no slashes, colons, quotes or other letters
-/// Windows refuses, no dot or space at its end, and not too long.
-fn file_name_of(title: &str) -> String {
-    let kept: String = title
-        .chars()
-        .map(|letter| match letter {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
-            letter if letter.is_control() => ' ',
-            letter => letter,
-        })
-        .take(NAME_LONGEST)
-        .collect();
-    let name = kept.split_whitespace().collect::<Vec<_>>().join(" ");
-    let name = name.trim_end_matches(['.', ' ']);
-    match name.is_empty() {
-        true => strings::text(
+    let name = Name {
+        title,
+        otherwise: strings::text(
             crate::ffi::interface_language(),
             strings::key::SESSIONS_EXPORT_NAME,
-        )
-        .to_owned(),
-        false => name.to_owned(),
-    }
+        ),
+        after: &format!(" {}", dated(seconds)),
+        extension: "md",
+    };
+    new_file::write(folder, &name, markdown.as_bytes())
 }
 
 /// The day and time `seconds` since 1970 fall on here, as a file's name says them:
@@ -206,7 +163,8 @@ mod tests {
         assert!(name(&second).ends_with(" 2.md"), "{}", name(&second));
         assert_eq!(std::fs::read_to_string(&first).expect("read"), "one");
         assert_eq!(std::fs::read_to_string(&second).expect("read"), "two");
-        assert_eq!(file_name_of("  ..  "), "Conversation");
+        let unnamed = save(folder.path(), "  ..  ", "one", 0).expect("saved");
+        assert!(name(&unnamed).starts_with("Conversation "));
         let long = save(folder.path(), &"😀".repeat(80), "one", 0).expect("saved");
         assert!(name(&long).len() <= 255);
     }
