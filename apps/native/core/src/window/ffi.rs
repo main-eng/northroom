@@ -76,10 +76,27 @@ pub fn drag_sidebar(asked: f64, window_width: f64, keep: bool) {
     });
 }
 
-/// Whether Home shows its widgets, and the pinned pages. Keep the pages already running while
-/// they are hidden, without launching invisible ones on startup.
-pub fn pinned_widgets() -> (bool, Vec<Widget>) {
-    with_columns(|columns| (columns.widgets_show(), columns.widgets().to_vec())).unwrap_or_default()
+/// Whether Home shows its widgets, whether the person is moving them by hand, and the pinned
+/// pages. Keep the pages already running while they are hidden, without launching invisible ones
+/// on startup.
+pub fn pinned_widgets() -> (bool, bool, Vec<Widget>) {
+    with_columns(|columns| {
+        let (shows, edited) = (columns.widgets_show(), columns.widgets_edited());
+        (shows, edited, columns.widgets().to_vec())
+    })
+    .unwrap_or_default()
+}
+
+pub fn edit_widgets(on: bool) {
+    with_columns(|columns| columns.edit_widgets(on));
+}
+
+pub fn size_widget(id: &str, size: super::widgets::Size) {
+    with_columns(|columns| columns.size_widget(id, size));
+}
+
+pub fn remove_widget(id: &str) {
+    with_columns(|columns| columns.change_widget(id, crate::columns::WidgetAction::Remove));
 }
 
 pub fn move_widget(id: &str, to: usize) {
@@ -258,8 +275,6 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
 #[repr(C)]
 pub struct NrWindowLayout {
     pub widgets: NrRect,
-    /// Where across the window the widgets' grid has its middle, if it fits there.
-    pub widgets_middle: f64,
     pub title_bar: NrRect,
     /// Under the title bar: what settings and onboarding fill.
     pub content: NrRect,
@@ -300,7 +315,6 @@ pub extern "C" fn nr_window_layout(
     );
     NrWindowLayout {
         widgets: rect(laid.widgets),
-        widgets_middle: laid.widgets_middle,
         title_bar: rect(Some(laid.title_bar)),
         content: rect(Some(laid.content)),
         sidebar: rect(Some(laid.sidebar)),

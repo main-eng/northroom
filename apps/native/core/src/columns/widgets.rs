@@ -83,6 +83,8 @@ impl Widget {
 
 pub(super) struct Dock {
     hidden: bool,
+    /// The person is moving and sizing them by hand. Not kept: the app opens with them at rest.
+    editing: bool,
     pages: Vec<Widget>,
 }
 
@@ -116,10 +118,33 @@ impl Columns {
     pub fn toggle_widgets(&mut self) {
         let Some(dock) = self.dock_mut() else { return };
         dock.hidden = !dock.hidden;
+        dock.editing = false;
         if !dock.hidden {
             self.refresh_widgets();
         }
         self.widgets_changed();
+    }
+
+    /// Whether the widgets are being moved and sized by hand.
+    pub fn widgets_edited(&self) -> bool {
+        self.dock().is_some_and(|dock| dock.editing)
+    }
+
+    /// Starts moving and sizing the widgets by hand, on Home with them in sight, or ends it.
+    pub fn edit_widgets(&mut self, on: bool) {
+        if self.widgets_edited() == on || self.dock.is_none() {
+            return;
+        }
+        if on {
+            self.open_home();
+            if self.widgets_hidden() == Some(true) {
+                self.toggle_widgets();
+            }
+        }
+        if let Some(dock) = self.dock_mut() {
+            dock.editing = on;
+        }
+        self.revision += 1;
     }
 
     fn widgets_changed(&mut self) {
@@ -272,6 +297,7 @@ impl Columns {
         } else {
             self.dock = Some(Dock {
                 hidden: false,
+                editing: false,
                 pages: vec![page],
             });
         }
@@ -283,6 +309,7 @@ impl Columns {
         if !pages.is_empty() {
             self.dock = Some(Dock {
                 hidden: saved.hidden,
+                editing: false,
                 pages,
             });
         }

@@ -86,7 +86,6 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_speak_button, conversation_stop, conversation_to_latest, conversation_tray,
     conversation_tray_point, conversation_tray_press, conversation_verdict_at,
 };
-use northroom_core::sessions::conversation::layout::GLASS_BESIDE;
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
 const COPIED_SHOWS: f64 = 1.5;
@@ -202,8 +201,7 @@ pub struct Shown {
     latest: Option<Latest>,
     /// Where the conversation was last drawn: the screen, down to the message box.
     room: Bounds<Pixels>,
-    /// The part of it that is the conversation's own, whose right edge the scrollbar is at: all
-    /// of it, or its pane of glass over a skin's scene.
+    /// The part of it on the conversation's pane of glass, whose right edge the scrollbar is at.
     sheet: Bounds<Pixels>,
     /// The message box, and what has the keys when it does.
     message: Entity<Field>,
@@ -562,8 +560,9 @@ impl Shown {
             ),
         );
         let corner = bounds.origin + point(px(shown.left as f32), px(0.0));
-        let column = (shown.left as f32, shown.across as f32);
-        self.sheet = bounds.intersect(&Self::lay_glass(screen, column, window));
+        let glass = kit::scene::inset(window, screen);
+        kit::scene::pane(window, glass, kit::scene::RADIUS);
+        self.sheet = bounds.intersect(&glass);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for part in &shown.parts {
                 let under = point(px(0.0), px(part.top as f32));
@@ -596,27 +595,6 @@ impl Shown {
         };
         window.set_cursor_style(pointer, hitbox);
         true
-    }
-
-    /// Over a skin's scene, the pane of glass under the conversation in `screen`, whose column
-    /// is `across` wide from `left` in: as wide as the column, so the scene stands open beside
-    /// it, or the whole screen where the column is in its middle (`layout::column`).
-    fn lay_glass(
-        screen: Bounds<Pixels>,
-        (left, across): (f32, f32),
-        window: &Window,
-    ) -> Bounds<Pixels> {
-        let whole = kit::scene::inset(window, screen);
-        let beside = GLASS_BESIDE as f32;
-        let right = screen.left() + px(left + across + beside);
-        let leans = f32::from(screen.right() - right) > left;
-        let sheet = if kit::scene::live() && leans {
-            Bounds::from_corners(whole.origin, point(right, whole.bottom()))
-        } else {
-            whole
-        };
-        kit::scene::pane(window, sheet, kit::scene::RADIUS);
-        sheet
     }
 
     /// While a selection is dragged with the pointer past the top or bottom of the

@@ -669,7 +669,8 @@ impl Workspace {
         {
             self.widgets.place(rect(&laid.widgets), laid, cx);
         } else {
-            if self.widgets.read(cx).has_keys(window, cx) {
+            let widgets = self.widgets.read(cx);
+            if widgets.has_keys(window, cx) || widgets.waits_for_escape(window) {
                 window.focus(&self.focus, cx);
             }
             self.widgets.update(cx, |widgets, cx| widgets.hide(cx));

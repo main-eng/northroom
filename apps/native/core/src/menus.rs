@@ -326,6 +326,8 @@ pub struct BarState<'a> {
     /// The sidebar is hidden.
     pub sidebar_hidden: bool,
     pub widgets_hidden: Option<bool>,
+    /// The widgets are being moved and sized by hand.
+    pub widgets_edited: bool,
     /// What can be done with the active tab's live page.
     pub open_widget: Option<WidgetAction>,
     /// The open file is text with a view of its own, shown as its text (`true`) or in that
@@ -379,6 +381,8 @@ pub enum BarCommand {
     ForgetPhone(crate::remote::devices::Key),
     ToggleSidebar,
     ToggleWidgets,
+    /// Starts moving and sizing the widgets by hand, or ends it.
+    EditWidgets,
     /// Runs one of the tree's commands on its selected files, chosen in the File menu
     /// (`FILE_ENTRY`).
     File(FolderCommand),
@@ -592,6 +596,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
             )
             .chain([
                 widgets_entry(&state),
+                edit_widgets_entry(&state),
                 Entry::separator(),
                 Entry::item("reload", say(key::MENU_RELOAD)).keys(Shortcut::command('r')),
                 web_entry(
@@ -796,6 +801,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "connect-machine" => BarCommand::ConnectMachine,
         "sidebar" => BarCommand::ToggleSidebar,
         "widgets" => BarCommand::ToggleWidgets,
+        "edit-widgets" => BarCommand::EditWidgets,
         PIN_WIDGET => BarCommand::Widget(WidgetAction::Pin),
         REMOVE_WIDGET => BarCommand::Widget(WidgetAction::Remove),
         "reload" => BarCommand::Reload,
@@ -1592,6 +1598,22 @@ fn widgets_entry(state: &BarState) -> Entry {
     }
 }
 
+/// Moving and sizing the widgets by hand. Holding one down begins it too, which nothing on
+/// screen says, so it is here.
+fn edit_widgets_entry(state: &BarState) -> Entry {
+    let words = if state.widgets_edited {
+        key::MENU_EDIT_WIDGETS_DONE
+    } else {
+        key::MENU_EDIT_WIDGETS
+    };
+    let item = Entry::item("edit-widgets", strings::text(state.language, words));
+    if state.widgets_hidden.is_some() {
+        item.enabled(state.folder_shows)
+    } else {
+        item.enabled(false).hidden()
+    }
+}
+
 fn widget_entry(action: WidgetAction, language: &str) -> Entry {
     let (id, words, glyph) = match action {
         WidgetAction::Pin => (PIN_WIDGET, key::MENU_PIN_WIDGET, Glyph::SquaresFour),
@@ -1761,6 +1783,7 @@ mod tests {
         drive_changeable: true,
         sidebar_hidden: false,
         widgets_hidden: None,
+        widgets_edited: false,
         open_widget: None,
         shown_as_text: None,
         text_is_details: false,
@@ -2035,6 +2058,24 @@ mod tests {
         assert_eq!(title(Some(false)).as_deref(), Some("Hide Widgets"));
         assert_eq!(title(Some(true)).as_deref(), Some("Show Widgets"));
         assert_eq!(bar_command("widgets"), Some(BarCommand::ToggleWidgets));
+        let edits = |widgets_hidden, widgets_edited| {
+            let state = BarState {
+                widgets_hidden,
+                widgets_edited,
+                ..STATE
+            };
+            let menus = menu_bar(state);
+            let entry = menus.iter().find_map(|menu| menu.find("edit-widgets"));
+            let entry = entry.filter(|entry| !entry.hidden)?;
+            Some(entry.title.clone())
+        };
+        assert_eq!(edits(None, false), None);
+        assert_eq!(edits(Some(true), false).as_deref(), Some("Edit Widgets"));
+        assert_eq!(
+            edits(Some(false), true).as_deref(),
+            Some("Finish Editing Widgets")
+        );
+        assert_eq!(bar_command("edit-widgets"), Some(BarCommand::EditWidgets));
         let menus = menu_bar(STATE);
         let shortcut = menus.iter().find_map(|menu| menu.find("widgets")).unwrap();
         assert!(shortcut.hidden && !shortcut.enabled);

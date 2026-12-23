@@ -8,6 +8,7 @@ const OPEN: &str = "open";
 const EARLIER: &str = "earlier";
 const LATER: &str = "later";
 const REMOVE: &str = "remove";
+const EDIT: &str = "edit";
 
 /// Each size's command and its words.
 const SIZES: [(Size, &str, strings::Key); 3] = [
@@ -46,6 +47,9 @@ pub(super) fn menu(columns: &Columns, file: &str, language: &str) -> Menu {
         entries.push(Entry::separator());
     }
     entries.push(item(REMOVE, key::MENU_REMOVE_WIDGET).icon(Glyph::Close));
+    if !columns.widgets_edited() {
+        entries.push(item(EDIT, key::MENU_EDIT_WIDGETS).icon(Glyph::SquaresFour));
+    }
     Menu::new("", entries)
 }
 
@@ -58,6 +62,7 @@ pub(super) fn choose(columns: &mut Columns, entry: &str) -> Option<()> {
         EARLIER if at > 0 => columns.move_widget(file, at - 1),
         LATER if at + 1 < columns.widgets().len() => columns.move_widget(file, at + 1),
         REMOVE => columns.change_widget(file, WidgetAction::Remove),
+        EDIT => columns.edit_widgets(true),
         _ => {
             let (size, ..) = SIZES.into_iter().find(|(_, name, _)| *name == command)?;
             columns.size_widget(file, size);
@@ -99,6 +104,19 @@ mod tests {
         choose(&mut columns, &command(EARLIER)).unwrap();
         assert_eq!(columns.widgets()[0].id, first);
         assert!(choose(&mut columns, &command("huge")).is_none());
+        choose(&mut columns, &command(EDIT)).unwrap();
+        assert!(columns.widgets_edited());
+        assert!(menu(&columns, &first, "en").find(&command(EDIT)).is_none());
+        columns.edit_widgets(false);
+        choose(&mut columns, &command(OPEN)).unwrap();
+        // From a file's tab, moving them by hand begins on Home, with them in sight.
+        columns.toggle_widgets();
+        columns.edit_widgets(true);
+        assert!(columns.opened().is_none() && columns.widgets_show());
+        // Hidden, they are not being moved.
+        columns.toggle_widgets();
+        assert!(!columns.widgets_edited());
+        columns.toggle_widgets();
         choose(&mut columns, &command(OPEN)).unwrap();
         choose(&mut columns, &command(REMOVE)).unwrap();
         assert_eq!(columns.widgets()[0].id, last);

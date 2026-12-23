@@ -9,7 +9,8 @@
 struct Pane {
     // Left, top, width and height in pixels.
     rect: vec4f,
-    // Corner radius in pixels, how opaque the tint is, and how much of the glass shows (0 to 1).
+    // Corner radius in pixels, how opaque the tint is, how much of the glass shows (0 to 1), and
+    // how far the pane is turned about its middle, in radians clockwise.
     look: vec4f,
 }
 
@@ -230,7 +231,10 @@ fn frost(@builtin(position) place: vec4f) -> @location(0) vec4f {
 // How far a pixel is from a pane's edge: below nothing inside.
 fn outside(pixel: vec2f, pane: Pane) -> f32 {
     let reach = pane.rect.zw * 0.5;
-    let corner = abs(pixel - pane.rect.xy - reach) - reach + pane.look.x;
+    let across = pixel - pane.rect.xy - reach;
+    let turn = vec2f(cos(pane.look.w), sin(pane.look.w));
+    let straight = vec2f(across.x * turn.x + across.y * turn.y, across.y * turn.x - across.x * turn.y);
+    let corner = abs(straight) - reach + pane.look.x;
     return length(max(corner, vec2f(0.0))) + min(max(corner.x, corner.y), 0.0) - pane.look.x;
 }
 

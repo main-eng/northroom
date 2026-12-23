@@ -30,7 +30,6 @@ use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The body type, as a page's: its size and its line.
 const BODY: (f64, f64) = (15.0, 24.0);
@@ -1274,35 +1273,9 @@ fn did(
     }
 }
 
-/// Over a skin's scene, how far the pane of glass under a conversation goes past its words.
-pub const GLASS_BESIDE: f64 = 30.0;
-/// The space between that pane and the view's edge.
-const GLASS_IN: f64 = 4.0;
-/// The least of the scene that is worth showing beside a conversation.
-const SCENE_LEAST: f64 = 120.0;
-
-/// Whether a skin's scene is behind the window, as the shell last said (`over_scene`).
-static OVER_SCENE: AtomicBool = AtomicBool::new(false);
-
-/// Says whether a skin's scene is behind the window. Over one a conversation keeps to the left,
-/// and what the scene is of stands open beside it (ADR-0027).
-pub fn over_scene(over: bool) {
-    OVER_SCENE.store(over, Ordering::Relaxed);
-}
-
 /// The column a conversation is in, in a view `width` wide: its left edge and how wide it is.
 pub fn column(width: f64) -> (f64, f64) {
-    column_over(width, OVER_SCENE.load(Ordering::Relaxed))
-}
-
-/// `column`, over a skin's scene or not: in the middle, or at the left where that leaves
-/// enough of the scene to show beside it.
-fn column_over(width: f64, scene: bool) -> (f64, f64) {
     let across = (width - SIDE * 2.0).clamp(0.0, COLUMN_MOST);
-    let left = GLASS_IN + GLASS_BESIDE;
-    if scene && width - left - across - GLASS_BESIDE >= SCENE_LEAST {
-        return (left, across);
-    }
     (((width - across) / 2.0).floor(), across)
 }
 
@@ -2138,10 +2111,6 @@ mod tests {
         assert_eq!(column(1000.0), (140.0, 720.0));
         // A narrow one: the room either side is kept.
         assert_eq!(column(400.0), (24.0, 352.0));
-        // Over a scene it stands at the left, and the scene is open beside it, unless what
-        // would show is a sliver.
-        assert_eq!(column_over(1000.0, true), (34.0, 720.0));
-        assert_eq!(column_over(880.0, true), column_over(880.0, false));
         let one = message_box(1000.0, 600.0, 1, &[], false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
         assert_eq!(one.words, frame(182.0, 550.0, 636.0, 24.0));

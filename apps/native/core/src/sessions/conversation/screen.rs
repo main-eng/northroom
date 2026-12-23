@@ -87,9 +87,8 @@ impl Lent {
 
 /// What a conversation on screen shows now, from the view's top left corner.
 pub(super) struct Showing<'a> {
-    /// The column's left edge, and how wide it is.
+    /// The column's left edge.
     pub left: f64,
-    pub across: f64,
     /// Each part in view with its top, in order.
     pub parts: Vec<(f64, &'a Lent)>,
     /// The line that says the agent is working, when it is.
@@ -1192,7 +1191,6 @@ impl OnScreen {
             .collect();
         Showing {
             left: self.left,
-            across: self.across,
             parts,
             working: self.working.as_ref(),
             view: self.scrolls_in,

@@ -177,9 +177,6 @@ pub struct Holds {
 pub struct Layout {
     /// Where Home's widgets go: the empty tab over the message box.
     pub widgets: Option<Frame>,
-    /// The message box's middle, which the grid keeps to where it can: a skin may move the box
-    /// aside to leave its picture in sight.
-    pub widgets_middle: f64,
     pub title_bar: Frame,
     /// Under the title bar: what settings and onboarding fill.
     pub content: Frame,
@@ -219,7 +216,6 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
             height: (message_box.y - opened.y).max(0.0),
             ..opened
         }),
-        widgets_middle: message_box.x + message_box.width / 2.0,
         title_bar: Frame {
             x: 0.0,
             y: 0.0,

@@ -17,9 +17,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SAID = "Tidy the notes"
 # Points of the 1280 x 800 window. The tab is 1040 x 758 at (240, 42), and its box is where a
-# conversation's is: 720 across from x 400, 44 tall, its middle at y 746. Two points of the box
+# conversation's is: 720 across from x 400, 44 tall, its middle at y 746. Points of the box
 # clear of its words, its hint and its buttons, and one of the tab over it.
-IN_BOX = [(800, 746), (960, 746)]
+IN_BOX = [(x, 746) for x in range(780, 981, 20)]
 OVER_BOX = (800, 600)
 
 
@@ -70,8 +70,9 @@ def check(folder, app, skin):
     subprocess.run(run, env=env, check=True)
     empty = folder / "shots/empty.png"
     box = [colour(empty, point) for point in IN_BOX]
-    # The box is one flat colour. A picture drawn over it, or a tab with no box, is not.
-    if apart(box[0], box[1]) > 6:
+    # The box is one flat colour, or glass, whose colour changes slowly. A picture drawn over
+    # it, or a tab with no box, changes by 40 and more from one point to the next.
+    if max(map(apart, box, box[1:])) > 12:
         raise ValueError(f"the tab's foot has no box: {box}")
     if skin and apart(box[0], colour(empty, OVER_BOX)) <= 6:
         raise ValueError("the skin's picture is not over the box")

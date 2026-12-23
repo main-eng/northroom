@@ -65,11 +65,6 @@ pub fn live() -> bool {
 /// Starts a frame: forgets the last one's panes, and opens, changes or closes the scene as the
 /// skin asks. Call once a frame, before any view draws.
 pub(crate) fn begin(window: &mut Window) {
-    open(window);
-    northroom_core::sessions::conversation::layout::over_scene(live());
-}
-
-fn open(window: &mut Window) {
     PANES.with_borrow_mut(Vec::clear);
     if !wanted() {
         close();
@@ -179,6 +174,11 @@ fn drawn_in(area: Bounds<Pixels>, whole: gpui::Size<Pixels>) -> Bounds<Pixels> {
 /// A pane of glass at `frame` this frame, over those already said. Without a scene it is none,
 /// and the caller draws its ground. Whether it is glass.
 pub fn pane(window: &Window, frame: Bounds<Pixels>, radius: f32) -> bool {
+    turned_pane(window, frame, radius, 0.0)
+}
+
+/// `pane`, turned about its middle by `tilt` radians clockwise.
+pub fn turned_pane(window: &Window, frame: Bounds<Pixels>, radius: f32, tilt: f32) -> bool {
     if !live() || crate::core::is_empty(&frame) {
         return live();
     }
@@ -192,6 +192,7 @@ pub fn pane(window: &Window, frame: Bounds<Pixels>, radius: f32) -> bool {
             height: pixels(frame.size.height),
             radius: radius * scale,
             shows: 1.0,
+            tilt,
         });
     });
     true

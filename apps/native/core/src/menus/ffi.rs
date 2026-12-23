@@ -241,6 +241,7 @@ fn bar_state<'a>(
         drive_changeable: crate::paths::get().fixed_drive.is_none(),
         sidebar_hidden: with_columns(|columns| columns.sidebar_hidden()).unwrap_or(false),
         widgets_hidden: with_columns(|columns| columns.widgets_hidden()).flatten(),
+        widgets_edited: with_columns(|columns| columns.widgets_edited()).unwrap_or(false),
         open_widget: with_columns(|columns| columns.open_widget_action()).flatten(),
         shown_as_text: crate::ffi::opened_as_text(),
         text_is_details: crate::ffi::opened_names_details(),
@@ -327,6 +328,10 @@ fn run_bar(command: BarCommand) -> Effect {
         }
         BarCommand::ToggleWidgets => {
             with_columns(Columns::toggle_widgets);
+            Effect::Changed
+        }
+        BarCommand::EditWidgets => {
+            with_columns(|columns| columns.edit_widgets(!columns.widgets_edited()));
             Effect::Changed
         }
         BarCommand::Widget(action) => {

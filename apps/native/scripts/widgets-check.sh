@@ -27,14 +27,15 @@ echo "Widget check files in $scratch"
 # Home is 1040 points wide from x 240, and its grid's middle is at y 383. Pin green and red from
 # the second and third rows, with nothing open: pinning opens no tab, and they stand side by side.
 # Option-drag green over red to exchange them.
-export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:shot:pinned,ev:down:560:400:alt,ev:move:940:400:alt,ev:shot:held,ev:up:940:400,ev:wait,ev:shot:swapped,ev:observe'
+export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:shot:pinned,ev:down:560:400:alt,ev:move:940:400:alt,ev:shot:held,ev:up:940:400,ev:wait,ev:wait,ev:wait,ev:shot:swapped,ev:observe'
 # Click the page's own header to turn it blue. Hide the widgets while that page has the keys.
-# Showing them again should preserve the live state. A plain drag moves nothing.
-NR_DO="$NR_DO,ev:click:940:310,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:down:560:400,ev:move:940:400,ev:up:940:400,ev:wait,ev:shot:shown"
+# Showing them again should preserve the live state. Moving them by hand after a hold is
+# widgets-edit-check.py's.
+NR_DO="$NR_DO,ev:click:940:310,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:shot:shown"
 # Make red large: the other goes under it. Open it from its menu: it has the whole tab, with no
 # widget over it. Close it and the widgets are back as they were. Then remove red's pin.
-NR_DO="$NR_DO,ev:rclick:450:340,ev:observe,ev:shot:menu,ev:click:515:436,ev:wait,ev:shot:large,ev:rclick:620:200,ev:click:685:216,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:620:200,ev:click:685:356,ev:wait,ev:shot:removed,ev:observe"
-"$here/native-run.sh" 42 "$scratch/app.log"
+NR_DO="$NR_DO,ev:rclick:450:340,ev:observe,ev:shot:menu,ev:click:515:436,ev:wait,ev:wait,ev:wait,ev:shot:large,ev:rclick:620:200,ev:click:685:216,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:620:200,ev:click:685:356,ev:wait,ev:shot:removed,ev:observe"
+"$here/native-run.sh" 45 "$scratch/app.log"
 python3 - "$scratch" <<'PY'
 import json
 from pathlib import Path
@@ -46,7 +47,7 @@ log = (folder / "app.log").read_text()
 states = [json.loads(line.split("\t", 1)[1]) for line in log.splitlines() if line.startswith("observe\t")]
 if len(states) != 5 or "Pin as Widget" not in states[0]["menus"][0] or states[1]["opened"]:
     raise SystemExit(f"Pinning failed or disturbed the tab.\n{log}")
-commands = ["Open in New Tab", "-", "Small", "Medium", "Large", "-", "Move Later", "-", "Remove Widget"]
+commands = ["Open in New Tab", "-", "Small", "Medium", "Large", "-", "Move Later", "-", "Remove Widget", "Edit Widgets"]
 if states[2]["menus"] != [commands]:
     raise SystemExit(f"Missing widget commands.\n{log}")
 if states[3]["opened"] != "red.html" or states[4]["opened"]:

@@ -57,6 +57,8 @@ pub struct Pane {
     pub radius: f32,
     /// How much of the glass shows, 0 to 1.
     pub shows: f32,
+    /// How far it is turned about its middle, in radians clockwise.
+    pub tilt: f32,
 }
 
 /// What the shell says of its window each time it draws.
@@ -432,7 +434,7 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     for pane in &stage.panes[..panes] {
         put(&[pane.x, pane.y, pane.width, pane.height]);
         let most = pane.width.min(pane.height) / 2.0;
-        put(&[pane.radius.min(most), stage.tint[3], pane.shows, 0.0]);
+        put(&[pane.radius.min(most), stage.tint[3], pane.shows, pane.tilt]);
     }
     numbers
 }
@@ -560,6 +562,7 @@ mod tests {
                 height: 200.0,
                 radius: 12.0,
                 shows: 1.0,
+                tilt: 0.0,
             }],
             tint: [0.0, 0.5, 0.0, 1.0],
             edge: [1.0, 1.0, 1.0, 0.2],

@@ -223,6 +223,8 @@
   "menu_hide": "Hide Northroom",
   "menu_hide_others": "Hide Others",
   "menu_hide_sidebar": "Hide Sidebar",
+  "menu_edit_widgets": "Edit Widgets",
+  "menu_edit_widgets_done": "Finish Editing Widgets",
   "menu_hide_widgets": "Hide Widgets",
   "menu_hide_details": "Hide Details",
   "menu_hide_source": "Hide Source",

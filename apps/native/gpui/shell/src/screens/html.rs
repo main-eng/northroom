@@ -41,6 +41,9 @@ use webhost::HtmlPage;
 /// the window's sight, by wheel, keys or its own script.
 const READ_SCROLL: Duration = Duration::from_millis(500);
 
+/// How far past its frame the window is left clear for a page that is turned or lifted.
+const CARRIED_PAST: f32 = 10.0;
+
 /// How far down the page is scrolled, kept with the tab that shows it (`kept_scroll`): it loads
 /// there, and each reload of the file comes back there.
 struct Scrolled {
@@ -58,6 +61,8 @@ pub struct Html {
     id: u64,
     scrolled: Rc<Scrolled>,
     showing: Showing,
+    /// How a pinned page stands while the widgets are moved by hand.
+    carried: Carried,
     opening: Option<Task<()>>,
     failed: Option<String>,
     #[cfg(target_os = "macos")]
@@ -73,6 +78,30 @@ pub enum Place {
     Tab(Option<Entity<Html>>),
     Widget,
 }
+
+/// How a pinned page stands while the widgets are moved by hand (`Widgets`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carried {
+    pub stance: kit::hosted::Stance,
+    /// The person holds it over the others, so nothing of them may show through it.
+    pub lifted: bool,
+}
+
+impl Carried {
+    pub const REST: Self = Self {
+        stance: kit::hosted::Stance::REST,
+        lifted: false,
+    };
+}
+
+/// Has the page let go of the press it was given, once that press turned out to pick up the
+/// whole widget: the release that is still to come would press the button under it.
+const LET_GO: &str = "(() => { const kinds = ['pointerup', 'mouseup', 'click'];\
+    const stop = (event) => { event.stopImmediatePropagation(); event.preventDefault();\
+        if (event.type === 'mouseup') setTimeout(() => kinds.forEach((kind) => removeEventListener(kind, stop, true)), 0) };\
+    kinds.forEach((kind) => addEventListener(kind, stop, true));\
+    document.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true }));\
+    getSelection()?.removeAllRanges(); return null })()";
 
 enum Showing {
     Tab {
@@ -130,6 +159,7 @@ impl Html {
             id,
             scrolled,
             showing,
+            carried: Carried::REST,
             opening: Some(cx.spawn(async move |html, cx| {
                 let deadline = Duration::from_secs_f64(webhost::core::ready_timeout_seconds());
                 cx.background_executor().timer(deadline).await;
@@ -198,6 +228,29 @@ impl Html {
         webhost::run::spawn(async move {
             if let Err(error) = page.evaluate(&script).await {
                 eprintln!("widget\tcould not set the skin: {error}");
+            }
+        });
+    }
+
+    /// Has the pinned page stand as `carried` says from its next frame.
+    pub fn carry(&mut self, carried: Carried, cx: &mut Context<Self>) {
+        if self.carried == carried {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if carried.lifted && !self.carried.lifted {
+            self.stack.host.borrow().raise();
+        }
+        self.carried = carried;
+        cx.notify();
+    }
+
+    /// Has the page forget the press it holds (`LET_GO`).
+    pub fn let_go(&self) {
+        let page = self.page.clone();
+        webhost::run::spawn(async move {
+            if let Err(error) = page.evaluate(LET_GO).await {
+                eprintln!("widget\tcould not let go of a press: {error}");
             }
         });
     }
@@ -383,10 +436,17 @@ impl Html {
         let glass = kit::scene::live();
         let pinned = matches!(self.showing, Showing::Widget { .. });
         let frame = kit::scene::inset(window, self.frame);
-        let clear = glass && pinned;
-        if clear {
-            kit::scene::pane(window, frame, kit::scene::RADIUS);
+        let Carried { stance, lifted } = self.carried;
+        if glass && pinned {
+            let grown = gpui::size(
+                frame.size.width * stance.scale as f32,
+                frame.size.height * stance.scale as f32,
+            );
+            let middle = frame.center() + gpui::point(gpui::px(0.0), gpui::px(stance.drop as f32));
+            let pane = Bounds::centered_at(middle, grown);
+            kit::scene::turned_pane(window, pane, kit::scene::RADIUS, stance.tilt as f32);
         }
+        let clear = glass && pinned && !lifted;
         let ground = kit::theme::stated(kit::theme::Token::Panel);
         let ground = [ground.r, ground.g, ground.b].map(f64::from);
         let radius = if glass || pinned {
@@ -396,8 +456,8 @@ impl Html {
         };
         let mut host = self.stack.host.borrow_mut();
         host.shape(f64::from(radius), clear, ground);
-        host.place(frame, window);
-        self.page.set_clear(clear);
+        host.stand(frame, stance, window);
+        self.page.set_clear(glass && pinned);
     }
 
     /// Forwards presses, drags, releases and scrolls over the page to its web view. A press
@@ -548,12 +608,15 @@ impl Render for Html {
             }
         };
         let live = self.failed.is_none();
+        let moves = self.carried != Carried::REST;
         placed.child(
             canvas(
                 move |bounds, window, _| {
                     // The page shows through the window here.
                     if live && cfg!(target_os = "macos") {
-                        kit::hosted::cut_used(bounds, None);
+                        // One that is turned or lifted reaches a little past its frame.
+                        let past = if moves { -CARRIED_PAST } else { 0.0 };
+                        kit::hosted::cut_used(kit::core::inset(bounds, past, past), None);
                     }
                     window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 },

@@ -26,14 +26,20 @@ agent you run in a plain terminal does not know about widgets; send it this page
 
 ## Arrange widgets
 
-Right-click a widget to open its file in a tab, choose its size, move it, or remove it. Hold
-Option (Alt on a PC) when you right-click to use the page’s own menu.
+Hold a widget down for a moment, as on a phone's home screen. You can also choose
+**View → Edit Widgets**. The widgets shake while you can move them.
 
-| To do this        | Use this control                                                                           |
-| ----------------- | ------------------------------------------------------------------------------------------ |
-| Change the size   | Choose **Small**, **Medium** or **Large**.                                                 |
-| Change the order  | Hold Option and drag it onto another widget, or choose **Move Earlier** or **Move Later**. |
-| Hide or show them | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**.        |
+| To do this        | Do this                                                                             |
+| ----------------- | ----------------------------------------------------------------------------------- |
+| Move one          | Drag it. The others make way as you go.                                             |
+| Change its size   | Drag its bottom right corner. It becomes small, medium or large.                    |
+| Take one off      | Press the **−** at its top left. Its file stays.                                    |
+| Finish            | Press the **✓** at the top right, press Escape, or click beside them.               |
+| Hide or show them | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**. |
+
+Right-click a widget to open its file in a tab, or to choose its size and place from a menu. Hold
+Option (Alt on a PC) when you right-click to use the page’s own menu. Hold Option and drag to move
+one straight away.
 
 Widgets fill each row in order, and a small one fills a gap a larger one left. All of them are
 always in sight: in a small window, or beside many others, they get smaller together.

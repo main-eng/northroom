@@ -13,6 +13,24 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+/// How a view stands in its frame while it is moved by hand: turned about its middle, in radians
+/// clockwise, larger or smaller than the frame, and a little below it, in points. What it holds is
+/// not laid out again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stance {
+    pub tilt: f64,
+    pub scale: f64,
+    pub drop: f64,
+}
+
+impl Stance {
+    pub const REST: Self = Self {
+        tilt: 0.0,
+        scale: 1.0,
+        drop: 0.0,
+    };
+}
+
 /// What a hosted view shows, as row-major RGB pixels.
 pub struct Picture {
     pub width: u32,
@@ -183,17 +201,27 @@ pub fn fill_holes(image: &mut image::RgbaImage, scale: f32) {
     });
 }
 
-/// Lays the skin's scene under a capture, once every other view is in it: it is the lowest.
+/// Lays what is lowest under a capture, once every other view is in it: the skin's scene, or
+/// the window's backing (`mac::back`), which shows round a page that is turned.
 pub fn lay_scene_under(image: &mut image::RgbaImage, scale: f32) {
-    let Some(picture) = crate::scene::capture() else {
-        return;
-    };
+    let scene = crate::scene::capture();
+    let in_window = scene.is_some();
+    let picture = scene.unwrap_or_else(|| {
+        let ground = crate::theme::stated(crate::theme::Token::Ground);
+        let byte = |value: f32| (value * 255.0).round() as u8;
+        Picture {
+            width: 1,
+            height: 1,
+            rgb: [ground.r, ground.g, ground.b].map(byte).to_vec(),
+            alpha: None,
+        }
+    });
     let points = |pixels: u32| gpui::px(pixels as f32 / scale);
     let whole = Bounds {
         origin: Default::default(),
         size: gpui::size(points(image.width()), points(image.height())),
     };
-    lay(image, scale, whole, &picture, true);
+    lay(image, scale, whole, &picture, in_window);
 }
 
 /// Draws `picture` (sRGB) into `at` (window points) of a GPUI frame capture at `scale` pixels per
@@ -301,12 +329,16 @@ mod elsewhere {
         }
 
         pub fn place(&mut self, _: Bounds<Pixels>, _: &Window) {}
+
+        pub fn stand(&mut self, _: Bounds<Pixels>, _: super::Stance, _: &Window) {}
+
+        pub fn raise(&self) {}
     }
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::clear_window;
+    use super::{Stance, clear_window};
     use gpui::{Bounds, Pixels, Window};
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
@@ -333,6 +365,56 @@ mod mac {
                 objc2::encode::Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]),
             ],
         );
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug)]
+    struct At {
+        x: f64,
+        y: f64,
+    }
+
+    // SAFETY: matches Core Graphics' `CGPoint`, two doubles.
+    unsafe impl objc2::encode::Encode for At {
+        const ENCODING: objc2::encode::Encoding =
+            objc2::encode::Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    /// Core Graphics' `CGAffineTransform`: a 2 by 2 matrix by rows, then a move.
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Affine([f64; 6]);
+
+    // SAFETY: matches Core Graphics' `CGAffineTransform`, six doubles.
+    unsafe impl objc2::encode::Encode for Affine {
+        const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Struct(
+            "CGAffineTransform",
+            &[
+                f64::ENCODING,
+                f64::ENCODING,
+                f64::ENCODING,
+                f64::ENCODING,
+                f64::ENCODING,
+                f64::ENCODING,
+            ],
+        );
+    }
+
+    /// The transform that gives a layer `stance` about its middle, which is `from_anchor` from
+    /// the point the layer turns about. AppKit's y goes up, so clockwise is a negative turn and
+    /// down a negative move.
+    fn turned(stance: Stance, from_anchor: (f64, f64)) -> Affine {
+        let (sin, cos) = (-stance.tilt).sin_cos();
+        let (sin, cos) = (sin * stance.scale, cos * stance.scale);
+        let (x, y) = from_anchor;
+        Affine([
+            cos,
+            sin,
+            -sin,
+            cos,
+            x - (x * cos - y * sin),
+            y - (x * sin + y * cos) - stance.drop,
+        ])
     }
 
     type CFTypeRef = *const c_void;
@@ -498,6 +580,8 @@ mod mac {
         /// Frame in AppKit coordinates and layer scale. A change in window height can move a
         /// fixed-height widget even when its top-left coordinates stay the same.
         shown: Option<(Rect, f64)>,
+        /// How it stands in that frame (`stand`).
+        stance: Stance,
         /// How it was last shaped (`shape`).
         shaped: Option<(f64, bool, [f64; 3])>,
         /// Unique number, used to name the accessibility element that stands in for the view.
@@ -536,6 +620,7 @@ mod mac {
                     above,
                     layer,
                     shown: None,
+                    stance: Stance::REST,
                     shaped: None,
                     number: numbered(),
                 }
@@ -581,6 +666,7 @@ mod mac {
                     above,
                     layer,
                     shown: None,
+                    stance: Stance::REST,
                     shaped: None,
                     number: numbered(),
                 }
@@ -674,8 +760,20 @@ mod mac {
             }
         }
 
+        /// Puts the view over every other hosted view, still under GPUI's.
+        pub fn raise(&self) {
+            // SAFETY: live views of one content view, on the main thread; adding a subview again
+            // moves it.
+            unsafe { Self::put_below(self.view, self.above) };
+        }
+
         /// Moves the view to `frame` (window points from the top left) without animating.
         pub fn place(&mut self, frame: Bounds<Pixels>, window: &Window) {
+            self.stand(frame, Stance::REST, window);
+        }
+
+        /// `place`, standing in the frame as `stance` says.
+        pub fn stand(&mut self, frame: Bounds<Pixels>, stance: Stance, window: &Window) {
             let content_height = f64::from(window.viewport_size().height);
             let flipped = Rect {
                 x: f64::from(frame.origin.x),
@@ -684,14 +782,29 @@ mod mac {
                 height: f64::from(frame.size.height),
             };
             let (view, layer, scale) = (self.view, self.layer, f64::from(window.scale_factor()));
-            if self.shown == Some((flipped, scale)) {
+            if self.shown == Some((flipped, scale)) && self.stance == stance {
                 return;
             }
             let reveal = self.shown.replace((flipped, scale)).is_none();
+            let turns = self.stance != Stance::REST || stance != Stance::REST;
+            self.stance = stance;
             at_once(|| {
                 // SAFETY: the view and layer are live.
                 unsafe {
+                    // AppKit places a layer by its frame, which means nothing while it is turned.
+                    if turns {
+                        let _: () =
+                            msg_send![layer, setAffineTransform: turned(Stance::REST, (0.0, 0.0))];
+                    }
                     let _: () = msg_send![view, setFrame: flipped];
+                    if turns {
+                        let anchor: At = msg_send![layer, anchorPoint];
+                        let middle = (
+                            flipped.width * (0.5 - anchor.x),
+                            flipped.height * (0.5 - anchor.y),
+                        );
+                        let _: () = msg_send![layer, setAffineTransform: turned(stance, middle)];
+                    }
                     let _: () = msg_send![layer, setContentsScale: scale];
                     if reveal {
                         let _: () = msg_send![view, setHidden: Bool::NO];
@@ -784,8 +897,80 @@ mod mac {
 
     #[cfg(test)]
     mod tests {
-        use super::{CFTypeRef, CGColor, Id, fill};
+        use super::{Affine, At, CFTypeRef, CGColor, Id, Rect, Stance, fill, turned};
         use objc2::{class, msg_send};
+
+        /// Where `at` goes.
+        fn sent(Affine([a, b, c, d, x, y]): Affine, at: (f64, f64)) -> (f64, f64) {
+            (a * at.0 + c * at.1 + x, b * at.0 + d * at.1 + y)
+        }
+
+        /// The middle stays where it is however the view is turned or grown, and a quarter turn
+        /// clockwise sends the middle of the right side to the bottom, with AppKit's y going up.
+        #[test]
+        fn a_view_turns_and_grows_about_its_middle() {
+            let near = |one: (f64, f64), other: (f64, f64)| {
+                (one.0 - other.0).abs() < 1e-9 && (one.1 - other.1).abs() < 1e-9
+            };
+            let stance = Stance {
+                tilt: std::f64::consts::FRAC_PI_2,
+                scale: 2.0,
+                drop: 0.0,
+            };
+            let middle = (50.0, 30.0);
+            let to = turned(stance, middle);
+            assert!(near(sent(to, middle), middle));
+            assert!(near(sent(to, (60.0, 30.0)), (50.0, 10.0)));
+            let lower = turned(
+                Stance {
+                    drop: 3.0,
+                    ..stance
+                },
+                middle,
+            );
+            assert!(near(sent(lower, middle), (50.0, 27.0)));
+            let rest = turned(Stance::REST, middle);
+            assert_eq!(rest, Affine([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]));
+        }
+
+        /// The same of a layer, wherever the point is that it turns about: AppKit puts a view's
+        /// at its corner, Core Animation at its middle.
+        #[test]
+        fn a_layer_turns_about_its_middle_whatever_its_anchor() {
+            for anchor in [At { x: 0.0, y: 0.0 }, At { x: 0.5, y: 0.5 }] {
+                let frame = Rect {
+                    x: 200.0,
+                    y: 100.0,
+                    width: 100.0,
+                    height: 60.0,
+                };
+                let stance = Stance {
+                    tilt: std::f64::consts::FRAC_PI_2,
+                    scale: 2.0,
+                    drop: 0.0,
+                };
+                // SAFETY: new layers, released here.
+                let (middle, side) = unsafe {
+                    let under: Id = msg_send![class!(CALayer), new];
+                    let layer: Id = msg_send![class!(CALayer), new];
+                    let _: () = msg_send![under, addSublayer: layer];
+                    let _: () = msg_send![layer, setAnchorPoint: anchor];
+                    let _: () = msg_send![layer, setFrame: frame];
+                    let from_anchor = (100.0 * (0.5 - anchor.x), 60.0 * (0.5 - anchor.y));
+                    let _: () = msg_send![layer, setAffineTransform: turned(stance, from_anchor)];
+                    let sent = |x: f64, y: f64| -> At {
+                        msg_send![layer, convertPoint: At { x, y }, toLayer: under]
+                    };
+                    let ends = (sent(50.0, 30.0), sent(60.0, 30.0));
+                    let _: () = msg_send![layer, release];
+                    let _: () = msg_send![under, release];
+                    ends
+                };
+                let near = |at: At, x: f64, y: f64| (at.x - x).hypot(at.y - y) < 1e-6;
+                assert!(near(middle, 250.0, 130.0), "{middle:?}");
+                assert!(near(side, 250.0, 110.0), "{side:?}");
+            }
+        }
 
         #[link(name = "CoreGraphics", kind = "framework")]
         unsafe extern "C" {
