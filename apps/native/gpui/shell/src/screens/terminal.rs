@@ -1543,13 +1543,13 @@ impl EntityInputHandler for Terminal {
         }
         let scale = window.scale_factor();
         let grid = self.grid();
-        Some(Bounds {
+        Some(kit::zoom::outside(Bounds {
             origin: point(
                 grid.origin.x + px(rect[0] / scale),
                 grid.origin.y + px(rect[1] / scale),
             ),
             size: size(px(rect[2] / scale), px(rect[3] / scale)),
-        })
+        }))
     }
 
     fn character_index_for_point(

@@ -52,7 +52,7 @@ fn main() {
     if let Some(path) = std::env::args_os().nth(1) {
         open_path(&path.to_string_lossy());
     }
-    let app = gpui_platform::application();
+    let app = kit::zoom::application();
     // Paths other programs ask us to open (`open -a Northroom <path>` on a Mac).
     app.on_open_urls(|urls| {
         for url in urls {

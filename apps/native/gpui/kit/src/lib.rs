@@ -23,6 +23,7 @@ pub mod svg_picture;
 pub mod text;
 pub mod theme;
 pub mod wake;
+pub mod zoom;
 
 pub mod controls;
 pub mod lists;

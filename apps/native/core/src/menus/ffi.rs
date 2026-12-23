@@ -9,6 +9,8 @@ use crate::dialog::keys::{Dialog, Focus};
 use crate::ffi::{text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText};
 use crate::menus::{self, BarCommand, FolderCommand, Prompt};
 use crate::sessions::start::{self, Choice};
+use crate::strings::{self, key};
+use crate::window::text_size::{self, Step};
 use crate::workspace::{DriveError, DriveResult, Entry, EntryKind};
 use crate::Relock;
 use std::collections::VecDeque;
@@ -395,11 +397,27 @@ fn run_bar(command: BarCommand) -> Effect {
             Effect::Changed
         }
         BarCommand::FindInPage => web_effect(WebAsk::Find),
-        BarCommand::Zoom { closer: true } => web_effect(WebAsk::Closer),
-        BarCommand::Zoom { closer: false } => web_effect(WebAsk::Farther),
+        BarCommand::Zoom(step) if web_asked(WebAsk::Zoom(step)) => Effect::Changed,
+        BarCommand::Zoom(step) => zoom_app(step),
         BarCommand::OpenInBrowser => {
             crate::web::ffi::web_address().map_or(Effect::Nothing, Effect::OpenAddress)
         }
+    }
+}
+
+/// Draws the app a step larger or smaller, or at its own size, and says so when the window has no
+/// room for more.
+fn zoom_app(step: Step) -> Effect {
+    match text_size::reached(step) {
+        Some(size) => {
+            crate::ffi::change_appearance(|settings| settings.set_text_size(size));
+            Effect::Changed
+        }
+        None if step == Step::Closer && text_size::shown() < text_size::SIZES[7] => Effect::Toast(
+            strings::text(language(), key::TEXT_SIZE_NO_ROOM),
+            strings::text(language(), key::TEXT_SIZE_NO_ROOM_DETAIL).to_owned(),
+        ),
+        None => Effect::Nothing,
     }
 }
 

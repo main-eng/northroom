@@ -7,10 +7,8 @@
 
 use crate::board::Frame;
 use crate::columns::TabId;
+use crate::window::text_size;
 
-/// Where Back starts while the window buttons sit at the bar's left end. Without them, Back is
-/// inset from the left by `EDGE`, as the controls are from the right.
-const BACK_PAST_WINDOW_BUTTONS: f64 = 86.0;
 /// Forward and Home follow Back, and the tabs start 4 pt after Home.
 const TABS_PAST_BACK: f64 = 3.0 * BUTTON + 4.0;
 /// The gap between tabs.
@@ -84,7 +82,7 @@ impl WindowButtons {
     /// Where Back starts.
     fn back_x(self) -> f64 {
         match self {
-            Self::Shown => BACK_PAST_WINDOW_BUTTONS,
+            Self::Shown => text_size::past_window_buttons(text_size::shown()),
             Self::Hidden => EDGE,
         }
     }

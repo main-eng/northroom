@@ -2018,10 +2018,10 @@ impl EntityInputHandler for Page {
         let field = self.field.as_mut()?;
         let range = range_from_utf16(&field.text, &range);
         let placed = field.bounds_of(&range);
-        Some(Bounds {
+        Some(kit::zoom::outside(Bounds {
             origin: bounds.origin + placed.origin,
             size: placed.size,
-        })
+        }))
     }
 
     fn character_index_for_point(
@@ -2030,7 +2030,7 @@ impl EntityInputHandler for Page {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let inside = self.in_page(at);
+        let inside = self.in_page(kit::zoom::from_outside(at));
         let field = self.field.as_mut()?;
         let corner = field.slot.frame.origin;
         let index = field.laid().index_at(inside - corner);

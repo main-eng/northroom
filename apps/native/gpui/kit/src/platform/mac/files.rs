@@ -37,12 +37,12 @@ pub fn share(paths: &[PathBuf], window: &gpui::Window, at: gpui::Bounds<gpui::Pi
         _ => panic!("a GPUI window on a Mac has an AppKit view"),
     };
     // GPUI's view isn't flipped; its origin is at the bottom left.
-    let height = f64::from(window.viewport_size().height);
+    let at = crate::zoom::system(at, crate::zoom::backing_scale(window));
     let place = Rect {
-        x: f64::from(at.origin.x),
-        y: height - f64::from(at.origin.y) - f64::from(at.size.height),
-        width: f64::from(at.size.width),
-        height: f64::from(at.size.height),
+        x: at.x,
+        y: crate::zoom::system_height(window) - at.y - at.height,
+        width: at.width,
+        height: at.height,
     };
     // SAFETY: the picker is created, shown and released on the main thread; AppKit retains it
     // while the sheet is open.

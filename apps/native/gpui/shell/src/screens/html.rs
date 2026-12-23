@@ -567,6 +567,7 @@ impl Html {
             None => host.stand(frame, stance, window),
         }
         self.page.set_clear(pinned && (glass || own));
+        self.page.draw_at(f64::from(kit::zoom::now()));
     }
 
     /// Forwards presses, drags, releases and scrolls over the page to its web view. A press

@@ -148,18 +148,18 @@ pub fn drag_chip(label: &str, measure: &mut Measure) -> DragChip {
 
 // MARK: The window's own buttons
 
-/// Close, minimise and zoom: the first 14 pt in and 14 pt down, each 20 pt after the last.
-const WINDOW_BUTTONS_IN: f64 = 14.0;
-const WINDOW_BUTTONS_DOWN: f64 = 14.0;
+/// Close, minimise and zoom: 14 pt tall in the middle of the title bar, the first as far in as it
+/// is down, each 20 pt after the last. The system draws them, at one size and in its own points.
+const WINDOW_BUTTON: f64 = 14.0;
 const WINDOW_BUTTON_PITCH: f64 = 20.0;
 
 /// Where the top-left of the window's button `index` (0 close, 1 minimise, 2 zoom) sits, from the
-/// window's top-left.
-pub fn window_button(index: u32) -> (f64, f64) {
-    (
-        WINDOW_BUTTONS_IN + f64::from(index) * WINDOW_BUTTON_PITCH,
-        WINDOW_BUTTONS_DOWN,
-    )
+/// window's top-left, in the system's points, while the app is drawn at `size` per cent
+/// (`text_size`), its title bar with it.
+pub fn window_button(index: u32, size: u32) -> (f64, f64) {
+    let bar = super::TITLE_BAR_HEIGHT * f64::from(size) / f64::from(super::text_size::ACTUAL);
+    let down = (bar - WINDOW_BUTTON) / 2.0;
+    (down + f64::from(index) * WINDOW_BUTTON_PITCH, down)
 }
 
 #[cfg(test)]
@@ -262,7 +262,7 @@ mod tests {
     #[test]
     fn the_window_buttons_sit_14_in_and_14_down_20_apart() {
         assert_eq!(
-            [window_button(0), window_button(1), window_button(2)],
+            [0, 1, 2].map(|index| window_button(index, 100)),
             [(14.0, 14.0), (34.0, 14.0), (54.0, 14.0)]
         );
     }

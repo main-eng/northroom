@@ -6,6 +6,7 @@ use crate::columns::{Opening, WebAsk};
 use crate::ffi::{interface_language, watch_open_columns, with_columns};
 use crate::strings::{self, key};
 use crate::web::{self, Follow, Go};
+use crate::window::text_size::Step;
 use std::path::PathBuf;
 
 /// The web page the active tab shows, for its view: its id, which names the page's web view
@@ -114,9 +115,9 @@ pub fn web_zoomed(id: &str, zoom: f64) {
     with_columns(|columns| columns.web_zoomed(id, zoom));
 }
 
-/// How close a page drawn at `now` is drawn a step closer, or farther (`web::zoomed`).
-pub fn web_zoom_step(now: f64, closer: bool) -> f64 {
-    web::zoomed(now, closer)
+/// How close a page drawn at `now` is drawn after `step` (`web::zoomed`).
+pub fn web_zoom_step(now: f64, step: Step) -> f64 {
+    web::zoomed(now, step)
 }
 
 /// What was asked of page `id` from the menu bar and not yet carried out, taken once.

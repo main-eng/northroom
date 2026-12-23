@@ -17,6 +17,7 @@ pub mod question;
 mod tests;
 
 use crate::board::Frame;
+use crate::window::text_size::Step;
 use std::path::{Path, PathBuf};
 
 /// Whether this system shows web tabs. On a Mac the web view is a real view in the window
@@ -479,19 +480,20 @@ pub fn follow(address: &str, elsewhere: bool) -> Follow {
     }
 }
 
-/// How close a page drawn at `now` is drawn one step closer (`closer`) or farther, as Safari
-/// steps.
-pub fn zoomed(now: f64, closer: bool) -> f64 {
-    let step = if closer {
-        ZOOMS.iter().find(|&&zoom| zoom > now + 1e-6)
-    } else {
-        ZOOMS.iter().rev().find(|&&zoom| zoom < now - 1e-6)
+/// How close a page drawn at `now` is drawn after `step`, as Safari steps.
+pub fn zoomed(now: f64, step: Step) -> f64 {
+    let (next, end) = match step {
+        Step::Actual => return 1.0,
+        Step::Closer => (
+            ZOOMS.iter().find(|&&zoom| zoom > now + 1e-6),
+            ZOOMS[ZOOMS.len() - 1],
+        ),
+        Step::Farther => (
+            ZOOMS.iter().rev().find(|&&zoom| zoom < now - 1e-6),
+            ZOOMS[0],
+        ),
     };
-    step.copied().unwrap_or(if closer {
-        ZOOMS[ZOOMS.len() - 1]
-    } else {
-        ZOOMS[0]
-    })
+    next.copied().unwrap_or(end)
 }
 
 /// What a web tab adds to its web view's name for itself (WebKit's

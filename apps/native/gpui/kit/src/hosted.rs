@@ -610,7 +610,8 @@ mod mac {
                 let layer: Id = msg_send![class!(CAMetalLayer), new];
                 let _: () = msg_send![layer, setOpaque: Bool::YES];
                 fill(layer, rgb);
-                let _: () = msg_send![layer, setContentsScale: f64::from(window.scale_factor())];
+                let scale = crate::zoom::backing_scale(window);
+                let _: () = msg_send![layer, setContentsScale: scale];
                 let view: Id = msg_send![class!(NSView), alloc];
                 let view: Id = msg_send![view, initWithFrame: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }];
                 // Layer-hosting: set the layer before `wantsLayer`.
@@ -730,6 +731,7 @@ mod mac {
         /// Rounds the view's corners by `radius`, and has nothing of its own show behind what it
         /// holds when `clear`, else `rgb` (sRGB): a pinned page over the skin's glass.
         pub fn shape(&mut self, radius: f64, clear: bool, rgb: [f64; 3]) {
+            let radius = radius * f64::from(crate::zoom::now());
             if self.shaped == Some((radius, clear, rgb)) {
                 return;
             }
@@ -787,12 +789,17 @@ mod mac {
             window: &Window,
         ) {
             let shows = frame.intersect(&within);
+            let backing = crate::zoom::backing_scale(window);
+            let (whole, seen) = (
+                crate::zoom::system(frame, backing),
+                crate::zoom::system(shows, backing),
+            );
             let held = Rect {
-                x: f64::from(frame.left() - shows.left()),
+                x: whole.x - seen.x,
                 // AppKit's y goes up from the foot.
-                y: f64::from(shows.bottom() - frame.bottom()),
-                width: f64::from(frame.size.width),
-                height: f64::from(frame.size.height),
+                y: seen.y + seen.height - whole.y - whole.height,
+                width: whole.width,
+                height: whole.height,
             };
             self.fit(
                 shows,
@@ -839,14 +846,15 @@ mod mac {
         }
 
         fn move_to(&mut self, frame: Bounds<Pixels>, stance: Stance, window: &Window) {
-            let content_height = f64::from(window.viewport_size().height);
+            let scale = crate::zoom::backing_scale(window);
+            let placed = crate::zoom::system(frame, scale);
             let flipped = Rect {
-                x: f64::from(frame.origin.x),
-                y: content_height - f64::from(frame.origin.y) - f64::from(frame.size.height),
-                width: f64::from(frame.size.width),
-                height: f64::from(frame.size.height),
+                x: placed.x,
+                y: crate::zoom::system_height(window) - placed.y - placed.height,
+                width: placed.width,
+                height: placed.height,
             };
-            let (view, layer, scale) = (self.view, self.layer, f64::from(window.scale_factor()));
+            let (view, layer) = (self.view, self.layer);
             if self.shown == Some((flipped, scale)) && self.stance == stance {
                 return;
             }
@@ -868,6 +876,8 @@ mod mac {
                             flipped.width * (0.5 - anchor.x),
                             flipped.height * (0.5 - anchor.y),
                         );
+                        let drop = stance.drop * f64::from(crate::zoom::now());
+                        let stance = Stance { drop, ..stance };
                         let _: () = msg_send![layer, setAffineTransform: turned(stance, middle)];
                     }
                     let _: () = msg_send![layer, setContentsScale: scale];

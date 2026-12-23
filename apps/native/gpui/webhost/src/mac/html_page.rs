@@ -224,6 +224,17 @@ impl HtmlPage {
         self.inner.web_view.setFrameSize(size);
     }
 
+    /// Draws the page `scale` times as large, as the window it is in is: its own points, and so
+    /// how it is laid out, stay as they are.
+    pub fn draw_at(&self, scale: f64) {
+        // SAFETY: plain WebKit calls on the main thread.
+        unsafe {
+            if self.inner.web_view.pageZoom() != scale {
+                self.inner.web_view.setPageZoom(scale);
+            }
+        }
+    }
+
     /// Whether the web view leaves clear what the page does not paint, so what is under it shows.
     /// The switch is WebKit's `drawsBackground`, which has no public name; without it the view
     /// stays opaque.

@@ -197,6 +197,8 @@ pub enum Button {
 /// `clicks` and `held` modifiers to `window`.
 pub fn post_press(window: &gpui::Window, button: Button, x: f64, y: f64, clicks: isize, held: u32) {
     let view = gpui_view(window);
+    let zoom = f64::from(crate::zoom::now());
+    let (x, y) = (x * zoom, y * zoom);
     // SAFETY: on the main thread; the event is autoreleased and the queue retains it.
     unsafe {
         let native: Id = msg_send![view, window];

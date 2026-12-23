@@ -4,6 +4,7 @@
 
 pub mod ffi;
 pub mod screen_layout;
+pub mod text_size;
 pub mod tiles;
 pub mod title_bar;
 pub mod tooltip;

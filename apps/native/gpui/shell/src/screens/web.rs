@@ -380,8 +380,8 @@ impl Web {
                 let keys = self.finder.focus_handle(cx);
                 window.focus(&keys, cx);
             }
-            WebAsk::Closer | WebAsk::Farther => {
-                let zoom = core::web_zoom_step(self.page.zoom(), ask == WebAsk::Closer);
+            WebAsk::Zoom(step) => {
+                let zoom = core::web_zoom_step(self.page.zoom(), step);
                 self.page.set_zoom(zoom);
                 core::web_zoomed(&self.id, zoom);
             }
@@ -601,6 +601,7 @@ impl Web {
         let ground = [ground.r, ground.g, ground.b].map(f64::from);
         self.host.shape(corners, false, ground);
         self.host.place(page, window);
+        self.page.draw_at(f64::from(kit::zoom::now()));
     }
 
     fn paint(

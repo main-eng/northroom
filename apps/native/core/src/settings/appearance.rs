@@ -53,6 +53,7 @@ use changes::{ByTheme, Changes, Copied, Field, Given};
 pub use presets::PRESETS;
 pub mod rotation;
 pub use rotation::Rotate;
+pub mod text;
 pub mod themes;
 
 /// A theme's `terminal` that derives its colours from the theme's own.
@@ -372,6 +373,13 @@ pub struct Settings {
     /// Whether a skin's picture moves: its scene, or its GIF. Named for the GIFs that came first.
     #[serde(rename = "playGif", skip_serializing_if = "is_on")]
     pub motion: bool,
+    /// How large the app is drawn, in per cent (`window::text_size`), whatever the theme.
+    #[serde(
+        rename = "textSize",
+        deserialize_with = "text::size_read",
+        skip_serializing_if = "text::is_actual"
+    )]
+    pub text_size: u32,
     /// What a later version wrote, kept as it is.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -417,6 +425,7 @@ impl Default for Settings {
             border: Border::Theme,
             edge_light: false,
             motion: true,
+            text_size: crate::window::text_size::ACTUAL,
             other: serde_json::Map::new(),
             showing_dark: false,
             path: None,
@@ -1041,6 +1050,7 @@ impl Settings {
             LIGHT_ACTION => Self::toggle(&mut self.edge_light, value),
             MOTION_ACTION => Self::toggle(&mut self.motion, value),
             BORDER_ACTION => self.set_border(value),
+            text::SIZE_ACTION => self.choose_text_size(value),
             STYLE_ACTION => self.style_own_skin(value),
             RESET_ACTION => self.reset(value),
             sharing::VERSION_ACTION => self.swap_version(),
@@ -1294,7 +1304,8 @@ impl Settings {
             || self.rotate != read.rotate
             || self.border != read.border
             || self.edge_light != read.edge_light
-            || self.motion != read.motion;
+            || self.motion != read.motion
+            || self.text_size != read.text_size;
         if differs {
             self.tried_from = None;
             self.theme = read.theme;
@@ -1309,6 +1320,7 @@ impl Settings {
             self.border = read.border;
             self.edge_light = read.edge_light;
             self.motion = read.motion;
+            self.text_size = read.text_size;
             self.rotate_as(read.rotate);
         }
         self.other = read.other;

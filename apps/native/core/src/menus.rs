@@ -18,6 +18,7 @@ mod widgets;
 use crate::columns::WidgetAction;
 use crate::glyph::Glyph;
 use crate::strings::{self, key, Key};
+use crate::window::text_size::Step;
 
 /// Shortcut modifier bits, numbered as `nr_rows_key` numbers them.
 pub const COMMAND: u32 = crate::ffi::NR_HELD_COMMAND;
@@ -421,10 +422,9 @@ pub enum BarCommand {
     OpenLocation,
     /// Opens the find field over the web page.
     FindInPage,
-    /// Draws the web page a step closer, or farther.
-    Zoom {
-        closer: bool,
-    },
+    /// Draws the web page in front a step larger or smaller or at its own size, or else the app
+    /// (`text_size`).
+    Zoom(Step),
     /// Opens the web page's address in the system's browser.
     OpenInBrowser,
 }
@@ -448,9 +448,12 @@ pub const TURN_LEFT_KEYS: Shortcut = Shortcut::command('l');
 pub const OPEN_LOCATION_KEYS: Shortcut = Shortcut::command('l');
 /// ⌘F finds in a web page, as in Safari; a terminal's and a conversation's ⌘F are their own.
 pub const FIND_IN_PAGE_KEYS: Shortcut = Shortcut::command('f');
-/// ⌘= and ⌘- draw a web page closer and farther, as in every browser.
-pub const ZOOM_IN_KEYS: Shortcut = Shortcut::command('=');
+/// ⌘+, ⌘- and ⌘0 draw a web page larger, smaller and at its own size, as in every browser, and the
+/// app where no web page is in front. ⌘= is ⌘+ with no Shift.
+pub const ZOOM_IN_KEYS: Shortcut = Shortcut::command('+');
+const ZOOM_IN_PLAIN_KEYS: Shortcut = Shortcut::command('=');
 pub const ZOOM_OUT_KEYS: Shortcut = Shortcut::command('-');
+pub const ACTUAL_SIZE_KEYS: Shortcut = Shortcut::command('0');
 pub const TURN_RIGHT_KEYS: Shortcut = Shortcut::with('l', COMMAND | OPTION);
 
 /// The shortcut that jumps to the next session waiting for the person.
@@ -616,6 +619,11 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("turn-right", say(key::MENU_TURN_RIGHT))
                     .keys(TURN_RIGHT_KEYS)
                     .enabled(state.turns),
+                Entry::separator(),
+                Entry::item("zoom-in", say(key::MENU_ZOOM_IN)).keys(ZOOM_IN_KEYS),
+                Entry::item("zoom-out", say(key::MENU_ZOOM_OUT)).keys(ZOOM_OUT_KEYS),
+                Entry::item("actual-size", say(key::MENU_ACTUAL_SIZE)).keys(ACTUAL_SIZE_KEYS),
+                Entry::separator(),
                 Entry::system(Role::FullScreen, say(key::MENU_TOGGLE_FULL_SCREEN))
                     .keys(Shortcut::with('f', COMMAND | CONTROL)),
                 Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
@@ -643,13 +651,8 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                     .keys(FIND_IN_PAGE_KEYS)
                     .enabled(state.web.is_some())
                     .hidden(),
-                Entry::item("zoom-in", say(key::MENU_ZOOM_IN))
-                    .keys(ZOOM_IN_KEYS)
-                    .enabled(state.web.is_some())
-                    .hidden(),
-                Entry::item("zoom-out", say(key::MENU_ZOOM_OUT))
-                    .keys(ZOOM_OUT_KEYS)
-                    .enabled(state.web.is_some())
+                Entry::item("zoom-in-plain", say(key::MENU_ZOOM_IN))
+                    .keys(ZOOM_IN_PLAIN_KEYS)
                     .hidden(),
             ])
             .collect(),
@@ -828,8 +831,9 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "next-session" => BarCommand::ShowNextSession,
         "open-location" => BarCommand::OpenLocation,
         "find-in-page" => BarCommand::FindInPage,
-        "zoom-in" => BarCommand::Zoom { closer: true },
-        "zoom-out" => BarCommand::Zoom { closer: false },
+        "zoom-in" | "zoom-in-plain" => BarCommand::Zoom(Step::Closer),
+        "zoom-out" => BarCommand::Zoom(Step::Farther),
+        "actual-size" => BarCommand::Zoom(Step::Actual),
         "open-in-browser" => BarCommand::OpenInBrowser,
         _ => return None,
     })
@@ -2005,9 +2009,11 @@ mod tests {
             !entry(picture, "open-location").enabled,
             "⌘L turns a picture that can be turned"
         );
-        for id in ["find-in-page", "zoom-in", "zoom-out"] {
-            assert!(!entry(elsewhere, id).enabled, "{id} with no web page");
-            assert!(entry(blank, id).enabled && entry(page, id).enabled, "{id}");
+        assert!(!entry(elsewhere, "find-in-page").enabled, "no web page");
+        assert!(entry(blank, "find-in-page").enabled && entry(page, "find-in-page").enabled);
+        // They draw the app larger where there is no web page to.
+        for id in ["zoom-in", "zoom-in-plain", "zoom-out", "actual-size"] {
+            assert!([elsewhere, blank, page].map(|state| entry(state, id).enabled) == [true; 3]);
         }
         assert!(
             !entry(blank, "open-in-browser").enabled,
@@ -2016,10 +2022,14 @@ mod tests {
         assert_eq!(entry(page, "open-in-browser").enabled, crate::web::TABS);
         assert_eq!(bar_command("open-location"), Some(BarCommand::OpenLocation));
         assert_eq!(bar_command("find-in-page"), Some(BarCommand::FindInPage));
-        assert_eq!(
-            bar_command("zoom-out"),
-            Some(BarCommand::Zoom { closer: false })
-        );
+        for (id, step) in [
+            ("zoom-in", Step::Closer),
+            ("zoom-in-plain", Step::Closer),
+            ("zoom-out", Step::Farther),
+            ("actual-size", Step::Actual),
+        ] {
+            assert_eq!(bar_command(id), Some(BarCommand::Zoom(step)));
+        }
         assert_eq!(
             bar_command("open-in-browser"),
             Some(BarCommand::OpenInBrowser)
@@ -2096,9 +2106,9 @@ mod tests {
             .collect();
         // Web tabs' items show only where there are web tabs (ADR-0028).
         let view = if crate::web::TABS {
-            "View: Search… | Open Location… | - | Hide Sidebar | - | Reload | Open in Default Browser | Show Source | Rotate Left | Rotate Right | Toggle Full Screen"
+            "View: Search… | Open Location… | - | Hide Sidebar | - | Reload | Open in Default Browser | Show Source | Rotate Left | Rotate Right | - | Zoom In | Zoom Out | Actual Size | - | Toggle Full Screen"
         } else {
-            "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | Toggle Full Screen"
+            "View: Search… | - | Hide Sidebar | - | Reload | Show Source | Rotate Left | Rotate Right | - | Zoom In | Zoom Out | Actual Size | - | Toggle Full Screen"
         };
         assert_eq!(
             shown,
@@ -2224,6 +2234,9 @@ mod tests {
                 "Show Source u 5",
                 "Rotate Left l 1",
                 "Rotate Right l 5",
+                "Zoom In + 1",
+                "Zoom Out - 1",
+                "Actual Size 0 1",
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
                 "Home t 1",
@@ -2234,7 +2247,6 @@ mod tests {
                 "Next Session That Needs You u 9",
                 "Find… f 1",
                 "Zoom In = 1",
-                "Zoom Out - 1",
                 "Minimize m 1",
             ]
         );

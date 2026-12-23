@@ -71,6 +71,8 @@ pub struct Workspace {
     /// Whether the next snapshot includes overlays.
     pub picture_whole: bool,
     first_drawn: bool,
+    /// The text size the window was last drawn at (`kit::zoom::now`).
+    drawn_at: f32,
     subscriptions: Vec<Subscription>,
 }
 
@@ -100,6 +102,7 @@ impl Workspace {
             opened_key: String::new(),
             picture_whole: true,
             first_drawn: false,
+            drawn_at: kit::zoom::now(),
             subscriptions: Vec::new(),
         };
         workspace.listen(&bar, window, cx);
@@ -112,8 +115,21 @@ impl Workspace {
         workspace
             .subscriptions
             .push(cx.observe_keystrokes(|_, _, _, _| northroom_core::app_ffi::person_typed()));
+        workspace
+            .subscriptions
+            .push(cx.observe_window_bounds(window, Self::bounds_changed));
+        kit::zoom::place_buttons(window);
         workspace.sync(window, cx);
         workspace
+    }
+
+    /// The text is drawn at another size: the person chose one, or the window has another room.
+    fn bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drawn_at != kit::zoom::now() {
+            self.drawn_at = kit::zoom::now();
+            kit::zoom::place_buttons(window);
+            self.changed(window, cx);
+        }
     }
 
     /// Tells the core the window came forward or went back, which decides whether a file
@@ -359,6 +375,7 @@ impl Workspace {
     /// Updates everything after the core changes.
     pub fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         news::pump_transport();
+        kit::zoom::settle(window, cx);
         // A conversation an agent has just opened again shows in the session already in it.
         northroom_core::sessions::ffi::merge_reopened();
         effects::carry_out_left(self, window, cx);

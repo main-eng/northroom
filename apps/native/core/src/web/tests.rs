@@ -154,13 +154,15 @@ fn a_link_opens_in_a_web_tab_and_with_option_in_the_systems_browser() {
 
 #[test]
 fn a_page_zooms_by_safaris_steps_and_stops_at_the_ends() {
-    assert_eq!(zoomed(1.0, true), 1.15);
-    assert_eq!(zoomed(1.0, false), 0.85);
-    assert_eq!(zoomed(1.15, false), 1.0);
-    assert_eq!(zoomed(3.0, true), 3.0);
-    assert_eq!(zoomed(0.5, false), 0.5);
+    use Step::{Actual, Closer, Farther};
+    assert_eq!(zoomed(1.0, Closer), 1.15);
+    assert_eq!(zoomed(1.0, Farther), 0.85);
+    assert_eq!(zoomed(1.15, Farther), 1.0);
+    assert_eq!(zoomed(3.0, Closer), 3.0);
+    assert_eq!(zoomed(0.5, Farther), 0.5);
+    assert_eq!([0.5, 1.0, 3.0].map(|now| zoomed(now, Actual)), [1.0; 3]);
     assert_eq!(
-        zoomed(1.1, true),
+        zoomed(1.1, Closer),
         1.15,
         "a pinch between steps goes to the next"
     );

@@ -6,6 +6,7 @@
 //! from the menu bar waits here for its view (`take_web_ask`).
 
 use super::{Columns, EntryKind, Opened, Opening, Tab};
+use crate::window::text_size::Step;
 
 /// What a web page in a tab says of itself, as its web view last reported it.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,9 +46,8 @@ pub enum WebAsk {
     Address,
     /// The find field opens over the page (⌘F).
     Find,
-    /// The page is drawn a step closer (⌘=), or farther (⌘-).
-    Closer,
-    Farther,
+    /// The page is drawn a step larger (⌘+) or smaller (⌘-), or at its own size (⌘0).
+    Zoom(Step),
 }
 
 /// The id of the web tab opened `number`th: no file's or session's id has a colon after `web`.

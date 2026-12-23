@@ -4501,7 +4501,9 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "kit"
 version = "0.0.0"
 dependencies = [
+ "accesskit",
  "block2 0.6.2",
+ "futures",
  "gio",
  "gpui",
  "gpui_platform",
@@ -4511,6 +4513,8 @@ dependencies = [
  "objc2 0.6.5",
  "raw-window-handle",
  "resvg",
+ "serde_json",
+ "smallvec",
  "unicode-segmentation",
  "windows 0.62.2",
  "windows-collections 0.3.2",

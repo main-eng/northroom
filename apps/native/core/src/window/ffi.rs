@@ -777,11 +777,20 @@ pub extern "C" fn nr_title_bar_let_go() -> bool {
 }
 
 /// The top-left of window button `index` (0 close, 1 minimise, 2 zoom), from the window's
-/// top-left (`screen_layout::window_button`).
+/// top-left, in the system's points (`screen_layout::window_button`).
 #[no_mangle]
 pub extern "C" fn nr_window_button_place(index: u32) -> crate::board::ffi::NrPoint {
-    let (x, y) = crate::window::screen_layout::window_button(index);
+    let size = crate::window::text_size::shown();
+    let (x, y) = crate::window::screen_layout::window_button(index, size);
     crate::board::ffi::NrPoint { x, y }
+}
+
+/// How much larger than designed to draw the app in a window `width` by `height` of the system's
+/// points: the person's text size, or the largest under it there is room for (`text_size::fit`).
+#[no_mangle]
+pub extern "C" fn nr_text_size_fit(width: f64, height: f64) -> f64 {
+    let wanted = crate::ffi::with_appearance(|settings| settings.text_size);
+    crate::window::text_size::fit(wanted, width, height)
 }
 
 #[no_mangle]

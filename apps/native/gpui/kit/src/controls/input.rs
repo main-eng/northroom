@@ -1333,7 +1333,8 @@ impl EntityInputHandler for Field {
             self.window_point(&lines, range.end),
         );
         let bottom = from.y.max(to.y) + px(self.line_height());
-        Some(Bounds::from_corners(from, point(to.x.max(from.x), bottom)))
+        let bounds = Bounds::from_corners(from, point(to.x.max(from.x), bottom));
+        Some(crate::zoom::outside(bounds))
     }
 
     fn selection_bounds_for_range(
@@ -1354,7 +1355,8 @@ impl EntityInputHandler for Field {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        let index = self.index_at(&self.lines(), self.local(at));
+        let at = self.local(crate::zoom::from_outside(at));
+        let index = self.index_at(&self.lines(), at);
         Some(to_utf16(&self.editing.content, index))
     }
 }

@@ -718,6 +718,9 @@ fn configuration(store: Option<[u8; 16]>) -> Retained<WKWebViewConfiguration> {
 struct Inner {
     web_view: Retained<WKWebView>,
     delegate: Retained<TabDelegate>,
+    /// How close the person has the page, and how large the window it is in is drawn.
+    zoom: Cell<f64>,
+    drawn_at: Cell<f64>,
 }
 
 impl Inner {
@@ -786,7 +789,12 @@ impl WebTab {
             web::hold_at_ends(&web_view);
             web_view
         };
-        let inner = Inner { web_view, delegate };
+        let inner = Inner {
+            web_view,
+            delegate,
+            zoom: Cell::new(1.0),
+            drawn_at: Cell::new(1.0),
+        };
         inner.watch();
         Self {
             inner: Rc::new(inner),
@@ -875,13 +883,25 @@ impl WebTab {
         unsafe { self.inner.web_view.stopLoading() };
     }
 
-    /// How close the page is drawn; 1 as it is.
+    /// How close the person has the page; 1 as it is.
     pub fn zoom(&self) -> f64 {
-        // SAFETY: plain WebKit calls on the main thread.
-        unsafe { self.inner.web_view.pageZoom() }
+        self.inner.zoom.get()
     }
 
     pub fn set_zoom(&self, zoom: f64) {
+        self.inner.zoom.set(zoom);
+        self.draw();
+    }
+
+    /// Draws the page `scale` times as large, as the window it is in is, over how close it is.
+    pub fn draw_at(&self, scale: f64) {
+        if self.inner.drawn_at.replace(scale) != scale {
+            self.draw();
+        }
+    }
+
+    fn draw(&self) {
+        let zoom = self.inner.zoom.get() * self.inner.drawn_at.get();
         // SAFETY: plain WebKit calls on the main thread.
         unsafe { self.inner.web_view.setPageZoom(zoom) };
     }
