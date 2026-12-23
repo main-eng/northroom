@@ -19,9 +19,6 @@ pub enum Kind {
     Start,
     /// An open session: a press shows it, and it is selected with others.
     Session,
-    /// What the agent of the session over it left running in the background; a press shows
-    /// that session.
-    Job,
     /// Words over the rows after it, which take no press.
     Heading,
     /// A sessions menu entry: a paired computer's row.
@@ -32,7 +29,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub kind: Kind,
-    /// An open session's terminal file, on its row and its job's; empty for any other row.
+    /// An open session's terminal file; empty for any other row.
     pub id: String,
     /// The sessions menu entry a press runs; empty for a heading and for the row that starts a
     /// session, which the shell runs as the menu bar's.
@@ -47,6 +44,10 @@ pub struct Row {
     pub logo: &'static str,
     /// What an open session is doing, as a row's `terminal::activity` number; 0 for any other.
     pub activity: u32,
+    /// What an open session's agent left running in the background, in words
+    /// (`sessions::jobs_words`); empty for none. The row has a still mark at its end for it,
+    /// and says the words while the pointer rests on it.
+    pub left: String,
     /// The active tab shows it.
     pub shown: bool,
     /// Drawn in the muted colour: not something running here now.
@@ -67,6 +68,7 @@ impl Row {
             glyph: None,
             logo: "",
             activity: 0,
+            left: String::new(),
             shown: false,
             quiet: false,
             depth: 0,
@@ -89,17 +91,6 @@ impl Row {
             words,
             ends,
             ..Self::plain(Kind::Session, "")
-        }
-    }
-
-    /// The row under the session of terminal file `id` that says in `words` what it left
-    /// running.
-    pub fn job(id: &str, words: String) -> Self {
-        Self {
-            id: id.to_owned(),
-            words,
-            quiet: true,
-            ..Self::plain(Kind::Job, "")
         }
     }
 
@@ -160,16 +151,12 @@ pub fn rows(start: Row, sessions: Vec<Row>, others: Vec<Row>) -> Vec<Row> {
 /// `after` with its sessions kept where `before` lists them, each under the heading it was
 /// under, so no row moves from under the pointer while it is on the list: a session's mark
 /// says at once what it now does, and its row goes to its new heading when the pointer leaves.
-/// `after` as it is when a session or a job of one started or ended, or any other row changed.
+/// `after` as it is when a session started or ended, or any other row changed.
 pub fn held(before: &[Row], after: Vec<Row>) -> Vec<Row> {
-    let moves = |row: &&Row| matches!(row.kind, Kind::Session | Kind::Job | Kind::Heading);
+    let moves = |row: &&Row| matches!(row.kind, Kind::Session | Kind::Heading);
     let ids = |rows: &[Row]| {
-        let sessions = rows
-            .iter()
-            .filter(|row| matches!(row.kind, Kind::Session | Kind::Job));
-        let mut ids: Vec<(String, bool)> = sessions
-            .map(|row| (row.id.clone(), row.kind == Kind::Job))
-            .collect();
+        let sessions = rows.iter().filter(|row| row.kind == Kind::Session);
+        let mut ids: Vec<String> = sessions.map(|row| row.id.clone()).collect();
         ids.sort();
         ids
     };
@@ -187,7 +174,7 @@ pub fn held(before: &[Row], after: Vec<Row>) -> Vec<Row> {
     before
         .iter()
         .map(|was| match was.kind {
-            Kind::Session | Kind::Job => now(was).unwrap_or_else(|| was.clone()),
+            Kind::Session => now(was).unwrap_or_else(|| was.clone()),
             Kind::Start | Kind::Heading | Kind::Entry => was.clone(),
         })
         .collect()
@@ -281,17 +268,19 @@ mod tests {
             (idle, vec![session("a", 1)]),
         ]));
         assert_eq!(held(&before, started.clone()), started);
-        // So does a job that ended; while it runs its row stays under its session.
-        let job = || Row::job("a", "Running: Build".to_owned());
-        let (seen, unseen) = (session("a", 1), session("a", 2));
-        let before = list(vec![unseen, job(), session("b", 2)]);
-        let after = list(vec![session("b", 2), seen, job()]);
-        assert_eq!(
-            said(&held(&before, after)),
-            own(&[("a", 1), ("Running: Build", 0), ("b", 2)])
-        );
-        let ended = list(vec![session("b", 2), session("a", 1)]);
-        assert_eq!(held(&before, ended.clone()), ended);
+        // What one left running shows and goes at once, and moves no row.
+        let left = Row {
+            left: "Running: Build".to_owned(),
+            ..session("a", 1)
+        };
+        let before = list(vec![session("a", 2), session("b", 2)]);
+        let shown = held(&before, list(vec![session("b", 2), left]));
+        assert_eq!(said(&shown), own(&[("a", 1), ("b", 2)]));
+        assert_eq!(shown[1].left, "Running: Build");
+        assert_eq!(height(&shown), height(&before));
+        let done = held(&shown, list(vec![session("b", 2), session("a", 1)]));
+        assert_eq!(said(&done), own(&[("a", 1), ("b", 2)]));
+        assert!(done[1].left.is_empty());
     }
 
     #[test]

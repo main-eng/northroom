@@ -208,6 +208,7 @@ impl Sidebar {
     fn sessions_event(&mut self, event: &sessions::Event, cx: &mut Context<Self>) {
         match event {
             sessions::Event::Shown => cx.emit(Ask::Changed),
+            sessions::Event::Tooltip(hint) => cx.emit(Ask::Tooltip(hint.clone())),
             sessions::Event::Said(said) => cx.emit(Ask::Said(said.clone())),
             sessions::Event::Start { choose, at } => self.start_session(*choose, *at, cx),
             // A row's menu runs its entries as the sessions menu's.

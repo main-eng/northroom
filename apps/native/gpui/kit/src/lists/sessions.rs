@@ -7,9 +7,10 @@
 //! task it reports, in a row as tall as the tree's. A press shows it beside the sidebar; Command-click adds a row to the
 //! selection or takes it out, and Shift-click selects the rows from the last one clicked; a
 //! right click opens the menu of the selected rows, or of the row alone when it is not among
-//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it. What its
-//! agent left running in the background is a muted row under it with a small turning mark, and
-//! a press there shows the session.
+//! them (`menus::listed_sessions_menu`); the X on the row under the pointer ends it. While
+//! something its agent left running in the background goes on, a small still mark is at the
+//! row's end, where the X is under the pointer, and the row says what it is while the pointer
+//! rests on it. It does not turn: what turns is an agent at work, and this one can be spoken to.
 //!
 //! The first row starts a session with what was started last. The arrow at its end, where a
 //! session's row has its X, lists what it can start, and so does a right click on the row: the
@@ -42,7 +43,6 @@ use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
 use northroom_core::terminal::activity::Activity;
-use northroom_core::terminal::activity::Sign;
 use northroom_core::window::{SESSION_ROW_HEIGHT, sessions_list_height, sessions_share_dragged};
 use std::time::Duration;
 
@@ -62,6 +62,8 @@ pub enum Event {
         files: Vec<String>,
         at: Point<Pixels>,
     },
+    /// The pointer rests on a row with something to say, at these bounds; `None` once it left.
+    Tooltip(Option<(Bounds<Pixels>, String)>),
 }
 
 #[derive(Default)]
@@ -77,6 +79,8 @@ pub struct Sessions {
     /// The row under the pointer, which shows its X, and whether the pointer is on that X.
     pointed: Option<usize>,
     over_end: bool,
+    /// What the row under the pointer says in a tooltip, as the window was last told.
+    hint: Option<(Bounds<Pixels>, String)>,
     /// The pointer is on the list, which then keeps its sessions where they are (`list::held`).
     over: bool,
     /// The rows as they are listed once the pointer leaves, while they are held otherwise.
@@ -140,7 +144,26 @@ impl Sessions {
                 .retain(|file| rows.iter().any(|row| &row.id == file));
             self.anchor = None;
             self.rows = rows;
+            // What it says may have ended, or moved from under the pointer.
+            self.hints(None, cx);
             cx.notify();
+        }
+    }
+
+    /// What the row under the pointer says while the pointer rests on it: what its session's
+    /// agent left running. Not on its X, which ends the session.
+    fn hint_at(&self, view: Bounds<Pixels>) -> Option<(Bounds<Pixels>, String)> {
+        let row = self.pointed.filter(|_| !self.over_end)?;
+        let left = &self.rows.get(row)?.left;
+        (!left.is_empty()).then(|| (self.row_frame(view, row), left.clone()))
+    }
+
+    /// Tells the window the tooltip is `hint`, once for each change: the pointer moves over
+    /// other controls too, whose tooltips are not this list's to hide.
+    fn hints(&mut self, hint: Option<(Bounds<Pixels>, String)>, cx: &mut Context<Self>) {
+        if self.hint != hint {
+            self.hint.clone_from(&hint);
+            cx.emit(Event::Tooltip(hint));
         }
     }
 
@@ -228,6 +251,7 @@ impl Sessions {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, view: Bounds<Pixels>, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.hints(None, cx);
         let Some((row, pressed)) = self
             .row_at(view, event.position)
             .and_then(|row| Some((row, self.rows.get(row)?.clone())))
@@ -238,7 +262,7 @@ impl Sessions {
         let on_end =
             Self::has_end(&pressed) && contains(&self.end_frame(view, row), event.position);
         match pressed.kind {
-            Kind::Session | Kind::Job => self.press_session(row, &pressed, on_end, event, cx),
+            Kind::Session => self.press_session(row, &pressed, on_end, event, cx),
             Kind::Start if menu || left => {
                 let end = self.end_frame(view, row);
                 cx.emit(Self::start(menu, on_end, event.position, end));
@@ -371,10 +395,12 @@ impl Sessions {
             (self.pointed, self.over_end) = under;
             cx.notify();
         }
+        self.hints(self.hint_at(view), cx);
     }
 
     fn scroll(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if self.scroller.wheel(event, now()) {
+            self.hints(None, cx);
             cx.notify();
         }
         cx.stop_propagation();
@@ -441,13 +467,14 @@ impl Sessions {
             24.0,
             24.0,
         );
-        if shown.kind == Kind::Job {
-            crate::signs::paint(window, cx, Sign::Comet.name(), inset(slot, 9.0, 9.0), ink);
-        } else {
-            paint_mark(window, cx, shown, slot, ink);
-        }
+        paint_mark(window, cx, shown, slot, ink);
         let marked = self.shows_end(row);
-        let trailing = if marked { caret - 6.0 } else { caret + 12.0 };
+        let runs = !marked && !shown.left.is_empty();
+        let trailing = if marked || runs {
+            caret - 6.0
+        } else {
+            caret + 12.0
+        };
         draw_line(
             window,
             cx,
@@ -462,6 +489,11 @@ impl Sessions {
         );
         if marked {
             self.paint_end(window, cx, view, row, shown.kind == Kind::Start);
+        }
+        if runs {
+            let end = inset(self.end_frame(view, row), RUNS_INSET, RUNS_INSET);
+            let ink = color(Token::MutedForeground);
+            icons::draw(window, cx, icons::Glyph::TerminalWindow, end, ink);
         }
     }
 
@@ -610,6 +642,10 @@ fn paint_heading(
 /// list's own 11 points.
 const HEADING_POINTS: f32 = 14.0;
 
+/// How far inside the square at a row's end the mark of what a session left running is, so it
+/// is as large as the X that takes its place.
+const RUNS_INSET: f32 = 4.0;
+
 /// Draws a row's glyph in `slot`, or with none the mark of the terminal it stands for.
 fn paint_mark(
     window: &mut Window,
@@ -707,5 +743,26 @@ mod tests {
         list.pointed = Some(1);
         assert_eq!((list.shows_end(0), list.shows_end(1)), (true, true));
         assert!(!list.shows_end(2), "past the rows");
+    }
+
+    #[test]
+    fn a_row_says_what_its_session_left_running_but_not_on_its_x() {
+        let view = frame(0.0, 0.0, 240.0, 300.0);
+        let row = |id: &str, left: &str| Row {
+            left: left.to_owned(),
+            ..Row::session(id, id.to_owned(), format!("end:{id}"))
+        };
+        let mut list = Sessions {
+            rows: vec![row("a", "Running: Build"), row("b", "")],
+            ..Sessions::default()
+        };
+        let said = |list: &Sessions| list.hint_at(view).map(|(_, words)| words);
+        assert_eq!(said(&list), None);
+        list.pointed = Some(0);
+        assert_eq!(said(&list).as_deref(), Some("Running: Build"));
+        list.over_end = true;
+        assert_eq!(said(&list), None);
+        (list.pointed, list.over_end) = (Some(1), false);
+        assert_eq!(said(&list), None);
     }
 }

@@ -81,7 +81,9 @@ pub fn conversation_shown(
         return None;
     };
     screen::stir();
+    let left = screen::left_running(number);
     screen::with(number, held, |shown| {
+        shown.left_running = left;
         let showing = shown.show((width, height), wanted, working);
         let none = PartShown {
             top: 0.0,

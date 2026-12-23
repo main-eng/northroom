@@ -136,7 +136,7 @@ fn running_listed(listed: Listed) -> Vec<Running> {
 
 /// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
 /// the open sessions under a heading for what each is doing
-/// (`sessions::grouped`), each with what its agent left running under it (`Row::job`; shells waiting at their prompt too, since no folder lists a terminal
+/// (`sessions::grouped`), each with what its agent left running (`Row::left`; shells waiting at their prompt too, since no folder lists a terminal
 /// file and its row is the way back to one), and the paired computers.
 pub fn listed_rows() -> Vec<Row> {
     use crate::menus;
@@ -149,8 +149,8 @@ pub fn listed_rows() -> Vec<Row> {
     let rows_of = |session: &Running| {
         let state = crate::ffi::running_session(&session.id);
         let jobs = state.as_ref().map_or(&[][..], |state| &state.jobs);
-        let job = sessions::jobs_words(jobs, language).map(|words| Row::job(&session.id, words));
-        let row = Row {
+        Row {
+            left: sessions::jobs_words(jobs, language).unwrap_or_default(),
             logo: state.as_ref().map_or("", |state| state.logo()),
             // What it is listed as doing, so its mark agrees with the heading over it: a shell
             // running a program is working, though the program says nothing of itself.
@@ -161,14 +161,13 @@ pub fn listed_rows() -> Vec<Row> {
                 sessions::heading_of(session),
                 menus::end_session_entry_of(&session.id),
             )
-        };
-        std::iter::once(row).chain(job)
+        }
     };
     let sessions = sessions::list::headed(
         sessions::grouped(&running)
             .into_iter()
             .map(|(doing, sessions)| {
-                let rows = sessions.into_iter().flat_map(rows_of).collect();
+                let rows = sessions.into_iter().map(rows_of).collect();
                 (Row::heading(doing.label(language), doing.number()), rows)
             })
             .collect(),

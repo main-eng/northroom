@@ -163,6 +163,9 @@ pub(super) struct OnScreen {
     /// The column's left edge and width, and the height the parts scroll in, as last shown.
     left: f64,
     across: f64,
+    /// What the agent left running in the background, in words, which the line under the
+    /// conversation says while the agent rests (`sessions::jobs_words`).
+    pub left_running: Option<String>,
     scrolls_in: f64,
     /// The word a press was last asked about, and whether it names a file.
     pub named: Option<(String, bool)>,
@@ -239,6 +242,7 @@ impl OnScreen {
             across: 0.0,
             scrolls_in: 0.0,
             named: None,
+            left_running: None,
             lively_until: Instant::now() + LINGER,
             tray: Vec::new(),
             tray_open: false,
@@ -924,7 +928,8 @@ impl OnScreen {
         let full = reading
             .as_ref()
             .and_then(|reading| reading.log().context_full());
-        let line = status_line(across, height, (language, working, full));
+        let left = self.left_running.as_deref();
+        let line = status_line(across, height, (language, working, left, full));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.scrolls_in = height - under;
         if let Some(reading) = &reading {
@@ -1379,6 +1384,13 @@ static ON_SCREEN: Mutex<BTreeMap<u64, OnScreen>> = Mutex::new(BTreeMap::new());
 
 fn on_screen() -> MutexGuard<'static, BTreeMap<u64, OnScreen>> {
     ON_SCREEN.relock()
+/// What the agent of the terminal on screen as `number` left running in the background, in
+/// words; `None` for nothing, and while it works.
+pub(super) fn left_running(number: u64) -> Option<String> {
+    let jobs = with_shown(number, crate::terminal::Terminal::jobs)?;
+    crate::sessions::jobs_words(&jobs, interface_language())
+}
+
 }
 
 /// Runs `action` on the conversation `held` that terminal `number` shows, put on screen when
@@ -2479,8 +2491,8 @@ mod tests {
     #[test]
     fn the_line_at_the_bottom_says_how_full_the_context_is_while_it_is_nearly_full() {
         use crate::board::card::Mark;
-        let said = |working: bool, full: Option<u64>| {
-            let line = status_line(600.0, 300.0, ("en", working, full));
+        let line = |working: bool, left: Option<&str>, full: Option<u64>| {
+            let line = status_line(600.0, 300.0, ("en", working, left, full));
             line.map(|((mark, _), _)| match mark {
                 Mark::Line { text, .. } => text,
                 other => panic!("a line: {other:?}"),
@@ -2514,6 +2526,7 @@ mod tests {
         let menu = shown
             .menu(
                 ("", Offers::Listed),
+        let said = |working: bool, full: Option<u64>| line(working, None, full);
                 Place {
                     lit: 1,
                     ..Place::TOP
@@ -2521,6 +2534,14 @@ mod tests {
                 400.0,
             )
             .unwrap();
+        // At rest it says what the agent left running; at work, that it works.
+        let left = Some("Running: Build");
+        assert_eq!(line(false, left, None).as_deref(), left);
+        assert_eq!(
+            line(false, left, Some(86)).as_deref(),
+            Some("Running: Build · Context 86% full")
+        );
+        assert_eq!(line(true, left, None).as_deref(), Some("Working"));
         assert_eq!((menu.lit, menu.rows.len()), (0, 2));
         assert_eq!(
             shown.answer(0, "").1,
