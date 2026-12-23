@@ -15,10 +15,10 @@
 //! and a press opens it (`terminal::links`): a web address in a web tab, or with ⌥ also held in
 //! the browser (`kit::platform::follow_address`); ⌘F finds in the grid's text (`find`).
 
-mod conversation;
+pub(super) mod conversation;
 mod find;
 
-use super::{Ask, Screen};
+use super::{Ask, Screen, microphone};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table};
 use conversation::{Control, Said};
@@ -473,7 +473,7 @@ impl Terminal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !is_microphone_key(&event.keystroke) || !self.conversation.typing().is_focused(window) {
+        if !microphone::is_key(&event.keystroke) || !self.conversation.typing().is_focused(window) {
             return;
         }
         self.conversation.key_microphone(self.shown);
@@ -1541,17 +1541,6 @@ impl EntityInputHandler for Terminal {
     ) -> Option<usize> {
         Some(0)
     }
-}
-
-/// Whether `keystroke` is the microphone's key: ⌥Space on a Mac, Control-Shift-Space elsewhere.
-fn is_microphone_key(keystroke: &Keystroke) -> bool {
-    let held = keystroke.modifiers;
-    let chord = if cfg!(target_os = "macos") {
-        held.alt && !held.control && !held.shift
-    } else {
-        held.control && held.shift && !held.alt
-    };
-    keystroke.key == "space" && chord && !held.platform
 }
 
 impl Render for Terminal {

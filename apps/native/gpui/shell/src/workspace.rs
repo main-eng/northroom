@@ -73,7 +73,8 @@ impl Workspace {
         let bar = cx.new(|cx| TitleBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let widgets = cx.new(|_| Widgets::default());
-        let begin = cx.new(|cx| Begin::new(window, cx));
+        let pictured = Rc::<Cell<bool>>::default();
+        let begin = cx.new(|cx| Begin::new(pictured.clone(), window, cx));
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
@@ -83,7 +84,7 @@ impl Workspace {
             onboarding: None,
             begin: begin.clone(),
             begins_typing: false,
-            pictured: Rc::default(),
+            pictured,
             opened: None,
             overlay: Overlay::new(cx),
             drawn_revision: 0,
@@ -176,10 +177,15 @@ impl Workspace {
             }
             Ask::Said(said) => effects::carry_out(self, said.clone(), window, cx),
             Ask::ThemeChanged => self.theme_changed(window, cx),
-            Ask::Tooltip(rest) => self.overlay.tooltips.update(cx, |tips, cx| match rest {
-                Some((anchor, words)) => tips.rest_on(*anchor, words, window, cx),
-                None => tips.hide(cx),
-            }),
+            Ask::Tooltip(rest) => {
+                // An open menu says what its control does, and is where a hint would be.
+                let rest = rest.as_ref();
+                let rest = rest.filter(|_| !self.overlay.menus.read(cx).is_open());
+                self.overlay.tooltips.update(cx, |tips, cx| match rest {
+                    Some((anchor, words)) => tips.rest_on(*anchor, words, window, cx),
+                    None => tips.hide(cx),
+                });
+            }
         }
     }
 

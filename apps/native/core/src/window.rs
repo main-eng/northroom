@@ -209,7 +209,7 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
     let start = if holds.sidebar_hidden { 0.0 } else { sidebar };
     let opened = opened_frame(content, start, holds);
     // One line tall. Its room is kept clear with no agent to start too, for the tab's hint.
-    let message_box = crate::sessions::begin::place(opened, 1).frame;
+    let message_box = crate::sessions::begin::rests(opened);
     let home = holds.widgets && holds.opened.is_none() && !holds.settings;
     Layout {
         widgets: home.then_some(Frame {
@@ -399,7 +399,7 @@ mod tests {
             let home = laid.widgets.expect("widgets");
             assert_eq!((home.x, home.width), (laid.opened.x, laid.opened.width));
             assert_eq!(home.y, laid.opened.y);
-            let message_box = crate::sessions::begin::place(laid.opened, 1).frame;
+            let message_box = crate::sessions::begin::rests(laid.opened);
             assert_eq!(home.y + home.height, message_box.y);
             assert!(home.height > 500.0);
         }

@@ -887,7 +887,7 @@ fn bar(tab: Rect) -> Rect {
         width: tab.width,
         height: tab.height,
     };
-    let laid = northroom_core::sessions::begin::place(area, 1).frame;
+    let laid = northroom_core::sessions::begin::rests(area);
     Rect::new(laid.x, laid.y, laid.width, laid.height)
 }
 

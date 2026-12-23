@@ -397,6 +397,7 @@
   "sessions_limit_resets": "{limit} · resets {when}",
   "sessions_limit_used": "{name} {percent}% used",
   "sessions_begin": "Tell {agent} what to do in this folder",
+  "sessions_begin_attach": "Attach files",
   "sessions_begin_chooses": "Agent: {agent}. Press to choose another.",
   "sessions_begin_starts": "Agent: {agent}",
   "sessions_message": "Message, / for commands, @ for files",

@@ -69,7 +69,7 @@ pub(super) struct Lent {
 }
 
 impl Lent {
-    fn of(marks: &[(crate::board::card::Mark, crate::board::Frame)]) -> Self {
+    pub(super) fn of(marks: &[(crate::board::card::Mark, crate::board::Frame)]) -> Self {
         Self {
             card: lent_card(marks.iter().map(|(mark, _)| mark.clone()).collect()),
             bounds: marks.iter().map(|(_, bounds)| rect(*bounds)).collect(),
@@ -1335,7 +1335,7 @@ fn asked_by(heading: Option<String>, by: Option<&(String, String)>) -> Option<St
     })
 }
 
-fn tile_of(path: &str) -> Attached {
+pub(super) fn tile_of(path: &str) -> Attached {
     let ending = std::path::Path::new(path).extension();
     let ending = ending.map(|ending| ending.to_string_lossy().to_lowercase());
     if ending.is_some_and(|ending| crate::workspace::decodes_still(&ending)) {

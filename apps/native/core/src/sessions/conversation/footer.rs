@@ -292,6 +292,22 @@ fn lay_options(footer: &mut Footer, live: &Live, line: Frame, end: f64, measure:
     }
 }
 
+/// `name` as the first word of the line at `line`, cut to its room: its mark, and the square a
+/// press on it lands in. It is what the line says before a session, where there is no agent yet
+/// to say what it is set to: which one it would be (`sessions::begin`).
+pub fn lay_name(name: &str, line: Frame, measure: &mut Measure) -> ((Mark, Frame), Frame) {
+    let (top, font) = set_at(line);
+    let wide = width_of(name, font, measure).min((line.width - IN * 2.0).max(0.0));
+    let x = line.x + IN;
+    let square = Frame {
+        x: x - PRESS_IN,
+        y: line.y,
+        width: wide + PRESS_IN * 2.0,
+        height: LINE,
+    };
+    (words(name, Token::MutedForeground, (x, top), wide), square)
+}
+
 /// The line at `line` for the agent of `live`, at `now` in `zone`: its options' values from
 /// the left, each a word a press acts on, and the limit it tells of at the right, in the
 /// colour of how it stands. Where the line is narrow the limit keeps its room, and a word

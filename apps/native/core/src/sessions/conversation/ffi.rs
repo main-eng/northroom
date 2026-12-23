@@ -327,7 +327,19 @@ pub fn conversation_dictation(
     loud: [f32; BARS],
 ) -> Option<Dictating> {
     let message = placed(number, width, height, lines);
-    let square = message.microphone?;
+    let asks = crate::strings::key::SESSIONS_MESSAGE;
+    let asks = crate::strings::text(crate::ffi::interface_language(), asks);
+    dictating(number, (message.frame, message.microphone?), loud, asks)
+}
+
+/// The microphone at `square` of the message box at `frame`, which dictates as `number` and
+/// says it `asks` for something while it is empty and nothing is heard.
+fn dictating(
+    number: u64,
+    (frame, square): (crate::board::Frame, crate::board::Frame),
+    loud: [f32; BARS],
+    asks: &str,
+) -> Option<Dictating> {
     let (state, hears, heard) = crate::dictation::ffi::shown(number);
     if heard.as_ref().is_some_and(|heard| !heard.words.is_empty()) {
         // The gap check's line shows for words heard without waiting for a pause.
@@ -349,7 +361,7 @@ pub fn conversation_dictation(
         }
     };
     let asks = match state {
-        State::Idle => says(crate::strings::key::SESSIONS_MESSAGE),
+        State::Idle => asks.to_owned(),
         State::Listening { .. } | State::Working { .. } => {
             says(crate::strings::key::DICTATION_LISTENING)
         }
@@ -366,7 +378,7 @@ pub fn conversation_dictation(
         State::Failed => says(crate::strings::key::DICTATION_FAILED),
     };
     let line = match state {
-        State::Fetching { got, of } => Some(rect(dictation::fetched(message.frame, got, of))),
+        State::Fetching { got, of } => Some(rect(dictation::fetched(frame, got, of))),
         State::Idle
         | State::Listening { .. }
         | State::Working { .. }
@@ -745,11 +757,20 @@ const PASTED: &str = "pasted";
 const PASTED_ENDINGS: [&str; 8] = ["png", "jpg", "webp", "gif", "svg", "bmp", "tiff", "ico"];
 
 /// Attaches a picture the person pasted, made of `bytes`, to the next thing said to the agent
-/// of terminal `number`: it is kept as a file with the `ending` of its kind, which is what
-/// is attached. False when the terminal shows no conversation or the file can't be kept.
+/// of terminal `number` (`keep_pasted`). False when the terminal shows no conversation or the
+/// file can't be kept.
 pub fn conversation_attach_picture(number: u64, bytes: &[u8], ending: &str) -> bool {
-    if screen::shown(number, |_| ()).is_none() || !PASTED_ENDINGS.contains(&ending) {
+    if screen::shown(number, |_| ()).is_none() {
         return false;
+    }
+    keep_pasted(bytes, ending).is_some_and(|file| conversation_attach(number, &[file]))
+}
+
+/// Keeps a picture the person pasted, made of `bytes`, as a file with the `ending` of its kind,
+/// which is what is attached. `None` when it can't be kept.
+pub fn keep_pasted(bytes: &[u8], ending: &str) -> Option<std::path::PathBuf> {
+    if !PASTED_ENDINGS.contains(&ending) {
+        return None;
     }
     let folder = crate::paths::get().caches.join(PASTED);
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -758,9 +779,61 @@ pub fn conversation_attach_picture(number: u64, bytes: &[u8], ending: &str) -> b
     let kept = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes));
     if let Err(error) = kept {
         eprintln!("a pasted picture was not kept: {error}");
-        return false;
+        return None;
     }
-    conversation_attach(number, &[file])
+    Some(file)
+}
+
+// MARK: The start box
+
+/// Marks drawn from the window's top left corner while this is held.
+pub struct Drawn(Lent);
+
+impl Drawn {
+    pub fn marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.0)
+    }
+}
+
+/// The start box's microphone (`sessions::begin`), as `conversation_dictation` gives a
+/// conversation's; the box says it `asks` for something while nothing is heard.
+pub fn begin_dictation(
+    placed: &crate::sessions::begin::Placed,
+    loud: [f32; BARS],
+    asks: &str,
+) -> Option<Dictating> {
+    let at = (placed.frame, placed.microphone?);
+    dictating(crate::sessions::begin::NUMBER, at, loud, asks)
+}
+
+/// The name of the agent the start box starts, on the line under the box, and the square a
+/// press on it lands in.
+pub fn begin_agent(name: &str, line: crate::board::Frame) -> (Drawn, crate::board::Frame) {
+    let (mark, square) = super::footer::lay_name(name, line, &mut crate::text::typeset::measure);
+    (Drawn(Lent::of(&[mark])), square)
+}
+
+/// How the start box shows the files at `paths`, attached to what is said in it.
+pub fn begin_tiles(paths: &[std::path::PathBuf]) -> Vec<layout::Attached> {
+    let tile = |path: &std::path::PathBuf| screen::tile_of(&path.to_string_lossy());
+    paths.iter().map(tile).collect()
+}
+
+/// The `tiles` of the start box in their `row`, and the square in each that a press takes its
+/// file off by, in order.
+pub fn begin_attached(
+    tiles: &[layout::Attached],
+    row: crate::board::Frame,
+) -> (Drawn, Vec<crate::board::Frame>) {
+    let across = |frame: crate::board::Frame| crate::board::Frame {
+        x: frame.x + row.x,
+        ..frame
+    };
+    let (marks, offs) = layout::attached_row(tiles, row.width, row.y);
+    (
+        Drawn(Lent::of(&marks)),
+        offs.into_iter().map(across).collect(),
+    )
 }
 
 /// Attaches the drive's files `ids` (`conversation_attach`).

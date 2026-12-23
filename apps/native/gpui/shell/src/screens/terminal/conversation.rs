@@ -47,6 +47,7 @@
 //! right stopped them. The core says what each press does and what shows
 //! (`conversation_dictation`); this records, with the kit's microphone, and draws.
 
+use crate::screens::microphone::{self, Microphone, paint_quiet, placed};
 use crate::screens::page::marks;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
@@ -54,22 +55,20 @@ use gpui::{
 };
 use kit::controls::input::{Field, Ground, Keys, Placeholder, Shape};
 use kit::lists::scroll::Scroller;
-use kit::microphone::{self, Leave, Recording};
 use kit::motion::now;
 use kit::nr::{NrCardMark, NrRect};
 use kit::theme::{CONTROL_RADIUS, Face, Token, color};
+use northroom_core::dictation::Then;
 use northroom_core::dictation::ffi::{
-    dictation_cancelled, dictation_ended, dictation_given, dictation_placed, dictation_pressed,
-    dictation_refused, dictation_released,
+    dictation_cancelled, dictation_ended, dictation_pressed, dictation_released,
 };
-use northroom_core::dictation::{BARS, Hears, Then, Unrecorded};
 use northroom_core::glyph::Glyph;
 use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, CopyButton, Dictating, EditButton, Footer, FooterWord, GapLine,
-    Latest, Lead, Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends,
-    SheetButton, SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
+    Answered, Buttons, Commands, CopyButton, EditButton, Footer, FooterWord, GapLine, Latest, Lead,
+    Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends, SheetButton,
+    SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
     conversation_begins, conversation_buttons, conversation_command, conversation_commands,
     conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
@@ -206,10 +205,8 @@ pub struct Shown {
     /// The message box, and what has the keys when it does.
     message: Entity<Field>,
     typing: FocusHandle,
-    /// The microphone while it records what is said for this box.
-    recording: Option<Recording>,
-    /// The box's microphone as the core last gave it, none where the app does not dictate.
-    dictating: Option<Dictating>,
+    /// The box's microphone, and what it hears.
+    microphone: Microphone,
     /// The box's buttons as the core last gave them.
     buttons: Option<Buttons>,
     /// The button the pointer is over.
@@ -224,23 +221,10 @@ pub struct Shown {
     /// The line under the box, as the core last laid it out: what the agent is set to, and a
     /// limit of the person's plan once it is nearly used up.
     footer: Option<Footer>,
-    /// The microphone's key is down, so letting it go is the microphone's too.
-    key_down: bool,
-    /// The last press found the person has not let the app use the microphone: the next one
-    /// that finds the same opens the system's settings for it.
-    refused: bool,
 }
 
 /// `rect`, which the core gives from the top left corner of the view at `frame`, in the window.
 fn in_window(rect: NrRect, frame: Bounds<Pixels>) -> Bounds<Pixels> {
-    Bounds {
-        origin: frame.origin + point(px(rect.x as f32), px(rect.y as f32)),
-        size: size(px(rect.width as f32), px(rect.height as f32)),
-    }
-}
-
-/// `rect` the same way, where the core's answer is kept.
-fn placed(rect: &NrRect, frame: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds {
         origin: frame.origin + point(px(rect.x as f32), px(rect.y as f32)),
         size: size(px(rect.width as f32), px(rect.height as f32)),
@@ -272,7 +256,7 @@ fn lent(part: &PartShown) -> (&[NrCardMark], &[NrRect]) {
 
 /// Draws the marks of `part` that are in a view `height` tall, the part's corner at `corner`
 /// in the window and `top` under the view's top.
-fn paint_part(
+pub(in crate::screens) fn paint_part(
     part: &PartShown,
     corner: Point<Pixels>,
     height: f64,
@@ -349,16 +333,13 @@ impl Shown {
             sheet: Bounds::default(),
             message,
             typing,
-            recording: None,
-            dictating: None,
+            microphone: Microphone::default(),
             buttons: None,
             over: None,
             menu: None,
             gap: None,
             gap_again_ms: 0,
             footer: None,
-            key_down: false,
-            refused: false,
         }
     }
 
@@ -426,10 +407,13 @@ impl Shown {
         // What was said in the empty tab's box to start this session (`sessions::begin`) is
         // the first thing said in it: now, or it waits in the box where it can't be yet.
         if let Some(first) = northroom_core::sessions::begin::take_first(number) {
-            if !conversation_say(number, &first) {
+            if !first.files.is_empty() {
+                conversation_attach(number, &first.files);
+            }
+            if !conversation_say(number, &first.words) {
                 self.message
-                    .update(cx, |field, cx| field.set_content(&first, cx));
-                conversation_keep_draft(number, &first);
+                    .update(cx, |field, cx| field.set_content(&first.words, cx));
+                conversation_keep_draft(number, &first.words);
             }
             return;
         }
@@ -1156,7 +1140,7 @@ impl Shown {
                 (&sends.square, &sends.hint)
             }
             Control::Microphone => {
-                let dictating = self.dictating.as_ref()?;
+                let dictating = self.microphone.shows.as_ref()?;
                 (&dictating.square, &dictating.hint)
             }
             Control::Latest => {
@@ -1636,37 +1620,23 @@ impl Shown {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
-        let mut shows = self.dictation(number, frame, cx)?;
-        // What the core says changes with what the microphone answers: it is asked again.
-        if self.follow(number, shows.hears, cx) {
-            shows = self.dictation(number, frame, cx)?;
-        }
-        if let Some(heard) = shows.heard.take() {
+        let lines = self.message.read(cx).line_count();
+        let asked = |loud| conversation_dictation(number, extent(frame), lines, loud);
+        if let Some(heard) = self.microphone.listen(number, asked, cx)? {
             self.put_in(number, &heard.words, heard.then, window, cx);
         }
-        self.message.update(cx, |field, cx| {
-            let asks = Placeholder::Words(shows.asks.clone());
-            if !matches!((&field.placeholder, &asks), (Placeholder::Words(was), Placeholder::Words(is)) if was == is)
-            {
-                field.placeholder = asks;
-                cx.notify();
-            }
-        });
-        let square = placed(&shows.square, frame);
-        self.dictating = Some(shows);
-        Some(square)
+        let shows = self.microphone.shows.as_ref()?;
+        self.message
+            .update(cx, |field, cx| microphone::ask(field, &shows.asks, cx));
+        Some(placed(&shows.square, frame))
     }
 
     /// Puts the `words` heard in the message box at the caret, and says what is in the box
     /// then when that is what becomes of them (`then`).
     fn put_in(&mut self, number: u64, words: &str, then: Then, window: &mut Window, cx: &mut App) {
-        if !words.is_empty() {
-            self.message.update(cx, |field, cx| {
-                let caret = field.editing.selected.start;
-                let before = field.editing.content[..caret].chars().next_back();
-                field.insert(&dictation_placed(before, words), window, cx);
-            });
-        }
+        self.message.update(cx, |field, cx| {
+            microphone::put_in(field, words, window, cx);
+        });
         match then {
             Then::Wait => {}
             Then::AreSaid => {
@@ -1677,84 +1647,10 @@ impl Shown {
         }
     }
 
-    /// What the core says of the box's microphone, the bars as loud as the person is now.
-    fn dictation(&self, number: u64, frame: Bounds<Pixels>, cx: &App) -> Option<Dictating> {
-        let lines = self.message.read(cx).line_count();
-        let loud = self.recording.as_ref().map_or([0.0; BARS], Recording::loud);
-        conversation_dictation(number, extent(frame), lines, loud)
-    }
-
-    /// Does with the microphone what the core says for terminal `number`'s box: records,
-    /// gives what it recorded, or drops it. True when the core was told something.
-    fn follow(&mut self, number: u64, hears: Hears, cx: &mut App) -> bool {
-        match (hears, self.recording.is_some()) {
-            (Hears::Now, false) => self.record(number, cx),
-            (Hears::Done, _) => {
-                let said = self.recording.take().map(Recording::finish);
-                dictation_given(number, said.as_deref().unwrap_or(&[]));
-                true
-            }
-            (Hears::Nothing, true) => {
-                self.recording = None;
-                false
-            }
-            _ => false,
-        }
-    }
-
-    /// Starts the microphone for terminal `number`'s box, or tells the core why it can't.
-    /// True when the core was told.
-    fn record(&mut self, number: u64, cx: &mut App) -> bool {
-        match microphone::leave() {
-            Leave::Given => {
-                self.refused = false;
-                self.recording = Recording::start(number);
-                if self.recording.is_none() {
-                    dictation_refused(number, Unrecorded::Missing);
-                }
-                self.recording.is_none()
-            }
-            // The system asks, over the app; the person presses again once they have said.
-            Leave::Unasked => {
-                microphone::ask(kit::wake::wake);
-                dictation_cancelled(number)
-            }
-            Leave::Refused => {
-                if std::mem::replace(&mut self.refused, true) {
-                    kit::platform::open_address(microphone::SETTINGS, cx);
-                }
-                dictation_refused(number, Unrecorded::Blocked);
-                true
-            }
-        }
-    }
-
-    /// Draws the microphone of the box, or the bars in its place, and the line that says
-    /// how much of the speech model has come, in the screen at `frame`. Draws again each
-    /// frame while the bars move.
+    /// Draws the box's microphone in the screen at `frame` (`Microphone::paint`).
     pub fn paint_microphone(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let Some(shows) = &self.dictating else {
-            return;
-        };
-        if let Some((glyph, at)) = &shows.glyph {
-            let lit = self.over == Some(Control::Microphone);
-            let square = lit.then(|| placed(&shows.square, frame));
-            paint_quiet(*glyph, placed(at, frame), square, window, cx);
-        }
-        let ink = if shows.faint {
-            Token::MutedForeground
-        } else {
-            Token::Foreground
-        };
-        for bar in shows.bars.iter().flatten() {
-            kit::draw::rounded(window, placed(bar, frame), color(ink), 1.0);
-        }
-        if let Some(line) = &shows.line {
-            kit::draw::rounded(window, placed(line, frame), color(Token::Foreground), 1.0);
-        }
-        if shows.hears == Hears::Now {
-            window.request_animation_frame();
-        }
+        let lit = self.over == Some(Control::Microphone);
+        self.microphone.paint(frame, lit, window, cx);
     }
 
     /// The microphone of terminal `number`'s box was pressed by the pointer.
@@ -1770,18 +1666,12 @@ impl Shown {
     /// The microphone's key went down in terminal `number`'s box. Held, the system repeats
     /// it, which is no new press.
     pub fn key_microphone(&mut self, number: u64) {
-        if !std::mem::replace(&mut self.key_down, true) {
-            dictation_pressed(number);
-        }
+        self.microphone.key(number);
     }
 
     /// A key came up: when it is the microphone's, its press is let go. True when it was.
     pub fn key_microphone_up(&mut self, number: u64) -> bool {
-        let was_down = std::mem::take(&mut self.key_down);
-        if was_down {
-            dictation_released(number);
-        }
-        was_down
+        self.microphone.key_up(number)
     }
 
     /// Return in terminal `number`'s box while the person is heard ends listening, and is
@@ -2136,26 +2026,6 @@ impl Shown {
             .position(|row| kit::core::contains(row, at))?;
         Some(self.first + row)
     }
-}
-
-/// Draws `glyph` at `at` as a button that is quiet until it is lit: brighter then, on a
-/// ground that fills `lit`, its square.
-fn paint_quiet(
-    glyph: Glyph,
-    at: Bounds<Pixels>,
-    lit: Option<Bounds<Pixels>>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let ink = match lit {
-        Some(square) => {
-            let ground = kit::theme::mixed(Token::Foreground, 0.08);
-            kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
-            Token::Foreground
-        }
-        None => Token::MutedForeground,
-    };
-    kit::icons::draw(window, cx, glyph, at, color(ink));
 }
 
 /// Window point `at` from the top left corner of `bounds`.

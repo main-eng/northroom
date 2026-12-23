@@ -332,6 +332,23 @@ pub struct Menus {
     pending_submenu: Option<Task<()>>,
     run: Option<Run>,
     again: Option<Again>,
+    /// Where the pointer was as the menu opened, until the button is pressed again or let go:
+    /// the release of the press that opened it picks nothing (`opens_with`).
+    opened_at: Option<Point<Pixels>>,
+}
+
+/// How far the pointer goes between a press that opens a menu and its release before the
+/// release picks the row it is over, as dragging to a row does.
+const DRAGGED: f32 = 4.0;
+
+/// Whether a release at `at` is the end of the press that opened a menu at `opened`, with the
+/// pointer held still. A menu near the window's foot is moved up to fit, so a row of it can be
+/// under the pointer as it opens: picked by that release, the menu went as soon as it came.
+fn opens_with(opened: Option<Point<Pixels>>, at: Point<Pixels>) -> bool {
+    opened.is_some_and(|opened| {
+        let (x, y) = (f32::from(at.x - opened.x), f32::from(at.y - opened.y));
+        x.hypot(y) < DRAGGED
+    })
 }
 
 impl Menus {
@@ -345,6 +362,7 @@ impl Menus {
             pending_submenu: None,
             run: None,
             again: None,
+            opened_at: None,
         }
     }
 
@@ -408,6 +426,7 @@ impl Menus {
         }
         self.run = Some(run);
         self.again = Some(again);
+        self.opened_at = Some(window.mouse_position());
         let anchor = Bounds {
             origin: at,
             size: size(px(0.0), px(0.0)),
@@ -650,12 +669,16 @@ impl Menus {
 
     /// A press anywhere but in a menu closes every menu.
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.opened_at = None;
         if self.panel_at(event.position).is_none() {
             self.close_all(window, cx);
         }
     }
 
     fn mouse_up(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if opens_with(self.opened_at.take(), at) {
+            return;
+        }
         let Some(depth) = self.panel_at(at) else {
             return;
         };
@@ -1211,6 +1234,17 @@ mod tests {
             kind,
             ..Entry::item("", "")
         }
+    }
+
+    #[test]
+    fn the_release_of_the_press_that_opened_a_menu_picks_no_row() {
+        let opened = point(px(400.0), px(780.0));
+        assert!(opens_with(Some(opened), opened));
+        assert!(opens_with(Some(opened), point(px(402.0), px(779.0))));
+        // Dragged to a row and let go there, it picks that row, as on a Mac.
+        assert!(!opens_with(Some(opened), point(px(410.0), px(740.0))));
+        // Pressed again since, the release is that press's.
+        assert!(!opens_with(None, opened));
     }
 
     #[test]
