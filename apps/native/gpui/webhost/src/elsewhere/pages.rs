@@ -45,7 +45,7 @@ pub(crate) fn bridge_script(send: &str) -> String {
 }
 
 type Loaded = dyn Fn(Option<HostError>);
-type Said = dyn Fn(&str);
+type Hears = dyn Fn(&str);
 
 struct PageInner {
     files: Rc<Files>,
@@ -54,7 +54,7 @@ struct PageInner {
     started: Cell<bool>,
     on_loaded: RefCell<Option<Box<Loaded>>>,
     /// Called with each message the page posts.
-    on_said: RefCell<Option<Box<Said>>>,
+    on_said: RefCell<Option<Box<Hears>>>,
     /// The size requested before the view exists.
     size: Cell<(u32, u32)>,
 }

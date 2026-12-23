@@ -58,7 +58,7 @@ const UNSEEN: &str = r#"(() => {
 })()"#;
 
 type Loaded = dyn Fn(Option<HostError>);
-type Said = dyn Fn(&str);
+type Hears = dyn Fn(&str);
 
 struct Inner {
     files: Rc<Files>,
@@ -68,7 +68,7 @@ struct Inner {
     /// Called when the page loads, with the error if loading failed.
     on_loaded: RefCell<Option<Box<Loaded>>>,
     /// Called with each message the page posts.
-    on_said: RefCell<Option<Box<Said>>>,
+    on_said: RefCell<Option<Box<Hears>>>,
 }
 
 impl Inner {
