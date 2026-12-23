@@ -100,6 +100,8 @@
   "table_formula_cell": "A formula works this cell out, so it can't be typed over.",
   "table_formula_refused": "A formula that uses this cell can't be worked out here, so the cell can't change. Press Esc.",
   "table_refused": "The file can't hold this in the cell. Change it, or press Esc.",
+  "long_copy_refused": "This is too much to copy at once. Select less.",
+  "long_read_only": "This file is too large to change here.",
   "fields_no_room": "The file has room for a title only as long as the one it had. Type a shorter one, or press Esc.",
   "fields_refused": "The file can't hold this here. Change it, or press Esc.",
   "deck_same_length": "This file keeps text the same length. Type the same number of characters, or press Esc.",

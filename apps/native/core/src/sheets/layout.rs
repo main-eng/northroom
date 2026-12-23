@@ -60,6 +60,9 @@ pub enum Table {
     /// A database (`database`): each table is a sheet with the table's column names and no rows.
     /// Rows are read as they scroll into view (`windowed`).
     Database(Workbook),
+    /// A delimited file too large to read whole (`long`): its one sheet has the columns and
+    /// rows counted so far and no rows held. Rows are read as they scroll into view.
+    Long(Workbook),
     /// A file of this kind that cannot be read.
     Unreadable(Held),
 }
@@ -67,7 +70,9 @@ pub enum Table {
 impl Table {
     pub(crate) fn sheets(&self) -> &[Sheet] {
         match self {
-            Self::Sheets(workbook) | Self::Database(workbook) => &workbook.sheets,
+            Self::Sheets(workbook) | Self::Database(workbook) | Self::Long(workbook) => {
+                &workbook.sheets
+            }
             Self::Unreadable(_) => &[],
         }
     }
@@ -76,7 +81,7 @@ impl Table {
     /// names are useful before it has rows.
     fn shows_grid(&self, open: &Sheet) -> bool {
         match self {
-            Self::Sheets(_) => open.row_count > 0,
+            Self::Sheets(_) | Self::Long(_) => open.row_count > 0,
             Self::Database(_) => true,
             Self::Unreadable(_) => false,
         }
@@ -113,7 +118,8 @@ pub fn rows_in_view(visible: Rect, row_count: usize) -> Range<usize> {
     first..last.max(first)
 }
 
-/// Database table `sheet` holding `rows` from row `first` on, ready for `grid` to draw.
+/// `sheet`, of a table read as it scrolls (a database's, a long file's), holding `rows` from
+/// row `first` on, ready for `grid` to draw.
 pub fn windowed(sheet: &Sheet, first: usize, rows: Vec<Vec<Option<SheetCell>>>) -> Sheet {
     Sheet {
         first_row: first,
@@ -388,7 +394,7 @@ fn message(table: &Table, open: Option<&Sheet>, width: f64) -> Option<Line> {
             Some(line(EMPTY_SHEET, Token::MutedForeground))
         }
         (Table::Database(_), None) => Some(line(EMPTY_DATABASE, Token::MutedForeground)),
-        (Table::Sheets(_) | Table::Database(_), _) => None,
+        (Table::Sheets(_) | Table::Database(_) | Table::Long(_), _) => None,
     }
 }
 

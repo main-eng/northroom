@@ -18,6 +18,10 @@
 //! Escape drops it, and scrolling or pressing elsewhere keeps it. Delete empties the chosen
 //! cell, ⌘C and ⌘V copy and paste its text, and ⌘Z and ⇧⌘Z take a change back and make it
 //! again. Every change is written to the file at once by the core.
+//!
+//! A delimited file too large to read whole (`Table::Long`) is read a piece at a time as it
+//! scrolls, and drawn as far as it is counted. Its cells are chosen and copied; typing in one
+//! says the file is too large to change here.
 
 use super::kept_scroll::KeptScroll;
 use super::{Ask, Screen, on_bubble, on_bubble_over};
@@ -49,11 +53,7 @@ const RING: f32 = 2.0;
 const CELL_SIZE: f32 = 14.0;
 const CELL_WEIGHT: f32 = 400.0;
 
-/// The note under a cell whose text the file refused: its text, line, inset and gap.
-const NOTE_SIZE: f32 = 12.0;
-const NOTE_WEIGHT: f32 = 500.0;
-const NOTE_LINE: f32 = 22.0;
-const NOTE_INSET: f32 = 8.0;
+/// The gap between a cell and the note under it.
 const NOTE_GAP: f32 = 4.0;
 
 /// A cell open as a text field.
@@ -321,7 +321,7 @@ impl Table {
     fn copy_cell(&self, cx: &mut Context<Self>) {
         let text = self
             .chosen
-            .and_then(|(row, column)| table_cell_text(self.sheet, row, column));
+            .and_then(|(row, column)| table_copied_text(self.sheet, row, column));
         if let Some(text) = text {
             write_clipboard(&text, cx);
         }
@@ -576,7 +576,8 @@ impl Table {
                 self.down.paint_bar(window, grid, now);
                 self.across.paint_bar_across(window, grid, now);
             });
-            if self.down.tick(now) | self.across.tick(now) {
+            // Rows still being read are drawn as they come.
+            if self.down.tick(now) | self.across.tick(now) | table_waits() {
                 window.request_animation_frame();
             }
         }
@@ -660,27 +661,8 @@ impl Table {
         let (Some(note), Some((cell, _, cells))) = (self.note, self.chosen_frames()) else {
             return;
         };
-        let face = Face::sans(NOTE_SIZE, NOTE_WEIGHT);
-        let width = kit::text::width(note, face) + 2.0 * NOTE_INSET;
-        let left = f32::from(cell.origin.x)
-            .min(f32::from(cells.origin.x + cells.size.width) - width - NOTE_INSET)
-            .max(f32::from(cells.origin.x) + NOTE_INSET);
-        let top = f32::from(cell.origin.y + cell.size.height) + NOTE_GAP;
-        let ground = frame(left, top, width, NOTE_LINE);
-        kit::draw::rounded(window, ground, color(Token::Popover), 6.0);
-        stroke(window, ground, color(Token::Border), 6.0, 1.0);
-        kit::text::draw_line(
-            window,
-            cx,
-            note,
-            face,
-            color(Token::Foreground),
-            left + NOTE_INSET,
-            top,
-            NOTE_LINE,
-            f32::MAX,
-            None,
-        );
+        let under = cell.origin + point(px(0.0), cell.size.height + px(NOTE_GAP));
+        super::note::paint(note, under, cells, window, cx);
     }
 
     /// Registers the pointer handlers while the table is drawn.

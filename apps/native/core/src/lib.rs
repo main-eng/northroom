@@ -28,6 +28,7 @@ pub mod glyph;
 pub mod highlight;
 pub mod launch;
 pub mod list;
+pub mod long;
 mod media;
 pub mod menus;
 pub mod mesh;

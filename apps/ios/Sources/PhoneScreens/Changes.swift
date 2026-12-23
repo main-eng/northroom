@@ -70,6 +70,7 @@ extension Phone {
         case "formula-cell": "A formula works this cell out, so it can't be typed over."
         case "same-length": "This file keeps text the same length. Type the same number of characters."
         case "no-room": "The file has room only for a title as long as the one it had."
+        case "too-large": "This file is too large to change here."
         case Phone.tooLong: "This is too long to send to the computer at once."
         default: "The file can't hold this here."
         }

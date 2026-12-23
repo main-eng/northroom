@@ -25,6 +25,8 @@ pub enum Why {
     SameLength,
     /// The file has room only for a title as long as the one it had.
     NoRoom,
+    /// The file is too large to write again for one change (`long`).
+    TooLarge,
 }
 
 /// What a change leaves to write.
@@ -136,6 +138,9 @@ fn shown(table: &Table, at: CellAt) -> Option<String> {
 /// What the cell `at` of the table at `path` is typed over: what it says, or for a workbook's
 /// number the number as the file holds it. `Err` says why the cell takes no change.
 pub fn cell_text(path: &Path, table: &Table, at: CellAt) -> Result<String, Why> {
+    if matches!(table, Table::Long(_)) {
+        return Err(Why::TooLarge);
+    }
     let held = held(path).ok_or(Why::Value)?;
     let shown = shown(table, at).ok_or(Why::Value)?;
     let CellAt { sheet, row, column } = at;
@@ -196,6 +201,7 @@ fn with_cell(path: &Path, table: &Table, at: CellAt, value: &str) -> Result<Made
                 .map_err(|refused| match refused {
                     workbook_edit::Refused::Value => Why::Value,
                     workbook_edit::Refused::Formula => Why::Formula,
+                    workbook_edit::Refused::Long => Why::TooLarge,
                 });
         }
         Held::OpenSheet => open_sheet_place(&bytes, at)
@@ -338,7 +344,7 @@ pub fn has_own_view(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|name| name.to_string_lossy()) else {
         return false;
     };
-    let plain = matches!(read_file(path), FileRead::Text(_))
+    let plain = matches!(read_file(path), FileRead::Text(_) | FileRead::Long)
         && text_form(&name) != TextForm::Table
         && crate::deck::Kind::of_name(&name).is_none();
     !plain
@@ -449,6 +455,22 @@ mod tests {
             text: "46".into(),
         };
         assert_eq!(made_of(&path, &same), Err(Why::Value));
+    }
+
+    #[test]
+    fn a_table_too_large_to_read_whole_takes_no_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Prices.csv");
+        std::fs::write(&path, "Coffee,Price\n".repeat(100_000)).unwrap();
+        let long = crate::remote::tables::read_long(&path, None).expect("a table");
+        let table = long.table();
+        assert_eq!(cell_text(&path, &table, cell(0, 1, 1)), Err(Why::TooLarge));
+        let change = Change::Cell {
+            at: cell(0, 1, 1),
+            text: "53".into(),
+        };
+        let read = || Some(Arc::new(long.table()));
+        assert_eq!(made(&path, &change, read), Err(Why::TooLarge));
     }
 
     fn made_of(path: &Path, change: &Change) -> Result<Made, Why> {

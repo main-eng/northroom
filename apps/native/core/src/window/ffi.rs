@@ -96,12 +96,17 @@ pub extern "C" fn nr_opened_identity() -> NrText {
     let identity = with_columns(|columns| opened_identity(columns))
         .flatten()
         .unwrap_or_default();
-    // A file shown as its text is another view of the same file.
+    // A file shown as its text is another view of the same file, and so is text that has grown
+    // too large to read whole.
     let shown = match crate::ffi::opened_as_text() {
         Some(true) => ":text",
         Some(false) | None => "",
     };
-    lend(identity + shown)
+    let long = match crate::long::ffi::opened_form() {
+        Some(_) => ":long",
+        None => "",
+    };
+    lend(identity + shown + long)
 }
 
 /// How far down the open file's view was scrolled when its tab last showed it, in points
@@ -214,14 +219,15 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
     };
     let html = opened_html_path();
     let form = std::cell::OnceCell::new();
-    let text_form = || *form.get_or_init(opened_text_form);
+    let long = crate::long::ffi::opened_form();
+    let text_form = || long.or_else(|| *form.get_or_init(opened_text_form));
     // A file the person asked to see as its text leaves its own view for the source view.
     let as_text = crate::ffi::opened_as_text() == Some(true);
     let view = OpenedView::of(kind, |view| match view {
         OpenedView::Source if as_text => true,
         _ if as_text => false,
         OpenedView::Html => !html.is_empty(),
-        OpenedView::Page => kind == crate::workspace::EntryKind::Page,
+        OpenedView::Page => kind == crate::workspace::EntryKind::Page && long.is_none(),
         OpenedView::Table => {
             text_form() == Some(TextForm::Table)
                 || opened_workbook_path().is_some()
@@ -333,7 +339,8 @@ pub fn table_view(
 /// (`sheets::layout::Cell`s in draw order): each with its frame relative to the region
 /// (`sheets::layout::from_view`), whether it is a heading on the muted background, and its text.
 /// `None` with no table open. A database's visible rows are read from its file here
-/// (`database::rows`), which caches the rows around them.
+/// (`database::rows`), which caches the rows around them; a long file's are read on its own
+/// thread, and a row not read yet is drawn empty (`table_waits`).
 pub fn table_grid(
     sheet: usize,
     x: f64,
@@ -343,16 +350,19 @@ pub fn table_grid(
 ) -> Vec<crate::sheets::layout::Cell> {
     use crate::sheets::layout::{from_view, grid, rows_in_view, windowed, Table};
     let visible = crate::geometry::Rect::new(x, y, width, height);
-    let of_database = crate::ffi::with_opened_table(|table| match table {
-        Table::Database(workbook) => workbook.sheets.get(sheet).cloned(),
+    let read_in_view = crate::ffi::with_opened_table(|table| match table {
+        Table::Database(workbook) | Table::Long(workbook) => workbook.sheets.get(sheet).cloned(),
         Table::Sheets(_) | Table::Unreadable(_) => None,
     })
     .flatten();
-    if let Some(shown) = of_database {
+    if let Some(shown) = read_in_view {
         let rows = rows_in_view(visible, shown.row_count);
-        let held = crate::ffi::opened_database_path().map_or_else(Vec::new, |path| {
-            crate::sheets::database::rows(&path, sheet, rows.clone())
-        });
+        let held = match crate::long::ffi::opened_long_table() {
+            Some(long) => long.rows(rows.clone()),
+            None => crate::ffi::opened_database_path().map_or_else(Vec::new, |path| {
+                crate::sheets::database::rows(&path, sheet, rows.clone())
+            }),
+        };
         let cells = grid(
             &windowed(&shown, rows.start, held),
             visible,
@@ -367,9 +377,14 @@ pub fn table_grid(
                 visible,
             )
         }),
-        Table::Database(_) | Table::Unreadable(_) => Vec::new(),
+        Table::Database(_) | Table::Long(_) | Table::Unreadable(_) => Vec::new(),
     })
     .unwrap_or_default()
+}
+
+/// Whether rows `table_grid` was asked for are still being read, so the view draws again.
+pub fn table_waits() -> bool {
+    crate::long::ffi::opened_long_table().is_some_and(|table| table.long().is_reading())
 }
 
 /// The marks of the charts of `sheet` that reach into the grid region from (`x`, `y`),

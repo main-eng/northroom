@@ -671,6 +671,8 @@ pub enum Refused {
     Value,
     /// A formula that reads the cell cannot be worked out here, so its result would go stale.
     Formula,
+    /// The file is too large to write again for one cell (`long`).
+    Long,
 }
 
 fn cell_of(workbook: &Workbook, sheet: usize, row: usize, column: usize) -> Option<&Cell> {

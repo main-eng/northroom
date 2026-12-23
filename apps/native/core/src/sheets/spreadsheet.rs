@@ -105,13 +105,13 @@ pub fn measure_column_widths(rows: &[Vec<Option<Cell>>], column_count: usize) ->
             }
         }
     }
-    longest
-        .into_iter()
-        .map(|characters| {
-            ((characters as f64 * CHARACTER_WIDTH).ceil() + CELL_PADDING)
-                .clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH)
-        })
-        .collect()
+    longest.into_iter().map(column_width).collect()
+}
+
+/// The width of a column whose longest text is `units` UTF-16 units long.
+pub fn column_width(units: usize) -> f64 {
+    ((units as f64 * CHARACTER_WIDTH).ceil() + CELL_PADDING)
+        .clamp(COLUMN_MIN_WIDTH, COLUMN_MAX_WIDTH)
 }
 
 /// A sheet named `name` with these rows and columns sized to fit them.
@@ -133,25 +133,25 @@ pub fn sheet(
     }
 }
 
+/// A field of delimited text that says `text` as a cell: a number at the end of its column.
+/// `None` when it says nothing.
+pub fn cell_of(text: String) -> Option<Cell> {
+    (!text.is_empty()).then(|| Cell {
+        alignment: if is_numeric(&text) {
+            Alignment::End
+        } else {
+            Alignment::Start
+        },
+        bold: false,
+        text,
+    })
+}
+
 /// Delimited text as one sheet named `name`.
 pub fn build(name: &str, text: &str, delimiter: char) -> Sheet {
     let rows: Vec<Vec<Option<Cell>>> = parse_delimited(text, delimiter)
         .into_iter()
-        .map(|row| {
-            row.into_iter()
-                .map(|text| {
-                    (!text.is_empty()).then(|| Cell {
-                        alignment: if is_numeric(&text) {
-                            Alignment::End
-                        } else {
-                            Alignment::Start
-                        },
-                        bold: false,
-                        text,
-                    })
-                })
-                .collect()
-        })
+        .map(|row| row.into_iter().map(cell_of).collect())
         .collect();
     let column_count = rows.iter().map(Vec::len).max().unwrap_or(0);
     let widths = measure_column_widths(&rows, column_count);

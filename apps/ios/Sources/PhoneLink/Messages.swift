@@ -782,7 +782,7 @@ public enum Tell: Equatable, Sendable {
     /// `file` took the change asked for.
     case changed(file: String)
     /// `file` did not take the change: `why` is `value`, `formula`, `formula-cell`,
-    /// `same-length` or `no-room`.
+    /// `same-length`, `no-room` or `too-large`.
     case unchanged(file: String, why: String)
     /// `file` took every piece of a write, and is this now.
     case written(file: String, Stamp)

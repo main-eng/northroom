@@ -2647,15 +2647,16 @@ pub(crate) fn page_read_only() -> bool {
 }
 
 /// How the open file is shown when it is a text file that is not a page file; `None` when it
-/// is not one (no file is open, it is another kind, or it is not read as text: too large, a
-/// NUL byte, not UTF-8).
+/// is not one (no file is open, it is another kind, it is not read as text: a NUL byte, not
+/// UTF-8) or is too large to read whole (`long::ffi::opened_form`).
 pub(crate) fn opened_text_form() -> Option<crate::workspace::TextForm> {
     with_opened_text(|form, _| form)
 }
 
 /// The open delimited text file (`TextForm::Table`) or Excel workbook (`opened_workbook_path`)
 /// as a table, or the open database (`opened_database_path`) as its tables. A workbook or
-/// database that cannot be read is `Table::Unreadable`; `None` when no such file is open. Its
+/// database that cannot be read is `Table::Unreadable`; `None` when no such file is open. Of a
+/// delimited file too large to read whole it is what is counted so far (`Table::Long`). Its
 /// view is laid out from this (`window::ffi::table_view`).
 pub fn opened_table() -> Option<crate::sheets::layout::Table> {
     let table = if let Some(path) = opened_database_path() {
@@ -2663,9 +2664,11 @@ pub fn opened_table() -> Option<crate::sheets::layout::Table> {
     } else if let Some(path) = opened_workbook_path() {
         Some(read_workbook(&path))
     } else {
-        opened_delimited().map(|(_, name, text)| {
-            crate::sheets::layout::Table::Sheets(crate::sheets::spreadsheet::read(&name, &text))
-        })
+        opened_delimited()
+            .map(|(_, name, text)| {
+                crate::sheets::layout::Table::Sheets(crate::sheets::spreadsheet::read(&name, &text))
+            })
+            .or_else(crate::long::ffi::opened_table)
     };
     OPENED_TABLE.relock().clone_from(&table);
     table
@@ -2756,7 +2759,9 @@ pub extern "C" fn nr_table_sheet() -> usize {
     use crate::sheets::layout::Table;
     let chosen = TABLE_SHEET.relock().clone();
     let sheets = |table: Table| match table {
-        Table::Sheets(workbook) | Table::Database(workbook) => workbook.sheets.len(),
+        Table::Sheets(workbook) | Table::Database(workbook) | Table::Long(workbook) => {
+            workbook.sheets.len()
+        }
         Table::Unreadable(_) => 0,
     };
     let count = match (opened_database_path(), opened_workbook_path()) {
@@ -3019,7 +3024,8 @@ pub(crate) fn opened_as_text() -> Option<bool> {
         return Some(true);
     }
     let own_view = crate::remote::change::has_own_view(&path);
-    (own_view && source_text(&path).is_some()).then_some(false)
+    let is_text = || crate::workspace::is_long_text(&path) || source_text(&path).is_some();
+    (own_view && is_text()).then_some(false)
 }
 
 /// The session the window shows, when it shows one: of sessions tiled together, the one with
@@ -3168,37 +3174,83 @@ struct TextStamp {
     modified: Option<std::time::SystemTime>,
 }
 
+/// What is held of an open text file.
+enum HeldText {
+    /// All of it.
+    Whole(String),
+    /// The piece in view of one too large to hold (`long`).
+    Long(crate::long::ffi::Opened),
+}
+
 /// The open text file as last read, with its stamp; `None` inside when it is not read as
-/// text (too large, a NUL byte, not UTF-8).
-type ReadText = (TextStamp, Option<(crate::workspace::TextForm, String)>);
+/// text (a NUL byte, or not UTF-8 in a file short enough to read whole).
+type ReadText = (TextStamp, Option<(crate::workspace::TextForm, HeldText)>);
 
 /// The open text file as last read: read again only when its stamp changes, not at every
 /// change of the columns.
 static OPENED_TEXT: std::sync::Mutex<Option<ReadText>> = std::sync::Mutex::new(None);
 
 /// `action` with how the open text file is shown and its text, when a text file that is not
-/// a page file is open (`opened_text_form`).
+/// a page file is open (`opened_text_form`) and is short enough to be read whole.
 fn with_opened_text<T>(action: impl FnOnce(crate::workspace::TextForm, &str) -> T) -> Option<T> {
-    let (id, title, path) = opened_file()?;
-    // A file the person asked to see as its text is read as source, whatever its name.
-    let as_text = SHOWN_AS_TEXT.relock().contains(&id);
-    // A picture, a sound or a film is otherwise never read as text.
-    let pictured = with_columns(|columns| {
-        columns.opened().is_some_and(|opened| {
-            matches!(
-                opened.kind,
-                EntryKind::Image | EntryKind::Audio | EntryKind::Video
-            )
-        })
-    });
-    if !as_text && pictured == Some(true) {
+    with_held_text(|form, held| match held {
+        HeldText::Whole(text) => Some(action(form, text)),
+        HeldText::Long(_) => None,
+    })
+    .flatten()
+}
+
+/// `action` with how the open text file is shown and what is held of it, when it is too large
+/// to read whole.
+pub(crate) fn with_opened_long<T>(
+    action: impl FnOnce(crate::workspace::TextForm, &mut crate::long::ffi::Opened) -> T,
+) -> Option<T> {
+    with_held_text(|form, held| match held {
+        HeldText::Whole(_) => None,
+        HeldText::Long(long) => Some(action(form, long)),
+    })
+    .flatten()
+}
+
+/// `action` with how the open text file is shown and what is held of it. A long file no longer
+/// open is let go.
+fn with_held_text<T>(
+    action: impl FnOnce(crate::workspace::TextForm, &mut HeldText) -> T,
+) -> Option<T> {
+    let opened = opened_text_stamp();
+    let mut kept = OPENED_TEXT.relock();
+    let Some((stamp, shown)) = opened else {
+        kept.take_if(|(_, read)| matches!(read, Some((_, HeldText::Long(_)))));
         return None;
+    };
+    let unchanged = stamp.modified.is_some() && kept.as_ref().is_some_and(|(was, _)| *was == stamp);
+    if !unchanged {
+        let before = kept.take().and_then(|(was, read)| {
+            let is_one = was.id == stamp.id && was.path == stamp.path;
+            read.filter(|_| is_one)
+        });
+        let read = read_opened_text(&stamp, shown, before);
+        *kept = Some((stamp, read));
     }
-    // A file drawn as pages (a PDF, a document) is otherwise never read as text, however plain
-    // its bytes.
-    if !as_text && crate::deck::Kind::of_name(&title).is_some() {
-        return None;
-    }
+    let (_, read) = kept.as_mut()?;
+    read.as_mut().map(|(form, held)| action(*form, held))
+}
+
+/// How an open file comes to be shown as text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AsText {
+    /// It is text, shown by its kind.
+    ByKind,
+    /// The person asked to see it as its text: it is read as source, whatever its name.
+    Asked,
+    /// A page too large to lay out as one: its Markdown.
+    LongPage,
+}
+
+/// The version of the open file, and how it comes to be shown as text; `None` when no file is
+/// open that is.
+fn opened_text_stamp() -> Option<(TextStamp, AsText)> {
+    let (id, title, path, shown) = opened_text_file()?;
     // A file that cannot be looked at cannot be read either (`workspace::read_file`).
     let stat = std::fs::metadata(&path).ok()?;
     let stamp = TextStamp {
@@ -3208,19 +3260,87 @@ fn with_opened_text<T>(action: impl FnOnce(crate::workspace::TextForm, &str) -> 
         bytes: stat.len(),
         modified: stat.modified().ok(),
     };
-    let mut kept = OPENED_TEXT.relock();
-    let unchanged = stamp.modified.is_some() && kept.as_ref().is_some_and(|(was, _)| *was == stamp);
-    if !unchanged {
-        let read = if as_text {
-            source_text(&stamp.path).map(|text| (crate::workspace::TextForm::Source, text))
-        } else {
-            crate::workspace::read_text_file(&stamp.path)
-                .map(|text| (crate::workspace::text_form(&stamp.title), text))
-        };
-        *kept = Some((stamp, read));
+    Some((stamp, shown))
+}
+
+/// The open file's id, name and path when it is shown as text.
+fn opened_text_file() -> Option<(String, String, PathBuf, AsText)> {
+    let Some((id, title, path)) = opened_file() else {
+        return opened_long_page();
+    };
+    if SHOWN_AS_TEXT.relock().contains(&id) {
+        return Some((id, title, path, AsText::Asked));
     }
-    let (_, read) = kept.as_ref()?;
-    read.as_ref().map(|(form, text)| action(*form, text))
+    // A picture, a sound or a film is otherwise never read as text.
+    let pictured = with_columns(|columns| {
+        columns.opened().is_some_and(|opened| {
+            matches!(
+                opened.kind,
+                EntryKind::Image | EntryKind::Audio | EntryKind::Video
+            )
+        })
+    });
+    // Nor is a file drawn as pages (a PDF, a document), however plain its bytes.
+    if pictured == Some(true) || crate::deck::Kind::of_name(&title).is_some() {
+        return None;
+    }
+    Some((id, title, path, AsText::ByKind))
+}
+
+/// The open page when it is too large to lay out as one (`PAGE_MAX_BYTES`): its id, name and
+/// path.
+fn opened_long_page() -> Option<(String, String, PathBuf, AsText)> {
+    let (id, title, path) = with_columns(|columns| {
+        let opened = columns.opened()?.clone();
+        if opened.kind != EntryKind::Page {
+            return None;
+        }
+        let path = columns.workspace().path_of(&opened.id).ok()?;
+        Some((opened.id, opened.title, path))
+    })
+    .flatten()?;
+    let length = std::fs::metadata(&path).ok()?.len();
+    (length > PAGE_MAX_BYTES).then_some((id, title, path, AsText::LongPage))
+}
+
+/// The open text file read as its text. `before` is what was held of it before it changed.
+fn read_opened_text(
+    stamp: &TextStamp,
+    shown: AsText,
+    before: Option<(crate::workspace::TextForm, HeldText)>,
+) -> Option<(crate::workspace::TextForm, HeldText)> {
+    use crate::workspace::{text_form, TextForm};
+    let (form, whole) = match shown {
+        AsText::ByKind => (
+            text_form(&stamp.title),
+            crate::workspace::read_text_file(&stamp.path),
+        ),
+        AsText::Asked => (TextForm::Source, source_text(&stamp.path)),
+        AsText::LongPage => (TextForm::Prose, None),
+    };
+    if let Some(text) = whole {
+        return Some((form, HeldText::Whole(text)));
+    }
+    let is_long = match shown {
+        AsText::ByKind => {
+            crate::workspace::read_file(&stamp.path) == crate::workspace::FileRead::Long
+        }
+        AsText::Asked | AsText::LongPage => crate::workspace::is_long_text(&stamp.path),
+    };
+    if !is_long {
+        return None;
+    }
+    let before = before.and_then(|(was, held)| match held {
+        HeldText::Long(long) if was == form => Some(long),
+        HeldText::Long(_) | HeldText::Whole(_) => None,
+    });
+    match crate::long::ffi::Opened::read(&stamp.path, form, before) {
+        Ok(long) => Some((form, HeldText::Long(long))),
+        Err(error) => {
+            eprintln!("a long file was not opened: {error}");
+            None
+        }
+    }
 }
 
 /// Runs an edit on the open page and, when it changed anything, writes the page to its file

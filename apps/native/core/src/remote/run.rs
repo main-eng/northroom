@@ -6,6 +6,7 @@
 //! (`northroom_link::local`), which is how another computer reaches it over SSH.
 
 use crate::deck::{Deck, Kind};
+use crate::long::ffi::LongTable;
 use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
 use crate::remote::live::Fetch;
@@ -82,10 +83,42 @@ struct SceneRead {
 
 /// The file last read as a table for a device, kept so each window of rows asked for reads it
 /// once per version.
+#[derive(Clone)]
 struct TableRead {
     path: PathBuf,
     version: Version,
-    table: Arc<Table>,
+    table: TableHeld,
+}
+
+/// A table as a device's asks are answered from it.
+#[derive(Clone)]
+enum TableHeld {
+    Read(Arc<Table>),
+    /// A delimited file too large to read whole (`long`).
+    Long(LongTable),
+}
+
+impl TableHeld {
+    /// The table at `path`, `size_bytes` long. `before` is what was held of it before it
+    /// changed.
+    fn read(path: &Path, size_bytes: u64, before: Option<Self>) -> Option<Self> {
+        if let Some(table) = crate::remote::tables::read(path, size_bytes) {
+            return Some(Self::Read(Arc::new(table)));
+        }
+        let before = match before {
+            Some(Self::Long(long)) => Some(long),
+            Some(Self::Read(_)) | None => None,
+        };
+        crate::remote::tables::read_long(path, before).map(Self::Long)
+    }
+
+    /// The table: a long file's as counted so far.
+    fn table(&self) -> Arc<Table> {
+        match self {
+            Self::Read(table) => Arc::clone(table),
+            Self::Long(long) => Arc::new(long.table()),
+        }
+    }
 }
 
 /// The app's running terminals (`App::sessions`) and its drive's files.
@@ -188,21 +221,27 @@ impl AppDesk {
 
     /// The drive's file `file` as a table, and its path.
     fn table_of(&self, file: &str) -> Option<(PathBuf, Arc<Table>)> {
+        let read = self.table_read(file)?;
+        Some((read.path, read.table.table()))
+    }
+
+    fn table_read(&self, file: &str) -> Option<TableRead> {
         let path = path_of(file)?;
         let version = version_of(&path)?;
         let mut read = self.table.relock();
-        if let Some(known) = read.as_ref() {
-            if known.path == path && known.version == version {
-                return Some((path, Arc::clone(&known.table)));
-            }
+        let known = read.take().filter(|known| known.path == path);
+        if let Some(known) = known.as_ref().filter(|known| known.version == version) {
+            *read = Some(known.clone());
+            return Some(known.clone());
         }
-        let table = Arc::new(crate::remote::tables::read(&path, version.0)?);
-        *read = Some(TableRead {
-            path: path.clone(),
+        let table = TableHeld::read(&path, version.0, known.map(|known| known.table))?;
+        let now = TableRead {
+            path,
             version,
-            table: Arc::clone(&table),
-        });
-        Some((path, table))
+            table,
+        };
+        *read = Some(now.clone());
+        Some(now)
     }
 
     /// The 3D model `file` made ready for a device to draw, made once per version.
@@ -437,7 +476,19 @@ impl Desk for AppDesk {
     }
 
     fn rows(&self, file: &str, sheet: usize, from: usize, count: usize) -> Option<Vec<Row>> {
-        let (path, table) = self.table_of(file)?;
+        let read = self.table_read(file)?;
+        let table = match &read.table {
+            TableHeld::Read(table) => table,
+            TableHeld::Long(long) if sheet == 0 => {
+                let rows = long.rows_now(from..from.saturating_add(count));
+                return Some(
+                    rows.iter()
+                        .map(|row| crate::remote::tables::row_of(row))
+                        .collect(),
+                );
+            }
+            TableHeld::Long(_) => return None,
+        };
         match table.as_ref() {
             Table::Sheets(workbook) => {
                 let sheet = workbook.sheets.get(sheet)?;
@@ -445,14 +496,14 @@ impl Desk for AppDesk {
             }
             // A database's rows are read as they are asked for.
             Table::Database(_) => {
-                let rows = crate::sheets::database::rows(&path, sheet, from..from + count);
+                let rows = crate::sheets::database::rows(&read.path, sheet, from..from + count);
                 Some(
                     rows.iter()
                         .map(|row| crate::remote::tables::row_of(row))
                         .collect(),
                 )
             }
-            Table::Unreadable(_) => None,
+            Table::Long(_) | Table::Unreadable(_) => None,
         }
     }
 

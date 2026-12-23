@@ -50,17 +50,17 @@ use std::time::Duration;
 
 /// Monospace 12 px on 16 px lines, inset 16 px.
 const SIZE: f32 = 12.0;
-const LINE: f32 = 16.0;
-const INSET: f32 = 16.0;
+pub(super) const LINE: f32 = 16.0;
+pub(super) const INSET: f32 = 16.0;
 
 /// The caret's width, and how long it shows and hides, as a text field's.
 const CARET: f32 = 1.5;
 const BLINK: Duration = Duration::from_millis(530);
 
 /// The fewest columns a wrapped row holds, however narrow the view.
-const COLUMNS_MIN: usize = 20;
+pub(super) const COLUMNS_MIN: usize = 20;
 
-fn face() -> Face {
+pub(super) fn face() -> Face {
     Face::mono(SIZE)
 }
 
@@ -79,8 +79,8 @@ struct Piece {
 }
 
 /// A source line: its text with tabs expanded, and its pieces.
-#[derive(Default)]
-struct Line {
+#[derive(Clone, Default)]
+pub(super) struct Line {
     text: String,
     pieces: Vec<Piece>,
     /// The last shaped line and the foreground it used. A line's text never changes (new text
@@ -89,11 +89,11 @@ struct Line {
 }
 
 /// A line's runs and the shaped line; `None` when the line is empty.
-type Set = (Vec<Run>, Option<SetLine>);
+pub(super) type Set = (Vec<Run>, Option<SetLine>);
 
 impl Line {
     /// A line of `text` in the theme foreground.
-    fn plain(text: String) -> Self {
+    pub(super) fn plain(text: String) -> Self {
         let pieces = if text.is_empty() {
             Vec::new()
         } else {
@@ -175,7 +175,7 @@ impl Line {
     }
 
     /// The line shaped by the core on one line; `None` when empty. Cached per foreground.
-    fn set(&self, foreground: Hsla) -> Rc<Set> {
+    pub(super) fn set(&self, foreground: Hsla) -> Rc<Set> {
         let mut setting = self.setting.borrow_mut();
         if let Some((ink, kept)) = setting.as_ref()
             && *ink == foreground
@@ -192,7 +192,7 @@ impl Line {
 
 /// The caret stops on a shaped line: each byte offset where a glyph starts, plus the end, with
 /// its x offset from the line start.
-fn places(line: &Line, set: Option<&SetLine>) -> Vec<(usize, f32)> {
+pub(super) fn places(line: &Line, set: Option<&SetLine>) -> Vec<(usize, f32)> {
     let Some(set) = set else {
         return vec![(0, 0.0)];
     };
@@ -215,7 +215,7 @@ fn places(line: &Line, set: Option<&SetLine>) -> Vec<(usize, f32)> {
 }
 
 /// The x of the caret before byte `at`: before the first glyph at or after it.
-fn x_of(places: &[(usize, f32)], at: usize) -> f32 {
+pub(super) fn x_of(places: &[(usize, f32)], at: usize) -> f32 {
     places
         .iter()
         .find(|(start, _)| *start >= at)
@@ -246,6 +246,23 @@ fn selected_span(
         x_of(&places, line.text.len()) + space
     };
     Some((from, to))
+}
+
+/// The word around byte `at` of `words`: the letters, digits and underscores on either side of
+/// it.
+pub(super) fn word_around(words: &str, at: usize) -> Range<usize> {
+    let word = |character: char| character.is_alphanumeric() || character == '_';
+    let start = words[..at]
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| word(*character))
+        .last()
+        .map_or(at, |(index, _)| index);
+    let end = words[at..]
+        .char_indices()
+        .find(|(_, character)| !word(*character))
+        .map_or(words.len(), |(index, _)| at + index);
+    start..end
 }
 
 /// A step of the caret.
@@ -878,24 +895,14 @@ impl Source {
             };
             return;
         }
-        let word = |character: char| character.is_alphanumeric() || character == '_';
-        let start = words[..spot.at]
-            .char_indices()
-            .rev()
-            .take_while(|(_, character)| word(*character))
-            .last()
-            .map_or(spot.at, |(index, _)| index);
-        let end = words[spot.at..]
-            .char_indices()
-            .find(|(_, character)| !word(*character))
-            .map_or(words.len(), |(index, _)| spot.at + index);
+        let word = word_around(words, spot.at);
         self.anchor = Spot {
             line: spot.line,
-            at: start,
+            at: word.start,
         };
         self.head = Spot {
             line: spot.line,
-            at: end,
+            at: word.end,
         };
     }
 

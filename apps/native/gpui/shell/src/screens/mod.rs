@@ -19,9 +19,11 @@ pub mod details;
 pub mod fields;
 pub mod html;
 pub mod kept_scroll;
+pub mod long_text;
 #[cfg(target_os = "macos")]
 pub mod looks;
 pub mod model;
+pub mod note;
 pub mod onboarding;
 pub mod page;
 pub mod page_players;
@@ -226,6 +228,10 @@ pub fn opened(
         NrOpenedViewKind::Source if northroom_core::source::ffi::source_fields().is_some() => made(
             cx.new(|cx| fields::Fields::new(window, cx)),
             "FieldsFileView",
+        ),
+        NrOpenedViewKind::Source if northroom_core::long::ffi::opened_form().is_some() => made(
+            cx.new(|cx| long_text::LongText::new(window, cx)),
+            "LongTextFileView",
         ),
         NrOpenedViewKind::Source => made(
             cx.new(|cx| source::Source::new(window, cx)),

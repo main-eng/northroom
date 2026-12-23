@@ -480,7 +480,7 @@ impl Reading {
             Table::Database(workbook) => {
                 workbook.sheets.get(sheet).map_or(0, |open| open.row_count)
             }
-            Table::Sheets(_) | Table::Unreadable(_) => 0,
+            Table::Sheets(_) | Table::Long(_) | Table::Unreadable(_) => 0,
         };
         let rows = rows.start.min(count)..rows.end.min(count);
         if rows.is_empty() {

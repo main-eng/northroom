@@ -17,15 +17,19 @@ use super::workbook_edit;
 pub use super::workbook_edit::Refused;
 use crate::compound::Patches;
 use crate::geometry::Rect;
+use crate::long::ffi::LongTable;
 use crate::splice::History;
 use crate::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-/// The open table whose cells can be changed.
+/// The open table whose cells can be chosen, and all but a long file's changed.
 enum Held {
     Delimited,
+    /// Delimited text too large to read whole: its cells are chosen and copied, and take no
+    /// change.
+    Long(LongTable),
     Workbook(PathBuf),
     /// An OpenDocument spreadsheet, whose text cells are typed over.
     OpenSheet(PathBuf),
@@ -72,30 +76,38 @@ fn workbook_takes_changes(path: &Path) -> bool {
     takes
 }
 
-/// The open table when its cells can be changed, as `ffi::opened_table` chooses what is open:
+/// The open table when its cells can be chosen, as `ffi::opened_table` chooses what is open:
 /// a database first, then a workbook, then delimited text.
 fn held() -> Option<Held> {
     if let Some(path) = crate::ffi::opened_database_path() {
         return Some(Held::Database(path));
     }
     if let Some(path) = crate::ffi::opened_workbook_path() {
-        let extension = super::workbook::extension_of(&path).unwrap_or_default();
-        if extension == "ods" {
-            return Some(Held::OpenSheet(path));
-        }
-        if super::directory::is_directory_name(&extension) {
-            return Some(Held::Directory(path));
-        }
-        if extension == "xls" {
-            return Some(Held::Legacy(path));
-        }
-        if super::archive::is_archive_name(&extension) {
-            return Some(Held::Archive(path));
-        }
-        return workbook_takes_changes(&path).then_some(Held::Workbook(path));
+        return held_workbook(path);
+    }
+    if let Some(table) = crate::long::ffi::opened_long_table() {
+        return Some(Held::Long(table));
     }
     (crate::ffi::opened_text_form() == Some(crate::workspace::TextForm::Table))
         .then_some(Held::Delimited)
+}
+
+/// The workbook at `path` when its cells can be chosen, by the kind its name says it is.
+fn held_workbook(path: PathBuf) -> Option<Held> {
+    let extension = super::workbook::extension_of(&path).unwrap_or_default();
+    if extension == "ods" {
+        return Some(Held::OpenSheet(path));
+    }
+    if super::directory::is_directory_name(&extension) {
+        return Some(Held::Directory(path));
+    }
+    if extension == "xls" {
+        return Some(Held::Legacy(path));
+    }
+    if super::archive::is_archive_name(&extension) {
+        return Some(Held::Archive(path));
+    }
+    workbook_takes_changes(&path).then_some(Held::Workbook(path))
 }
 
 /// The delimited file whose cells were last changed here: its id, what it said after the last
@@ -408,11 +420,12 @@ fn open_sheet_place(
     })
 }
 
-/// `action` on sheet `sheet` of the open table, when its cells can be changed.
+/// `action` on sheet `sheet` of the open table, when its cells can be chosen.
 fn with_sheet<T>(sheet: usize, action: impl FnOnce(&Sheet) -> Option<T>) -> Option<T> {
     match held()? {
-        Held::Delimited if sheet != 0 => return None,
+        Held::Delimited | Held::Long(_) if sheet != 0 => return None,
         Held::Delimited
+        | Held::Long(_)
         | Held::Workbook(_)
         | Held::OpenSheet(_)
         | Held::Directory(_)
@@ -432,15 +445,24 @@ pub fn table_refused_note(refused: Refused) -> &'static str {
         match refused {
             Refused::Value => key::TABLE_REFUSED,
             Refused::Formula => key::TABLE_FORMULA_REFUSED,
+            Refused::Long => key::LONG_READ_ONLY,
         },
     )
 }
 
 /// What the table says under the cell at `row`, `column` of sheet `sheet` when it cannot be
-/// typed over for a reason worth saying: a formula works it out. `None` for any other cell.
+/// typed over for a reason worth saying: a formula works it out, or the file is too large to
+/// change here. `None` for any other cell.
 pub fn table_locked_note(sheet: usize, row: usize, column: usize) -> Option<&'static str> {
-    let Some(Held::Workbook(path)) = held() else {
-        return None;
+    let path = match held()? {
+        Held::Workbook(path) => path,
+        Held::Long(_) => return Some(table_refused_note(Refused::Long)),
+        Held::Delimited
+        | Held::OpenSheet(_)
+        | Held::Legacy(_)
+        | Held::Archive(_)
+        | Held::Directory(_)
+        | Held::Database(_) => return None,
     };
     let bytes = std::fs::read(path).ok()?;
     workbook_edit::holds_formula(&bytes, sheet, row, column).then(|| {
@@ -451,9 +473,28 @@ pub fn table_locked_note(sheet: usize, row: usize, column: usize) -> Option<&'st
     })
 }
 
-/// Whether the open table's cells can be chosen and changed.
+/// Whether the open table's cells can be changed.
 pub fn table_takes_changes() -> bool {
-    held().is_some()
+    held().is_some_and(|held| !matches!(held, Held::Long(_)))
+}
+
+/// What copying the cell at `row`, `column` of sheet `sheet` takes: what the cell is typed over
+/// (`table_cell_text`), or all that a long file's field says, of which the grid holds only what
+/// it shows.
+pub fn table_copied_text(sheet: usize, row: usize, column: usize) -> Option<String> {
+    match held()? {
+        Held::Long(table) => {
+            table_chosen(sheet, row, column)?;
+            table.field(row, column)
+        }
+        Held::Delimited
+        | Held::Workbook(_)
+        | Held::OpenSheet(_)
+        | Held::Legacy(_)
+        | Held::Archive(_)
+        | Held::Directory(_)
+        | Held::Database(_) => table_cell_text(sheet, row, column),
+    }
 }
 
 /// The cell of sheet `sheet` at (`x`, `y`) in the grid's view, scrolled `across` and `down`:
@@ -527,7 +568,7 @@ pub fn table_cell_text(sheet: usize, row: usize, column: usize) -> Option<String
             let (extension, text) = directory_text(&path)?;
             super::directory::takes_change(&extension, &text, row, column).then_some(shown)
         }
-        Held::Database(_) => None,
+        Held::Database(_) | Held::Long(_) => None,
     }
 }
 
@@ -550,6 +591,9 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
             Some(())
         })
         .ok_or(Refused::Value);
+    }
+    if matches!(held(), Some(Held::Long(_))) {
+        return Err(Refused::Long);
     }
     if table_cell_text(sheet, row, column).is_none() {
         return Err(Refused::Value);
@@ -622,7 +666,7 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
             history.record(splice, at);
             Some((after.into_bytes(), ()))
         }),
-        Some(Held::Database(_)) | None => None,
+        Some(Held::Database(_) | Held::Long(_)) | None => None,
     }
     .ok_or(why)
 }
@@ -641,6 +685,7 @@ pub fn table_undo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, false),
         Held::Archive(path) => step_archive(&path, false),
         Held::Database(path) => step_database(&path, false),
+        Held::Long(_) => None,
     }
 }
 
@@ -658,5 +703,6 @@ pub fn table_redo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, true),
         Held::Archive(path) => step_archive(&path, true),
         Held::Database(path) => step_database(&path, true),
+        Held::Long(_) => None,
     }
 }

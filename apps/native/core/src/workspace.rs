@@ -622,9 +622,11 @@ pub fn is_code_extension(extension: &str) -> bool {
 /// Document packages: folders on disk that Finder and the app list as one file.
 pub(crate) const DOCUMENT_PACKAGE_EXTENSIONS: [&str; 4] = ["rtfd", "pages", "numbers", "key"];
 
-/// The largest file read as text. The text view holds all of a file, splits all of it into
-/// lines and reads it again after each change, so what each change costs grows with the file.
-/// An HTML page is not held to it: the web view reads the file itself (`FileRead::Html`).
+/// The largest file read as text whole, to be typed in. The text view holds all of a file,
+/// splits all of it into lines and writes all of it after each change, so what each change
+/// costs grows with the file. A longer one is read a piece at a time and not typed in
+/// (`FileRead::Long`). An HTML page is held to neither: the web view reads the file itself
+/// (`FileRead::Html`).
 pub const TEXT_PREVIEW_MAX_BYTES: u64 = 1024 * 1024;
 
 /// How a plain file is read, for its card and its view. Kinds are tried in the order below, so
@@ -648,6 +650,9 @@ pub enum FileRead {
     Database(String),
     /// Text up to `TEXT_PREVIEW_MAX_BYTES`: a page-style card and its own view when opened.
     Text(String),
+    /// Text longer than that, by a look at its bytes (`is_long_text`): read a piece at a time
+    /// when opened (`long`).
+    Long,
     /// Anything else: glyph and name, opened in its own application.
     External,
 }
@@ -659,9 +664,11 @@ impl FileRead {
     pub fn shows_system_thumbnail(&self) -> bool {
         match self {
             FileRead::Workbook | FileRead::Deck | FileRead::External => true,
-            FileRead::Media(_) | FileRead::Html | FileRead::Text(_) | FileRead::Database(_) => {
-                false
-            }
+            FileRead::Media(_)
+            | FileRead::Html
+            | FileRead::Text(_)
+            | FileRead::Long
+            | FileRead::Database(_) => false,
         }
     }
 }
@@ -686,7 +693,42 @@ pub fn read_file(path: &Path) -> FileRead {
     if crate::sheets::database::is_database(path) {
         return FileRead::Database(crate::sheets::database::card_text(path));
     }
-    read_text(path, stat.len()).map_or(FileRead::External, FileRead::Text)
+    match read_text(path, stat.len()) {
+        Some(text) => FileRead::Text(text),
+        None if is_long_text(path) => FileRead::Long,
+        None => FileRead::External,
+    }
+}
+
+/// How many bytes are looked at in each place `is_long_text` looks.
+const LOOKED_BYTES: usize = 16 * 1024;
+
+/// Whether the file at `path` is text too large to read whole (`TEXT_PREVIEW_MAX_BYTES`): no
+/// NUL at its start, in its middle or at its end, which a file that is not text has within
+/// those many bytes. Its encoding does not matter (`long::words`).
+pub fn is_long_text(path: &Path) -> bool {
+    let length = match fs::metadata(path) {
+        Ok(stat) if stat.is_file() && stat.len() > TEXT_PREVIEW_MAX_BYTES => stat.len(),
+        _ => return false,
+    };
+    let looked = |file: &mut fs::File, from: u64| -> io::Result<bool> {
+        use std::io::{Read as _, Seek as _};
+        let mut held = [0; LOOKED_BYTES];
+        file.seek(io::SeekFrom::Start(from))?;
+        file.read_exact(&mut held)?;
+        Ok(!held.contains(&0))
+    };
+    let places = [0, length / 2, length - LOOKED_BYTES as u64];
+    fs::File::open(path)
+        .and_then(|mut file| {
+            for from in places {
+                if !looked(&mut file, from)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
+        .unwrap_or(false)
 }
 
 /// A folder listed as a file (`Shape::File`): a document package the app draws shows as pages;
@@ -787,6 +829,7 @@ pub fn read_text_file(path: &Path) -> Option<String> {
         | FileRead::Workbook
         | FileRead::Deck
         | FileRead::Database(_)
+        | FileRead::Long
         | FileRead::External => None,
     }
 }
@@ -3004,9 +3047,38 @@ mod tests {
         assert_eq!(read_text_file(&latin), None, "not UTF-8");
         let wide = write("Wide.html", b"\xFF\xFE<\0p\0>\0");
         assert_eq!(read_file(&wide), FileRead::Html);
-        // Text of the same size by another name is still beyond the text view.
-        let log = write("run.log", &vec![b'a'; TEXT_PREVIEW_MAX_BYTES as usize + 1]);
-        assert_eq!(read_file(&log), FileRead::External);
+    }
+
+    #[test]
+    fn text_too_large_to_read_whole_is_read_a_piece_at_a_time_and_anything_else_is_not() {
+        let root = tempfile::tempdir().expect("root");
+        let write = |name: &str, bytes: &[u8]| {
+            let path = root.path().join(name);
+            fs::write(&path, bytes).expect("write");
+            path
+        };
+        let size = TEXT_PREVIEW_MAX_BYTES as usize + 1;
+        let log = write("run.log", &vec![b'a'; size]);
+        assert_eq!(read_file(&log), FileRead::Long);
+        assert!(!read_file(&log).shows_system_thumbnail());
+        assert_eq!(read_text_file(&log), None, "nothing holds its whole text");
+        // Whatever it is written in, so long as it is written.
+        assert!(is_long_text(&write("latin.csv", &vec![0xE9; size])));
+        // One byte less is read whole, as it always was.
+        let whole = write("whole.log", &vec![b'a'; size - 1]);
+        assert!(matches!(read_file(&whole), FileRead::Text(_)));
+        assert!(!is_long_text(&whole));
+        // A file that is not text has a NUL at its start, in its middle or at its end.
+        for at in [0, size / 2 + 100, size - 1] {
+            let mut bytes = vec![b'a'; size];
+            bytes[at] = 0;
+            let other = write("other.bin", &bytes);
+            assert_eq!(read_file(&other), FileRead::External, "a NUL at {at}");
+        }
+        // What a file is by its name is not asked again: a film of that size is a film.
+        let film = write("film.mov", &vec![b'a'; size]);
+        assert!(matches!(read_file(&film), FileRead::Media(_)));
+        assert!(!is_long_text(root.path()));
     }
 
     #[test]
