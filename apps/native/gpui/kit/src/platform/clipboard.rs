@@ -36,7 +36,7 @@ impl ClaimedClipboard {
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// A number that changes as any program copies: the system's count of them, or on Linux, which
-/// keeps none, one made of the words copied.
+/// keeps none, one made of what was copied.
 fn other_copies(cx: &App) -> u64 {
     if nr_launch().unattended {
         return 0;
@@ -55,11 +55,24 @@ fn other_copies(cx: &App) -> u64 {
     }
     #[cfg(target_os = "linux")]
     {
-        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-        let mut words = DefaultHasher::new();
-        read_clipboard(cx).hash(&mut words);
-        words.finish()
+        of_what_is_held(cx.read_from_clipboard().as_ref())
     }
+}
+
+/// A number made of what the clipboard holds: its words and its pictures.
+#[cfg(any(test, target_os = "linux"))]
+fn of_what_is_held(item: Option<&ClipboardItem>) -> u64 {
+    use gpui::ClipboardEntry;
+    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+    let mut held = DefaultHasher::new();
+    for entry in item.into_iter().flat_map(ClipboardItem::entries) {
+        match entry {
+            ClipboardEntry::String(words) => (0, words.text()).hash(&mut held),
+            ClipboardEntry::Image(picture) => (1, &picture.bytes).hash(&mut held),
+            ClipboardEntry::ExternalPaths(files) => (2, files.paths()).hash(&mut held),
+        }
+    }
+    held.finish()
 }
 
 pub fn write_clipboard(text: &str, cx: &mut App) {
@@ -287,7 +300,26 @@ mod check {
 
 #[cfg(test)]
 mod tests {
-    use super::{Copied, check};
+    use super::{Copied, check, of_what_is_held};
+    use gpui::{ClipboardItem, Image, ImageFormat};
+
+    /// A slow copy stays off a clipboard that took something else meanwhile, a screenshot too.
+    #[test]
+    fn a_picture_copied_changes_what_is_held_as_words_do() {
+        let picture = |bytes: &[u8]| {
+            let picture = Image::from_bytes(ImageFormat::Png, bytes.to_vec());
+            Some(ClipboardItem::new_image(&picture))
+        };
+        let words = |words: &str| Some(ClipboardItem::new_string(words.to_owned()));
+        let held = [None, words("a"), words("b"), picture(b"a"), picture(b"b")];
+        let numbers = held.each_ref().map(|item| of_what_is_held(item.as_ref()));
+        let apart: std::collections::BTreeSet<u64> = numbers.into_iter().collect();
+        assert_eq!(apart.len(), held.len(), "{numbers:?}");
+        assert_eq!(
+            numbers,
+            held.each_ref().map(|item| of_what_is_held(item.as_ref()))
+        );
+    }
 
     /// On a text-only clipboard (Linux), copied files paste only while the clipboard holds the
     /// exact text written for them. The same paths copied elsewhere, a later copy, or an empty

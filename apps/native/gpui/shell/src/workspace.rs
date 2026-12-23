@@ -27,13 +27,19 @@ use kit::theme::Token;
 use std::cell::Cell;
 use std::rc::Rc;
 
-/// The window's key context while ⌘Z or ⇧⌘Z changes Home's widgets (`undoes_widgets`).
+/// The window's key context while ⌘Z or ⇧⌘Z, Ctrl+Z or Ctrl+Shift+Z off a Mac, changes Home's
+/// widgets (`undoes_widgets`).
 const WIDGETS_UNDO: &str = "NorthroomWidgets";
 
 pub fn bindings() -> Vec<KeyBinding> {
+    let [undo, redo] = if cfg!(target_os = "macos") {
+        ["cmd-z", "cmd-shift-z"]
+    } else {
+        ["ctrl-z", "ctrl-shift-z"]
+    };
     vec![
-        KeyBinding::new("cmd-z", Undo, Some(WIDGETS_UNDO)),
-        KeyBinding::new("cmd-shift-z", Redo, Some(WIDGETS_UNDO)),
+        KeyBinding::new(undo, Undo, Some(WIDGETS_UNDO)),
+        KeyBinding::new(redo, Redo, Some(WIDGETS_UNDO)),
     ]
 }
 
@@ -65,7 +71,7 @@ pub struct Workspace {
     /// so the person who has never started a session is shown where to type.
     begins_typing: bool,
     /// Whether the skin's picture showed in the empty tab as it was last drawn
-    /// (`empty_picture`): the line under the box then has a ground of its own.
+    /// (`empty_picture`): the dots under Home's widgets then have a ground of their own.
     pictured: Rc<Cell<bool>>,
     pub opened: Option<Opened>,
     pub overlay: Overlay,

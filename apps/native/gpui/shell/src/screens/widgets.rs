@@ -61,36 +61,50 @@ pub(super) fn skin_script(background: &Background) -> String {
     }
     let _ = write!(
         script,
-        "root.setAttribute('data-nr-widget',''); ({GROUND})({}); return null; }})()",
-        serde_json::json!(ground_of(background, glass))
+        "root.setAttribute('data-nr-widget',''); ({GROUND})({}, {}); return null; }})()",
+        serde_json::json!(ground_of(background, glass)),
+        serde_json::json!(under(background))
     );
     script
 }
 
 /// Has the page stand on the CSS background it is given in place of its own, or on its own again
-/// when that is null. A sheet of the app's does it, so what the page says of itself is not lost.
-const GROUND: &str = "(ground) => { const kept = window.__nrGround;\
+/// when that is null. With a colour `under` it, that is the page's and the background is laid
+/// over it, behind everything on the page. A sheet of the app's does it, so what the page says of
+/// itself is not lost.
+const GROUND: &str = "(ground, under) => { const kept = window.__nrGround;\
     const others = document.adoptedStyleSheets.filter((sheet) => sheet !== kept);\
     if (ground === null) { document.adoptedStyleSheets = others; return }\
     const sheet = new CSSStyleSheet();\
     sheet.insertRule(':root {}'); sheet.insertRule('body { background: none !important }', 1);\
-    sheet.cssRules[0].style.setProperty('background', ground, 'important');\
+    sheet.cssRules[0].style.setProperty('background', under ?? ground, 'important');\
+    if (under !== null) { sheet.insertRule(':root::before { content: \"\" !important; display: block !important; position: fixed !important; inset: 0 !important; z-index: -2147483648 !important; pointer-events: none !important }', 2);\
+        sheet.cssRules[2].style.setProperty('background', ground, 'important') }\
     window.__nrGround = sheet; document.adoptedStyleSheets = [...others, sheet] }";
+
+/// `token`'s colour as CSS.
+fn css(token: Token) -> String {
+    let color = kit::theme::stated(token);
+    let [r, g, b] = [color.r, color.g, color.b].map(|part| (part * 255.0).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Home's ground, for a background of the person's own that lets something through. On a Mac Home
+/// itself is behind the page (`html::behind`); elsewhere a page's picture is taken over white.
+fn under(background: &Background) -> Option<String> {
+    let lets_through = matches!(background, Background::Own(_)) && !cfg!(target_os = "macos");
+    lets_through.then(|| css(Token::Ground))
+}
 
 /// The CSS a page's own ground gives way to; `None` where the page keeps its own.
 fn ground_of(background: &Background, glass: bool) -> Option<String> {
-    let of = |token| {
-        let ground = kit::theme::stated(token);
-        let [r, g, b] = [ground.r, ground.g, ground.b].map(|part| (part * 255.0).round() as u8);
-        format!("#{r:02x}{g:02x}{b:02x}")
-    };
     Some(match background {
         Background::Theme => return None,
         // The pane, or the picture itself, is under the page.
         Background::Glass | Background::Clear if glass => "transparent".to_owned(),
-        Background::Glass | Background::Solid => of(Token::Panel),
-        Background::Clear => of(Token::Ground),
-        Background::Own(css) => css.clone(),
+        Background::Glass | Background::Solid => css(Token::Panel),
+        Background::Clear => css(Token::Ground),
+        Background::Own(own) => own.clone(),
     })
 }
 

@@ -348,6 +348,11 @@ fn bridged(command: &str, (program, keeps_in): (&Path, &Path), place: Place) -> 
         .into_iter()
         .find(|agent| agent.programs()[0] == name)?;
     let starts = chosen(agent, flags, place)?;
+    // What was picked a moment ago may not be where the bridge reads it yet.
+    let mut sets = northroom_bridge::next::unkept(keeps_in, agent.bridged()?);
+    sets.retain(|(option, _)| starts.sets.iter().all(|(typed, _)| typed != option));
+    let typed = starts.sets.into_iter();
+    sets.extend(typed.map(|(option, value)| (option.to_owned(), value)));
     let mut run = format!(
         "{} {} {} {}",
         quoted(&program.to_string_lossy()),
@@ -355,7 +360,7 @@ fn bridged(command: &str, (program, keeps_in): (&Path, &Path), place: Place) -> 
         northroom_bridge::KEEPS_IN,
         quoted(&keeps_in.to_string_lossy()),
     );
-    for (option, value) in starts.sets {
+    for (option, value) in sets {
         let set = quoted(&format!("{option}={value}"));
         run.push_str(&format!(" {} {set}", northroom_bridge::SETS));
     }
@@ -609,6 +614,32 @@ mod tests {
             crate::terminal::resume::again(Agent::Claude, &words),
             "claude"
         );
+    }
+
+    #[test]
+    fn a_pick_the_bridge_can_t_read_yet_is_told_to_it_unless_the_command_says_another() {
+        use northroom_bridge::next;
+        let folder = tempfile::tempdir().expect("a folder");
+        let said = serde_json::json!({ "configOptions": [{
+            "id": "model", "category": "model", "currentValue": "opus",
+            "options": [{ "value": "opus" }, { "value": "fable" }],
+        }] });
+        let change = next::opened(&said, &[]).expect("a change");
+        next::keep(folder.path(), "claude-acp", &change).expect("kept");
+        let locks = std::fs::read_dir(folder.path().join("next")).expect("the files");
+        let mut locks = locks.map(|file| file.expect("a file").path());
+        let lock = locks.find(|file| file.extension().is_some_and(|end| end == "lock"));
+        let lock = std::fs::File::open(lock.expect("the lock")).expect("opened");
+        lock.lock().expect("held, as by a bridge that was stopped");
+        next::pick(folder.path(), "claude-acp", "model", "fable").expect("taken");
+        let runs = |command: &str| {
+            let bridge = (Path::new("/A/northroom-bridge"), folder.path());
+            let run = bridged(command, bridge, at_work()).expect("bridged");
+            let words = words(&run, None).expect("words a shell only passes on");
+            words[4..].join(" ")
+        };
+        assert_eq!(runs("claude"), "--sets model=fable");
+        assert_eq!(runs("claude --model opus"), "--sets model=opus");
     }
 
     #[test]

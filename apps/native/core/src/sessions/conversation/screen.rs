@@ -127,8 +127,8 @@ pub(super) struct OnScreen {
     reading: Option<Read>,
     /// What its agent offers and asks (`Reading::live`), as the reading thread last saw.
     live: Live,
-    /// What its agent is taken to open with (`history::opens_with`), which the line under the
-    /// box names until it is open; `None` until that is looked for.
+    /// What its agent is taken to open with (`history::opens_with`), which the message box names
+    /// until it is open; `None` until that is looked for.
     before: Option<Vec<Setting>>,
     /// The questions it asks, as far as the person has answered them.
     answering: Answering,

@@ -198,8 +198,8 @@ pub struct Setting {
     pub role: Role,
 }
 
-/// What an option of the agent's chooses, of what the line under the message box names
-/// (`conversation::footer`).
+/// What an option of the agent's chooses, of what the message box names
+/// (`conversation::options`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// The model that answers.
@@ -208,7 +208,7 @@ pub enum Role {
     Effort,
     /// The mode it works in: what it does without asking.
     Mode,
-    /// Anything else, which the list over the box offers and the line does not name.
+    /// Anything else, which the list over the box offers and the box does not name.
     Other,
 }
 
