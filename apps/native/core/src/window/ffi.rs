@@ -1106,13 +1106,11 @@ pub enum NrScrollerTravel {
 }
 
 /// How to draw a scroller's overlay scrollbar now (`scroller::Bar`): the fully rounded knob and
-/// the track behind it, each with an opacity (0 hides it).
+/// its opacity (0 hides it).
 #[repr(C)]
 pub struct NrScrollerBar {
     pub knob: NrRect,
     pub knob_opacity: f64,
-    pub track: NrRect,
-    pub track_opacity: f64,
 }
 
 fn frame_of(rect: NrRect) -> Frame {
@@ -1243,8 +1241,6 @@ pub unsafe extern "C" fn nr_scroller_bar(
     NrScrollerBar {
         knob: rect(Some(bar.knob)),
         knob_opacity: bar.knob_opacity,
-        track: rect(Some(bar.track)),
-        track_opacity: bar.track_opacity,
     }
 }
 

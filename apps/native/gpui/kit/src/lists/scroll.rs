@@ -120,7 +120,6 @@ impl Scroller {
     pub fn paint_bar_across(&self, window: &mut Window, view: Bounds<Pixels>, now: f64) {
         // SAFETY: the scroller lives as long as this.
         let mut bar = unsafe { nr_scroller_bar(self.0, turned(&nr_rect(view)), now) };
-        bar.track = turned(&bar.track);
         bar.knob = turned(&bar.knob);
         Self::paint_placed(window, bar);
     }
@@ -134,13 +133,6 @@ impl Scroller {
         } else {
             color(Token::Ink)
         };
-        if bar.track_opacity > 0.0 {
-            crate::draw::fill(
-                window,
-                rect(&bar.track),
-                ink.alpha(bar.track_opacity as f32),
-            );
-        }
         let knob = rect(&bar.knob);
         rounded(
             window,

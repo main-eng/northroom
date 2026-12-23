@@ -22,9 +22,8 @@ pub const KNOB_IN: f64 = 2.0;
 pub const KNOB_LEAST: f64 = 18.0;
 /// Width of the track at the scroller's trailing edge where the pointer can grab the knob.
 pub const TRACK: f64 = 15.0;
-/// Opacity of the knob and the track background when the scrollbar is fully shown.
+/// Opacity of the knob when the scrollbar is fully shown. The track is never drawn.
 pub const KNOB_OPACITY: f64 = 0.5;
-pub const TRACK_OPACITY: f64 = 0.05;
 
 /// The knob's start and length on a track `track` long, for a view showing `shown` of
 /// `length`, scrolled to `offset`.
@@ -50,14 +49,12 @@ pub enum Travel {
     Points,
 }
 
-/// How to draw the overlay scrollbar at one moment: the knob, and the track background while
-/// the pointer is on the track, each with an opacity (0 means not drawn).
+/// How to draw the overlay scrollbar at one moment: the knob alone, with nothing behind it, and
+/// its opacity (0 means not drawn).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bar {
     pub knob: Frame,
     pub knob_opacity: f64,
-    pub track: Frame,
-    pub track_opacity: f64,
 }
 
 /// A scroller's state.
@@ -181,18 +178,9 @@ impl Scroller {
 
     /// The overlay scrollbar over `view` at `now`.
     pub fn bar(&self, view: Frame, now: f64) -> Bar {
-        let strength = self.bar_strength(now);
-        // The track shows under the knob while the pointer is on it.
-        let on_track = self.over_track || self.held.is_some();
         Bar {
             knob: self.knob_frame(view),
-            knob_opacity: KNOB_OPACITY * strength,
-            track: Self::track(view),
-            track_opacity: if on_track {
-                TRACK_OPACITY * strength
-            } else {
-                0.0
-            },
+            knob_opacity: KNOB_OPACITY * self.bar_strength(now),
         }
     }
 
@@ -323,10 +311,6 @@ mod tests {
         scroller.wheel(Travel::Clicks, 1.0, 1.0);
         let bar = scroller.bar(view, 1.0 + SHOWN_SECONDS);
         assert_eq!(bar.knob_opacity, KNOB_OPACITY);
-        assert_eq!(
-            bar.track_opacity, 0.0,
-            "the track shows only under the pointer"
-        );
         // A quarter of the way into the knob's travel of 300, along a track of 400 at 52.
         assert_eq!(
             bar.knob,
@@ -367,11 +351,7 @@ mod tests {
         assert!(!scroller.press(60.0, view, 0.0));
         scroller.wheel(Travel::Clicks, 1.0, 0.0);
         assert!(scroller.pointer(395.0, 100.0, view, 0.1));
-        let bar = scroller.bar(view, 0.1);
-        assert_eq!(
-            (bar.knob.width, bar.track_opacity),
-            (KNOB_WIDE, TRACK_OPACITY)
-        );
+        assert_eq!(scroller.bar(view, 0.1).knob.width, KNOB_WIDE);
         // A press on the knob grabs it; pointer travel moves it in proportion to the track.
         assert!(scroller.press(100.0, view, 0.1));
         assert!(scroller.is_held());
