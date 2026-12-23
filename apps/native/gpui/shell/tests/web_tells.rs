@@ -58,8 +58,8 @@ mod mac {
         })
     }
 
-    /// What the tab said since it was last asked, by name, with what a failure holds.
-    type Told = Rc<RefCell<Vec<String>>>;
+    /// What the tab said since it was last asked, by name.
+    type Told = Rc<RefCell<Vec<&'static str>>>;
 
     async fn checks() -> Result<(), String> {
         let port = serve();
@@ -69,10 +69,9 @@ mod mac {
         let kept = told.clone();
         tab.on_event(move |event| {
             kept.borrow_mut().push(match event {
-                TabEvent::Changed => "changed".to_owned(),
-                TabEvent::Asks => "asks".to_owned(),
-                TabEvent::Failed { address, .. } => format!("failed {address}"),
-                _ => "other".to_owned(),
+                TabEvent::Changed => "changed",
+                TabEvent::Asks => "asks",
+                _ => "other",
             });
         });
         tab.load(&at("/"));
@@ -83,6 +82,7 @@ mod mac {
         .await?;
         changes_are_told(&tab, &told, &at("/next")).await?;
         questions_wait_for_their_answers(&tab).await?;
+        a_page_says_no_more_than_is_drawn(&tab).await?;
         failures_name_their_page(&tab, &told).await?;
         a_page_that_never_ends_stops(&tab, &at("/slow")).await?;
         a_tab_closes_over_its_question(&at("/")).await
@@ -104,7 +104,7 @@ mod mac {
             told.borrow_mut().clear();
             let _ = tab.evaluate(script).await;
             until(&format!("{what} is told"), || {
-                told.borrow().iter().any(|event| event == "changed")
+                told.borrow().contains(&"changed")
             })
             .await?;
         }
@@ -154,6 +154,12 @@ mod mac {
             )?;
             tab.answer(question.number + 1, Some("another's"));
             check(tab.question().is_some(), "only its own answer answers it")?;
+            tab.typed(question.number, "Yo");
+            check(
+                tab.question()
+                    .is_some_and(|now| now.typed && now.given == "Yo"),
+                "it holds what is typed until it is answered",
+            )?;
             tab.answer(question.number, said);
             check(tab.question().is_none(), "an answered question is gone")?;
             let answered = got(tab).await?;
@@ -165,19 +171,45 @@ mod mac {
         Ok(())
     }
 
+    /// What a page says is drawn on the thread that draws the window: a page that says a
+    /// million letters must not hold it.
+    async fn a_page_says_no_more_than_is_drawn(tab: &WebTab) -> Result<(), String> {
+        let question = asked(tab, "prompt('w'.repeat(1e6), '\u{1f600}'.repeat(1e6))").await?;
+        let (words, given) = (question.words.len(), question.given.len());
+        tab.answer(question.number, None);
+        check(
+            words <= 10_000 && given <= 10_000 && question.given.ends_with('\u{1f600}'),
+            &format!("a question is cut to what can be drawn: {words} and {given} bytes"),
+        )?;
+        let question = asked(tab, "prompt('Half a pair: \\ud83d.', '')").await?;
+        tab.answer(question.number, None);
+        check(
+            question.words == "Half a pair: \u{fffd}.",
+            &format!("half a letter spoils only itself: {:?}", question.words),
+        )?;
+        let _ = tab.evaluate("document.title = 't'.repeat(1e6); null").await;
+        until("the long title shows", || {
+            tab.shown().title.starts_with("tt")
+        })
+        .await?;
+        let title = tab.shown().title.len();
+        check(title <= 10_000, &format!("so is a title: {title} bytes"))
+    }
+
     /// A page that can't be reached says which it was.
     async fn failures_name_their_page(tab: &WebTab, told: &Told) -> Result<(), String> {
+        told.borrow_mut().clear();
         // Nothing listens at a port just let go of.
         let free = TcpListener::bind("127.0.0.1:0").and_then(|listener| listener.local_addr());
         let port = free.map_err(|error| error.to_string())?.port();
         let address = format!("http://127.0.0.1:{port}/gone");
         tab.load(&address);
-        let failed = format!("failed {address}");
+        let failed = || tab.shown().failed.map(|failed| failed.address);
         until("the page that failed is named", || {
-            told.borrow().contains(&failed)
+            failed().as_deref() == Some(&address)
         })
-        .await
-        .map_err(|why| format!("{why}: {:?}", told.borrow()))
+        .await?;
+        check(told.borrow().contains(&"changed"), "and told")
     }
 
     async fn a_page_that_never_ends_stops(tab: &WebTab, slow: &str) -> Result<(), String> {
@@ -186,6 +218,10 @@ mod mac {
             tab.shown().loading && SLOW_ASKED.load(Ordering::Relaxed)
         })
         .await?;
+        check(
+            tab.shown().failed.is_none(),
+            "a page asked for takes the place of the one that failed",
+        )?;
         tab.stop();
         until("it stops", || !tab.shown().loading).await
     }

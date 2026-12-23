@@ -445,6 +445,20 @@ pub fn shown(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_owned()
 }
 
+/// The longest address that is typed over whole, in bytes. A page can give itself an address of
+/// any length, and the field sets all it holds each time it draws.
+const TYPED_OVER_MOST: usize = 20_000;
+
+/// What the address field holds of `url` to type over: all of it, or of one too long only what
+/// the field shows (`shown`).
+pub fn typed_over(url: &str) -> String {
+    if url.len() > TYPED_OVER_MOST {
+        shown(url)
+    } else {
+        url.to_owned()
+    }
+}
+
 /// The host at the start of `rest`, what follows a scheme's `//`: up to its path, without a
 /// name and password.
 fn host_of(rest: &str) -> &str {

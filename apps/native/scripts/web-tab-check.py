@@ -5,10 +5,12 @@ computer stands in for the web, and says which pages were asked for. A press on 
 field must give it the keys, and what is typed there must open; the row's Back, Forward and
 Reload must do so, and its last button must stop a page that never ends. What a page asks must
 wait over the page, take Return, Escape and what is typed, and leave the rest of the window
-alone. A web address typed in the start box must open its page, and start no session. A page
-in a tab behind that changes its title must change its tab's. The three cases run at once, each
-in an app of its own. It needs a desktop session, and keeps its pictures and logs under the
-printed scratch directory.
+alone. It must not take the keys from an address being typed, nor take a Return still held down
+from the question before, and must keep what was typed in it while another tab shows. A page
+that did not load must still be the one Reload asks for after another tab showed. A web address
+typed in the start box must open its page, and start no session. A page in a tab behind that
+changes its title must change its tab's. Three cases run at once, each in an app of its own. It
+needs a desktop session, and keeps its pictures and logs under the printed scratch directory.
 """
 
 import importlib.util
@@ -28,6 +30,8 @@ HERE = Path(__file__).resolve().parent
 BACK, FORWARD, RELOAD = "262:62", "292:62", "322:62"
 FIELD = "760:62"
 IN_PAGE = "900:600"
+# The web tab beside Home in the title bar.
+TAB = "198:20"
 START_BOX = "700:762"
 # How long each app runs. Every wait below is half a second, and a picture of a page that waits
 # for an answer takes some seconds.
@@ -37,6 +41,7 @@ PAGES = {
     "/one": "<title>One</title><p>One",
     "/two": "<title>Two</title><p>Two",
     "/box": "<title>Box</title><p>From the start box",
+    "/drops": "<title>Drops</title><p>At last",
     # Changes its own title once, three seconds in, with no navigation.
     "/later": "<title>Before</title><script>"
     "setTimeout(() => { document.title = 'After'; }, 3000)</script>",
@@ -45,6 +50,17 @@ PAGES = {
     "const no = confirm('And the copy?');"
     "const name = prompt('What is it called?', 'Draft');"
     "fetch(`/answered-${yes}-${no}-${name}`);"
+    "}, 100)</script>",
+    # Asks four seconds in, while the person types elsewhere.
+    "/waits": "<title>Waits</title><script>setTimeout(() => {"
+    "fetch(`/waited-${confirm('Delete everything?')}`);"
+    "}, 4000)</script>",
+    "/twice": "<title>Twice</title><script>setTimeout(() => {"
+    "const copy = confirm('Keep a copy?');"
+    "const gone = confirm('Delete the original?');"
+    "const street = prompt('Which street?', 'None');"
+    "const town = prompt('Which town?', 'Nowhere');"
+    "fetch(`/said-${copy}-${gone}-${street}-${town}`);"
     "}, 100)</script>",
 }
 
@@ -55,6 +71,12 @@ class Site(BaseHTTPRequestHandler):
         if self.path == "/slow":
             time.sleep(60)
             return
+        if self.path == "/drops":
+            # Hangs up a second in, with no answer, for the first five.
+            began = self.server.began.setdefault(self.path, time.monotonic())
+            if time.monotonic() - began < 5:
+                time.sleep(1)
+                return
         body = ("<!doctype html>" + PAGES.get(self.path, "")).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -71,6 +93,7 @@ def serve():
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     site.daemon_threads = True
     site.asked = []
+    site.began = {}
     threading.Thread(target=site.serve_forever, daemon=True).start()
     return site, f"127.0.0.1:{site.server_address[1]}"
 
@@ -151,10 +174,71 @@ def check_questions(folder, app):
     answers = [path for path in site.asked if path.startswith("/answered")]
     if answers != ["/answered-true-false-Plan"]:
         raise ValueError(f"the page did not get what was answered: {site.asked}")
+    if keys_of(log) != ["WebQuestion", "WebQuestion", "WebView"]:
+        raise ValueError(f"the keys were not the question's, then the page's: {keys_of(log)}")
+
+
+def keys_of(log):
+    """What had the keys at each `ev:say`."""
     said = [line for line in log.splitlines() if "keys Workspace " in line]
-    keys = [line.split("keys Workspace ")[1].split("\t")[0] for line in said]
-    if keys != ["WebQuestion", "WebQuestion", "WebView"]:
-        raise ValueError(f"the keys were not the question's, then the page's: {keys}")
+    return [line.split("keys Workspace ")[1].split("\t")[0] for line in said]
+
+
+def check_typing(folder, app):
+    site, at = serve()
+    log = start(
+        folder,
+        app,
+        f"ev:wait,ev:wait,web:http://{at}/waits,ev:wait,ev:wait,ev:click:{FIELD},ev:wait,"
+        # Half the address before the page asks, and half after.
+        f"ev:text:{at}/tw,{'ev:wait,' * 8}ev:say,ev:shot:asks,ev:text:o,ev:key:return,"
+        "ev:wait,ev:wait,webprobe,ev:wait,ev:shot:opened,"
+        # The question takes the keys once the person leaves the field for the page.
+        f"web:http://{at}/waits,ev:wait,ev:wait,ev:click:{FIELD},{'ev:wait,' * 8}"
+        "ev:key:escape,ev:wait,ev:say,ev:key:return,ev:wait,ev:wait,ev:say",
+    )
+    shown = [page["address"].rsplit("/", 1)[1] for page in probes(log)]
+    answers = [path for path in site.asked if path.startswith("/waited")]
+    if shown != ["two"] or answers[-1:] != ["/waited-true"] or answers.count("/waited-true") > 1:
+        raise ValueError(f"a question took what was typed in the address field: {site.asked}")
+    if keys_of(log) != ["WebAddress", "WebQuestion", "WebView"]:
+        raise ValueError(f"the keys were not where the person left them: {keys_of(log)}")
+
+
+def check_again(folder, app):
+    site, at = serve()
+    log = start(
+        folder,
+        app,
+        f"ev:wait,ev:wait,web:http://{at}/twice,ev:wait,ev:wait,ev:wait,"
+        # Back has nothing to do here, and leaves the question the keys.
+        f"ev:click:{BACK},ev:wait,ev:say,ev:key:return,ev:wait,"
+        # Still held down, it answers neither the next yes or no nor the next words.
+        "ev:key:return:repeat,ev:wait,ev:shot:held,ev:key:escape,ev:wait,"
+        "ev:key:a:cmd,ev:text:Long_Street,ev:wait,ev:key:t:cmd,ev:wait,"
+        f"ev:shot:home,ev:click:{TAB},ev:wait,ev:wait,ev:shot:kept,"
+        "ev:text:_12,ev:key:return,ev:wait,"
+        "ev:key:return:repeat,ev:wait,ev:key:a:cmd,ev:text:York,ev:key:return,ev:wait,ev:wait",
+    )
+    answers = [path for path in site.asked if path.startswith("/said")]
+    if keys_of(log) != ["WebQuestion"] or answers != ["/said-true-false-Long%20Street%2012-York"]:
+        raise ValueError(f"the questions were not answered one by one: {keys_of(log)} {answers}")
+
+
+def check_failed(folder, app):
+    site, at = serve()
+    log = start(
+        folder,
+        app,
+        f"ev:wait,ev:wait,web:http://{at}/one,ev:wait,ev:wait,ev:wait,"
+        f"ev:click:{FIELD},ev:wait,ev:text:{at}/drops,ev:key:return,"
+        # It fails behind another tab.
+        f"ev:wait,ev:key:t:cmd,{'ev:wait,' * 10}ev:click:{TAB},ev:wait,ev:shot:failed,"
+        f"ev:click:{RELOAD},ev:wait,ev:wait,webprobe,ev:wait,ev:shot:again",
+    )
+    shown = [page["address"].rsplit("/", 1)[1] for page in probes(log)]
+    if shown != ["drops"] or site.asked.count("/one") != 1:
+        raise ValueError(f"Reload asked for another page than the one that failed: {site.asked}")
 
 
 def check_start_box(folder, app):
@@ -186,7 +270,15 @@ def main():
     print("Web tab checks in", root, flush=True)
     snapshot = ["sh", HERE / "snapshot-app.sh", root]
     app = os.environ.get("NR_APP") or subprocess.check_output(snapshot, text=True).strip()
-    checks = {"row": check_row, "questions": check_questions, "start box": check_start_box}
+    checks = {
+        "row": check_row,
+        "questions": check_questions,
+        "start box": check_start_box,
+        "typing": check_typing,
+        "again": check_again,
+        "failed": check_failed,
+    }
+    names = sys.argv[1:] or list(checks)
 
     def run(name):
         folder = root / name.replace(" ", "-")
@@ -199,8 +291,8 @@ def main():
         print("PASS", name, flush=True)
         return True
 
-    with ThreadPoolExecutor(len(checks)) as pool:
-        return not all(pool.map(run, checks))
+    with ThreadPoolExecutor(3) as pool:
+        return not all(pool.map(run, names))
 
 
 if __name__ == "__main__":

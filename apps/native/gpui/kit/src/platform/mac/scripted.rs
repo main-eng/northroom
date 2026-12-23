@@ -145,8 +145,15 @@ pub fn hosted_has_keys(window: &gpui::Window) -> bool {
 }
 
 /// Posts key down and up for `key` (for `Other`, the key that types `characters`) with `held`
-/// modifiers to `window`. False when no key types `characters`.
-pub fn post_key(window: &gpui::Window, key: NrKey, characters: &str, held: u32) -> bool {
+/// modifiers to `window`; with `repeats`, the down is one of a key already held. False when no
+/// key types `characters`.
+pub fn post_key(
+    window: &gpui::Window,
+    key: NrKey,
+    characters: &str,
+    held: u32,
+    repeats: bool,
+) -> bool {
     let (code, characters) = match NAMED.iter().find(|(named, _, _)| *named == key) {
         Some((_, code, characters)) => (*code, (*characters).to_owned()),
         None => {
@@ -177,7 +184,7 @@ pub fn post_key(window: &gpui::Window, key: NrKey, characters: &str, held: u32) 
                 context: std::ptr::null_mut::<objc2::runtime::AnyObject>(),
                 characters: ns_string(&characters),
                 charactersIgnoringModifiers: ns_string(&unmodified),
-                isARepeat: Bool::NO,
+                isARepeat: Bool::new(repeats && kind == 10),
                 keyCode: code
             ];
             let _: () = msg_send![application(), postEvent: event, atStart: Bool::NO];

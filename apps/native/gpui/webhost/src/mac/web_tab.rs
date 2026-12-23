@@ -71,10 +71,9 @@ pub const SEAL_PROBE: &str = r#"
 
 /// What a web tab's page asks of the app, or tells it.
 pub enum TabEvent {
-    /// What it shows may have changed: its address, title, history or loading (`shown`).
+    /// What it shows may have changed: its address, title, history or loading, or the page
+    /// asked for last failed (`shown`).
     Changed,
-    /// The page asked for failed to load: its address, and the system's words for why.
-    Failed { address: String, why: String },
     /// The page asks the person something, or no longer does (`WebTab::question`).
     Asks,
     /// The page opens a page of its own (a link to a new window, `window.open` at a press): a
@@ -102,6 +101,33 @@ pub struct Shown {
     pub loading: bool,
     /// How much of the page has loaded, 0 to 1.
     pub progress: f64,
+    /// The page asked for last did not load: the rest is the page's before it, or nothing.
+    pub failed: Option<Failed>,
+}
+
+/// A page that did not load: its address, and the system's words for why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failed {
+    pub address: String,
+    pub why: String,
+}
+
+/// The most UTF-16 units of a page's words that are taken: a page can say any amount, and what
+/// it says is set and drawn on the thread that draws the window.
+const SAID_MOST: usize = 4_000;
+
+/// What a page says in `text`, cut to `SAID_MOST`. Half a surrogate pair, which a page's script
+/// can say and `NSString`'s UTF-8 can't, is one mark for a missing character.
+fn said(text: &NSString) -> String {
+    let mut units: Vec<u16> = (0..text.length().min(SAID_MOST))
+        .map(|at| text.characterAtIndex(at))
+        .collect();
+    let halved = units.len() < text.length()
+        && (units.last()).is_some_and(|unit| (0xD800..0xDC00).contains(unit));
+    if halved {
+        units.pop();
+    }
+    String::from_utf16_lossy(&units)
 }
 
 type Handler = Rc<RefCell<Option<Box<dyn Fn(TabEvent)>>>>;
@@ -196,6 +222,8 @@ pub struct TabIvars {
     /// has asked in all.
     asks: RefCell<VecDeque<Waits>>,
     asked: Cell<u64>,
+    /// Why the page asked for last did not load, until another is.
+    failed: RefCell<Option<Failed>>,
     /// Where each download under way is written, by the download.
     writing: RefCell<HashMap<usize, (PathBuf, String)>>,
 }
@@ -251,6 +279,11 @@ define_class!(
             download: &AnyObject,
         ) {
             self.write(download);
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn started(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
+            self.fails(None);
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -433,6 +466,7 @@ impl TabDelegate {
             handler: Rc::new(RefCell::new(None)),
             asks: RefCell::new(VecDeque::new()),
             asked: Cell::new(0),
+            failed: RefCell::new(None),
             writing: RefCell::new(HashMap::new()),
         });
         // SAFETY: NSObject's designated initialiser.
@@ -461,8 +495,9 @@ impl TabDelegate {
                 number: ivars.asked.get(),
                 wants,
                 site,
-                words: message.to_string(),
-                given: given.map(|text| text.to_string()).unwrap_or_default(),
+                words: said(message),
+                given: given.map(said).unwrap_or_default(),
+                typed: false,
             },
             answer: Some(answer),
         });
@@ -529,15 +564,19 @@ impl TabDelegate {
         DOWNLOADS.with(|all| all.borrow_mut().push((download.retain(), self.retain())));
     }
 
+    /// The page asked for last did not load (`failed`), or another is asked for.
+    fn fails(&self, failed: Option<Failed>) {
+        self.ivars().failed.replace(failed);
+        self.say(TabEvent::Changed);
+    }
+
     fn failure(&self, error: &NSError) {
-        self.say(if quiet(error) {
-            TabEvent::Changed
-        } else {
-            TabEvent::Failed {
+        if !quiet(error) {
+            self.fails(Some(Failed {
                 address: failing_address(error).unwrap_or_default(),
                 why: error.localizedDescription().to_string(),
-            }
-        });
+            }));
+        }
     }
 }
 
@@ -828,9 +867,20 @@ impl WebTab {
         }
     }
 
+    /// The person typed `words` in the field of the question with this `number`, which holds
+    /// them for whoever draws it next.
+    pub fn typed(&self, number: u64, words: &str) {
+        let mut asks = self.inner.delegate.ivars().asks.borrow_mut();
+        let mut asked = asks.iter_mut().map(|waits| &mut waits.question);
+        if let Some(question) = asked.find(|question| question.number == number) {
+            (question.given, question.typed) = (words.to_owned(), true);
+        }
+    }
+
     /// Loads `address`, whatever the page still asks.
     pub fn load(&self, address: &str) {
         self.inner.delegate.cancel_asks();
+        self.inner.delegate.fails(None);
         if let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) {
             web::load(&self.inner.web_view, &url);
         }
@@ -847,14 +897,12 @@ impl WebTab {
                     .and_then(|url| url.absoluteString())
                     .map(|text| text.to_string())
                     .unwrap_or_default(),
-                title: view
-                    .title()
-                    .map(|text| text.to_string())
-                    .unwrap_or_default(),
+                title: view.title().map(|text| said(&text)).unwrap_or_default(),
                 back: view.canGoBack(),
                 forward: view.canGoForward(),
                 loading: view.isLoading(),
                 progress: view.estimatedProgress(),
+                failed: self.inner.delegate.ivars().failed.borrow().clone(),
             }
         }
     }

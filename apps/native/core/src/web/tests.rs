@@ -300,6 +300,34 @@ fn what_a_page_asks_says_who_asks() {
 }
 
 #[test]
+fn an_address_too_long_to_draw_is_typed_over_as_its_host() {
+    let long = |letters: usize| format!("https://www.example.com/?{}", "a".repeat(letters));
+    assert_eq!(typed_over(&long(10_000)), long(10_000));
+    assert_eq!(typed_over(&long(100_000)), "example.com");
+}
+
+/// A host's end says whose it is, so a host made to begin as another site's can't hide it.
+#[test]
+fn a_host_too_long_for_its_title_keeps_its_end() {
+    use super::question::title_within;
+    let mut sevens = |text: &str, _| 7.0 * text.chars().count() as f64;
+    let mut within = |site: &str, room: f64| title_within(site, "en", room, &mut sevens);
+    let host = "accounts.google.com.sign-in.evil.example";
+    assert_eq!(within(host, 7.0 * 45.0), format!("{host} says"));
+    assert_eq!(within(host, 7.0 * 20.0), "\u{2026}n.evil.example says");
+    assert_eq!(
+        within("bücher.example", 7.0 * 14.0),
+        "\u{2026}.example says"[..].to_owned()
+    );
+    assert_eq!(within("", 0.0), "This page says", "there is no host to cut");
+    assert_eq!(
+        within("example.com", 0.0),
+        "\u{2026} says",
+        "a room of nothing"
+    );
+}
+
+#[test]
 fn a_web_location_file_opens_its_address() {
     let folder = tempfile::tempdir().expect("folder");
     let write = |name: &str, bytes: &[u8]| {

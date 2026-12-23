@@ -41,7 +41,8 @@ use northroom_core::columns::{Opening, WebAsk};
 use northroom_core::glyph::Glyph;
 use northroom_core::web::Way;
 use northroom_core::web::ffi as core;
-use question::{Answered, Asking};
+use northroom_core::web::question::Question;
+use question::{Answered, Asking, Typed};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use webhost::{Shown, TabEvent, WebTab};
@@ -78,13 +79,6 @@ fn page_of(opened: &core::WebOpened) -> WebTab {
     page
 }
 
-/// Why the page asked for last did not load, and its address, to load it again: its web view
-/// shows the page before by then, or none.
-struct Failed {
-    address: String,
-    why: String,
-}
-
 /// What a button of the address row does now.
 #[derive(Clone, Copy)]
 struct Does {
@@ -108,12 +102,10 @@ pub struct Web {
     finding: bool,
     /// What the page showed when it last said it changed.
     shown: Shown,
-    /// The page asked for last did not load, which is said in its place until another loads.
-    failed: Option<Failed>,
     /// The button of the row the pointer is on.
     over: Option<WebAsk>,
     /// What the page asks the person now, over it.
-    asking: Option<(Entity<Asking>, Subscription)>,
+    asking: Option<(Entity<Asking>, [Subscription; 2])>,
     host: kit::hosted::HostedView,
     forward: Forward,
     _heard: Vec<Subscription>,
@@ -170,7 +162,6 @@ impl Web {
             finder,
             finding: false,
             shown: Shown::default(),
-            failed: None,
             over: None,
             asking: None,
             host,
@@ -194,9 +185,6 @@ impl Web {
             return;
         }
         report(&self.id, &now);
-        if now.loading && !self.shown.loading {
-            self.failed = None;
-        }
         self.shown = now;
         self.show_address(cx);
         cx.notify();
@@ -204,7 +192,7 @@ impl Web {
 
     /// The address the person asked for: the page's, or of the one that did not load.
     fn asked_for(&self) -> &str {
-        match &self.failed {
+        match &self.shown.failed {
             Some(failed) if !failed.address.is_empty() => &failed.address,
             _ => &self.shown.address,
         }
@@ -235,7 +223,7 @@ impl Web {
 
     /// The address field took the keys (`true`) or gave them up.
     fn typing(&mut self, typing: bool, cx: &mut Context<Self>) {
-        let address = self.asked_for().to_owned();
+        let address = core::web_typed_over(self.asked_for());
         self.address.update(cx, |field, cx| {
             if typing {
                 field.align = Align::Left;
@@ -264,7 +252,7 @@ impl Web {
             Command::Return => self.address.update(cx, |field, cx| {
                 field.pass_on(Command::Return, window, cx);
             }),
-            Command::Escape => self.give_page_keys(window, cx),
+            Command::Escape => window.focus(&self.focus, cx),
             Command::Tab | Command::BackTab => {}
         }
     }
@@ -285,7 +273,6 @@ impl Web {
 
     /// Loads `address`, which the web view shows from now on.
     fn load(&mut self, address: &str, cx: &mut Context<Self>) {
-        self.failed = None;
         self.page.load(address);
         self.read(cx);
         cx.notify();
@@ -314,7 +301,7 @@ impl Web {
             Command::Return => self.find_next(false, cx),
             Command::Escape => {
                 self.finding = false;
-                self.give_page_keys(window, cx);
+                window.focus(&self.focus, cx);
                 cx.notify();
             }
             Command::Tab | Command::BackTab => {}
@@ -360,11 +347,13 @@ impl Web {
         match ask {
             WebAsk::Back => self.page.back(),
             WebAsk::Forward => self.page.forward(),
-            WebAsk::Reload => match self.failed.take() {
-                Some(failed) if !failed.address.is_empty() => self.load(&failed.address, cx),
-                _ if self.shown.address.is_empty() => return,
-                _ => self.page.reload(),
-            },
+            WebAsk::Reload if self.asked_for().is_empty() => return,
+            // The web view would load the page before the one that failed.
+            WebAsk::Reload if self.shown.failed.is_some() => {
+                let address = self.asked_for().to_owned();
+                self.load(&address, cx);
+            }
+            WebAsk::Reload => self.page.reload(),
             WebAsk::Stop => self.page.stop(),
             WebAsk::Address => {
                 let keys = self.address.focus_handle(cx);
@@ -389,16 +378,10 @@ impl Web {
         cx.notify();
     }
 
-    /// What the page said that the view carries out: a page that failed, or a download.
+    /// What the page said that the view carries out: a change of what it shows, or a download.
     fn heard(&mut self, event: TabEvent, cx: &mut Context<Self>) {
         match event {
             TabEvent::Changed => self.read(cx),
-            TabEvent::Failed { address, why } => {
-                self.read(cx);
-                self.failed = Some(Failed { address, why });
-                self.show_address(cx);
-                cx.notify();
-            }
             // Read as the view draws, which has the window to give the keys by.
             TabEvent::Asks => cx.notify(),
             TabEvent::Downloaded(path) => {
@@ -444,51 +427,50 @@ impl Web {
     /// Whether the page shows through its hole: once it has an address, and while nothing says
     /// why it failed.
     fn page_shows(&self) -> bool {
-        self.failed.is_none() && !self.shown.address.is_empty()
+        self.shown.failed.is_none() && !self.shown.address.is_empty()
     }
 
-    /// Shows what the page asks now, over it, and gives it the keys; once nothing is asked, the
-    /// page has them again. Read as the view draws.
+    /// Shows what the page asks now, over it. While it asks, the keys that are the page's are the
+    /// question's, however they came to the page; once nothing is asked they are the page's
+    /// again. A page asks when it likes, so keys that are anyone else's stay theirs: what the
+    /// person is typing, and its Return, is not for the page. Read as the view draws.
     fn follow_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = self.asking.as_ref().map(|(asking, _)| asking.read(cx));
+        let shown = asked.map(Asking::number);
+        let has_keys = asked.is_some_and(|asking| asking.has_keys(window, cx));
         let now = self.page.question();
-        let shown = self
-            .asking
-            .as_ref()
-            .map(|(asking, _)| asking.read(cx).number());
-        if now.as_ref().map(|question| question.number) == shown {
-            return;
+        if now.as_ref().map(|question| question.number) != shown {
+            self.asking = now.map(|question| self.ask(question, window, cx));
+            if has_keys {
+                window.focus(&self.focus, cx);
+            }
         }
-        let Some(question) = now else {
-            self.asking = None;
-            window.focus(&self.focus, cx);
-            return;
-        };
+        if let Some((asking, _)) = &self.asking
+            && self.focus.is_focused(window)
+        {
+            let keys = asking.read(cx).keys(cx);
+            window.focus(&keys, cx);
+        }
+    }
+
+    /// The view of `question`, and what it says heard: the words typed in it, which the page's
+    /// web view keeps for when the tab shows again, and the answer.
+    fn ask(
+        &self,
+        question: Question,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<Asking>, [Subscription; 2]) {
+        let number = question.number;
         let asking = cx.new(|cx| Asking::new(question, window, cx));
-        let answered = cx.subscribe_in(
-            &asking,
-            window,
-            |web, asking, answered: &Answered, _, cx| {
-                let number = asking.read(cx).number();
-                web.page.answer(number, answered.0.as_deref());
-                cx.notify();
-            },
-        );
-        self.asking = Some((asking, answered));
-        self.give_page_keys(window, cx);
-    }
-
-    /// Where the page's keys go: to what it asks the person, which holds it still, else to it.
-    fn page_keys(&self, cx: &App) -> FocusHandle {
-        match &self.asking {
-            Some((asking, _)) => asking.read(cx).keys(cx),
-            None => self.focus.clone(),
-        }
-    }
-
-    /// Gives the page the keys, from the row's fields or wherever they are.
-    fn give_page_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = self.page_keys(cx);
-        window.focus(&keys, cx);
+        let typed = cx.subscribe(&asking, move |web, _, typed: &Typed, _| {
+            web.page.typed(number, &typed.0);
+        });
+        let answered = cx.subscribe(&asking, move |web, _, answered: &Answered, cx| {
+            web.page.answer(number, answered.0.as_deref());
+            cx.notify();
+        });
+        (asking, [typed, answered])
     }
 
     /// What the row's buttons do now, in the order they stand.
@@ -613,7 +595,7 @@ impl Web {
     ) {
         self.paint_line(bounds(laid.line), window);
         let page = bounds(laid.page);
-        if let Some(failed) = &self.failed {
+        if let Some(failed) = &self.shown.failed {
             super::html::say_in_middle(&failed.why, page, window, cx);
             return;
         }
@@ -726,8 +708,8 @@ impl Screen for Web {
         }
     }
 
-    fn keys(&self, cx: &App) -> Option<FocusHandle> {
-        Some(self.page_keys(cx))
+    fn keys(&self, _: &App) -> Option<FocusHandle> {
+        Some(self.focus.clone())
     }
 
     fn probe(&self, probe: &mut Probe, window: &Window, cx: &App) {

@@ -15,6 +15,10 @@ use std::collections::{BTreeMap, VecDeque};
 /// Modifier bits as steps name them (`cmd+shift`), numbered as everywhere in the FFI.
 pub use crate::menus::{COMMAND, CONTROL, OPTION, SHIFT};
 
+/// With the modifiers of a key step (`ev:key:return:repeat`): the key was held already, and
+/// this is it repeating.
+pub const REPEAT: u32 = 1 << 8;
+
 /// A key's FFI code. A character is `Other`, with its text passed alongside.
 pub fn key_code(key: Key) -> NrKey {
     key.boundary()
@@ -27,6 +31,7 @@ fn modifiers(names: Option<&str>) -> u32 {
             "shift" => SHIFT,
             "alt" => OPTION,
             "ctrl" => CONTROL,
+            "repeat" => REPEAT,
             _ => 0,
         }
     })

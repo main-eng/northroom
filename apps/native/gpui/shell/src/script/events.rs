@@ -315,7 +315,7 @@ fn press_key(key: NrKey, characters: &str, held: Modifiers, window: &mut Window,
     window.draw(cx).clear(cx);
     #[cfg(target_os = "macos")]
     let posted = |window: &mut Window| {
-        kit::platform::post_key(window, key, characters, kit::keys::held(&held))
+        kit::platform::post_key(window, key, characters, kit::keys::held(&held), false)
     };
     #[cfg(target_os = "macos")]
     if page_has_keys(window, cx) && posted(window) {
@@ -340,6 +340,13 @@ fn page_has_keys(window: &Window, cx: &App) -> bool {
 }
 
 fn key(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
+    // Only the system tells a key that repeats from one pressed again.
+    #[cfg(target_os = "macos")]
+    if step.modifiers & northroom_core::script::REPEAT != 0 {
+        let held = kit::keys::held(&step.held());
+        kit::platform::post_key(window, step.key, &step.text, held, true);
+        return Answer::Done;
+    }
     press_key(step.key, &step.text, step.held(), window, cx);
     Answer::Done
 }

@@ -8,7 +8,7 @@
 //! follows GPUI focus (`follow_focus`).
 
 #[cfg(target_os = "macos")]
-pub use mac::{Forward, follow_focus, keep_keys, since_key};
+pub use mac::{Forward, follow_focus, keep_keys, key_repeats, since_key};
 
 /// No AppKit focus to keep outside macOS.
 #[cfg(not(target_os = "macos"))]
@@ -40,7 +40,7 @@ impl Forward {
 mod mac {
     use gpui::{Context, FocusHandle, Window};
     use objc2::runtime::{AnyObject, Bool, Sel};
-    use objc2::{class, msg_send, sel};
+    use objc2::{MainThreadMarker, class, msg_send, sel};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
 
@@ -189,6 +189,30 @@ mod mac {
         // SAFETY: takes two numbers and touches no memory of this program's.
         let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, KEY_DOWN) };
         std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX)
+    }
+
+    /// Whether the event handled now is a key that repeats because it is held down.
+    pub fn key_repeats() -> bool {
+        const KEY_DOWN: usize = 10;
+        // A test draws on a thread of its own, where no event is handled.
+        if MainThreadMarker::new().is_none() {
+            return false;
+        }
+        // SAFETY: AppKit calls on the main thread; the event belongs to the application, and only
+        // a key's is asked whether it repeats.
+        unsafe {
+            let application: Id = msg_send![class!(NSApplication), sharedApplication];
+            let event: Id = msg_send![application, currentEvent];
+            if event.is_null() {
+                return false;
+            }
+            let kind: usize = msg_send![event, type];
+            let repeats: Bool = match kind {
+                KEY_DOWN => msg_send![event, isARepeat],
+                _ => Bool::NO,
+            };
+            repeats.as_bool()
+        }
     }
 
     /// Forwards events to one hosted view, remembering which subview took the press so it gets

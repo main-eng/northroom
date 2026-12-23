@@ -276,18 +276,18 @@ animation at 8 frames a second. A mark keeps the app's motion so a session's sta
 the art: needs-you hops, and working turns, unless it moves by frames of its own in colour (a
 torch flickers; it doesn't spin).
 
-SVGs in `icons/` replace a glyph by its name. The names: `arrowLeft` `arrowRight` `house`
-`folder` `eyedropper` `slidersHorizontal` `plus` `file` `close` `caretUp` `caretDown`
-`caretRight` `filePlus` `folderPlus` `chartLine` `creditCard` `gamepad` `squaresFour`
-`terminalWindow` `terminalPlus` `copyPlus` `clipboardPaste` `arrowUpDown` `import` `microphone`
-`microphoneOff` `arrowUp` `arrowDown` `eye` `folderOpen` `pencilSimple` `trash` `fileText`
-`fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `sunset` `moon` `monitor` `play`
-`playFill` `pause` `dotsSixVertical` `copy` `fileZip` `arrowSquareOut` `export` `textT`
-`textHOne` `textHTwo` `textHThree` `listBullets` `listNumbers` `checkSquare` `quotes` `code`
-`minus` `table` `circleNotch` `magnifyingGlass` `arrowCircleUp`, and the media player's:
-`mediaPlay` `mediaPause` `mediaSound` `mediaMuted` `mediaFullscreen` `mediaLeaveFullscreen`
-`mediaMore` `mediaDownload` `mediaCaptions` `mediaSpeed` `mediaPictureInPicture` `mediaTick`
-`mediaBack` `mediaPillPlay` `mediaPillPause` `mediaPillSound` `mediaPillMuted` `mediaPillMore`.
+SVGs in `icons/` replace a glyph by its name. The names: `arrowLeft` `arrowRight` `house` `folder`
+`eyedropper` `slidersHorizontal` `plus` `file` `close` `caretUp` `caretDown` `caretRight` `filePlus`
+`folderPlus` `chartLine` `creditCard` `gamepad` `squaresFour` `terminalWindow` `terminalPlus`
+`copyPlus` `clipboardPaste` `arrowUpDown` `import` `microphone` `microphoneOff` `speakerHigh` `stop`
+`arrowUp` `arrowDown` `eye` `globe` `reload` `folderOpen` `pencilSimple` `trash` `fileText`
+`fileCode` `check` `gear` `filmStrip` `musicNote` `image` `cube` `sun` `sunset` `moon` `monitor`
+`play` `playFill` `pause` `dotsSixVertical` `copy` `fileZip` `arrowSquareOut` `export` `textT`
+`textHOne` `textHTwo` `textHThree` `listBullets` `listNumbers` `checkSquare` `quotes` `code` `minus`
+`table` `circleNotch` `magnifyingGlass` `arrowCircleUp`, and the media player's: `mediaPlay`
+`mediaPause` `mediaSound` `mediaMuted` `mediaFullscreen` `mediaLeaveFullscreen` `mediaMore`
+`mediaDownload` `mediaCaptions` `mediaSpeed` `mediaPictureInPicture` `mediaTick` `mediaBack`
+`mediaPillPlay` `mediaPillPause` `mediaPillSound` `mediaPillMuted` `mediaPillMore`.
 
 The sidebar shows whether a folder is open by its icon: `folder` closed, `folderOpen` open. Bring
 both. With `folder` alone, a folder's row has a small caret at its right end instead.

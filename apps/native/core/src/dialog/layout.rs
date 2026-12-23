@@ -92,7 +92,7 @@ pub(crate) mod button {
 const PANEL_MARGIN: f64 = 16.0;
 /// The panel's 1 px border and 24 pt padding.
 const EDGE: f64 = 25.0;
-const TITLE_FONT: Font = Font::sans(18.0, Font::SEMIBOLD);
+pub const TITLE_FONT: Font = Font::sans(18.0, Font::SEMIBOLD);
 const TEXT_FONT: Font = Font::sans(14.0, Font::REGULAR);
 const TEXT_LINE: f64 = 20.0;
 /// A one-line field is as tall as a button, with text 8 pt from the top.
@@ -500,18 +500,24 @@ pub struct AskedLayout {
     pub action: Button,
 }
 
-/// The most of a page's words that are measured: a page can say any amount.
-const ASKED_MOST: usize = 4_000;
+/// The width of the panel over a page `width` wide.
+fn asked_width(width: f64) -> f64 {
+    PROMPT_MAX.min(width - 2.0 * PANEL_MARGIN).max(2.0 * EDGE)
+}
+
+/// The width of the lines in it.
+pub fn asked_room(width: f64) -> f64 {
+    asked_width(width) - 2.0 * EDGE
+}
 
 /// Lays out what a page asks over a `width` × `height` page. The words that would not fit are
 /// left out, with an ellipsis for them, so its buttons are always in reach.
 pub fn asked(asked: &Asked, width: f64, height: f64, measure: &mut Measure) -> AskedLayout {
-    let panel_width = PROMPT_MAX.min(width - 2.0 * PANEL_MARGIN).max(2.0 * EDGE);
-    let inner = panel_width - 2.0 * EDGE;
-    let words: String = asked.words.trim().chars().take(ASKED_MOST).collect();
+    let (panel_width, inner) = (asked_width(width), asked_room(width));
+    let words = asked.words.trim();
     let mut lines = match words.is_empty() {
         true => Vec::new(),
-        false => broken(&words, inner, Breaks::Typed, TEXT_FONT, measure),
+        false => broken(words, inner, Breaks::Typed, TEXT_FONT, measure),
     };
     let field = if asked.typed { SPACE + CONTROL } else { 0.0 };
     let bare = EDGE + WARNING_TITLE_LINE + field + SPACE + button::HEIGHT + EDGE;

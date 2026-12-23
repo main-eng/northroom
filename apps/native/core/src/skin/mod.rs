@@ -1034,7 +1034,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guide_names_only_keys_a_skin_has_and_glyphs_the_app_has() {
+    fn the_guide_names_only_keys_a_skin_has_and_every_glyph_of_the_app() {
         let guide = include_str!("../../../../../docs/skins.md");
         let example = guide
             .split("```json")
@@ -1058,15 +1058,12 @@ mod tests {
             .nth(1)
             .and_then(|rest| rest.split("Draw on").next())
             .expect("the guide's glyph names");
-        let glyphs: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
-        assert!(glyphs.len() > 80, "{}", glyphs.len());
-        for name in glyphs {
-            assert!(
-                crate::glyph::Glyph::named(name).is_some()
-                    || crate::glyph::MediaGlyph::named(name).is_some(),
-                "the guide names a glyph {name} the app has none of"
-            );
-        }
+        use crate::glyph::{Glyph, MediaGlyph};
+        let listed: std::collections::BTreeSet<&str> =
+            listed.split('`').skip(1).step_by(2).collect();
+        let glyphs = Glyph::ALL.into_iter().map(Glyph::name);
+        let glyphs = glyphs.chain(MediaGlyph::ALL.into_iter().map(MediaGlyph::name));
+        assert_eq!(listed, glyphs.collect(), "the names listed are the app's");
     }
 
     #[test]

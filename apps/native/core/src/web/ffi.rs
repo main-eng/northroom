@@ -135,6 +135,11 @@ pub fn web_shows(url: &str) -> String {
     web::shown(url)
 }
 
+/// What the address field holds of `url` to type over (`web::typed_over`).
+pub fn web_typed_over(url: &str) -> String {
+    web::typed_over(url)
+}
+
 /// What the web view does with `url` (`web::go`).
 pub fn web_go(url: &str, main_frame: bool, pressed: bool) -> Go {
     web::go(url, main_frame, pressed)
