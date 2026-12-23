@@ -1,7 +1,7 @@
 //! Copying a block of a table's cells. The view holds only the rows it shows and only the start
 //! of a long value, so the block is read from the file, every value whole.
 
-use super::{quoted, real_text, with_shown, Shape, Version, PAGE_PATIENCE};
+use super::{quoted, real_text, with_shown, Reading, Shape, Version, PAGE_PATIENCE};
 use crate::sheets::block::{Block, Lines};
 use crate::sheets::layout::Table;
 use crate::sheets::sqlite::{Access, Connection, Failure, Value};
@@ -13,6 +13,8 @@ pub struct Copied {
     path: PathBuf,
     /// The file as the view read it.
     version: Version,
+    /// The table's name.
+    table: String,
     shape: Shape,
     /// The names of its columns.
     columns: Vec<String>,
@@ -26,22 +28,26 @@ impl Copied {
     /// The cells `block` of table `sheet` of the database at `path`; `None` when there are no
     /// such cells.
     pub fn of(path: &Path, sheet: usize, block: Block) -> Option<Self> {
+        with_shown(path, |reading| Self::shown(reading, sheet, block))
+    }
+
+    /// The cells of `reading`, whatever changed in its file since.
+    fn shown(reading: &Reading, sheet: usize, block: Block) -> Option<Self> {
         let first = *block.rows().start();
-        with_shown(path, |reading| {
-            let Table::Database(workbook) = &reading.table else {
-                return None;
-            };
-            let columns = &workbook.sheets.get(sheet)?.column_names;
-            let known = reading.anchors.get(sheet)?.range(..first).next_back();
-            Some(Self {
-                path: path.to_path_buf(),
-                version: reading.version.clone(),
-                shape: reading.shapes.get(sheet)?.clone(),
-                columns: columns.get(block.columns())?.to_vec(),
-                anchor: known.map(|(at, id)| (*at, *id)),
-                first,
-                count: block.rows().count(),
-            })
+        let Table::Database(workbook) = &reading.table else {
+            return None;
+        };
+        let open = workbook.sheets.get(sheet)?;
+        let known = reading.anchors.get(sheet)?.range(..first).next_back();
+        Some(Self {
+            path: reading.path.clone(),
+            table: open.name.clone(),
+            version: reading.version.clone(),
+            shape: reading.shapes.get(sheet)?.clone(),
+            columns: open.column_names.get(block.columns())?.to_vec(),
+            anchor: known.map(|(at, id)| (*at, *id)),
+            first,
+            count: block.rows().count(),
         })
     }
 
@@ -56,14 +62,19 @@ impl Copied {
 
     fn lines(&self) -> Result<Option<String>, Failure> {
         let connection = Connection::open(&self.path, Access::Reads, PAGE_PATIENCE)?;
+        let same = Version::of(&self.path) == self.version;
+        // SQLite takes the quoted name of a column that is no longer there for the words
+        // themselves, and would answer with it row after row.
+        if !same && Shape::of(&connection, &self.table)?.0 != self.shape {
+            eprintln!("the database's cells were not copied: its columns changed");
+            return Ok(None);
+        }
         let names: Vec<String> = self.columns.iter().map(|name| quoted(name)).collect();
         let (names, table) = (names.join(", "), &self.shape.table);
         let integer = |number: usize| Value::Integer(i64::try_from(number).unwrap_or(i64::MAX));
         // A row known by its number may have another since the file changed: they are counted
         // from the first again.
-        let anchor = self
-            .anchor
-            .filter(|_| Version::of(&self.path) == self.version);
+        let anchor = self.anchor.filter(|_| same);
         // In the order the view reads them (`Shape::rows`).
         let (from, skipped) = match (self.shape.key, anchor) {
             (None, _) => (self.shape.order.clone(), self.first),
@@ -123,14 +134,21 @@ mod tests {
         ] {
             connection.run(sql).expect(sql);
         }
-        assert_eq!(super::super::rows(&path, 0, 500..520).len(), 20);
+        // Not the reading the app keeps, which another test may take the place of.
+        let mut reading = Reading::of(&path);
+        assert_eq!(reading.rows(0, 500..520).len(), 20);
         connection
             .run("DELETE FROM t WHERE n <= 10")
             .expect("deleted");
-        drop(connection);
-        let copied = Copied::of(&path, 0, Block::between((900, 0), (901, 0))).expect("cells");
+        let block = Block::between((900, 0), (901, 0));
+        let copied = Copied::shown(&reading, 0, block).expect("cells");
         assert!(copied.anchor.is_some());
         assert_eq!(copied.read().as_deref(), Some("911\n912"));
+        connection
+            .run("ALTER TABLE t RENAME COLUMN n TO m")
+            .expect("renamed");
+        drop(connection);
+        assert_eq!(copied.read(), None, "the column it was asked of is gone");
     }
 
     #[test]

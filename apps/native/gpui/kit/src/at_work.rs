@@ -37,13 +37,17 @@ pub struct AtWork {
 impl AtWork {
     /// The agent works, or no longer does.
     pub fn set(&mut self, works: bool) {
+        self.set_at(works, clock());
+    }
+
+    fn set_at(&mut self, works: bool, now: f64) {
         if self.works != works {
             // Turned about halfway, it goes back from where it is.
-            let shown = f64::from(self.shows());
+            let shown = f64::from(self.shows_at(now));
             let gone = if works { shown } else { 1.0 - shown };
             *self = Self {
                 works,
-                turned: Some(clock() - gone * EASES),
+                turned: Some(now - gone * EASES),
             };
         }
     }
@@ -70,8 +74,7 @@ impl AtWork {
         let rest = if reduced { STILL } else { REST };
         edge.stroke(window, (0.0, edge.length), rest * shows);
         if !reduced {
-            let turn = nr_motion_spin(clock() / LAP, reduced) as f32 / TAU;
-            let head = turn.rem_euclid(1.0) * edge.length;
+            let head = head(clock()) * edge.length;
             for (from, long, strength) in light(edge.length) {
                 edge.stroke(window, (head + from, long), strength * shows);
             }
@@ -80,6 +83,12 @@ impl AtWork {
             window.request_animation_frame();
         }
     }
+}
+
+/// Where the light's head is at `seconds`, as a share of the way round: once round in `LAP`, and
+/// on from where it began.
+fn head(seconds: f64) -> f32 {
+    nr_motion_spin(seconds / LAP, false) as f32
 }
 
 /// The light on an edge `length` long, in pieces: where each begins from the light's head, how
@@ -207,6 +216,30 @@ mod tests {
     }
 
     #[test]
+    fn the_light_goes_all_the_way_round_and_on_without_a_cut() {
+        let edge = edge();
+        let frames = 600;
+        let at = |frame: i32| edge.at(head(f64::from(frame) * LAP * 2.0 / 600.0) * edge.length);
+        let step = edge.length * 2.0 / 600.0;
+        let mut reached = [false; 4];
+        for frame in 0..frames {
+            let (a, b) = (at(frame), at(frame + 1));
+            let apart = f32::from(b.x - a.x).hypot(f32::from(b.y - a.y));
+            assert!(apart < step * 1.05, "it jumps {apart} at {frame}");
+            let sides = [
+                a.y < px(21.0),
+                a.x > px(310.0),
+                a.y > px(100.0),
+                a.x < px(11.0),
+            ];
+            for (seen, on) in reached.iter_mut().zip(sides) {
+                *seen |= on;
+            }
+        }
+        assert_eq!(reached, [true; 4]);
+    }
+
+    #[test]
     fn the_light_is_brightest_at_its_head_and_fades_both_ways_without_gaps() {
         let mut pieces: Vec<_> = light(1600.0).collect();
         pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -223,12 +256,13 @@ mod tests {
     #[test]
     fn it_comes_and_goes_softly_and_turns_back_from_where_it_is() {
         let mut at_work = AtWork::default();
-        assert_eq!(at_work.shows(), 0.0);
-        at_work.set(true);
-        let began = at_work.turned.expect("turned");
+        let began = 100.0;
+        assert_eq!(at_work.shows_at(began), 0.0);
+        at_work.set_at(true, began);
         assert!(at_work.shows_at(began) == 0.0 && at_work.shows_at(began + 1.0) == 1.0);
-        at_work.turned = Some(clock() - EASES * 0.25);
-        at_work.set(false);
-        assert!((at_work.shows() - 0.25).abs() < 0.1, "{}", at_work.shows());
+        let turned = began + EASES * 0.25;
+        at_work.set_at(false, turned);
+        assert!((at_work.shows_at(turned) - 0.25).abs() < 0.001);
+        assert_eq!(at_work.shows_at(turned + EASES), 0.0);
     }
 }

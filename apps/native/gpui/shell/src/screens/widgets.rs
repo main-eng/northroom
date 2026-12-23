@@ -245,6 +245,8 @@ pub struct Widgets {
     beside: Option<(u16, Task<()>)>,
     /// Home is over a skin's picture, where the dots need a ground of their own.
     pictured: Rc<Cell<bool>>,
+    /// Where the words of the line under the message box end, in the window.
+    line_ends: f64,
     /// When the widgets were last moved on their way, while any is.
     moved: Option<f64>,
     keys: Option<FocusHandle>,
@@ -468,6 +470,14 @@ impl Widgets {
         }
     }
 
+    /// Keeps the pages' dots clear of the words under the message box, which end at `line_ends`.
+    pub fn keep_clear(&mut self, line_ends: f64, cx: &mut Context<Self>) {
+        if self.line_ends != line_ends {
+            self.line_ends = line_ends;
+            cx.notify();
+        }
+    }
+
     fn turning(&self) -> bool {
         self.stands != f64::from(self.page)
     }
@@ -524,6 +534,11 @@ impl Widgets {
         } else if self.quiet.is_none() {
             return;
         }
+        self.end_in_quiet(window, cx);
+    }
+
+    /// Ends the swipe once no more of it comes for a while.
+    fn end_in_quiet(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.quiet = Some(cx.spawn_in(window, async move |widgets, cx| {
             cx.background_executor().timer(QUIET).await;
             let _ = widgets.update_in(cx, |widgets, window, cx| {
@@ -555,7 +570,9 @@ impl Widgets {
     /// The fingers of a swipe were lifted: the page it went far or quickly enough to comes.
     fn lifted_from_swipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Swipe::Turns { speed, at } = self.swipe else {
-            return;
+            // The momentum of a scroll goes on with it. A wheel says nothing of beginning, so
+            // what comes after that is another swipe.
+            return self.end_in_quiet(window, cx);
         };
         let now = kit::motion::now();
         // Fingers that rested before they were lifted threw nothing.
@@ -634,13 +651,14 @@ impl Widgets {
     }
 
     /// Where the pages' dots take presses, the first page's first: in the middle of the line
-    /// under the message box. None with a single page.
+    /// under the message box, or after its words when those reach there. None with a single
+    /// page.
     fn dots(&self) -> Vec<Rect> {
         if self.pages < 2 || !self.visible {
             return Vec::new();
         }
         let line = northroom_core::sessions::begin::line_under(framed(self.tab));
-        let left = line.x + (line.width - DOT_ROOM * f64::from(self.pages)) / 2.0;
+        let left = first_dot((line.x, line.width), f64::from(self.pages), self.line_ends);
         let dot = |page| {
             let x = left + DOT_ROOM * f64::from(page);
             Rect::new(x, line.y, DOT_ROOM, line.height)
@@ -1085,8 +1103,9 @@ impl Screen for Widgets {
             .map(|page| self.screen(page, window, cx))
             .collect();
         // The keys leave a widget that went out of sight: an agent may have pinned another while
-        // the person typed. One still in sight keeps them, though its page has a new number.
-        if had_keys && !self.has_keys(window, cx) {
+        // the person typed. One still in sight keeps them, though its page has a new number, and
+        // so do the edit controls when editing began.
+        if had_keys && !self.has_keys(window, cx) && !self.waits_for_escape(window) {
             window.blur(cx);
         }
         cx.notify();
@@ -1309,6 +1328,15 @@ fn cut(tile: Rect, within: Option<Bounds<Pixels>>) -> Rect {
     let shows = tile.bounds().intersect(&within);
     let ((x, y), (right, foot)) = (xy(shows.origin), xy(shows.bottom_right()));
     Rect::new(x, y, right - x, foot - y)
+}
+
+/// Where the first of `pages` dots begins on the line that begins at `left` and is `width` wide:
+/// they are in its middle, or as far after the words that end at `line_ends` as it has room.
+fn first_dot((left, width): (f64, f64), pages: f64, line_ends: f64) -> f64 {
+    let spare = width - DOT_ROOM * pages;
+    (left + spare / 2.0)
+        .max(line_ends + DOT_ROOM / 2.0)
+        .min(left + spare)
 }
 
 /// The page a swipe leaves in sight that began on `page` and left Home standing at `stands`,
@@ -1565,6 +1593,17 @@ mod tests {
             assert_eq!(turns_to(1, stands, speed), to, "{stands} {speed}");
         }
         assert_eq!(turns_to(0, -0.5, -900.0), 0);
+    }
+
+    /// The dots of the pages stay in the middle until the words under the box reach there, and on
+    /// the line after that.
+    #[test]
+    fn the_dots_are_clear_of_the_words_under_the_box() {
+        let line = (100.0, 400.0);
+        assert_eq!(first_dot(line, 2.0, 0.0), 284.0);
+        assert_eq!(first_dot(line, 2.0, 270.0), 284.0);
+        assert_eq!(first_dot(line, 2.0, 350.0), 358.0);
+        assert_eq!(first_dot(line, 2.0, 490.0), 468.0);
     }
 
     /// However large a widget is, its edge moves a point or two, and two side by side are soon

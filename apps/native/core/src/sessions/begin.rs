@@ -423,6 +423,15 @@ mod tests {
         assert_eq!(does(&takes, "/attach "), Some(Does::PicksFiles));
         let sets = Does::Sets("model".to_owned(), "fable".to_owned());
         assert_eq!(does(&takes, "/model fable"), Some(sets));
+        // An option is set, whatever words a command of the same name takes.
+        let mut begins = begins_with_a_model();
+        begins.takes.commands = vec![crate::sessions::history::Command {
+            name: "model".to_owned(),
+            input: true,
+            about: String::new(),
+        }];
+        let listed = crate::sessions::conversation::ffi::begin_command(&begins, "/model", 0);
+        assert!(!listed.expect("the option").input);
         // The agent's to answer.
         assert_eq!(does(&takes, "/model retired"), None);
         assert_eq!(does(&takes, "/review"), None);

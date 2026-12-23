@@ -127,15 +127,13 @@ pub fn check_read_files() -> Vec<PathBuf> {
     }
 }
 
-/// The general pasteboard's change count, for tests.
-#[cfg(test)]
+/// The general pasteboard's change count.
 pub fn general_change_count() -> isize {
     // SAFETY: reads only the change count.
     unsafe { msg_send![general(), changeCount] }
 }
 
-/// The checks' pasteboard change count, for tests.
-#[cfg(test)]
+/// The checks' pasteboard change count.
 pub fn check_change_count() -> isize {
     // SAFETY: reads a live pasteboard's change count.
     unsafe { msg_send![check(), changeCount] }

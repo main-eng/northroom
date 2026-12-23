@@ -234,6 +234,7 @@ impl LongText {
         let Some(text) = self.text.clone().filter(|_| !range.is_empty()) else {
             return;
         };
+        let held = kit::platform::clipboard_turn();
         let read = cx
             .background_executor()
             .spawn(async move { text.text(range) });
@@ -241,6 +242,8 @@ impl LongText {
         self.copying = Some(cx.spawn(async move |long, cx| {
             let copied = read.await;
             let _ = long.update(cx, |long, cx| match copied {
+                // Something else was copied while this was read: that is what is pasted.
+                Some(_) if kit::platform::clipboard_turn() != held => {}
                 Some(copied) => write_clipboard(&copied, cx),
                 None => long.say(copy_refused_note(), cx),
             });

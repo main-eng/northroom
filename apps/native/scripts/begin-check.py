@@ -6,8 +6,8 @@ is typed in it must be the first thing said in the session Return starts, with t
 in it. A press on the agent's name under it must leave the menu open once it is let go, and the
 agent picked there must be the one that starts. With an agent that had a conversation before, a
 model picked on that line and a command picked in the list for "/" or the plus must reach the
-session, with what was typed left alone. It
-needs FFmpeg and a desktop session, and keeps its pictures and logs under the printed scratch directory.
+session, with what was typed left alone. It needs FFmpeg and a desktop session, and keeps its
+pictures and logs under the printed scratch directory.
 """
 
 import importlib.util
@@ -100,9 +100,9 @@ def told(folder):
     return [line["sent"] for line in lines if "sent" in line], lines
 
 
-def check_known(folder, app):
-    """The model and the commands of an agent that had a conversation before, listed over a
-    widget that fills Home: a press on a row is the row's and not the widget's."""
+def prepare_known(folder):
+    """An agent that had a conversation before, whose model and commands are known, and a widget
+    that fills Home."""
     module = providers()
     module.prepare(folder, "claude", "claude-acp")
     page = "<body style='margin:0;height:100vh;background:#c33'>"
@@ -131,6 +131,35 @@ def check_known(folder, app):
     ]
     known = {"opens": {"configOptions": [model]}, "picked": {}, "commands": commands}
     (kept / "claude-acp.json").write_text(json.dumps(known))
+
+
+def prompts_of(calls):
+    return [
+        call["params"]["prompt"][0]["text"].strip()
+        for call in calls
+        if call["method"] == "session/prompt"
+    ]
+
+
+def check_draft(folder, app):
+    """Tab on the plus's first row, which has nothing more to list, puts the list away: Return
+    then says what is typed, and does not ask for files."""
+    prepare_known(folder)
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:click:700:746,ev:wait,ev:text:later,ev:wait,"
+        f"ev:click:{PLUS},ev:wait,ev:shot:plus,ev:key:tab,ev:wait,ev:shot:away,"
+        "ev:key:return,ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
+    )
+    start(folder, app, steps)
+    prompts = prompts_of(told(folder)[0])
+    if prompts != ["later"]:
+        raise ValueError(f"Return did not say what was typed: {prompts}")
+
+
+def check_known(folder, app):
+    """That agent's model and commands, listed over the widget: a press on a row is the row's
+    and not the widget's."""
+    prepare_known(folder)
     steps = (
         "ev:wait,ev:wait,ev:wait,ev:shot:known,"
         f"ev:click:{MODEL},ev:wait,ev:shot:models,"
@@ -154,11 +183,7 @@ def check_known(folder, app):
         for call in calls
         if call["method"] == "session/set_config_option"
     ]
-    prompts = [
-        call["params"]["prompt"][0]["text"].strip()
-        for call in calls
-        if call["method"] == "session/prompt"
-    ]
+    prompts = prompts_of(calls)
     if sets != [("model", "fast")] or prompts != ["/review"]:
         raise ValueError(f"the model or the command was not the session's: {sets} {prompts}")
 
@@ -219,6 +244,7 @@ def main():
         ("picture", lambda folder: check(folder, app, "glasshouse")),
         ("plain", lambda folder: check(folder, app, None)),
         ("known", lambda folder: check_known(folder, app)),
+        ("draft", lambda folder: check_draft(folder, app)),
     ]
     for name, run in checks:
         try:

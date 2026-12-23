@@ -6,7 +6,44 @@ use crate::nr::nr_launch;
 use gpui::{App, ClipboardItem};
 use std::path::PathBuf;
 
+/// How often the clipboard was written, by a count that grows with each copy: what takes a while
+/// to read is not put over what was copied meanwhile. Linux does not count other programs'
+/// copies, so there it is this app's alone.
+pub fn clipboard_turn() -> u64 {
+    #[cfg(target_os = "macos")]
+    {
+        use super::mac::pasteboard::{check_change_count, general_change_count};
+        let count = match nr_launch().unattended {
+            true => check_change_count(),
+            false => general_change_count(),
+        };
+        count.unsigned_abs() as u64
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let own = WRITTEN.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_os = "windows")]
+        if !nr_launch().unattended {
+            // SAFETY: takes nothing and reads a number.
+            let count =
+                unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() };
+            return u64::from(count);
+        }
+        own
+    }
+}
+
+/// How often this app wrote the clipboard.
+#[cfg(not(target_os = "macos"))]
+static WRITTEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn count_write() {
+    #[cfg(not(target_os = "macos"))]
+    WRITTEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn write_clipboard(text: &str, cx: &mut App) {
+    count_write();
     if nr_launch().unattended {
         check::write(text);
     } else {
@@ -27,6 +64,7 @@ pub fn read_clipboard(cx: &App) -> Option<String> {
 /// and text fields.
 #[cfg(not(target_os = "linux"))]
 pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
+    count_write();
     if nr_launch().unattended {
         check::write_files(paths);
     } else {
@@ -39,6 +77,7 @@ pub fn write_clipboard_files(paths: &[PathBuf], _: &mut App) {
 /// remembers what it wrote (`Copied`) so its own folders can paste the files.
 #[cfg(target_os = "linux")]
 pub fn write_clipboard_files(paths: &[PathBuf], cx: &mut App) {
+    count_write();
     if nr_launch().unattended {
         check::write_files(paths);
         return;

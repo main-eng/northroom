@@ -897,7 +897,10 @@ pub fn begin_command(begins: &Begins, typed: &str, index: usize) -> Option<Liste
     let row = found.into_iter().nth(index)?;
     let takes =
         |command: &crate::sessions::history::Command| command.name == row.name && command.input;
-    let input = named_at.is_none() && begins.takes.commands.iter().any(takes);
+    // An option of the same name is listed in its place, and takes a value, not words
+    // (`screen::OnScreen::takes_input`).
+    let is_option = begins.takes.settings.iter().any(|one| one.id == row.name);
+    let input = named_at.is_none() && !is_option && begins.takes.commands.iter().any(takes);
     Some(typed_out(&row, named_at, input, typed))
 }
 

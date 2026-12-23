@@ -188,7 +188,8 @@ fn flakes(pixel: vec2f, cell: f32, speed: f32, seed: f32) -> vec2f {
         return vec2f(0.0);
     }
     let round = scene.time * (0.4 + luck.y) + luck.y * 40.0;
-    let spot = (0.5 + (luck - 0.3) * 0.5 + vec2f(sin(round), cos(round * 0.7)) * 0.13) * cell;
+    // It stays far enough inside its cell that the cell's edge never cuts it.
+    let spot = (0.5 + (luck - vec2f(0.21, 0.5)) * 0.42 + vec2f(sin(round), cos(round * 0.7)) * 0.13) * cell;
     var away = at - home * cell - spot;
     var width = scene.drift.z * (0.6 + luck.y * 0.8);
     if kind == 3.0 {

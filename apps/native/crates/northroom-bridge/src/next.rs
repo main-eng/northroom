@@ -17,7 +17,9 @@
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use std::{fs, io};
 
 /// The options carried to the next conversation, by the category the protocol gives each, in
@@ -26,6 +28,8 @@ pub const CARRIED: [&str; 2] = [MODEL, EFFORT];
 const MODEL: &str = "model";
 const EFFORT: &str = "thought_level";
 const MODE: &str = "mode";
+/// How long keeping waits for another program that keeps at the same time.
+const PATIENCE: Duration = Duration::from_millis(250);
 /// The effort that is only for the conversation it was picked in.
 pub const MOST: &str = "max";
 /// The folder the files are in, inside the one the bridge keeps its files in.
@@ -255,7 +259,7 @@ fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io
     // Another conversation's bridge may be keeping its own meanwhile: one at a time, until the
     // lock is dropped at the end.
     let turn = fs::File::create(file.with_extension("lock"))?;
-    turn.lock()?;
+    wait_for(&turn)?;
     let before = read(keeps_in, agent);
     let mut next = before.clone();
     change(&mut next);
@@ -268,8 +272,33 @@ fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io
         "picked": next.picked,
         "commands": next.commands,
     });
-    fs::write(&apart, kept.to_string())?;
+    // Which models and commands someone has is nobody else's on the computer to read, as what
+    // they say is not (`log`).
+    let mut writes = fs::OpenOptions::new();
+    writes.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut writes, 0o600);
+    writes
+        .open(&apart)?
+        .write_all(kept.to_string().as_bytes())?;
     fs::rename(&apart, file)
+}
+
+/// Waits for the lock of `turn` as long as keeping one small file takes and no longer: the app
+/// picks on its window's thread, and a bridge that was stopped while it held the lock would
+/// stop that too.
+fn wait_for(turn: &fs::File) -> io::Result<()> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match turn.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) if Instant::now() >= until => {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -468,5 +497,28 @@ mod tests {
         assert_eq!(to_set(&grouped, MODEL, "fable").as_deref(), Some("model"));
         assert_eq!(to_set(&grouped, MODEL, "gone"), None);
         assert_eq!(to_set(&grouped, MODEL, "old"), None);
+    }
+
+    #[test]
+    fn a_pick_waits_for_no_bridge_that_stopped_while_it_kept_its_own() {
+        let folder = tempfile::tempdir().expect("folder");
+        keep_commands(folder.path(), "claude", &json!([])).expect("nothing to keep");
+        keep_commands(folder.path(), "claude", &json!([{ "name": "a" }])).expect("kept");
+        let kept = file(folder.path(), "claude").expect("a file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&kept).expect("there").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let held = fs::File::open(kept.with_extension("lock")).expect("the lock");
+        held.lock().expect("held");
+        let late = keep_commands(folder.path(), "claude", &json!([{ "name": "b" }]));
+        assert_eq!(
+            late.map_err(|error| error.kind()),
+            Err(io::ErrorKind::TimedOut)
+        );
+        drop(held);
+        keep_commands(folder.path(), "claude", &json!([{ "name": "b" }])).expect("kept");
     }
 }

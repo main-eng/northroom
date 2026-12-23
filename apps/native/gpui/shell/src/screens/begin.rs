@@ -48,7 +48,7 @@ use std::rc::Rc;
 /// A button of the box, or a word under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
-    /// Attaches files to what is said.
+    /// The plus: lists what the box takes.
     Lists,
     Microphone,
     /// Starts the session, as Return does.
@@ -161,6 +161,18 @@ impl Begin {
     /// at `area`.
     pub fn grows(&self, area: Bounds<Pixels>, cx: &App) -> f64 {
         begin::rests(framed(area)).y - self.placed(area, cx).top()
+    }
+
+    /// Where the words of the line under the box in a tab at `area` end: Home's dots are on the
+    /// same line.
+    pub fn line_ends(&self, area: Bounds<Pixels>) -> f64 {
+        let Some(begins) = &self.begins else {
+            return 0.0;
+        };
+        let line = begin_line(begins, begin::line_under(framed(area)));
+        let ends = |word: &FooterWord| word.square.x + word.square.width;
+        let agent = line.agent.x + line.agent.width;
+        line.words.iter().map(ends).fold(agent, f64::max)
     }
 
     /// Gives the box the keys.
@@ -399,6 +411,10 @@ impl Begin {
                 microphone::put_in(field, &heard.words, window, cx);
             });
             if heard.then == Then::AreSaid {
+                // What was heard is said, and not the row lit in a list a button opened.
+                if self.menu.take().is_some() {
+                    self.list.gone();
+                }
                 self.start(window, cx);
             }
         }
@@ -422,6 +438,8 @@ impl Begin {
             cx.notify();
         });
         self.begins = begins;
+        // Home's dots stand clear of the line.
+        cx.emit(Ask::Changed);
         cx.notify();
     }
 
@@ -762,7 +780,9 @@ impl Begin {
     ) -> gpui::Stateful<gpui::Div> {
         let name = match word.role {
             Role::Model => "begin-model",
-            _ => "begin-effort",
+            Role::Effort => "begin-effort",
+            Role::Mode => "begin-mode",
+            Role::Other => "begin-option",
         };
         let control = Control::Option(index);
         let lists = word.lists.clone();
@@ -793,6 +813,8 @@ impl Begin {
             begin_commands(begins, self.listed_for(cx), self.list.place(), room)
         });
         let Some(list) = list else {
+            // A list a button opened that has nothing in it is put away.
+            self.menu = None;
             self.list.gone();
             return None;
         };

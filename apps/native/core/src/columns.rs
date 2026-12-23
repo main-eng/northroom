@@ -1475,10 +1475,14 @@ impl Columns {
 
     /// Lets go of the document last read when no tab shows it any more.
     fn forget_closed(&mut self) {
-        let read = crate::deck::ffi::last_read();
-        if read.is_some_and(|path| !self.shows(&path)) {
+        if self.is_done_with(crate::deck::ffi::last_read().as_deref()) {
             crate::deck::ffi::forget_read();
         }
+    }
+
+    /// Whether no tab shows the document at `read`.
+    fn is_done_with(&mut self, read: Option<&std::path::Path>) -> bool {
+        read.is_some_and(|path| !self.shows(path))
     }
 
     /// The drive itself.
@@ -3227,7 +3231,6 @@ mod tests {
 
     #[test]
     fn a_document_is_let_go_of_once_no_tab_shows_it() {
-        use crate::deck::{ffi, Kind};
         let (root, _metadata, mut columns) = columns();
         for name in ["Letter.rtf", "Other.rtf"] {
             std::fs::write(root.path().join(name), r"{\rtf1 Hello}").expect("a letter");
@@ -3239,11 +3242,13 @@ mod tests {
                 .open_from_outside(&path, Opening::Front)
                 .expect("opened");
         }
-        assert!(ffi::read(&letter, Kind::RichText).is_some());
+        // Asked of itself: the document last read is the whole process's, and other tests close
+        // tabs meanwhile.
         columns.close_tab(1);
-        assert_eq!(ffi::last_read().as_deref(), Some(letter.as_path()));
+        assert!(!columns.is_done_with(Some(&letter)));
         columns.close_tab(0);
-        assert_eq!(ffi::last_read(), None);
+        assert!(columns.is_done_with(Some(&letter)));
+        assert!(!columns.is_done_with(None));
     }
 
     #[test]

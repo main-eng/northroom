@@ -283,8 +283,8 @@ pub(crate) fn read_picture(path: &str, drawn: SvgDrawn) -> Option<Picture> {
 }
 
 /// Show the picture at its chosen strength outside the rectangle of words at the top
-/// left of a pane. An empty tab has no words. Return whether the scene is showing, so the
-/// tab can give its search hint a ground of its own.
+/// left of a pane. An empty tab has no words. Return whether the scene is showing, so what
+/// stands on it can have a ground of its own.
 pub fn open(window: &mut Window, pane: Bounds<Pixels>, words: Size<Pixels>) -> bool {
     // A scene shows wherever no pane is.
     if crate::scene::live() {

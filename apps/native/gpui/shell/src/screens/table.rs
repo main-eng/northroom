@@ -410,10 +410,13 @@ impl Table {
         cx: &mut Context<Self>,
     ) {
         let asked = (self.chosen, self.reach);
+        let held = kit::platform::clipboard_turn();
         let read = cx.background_executor().spawn(async move { read() });
         self.copying = Some(cx.spawn(async move |table, cx| {
             let copied = read.await;
             let _ = table.update(cx, |table, cx| match copied {
+                // Something else was copied while this was read: that is what is pasted.
+                Some(_) if kit::platform::clipboard_turn() != held => {}
                 Some(copied) => write_clipboard(&copied, cx),
                 None if (table.chosen, table.reach) == asked => {
                     table.note = Some(copy_refused_note());

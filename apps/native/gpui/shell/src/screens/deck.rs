@@ -887,7 +887,8 @@ impl Deck {
     }
 
     /// Copies the selected text, as it reads. A long PDF's is read first, off the window's
-    /// thread; what is copied is what was selected then, whatever the window shows by now.
+    /// thread; what is copied is what was selected then, whatever the window shows by now, and
+    /// takes the place of nothing copied since.
     fn copy(&mut self, _: &kit::controls::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
         self.copying = None;
         let chosen = self.chosen();
@@ -904,15 +905,20 @@ impl Deck {
             return keep_copied(&text, cx);
         };
         let read = cx.background_executor().spawn(async move {
-            let read = unread.read();
+            let read = unread.read()?;
             let text = copied(&chosen, |slide| read.page(slide).to_vec());
-            (read, text)
+            Some((read, text))
         });
+        let held = kit::platform::clipboard_turn();
         self.copying = Some(cx.spawn(async move |_, cx| {
-            let (read, text) = read.await;
+            let Some((read, text)) = read.await else {
+                return;
+            };
             cx.update(|cx| {
                 keep_text(read);
-                keep_copied(&text, cx);
+                if kit::platform::clipboard_turn() == held {
+                    keep_copied(&text, cx);
+                }
             });
         }));
     }
@@ -995,25 +1001,28 @@ impl Deck {
         let slides = self.page.as_ref().map_or(0, |page| page.slides.len());
         let unread = text_unread(0..slides).filter(|_| !query.is_empty());
         let Some(unread) = unread else {
-            return self.found(query, cx);
+            return self.found(northroom_core::deck::ffi::deck_find(query), cx);
         };
         let read = cx.background_executor().spawn(async move { unread.read() });
         self.searching = Some(cx.spawn(async move |deck, cx| {
             let read = read.await;
             let _ = deck.update(cx, |deck, cx| {
-                keep_text(read);
                 deck.searching = None;
+                let Some(read) = read else {
+                    return deck.found(Vec::new(), cx);
+                };
+                keep_text(read);
                 let typed = deck.finder.as_ref().map(|finder| finder.field.clone());
                 if let Some(field) = typed {
                     let query = field.read(cx).editing.content.clone();
-                    deck.found(&query, cx);
+                    // Read again when the file changed meanwhile.
+                    deck.search(&query, cx);
                 }
             });
         }));
     }
 
-    fn found(&mut self, query: &str, cx: &mut Context<Self>) {
-        let matches = northroom_core::deck::ffi::deck_find(query);
+    fn found(&mut self, matches: Vec<(usize, usize, usize)>, cx: &mut Context<Self>) {
         if let Some(finder) = &mut self.finder {
             finder.matches = matches;
             finder.current = 0;

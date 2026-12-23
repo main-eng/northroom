@@ -643,8 +643,12 @@ pub fn find_placeholder() -> &'static str {
 }
 
 /// Where `query` occurs in the open deck's text, page by page: each match's page and its first
-/// and last glyph (`text::find`). `text_unread` says what is to be read before.
+/// and last glyph (`text::find`); nothing is found nowhere, and no page is read for it.
+/// `text_unread` says what is to be read before.
 pub fn deck_find(query: &str) -> Vec<(usize, usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
     let Some(deck) = opened_deck() else {
         return Vec::new();
     };
@@ -670,8 +674,10 @@ pub struct ReadText(PageCache<Glyph>);
 
 /// What is to be read before the text of `pages` of the open deck is asked for; `None` when that
 /// is known, or is not a PDF's, whose deck holds it.
-pub fn text_unread(mut pages: std::ops::Range<usize>) -> Option<Unread> {
+pub fn text_unread(pages: std::ops::Range<usize>) -> Option<Unread> {
     let deck = opened_deck()?;
+    // The view may still show the file as it was, with more pages.
+    let mut pages = pages.start..pages.end.min(deck.slides.len());
     let (path, Kind::Pdf) = opened_path()? else {
         return None;
     };
@@ -689,20 +695,30 @@ pub fn text_unread(mut pages: std::ops::Range<usize>) -> Option<Unread> {
 }
 
 impl Unread {
-    /// Reads the text of every page: none of one that cannot be read.
-    pub fn read(self) -> ReadText {
+    /// Reads the text of every page: none of one that cannot be read. `None` when the file
+    /// cannot be, and its text stays unread, for the next ask to try again.
+    pub fn read(self) -> Option<ReadText> {
         let password = crate::pdf::passwords::of(&self.path);
-        let mut read = super::read_bytes(&self.path)
-            .ok()
-            .and_then(|bytes| crate::pdf::document_text(bytes, password.as_deref()).ok())
-            .unwrap_or_default();
+        let read = super::read_bytes(&self.path)
+            .map_err(|failure| failure.to_string())
+            .and_then(|bytes| {
+                crate::pdf::document_text(bytes, password.as_deref())
+                    .map_err(|failure| failure.to_string())
+            });
+        let mut read = match read {
+            Ok(read) => read,
+            Err(failure) => {
+                eprintln!("the PDF's text was not read: {failure}");
+                return None;
+            }
+        };
         read.resize_with(self.count, Vec::new);
         let pages = read.into_iter().map(|page| Arc::new(as_glyphs(page)));
-        ReadText(PageCache {
+        Some(ReadText(PageCache {
             pages: pages.enumerate().collect(),
             path: self.path,
             version: self.version,
-        })
+        }))
     }
 }
 
@@ -933,17 +949,31 @@ mod tests {
         // A page the file turned out not to have says nothing, and is not read again.
         let count = 9;
         let read = Unread {
-            path,
+            path: path.clone(),
             version,
             count,
         }
-        .read();
+        .read()
+        .expect("read");
         assert_eq!(read.0.pages.len(), count);
         assert!(!read.page(0).is_empty());
         for page in 0..count {
             let alone = crate::pdf::page_text(bytes.clone(), None, page).unwrap_or_default();
             assert_eq!(read.page(page), as_glyphs(alone));
         }
+        // A file that cannot be read has no text to keep in place of what is known.
+        std::fs::remove_file(&path).expect("removed");
+        let gone = Unread {
+            path,
+            version,
+            count,
+        };
+        assert!(gone.read().is_none());
+    }
+
+    #[test]
+    fn finding_nothing_finds_it_nowhere() {
+        assert_eq!(deck_find(""), []);
     }
 
     #[test]

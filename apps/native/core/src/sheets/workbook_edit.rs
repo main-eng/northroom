@@ -611,7 +611,7 @@ fn placed_cell<'a, 'x>(
 }
 
 /// What the cell at `row`, `column` of shown sheet `sheet` is typed over: its number as the
-/// file holds it, or for any other cell `shown`, the text the view shows. `None` when the cell
+/// file holds it, or for any other cell `shown`, the text the view shows. Refused when the cell
 /// takes no change: its sheet has a table or protection, it holds a formula, or it is shown as
 /// a date.
 pub fn cell_text(
