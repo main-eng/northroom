@@ -175,10 +175,18 @@ mod tests {
             .collect()
     }
 
-    /// Where the GPUI this is built with has its source.
+    /// Where the GPUI this is built with has its source. Cargo is asked of this system alone:
+    /// what only another needs may not be on this computer, and `--offline` then says nothing.
     fn gpui() -> std::path::PathBuf {
+        let system = match std::env::consts::OS {
+            "macos" => "apple-darwin",
+            "windows" => "pc-windows-msvc",
+            _ => "unknown-linux-gnu",
+        };
+        let system = format!("{}-{system}", std::env::consts::ARCH);
         let told = std::process::Command::new(env!("CARGO"))
             .args(["metadata", "--offline", "--locked", "--format-version", "1"])
+            .args(["--filter-platform", &system])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .output()
             .expect("cargo runs");
