@@ -11,7 +11,8 @@
 //!   border plus a 2 px ring at 30% while focused.
 //! - `Ground::Bare`: text only, on the owner's background (the amount field, the colour
 //!   picker's hex and channels).
-//! - `Ground::Message`: the message box, the muted fill with 14 px corners.
+//! - `Ground::Message`: the message box, the muted fill with 14 px corners, and a light
+//!   round its edge while its agent works (`at_work`).
 //!
 //! The core sets the text (`text::set`) and each glyph paints where it was placed. The caret,
 //! selection, hit testing and input method rects all use the same lines (`FieldLine`).
@@ -24,6 +25,7 @@
 use super::Drawn;
 use super::edit::*;
 use super::{Line, soft_ring, strength};
+use crate::at_work::AtWork;
 use crate::core::inset;
 use crate::draw::{rounded, stroke};
 use crate::platform::{read_clipboard, write_clipboard};
@@ -39,6 +41,9 @@ use gpui::{
 use northroom_core::text::typeface::Placed;
 use std::ops::Range;
 use std::time::Duration;
+
+/// The corners of the message box.
+const MESSAGE_RADIUS: f32 = 14.0;
 
 actions!(
     kit_field,
@@ -210,6 +215,8 @@ pub struct Field {
     pub shape: Shape,
     pub align: Align,
     pub ground: Ground,
+    /// Shown on `Ground::Message`: the agent the box speaks to works.
+    pub at_work: AtWork,
     pub placeholder: Placeholder,
     pub keys: Keys,
     pub enabled: bool,
@@ -269,6 +276,7 @@ impl Field {
             shape: Shape::OneLine,
             align: Align::Left,
             ground: Ground::Settings,
+            at_work: AtWork::default(),
             placeholder: Placeholder::Nothing,
             keys: Keys::Own,
             enabled: true,
@@ -1043,7 +1051,10 @@ impl Field {
             Ground::Dialog { wrong } => self.paint_dialog_ground(window, wrong, focused),
             Ground::Bare => {}
             Ground::Message => {
-                rounded(window, frame, message_ground(window, frame), 14.0);
+                let works = self.at_work.shows();
+                let ground = message_ground(window, frame, works);
+                rounded(window, frame, ground, MESSAGE_RADIUS);
+                self.at_work.paint(window, frame, MESSAGE_RADIUS);
             }
             Ground::Page { wrong } => {
                 window.paint_quad(gpui::fill(frame, color(Token::Paper)));
@@ -1347,9 +1358,9 @@ impl Focusable for Field {
 }
 
 /// The message box's ground. Over a scene the box is a pane of its own, lit a little so it stands
-/// out from the glass it lies on.
-fn message_ground(window: &Window, frame: Bounds<Pixels>) -> Hsla {
-    if crate::scene::pane(window, frame, 14.0) {
+/// out from the glass it lies on, and the scene's rain falls in it by `works` (`at_work`).
+fn message_ground(window: &Window, frame: Bounds<Pixels>, works: f32) -> Hsla {
+    if crate::scene::pane_at_work(window, frame, MESSAGE_RADIUS, works) {
         color(Token::Foreground).alpha(0.06)
     } else {
         color(Token::Muted)

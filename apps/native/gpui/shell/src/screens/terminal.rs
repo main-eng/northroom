@@ -21,7 +21,7 @@ mod find;
 use super::{Ask, Screen, microphone};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table};
-use conversation::{Control, Said};
+use conversation::{Control, FADE_STEPS, Said, faded};
 use gpui::{
     App, Bounds, Context, CursorStyle, DispatchPhase, ElementInputHandler, EntityInputHandler,
     EventEmitter, FocusHandle, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight,
@@ -1668,6 +1668,36 @@ impl Render for Terminal {
                         .size_full(),
                     )
             });
+        // What was said fades as it nears the box, one element a step for its opacity, and what
+        // stands over it is drawn after.
+        let steps = if message.is_some() { FADE_STEPS } else { 0 };
+        let fades = (0..steps).map(|step| {
+            let screen = terminal.clone();
+            let paint = canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    screen.update(cx, |screen, cx| {
+                        screen.conversation.paint_fading(step, window, cx);
+                    });
+                },
+            );
+            let part = gpui::div().absolute().inset_0().opacity(faded(step));
+            part.child(paint.size_full())
+        });
+        let fades: Vec<_> = fades.collect();
+        let over = message.as_ref().map(|_| {
+            let screen = terminal.clone();
+            let paint = canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    screen.update(cx, |screen, cx| {
+                        let number = screen.shown;
+                        screen.conversation.paint_over(number, bounds, window, cx);
+                    });
+                },
+            );
+            paint.absolute().inset_0()
+        });
         kit::controls::placed("terminal", cx.entity_id(), frame)
             .track_focus(&self.focus)
             .key_context(KEYS)
@@ -1717,6 +1747,8 @@ impl Render for Terminal {
                 )
                 .size_full(),
             )
+            .children(fades)
+            .children(over)
             .child(
                 kit::controls::at_window_frames(frame)
                     .children(message)

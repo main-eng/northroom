@@ -91,8 +91,8 @@ pub(super) struct Showing<'a> {
     pub left: f64,
     /// Each part in view with its top, in order.
     pub parts: Vec<(f64, &'a Lent)>,
-    /// The line that says the agent is working, when it is.
-    pub working: Option<&'a Lent>,
+    /// The line at the view's bottom (`layout::status_line`), when there is one.
+    pub status: Option<&'a Lent>,
     /// How much of the view the parts scroll in, how long the conversation is as far as it is
     /// known, and how far down it the view's top is.
     pub view: f64,
@@ -162,7 +162,7 @@ pub(super) struct OnScreen {
     pub view: View,
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
-    working: Option<Lent>,
+    status: Option<Lent>,
     /// What the agent left running in the background, in words, which the line under the
     /// conversation says while the agent rests (`sessions::jobs_words`).
     pub left_running: Option<String>,
@@ -216,7 +216,7 @@ pub(super) struct TrayShown<'a> {
     pub ticks: bool,
 }
 
-/// A view's `width` × `height`, the room at its bottom where the working line goes taken off
+/// A view's `width` × `height`, the room at its bottom where the status line goes taken off
 /// the height.
 type Room = (f64, f64);
 
@@ -241,7 +241,7 @@ impl OnScreen {
             missed: false,
             view: View::led(LEAD),
             lent: BTreeMap::new(),
-            working: None,
+            status: None,
             left_running: None,
             left: 0.0,
             across: 0.0,
@@ -522,7 +522,7 @@ impl OnScreen {
     /// The conversation as it is kept while no view shows it: the marks lent are let go.
     fn put_away(mut self) -> Self {
         self.lent.clear();
-        self.working = None;
+        self.status = None;
         self.row = None;
         self.tray_lent = None;
         self
@@ -921,8 +921,8 @@ impl OnScreen {
     }
 
     /// What shows in a view `width` × `height` with the scrollbar at `wanted` (`View::show`),
-    /// and the working line while `working`: no parts until something said has been read.
-    /// While the history is being read this moment, it is what was last shown.
+    /// and the line at its bottom, while the agent is `working` or not: no parts until something
+    /// said has been read. While the history is being read this moment, it is what was last shown.
     pub fn show(&mut self, (width, height): Room, wanted: f64, working: bool) -> Showing<'_> {
         let (left, across) = column(width);
         (self.left, self.across) = (left, across);
@@ -941,7 +941,7 @@ impl OnScreen {
             .as_ref()
             .and_then(|reading| reading.log().context_full());
         let left = self.left_running.as_deref();
-        let line = status_line(across, height, (language, working, left, full));
+        let line = status_line(across, height, (language, left, full));
         let under = line.as_ref().map_or(0.0, |(_, room)| *room);
         self.scrolls_in = height - under;
         if let Some(reading) = &reading {
@@ -950,7 +950,7 @@ impl OnScreen {
                 self.lay_out(reading, (across, self.scrolls_in), wanted);
             }
         }
-        self.working = line.map(|(mark, _)| Lent::of(&[mark]));
+        self.status = line.map(|(mark, _)| Lent::of(&[mark]));
         self.showing()
     }
 
@@ -1209,7 +1209,7 @@ impl OnScreen {
         Showing {
             left: self.left,
             parts,
-            working: self.working.as_ref(),
+            status: self.status.as_ref(),
             view: self.scrolls_in,
             length: shown.length,
             offset: shown.offset,
@@ -2488,7 +2488,7 @@ mod tests {
         assert_eq!(showing.left, 140.0);
         assert_eq!(showing.parts.len(), 2);
         assert_eq!(showing.parts[0].0, LEAD);
-        assert!(showing.working.is_none());
+        assert!(showing.status.is_none());
         assert_eq!(showing.offset, 0.0);
         let marks = showing.parts[1].1;
         assert_eq!(marks.marks().len(), marks.bounds().len());
@@ -2500,7 +2500,7 @@ mod tests {
     }
 
     #[test]
-    fn the_working_line_takes_its_room_from_the_bottom_of_the_view() {
+    fn only_a_line_takes_room_from_the_bottom_of_the_view() {
         let long = format!("{ASKED}{SAID}").repeat(40);
         let (_home, _file, reading) = reading(&long);
         assert!(grows(&reading));
@@ -2509,39 +2509,36 @@ mod tests {
         let resting = shown.show((1000.0, 300.0), 0.0, false);
         let (whole, offset) = length(&resting);
         assert_eq!(offset, whole - 300.0);
-        // Working: the view is that much shorter and still at the end, the line under it.
+        // Working is the message box's to show: nothing here moves.
         let working = shown.show((1000.0, 300.0), offset, true);
-        assert!(working.working.is_some());
-        let (_, lower) = length(&working);
+        assert!(working.status.is_none());
+        assert_eq!(length(&working), (whole, offset));
+        // With a line the view is that much shorter and still at the end, the line under it.
+        shown.left_running = Some("Running: Build".to_owned());
+        let lined = shown.show((1000.0, 300.0), offset, false);
+        assert!(lined.status.is_some());
+        let (_, lower) = length(&lined);
         assert!(lower > offset && lower < offset + 40.0, "{lower} {offset}");
     }
 
     #[test]
     fn the_line_at_the_bottom_says_how_full_the_context_is_while_it_is_nearly_full() {
         use crate::board::card::Mark;
-        let line = |working: bool, left: Option<&str>, full: Option<u64>| {
-            let line = status_line(600.0, 300.0, ("en", working, left, full));
+        let line = |left: Option<&str>, full: Option<u64>| {
+            let line = status_line(600.0, 300.0, ("en", left, full));
             line.map(|((mark, _), _)| match mark {
                 Mark::Line { text, .. } => text,
                 other => panic!("a line: {other:?}"),
             })
         };
-        let said = |working: bool, full: Option<u64>| line(working, None, full);
-        assert_eq!(said(false, None), None);
-        assert_eq!(said(true, None).as_deref(), Some("Working"));
-        assert_eq!(said(false, Some(86)).as_deref(), Some("Context 86% full"));
-        assert_eq!(
-            said(true, Some(91)).as_deref(),
-            Some("Working · Context 91% full")
-        );
-        // At rest it says what the agent left running; at work, that it works.
+        assert_eq!(line(None, None), None);
+        assert_eq!(line(None, Some(86)).as_deref(), Some("Context 86% full"));
         let left = Some("Running: Build");
-        assert_eq!(line(false, left, None).as_deref(), left);
+        assert_eq!(line(left, None).as_deref(), left);
         assert_eq!(
-            line(false, left, Some(86)).as_deref(),
+            line(left, Some(86)).as_deref(),
             Some("Running: Build · Context 86% full")
         );
-        assert_eq!(line(true, left, None).as_deref(), Some("Working"));
     }
 
     #[test]

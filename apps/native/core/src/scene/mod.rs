@@ -59,6 +59,8 @@ pub struct Pane {
     pub shows: f32,
     /// How far it is turned about its middle, in radians clockwise.
     pub tilt: f32,
+    /// How much an agent is at work in it, 0 to 1: the scene's rain or flakes fall in the glass.
+    pub works: f32,
 }
 
 /// What the shell says of its window each time it draws.
@@ -432,11 +434,11 @@ fn numbers(laid: &Laid, stage: &Stage, moment: Moment) -> [f32; FLOATS] {
     }
     let panes = stage.panes.len().min(MOST_PANES);
     let lights = moves.lights.len().min(MOST_LIGHTS);
-    put(&[panes as f32, lights as f32, 0.0, 0.0]);
+    put(&[panes as f32, lights as f32, stage.tint[3], moves.at_work]);
     for pane in &stage.panes[..panes] {
         put(&[pane.x, pane.y, pane.width, pane.height]);
         let most = pane.width.min(pane.height) / 2.0;
-        put(&[pane.radius.min(most), stage.tint[3], pane.shows, pane.tilt]);
+        put(&[pane.radius.min(most), pane.works, pane.shows, pane.tilt]);
     }
     numbers
 }
@@ -565,6 +567,7 @@ mod tests {
                 radius: 12.0,
                 shows: 1.0,
                 tilt: 0.0,
+                works: 0.0,
             }],
             tint: [0.0, 0.5, 0.0, 1.0],
             edge: [1.0, 1.0, 1.0, 0.2],

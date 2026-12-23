@@ -9,7 +9,7 @@
 struct Pane {
     // Left, top, width and height in pixels.
     rect: vec4f,
-    // Corner radius in pixels, how opaque the tint is, how much of the glass shows (0 to 1), and
+    // Corner radius in pixels, how much an agent is at work in it (0 to 1), how much of the glass shows (0 to 1), and
     // how far the pane is turned about its middle, in radians clockwise.
     look: vec4f,
 }
@@ -37,7 +37,8 @@ struct Scene {
     // Place in the picture, radius, strength; then colour and how much it flickers.
     lights: array<vec4f, 4>,
     light_colours: array<vec4f, 4>,
-    // How many panes and lights there are.
+    // How many panes and lights there are, how opaque the glass's tint is, and how much of the
+    // rain and flakes falls in a pane at work.
     counts: vec4f,
     panes: array<Pane, 16>,
 }
@@ -57,6 +58,8 @@ fn cover(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
 // The frosted copy is this many times smaller than the window, and this blurred.
 const FROST_SHRINKS: f32 = 8.0;
 const FROST_LEVEL: f32 = 5.2;
+// How strongly rain and flakes show in a pane at work.
+const AT_WORK: f32 = 0.6;
 
 fn hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.xyx) * 0.1031);
@@ -278,7 +281,13 @@ fn shade(@builtin(position) place: vec4f) -> @location(0) vec4f {
         let bend = exp(min(away, 0.0) * 0.22) * 9.0 * scene.scale;
         let through = pixel + normalize(pixel - middle + 0.001) * -bend;
         var glass = textureSampleLevel(frosted, smooth_sampler, through / scene.size, 0.0).rgb;
-        glass = mix(glass, scene.tint.rgb, pane.look.y);
+        glass = mix(glass, scene.tint.rgb, scene.counts.z);
+        let works = pane.look.y * scene.counts.w;
+        if works > 0.0 {
+            // What falls in the picture falls in the glass too, faint enough to type over.
+            let fallen = drifted(rained(glass, pixel, 0.0), pixel, 0.0);
+            glass = mix(glass, fallen, works * AT_WORK);
+        }
         // Light catches the top edge and fades down the sides.
         let down = clamp((pixel.y - pane.rect.y) / pane.rect.w, 0.0, 1.0);
         let rim = smoothstep(1.3, 0.2, abs(away + 0.6));

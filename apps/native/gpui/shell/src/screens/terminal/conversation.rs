@@ -66,9 +66,9 @@ use northroom_core::glyph::Glyph;
 use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, CopyButton, EditButton, Footer, FooterWord, GapLine, Latest, Lead,
-    Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends, SheetButton,
-    SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
+    Answered, Buttons, Commands, Conversation, CopyButton, EditButton, Footer, FooterWord, GapLine,
+    Latest, Lead, Listed, Message, Offers, Over, PartShown, Place, Pressed, Role, Sends,
+    SheetButton, SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
     conversation_begins, conversation_buttons, conversation_command, conversation_commands,
     conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
@@ -83,8 +83,13 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_select_all, conversation_sends_back, conversation_sheet_button,
     conversation_show_other, conversation_shown, conversation_source_button, conversation_speak,
     conversation_speak_button, conversation_stop, conversation_to_latest, conversation_tray,
-    conversation_tray_point, conversation_tray_press, conversation_verdict_at,
+    conversation_tray_point, conversation_tray_press, conversation_verdict_at, conversation_works,
 };
+
+/// Over the message box what was said fades out, over this many points and in this many steps,
+/// as if it went under it.
+const FADE: f32 = 72.0;
+pub(super) const FADE_STEPS: usize = 24;
 
 /// How long a button that copied shows a tick in place of its mark, in seconds.
 const COPIED_SHOWS: f64 = 1.5;
@@ -221,6 +226,38 @@ pub struct Shown {
     /// The line under the box, as the core last laid it out: what the agent is set to, and a
     /// limit of the person's plan once it is nearly used up.
     footer: Option<Footer>,
+    /// The conversation as this draw laid it out, from `paint` until `paint_over`.
+    laid: Option<Laid>,
+}
+
+/// What one draw of a conversation goes on with after `paint`.
+struct Laid {
+    shown: Conversation,
+    /// The list over the message box.
+    list: Option<Commands>,
+    /// The corner the parts are drawn from, in the window.
+    corner: Point<Pixels>,
+    /// Where the parts and their buttons show, and the foot of it, where the parts fade.
+    within: Bounds<Pixels>,
+    fades: Bounds<Pixels>,
+}
+
+/// The foot of `within` that what was said fades in, down to `foot`: none at the conversation's
+/// end, and more of it the more of the conversation is `below` the view, so nothing jumps.
+fn fading(within: Bounds<Pixels>, foot: Pixels, below: f32) -> Bounds<Pixels> {
+    let foot = foot.min(within.bottom()).max(within.top());
+    let most = f32::from(within.size.height) / 3.0;
+    let height = px(below.clamp(0.0, FADE.min(most.max(0.0))));
+    Bounds::from_corners(
+        point(within.left(), (foot - height).max(within.top())),
+        point(within.right(), foot),
+    )
+}
+
+/// How strongly what was said shows in `step` of the fade, from the top.
+pub(super) fn faded(step: usize) -> f32 {
+    let down = (step as f32 + 0.5) / FADE_STEPS as f32;
+    1.0 - down * down
 }
 
 /// `rect`, which the core gives from the top left corner of the view at `frame`, in the window.
@@ -263,13 +300,39 @@ pub(in crate::screens) fn paint_part(
     window: &mut Window,
     cx: &mut App,
 ) {
+    paint_between(part, corner, (0.0, height), window, cx);
+}
+
+/// `paint_part`, for the marks that are `from` one place down the view `to` another.
+fn paint_between(
+    part: &PartShown,
+    corner: Point<Pixels>,
+    (from, to): (f64, f64),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let (marks, bounds) = lent(part);
     for (mark, frame) in marks.iter().zip(bounds) {
-        let above = part.top + frame.y + frame.height < 0.0;
-        let below = part.top + frame.y > height;
+        let above = part.top + frame.y + frame.height < from;
+        let below = part.top + frame.y > to;
         if !above && !below {
             marks::paint(window, cx, mark, corner);
         }
+    }
+}
+
+/// Draws what is `from` one place down the view `to` another of what was said, the view's
+/// column at `corner` in the window.
+fn paint_said(
+    shown: &Conversation,
+    corner: Point<Pixels>,
+    (from, to): (f64, f64),
+    window: &mut Window,
+    cx: &mut App,
+) {
+    for part in &shown.parts {
+        let corner = corner + point(px(0.0), px(part.top as f32));
+        paint_between(part, corner, (from, to), window, cx);
     }
 }
 
@@ -340,6 +403,7 @@ impl Shown {
             gap: None,
             gap_again_ms: 0,
             footer: None,
+            laid: None,
         }
     }
 
@@ -383,6 +447,7 @@ impl Shown {
         (self.gap, self.gap_again_ms) = (gap.line, gap.again_in_ms);
         self.footer = conversation_footer(number, extent(frame), lines);
         let placed = self.message_place(number, frame, cx);
+        let works = conversation_works(number);
         let (at, words) = (
             in_window(placed.frame, frame),
             in_window(placed.words, frame),
@@ -392,6 +457,7 @@ impl Shown {
                 line_height: placed.line as f32,
             };
             field.face = Face::sans(placed.size as f32, 400.0);
+            field.at_work.set(works);
             if field.frame != at || field.words != words {
                 field.place(at, words, cx);
             }
@@ -527,13 +593,14 @@ impl Shown {
         let list = self.commands(number, screen, cx);
         let shown = conversation_shown(number, (width, height), wanted);
         self.shows = shown.is_some();
+        self.laid = None;
         let Some(shown) = shown else {
             return false;
         };
         self.take_draft(number, cx);
         self.room = bounds;
         kit::draw::fill(window, screen, color(Token::Sheet));
-        // Below what was said, down to the working line or the message box, the skin's picture
+        // Below what was said, down to the line at the foot or the message box, the skin's picture
         // shows (ADR-0027).
         let said = (shown.length - shown.offset).clamp(0.0, shown.view) as f32;
         kit::backdrop::between(
@@ -552,18 +619,15 @@ impl Shown {
         let within = ContentMask {
             bounds: kit::core::inset(self.sheet, rim, rim),
         };
-        window.with_content_mask(Some(within), |window| {
-            for part in &shown.parts {
-                let under = point(px(0.0), px(part.top as f32));
-                paint_part(part, corner + under, height, window, cx);
-            }
-            paint_part(&shown.working, corner, height, window, cx);
-            self.paint_copy(number, bounds, window, cx);
-            self.paint_speak(number, bounds, window, cx);
-            self.paint_source(number, bounds, window, cx);
-            self.paint_sheet(number, bounds, window, cx);
-            self.paint_edit(number, bounds, window, cx);
-            self.paint_verdict(number, bounds, window);
+        let foot = bounds.top() + px(shown.view as f32);
+        let below = (shown.length - shown.offset - shown.view) as f32;
+        let fades = fading(within.bounds, foot, below);
+        let whole = Bounds::from_corners(
+            within.bounds.origin,
+            point(within.bounds.right(), fades.top()),
+        );
+        window.with_content_mask(Some(ContentMask { bounds: whole }), |window| {
+            paint_said(&shown, corner, (0.0, height), window, cx);
         });
         self.scroller.set_long_extent(shown.view, shown.length);
         self.scroller.scroll_to_long(shown.offset);
@@ -573,10 +637,13 @@ impl Shown {
             window.request_animation_frame();
         }
         self.scroller.paint_bar(window, self.sheet, moment);
-        self.paint_attached(number, screen, corner, window, cx);
-        self.paint_tray(number, screen, corner, window, cx);
-        self.paint_footer(screen, window, cx);
-        self.paint_commands(list, screen, corner, window, cx);
+        self.laid = Some(Laid {
+            shown,
+            list,
+            corner,
+            within: within.bounds,
+            fades,
+        });
         let pointer = if self.presses {
             CursorStyle::PointingHand
         } else {
@@ -584,6 +651,59 @@ impl Shown {
         };
         window.set_cursor_style(pointer, hitbox);
         true
+    }
+
+    /// Draws what was said in one `step` of where it fades (`faded`), after `paint`. The caller
+    /// has the opacity: only an element can set it.
+    pub fn paint_fading(&self, step: usize, window: &mut Window, cx: &mut App) {
+        let Some(laid) = &self.laid else {
+            return;
+        };
+        let fades = laid.fades;
+        let tall = fades.size.height / FADE_STEPS as f32;
+        if tall <= px(0.0) {
+            return;
+        }
+        let bounds = Bounds {
+            origin: fades.origin + point(px(0.0), tall * step as f32),
+            size: size(fades.size.width, tall),
+        };
+        let from = f64::from(f32::from(bounds.top() - laid.corner.y));
+        let to = from + f64::from(f32::from(tall));
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            paint_said(&laid.shown, laid.corner, (from, to), window, cx);
+        });
+    }
+
+    /// Draws what stands over what was said, after `paint` and `paint_fading`: the line at its
+    /// foot, its buttons, and what is round the message box in the screen at `screen`.
+    pub fn paint_over(
+        &mut self,
+        number: u64,
+        screen: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(laid) = self.laid.take() else {
+            return;
+        };
+        let (corner, bounds) = (laid.corner, self.room);
+        let within = ContentMask {
+            bounds: laid.within,
+        };
+        window.with_content_mask(Some(within), |window| {
+            paint_part(&laid.shown.status, corner, extent(bounds).1, window, cx);
+            self.paint_copy(number, bounds, window, cx);
+            self.paint_speak(number, bounds, window, cx);
+            self.paint_source(number, bounds, window, cx);
+            self.paint_sheet(number, bounds, window, cx);
+            self.paint_edit(number, bounds, window, cx);
+            self.paint_verdict(number, bounds, window);
+        });
+        self.paint_attached(number, screen, corner, window, cx);
+        self.paint_tray(number, screen, corner, window, cx);
+        self.paint_footer(screen, window, cx);
+        self.paint_commands(laid.list, screen, corner, window, cx);
     }
 
     /// While a selection is dragged with the pointer past the top or bottom of the
@@ -2034,4 +2154,43 @@ fn within(at: Point<Pixels>, bounds: Bounds<Pixels>) -> (f64, f64) {
         f64::from(f32::from(at.x - bounds.origin.x)),
         f64::from(f32::from(at.y - bounds.origin.y)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_said_fades_over_the_box_only_while_more_of_it_is_below() {
+        let within = Bounds {
+            origin: point(px(10.0), px(50.0)),
+            size: size(px(700.0), px(600.0)),
+        };
+        let foot = px(640.0);
+        let height = |below: f32| f32::from(fading(within, foot, below).size.height);
+        assert_eq!((height(0.0), height(-3.0)), (0.0, 0.0));
+        // It grows with what is below, so the last line is never dimmed at the end.
+        assert_eq!((height(10.0), height(9000.0)), (10.0, FADE));
+        assert_eq!(fading(within, foot, 9000.0).bottom(), foot);
+        // A view of a few lines keeps most of them whole.
+        let short = Bounds {
+            size: size(px(700.0), px(60.0)),
+            ..within
+        };
+        assert_eq!(
+            f32::from(fading(short, px(110.0), 9000.0).size.height),
+            20.0
+        );
+    }
+
+    #[test]
+    fn the_fade_goes_from_whole_to_nothing_in_even_steps() {
+        let steps: Vec<f32> = (0..FADE_STEPS).map(faded).collect();
+        assert!(steps[0] > 0.99 && steps[FADE_STEPS - 1] < 0.05);
+        assert!(
+            steps
+                .windows(2)
+                .all(|two| two[0] > two[1] && two[0] - two[1] < 0.09)
+        );
+    }
 }

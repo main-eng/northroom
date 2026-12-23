@@ -162,6 +162,7 @@ behind it. Between and beside them the picture is as sharp as it was painted.
   "drift":  { "kind": "embers", "amount": 0.5, "size": 1.6, "speed": 1, "color": "#FFB257" },
   "sway":   { "amount": 1, "from": 0.65 },
   "parallax": 1,
+  "atWork": 1,
   "lights": [{ "x": 0.7, "y": 0.6, "radius": 0.2, "strength": 0.5, "color": "#FFB44A", "flicker": 0.9 }]
 }
 ```
@@ -173,6 +174,9 @@ behind it. Between and beside them the picture is as sharp as it was painted.
   Over 1, it falls in front of everything.
 - **`drift`** is what floats: `snow`, `embers`, `petals` or `dust`. `size` is in points.
 - **`sway`** moves what is nearer than `from`, as leaves in a light wind.
+- **`atWork`** is how much of the rain and drift falls inside the message box while its agent
+  works: 0 is none, 1 the usual, 1.5 the most. A light in the accent runs round the box as well,
+  in every theme.
 - **`lights`** are up to four lamps, flames or screens in the painting. `x` and `y` are shares of
   the picture from its top left, `radius` a share of its height. `flicker` is 0 for a steady
   lamp and 1 for a flame.

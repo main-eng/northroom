@@ -32,6 +32,10 @@ pub struct Scene {
     /// How far the picture follows the pointer by its depth: 1 is the usual, 0 is still.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallax: Option<f32>,
+    /// How much of the rain and drift falls in the message box while its agent works: 1 is the
+    /// usual, 0 is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_work: Option<f32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<Light>,
 }
@@ -175,6 +179,8 @@ pub struct Moves {
     /// How far what is near sways, and from what depth.
     pub sway: [f32; 2],
     pub parallax: f32,
+    /// How much of the rain and drift falls in a pane at work.
+    pub at_work: f32,
     /// Place, radius and strength; then colour and flicker.
     pub lights: Vec<([f32; 4], [f32; 4])>,
 }
@@ -261,6 +267,7 @@ impl Scene {
                 ]
             }),
             parallax: held(self.parallax.unwrap_or(1.0), 0.0, 2.0) * PARALLAX,
+            at_work: held(self.at_work.unwrap_or(1.0), 0.0, 1.5),
             lights: lights.collect(),
         }
     }
@@ -275,7 +282,7 @@ mod tests {
         let wild: Scene = serde_json::from_str(
             r##"{ "rain": { "amount": 9e9, "slant": -40, "speed": 0 },
                   "drift": { "kind": "embers", "size": 5000 },
-                  "sway": { "amount": 1e30, "from": 1 }, "parallax": -4,
+                  "sway": { "amount": 1e30, "from": 1 }, "parallax": -4, "atWork": 90,
                   "lights": [{ "radius": 0, "color": "url(http://x)" }, {}, {}, {}, {}, {}] }"##,
         )
         .expect("a scene");
@@ -284,6 +291,7 @@ mod tests {
         assert_eq!(moves.drift[1..3], [2.0, 8.0]);
         assert_eq!(moves.sway, [3.0 * SWAY, 0.99]);
         assert_eq!(moves.parallax, 0.0);
+        assert_eq!(moves.at_work, 1.5);
         assert_eq!(moves.lights.len(), MOST_LIGHTS);
         assert_eq!(moves.lights[0].0[2], 0.01);
         // What is no colour is white, not a guess at one.
@@ -298,6 +306,6 @@ mod tests {
             (0.0, 0.0, 0.0)
         );
         assert_eq!(moves.sway[0], 0.0);
-        assert_eq!(moves.parallax, PARALLAX);
+        assert_eq!((moves.parallax, moves.at_work), (PARALLAX, 1.0));
     }
 }

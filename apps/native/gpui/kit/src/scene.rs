@@ -223,8 +223,22 @@ pub fn pane(window: &Window, frame: Bounds<Pixels>, radius: f32) -> bool {
     turned_pane(window, frame, radius, 0.0)
 }
 
+/// `pane`, with an agent at work in it by `works`, 0 to 1: the scene's rain or flakes fall in it.
+pub(crate) fn pane_at_work(
+    window: &Window,
+    frame: Bounds<Pixels>,
+    radius: f32,
+    works: f32,
+) -> bool {
+    push(window, frame, radius, (0.0, works))
+}
+
 /// `pane`, turned about its middle by `tilt` radians clockwise.
 pub fn turned_pane(window: &Window, frame: Bounds<Pixels>, radius: f32, tilt: f32) -> bool {
+    push(window, frame, radius, (tilt, 0.0))
+}
+
+fn push(window: &Window, frame: Bounds<Pixels>, radius: f32, (tilt, works): (f32, f32)) -> bool {
     if !live() || crate::core::is_empty(&frame) {
         return live();
     }
@@ -239,6 +253,7 @@ pub fn turned_pane(window: &Window, frame: Bounds<Pixels>, radius: f32, tilt: f3
             radius: radius * scale,
             shows: 1.0,
             tilt,
+            works,
         });
     });
     true
@@ -263,11 +278,16 @@ pub fn lay(window: &mut Window) {
     let moves = crate::nr::nr_skin_effects().motion && crate::motion::theme_moves(window);
     let scale = window.scale_factor();
     let pixels = |points: Pixels| (f32::from(points) * scale).round().max(0.0) as u32;
+    let mut panes = PANES.with_borrow_mut(std::mem::take);
+    if !moves {
+        // Rain that hangs still in the glass says nothing.
+        panes.iter_mut().for_each(|pane| pane.works = 0.0);
+    }
     let stage = Stage {
         width: pixels(area.size.width),
         height: pixels(area.size.height),
         scale,
-        panes: PANES.with_borrow_mut(std::mem::take),
+        panes,
         tint: [tint.r, tint.g, tint.b, tint.a],
         edge,
         veil: color(Token::Scene).a,

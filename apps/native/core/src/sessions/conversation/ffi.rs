@@ -57,8 +57,9 @@ pub struct Conversation {
     /// The left edge of the column the parts are in, from the view's.
     pub left: f64,
     pub parts: Vec<PartShown>,
-    /// The line that says the agent is working, from the view's top; no marks when it is not.
-    pub working: PartShown,
+    /// The line at the view's bottom, from the view's top: what the agent left running, and
+    /// that its context is nearly full. No marks when there is nothing to say.
+    pub status: PartShown,
     /// What the scrollbar says: how much of the view's height the parts scroll in, how long
     /// the conversation is, and how far down it the view's top is. The shell's scroller is set
     /// to these, and what it says next is `wanted`.
@@ -98,14 +99,17 @@ pub fn conversation_shown(
                 .iter()
                 .map(|(top, lent)| PartShown::of(*top, lent))
                 .collect(),
-            working: showing
-                .working
-                .map_or(none, |lent| PartShown::of(0.0, lent)),
+            status: showing.status.map_or(none, |lent| PartShown::of(0.0, lent)),
             view: showing.view,
             length: showing.length,
             offset: showing.offset,
         })
     })
+}
+
+/// Whether the agent of terminal `number` is working, which its message box shows.
+pub fn conversation_works(number: u64) -> bool {
+    screen::works(number)
 }
 
 /// Where the next thing is said, under a conversation: the message box, from the view's top

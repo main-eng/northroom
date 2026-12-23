@@ -1738,31 +1738,30 @@ fn tile_marks(file: &Attached, tile: Frame) -> Vec<(Mark, Frame)> {
     ]
 }
 
-/// The line at the bottom of a column `width` wide in a view `height` tall that says the agent
-/// is `working` or, while it rests, what it `left` running in the background
+/// The line at the bottom of a column `width` wide in a view `height` tall that says what the
+/// agent, at rest, `left` running in the background
 /// (`sessions::jobs_words`), and how `full` its context is while that is nearly full (`Log::context_full`),
 /// and the room it takes there; none while neither is so. The fullness stays in view until the
 /// agent compacts its context, where the step that said it folds away with the steps around it.
+/// That the agent works is the message box's to show (`kit::at_work`), not a line's.
 pub fn status_line(
     width: f64,
     height: f64,
-    (language, working, left, full): (&str, bool, Option<&str>, Option<u64>),
+    (language, left, full): (&str, Option<&str>, Option<u64>),
 ) -> Option<((Mark, Frame), f64)> {
     let full = full.map(|percent| {
         let percent = percent.to_string();
         let words = [("percent", percent.as_str())];
         strings::format(language, strings::key::SESSIONS_AGENT_FULL, &words)
     });
-    let works = strings::text(language, strings::key::TERMINAL_ACTIVITY_WORKING);
-    let doing = if working { Some(works) } else { left };
-    let text = match (doing, full) {
+    let text = match (left, full) {
         (None, None) => return None,
-        (Some(doing), None) => doing.to_owned(),
+        (Some(left), None) => left.to_owned(),
         (None, Some(full)) => full,
-        (Some(doing), Some(full)) => strings::format(
+        (Some(left), Some(full)) => strings::format(
             language,
             strings::key::SESSIONS_WORKING_AND_FULL,
-            &[("working", doing), ("full", &full)],
+            &[("working", left), ("full", &full)],
         ),
     };
     let (size, line) = STEP;
