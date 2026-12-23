@@ -17,6 +17,8 @@ gpui_platform = { workspace = true, features = ["test-support"] }
 northroom-core.workspace = true
 # Grapheme and word boundaries. Already in the build through GPUI.
 unicode-segmentation = "1"
+# Reads the outlines of the person's fonts (`fonts/outlines.rs`), as the core does.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Image decoding off macOS, with the decoders GPUI already builds (`platform/portable.rs`).
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 # What GPUI's platform and window take and give, to pass it on (`zoom`). All of it is in the

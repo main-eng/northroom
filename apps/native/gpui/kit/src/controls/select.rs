@@ -16,6 +16,9 @@ use gpui::{
     MouseButton, ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Window, canvas,
 };
 
+/// How tall the menu of choices grows before it scrolls.
+const MENU_MOST: f64 = 320.0;
+
 pub const HEIGHT: f32 = 26.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,6 +96,7 @@ impl Select {
             .collect();
         Menu {
             min_width: f64::from(f32::from(self.frame.size.width)),
+            max_height: MENU_MOST,
             ..Menu::new("", entries)
         }
     }

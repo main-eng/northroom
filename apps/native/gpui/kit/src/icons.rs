@@ -8,16 +8,22 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub use northroom_core::glyph::Glyph;
+use northroom_core::text::typeface;
 
 /// An SVG and the key GPUI keeps its drawing under.
 pub type Drawing = (SharedString, Vec<u8>);
 
+/// What drawings were made at: the skin's art revision, and the faces (`typeface::epoch`), whose
+/// weight the strokes follow.
+type MadeAt = (u64, u64);
+
 thread_local! {
-    /// Each glyph's drawing, and the skin's art revision they were made at.
-    static DRAWINGS: RefCell<(u64, HashMap<Glyph, Drawing>)> = RefCell::new((0, HashMap::new()));
-    /// The app's own folders among files, closed and open (`folder`), and the art revision they
-    /// were made at.
-    static FOLDERS: RefCell<(u64, [Option<Drawing>; 2])> = const { RefCell::new((0, [None, None])) };
+    /// Each glyph's drawing.
+    static DRAWINGS: RefCell<(MadeAt, HashMap<Glyph, Drawing>)> =
+        RefCell::new(((0, 0), HashMap::new()));
+    /// The app's own folders among files, closed and open (`folder`).
+    static FOLDERS: RefCell<(MadeAt, [Option<Drawing>; 2])> =
+        const { RefCell::new(((0, 0), [None, None])) };
     /// The skin's own SVGs asked for so far by name (glyphs, media glyphs and marks), and the
     /// revision they were asked at.
     static OWN: RefCell<(u64, HashMap<String, Option<Drawing>>)> = RefCell::new((0, HashMap::new()));
@@ -29,13 +35,17 @@ pub fn named(name: &str) -> Option<Glyph> {
         .then(|| Glyph::named(name).unwrap_or_else(|| panic!("the core named no glyph {name}")))
 }
 
+fn made_at() -> MadeAt {
+    (nr_skin_art_revision(), typeface::epoch())
+}
+
 /// The glyph's SVG and its cache key, made once: the skin's own when it has one.
 pub fn drawing(glyph: Glyph) -> Drawing {
-    let revision = nr_skin_art_revision();
+    let now = made_at();
     let kept = DRAWINGS.with(|drawings| {
         let mut drawings = drawings.borrow_mut();
-        if drawings.0 != revision {
-            *drawings = (revision, HashMap::new());
+        if drawings.0 != now {
+            *drawings = (now, HashMap::new());
         }
         drawings.1.get(&glyph).cloned()
     });
@@ -47,13 +57,12 @@ pub fn drawing(glyph: Glyph) -> Drawing {
     made
 }
 
-/// The app's own drawing of `glyph`.
+/// The app's own drawing of `glyph`, its strokes as heavy as the words' (`glyph_stroke`).
 fn shipped(glyph: Glyph) -> Drawing {
+    let stroke = typeface::glyph_stroke();
     (
-        SharedString::from(format!("glyph/{}.svg", glyph.name())),
-        glyph
-            .svg_stroked(northroom_core::text::typeface::glyph_stroke())
-            .into_bytes(),
+        SharedString::from(format!("glyph/{}-{stroke}.svg", glyph.name())),
+        glyph.svg_stroked(stroke).into_bytes(),
     )
 }
 
@@ -131,17 +140,17 @@ pub fn draw_folder(window: &mut Window, cx: &App, open: bool, bounds: Bounds<Pix
     let _ = window.paint_svg(bounds, key, Some(&svg), unit, color, cx);
 }
 
-/// The app's own drawing of a folder among files, made once for each skin's art.
+/// The app's own drawing of a folder among files, made once for each skin's art and font.
 fn folder(open: bool) -> Drawing {
-    let revision = nr_skin_art_revision();
+    let now = made_at();
     FOLDERS.with(|folders| {
         let mut folders = folders.borrow_mut();
-        if folders.0 != revision {
-            *folders = (revision, [None, None]);
+        if folders.0 != now {
+            *folders = (now, [None, None]);
         }
         folders.1[usize::from(open)]
             .get_or_insert_with(|| {
-                let stroke = northroom_core::text::typeface::glyph_stroke();
+                let stroke = typeface::glyph_stroke();
                 (
                     SharedString::from(format!("glyph/folder-{open}-{stroke}.svg")),
                     Glyph::folder_svg(open, stroke).into_bytes(),

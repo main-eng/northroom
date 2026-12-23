@@ -13,6 +13,7 @@
 //! and the shell measures them (`set_fallback`).
 
 use crate::board::card::Font;
+use crate::skin::fonts::Source;
 use crate::Relock;
 use harfrust::font::{BuiltinFontFuncs, FontFuncs};
 use harfrust::{
@@ -22,6 +23,7 @@ use read_fonts::tables::variations::{DeltaSetIndex, ItemVariationStore};
 use read_fonts::types::{F2Dot14, GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Inter, a variable font with a weight axis from 100 to 900.
@@ -98,8 +100,8 @@ impl Face {
         )))
     }
 
-    /// The face in the OpenType `file`. Panics on a file it cannot read, which a skin's face is
-    /// proved against first (`use_skin_face`).
+    /// The face in the OpenType `file`. Panics on a file it cannot read, which a face that is not
+    /// the app's own is proved against first (`prove`).
     fn of(file: Vec<u8>) -> Self {
         let font = FontRef::new(&file).expect("a shipped face reads");
         let units_per_em = f64::from(font.head().expect("a face's head").units_per_em());
@@ -210,20 +212,50 @@ fn faces() -> &'static Faces {
     })
 }
 
-/// Which of the app's two faces a skin's face takes the place of (ADR-0027).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Which of the app's two faces another takes the place of (ADR-0027).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
     /// Inter: every word of the interface.
     Interface,
-    /// Geist Mono: code in pages and conversations. The terminal keeps its own.
+    /// Geist Mono: code in pages and conversations.
     Code,
 }
 
-/// A skin's faces in place of the shipped ones, each with the file it came from. They are put in
-/// place as the app starts, before anything is laid out (`use_skin_face`), and kept for as long
-/// as it runs.
-static SKIN_FACES: Mutex<[Option<(&'static Face, std::path::PathBuf)>; 2]> =
-    Mutex::new([None, None]);
+/// A face that has set its proof (`prove`). Kept for as long as the app runs, as the shipped
+/// faces are.
+#[derive(Clone, Copy)]
+pub struct Proved(&'static Face);
+
+/// The faces in a shipped one's place: where they come from, and the one for each weight there
+/// is one for, the lightest first.
+pub struct Put {
+    pub source: Source,
+    pub faces: Vec<(f64, Proved)>,
+    /// How wide the stem of its regular lowercase l is, in ems.
+    pub stem: Option<f64>,
+}
+
+impl Put {
+    /// The face nearest in weight to `weight`.
+    fn at(&self, weight: f64) -> &'static Face {
+        let away = |(of, _): &&(f64, Proved)| (of - weight).abs();
+        let nearest = self
+            .faces
+            .iter()
+            .min_by(|one, other| away(one).total_cmp(&away(other)));
+        nearest.expect("a face is put in place").1 .0
+    }
+}
+
+static PUT: Mutex<[Option<Put>; 2]> = Mutex::new([None, None]);
+/// How many times other faces were put in place.
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Goes up each time words are to be set in other faces: whatever keeps how words were laid out
+/// keeps it with this, and lays them out again once it is another.
+pub fn epoch() -> u64 {
+    EPOCH.load(Ordering::Acquire)
+}
 
 fn face(font: Font) -> &'static Face {
     let slot = if font.mono {
@@ -231,8 +263,8 @@ fn face(font: Font) -> &'static Face {
     } else {
         Slot::Interface
     };
-    if let Some((face, _)) = &SKIN_FACES.relock()[slot as usize] {
-        return face;
+    if let Some(put) = &PUT.relock()[slot as usize] {
+        return put.at(weight_of(font));
     }
     let faces = faces();
     if font.mono {
@@ -242,20 +274,20 @@ fn face(font: Font) -> &'static Face {
     }
 }
 
-/// Words a skin's face must set, at the weights the screens use, before it is put in place.
+/// Words a face must set, at the weights the screens use, before it is put in place.
 const PROOF: &str = "Northroom 0123456789 ÆÉüñ — “quoted” (x) ≥ ✓";
 
-/// Puts the skin's face in the OpenType `file` (from `source`) in `slot`'s place, once it has been
-/// read and has set `PROOF` at every weight without fault. Returns whether it did. Called as the
-/// app starts, before any text is laid out.
-pub fn use_skin_face(slot: Slot, file: Vec<u8>, source: std::path::PathBuf) -> bool {
-    let Some(face) = proved(slot, file) else {
-        return false;
-    };
-    // Kept for as long as the app runs, as the shipped faces are.
-    let face: &'static Face = Box::leak(Box::new(face));
-    SKIN_FACES.relock()[slot as usize] = Some((face, source));
-    true
+/// The face in the OpenType `file` for `slot`, once it has been read and has set `PROOF` at every
+/// weight without fault.
+pub fn prove(slot: Slot, file: Vec<u8>) -> Option<Proved> {
+    proved(slot, file).map(|face| Proved(Box::leak(Box::new(face))))
+}
+
+/// Puts `put` in `slot`'s place, or the app's own back for `None`. Every layout made before is
+/// then of other faces (`epoch`).
+pub fn put(slot: Slot, put: Option<Put>) {
+    PUT.relock()[slot as usize] = put.filter(|put| !put.faces.is_empty());
+    EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
 /// The face in `file`, once it has set `PROOF` at every weight in `slot` without fault.
@@ -274,28 +306,35 @@ fn proved(slot: Slot, file: Vec<u8>) -> Option<Face> {
     .ok()
 }
 
-/// The file the skin's face in `slot` came from, when one is in use.
-pub fn skin_face_source(slot: Slot) -> Option<std::path::PathBuf> {
-    SKIN_FACES.relock()[slot as usize]
+/// Where the faces in `slot`'s place come from; the app's own are in it for `None`.
+pub fn in_place(slot: Slot) -> Option<Source> {
+    PUT.relock()[slot as usize]
         .as_ref()
-        .map(|(_, source)| source.clone())
+        .map(|put| put.source.clone())
 }
 
 /// How wide a glyph's stroke is drawn (`glyph::GLYPH_STROKE`, matched to Inter's stems): wider or
-/// narrower by how a skin's interface face's stems stand to Inter's, so the glyphs keep the
+/// narrower by how the stems of the face in its place stand to Inter's, so the glyphs keep the
 /// weight of the words beside them (ADR-0013).
 pub fn glyph_stroke() -> f64 {
+    let put = PUT.relock();
+    stroke_beside(
+        put[Slot::Interface as usize]
+            .as_ref()
+            .and_then(|put| put.stem),
+    )
+}
+
+/// The stroke beside a face whose stems are `other` ems wide, the shipped one for none.
+fn stroke_beside(other: Option<f64>) -> f64 {
     let shipped = crate::glyph::GLYPH_STROKE;
-    let Some((face, _)) = SKIN_FACES.relock()[Slot::Interface as usize].clone() else {
-        return shipped;
-    };
-    match (stem(face), stem(&faces().inter)) {
-        (Some(skin), Some(inter)) if inter > 0.0 => (shipped * skin / inter).clamp(1.0, 2.4),
+    match (other, stem(&faces().inter)) {
+        (Some(stem), Some(inter)) if inter > 0.0 => (shipped * stem / inter).clamp(1.0, 2.4),
         _ => shipped,
     }
 }
 
-/// The width of `face`'s lowercase l, in ems: its stem.
+/// The width of the lowercase l of `face`, one without serifs, in ems: its stem.
 fn stem(face: &Face) -> Option<f64> {
     let font = face.font();
     let glyph = font.cmap().ok()?.map_codepoint('l')?;
@@ -722,14 +761,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_skin_s_face_is_used_only_once_it_has_set_its_proof() {
+    fn words_are_set_in_the_face_nearest_their_weight() {
+        let inter = crate::text::woff2::open_type(&crate::text::woff2::tables(INTER));
+        let [light, bold] = [(); 2].map(|()| prove(Slot::Interface, inter.clone()).expect("Inter"));
+        let put = Put {
+            source: Source::Installed("Inter".to_owned()),
+            faces: vec![(400.0, light), (700.0, bold)],
+            stem: None,
+        };
+        for (weight, Proved(expected)) in
+            [(100.0, light), (500.0, light), (600.0, bold), (900.0, bold)]
+        {
+            assert!(std::ptr::eq(put.at(weight), expected), "{weight}");
+        }
+    }
+
+    #[test]
+    fn another_face_is_used_only_once_it_has_set_its_proof() {
         let inter = crate::text::woff2::open_type(&crate::text::woff2::tables(INTER));
         let face = proved(Slot::Interface, inter.clone()).expect("Inter proves");
         assert_eq!(stem(&face), stem(&faces().inter));
         assert!(proved(Slot::Interface, b"not a font at all".to_vec()).is_none());
         assert!(proved(Slot::Code, inter[..inter.len() / 3].to_vec()).is_none());
-        // With none in use, glyphs keep the stroke matched to Inter.
-        assert_eq!(glyph_stroke(), crate::glyph::GLYPH_STROKE);
+        // With none in use, glyphs keep the stroke matched to Inter; beside heavier stems they
+        // are as much heavier, within what still reads as a line.
+        let shipped = crate::glyph::GLYPH_STROKE;
+        assert_eq!(glyph_stroke(), shipped);
+        let inter = stem(&faces().inter).expect("Inter's l");
+        assert_eq!(stroke_beside(Some(inter)), shipped);
+        assert!((stroke_beside(Some(inter * 1.2)) - shipped * 1.2).abs() < 1e-9);
+        assert_eq!(stroke_beside(Some(inter * 9.0)), 2.4);
     }
 
     #[test]

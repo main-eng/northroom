@@ -13,6 +13,7 @@ fn dark() -> Colours {
         data: std::array::from_fn(|index| {
             crate::sheets::chart::data_colour(index, Mode::Dark, ground)
         }),
+        faces: 0,
     }
 }
 
@@ -27,6 +28,7 @@ fn light() -> Colours {
         data: std::array::from_fn(|index| {
             crate::sheets::chart::data_colour(index, Mode::Light, ground)
         }),
+        faces: 0,
     }
 }
 

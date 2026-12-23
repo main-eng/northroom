@@ -4514,6 +4514,7 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "serde_json",
+ "skrifa 0.44.0",
  "smallvec",
  "unicode-segmentation",
  "windows 0.62.2",

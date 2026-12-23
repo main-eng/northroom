@@ -164,8 +164,12 @@ pub struct Laid {
     width: f32,
     /// The images, `![alt](src)` whole (UTF-8).
     pub images: Vec<Range<usize>>,
-    key: (String, Range<usize>, u32),
+    key: LaidFor,
 }
+
+/// What a layout was made of: the text, its selection, the field's width and the faces
+/// (`typeface::epoch`).
+type LaidFor = (String, Range<usize>, u32, u64);
 
 /// The stretches the field draws and measures: the source text as displayed.
 fn shown_stretches(field: &Field) -> (Vec<Stretch>, Vec<Range<usize>>) {
@@ -947,11 +951,12 @@ impl Field {
         }
     }
 
-    fn key(&self) -> (String, Range<usize>, u32) {
+    fn key(&self) -> LaidFor {
         (
             self.text.clone(),
             self.selected.clone(),
             f32::from(self.slot.frame.size.width).to_bits(),
+            northroom_core::text::typeface::epoch(),
         )
     }
 

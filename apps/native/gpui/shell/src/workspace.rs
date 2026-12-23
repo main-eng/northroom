@@ -37,6 +37,11 @@ pub fn bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// Puts the faces words are to be set in in place (`kit::fonts::settle`). Whether any is another.
+pub fn settle_faces(cx: &App) -> bool {
+    kit::fonts::settle(|faces| cx.text_system().add_fonts(faces).is_ok())
+}
+
 /// The open file and the view showing it.
 pub struct Opened {
     pub kind: NrOpenedViewKind,
@@ -376,6 +381,9 @@ impl Workspace {
     pub fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         news::pump_transport();
         kit::zoom::settle(window, cx);
+        if settle_faces(cx) {
+            return self.theme_changed(window, cx);
+        }
         // A conversation an agent has just opened again shows in the session already in it.
         northroom_core::sessions::ffi::merge_reopened();
         effects::carry_out_left(self, window, cx);
@@ -407,9 +415,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Redraws every screen after the theme's colours change.
+    /// Redraws every screen after the theme's colours or the faces of its words change.
     pub fn theme_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         kit::theme::forget();
+        settle_faces(cx);
         if let Some(settings) = &self.settings {
             settings.update(cx, |settings, cx| settings.reload(window, cx));
         }

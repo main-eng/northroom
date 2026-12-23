@@ -181,8 +181,9 @@ const GROUP: usize = 128;
 pub struct View {
     /// The room above the conversation's first part.
     lead: f64,
-    /// The width the parts are laid out at.
+    /// The width the parts are laid out at, and the faces (`typeface::epoch`).
     width: f64,
+    faces: u64,
     /// Each part's height once it was laid out at `width`.
     heights: Vec<Option<f64>>,
     groups: Vec<Measured>,
@@ -219,6 +220,7 @@ impl Default for View {
         Self {
             lead: 0.0,
             width: 0.0,
+            faces: 0,
             heights: Vec::new(),
             groups: Vec::new(),
             laid: BTreeMap::new(),
@@ -761,7 +763,7 @@ impl View {
     }
 
     /// Takes in `parts` as they are now and the `width` they are to be laid out at: every part
-    /// is laid out again at another width, and the part that was last is when the conversation
+    /// is laid out again at another width or in other faces, and the part that was last is when the conversation
     /// has grown, since the agent may have added steps to it.
     fn fit(&mut self, parts: &[Part], width: f64) {
         // A history shorter than it was has been written anew: none of it is what was shown.
@@ -776,8 +778,9 @@ impl View {
                 finding.shown = None;
             }
         }
-        if anew || width != self.width {
-            self.width = width;
+        let faces = crate::text::typeface::epoch();
+        if anew || (width, faces) != (self.width, self.faces) {
+            (self.width, self.faces) = (width, faces);
             self.heights.clear();
             self.groups.clear();
             self.laid.clear();
@@ -1422,6 +1425,7 @@ mod tests {
                 ink: [0xE8, 0xE8, 0xEA],
                 muted: [0x9A, 0x9A, 0xA0],
                 data: [ground; 8],
+                faces: 0,
             },
         };
         let source = "flowchart LR\n  Said --> Drawn";

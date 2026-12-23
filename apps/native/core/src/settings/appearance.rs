@@ -380,6 +380,12 @@ pub struct Settings {
         skip_serializing_if = "text::is_actual"
     )]
     pub text_size: u32,
+    /// The families of this computer the app's words and its code are set in, over any a theme
+    /// names (`skin::fonts`); empty for none.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    #[serde(rename = "codeFont", skip_serializing_if = "String::is_empty")]
+    pub code_font: String,
     /// What a later version wrote, kept as it is.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -426,6 +432,8 @@ impl Default for Settings {
             edge_light: false,
             motion: true,
             text_size: crate::window::text_size::ACTUAL,
+            font: String::new(),
+            code_font: String::new(),
             other: serde_json::Map::new(),
             showing_dark: false,
             path: None,
@@ -907,15 +915,11 @@ impl Settings {
                     self.sounds,
                 )));
         }
-        let words = match skin::fonts::standing(selected) {
-            skin::fonts::Standing::InUse => None,
-            skin::fonts::Standing::NextStart => Some(key::APPEARANCE_FONTS_NEXT_START),
-            skin::fonts::Standing::Refused => Some(key::APPEARANCE_FONTS_REFUSED),
-        };
-        if let Some(words) = words {
+        if skin::fonts::any_refused(selected) {
+            let words = Control::words(say(key::APPEARANCE_FONTS_REFUSED));
             theme
                 .rows
-                .push(Row::new(say(key::APPEARANCE_FONTS)).with(Control::words(say(words))));
+                .push(Row::new(say(key::APPEARANCE_FONTS)).with(words));
         }
         theme
     }
@@ -1051,6 +1055,8 @@ impl Settings {
             MOTION_ACTION => Self::toggle(&mut self.motion, value),
             BORDER_ACTION => self.set_border(value),
             text::SIZE_ACTION => self.choose_text_size(value),
+            text::FONT_ACTION => text::choose(&mut self.font, value),
+            text::CODE_FONT_ACTION => text::choose(&mut self.code_font, value),
             STYLE_ACTION => self.style_own_skin(value),
             RESET_ACTION => self.reset(value),
             sharing::VERSION_ACTION => self.swap_version(),
@@ -1305,7 +1311,9 @@ impl Settings {
             || self.border != read.border
             || self.edge_light != read.edge_light
             || self.motion != read.motion
-            || self.text_size != read.text_size;
+            || self.text_size != read.text_size
+            || self.font != read.font
+            || self.code_font != read.code_font;
         if differs {
             self.tried_from = None;
             self.theme = read.theme;
@@ -1321,6 +1329,8 @@ impl Settings {
             self.edge_light = read.edge_light;
             self.motion = read.motion;
             self.text_size = read.text_size;
+            self.font = read.font;
+            self.code_font = read.code_font;
             self.rotate_as(read.rotate);
         }
         self.other = read.other;

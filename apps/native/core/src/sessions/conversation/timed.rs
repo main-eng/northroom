@@ -35,6 +35,7 @@ fn looks() -> Option<Looks> {
         data: std::array::from_fn(|index| {
             crate::sheets::chart::data_colour(index, crate::theme::Mode::Dark, ground)
         }),
+        faces: 0,
     };
     Some(Looks {
         palette: Palette {

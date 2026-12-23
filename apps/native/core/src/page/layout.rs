@@ -2574,6 +2574,7 @@ mod tests {
             data: std::array::from_fn(|index| {
                 crate::sheets::chart::data_colour(index, crate::theme::Mode::Light, ground)
             }),
+            faces: 0,
         }
     }
 

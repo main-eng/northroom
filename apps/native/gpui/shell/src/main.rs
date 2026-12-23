@@ -235,8 +235,6 @@ fn install_text_and_keys(cx: &mut App) {
     cx.text_system()
         .add_fonts(kit::fonts::faces(INTER, GEIST_MONO))
         .expect("the app's own faces load");
-    // A skin's faces, before anything is laid out (ADR-0027).
-    kit::fonts::skin_at_start(|faces| cx.text_system().add_fonts(faces).is_ok());
     screens::terminal::install_faces(cx);
     // Greyscale antialiasing, as on a Mac, never subpixel (ClearType).
     cx.set_text_rendering_mode(gpui::TextRenderingMode::Grayscale);
@@ -249,13 +247,15 @@ fn install_text_and_keys(cx: &mut App) {
     cx.bind_keys(crate::screens::terminal::bindings());
 }
 
-/// Tells the core the system appearance at launch.
+/// Tells the core the system appearance at launch, and sets the words in the faces it wants.
 fn open_appearance(cx: &mut App) {
     let dark = matches!(
         cx.window_appearance(),
         WindowAppearance::Dark | WindowAppearance::VibrantDark
     );
     nr_appearance_start(dark);
+    // The faces the person or the theme chose, before anything is laid out (ADR-0027).
+    workspace::settle_faces(cx);
 }
 
 fn open_window(attendance: Attendance, cx: &mut App) -> WindowHandle<workspace::Workspace> {

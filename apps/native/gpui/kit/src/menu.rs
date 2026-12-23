@@ -20,9 +20,10 @@ use gpui::{
     ScrollDelta, ScrollEvent, Task, Window, canvas, div, point, prelude::*, px, size,
 };
 use northroom_core::ffi::{
-    NR_WHEEL_CLICKS, NR_WHEEL_POINTS, NrKeyPress, NrMotion, nr_appearance_is_dark,
+    NR_WHEEL_CLICKS, NR_WHEEL_POINTS, NrKey, NrKeyPress, NrMotion, nr_appearance_is_dark,
     nr_wheel_scrolled,
 };
+use northroom_core::list::row_keys::{Typed, typed_row};
 use northroom_core::menus::ffi::{
     NrMenuIntent, NrMenuItem, NrMenuRow, NrMenuRowKind, NrMenuStyle, nr_menu_first_row,
     nr_menu_hover, nr_menu_key, nr_menu_layout, nr_menu_light, nr_menu_replacing_y,
@@ -30,7 +31,7 @@ use northroom_core::menus::ffi::{
 };
 use std::ffi::CString;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Runs the chosen entry.
 pub type Run = Rc<dyn Fn(&Entry, &mut Window, &mut App)>;
@@ -280,10 +281,33 @@ impl Panel {
         })
     }
 
-    /// Lights row `index` from the keys, scrolling just far enough to show it
-    /// (`nr_menu_revealed`).
+    /// The row of the choice in use, in a list of choices that may be too long to show whole
+    /// (`Menu::max_height`).
+    fn ticked(&self) -> Option<usize> {
+        (self.menu.max_height > 0.0)
+            .then(|| (0..self.rows.len()).find(|&index| self.entry(index).check == Check::On))?
+    }
+
+    /// The first selectable row whose title starts with `typed` (`row_keys::typed_row`).
+    fn starting(&self, typed: &str) -> Option<usize> {
+        let typed = typed.trim_start();
+        let titles: Vec<Option<&str>> = (0..self.rows.len())
+            .map(|index| {
+                let selectable = self.rows[index].place.selectable;
+                selectable.then(|| self.entry(index).title.as_str())
+            })
+            .collect();
+        (!typed.is_empty()).then(|| typed_row(&titles, typed))?
+    }
+
+    /// Lights row `index` from the keys and shows it.
     fn light(&mut self, index: usize) {
         self.lit = Some(index);
+        self.reveal(index);
+    }
+
+    /// Scrolls just far enough to show row `index` (`nr_menu_revealed`).
+    fn reveal(&mut self, index: usize) {
         let frame = self.rows[index].place.frame;
         let top = f64::from(frame.origin.y);
         self.offset = nr_menu_revealed(
@@ -340,6 +364,8 @@ pub struct Menus {
     /// Where the pointer was as the menu opened, until the button is pressed again or let go:
     /// the release of the press that opened it picks nothing (`opens_with`).
     opened_at: Option<Point<Pixels>>,
+    /// The letters typed lately, which light the first row they start.
+    typed: Typed,
 }
 
 /// How far the pointer goes between a press that opens a menu and its release before the
@@ -368,6 +394,7 @@ impl Menus {
             run: None,
             again: None,
             opened_at: None,
+            typed: Typed::default(),
         }
     }
 
@@ -437,6 +464,7 @@ impl Menus {
             size: size(px(0.0), px(0.0)),
         };
         self.open(menu, anchor, gap, below, None, window);
+        self.typed = Typed::default();
         self.previous_focus = window.focused(cx);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -473,6 +501,10 @@ impl Menus {
             pointed: false,
             over_end: false,
         });
+        let opened = self.panels.last_mut().expect("a menu just opened");
+        if let Some(row) = opened.ticked() {
+            opened.reveal(row);
+        }
     }
 
     /// Closes every menu with a fade and shrink, and returns focus to where it was.
@@ -780,9 +812,23 @@ impl Menus {
                 let deepest = self.panels.pop().expect("a menu is open");
                 self.dismiss(deepest);
             }
-            NrMenuIntent::Nothing => {}
+            NrMenuIntent::Nothing => self.find(press),
         }
         cx.notify();
+    }
+
+    /// Lights the first row of the deepest menu whose title starts with the letters typed lately.
+    fn find(&mut self, press: NrKeyPress) {
+        let letter = match press.key {
+            NrKey::Space => Some(' '),
+            _ => char::from_u32(press.character).filter(|typed| !typed.is_control()),
+        };
+        let (Some(letter), Some(panel)) = (letter, self.panels.last_mut()) else {
+            return;
+        };
+        if let Some(row) = panel.starting(self.typed.add(letter, Instant::now())) {
+            panel.light(row);
+        }
     }
 
     // For checks.

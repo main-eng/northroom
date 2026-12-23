@@ -706,6 +706,8 @@ struct LentPage {
     /// What its code was coloured with: the palette, and how many blocks had been coloured and
     /// diagrams drawn then (`diagram::made`).
     coloured: (Option<Palette>, u64),
+    /// The faces its words were laid out in (`typeface::epoch`).
+    faces: u64,
 }
 
 // SAFETY: the pointers handed out point only into the strings and vectors this value owns, and
@@ -789,20 +791,23 @@ fn lent_page(layout: crate::page::layout::Layout) -> LentPage {
         media,
         overlay: None,
         coloured: (None, 0),
+        faces: 0,
     }
 }
 
-/// Whether page view `view` is to be laid out again for its code's colours: the theme in effect
-/// colours code otherwise and the page has code, or more blocks have been coloured or diagrams
-/// drawn and one of its waited on its colours or its diagram (`diagram::made`).
-pub fn page_colours_changed(view: usize) -> bool {
+/// Whether page view `view` is to be laid out again for how its words show: they are set in
+/// other faces, the theme in effect colours code otherwise and the page has code, or more blocks
+/// have been coloured or diagrams drawn and one of its waited on its colours or its diagram
+/// (`diagram::made`).
+pub fn page_looks_changed(view: usize) -> bool {
     let palette = Some(Palette::of(&app().theme.relock()));
     let done = crate::diagram::made();
     pages(|pages| {
         pages.get(&view).is_some_and(|held| {
             let codes = &held.layout.codes;
             let (was, seen) = held.coloured;
-            (was != palette && !codes.is_empty())
+            held.faces != crate::text::typeface::epoch()
+                || (was != palette && !codes.is_empty())
                 || (seen != done && codes.iter().any(|code| code.waiting))
         })
     })
@@ -909,6 +914,7 @@ pub fn page_layout(
         writing: None,
     };
     let coloured = (sheet.colours, crate::diagram::made());
+    let faces = crate::text::typeface::epoch();
     let mut show_image = |block: usize, segment: usize| {
         let image = segments[block][segment]
             .image
@@ -938,6 +944,7 @@ pub fn page_layout(
     pages(|pages| {
         let held = pages.entry(view).insert_entry(lent_page(layout)).into_mut();
         held.coloured = coloured;
+        held.faces = faces;
         NrPageLayout {
             marks: held.marks.lent.as_ptr(),
             shown: held.shown.as_ptr(),

@@ -4,16 +4,16 @@
 //! system's points, and everything else is passed on as it is.
 
 use super::{fit, inside, inside_size, now, outside, outside_point};
+use futures::channel::oneshot;
 use gpui::{
     A11yCallbacks, Bounds, Capslock, Corners, Decorations, DispatchEventResult,
     ExternalDragPayload, FileDropEvent, GpuSpecs, Modifiers, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
     PromptLevel, RequestFrameOptions, ResizeEdge, Result, Scene, ScrollDelta, Size,
     SystemWindowTab, TextInputConfiguration, TextInputStateChange, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowDecorations, WindowInsets, WindowVisibility,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
+    WindowInsets, WindowVisibility,
 };
-use futures::channel::oneshot;
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
@@ -156,7 +156,8 @@ impl PlatformWindow for Zoomed {
     }
 
     fn set_client_corner_radii(&self, radii: Corners<Pixels>) {
-        self.0.set_client_corner_radii(radii.map(|radius| *radius * now()));
+        self.0
+            .set_client_corner_radii(radii.map(|radius| *radius * now()));
     }
 
     passed_on! {

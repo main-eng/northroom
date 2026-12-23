@@ -669,10 +669,12 @@ thread_local! {
     static KEPT_SET: RefCell<KeptSet> = RefCell::new(KeptSet::default());
 }
 
-/// What decides how `runs` are set `width` wide (`set`): their words, faces, gaps and tracking.
+/// What decides how `runs` are set `width` wide (`set`): their words, faces, gaps and tracking,
+/// and the fonts in the faces' places.
 /// Their colours do not.
 fn setting(runs: &[Run], width: f32, wraps: bool) -> u64 {
     let mut hasher = DefaultHasher::new();
+    typeface::epoch().hash(&mut hasher);
     (width.to_bits(), wraps, runs.len()).hash(&mut hasher);
     for run in runs {
         let face = run.face;

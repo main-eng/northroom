@@ -3,9 +3,10 @@
 //! drawn at the size asked for.
 
 use crate::platform::Pixels;
+use northroom_core::Relock;
 use resvg::{tiny_skia, usvg};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The largest SVG file drawn; a larger one shows its kind's glyph.
 const SVG_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -108,10 +109,11 @@ pub fn straight_bgra(mut rgba: Vec<u8>) -> Vec<u8> {
     rgba
 }
 
-/// The faces a diagram is drawn in, loaded by the first diagram drawn: the system's, for
+/// The faces a diagram is drawn in, loaded by the first diagram drawn in them
+/// (`typeface::epoch`): the system's, for
 /// letters the app's faces lack, and the app's (`fonts::diagram_faces`), which the families its
 /// words name by their kind are given, so it is drawn in the faces it was measured in.
-static DIAGRAM_FACES: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+static DIAGRAM_FACES: Mutex<Option<(u64, Arc<usvg::fontdb::Database>)>> = Mutex::new(None);
 
 /// Draws a diagram's SVG `text` (`northroom_core::diagram`) as `drawn` says, in the app's faces,
 /// in the window's colour space with straight alpha. Nothing it names is read. `None` if it
@@ -153,19 +155,24 @@ pub fn diagram(text: &str, drawn: Drawn) -> Option<Pixels> {
 }
 
 fn diagram_faces() -> Arc<usvg::fontdb::Database> {
-    DIAGRAM_FACES
-        .get_or_init(|| {
-            // The app's faces first, so its Inter is found before one the system has.
-            let mut faces = usvg::fontdb::Database::new();
-            for face in crate::fonts::diagram_faces() {
-                faces.load_font_data(face);
-            }
-            faces.load_system_fonts();
-            faces.set_sans_serif_family(crate::fonts::family(false));
-            faces.set_monospace_family(crate::fonts::family(true));
-            Arc::new(faces)
-        })
-        .clone()
+    let epoch = northroom_core::text::typeface::epoch();
+    let mut kept = DIAGRAM_FACES.relock();
+    if let Some((of, faces)) = kept.as_ref()
+        && *of == epoch
+    {
+        return faces.clone();
+    }
+    // The app's faces first, so its Inter is found before one the system has.
+    let mut faces = usvg::fontdb::Database::new();
+    for face in crate::fonts::diagram_faces() {
+        faces.load_font_data(face);
+    }
+    faces.load_system_fonts();
+    faces.set_sans_serif_family(crate::fonts::family(false));
+    faces.set_monospace_family(crate::fonts::family(true));
+    let faces = Arc::new(faces);
+    *kept = Some((epoch, faces.clone()));
+    faces
 }
 
 fn system_faces() -> Arc<usvg::fontdb::Database> {

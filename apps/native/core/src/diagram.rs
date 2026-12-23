@@ -85,7 +85,8 @@ pub fn file_picture(path: &std::path::Path) -> Option<Arc<Drawing>> {
     }
 }
 
-/// The colours a diagram is drawn in, as sRGB, from the theme in effect.
+/// How a diagram is drawn: its colours, as sRGB, from the theme in effect, and the faces of its
+/// words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Colours {
     pub look: Look,
@@ -99,6 +100,8 @@ pub struct Colours {
     pub muted: [u8; 3],
     /// What tells its data apart: the app's colours for charts, standing out from the ground.
     pub data: [[u8; 3]; 8],
+    /// The faces its words were measured in (`typeface::epoch`).
+    pub faces: u64,
 }
 
 impl Colours {
@@ -119,6 +122,7 @@ impl Colours {
             data: std::array::from_fn(|index| {
                 crate::sheets::chart::data_colour(index, theme.mode, ground)
             }),
+            faces: crate::text::typeface::epoch(),
         }
     }
 }

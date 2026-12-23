@@ -301,11 +301,10 @@ give them strong shapes and an outline.
 
 `fonts.interface` takes Inter's place for every word, `fonts.code` Geist Mono's for code in
 pages and conversations, and `fonts.heading` is for the names of the session list's groups
-alone. Each is a TrueType or WOFF2 file of at most 32 MB with TrueType outlines (a face of
-PostScript outlines can't be drawn). The heading face of a built-in skin or style switches
-immediately. Your own font files take effect the next time Northroom starts. Settings says when
-a face is waiting or can't be drawn. For a face you didn't make, include a licence that lets
-you pass it on. Put it beside the face as `fonts/OFL.txt`.
+alone. Each is a TrueType, OpenType or WOFF2 file of at most 32 MB, and is used as soon as the
+skin is. Settings says when a face can't be drawn. A font the person chose for themselves in
+Settings ▸ Appearance ▸ Customize comes before the skin's. For a face you didn't make, include a
+licence that lets you pass it on. Put it beside the face as `fonts/OFL.txt`.
 
 ## Sounds
 
@@ -358,5 +357,5 @@ code: no CSS, no scripts.
 Ask an agent in a Northroom session, giving it this page: "Make me a skin called Night Market:
 lantern-lit stalls by night, a wooden sidebar, a paper lantern for needs-you." It writes the
 folder in the skins folder, and the tile shows as it works. Choose the skin again in Settings to
-see new glyphs and marks; new faces show at the next start. An agent can draw scenes, glyphs and
+see new glyphs, marks and faces. An agent can draw scenes, glyphs and
 marks in vectors or use pictures you supply or create.

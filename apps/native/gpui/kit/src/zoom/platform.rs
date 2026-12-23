@@ -2,6 +2,7 @@
 //! (`super::window`). GPUI has no size of its own to set, and takes its platform as a value.
 
 use super::window;
+use futures::channel::oneshot;
 use gpui::{
     Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, AppLifecyclePhase,
     BackgroundExecutor, ClipboardItem, ClipboardReadError, CursorStyle, ForegroundExecutor,
@@ -11,7 +12,6 @@ use gpui::{
     ScreenCaptureSource, SystemNotification, SystemNotificationResponse, Task, ThermalState,
     WindowAppearance, WindowButtonLayout, WindowParams, WindowingRequest,
 };
-use futures::channel::oneshot;
 use smallvec::SmallVec;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

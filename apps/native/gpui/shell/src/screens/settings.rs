@@ -37,8 +37,10 @@ use kit::theme::{self, Face, Token, color};
 use northroom_core::app_ffi::{settings_menu, settings_page, settings_window, theme_file};
 use northroom_core::dialog::layout::Size;
 use northroom_core::settings::appearance::sharing::SHARE_ACTION;
+use northroom_core::settings::appearance::text::FONT_ACTION;
 use northroom_core::settings::page::layout::{PageLayout, Window as Laid};
 use northroom_core::settings::page::{Control, Page};
+use northroom_core::text::typeface;
 use std::rc::Rc;
 
 // MARK: Controls
@@ -107,6 +109,10 @@ struct Built {
 pub struct Settings {
     /// The page as described when its controls were built.
     page: Page,
+    /// The faces its words were measured in (`typeface::epoch`).
+    faces: u64,
+    /// Whether the computer's fonts have been read since Settings opened.
+    fonts_read: bool,
     built: Vec<Built>,
     frame: Bounds<Pixels>,
     /// Where the core laid the page out.
@@ -134,6 +140,8 @@ impl Settings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut settings = Self {
             page: Page::default(),
+            faces: 0,
+            fonts_read: false,
             built: Vec::new(),
             frame: Bounds::default(),
             laid: None,
@@ -150,6 +158,24 @@ impl Settings {
         };
         settings.reload(window, cx);
         settings
+    }
+
+    /// Reads the fonts the computer has now, off the thread that draws, the first time the page
+    /// lists them.
+    fn read_fonts(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.fonts_read || self.page.control(FONT_ACTION).is_none() {
+            return;
+        }
+        self.fonts_read = true;
+        let families = cx.background_spawn(async { kit::fonts::installed::families() });
+        cx.spawn_in(window, async move |settings, cx| {
+            northroom_core::skin::fonts::take_installed(families.await);
+            let _ = settings.update_in(cx, |settings, window, cx| {
+                settings.reload(window, cx);
+                cx.emit(Ask::Changed);
+            });
+        })
+        .detach();
     }
 
     /// Sends input on control `action` to the core and carries out any platform work it returns.
@@ -662,9 +688,11 @@ impl Screen for Settings {
     /// Rebuilds the page if it changed.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = settings_page();
-        if page == self.page && !self.built.is_empty() {
+        let faces = typeface::epoch();
+        if page == self.page && faces == self.faces && !self.built.is_empty() {
             return;
         }
+        self.faces = faces;
         let controls: Vec<Control> = page.controls().cloned().collect();
         self.page = page;
         self.events.clear();
@@ -702,6 +730,7 @@ impl Screen for Settings {
         if first {
             self.focus_themes(window, cx);
         }
+        self.read_fonts(window, cx);
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {

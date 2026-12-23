@@ -4432,6 +4432,7 @@ pub(crate) fn apply_appearance() {
         settings.showing_dark = mode == Mode::Dark;
         let chosen = settings.folder_skin();
         crate::skin::show(chosen.as_ref(), mode, settings.sky());
+        crate::skin::fonts::show(chosen.as_ref(), [&settings.font, &settings.code_font]);
         let mut look = settings.theme_of(mode).appearance();
         look.picture = settings.backdrop(mode);
         derive(&look, mode).map(|theme| theme.over_materials(&settings.materials(mode)))

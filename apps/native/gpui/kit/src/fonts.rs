@@ -14,28 +14,37 @@
 //! The tables come from the core's WOFF2 decoder (`northroom_core::text::woff2`), so every platform
 //! sees the same data; instancing is plain Rust over those tables.
 
+pub mod installed;
+mod outlines;
+
 use northroom_core::Relock;
-use northroom_core::text::typeface::{SLANT, Slot};
+use northroom_core::skin::fonts::{self as named, Source};
+use northroom_core::text::typeface::{self, Proved, Put, SLANT, Slot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+
+/// A face's tables, by tag.
+type Tables = BTreeMap<u32, Vec<u8>>;
 
 /// The non-default weights the screens use. 650 is a plain-text file's title when read as a page
 /// (`page::layout::lay_out_document`).
 pub const WEIGHTS: [f32; 4] = [500.0, 600.0, 650.0, 700.0];
 
 /// Every table of the WOFF2 face `file`, by tag, as the core decodes it.
-fn font_tables(file: &[u8]) -> BTreeMap<u32, Vec<u8>> {
+fn font_tables(file: &[u8]) -> Tables {
     northroom_core::text::woff2::tables(file)
         .into_iter()
         .map(|(tag, data)| (u32::from_be_bytes(tag), data))
         .collect()
 }
 
-/// The families a skin's faces are given (ADR-0027), so they never meet a face the system has.
-pub const SKIN_INTERFACE: &str = "Northroom Skin";
-pub const SKIN_CODE: &str = "Northroom Skin Mono";
-pub const SKIN_HEADING: &str = "Northroom Skin Heading";
+/// The family a skin's or the person's own face is given, with a number, so it never meets one the
+/// system has or another put in place before it.
+const FAMILY: &str = "Northroom Face";
+/// The family of a skin's heading face, with a number or its name.
+const HEADING: &str = "Northroom Heading";
 
 /// GPUI keeps the faces it registers. Give each bundled heading its own family,
 /// bounded by the shipped list, and only build it when a heading first needs it.
@@ -50,7 +59,7 @@ static HEADINGS: LazyLock<BTreeMap<&str, HeadingFace>> = LazyLock::new(|| {
             (
                 source,
                 HeadingFace {
-                    family: format!("{SKIN_HEADING} {source}"),
+                    family: format!("{HEADING} {source}"),
                     registered: OnceLock::new(),
                 },
             )
@@ -58,100 +67,271 @@ static HEADINGS: LazyLock<BTreeMap<&str, HeadingFace>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The family of each heading face a skin of the person's own has shown, by its file; none for one
+/// that could not be drawn.
+static PERSONAL: Mutex<BTreeMap<PathBuf, Option<&'static str>>> = Mutex::new(BTreeMap::new());
+
 /// The session list sets these words at paint time. A skin switch can change
 /// their face immediately without invalidating the core's document layouts.
 pub fn heading_family(cx: &gpui::App) -> Option<&'static str> {
-    use northroom_core::skin::fonts::{Heading, shown_heading};
-    match shown_heading()? {
-        Heading::Personal => Some(SKIN_HEADING),
-        Heading::Bundled { source, bytes } => {
+    let register = |fonts| cx.text_system().add_fonts(fonts).is_ok();
+    match named::shown_heading()? {
+        named::Heading::Personal(path) => personal_heading(path, register),
+        named::Heading::Bundled { source, bytes } => {
             let face = HEADINGS.get(source)?;
-            let used = face.registered.get_or_init(|| {
-                register_heading(bytes, &face.family, |fonts| {
-                    cx.text_system().add_fonts(fonts).is_ok()
-                })
-            });
+            let used = face
+                .registered
+                .get_or_init(|| register_heading(bytes, &face.family, register));
             used.then_some(face.family.as_str())
         }
     }
 }
 
-/// The family of each slot's skin face, once it is in use.
-static SKIN_FAMILIES: Mutex<[Option<&'static str>; 2]> = Mutex::new([None, None]);
+/// The family of the heading face at `path`, registered the first time it is drawn.
+fn personal_heading(
+    path: PathBuf,
+    register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+) -> Option<&'static str> {
+    let mut personal = PERSONAL.relock();
+    if let Some(family) = personal.get(&path) {
+        return *family;
+    }
+    let family = format!("{HEADING} {}", personal.len());
+    let used = named::read(&path).is_some_and(|bytes| register_heading(&bytes, &family, register));
+    let family: Option<&'static str> = used.then(|| &*family.leak());
+    personal.insert(path.clone(), family);
+    if family.is_none() {
+        eprintln!(
+            "the skin's heading face {} could not be drawn",
+            path.display()
+        );
+        named::refused(Source::Skin(path));
+    }
+    family
+}
 
 /// The shipped faces' files as GPUI was given them (`faces`), for the faces a diagram is drawn in.
 static SHIPPED: Mutex<Option<(&'static [u8], &'static [u8])>> = Mutex::new(None);
-/// The skin's faces as GPUI was given them, once they are in use, for the same.
-static SKIN_DRAWN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Faces read, built, registered with GPUI and proved by the core, for a slot. One is made for
+/// each a person puts in place while the app runs, since GPUI keeps what it is given.
+struct Loaded {
+    family: &'static str,
+    faces: Vec<(f64, Proved)>,
+    /// The upright ones as GPUI was given them, at the weights a diagram's words take.
+    drawn: Vec<Vec<u8>>,
+    /// The regular one's stem (`Outlines::stem`).
+    stem: Option<f64>,
+}
+
+type Kept = Vec<(Slot, Source, Arc<Loaded>)>;
+static LOADED: Mutex<Kept> = Mutex::new(Vec::new());
+/// Each slot's faces in place of the shipped ones.
+static IN_USE: Mutex<[Option<Arc<Loaded>>; 2]> = Mutex::new([None, None]);
+
+/// The weights a diagram's words take.
+const DIAGRAM_WEIGHTS: [f32; 3] = [400.0, 600.0, 700.0];
 
 /// The faces a diagram's SVG is drawn in (`svg_picture::diagram`), as OpenType: Inter at the
-/// weights a diagram's words take, Geist Mono, and a skin's faces when they are in use, with the
-/// families its words name by their kind given to them (`family`).
+/// weights a diagram's words take, Geist Mono, and the faces in their places when there are any,
+/// with the families its words name by their kind given to them (`family`).
 pub fn diagram_faces() -> Vec<Vec<u8>> {
     let mut faces = Vec::new();
     if let Some((inter, mono)) = *SHIPPED.relock() {
         let tables = font_tables(inter);
         faces.extend(
-            [400.0, 600.0, 700.0]
+            DIAGRAM_WEIGHTS
                 .map(|weight| instance(&tables, weight, "Inter", &format!("W{weight}"), 0.0)),
         );
         faces.push(write(&font_tables(mono)));
     }
-    faces.extend(SKIN_DRAWN.relock().iter().cloned());
+    for loaded in IN_USE.relock().iter().flatten() {
+        faces.extend(loaded.drawn.iter().cloned());
+    }
     faces
 }
 
-/// The family words are drawn in: a skin's face in place of Inter or Geist Mono, when one is in
-/// use (`skin_at_start`).
+/// The family words are drawn in: another's in place of Inter or Geist Mono, when one is
+/// (`settle`).
 pub fn family(mono: bool) -> &'static str {
     let slot = if mono { Slot::Code } else { Slot::Interface };
-    SKIN_FAMILIES.relock()[slot as usize].unwrap_or(if mono { "Geist Mono" } else { "Inter" })
+    let shipped = if mono { "Geist Mono" } else { "Inter" };
+    IN_USE.relock()[slot as usize]
+        .as_ref()
+        .map_or(shipped, |loaded| loaded.family)
 }
 
-/// Puts in place the faces the skin in use names, as the app starts and before anything is laid
-/// out (`skin::fonts`). Each is built as the shipped faces are, in a family of its own,
-/// `register`ed with GPUI, and then handed to the core, which sets text in it only once it has
-/// set its proof (`typeface::use_skin_face`). A face that cannot be built, registered or set is
-/// left out and the app's own drawn.
-pub fn skin_at_start(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) {
-    let named = northroom_core::skin::fonts::at_start();
-    for (slot, face) in [(Slot::Interface, named.interface), (Slot::Code, named.code)] {
-        let Some(face) = face else {
-            continue;
-        };
-        let bytes = face.bytes;
-        let (family, weights) = slot_family(slot);
-        let Ok(Some((open_type, faces))) =
-            std::panic::catch_unwind(move || skin_faces(&bytes, family, &weights))
-        else {
-            eprintln!("the skin's face {} could not be drawn", face.path.display());
-            northroom_core::skin::fonts::refused(face.path);
-            continue;
-        };
-        let path = face.path;
-        let drawn: Vec<Vec<u8>> = faces.iter().map(|face| face.to_vec()).collect();
-        let used = register(faces)
-            && northroom_core::text::typeface::use_skin_face(slot, open_type, path.clone());
-        if !used {
-            northroom_core::skin::fonts::refused(path);
-        } else {
-            SKIN_FAMILIES.relock()[slot as usize] = Some(family);
-            SKIN_DRAWN.relock().extend(drawn);
+/// The family the person chose for code (`appearance.codeFont`), which the terminal is set in too.
+/// A skin's face for code leaves the terminal its own.
+pub fn own_code_family() -> Option<&'static str> {
+    let own = matches!(typeface::in_place(Slot::Code), Some(Source::Installed(_)));
+    own.then(|| family(true))
+}
+
+/// Puts in place the faces that are wanted now (`skin::fonts::wanted`), before anything is laid
+/// out again. Each is built as the shipped faces are, in a family of its own, `register`ed with
+/// GPUI, and then handed to the core, which sets words in it only once it has set its proof
+/// (`typeface::prove`). A face that fails any of it is refused and the next wanted, or the app's
+/// own, takes its place. Whether any slot has another face than before.
+pub fn settle(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) -> bool {
+    let mut changed = false;
+    for slot in [Slot::Interface, Slot::Code] {
+        while named::wanted(slot) != typeface::in_place(slot) {
+            let loaded = match named::wanted(slot) {
+                None => None,
+                Some(source) => match loaded(slot, &source, &mut register) {
+                    Some(faces) => Some((source, faces)),
+                    None => {
+                        eprintln!("the face {source:?} could not be drawn");
+                        named::refused(source);
+                        continue;
+                    }
+                },
+            };
+            let faces = loaded.as_ref().map(|(_, loaded)| loaded.clone());
+            IN_USE.relock()[slot as usize] = faces;
+            typeface::put(
+                slot,
+                loaded.map(|(source, loaded)| Put {
+                    source,
+                    faces: loaded.faces.clone(),
+                    stem: loaded.stem,
+                }),
+            );
+            changed = true;
         }
     }
-    if let Some(face) = named.heading {
-        heading_at_start(face, register);
+    changed
+}
+
+/// The faces of `source` for `slot`: as they were when last in place, else read and built now.
+fn loaded(
+    slot: Slot,
+    source: &Source,
+    register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+) -> Option<Arc<Loaded>> {
+    let known = |kept: &Kept| {
+        let found = kept
+            .iter()
+            .find(|(of, from, _)| (*of, from) == (slot, source));
+        found.map(|(_, _, loaded)| loaded.clone())
+    };
+    let count = {
+        let kept = LOADED.relock();
+        if let Some(loaded) = known(&kept) {
+            return Some(loaded);
+        }
+        kept.len()
+    };
+    let family = &*format!("{FAMILY} {count}").leak();
+    let made = Arc::new(load(slot, source, family, register)?);
+    LOADED.relock().push((slot, source.clone(), made.clone()));
+    Some(made)
+}
+
+fn load(
+    slot: Slot,
+    source: &Source,
+    family: &'static str,
+    mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
+) -> Option<Loaded> {
+    // A broken file may stop what reads it.
+    let built = std::panic::catch_unwind(|| {
+        let files = match source {
+            Source::Skin(path) => Files::of(path, weights(slot)),
+            Source::Installed(name) => installed::faces(name, weights(slot)),
+        }?;
+        let faces = files.faces(family)?;
+        Some((files, faces))
+    });
+    let (files, faces) = built.ok().flatten()?;
+    let proved = files
+        .files
+        .into_iter()
+        .map(|(file, _)| typeface::prove(slot, file))
+        .collect::<Option<Vec<Proved>>>()?;
+    let drawn = faces
+        .iter()
+        .filter(|face| DIAGRAM_WEIGHTS.contains(&face.weight))
+        .map(|face| face.upright.clone())
+        .collect();
+    let stem = faces.first()?.stem;
+    let faces = faces
+        .into_iter()
+        .flat_map(|face| [face.upright, face.italic]);
+    register(faces.map(Cow::Owned).collect()).then(|| Loaded {
+        family,
+        faces: files
+            .at
+            .iter()
+            .map(|&(weight, file)| (f64::from(weight), proved[file]))
+            .collect(),
+        drawn,
+        stem,
+    })
+}
+
+/// The weights a face in `slot` is built at: those the screens use, and for code its own and the
+/// terminal's bold.
+fn weights(slot: Slot) -> &'static [f32] {
+    match slot {
+        Slot::Interface => &[400.0, 500.0, 600.0, 650.0, 700.0],
+        Slot::Code => &[400.0, 700.0],
     }
 }
 
-/// The family a skin's face in `slot` is given, and the weights it is built at.
-fn slot_family(slot: Slot) -> (&'static str, Vec<f32>) {
-    match slot {
-        Slot::Interface => (
-            SKIN_INTERFACE,
-            std::iter::once(400.0).chain(WEIGHTS).collect(),
-        ),
-        Slot::Code => (SKIN_CODE, vec![400.0]),
+/// The font files words are set in: each as OpenType with its tables, and which of them each
+/// weight takes. A face that varies in weight, or has only one, takes them all.
+struct Files {
+    files: Vec<(Vec<u8>, Tables)>,
+    at: Vec<(f32, usize)>,
+}
+
+/// The faces GPUI is given for a weight.
+struct Built {
+    weight: f32,
+    upright: Vec<u8>,
+    italic: Vec<u8>,
+    /// `Outlines::stem`.
+    stem: Option<f64>,
+}
+
+impl Files {
+    /// The one file at `path`, OpenType or WOFF2, at every weight.
+    fn of(path: &Path, weights: &[f32]) -> Option<Self> {
+        let tables = any_tables(&named::read(path)?, 0)?;
+        Some(Self {
+            files: vec![(write(&tables), tables)],
+            at: weights.iter().map(|&weight| (weight, 0)).collect(),
+        })
+    }
+
+    /// The faces GPUI is given in `family`: an upright one of each weight and a slanted italic.
+    /// The weights are built at the same time, each a tenth of a second for the largest fonts.
+    fn faces(&self, family: &str) -> Option<Vec<Built>> {
+        std::thread::scope(|scope| {
+            let making: Vec<_> = self
+                .at
+                .iter()
+                .map(|&(weight, file)| {
+                    let (file, tables) = &self.files[file];
+                    scope.spawn(move || {
+                        let outlines = outlines::Outlines::read(file, tables, weight)?;
+                        let style = format!("W{weight} Italic");
+                        Some(Built {
+                            weight,
+                            upright: outlines.face(family, &format!("W{weight}"), 0.0),
+                            italic: outlines.face(family, &style, SLANT as f32),
+                            stem: outlines.stem,
+                        })
+                    })
+                })
+                .collect();
+            making
+                .into_iter()
+                .map(|made| made.join().ok().flatten())
+                .collect()
+        })
     }
 }
 
@@ -162,9 +342,9 @@ fn register_heading(
     mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) -> bool {
     let built = std::panic::catch_unwind(|| {
-        let mut tables = true_type_tables(bytes)?;
-        tables.entry(tag(b"gvar")).or_insert_with(no_variations);
-        Some(instance(&tables, 400.0, family, "W400", 0.0))
+        let tables = any_tables(bytes, 0)?;
+        let outlines = outlines::Outlines::read(&write(&tables), &tables, 400.0)?;
+        Some(outlines.face(family, "W400", 0.0))
     });
     match built {
         Ok(Some(face)) => register(vec![Cow::Owned(face)]),
@@ -172,79 +352,28 @@ fn register_heading(
     }
 }
 
-fn heading_at_start(
-    face: northroom_core::skin::fonts::Named,
-    register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
-) {
-    if register_heading(&face.bytes, SKIN_HEADING, register) {
-        northroom_core::skin::fonts::heading_in_use(face.path);
-    } else {
-        eprintln!(
-            "the skin's heading face {} could not be drawn",
-            face.path.display()
-        );
-        northroom_core::skin::fonts::refused(face.path);
-    }
-}
-
-/// Only TrueType outlines can be instanced. Leave PostScript outlines (CFF) out.
-fn true_type_tables(file: &[u8]) -> Option<BTreeMap<u32, Vec<u8>>> {
-    let tables = any_tables(file)?;
-    tables.contains_key(&tag(b"glyf")).then_some(tables)
-}
-
-/// The faces GPUI is given for a skin's face `file` (OpenType with TrueType outlines, or WOFF2) in
-/// `family` at `weights`, and the OpenType file the core sets text from. A variable face is instanced at each
-/// weight the screens use, as Inter is; a static one is given at its one weight. Every weight
-/// gets a slanted italic. `None` for a file without a table directory; one without TrueType
-/// outlines panics, which the caller catches.
-fn skin_faces(file: &[u8], family: &str, weights: &[f32]) -> Option<SkinFaces> {
-    let mut tables = true_type_tables(file)?;
-    let open_type = northroom_core::text::woff2::open_type(
-        &tables
-            .iter()
-            .map(|(name, data)| (name.to_be_bytes(), data.clone()))
-            .collect(),
-    );
-    // A static face varies nothing: an empty variation table lets it be instanced as it is.
-    tables.entry(tag(b"gvar")).or_insert_with(no_variations);
-    let slant = SLANT as f32;
-    let faces = weights
-        .iter()
-        .copied()
-        .flat_map(|weight| {
-            [
-                instance(&tables, weight, family, &format!("W{weight}"), 0.0),
-                instance(&tables, weight, family, &format!("W{weight} Italic"), slant),
-            ]
-        })
-        .map(Cow::Owned)
-        .collect();
-    Some((open_type, faces))
-}
-
-/// The OpenType file the core sets text from, and the faces GPUI is given (`skin_faces`).
-type SkinFaces = (Vec<u8>, Vec<Cow<'static, [u8]>>);
-
-/// A `gvar` table that varies no glyph.
-fn no_variations() -> Vec<u8> {
-    let mut gvar = vec![0u8; 20];
-    gvar[1] = 1;
-    gvar[16..20].copy_from_slice(&20u32.to_be_bytes());
-    gvar
-}
-
-/// The tables of a face `file`: WOFF2's through the core's decoder, else from OpenType's table
-/// directory. `None` for a directory that points outside the file.
-fn any_tables(file: &[u8]) -> Option<BTreeMap<u32, Vec<u8>>> {
+/// The tables of face `index` of the font `file`: WOFF2's through the core's decoder, else from
+/// OpenType's table directory, that of the face's own in a collection. `None` for a directory
+/// that points outside the file.
+fn any_tables(file: &[u8], index: u32) -> Option<Tables> {
     if file.starts_with(b"wOF2") {
         return Some(font_tables(file));
     }
-    let word = |at: usize| Some(u32::from_be_bytes(file.get(at..at + 4)?.try_into().ok()?));
-    let count = usize::from(u16::from_be_bytes(file.get(4..6)?.try_into().ok()?));
+    let word = |at: usize| {
+        let bytes = file.get(at..at.checked_add(4)?)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?))
+    };
+    let start = if file.starts_with(b"ttcf") {
+        word(12 + index as usize * 4)? as usize
+    } else {
+        0
+    };
+    let count = usize::from(u16::from_be_bytes(
+        file.get(start + 4..start + 6)?.try_into().ok()?,
+    ));
     (0..count)
         .map(|index| {
-            let record = 12 + index * 16;
+            let record = start + 12 + index * 16;
             let (name, at, length) = (word(record)?, word(record + 8)?, word(record + 12)?);
             let (at, length) = (at as usize, length as usize);
             Some((name, file.get(at..at.checked_add(length)?)?.to_vec()))
@@ -323,7 +452,7 @@ fn tag(name: &[u8; 4]) -> u32 {
 
 /// `weight` normalized to the weight axis (-1 to 1) through the `avar` map; 0 for a face with no
 /// axes.
-fn normalized(tables: &BTreeMap<u32, Vec<u8>>, weight: f32) -> f32 {
+fn normalized(tables: &Tables, weight: f32) -> f32 {
     let Some(fvar) = tables.get(&tag(b"fvar")) else {
         return 0.0;
     };
@@ -674,13 +803,7 @@ struct Glyph {
 
 /// Glyph `glyph` of `glyf` instanced at `at` and sheared by `slant` (x moved by that fraction of
 /// y), with its advance and left side bearing.
-fn instance_glyph(
-    tables: &BTreeMap<u32, Vec<u8>>,
-    glyph: usize,
-    at: f32,
-    metric: (u16, i16),
-    slant: f32,
-) -> Glyph {
+fn instance_glyph(tables: &Tables, glyph: usize, at: f32, metric: (u16, i16), slant: f32) -> Glyph {
     let (glyf, loca, head) = (
         &tables[&tag(b"glyf")],
         &tables[&tag(b"loca")],
@@ -1009,7 +1132,7 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 /// An OpenType file holding `tables`.
-fn write(tables: &BTreeMap<u32, Vec<u8>>) -> Vec<u8> {
+fn write(tables: &Tables) -> Vec<u8> {
     let count = tables.len() as u16;
     let selector = 15 - count.leading_zeros() as u16;
     let range = (1u16 << selector) * 16;
@@ -1043,13 +1166,7 @@ fn write(tables: &BTreeMap<u32, Vec<u8>>) -> Vec<u8> {
 
 /// A static instance of a variable font at `weight`, sheared by `slant`. A nonzero `slant` marks
 /// the face italic.
-pub fn instance(
-    tables: &BTreeMap<u32, Vec<u8>>,
-    weight: f32,
-    family: &str,
-    style: &str,
-    slant: f32,
-) -> Vec<u8> {
+pub fn instance(tables: &Tables, weight: f32, family: &str, style: &str, slant: f32) -> Vec<u8> {
     let at = normalized(tables, weight);
     let glyph_count = usize::from(u16_at(&tables[&tag(b"maxp")], 4));
     let hhea = &tables[&tag(b"hhea")];
@@ -1067,7 +1184,7 @@ pub fn instance(
     let glyphs: Vec<Glyph> = (0..glyph_count)
         .map(|glyph| instance_glyph(tables, glyph, at, metric(glyph), slant))
         .collect();
-    let mut out: BTreeMap<u32, Vec<u8>> = tables
+    let out: Tables = tables
         .iter()
         .filter(|(name, _)| {
             ![
@@ -1078,10 +1195,27 @@ pub fn instance(
         })
         .map(|(name, data)| (*name, data.clone()))
         .collect();
+    let mut out = assembled(out, &glyphs, weight, family, style, slant);
+    if let (Some(gpos), Some(gdef)) = (tables.get(&tag(b"GPOS")), tables.get(&tag(b"GDEF"))) {
+        out.insert(tag(b"GPOS"), varied_kerning(gpos, gdef, at));
+    }
+    write(&out)
+}
+
+/// The tables `out` with `glyphs` for outlines and advances, named `family` and `style`, of
+/// `weight` and sheared by `slant`.
+fn assembled(
+    mut out: Tables,
+    glyphs: &[Glyph],
+    weight: f32,
+    family: &str,
+    style: &str,
+    slant: f32,
+) -> Tables {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     let mut hmtx = Vec::new();
-    for glyph in &glyphs {
+    for glyph in glyphs {
         loca.extend((glyf.len() as u32).to_be_bytes());
         glyf.extend(&glyph.bytes);
         hmtx.extend(glyph.advance.to_be_bytes());
@@ -1098,7 +1232,7 @@ pub fn instance(
     out.insert(tag(b"head"), head);
     let mut hhea = out[&tag(b"hhea")].clone();
     hhea[10..12].copy_from_slice(&widest.to_be_bytes());
-    hhea[34..36].copy_from_slice(&(glyph_count as u16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&(glyphs.len() as u16).to_be_bytes());
     out.insert(tag(b"hhea"), hhea);
     if let Some(mut os2) = out.get(&tag(b"OS/2")).cloned() {
         os2[4..6].copy_from_slice(&(weight as u16).to_be_bytes());
@@ -1122,10 +1256,7 @@ pub fn instance(
         out.insert(tag(b"post"), post);
     }
     out.insert(tag(b"name"), names(family, style));
-    if let (Some(gpos), Some(gdef)) = (tables.get(&tag(b"GPOS")), tables.get(&tag(b"GDEF"))) {
-        out.insert(tag(b"GPOS"), varied_kerning(gpos, gdef, at));
-    }
-    write(&out)
+    out
 }
 
 /// `GPOS` with each pair's x advance (`PairPos`, direct or via an extension) varied at `at`
@@ -1334,43 +1465,133 @@ impl DeltaRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use skrifa::MetadataProvider;
+    #[cfg(target_os = "macos")]
+    use skrifa::instance::{LocationRef, Size};
 
     static INTER: &[u8] = include_bytes!("../../../core/assets/fonts/Inter-latin.woff2");
     static GEIST_MONO: &[u8] = include_bytes!("../../../core/assets/fonts/GeistMono-latin.woff2");
 
-    /// The shipped faces decode into complete tables (`loca`'s last offset stays within
-    /// `glyf`), and every weight builds from them.
+    /// The faces of the font in `bytes` at `weights`, as a skin's file is read.
+    fn built(bytes: &[u8], weights: &[f32]) -> Option<Vec<Built>> {
+        let folder =
+            std::env::temp_dir().join(format!("nr-face-{}-{}", std::process::id(), bytes.len()));
+        std::fs::write(&folder, bytes).expect("a file");
+        let files = Files::of(&folder, weights);
+        std::fs::remove_file(&folder).expect("its file goes");
+        files?.faces("A Family")
+    }
+
+    /// Another face's outlines at a weight are those the shipped faces are drawn with.
     #[test]
-    fn a_skin_face_of_truetype_outlines_is_built_at_every_weight_and_one_of_cff_is_not() {
-        let inter =
-            northroom_core::text::woff2::open_type(&northroom_core::text::woff2::tables(INTER));
-        let (family, weights) = slot_family(Slot::Interface);
-        let (open_type, faces) =
-            skin_faces(&inter, family, &weights).expect("Inter as a skin's face");
-        assert_eq!(open_type, inter);
-        assert_eq!(
-            faces.len(),
-            2 * (1 + WEIGHTS.len()),
-            "a roman and an italic of each weight"
-        );
-        let (family, weights) = slot_family(Slot::Code);
-        let (_, code) = skin_faces(GEIST_MONO, family, &weights).expect("Geist Mono, from WOFF2");
-        assert_eq!(code.len(), 2);
-        // Session headings need only one upright face.
-        assert!(register_heading(&inter, SKIN_HEADING, |faces| faces.len() == 1));
-        assert!(!register_heading(&[], SKIN_HEADING, |_| true));
-        // A face without TrueType outlines, and files that are no face.
-        let mut tables = any_tables(&inter).expect("tables");
+    fn a_face_that_varies_is_built_at_every_weight_as_the_shipped_ones_are() {
+        let tables = font_tables(INTER);
+        let faces = built(INTER, weights(Slot::Interface)).expect("Inter, from WOFF2");
+        assert_eq!(faces.len(), 1 + WEIGHTS.len());
+        for face in &faces {
+            let weight = &face.weight;
+            for (made, slant) in [(&face.upright, 0.0), (&face.italic, SLANT as f32)] {
+                let (made, shipped) = (
+                    read(made),
+                    read(&instance(&tables, *weight, "Inter", "", slant)),
+                );
+                assert_eq!(u16_at(&made[&tag(b"OS/2")], 4), *weight as u16);
+                for glyph in 1..200 {
+                    assert!(
+                        advance(&made, glyph).abs_diff(advance(&shipped, glyph)) <= 1,
+                        "{weight} {glyph}"
+                    );
+                }
+                // 'I', whose outline is no composite's.
+                let (one, other) = (glyph_box(&made, 41), glyph_box(&shipped, 41));
+                for (one, other) in [(one.0, other.0), (one.2, other.2), (one.3, other.3)] {
+                    assert!((one - other).abs() <= 1, "{weight}: {one} for {other}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_no_whole_face_is_none() {
+        let inter = write(&font_tables(INTER));
+        assert!(built(&inter, &[400.0]).is_some());
+        assert!(built(b"not a font at all", &[400.0]).is_none());
+        assert!(built(&inter[..inter.len() / 2], &[400.0]).is_none());
+        let mut tables = any_tables(&inter, 0).expect("tables");
         tables.remove(&tag(b"glyf"));
-        let cff = northroom_core::text::woff2::open_type(
-            &tables
-                .iter()
-                .map(|(name, data)| (name.to_be_bytes(), data.clone()))
-                .collect(),
+        assert!(built(&write(&tables), &[400.0]).is_none(), "no outlines");
+        // Session headings need only one upright face.
+        assert!(register_heading(&inter, "Heading", |faces| faces.len() == 1));
+        assert!(!register_heading(&[], "Heading", |_| true));
+    }
+
+    /// Every Mac has these: a collection whose faces are each a weight, and one in PostScript's
+    /// outlines.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_computer_s_fonts_are_built_from_collections_and_from_postscript_outlines() {
+        let menlo = installed::faces("Menlo", weights(Slot::Code)).expect("Menlo");
+        assert_eq!(
+            menlo.at,
+            [(400.0, 0), (700.0, 1)],
+            "bold is a face of its own"
         );
-        assert!(skin_faces(&cff, SKIN_INTERFACE, &[400.0]).is_none());
-        assert!(any_tables(b"not a font at all").is_none());
-        assert!(any_tables(&inter[..inter.len() / 2]).is_none());
+        let faces = menlo.faces("A Family").expect("Menlo is built");
+        let widths: Vec<u16> = faces
+            .iter()
+            .map(|face| advance(&read(&face.upright), 40))
+            .collect();
+        assert_eq!(widths[0], widths[1], "both as wide");
+        assert!(installed::faces("No family has this name", &[400.0]).is_none());
+        // A letter on serifs has a stem as thin as one without, or the glyphs would be drawn heavy.
+        let stem = |family: &str| {
+            let files = installed::faces(family, &[400.0]).expect("the family");
+            let faces = files.faces("A Family").expect("it is built");
+            faces[0].stem.expect("its l's stem")
+        };
+        let (times, helvetica) = (stem("Times New Roman"), stem("Helvetica"));
+        assert!((0.04..0.1).contains(&times), "{times}");
+        assert!((0.05..0.1).contains(&helvetica), "{helvetica}");
+
+        let sf_mono = "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts/SF-Mono-Regular.otf";
+        let Ok(file) = std::fs::read(sf_mono) else {
+            return;
+        };
+        assert!(
+            any_tables(&file, 0)
+                .expect("tables")
+                .contains_key(&tag(b"CFF "))
+        );
+        let made = built(&file, &[400.0]).expect("SF Mono is built");
+        let (upright, italic) = (read(&made[0].upright), read(&made[0].italic));
+        let face = skrifa::FontRef::new(&file).expect("SF Mono");
+        let letter = face.charmap().map('I').expect("an I");
+        let shown = face
+            .glyph_metrics(Size::unscaled(), LocationRef::default())
+            .bounds(letter)
+            .expect("its box");
+        let letter = letter.to_u32() as usize;
+        let made = glyph_box(&upright, letter);
+        assert!((f32::from(made.0) - shown.x_min).abs() <= 1.0);
+        assert!((f32::from(made.3) - shown.y_max).abs() <= 1.0);
+        assert!(glyph_box(&italic, letter).2 > made.2, "it leans");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_computer_s_families_are_those_with_letters_and_say_which_are_fixed() {
+        let families = installed::families();
+        let fixed = |name: &str| {
+            let family = families.iter().find(|family| family.name == name);
+            family.map(|family| family.fixed)
+        };
+        assert_eq!(fixed("Menlo"), Some(true));
+        assert_eq!(fixed("Helvetica"), Some(false));
+        for signs in ["Webdings", "Wingdings", "Apple Color Emoji"] {
+            assert_eq!(fixed(signs), None, "{signs}");
+        }
+        assert!(families.iter().all(|family| !family.name.starts_with('.')));
     }
 
     #[test]
@@ -1411,7 +1632,7 @@ mod tests {
     }
 
     /// The tables of an OpenType file produced by `write`.
-    fn read(file: &[u8]) -> BTreeMap<u32, Vec<u8>> {
+    fn read(file: &[u8]) -> Tables {
         (0..usize::from(u16_at(file, 4)))
             .map(|index| {
                 let entry = 12 + index * 16;
@@ -1425,7 +1646,7 @@ mod tests {
     }
 
     /// Glyph `glyph`'s bounding box: min x, min y, max x, max y.
-    fn glyph_box(tables: &BTreeMap<u32, Vec<u8>>, glyph: usize) -> (i16, i16, i16, i16) {
+    fn glyph_box(tables: &Tables, glyph: usize) -> (i16, i16, i16, i16) {
         let at = u32_at(&tables[&tag(b"loca")], glyph * 4) as usize;
         let glyf = &tables[&tag(b"glyf")];
         (
@@ -1436,7 +1657,7 @@ mod tests {
         )
     }
 
-    fn advance(tables: &BTreeMap<u32, Vec<u8>>, glyph: usize) -> u16 {
+    fn advance(tables: &Tables, glyph: usize) -> u16 {
         u16_at(&tables[&tag(b"hmtx")], glyph * 4)
     }
 }

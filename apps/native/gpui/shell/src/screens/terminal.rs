@@ -65,7 +65,7 @@ pub struct Terminal {
     /// `NR_NO_TERMINAL` disables the terminal, for comparing against a run without one.
     enabled: bool,
     /// The terminal font's cell, and the pixels per point it was measured at.
-    cell: Option<(f32, NrTerminalCell)>,
+    cell: Option<((f32, u64), NrTerminalCell)>,
     /// The view as last sent to the core; `None` before the core shows the session.
     attached: Option<NrTerminalView>,
     /// The core's number for this terminal, used to detach it (`nr_terminal_detach`).
@@ -175,16 +175,17 @@ impl Terminal {
         }
     }
 
-    /// The terminal font's cell at the window's scale, measured once per scale.
+    /// The terminal font's cell at the window's scale, measured once per scale and font.
     fn cell(&mut self, window: &Window) -> NrTerminalCell {
         let scale = window.scale_factor();
+        let of = (scale, northroom_core::text::typeface::epoch());
         if let Some((measured, cell)) = self.cell
-            && measured == scale
+            && measured == of
         {
             return cell;
         }
         let cell = measure_cell(window, scale);
-        self.cell = Some((scale, cell));
+        self.cell = Some((of, cell));
         cell
     }
 
@@ -1294,16 +1295,19 @@ fn measure_cell(window: &Window, scale: f32) -> NrTerminalCell {
 /// The app's packaged monospaced face, for a system with none of the terminal's families.
 const PACKAGED_FAMILY: &str = "Geist Mono";
 
-/// The families the terminal is set in, in preference order: the platform terminal's own, then
-/// the app's packaged monospace. GPUI takes the first that is installed.
-fn terminal_families() -> &'static [String] {
+/// The families the terminal is set in, in preference order: the one the person chose for code
+/// (`kit::fonts::own_code_family`), the platform terminal's own, then the app's packaged
+/// monospace. GPUI takes the first that is installed.
+fn terminal_families() -> Vec<String> {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
-    FAMILIES.get_or_init(|| {
+    let shipped = FAMILIES.get_or_init(|| {
         platform_families()
             .into_iter()
             .chain([PACKAGED_FAMILY.to_owned()])
             .collect()
-    })
+    });
+    let own = kit::fonts::own_code_family().map(str::to_owned);
+    own.into_iter().chain(shipped.iter().cloned()).collect()
 }
 
 /// SF Mono, the Mac terminal's face (`install_faces`), else Menlo.
@@ -1343,11 +1347,11 @@ fn platform_families() -> Vec<String> {
 
 /// The terminal font in one of its four faces.
 fn terminal_font(bold: bool, italic: bool) -> Font {
-    let families = terminal_families();
+    let mut families = terminal_families();
     Font {
-        family: SharedString::from(families[0].clone()),
+        family: SharedString::from(families.remove(0)),
         features: FontFeatures::disable_ligatures(),
-        fallbacks: Some(FontFallbacks(Arc::new(families[1..].to_vec()))),
+        fallbacks: Some(FontFallbacks(Arc::new(families))),
         weight: if bold {
             FontWeight::BOLD
         } else {

@@ -782,8 +782,8 @@ impl Skin {
 static SHOWN_MATERIALS: Mutex<Option<HashMap<Surface, PathBuf>>> = Mutex::new(None);
 
 /// Puts `chosen` on in `mode`, or a preset's look for none (`ffi::apply_appearance`): its picture
-/// behind the window, as the `sky` has it for one that follows the day, its materials, its
-/// heading face and its glyphs and marks.
+/// behind the window, as the `sky` has it for one that follows the day, its materials
+/// and its glyphs and marks.
 pub fn show(chosen: Option<&Skin>, mode: Mode, sky: Option<daylight::Light>) {
     let scene = chosen.map(|chosen| chosen.shown_scene(mode, sky));
     show_picture(
@@ -798,7 +798,6 @@ pub fn show(chosen: Option<&Skin>, mode: Mode, sky: Option<daylight::Light>) {
             .filter_map(|surface| Some((surface, chosen?.material(mode, surface)?)))
             .collect(),
     );
-    fonts::show(chosen);
     art::show(chosen, mode);
 }
 

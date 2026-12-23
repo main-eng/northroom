@@ -127,6 +127,7 @@ fn document(colours: &Colours) -> String {
         ink,
         muted,
         data,
+        faces: _,
     } = *colours;
     let appearance = match look {
         crate::highlight::Look::Dark => "dark",

@@ -1,66 +1,51 @@
-//! A skin's faces (ADR-0027): the files its `skin.json` names for the interface, for code and for
-//! headings (`"fonts": { "interface": "fonts/X.ttf", "code": "fonts/Y.otf", "heading": … }`), in
-//! its own folder. Personal files are loaded at startup, before any layout uses them.
-//! The shell proves each face can be drawn and the core that it can be set. The platform
-//! alone measures the session headings as it paints them, so the app can switch between
-//! its own limited set of heading faces with the rest of the skin.
+//! The faces the app's words are set in (ADR-0027): in each slot (`typeface::Slot`) the person's
+//! own choice of a font on their computer (`settings::appearance::text`), else the file the
+//! skin's `skin.json` names in its own folder (`"fonts": { "interface": "fonts/X.ttf",
+//! "code": "fonts/Y.otf", "heading": … }`), else the app's own.
+//!
+//! This says which face is wanted (`wanted`). The shell reads it, proves it can be drawn and the
+//! core that it can be set, and puts it in place (`kit::fonts::settle`); one that fails either
+//! is `refused` and the next wanted takes its place. Every layout is then made again
+//! (`typeface::epoch`). The platform alone measures the session headings as it paints them, so
+//! it loads a heading's face as it first draws one.
 
 use super::{FaceRole, Skin};
+use crate::text::typeface::Slot;
 use crate::Relock;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// A face file larger than this is left out: a whole family is a few megabytes.
-const MOST_BYTES: u64 = 32 * 1024 * 1024;
+/// A face larger than this is left out: a whole family is a few megabytes.
+pub const MOST_BYTES: u64 = 32 * 1024 * 1024;
 
-/// A face a skin names, read.
-pub struct Named {
-    pub path: PathBuf,
-    pub bytes: Vec<u8>,
+/// Where a face comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A file in a skin's folder.
+    Skin(PathBuf),
+    /// A family of the person's computer, by its name.
+    Installed(String),
 }
 
-/// The faces the skin in use names, read from its folder.
-#[derive(Default)]
-pub struct AtStart {
-    pub interface: Option<Named>,
-    pub code: Option<Named>,
-    /// For headings alone, set by the platform (`kit::fonts::heading_family`).
-    pub heading: Option<Named>,
+/// A family of the person's computer that the app's words can be set in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Installed {
+    pub name: String,
+    /// Every letter is as wide as every other, as code is set.
+    pub fixed: bool,
 }
 
-/// The faces of the skin the settings file has on, read as the app starts.
-pub fn at_start() -> AtStart {
-    let file = crate::paths::get().settings_file;
-    let settings = crate::settings::appearance::Settings::open(&file);
-    let Some(skin) = settings.folder_skin() else {
-        return AtStart::default();
-    };
-    let read = |path: Option<PathBuf>| {
-        let path = path?;
-        let bytes = super::file_at_most(&path, MOST_BYTES)?;
-        Some(Named { path, bytes })
-    };
-    AtStart {
-        interface: read(skin.face(FaceRole::Interface)),
-        code: read(skin.face(FaceRole::Code)),
-        heading: if super::shipped::heading(&skin).is_some() {
-            None
-        } else {
-            read(skin.face(FaceRole::Heading))
-        },
-    }
-}
+/// The faces wanted in each slot, the first first.
+static WANTED: Mutex<[Vec<Source>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+/// Faces that could not be drawn or set.
+static REFUSED: Mutex<Vec<Source>> = Mutex::new(Vec::new());
+/// The families of the computer, once the shell has read them, by name.
+static INSTALLED: Mutex<Option<Vec<Installed>>> = Mutex::new(None);
 
-/// Faces a skin named that could not be drawn or set as the app started.
-static REFUSED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-/// The file the heading face in use came from, which the platform sets alone.
-static HEADING: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-/// The platform can draw a personal face loaded at startup or one of the
-/// app's own. No other file is read or registered when changing skins.
-#[derive(Clone, Copy)]
+/// The platform can draw a face of the person's skin or one of the app's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heading {
-    Personal,
+    Personal(PathBuf),
     Bundled {
         source: &'static str,
         bytes: &'static [u8],
@@ -71,69 +56,98 @@ static SHOWN: Mutex<Option<Heading>> = Mutex::new(None);
 
 fn heading(skin: &Skin) -> Option<Heading> {
     super::shipped::heading(skin).or_else(|| {
-        let path = skin.face(FaceRole::Heading)?;
-        (HEADING.relock().as_ref() == Some(&path)).then_some(Heading::Personal)
+        skin.face(FaceRole::Heading)
+            .filter(|path| !is_refused(&Source::Skin(path.clone())))
+            .map(Heading::Personal)
     })
 }
 
-pub(super) fn show(skin: Option<&Skin>) {
+/// Says which faces are wanted from now on: the person's `own` families for the interface and for
+/// code, empty for none, over those `skin` names.
+pub fn show(skin: Option<&Skin>, own: [&str; 2]) {
+    let named = [FaceRole::Interface, FaceRole::Code]
+        .map(|role| skin.and_then(|skin| skin.face(role)).map(Source::Skin));
+    let mut wanted = WANTED.relock();
+    for ((slot, own), named) in wanted.iter_mut().zip(own).zip(named) {
+        let own = (!own.is_empty()).then(|| Source::Installed(own.to_owned()));
+        *slot = own.into_iter().chain(named).collect();
+    }
+    drop(wanted);
     *SHOWN.relock() = skin.and_then(heading);
+}
+
+/// The face to set `slot`'s words in, the app's own for `None`.
+pub fn wanted(slot: Slot) -> Option<Source> {
+    let wanted = WANTED.relock()[slot as usize].clone();
+    wanted.into_iter().find(|source| !is_refused(source))
 }
 
 /// The heading face to use now. A plain preset clears the previous skin's face.
 pub fn shown_heading() -> Option<Heading> {
-    *SHOWN.relock()
+    SHOWN.relock().clone()
 }
 
-/// Notes that the platform put the heading face from `path` in place as the app started.
-pub fn heading_in_use(path: PathBuf) {
-    *HEADING.relock() = Some(path);
+/// The face file at `path` in a skin's folder.
+pub fn read(path: &Path) -> Option<Vec<u8>> {
+    super::file_at_most(path, MOST_BYTES)
 }
 
-/// Notes that the face at `path` could not be used.
-pub fn refused(path: PathBuf) {
-    REFUSED.relock().push(path);
-}
-
-/// How the faces a skin names stand: in use, waiting for the next start, or refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    InUse,
-    NextStart,
-    Refused,
-}
-
-/// How the faces `skin` names stand.
-pub fn standing(skin: Option<&Skin>) -> Standing {
-    let named = [
-        skin.and_then(|skin| skin.face(FaceRole::Interface)),
-        skin.and_then(|skin| skin.face(FaceRole::Code)),
-        skin.and_then(|skin| skin.face(FaceRole::Heading)),
-    ];
-    let refused = REFUSED.relock();
-    if named.iter().flatten().any(|path| refused.contains(path)) {
-        Standing::Refused
-    } else if in_use(skin) {
-        Standing::InUse
-    } else {
-        Standing::NextStart
+/// Notes that the face from `source` could not be drawn or set, so another takes its place.
+pub fn refused(source: Source) {
+    let heading = matches!((&source, &*SHOWN.relock()),
+        (Source::Skin(path), Some(Heading::Personal(shown))) if path == shown);
+    if heading {
+        *SHOWN.relock() = None;
+    }
+    let mut refused = REFUSED.relock();
+    if !refused.contains(&source) {
+        refused.push(source);
     }
 }
 
-/// Whether all requested faces can be used without restarting.
-pub fn in_use(skin: Option<&Skin>) -> bool {
-    use crate::text::typeface::{skin_face_source, Slot};
-    let wanted = |role: FaceRole| skin.and_then(|skin| skin.face(role));
-    wanted(FaceRole::Interface) == skin_face_source(Slot::Interface)
-        && wanted(FaceRole::Code) == skin_face_source(Slot::Code)
-        && (wanted(FaceRole::Heading).is_none() || skin.and_then(heading).is_some())
+pub fn is_refused(source: &Source) -> bool {
+    REFUSED.relock().contains(source)
 }
+
+/// Whether a face `skin` names could not be used.
+pub fn any_refused(skin: Option<&Skin>) -> bool {
+    [FaceRole::Interface, FaceRole::Code, FaceRole::Heading]
+        .into_iter()
+        .filter_map(|role| skin?.face(role))
+        .any(|path| is_refused(&Source::Skin(path)))
+}
+
+/// Takes the families the computer has now. One that could not be used may have come back.
+pub fn take_installed(mut families: Vec<Installed>) {
+    families.sort_by_cached_key(|family| (family.name.to_lowercase(), family.name.clone()));
+    families.dedup_by(|again, family| again.name == family.name);
+    REFUSED
+        .relock()
+        .retain(|source| !matches!(source, Source::Installed(_)));
+    *INSTALLED.relock() = Some(families);
+}
+
+/// The names of the families words can be set in in `slot`: only code is set in one whose
+/// letters are all as wide.
+pub fn installed(slot: Slot) -> Vec<String> {
+    let families = INSTALLED.relock();
+    families
+        .iter()
+        .flatten()
+        .filter(|family| family.fixed || slot == Slot::Interface)
+        .map(|family| family.name.clone())
+        .collect()
+}
+
+/// What is wanted, refused and installed is the whole app's, so the tests that say it run one at
+/// a time.
+#[cfg(test)]
+pub(crate) static ALONE: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::skin::{Described, Fonts};
-    use std::path::Path;
 
     fn skin(folder: &Path, interface: &str) -> Skin {
         Skin {
@@ -168,13 +182,44 @@ mod tests {
     }
 
     #[test]
-    fn a_face_that_could_not_be_used_says_so_and_another_waits_for_the_next_start() {
-        let folder = Path::new("/skins/Refused.nrskin");
-        let named = skin(folder, "fonts/Broken.ttf");
-        assert_eq!(standing(Some(&named)), Standing::NextStart);
-        refused(folder.join("fonts/Broken.ttf"));
-        assert_eq!(standing(Some(&named)), Standing::Refused);
-        assert_eq!(standing(None), Standing::InUse);
+    fn the_person_s_font_comes_before_the_skin_s_and_one_refused_gives_way_to_the_next() {
+        let _alone = ALONE.relock();
+        let folder = Path::new("/skins/Wanted.nrskin");
+        let named = skin(folder, "fonts/Zen.ttf");
+        let of_skin = Source::Skin(folder.join("fonts/Zen.ttf"));
+        let own = Source::Installed("A family no test has".to_owned());
+        show(Some(&named), ["A family no test has", ""]);
+        assert_eq!(wanted(Slot::Interface), Some(own.clone()));
+        assert_eq!(wanted(Slot::Code), None);
+        refused(own.clone());
+        assert_eq!(wanted(Slot::Interface), Some(of_skin.clone()));
+        assert!(!any_refused(Some(&named)), "the skin's own is fine");
+        refused(of_skin);
+        assert_eq!(wanted(Slot::Interface), None);
+        assert!(any_refused(Some(&named)));
+        // Installed since: the computer's families are read again.
+        take_installed(Vec::new());
+        assert_eq!(wanted(Slot::Interface), Some(own));
+        show(None, ["", ""]);
+        assert_eq!(wanted(Slot::Interface), None);
+    }
+
+    #[test]
+    fn the_computer_s_families_are_listed_by_name_and_code_has_the_fixed_ones() {
+        let _alone = ALONE.relock();
+        let family = |name: &str, fixed| Installed {
+            name: name.to_owned(),
+            fixed,
+        };
+        take_installed(vec![
+            family("Zapfino", false),
+            family("avenir", false),
+            family("Menlo", true),
+            family("Menlo", true),
+        ]);
+        assert_eq!(installed(Slot::Interface), ["avenir", "Menlo", "Zapfino"]);
+        assert_eq!(installed(Slot::Code), ["Menlo"]);
+        take_installed(Vec::new());
     }
 
     #[test]
@@ -182,7 +227,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("folder");
         for id in crate::skin::shipped::ids() {
             let bundled = crate::skin::shipped::skin(folder.path(), id).expect("shipped skin");
-            assert_eq!(standing(Some(&bundled)), Standing::InUse, "{id}");
+            assert!(!any_refused(Some(&bundled)), "{id}");
             let Some(Heading::Bundled { source: face, .. }) = heading(&bundled) else {
                 panic!("{id} needs an embedded heading");
             };
@@ -193,26 +238,20 @@ mod tests {
                 matches!(heading(&own), Some(Heading::Bundled { source, bytes }) if source == face && !bytes.is_empty())
             );
             own.described.fonts.heading = "fonts/Mine.ttf".to_owned();
-            assert!(heading(&own).is_none());
-            assert_eq!(standing(Some(&own)), Standing::NextStart);
+            let mine = folder.path().join("fonts/Mine.ttf");
+            assert_eq!(heading(&own), Some(Heading::Personal(mine)));
         }
         assert!(heading(&Skin::default()).is_none());
     }
 
     #[test]
-    fn the_shipped_faces_are_in_use_for_a_skin_that_names_none() {
-        let folder = Path::new("/skins/Ink.nrskin");
-        assert!(in_use(None));
-        assert!(in_use(Some(&skin(folder, ""))));
-        assert!(
-            !in_use(Some(&skin(folder, "fonts/Zen.ttf"))),
-            "until the next start"
-        );
-        let mut heading = skin(folder, "");
-        heading.described.fonts.heading = "fonts/Cinzel.ttf".to_owned();
-        assert!(
-            !in_use(Some(&heading)),
-            "a heading face waits for the next start"
-        );
+    fn a_heading_face_that_cannot_be_drawn_is_said_and_its_words_keep_the_interface_s() {
+        let folder = Path::new("/skins/Heading.nrskin");
+        let mut named = skin(folder, "");
+        named.described.fonts.heading = "fonts/Broken.ttf".to_owned();
+        assert!(heading(&named).is_some());
+        refused(Source::Skin(folder.join("fonts/Broken.ttf")));
+        assert!(heading(&named).is_none());
+        assert!(any_refused(Some(&named)));
     }
 }
