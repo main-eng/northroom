@@ -1,9 +1,9 @@
 //! The drive's lists: the tree (`list`), the `sessions` list under it, the shared `scroll`er,
 //! the `rename` field, the command `palette` and the drag `chip`.
 //!
-//! The core owns rows, their order, pitch and layout (`nr_list_row_layout`,
-//! `nr_session_row_layout`), and what presses and keys do to the selection (`nr_rows_press`,
-//! `nr_rows_key`, `nr_rows_pick_up`, `nr_rows_selected`). Only visible rows are built and drawn.
+//! The core owns rows, their order, pitch and layout (`nr_list_row_layout`), and what presses and
+//! keys do to the selection (`nr_rows_press`, `nr_rows_key`, `nr_rows_pick_up`,
+//! `nr_rows_selected`). Only visible rows are built and drawn.
 //!
 //! The technique is GPUI Kit's virtual list, reimplemented without its code (no notice owed): a
 //! view paints its visible rows in one canvas from the row pitch and hit-tests the pointer with

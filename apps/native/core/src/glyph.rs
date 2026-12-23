@@ -10,6 +10,9 @@ pub const GLYPH_BOX: u32 = 24;
 /// Stroke width, in grid units.
 pub const GLYPH_STROKE: f64 = 1.5;
 
+/// How strongly a folder's body is filled under its lines (`Glyph::folder_svg`).
+const FOLDER_TINT: f64 = 0.2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Glyph {
     ArrowLeft,
@@ -455,6 +458,33 @@ impl Glyph {
             self.shapes()
         )
     }
+
+    /// A folder among files, closed or `open`, as `svg_stroked` gives its glyph and with its body
+    /// filled lightly under the lines. Files are drawn in the same lines, and a folder has only
+    /// its icon to say what it is and whether it is open. Where the glyph stands for an action,
+    /// as in a menu, it stays in lines alone.
+    pub fn folder_svg(open: bool, stroke: f64) -> String {
+        let (glyph, body) = if open {
+            (
+                Glyph::FolderOpen,
+                "m2.6 19.4l4.9-8.3A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 \
+                 1.5H4a2 2 0 0 1-1.4-.6Z",
+            )
+        } else {
+            (
+                Glyph::Folder,
+                "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 \
+                 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+            )
+        };
+        let body = format!(
+            "<path fill=\"#000\" fill-opacity=\"{FOLDER_TINT}\" stroke=\"none\" d=\"{body}\"/>"
+        );
+        let lines = glyph.shapes();
+        glyph
+            .svg_stroked(stroke)
+            .replace(lines, &format!("{body}{lines}"))
+    }
 }
 
 /// Media control glyphs for the players (`player`): Material icons as Chromium ships them, in a
@@ -629,6 +659,18 @@ mod tests {
             let svg = glyph.svg();
             assert!(svg.contains(&format!(r#"stroke-width="{GLYPH_STROKE}""#)));
             assert!(svg.contains(&format!(r#"viewBox="0 0 {GLYPH_BOX} {GLYPH_BOX}""#)));
+        }
+    }
+
+    #[test]
+    fn a_folder_is_its_glyph_over_a_light_fill() {
+        for (open, glyph) in [(false, Glyph::Folder), (true, Glyph::FolderOpen)] {
+            let svg = Glyph::folder_svg(open, 2.0);
+            assert_eq!(svg.matches("fill-opacity").count(), 1);
+            assert!(svg.contains(r#"stroke-width="2""#), "the skin's weight");
+            let (before, lines) = svg.split_once("stroke=\"none\"").unwrap();
+            assert!(before.ends_with("fill-opacity=\"0.2\" "));
+            assert!(lines.contains(glyph.shapes()), "the lines are on top");
         }
     }
 

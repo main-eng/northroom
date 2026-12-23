@@ -124,11 +124,13 @@ pub fn drag_label(count: usize, first_title: &str) -> String {
     }
 }
 
-/// Horizontal positions of a row's parts, in points from the sidebar's left: the 12 pt caret,
-/// the 24 pt icon slot, the name, the rename field, and the placeholder text for an open
-/// folder's contents.
+/// Horizontal positions of a row's parts, in points from the sidebar's left: the 24 pt icon slot,
+/// the name, the rename field, the placeholder text for an open folder's contents, and the 12 pt
+/// mark at the row's end.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RowLayout {
+    /// The mark at the row's end, for the few rows that have one: a session's X, New session's
+    /// arrow, and the caret of a folder whose icon can't show whether it is open.
     pub caret: f64,
     pub icon: f64,
     pub name: f64,
@@ -160,21 +162,23 @@ const DEEP_INDENT: f64 = 6.0;
 const NAME_ROOM: f64 = 96.0;
 /// A row's name starts this far past its indent, and its bar ends this far before the tree's
 /// right edge.
-const NAME_START: f64 = 54.0;
+const NAME_START: f64 = 38.0;
 const ROW_END: f64 = 6.0;
 
-/// A row of the tree `depth` folders deep in a tree `width` wide: the caret 8 pt in, the icon
-/// slot 4 pt after it, then the name 6 pt after the icon. The rename field starts 4 pt before
-/// the name so its text lines up with it, and the placeholder lines up with the icons of the
-/// folder's files.
+/// A row of the tree or of the sessions list, `depth` folders deep in a sidebar `width` wide, so
+/// the sidebar reads as one list from top to bottom: the icon slot 8 pt in, then the name 6 pt
+/// after it. Nothing is kept free before the icons: a folder's own icon says whether it is open.
+/// The rename field starts 4 pt before the name so its text lines up with it, and the placeholder
+/// lines up with the icons of the folder's files. The mark at the row's end is 23 pt before the
+/// right edge, however deep the row and however wide the sidebar is dragged.
 pub fn list_row_layout(depth: u32, width: f64) -> RowLayout {
     let indent = depth_indent(depth, width);
     RowLayout {
-        caret: indent + 8.0,
-        icon: indent + 24.0,
+        caret: width - 23.0,
+        icon: indent + 8.0,
         name: indent + NAME_START,
-        rename: indent + 50.0,
-        placeholder: indent + 32.0,
+        rename: indent + NAME_START - 4.0,
+        placeholder: indent + 16.0,
         height: ROW,
         gap: GAP,
     }
@@ -187,17 +191,6 @@ fn depth_indent(depth: u32, width: f64) -> f64 {
     let room = (width - NAME_START - ROW_END - NAME_ROOM).max(0.0);
     let full = (room / DEPTH_INDENT).floor().min(f64::from(depth));
     full * DEPTH_INDENT + (f64::from(depth) - full) * DEEP_INDENT
-}
-
-/// A row of the sessions list `depth` folders deep (a row of another computer's drive; 0 for any
-/// other) in a sidebar `width` wide: its mark and name in the same columns as a tree row's icon
-/// and name, so the sidebar reads as one list from top to bottom, with its close button 23 pt
-/// before the right edge, however wide the sidebar is dragged.
-pub fn session_row_layout(depth: u32, width: f64) -> RowLayout {
-    RowLayout {
-        caret: width - 23.0,
-        ..list_row_layout(depth, width)
-    }
 }
 
 pub use crate::glyph::Glyph;
@@ -257,44 +250,36 @@ mod tests {
         assert_eq!(
             list_row_layout(0, 240.0),
             RowLayout {
-                caret: 8.0,
-                icon: 24.0,
-                name: 54.0,
-                rename: 50.0,
-                placeholder: 32.0,
+                caret: 217.0,
+                icon: 8.0,
+                name: 38.0,
+                rename: 34.0,
+                placeholder: 16.0,
                 height: 30.0,
                 gap: 2.0
             }
         );
-        assert_eq!(list_row_layout(2, 240.0).caret, 40.0);
-        assert_eq!(list_row_layout(2, 240.0).name, 86.0);
-        assert_eq!(list_row_layout(2, 240.0).placeholder, 64.0);
+        assert_eq!(list_row_layout(2, 240.0).icon, 40.0);
+        assert_eq!(list_row_layout(2, 240.0).name, 70.0);
+        assert_eq!(list_row_layout(2, 240.0).placeholder, 48.0);
     }
 
     #[test]
     fn a_deep_row_steps_in_less_so_its_name_still_shows() {
-        // 240 pt leaves 84 pt to indent by: five full levels, then 6 pt a level.
+        // 240 pt leaves 100 pt to indent by: six full levels, then 6 pt a level.
         let name = |depth| list_row_layout(depth, 240.0).name;
-        assert_eq!(name(5), 134.0);
-        assert_eq!(name(6), 140.0);
-        assert_eq!(name(9), 158.0, "76 pt left for the name, not 36");
+        assert_eq!(name(6), 134.0);
+        assert_eq!(name(7), 140.0);
+        assert_eq!(name(9), 152.0, "82 pt left for the name, not 52");
         assert!(name(9) - name(8) > 0.0, "each level still steps in");
         // A wider sidebar keeps full steps deeper.
-        assert_eq!(list_row_layout(9, 400.0).name, 198.0);
+        assert_eq!(list_row_layout(9, 400.0).name, 182.0);
         // No room at all: every level steps in by the small step.
-        assert_eq!(list_row_layout(3, 0.0).name, 72.0);
+        assert_eq!(list_row_layout(3, 0.0).name, 56.0);
     }
 
     #[test]
     fn a_session_row_is_as_tall_as_a_tree_row() {
-        assert_eq!(
-            session_row_layout(0, 240.0).height,
-            list_row_layout(0, 240.0).height
-        );
-        assert_eq!(
-            session_row_layout(0, 240.0).gap,
-            list_row_layout(0, 240.0).gap
-        );
         assert_eq!(
             crate::window::SESSION_ROW_HEIGHT,
             list_row_layout(0, 240.0).height
@@ -302,24 +287,10 @@ mod tests {
     }
 
     #[test]
-    fn a_session_rows_mark_and_name_line_up_with_a_tree_rows_icon_and_name() {
-        for width in [180.0, 240.0, 520.0] {
-            for depth in [0, 1, 3] {
-                let (session, tree) = (
-                    session_row_layout(depth, width),
-                    list_row_layout(depth, width),
-                );
-                assert_eq!(session.icon, tree.icon, "{depth} deep, {width} wide");
-                assert_eq!(session.name, tree.name, "{depth} deep, {width} wide");
-            }
-        }
-    }
-
-    #[test]
-    fn a_session_rows_close_button_keeps_to_the_right_edge() {
-        assert_eq!(session_row_layout(0, 240.0).caret, 217.0);
-        assert_eq!(session_row_layout(0, 420.0).caret, 397.0);
-        assert_eq!(session_row_layout(2, 240.0).caret, 217.0);
+    fn the_mark_at_a_rows_end_keeps_to_the_right_edge() {
+        assert_eq!(list_row_layout(0, 240.0).caret, 217.0);
+        assert_eq!(list_row_layout(0, 420.0).caret, 397.0);
+        assert_eq!(list_row_layout(2, 240.0).caret, 217.0);
     }
 
     #[test]

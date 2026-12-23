@@ -289,6 +289,9 @@ SVGs in `icons/` replace a glyph by its name. The names: `arrowLeft` `arrowRight
 `mediaMore` `mediaDownload` `mediaCaptions` `mediaSpeed` `mediaPictureInPicture` `mediaTick`
 `mediaBack` `mediaPillPlay` `mediaPillPause` `mediaPillSound` `mediaPillMuted` `mediaPillMore`.
 
+The sidebar shows whether a folder is open by its icon: `folder` closed, `folderOpen` open. Bring
+both. With `folder` alone, a folder's row has a small caret at its right end instead.
+
 Draw on a 20 by 20 or 24 by 24 view box. A mark or glyph drawn only in black (or
 `currentColor`) is a mask, drawn in the colour the view gives it, as the app's own are; one that
 names any other colour, a gradient or a pattern is drawn in its own colours. Glyphs are small:

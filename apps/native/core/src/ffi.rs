@@ -2035,17 +2035,11 @@ impl From<crate::list::RowLayout> for NrRowLayout {
     }
 }
 
-/// A row of the tree `depth` open folders deep in a tree `width` wide, from the sidebar's left.
+/// A row of the tree or of the sessions list, `depth` open folders deep in a sidebar `width`
+/// wide, from the sidebar's left.
 #[no_mangle]
 pub extern "C" fn nr_list_row_layout(depth: u32, width: f64) -> NrRowLayout {
     crate::list::list_row_layout(depth, width).into()
-}
-
-/// A row of the sessions list `depth` folders deep in a sidebar `width` wide, from the
-/// sidebar's left.
-#[no_mangle]
-pub extern "C" fn nr_session_row_layout(depth: u32, width: f64) -> NrRowLayout {
-    crate::list::session_row_layout(depth, width).into()
 }
 
 /// The name on the chip that follows the pointer while `count` files are dragged, the first

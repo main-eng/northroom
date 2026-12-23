@@ -15,6 +15,9 @@ pub type Drawing = (SharedString, Vec<u8>);
 thread_local! {
     /// Each glyph's drawing, and the skin's art revision they were made at.
     static DRAWINGS: RefCell<(u64, HashMap<Glyph, Drawing>)> = RefCell::new((0, HashMap::new()));
+    /// The app's own folders among files, closed and open (`folder`), and the art revision they
+    /// were made at.
+    static FOLDERS: RefCell<(u64, [Option<Drawing>; 2])> = const { RefCell::new((0, [None, None])) };
     /// The skin's own SVGs asked for so far by name (glyphs, media glyphs and marks), and the
     /// revision they were asked at.
     static OWN: RefCell<(u64, HashMap<String, Option<Drawing>>)> = RefCell::new((0, HashMap::new()));
@@ -100,6 +103,52 @@ fn own(name: String, ask: impl FnOnce() -> String) -> Option<Drawing> {
     });
     OWN.with(|own| own.borrow_mut().1.insert(name, made.clone()));
     made
+}
+
+/// Whether a folder's icon can show that it is open: not when the skin draws folders its own way
+/// and brings no open one, since the app's own beside it would be another hand's.
+pub fn folder_opens() -> bool {
+    skin_icon(Glyph::Folder.name()).is_none() || skin_icon(Glyph::FolderOpen.name()).is_some()
+}
+
+/// Draws a folder that stands among files, closed or `open`: the skin's own drawing, else the
+/// app's with its body lightly filled (`Glyph::folder_svg`).
+pub fn draw_folder(window: &mut Window, cx: &App, open: bool, bounds: Bounds<Pixels>, color: Hsla) {
+    let glyph = if open {
+        Glyph::FolderOpen
+    } else {
+        Glyph::Folder
+    };
+    if crate::core::is_empty(&bounds) {
+        return;
+    }
+    if skin_icon(glyph.name()).is_some() {
+        draw(window, cx, glyph, bounds, color);
+        return;
+    }
+    let (key, svg) = folder(open);
+    let unit = TransformationMatrix::unit();
+    let _ = window.paint_svg(bounds, key, Some(&svg), unit, color, cx);
+}
+
+/// The app's own drawing of a folder among files, made once for each skin's art.
+fn folder(open: bool) -> Drawing {
+    let revision = nr_skin_art_revision();
+    FOLDERS.with(|folders| {
+        let mut folders = folders.borrow_mut();
+        if folders.0 != revision {
+            *folders = (revision, [None, None]);
+        }
+        folders.1[usize::from(open)]
+            .get_or_insert_with(|| {
+                let stroke = northroom_core::text::typeface::glyph_stroke();
+                (
+                    SharedString::from(format!("glyph/folder-{open}-{stroke}.svg")),
+                    Glyph::folder_svg(open, stroke).into_bytes(),
+                )
+            })
+            .clone()
+    })
 }
 
 /// Draws `glyph` filling `bounds` in `color`. A skin's SVG that will not draw gives way to the

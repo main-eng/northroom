@@ -38,7 +38,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollEvent, Styled, Task,
     Window, canvas, div, prelude::*,
 };
-use northroom_core::ffi::{NrFileKind, NrRowLayout, nr_session_row_layout};
+use northroom_core::ffi::{NrFileKind, NrRowLayout, nr_list_row_layout};
 use northroom_core::menus::ffi::{NrMenu, nr_menu_run};
 use northroom_core::sessions::ffi::{sessions_share, show_listed_session};
 use northroom_core::sessions::list::{self, Kind, Row};
@@ -213,8 +213,8 @@ impl Sessions {
         )
     }
 
-    /// The square of the mark at row `row`'s end, where a folder's row has its caret: a
-    /// session's X, or the arrow of the row that starts one.
+    /// The square of the mark at row `row`'s end: a session's X, or the arrow of the row that
+    /// starts one.
     fn end_frame(&self, view: Bounds<Pixels>, row: usize) -> Bounds<Pixels> {
         let at = self.row_frame(view, row);
         let depth = self.rows.get(row).map_or(0, |row| row.depth);
@@ -584,7 +584,7 @@ impl Sessions {
 
 /// The layout of a row `depth` folders deep in the list at `view`, as wide as the sidebar.
 fn layout_of(view: Bounds<Pixels>, depth: u32) -> NrRowLayout {
-    nr_session_row_layout(depth, f64::from(f32::from(view.size.width)))
+    nr_list_row_layout(depth, f64::from(f32::from(view.size.width)))
 }
 
 /// Draws a heading row's words, small and muted, from the row's `left` and `top` across its

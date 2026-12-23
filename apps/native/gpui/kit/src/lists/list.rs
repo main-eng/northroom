@@ -12,7 +12,7 @@ use super::{
     DriveCommands, Item, bar_of, drop_ring, file_icon, hover_bar, rows_of, selected, selection_bar,
     voiceover,
 };
-use crate::core::{c, contains, frame, text, zeroed};
+use crate::core::{c, contains, frame, inset, text, zeroed};
 use crate::draw::fill;
 use crate::icons::{self, Glyph};
 use crate::keys::held;
@@ -659,7 +659,7 @@ fn paint_row(
     let font = Face::sans(12.0, 400.0);
     // One step in for each open folder the row is inside, less once its name runs short.
     let layout = nr_list_row_layout(row.depth, f64::from(at.size.width));
-    let words = |window: &mut Window, cx: &mut App, said: &str, x: f32, ink: Hsla| {
+    let words = |window: &mut Window, cx: &mut App, said: &str, (x, end): (f32, f32), ink: Hsla| {
         draw_line(
             window,
             cx,
@@ -679,36 +679,71 @@ fn paint_row(
             window,
             cx,
             &row.placeholder,
-            x,
+            (x, end),
             color(Token::MutedForeground),
         );
         return;
     }
-    // A 12 px caret for a folder, the 24 px icon slot, then the name.
-    if row.item.holds_files {
-        let glyph = if row.expanded {
-            Glyph::CaretDown
-        } else {
-            Glyph::CaretRight
-        };
-        icons::draw(
-            window,
-            cx,
-            glyph,
-            frame(x0 + layout.caret as f32, y0 + 8.0, 12.0, 12.0),
-            theme::faded(ink, 0.6),
-        );
-    }
-    file_icon(
-        window,
-        cx,
-        &row.item,
-        frame(x0 + layout.icon as f32, y0 + 2.0, 24.0, 24.0),
-        ink,
-    );
+    // The 24 px icon slot, then the name, short of the caret when there is one.
+    let slot = frame(x0 + layout.icon as f32, y0 + 2.0, 24.0, 24.0);
+    let caret = frame(x0 + layout.caret as f32, y0 + 8.0, 12.0, 12.0);
+    let end = if paint_icon(window, cx, row, (slot, caret), ink) {
+        f32::from(caret.origin.x) - 6.0
+    } else {
+        end
+    };
     if !renaming {
-        words(window, cx, &row.item.title, x0 + layout.name as f32, ink);
+        let x = x0 + layout.name as f32;
+        words(window, cx, &row.item.title, (x, end), ink);
     }
+}
+
+/// Draws a row's icon in `slot`. A folder's says whether it is open; a caret at the row's end,
+/// in `caret`, says it for one whose icon can't. Whether there is a caret.
+fn paint_icon(
+    window: &mut Window,
+    cx: &mut App,
+    row: &Row,
+    (slot, caret): (Bounds<Pixels>, Bounds<Pixels>),
+    ink: Hsla,
+) -> bool {
+    let sign = folder_sign(&row.item, icons::folder_opens());
+    if sign == Some(FolderSign::Icon) {
+        icons::draw_folder(window, cx, row.expanded, inset(slot, 2.0, 2.0), ink);
+        return false;
+    }
+    file_icon(window, cx, &row.item, slot, ink);
+    if sign.is_none() {
+        return false;
+    }
+    let glyph = if row.expanded {
+        Glyph::CaretDown
+    } else {
+        Glyph::CaretRight
+    };
+    icons::draw(window, cx, glyph, caret, theme::faded(ink, 0.6));
+    true
+}
+
+/// How a folder's row says whether the folder is open.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FolderSign {
+    /// Its icon is drawn closed or open.
+    Icon,
+    /// A caret at the row's end: an icon the person chose, or a skin's own, has no open drawing.
+    Caret,
+}
+
+/// The sign `item`'s row has, none for a file. `opens` is whether the folder icon can be drawn
+/// open (`icons::folder_opens`).
+fn folder_sign(item: &Item, opens: bool) -> Option<FolderSign> {
+    item.holds_files.then(|| {
+        if opens && item.glyph == Some(Glyph::Folder) {
+            FolderSign::Icon
+        } else {
+            FolderSign::Caret
+        }
+    })
 }
 
 impl List {
@@ -807,5 +842,41 @@ impl Render for List {
                             .child(field)
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use northroom_core::ffi::NrFileKind;
+
+    fn item(holds_files: bool, glyph: Glyph) -> Item {
+        Item {
+            id: "Plans".to_owned(),
+            title: "Plans".to_owned(),
+            kind: if holds_files {
+                NrFileKind::Folder
+            } else {
+                NrFileKind::File
+            },
+            glyph: Some(glyph),
+            use_icon: glyph != Glyph::Folder,
+            holds_files,
+            terminal_activity: 0,
+            terminal_logo: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_folder_says_it_is_open_by_its_icon_or_else_by_a_caret() {
+        let plain = item(true, Glyph::Folder);
+        assert_eq!(folder_sign(&plain, true), Some(FolderSign::Icon));
+        // A skin that draws folders its own way and brings no open one.
+        assert_eq!(folder_sign(&plain, false), Some(FolderSign::Caret));
+        // An icon the person chose for it.
+        let chosen = item(true, Glyph::House);
+        assert_eq!(folder_sign(&chosen, true), Some(FolderSign::Caret));
+        // A file has neither, whatever its icon.
+        assert_eq!(folder_sign(&item(false, Glyph::Folder), true), None);
     }
 }

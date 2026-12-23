@@ -302,7 +302,13 @@ fn paint_row(window: &mut Window, cx: &mut App, row: &PartsRow) {
     if let Some(shortcut) = &row.key {
         key_cap(window, cx, shortcut);
     }
-    icons::draw(window, cx, row.glyph, row.icon.bounds(), row.title.ink());
+    let (icon, ink) = (row.icon.bounds(), row.title.ink());
+    // A folder found among files is the one the tree shows.
+    if row.glyph == Glyph::Folder {
+        icons::draw_folder(window, cx, false, icon, ink);
+    } else {
+        icons::draw(window, cx, row.glyph, icon, ink);
+    }
     row.title.draw(window, cx, Point::default(), None);
     if let Some(detail) = &row.detail {
         detail.draw(window, cx, Point::default(), None);
