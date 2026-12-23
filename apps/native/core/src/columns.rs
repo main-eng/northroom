@@ -417,6 +417,8 @@ pub struct Columns {
     /// The sidebar is put away (`toggle_sidebar`).
     sidebar_hidden: bool,
     dock: Option<widgets::Dock>,
+    /// The changes made to Home's widgets, to undo and redo there (`undo_widgets`).
+    widgets_past: widgets::Past,
     /// The drive's own folder as listed: the top of the tree, the same in every tab.
     top: Arc<[Entry]>,
     /// Like the top, expanded folders keep their listing across tab and selection changes.
@@ -472,6 +474,7 @@ impl Columns {
             sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
             dock: None,
+            widgets_past: widgets::Past::default(),
             top: Arc::default(),
             children: Default::default(),
             expanded: std::collections::HashSet::new(),
@@ -2425,6 +2428,89 @@ mod tests {
         assert_eq!(on(&columns), [0, 1]);
         let again = reopened(&root, &metadata);
         assert_eq!((on(&again), again.widget_page()), (vec![0, 1], (0, 2)));
+    }
+
+    #[test]
+    fn a_change_to_the_widgets_is_taken_back_and_made_again() {
+        use crate::window::widgets::{Cells, ACROSS, DOWN, SPACE};
+        let (root, metadata, mut columns) = columns();
+        let ids = ["a.html", "b.html"].map(|name| {
+            fs::write(root.path().join(name), b"hello").unwrap();
+            columns.refresh().unwrap();
+            id_of(&mut columns, name)
+        });
+        let on = |columns: &Columns| -> Vec<(String, Cells)> {
+            let pins = columns.widgets().iter();
+            pins.map(|pin| (pin.id.clone(), pin.cells)).collect()
+        };
+        let places = [Cells::new(20, 24, 12, 8), Cells::new(0, 0, 20, 27).on(1)];
+        assert_eq!(columns.widgets_undoable(), (false, false));
+        for (id, place) in ids
+            .iter()
+            .zip([places[0], Cells::new(0, 0, ACROSS, DOWN).on(1)])
+        {
+            assert!(columns.pin_widget(id, Some(place)));
+        }
+        assert!(columns.place_widgets(&[(ids[1].clone(), places[1])]));
+        let both: Vec<_> = ids.iter().cloned().zip(places).collect();
+        assert_eq!(on(&columns), both);
+        // One taken off by mistake is back where it was, at its size, on the page that shows.
+        columns.turn_widgets(1);
+        columns.change_widget(&ids[1], WidgetAction::Remove);
+        assert_eq!(columns.widget_page(), (0, 1));
+        columns.undo_widgets();
+        assert_eq!(
+            (on(&columns), columns.widget_page()),
+            (both.clone(), (1, 2))
+        );
+        assert_eq!(on(&reopened(&root, &metadata)), both);
+        columns.redo_widgets();
+        assert_eq!(on(&columns), both[..1]);
+        // So is the last one, which leaves nothing pinned, with the space there was.
+        let space = Arrangement {
+            space: Some(24),
+            ..Arrangement::default()
+        };
+        assert!(columns.arrange_widgets(space.clone()));
+        columns.change_widget(&ids[0], WidgetAction::Remove);
+        assert!(columns.widgets_hidden().is_none());
+        assert_eq!(columns.widgets_undoable(), (true, false));
+        columns.undo_widgets();
+        assert_eq!(
+            (on(&columns), columns.widget_space()),
+            (both[..1].to_vec(), 24)
+        );
+        // What changes nothing is no change, and hiding them has its own key.
+        assert!(columns.arrange_widgets(space));
+        columns.toggle_widgets();
+        assert_eq!(columns.widgets_undoable(), (false, false), "out of sight");
+        columns.toggle_widgets();
+        assert_eq!(columns.widgets_undoable(), (true, true));
+        columns.undo_widgets();
+        assert_eq!(columns.widget_space(), SPACE);
+        // A file that has gone does not come back, and what is left to undo is found past it.
+        columns.undo_widgets();
+        assert_eq!(on(&columns), both);
+        fs::remove_file(root.path().join("b.html")).unwrap();
+        columns.refresh().unwrap();
+        columns.undo_widgets();
+        assert_eq!(
+            on(&columns),
+            [],
+            "past the size b had, to before a was pinned"
+        );
+        assert_eq!(columns.widgets_undoable(), (false, true));
+        columns.undo_widgets();
+        columns.redo_widgets();
+        assert_eq!(on(&columns), both[..1]);
+        // Away from Home nothing changes unseen, and a new change ends what could be made again.
+        press(&mut columns, "AGENTS");
+        assert_eq!(columns.widgets_undoable(), (false, false));
+        columns.undo_widgets();
+        assert_eq!(on(&columns), both[..1]);
+        columns.open_home();
+        columns.change_widget(&ids[0], WidgetAction::Remove);
+        assert_eq!(columns.widgets_undoable(), (true, false));
     }
 
     #[test]

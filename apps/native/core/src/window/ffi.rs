@@ -4,7 +4,7 @@
 //! call here that returns the same kind.
 
 use crate::board::Frame;
-use crate::columns::Widget;
+use crate::columns::{Columns, Widget};
 use crate::ffi::{
     file_kind, text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText,
 };
@@ -124,6 +124,19 @@ pub fn space_widgets(space: u16) {
             ..Default::default()
         })
     });
+}
+
+/// Whether ⌘Z and ⇧⌘Z on Home have a change to the widgets to take back and to make again.
+pub fn widgets_undoable() -> (bool, bool) {
+    with_columns(|columns| columns.widgets_undoable()).unwrap_or_default()
+}
+
+pub fn undo_widgets() {
+    with_columns(Columns::undo_widgets);
+}
+
+pub fn redo_widgets() {
+    with_columns(Columns::redo_widgets);
 }
 
 pub fn remove_widget(id: &str) {

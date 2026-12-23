@@ -243,6 +243,7 @@ fn install_text_and_keys(cx: &mut App) {
     kit::text::install(cx.text_system().clone());
     cx.bind_keys(kit::controls::input::bindings());
     cx.bind_keys(kit::lists::bindings());
+    cx.bind_keys(crate::workspace::bindings());
     cx.bind_keys(crate::screens::page::bindings());
     cx.bind_keys(crate::screens::deck::bindings());
     cx.bind_keys(crate::screens::terminal::bindings());

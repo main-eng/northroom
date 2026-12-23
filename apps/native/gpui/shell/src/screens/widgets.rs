@@ -250,6 +250,8 @@ pub struct Widgets {
     /// When the widgets were last moved on their way, while any is.
     moved: Option<f64>,
     keys: Option<FocusHandle>,
+    /// The sidebar's tree, which gives the keys up to a press here.
+    tree: Option<FocusHandle>,
 }
 
 fn xy(at: Point<Pixels>) -> (f64, f64) {
@@ -337,9 +339,10 @@ fn space_buttons(bar: Rect) -> [Rect; 2] {
 }
 
 impl Widgets {
-    pub fn new(pictured: Rc<Cell<bool>>) -> Self {
+    pub fn new(pictured: Rc<Cell<bool>>, tree: Option<FocusHandle>) -> Self {
         Self {
             pictured,
+            tree,
             ..Self::default()
         }
     }
@@ -843,7 +846,13 @@ impl Widgets {
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let left = event.button == MouseButton::Left;
-        match self.on(xy(event.position)) {
+        let on = self.on(xy(event.position));
+        // ⌘Z takes back what is done here, and in the tree what was done to files.
+        let tree = self.tree.as_ref().filter(|_| on.is_some());
+        if tree.is_some_and(|tree| tree.is_focused(window)) {
+            window.blur(cx);
+        }
+        match on {
             Some(On::Dot(page)) => self.press_dot(page, left, window, cx),
             Some(on) => self.press_on(on, event, window, cx),
             None => {}

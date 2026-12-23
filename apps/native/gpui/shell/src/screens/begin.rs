@@ -163,6 +163,10 @@ impl Begin {
         begin::rests(framed(area)).y - self.placed(area, cx).top()
     }
 
+    pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.field.focus_handle(cx).is_focused(window)
+    }
+
     /// Where the words of the line under the box in a tab at `area` end: Home's dots are on the
     /// same line.
     pub fn line_ends(&self, area: Bounds<Pixels>) -> f64 {

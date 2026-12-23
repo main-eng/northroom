@@ -47,11 +47,16 @@ Hold a widget down for a moment, as on a phone's home screen. You can also choos
 | Space them        | Press **−** or **+** at the bottom, from 0 to 48 points between them, less in a small window. |
 | Take one off      | Press the **−** at its top left. Its file stays.                                              |
 | Finish            | Press the **✓** at the bottom, press Escape, or click beside them.                            |
+| Undo a change     | On Home, press **⌘Z** (Ctrl+Z on a PC). One you took off comes back where it was.             |
 | Hide or show them | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**.           |
 
 Right-click a widget to open its file in a tab, to edit the widgets or to take it off. Hold
 Option (Alt on a PC) when you right-click to use the page’s own menu. Hold Option and drag to move
 one straight away.
+
+Undo works for a widget you took off, moved, sized or pinned and for the space between them, and
+**⇧⌘Z** makes the change again. It goes back to when you opened Northroom. The message box undoes
+its own typing first, and with the sidebar's files selected ⌘Z undoes what you did to files.
 
 Home is a fine grid, 48 cells across and 32 down, and a widget takes any of them. That is fine
 enough for any shape, and two side by side still line up. The grid is the same in every window,

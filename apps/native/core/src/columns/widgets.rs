@@ -2,6 +2,7 @@
 //! select the file or move it. Like tabs, the pins are kept by path.
 
 use super::{Columns, Workspace};
+use crate::drive::history::HISTORY_DEPTH;
 use crate::window::widgets::{self, Cells, LIMIT, PAGES};
 use crate::workspace::is_html;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
@@ -32,6 +33,57 @@ pub struct Arrangement {
     pub widgets: Vec<(String, Cells)>,
     pub space: Option<u16>,
     pub hidden: Option<bool>,
+}
+
+/// The widgets as they were at one time: what ⌘Z on Home goes back to.
+#[derive(Clone)]
+struct Arranged {
+    pages: Vec<Widget>,
+    space: u16,
+    /// The page of Home in sight, so that going back shows what it changes.
+    page: u16,
+}
+
+impl Arranged {
+    /// Whether the same widgets are at the same places in both. Files may have been renamed.
+    fn is_like(&self, other: &Self) -> bool {
+        let places = |of: &Self| -> Vec<(String, Cells)> {
+            let pages = of.pages.iter();
+            pages.map(|page| (page.id.clone(), page.cells)).collect()
+        };
+        self.space == other.space && places(self) == places(other)
+    }
+}
+
+/// How the widgets were before each change to them, and before each that was taken back, the
+/// newest last. Not kept: it begins empty when the app opens, as the drive's history does.
+#[derive(Default)]
+pub(super) struct Past {
+    done: Vec<Arranged>,
+    undone: Vec<Arranged>,
+}
+
+#[derive(Clone, Copy)]
+enum Way {
+    Undo,
+    Redo,
+}
+
+impl Past {
+    fn stack(&mut self, way: Way) -> &mut Vec<Arranged> {
+        match way {
+            Way::Undo => &mut self.done,
+            Way::Redo => &mut self.undone,
+        }
+    }
+
+    fn push(&mut self, way: Way, arranged: Arranged) {
+        let stack = self.stack(way);
+        stack.push(arranged);
+        if stack.len() > HISTORY_DEPTH {
+            stack.remove(0);
+        }
+    }
 }
 
 fn read_cells<'de, D: Deserializer<'de>>(source: D) -> Result<Cells, D::Error> {
@@ -87,6 +139,18 @@ impl Widget {
         let id = workspace.id_at(path).ok()?;
         Self::resolve(workspace, &id).filter(|widget| widget.path == path)
     }
+
+    /// The pin at its place with its file as that is now; `None` once the file is gone or would
+    /// not open as a page.
+    fn again(self, workspace: &mut Workspace) -> Option<Self> {
+        match Self::resolve(workspace, &self.id) {
+            Some(now) => Some(Self {
+                cells: self.cells,
+                ..now
+            }),
+            None => temporarily_unavailable(&self.path).then_some(self),
+        }
+    }
 }
 
 pub(super) struct Dock {
@@ -111,6 +175,17 @@ pub(super) struct KeptDock {
 }
 
 impl Dock {
+    /// One with nothing pinned yet.
+    fn new() -> Self {
+        Self {
+            hidden: false,
+            editing: false,
+            space: widgets::SPACE,
+            page: 0,
+            pages: Vec::new(),
+        }
+    }
+
     fn places(&self) -> Vec<Cells> {
         self.pages.iter().map(|page| page.cells).collect()
     }
@@ -213,6 +288,77 @@ impl Columns {
         self.keep_choices();
     }
 
+    fn arranged(&self) -> Arranged {
+        Arranged {
+            pages: self.widgets().to_vec(),
+            space: self.widget_space(),
+            page: self.widget_page().0,
+        }
+    }
+
+    /// Ends a change to the widgets, which were as `before` says: it can be taken back. One that
+    /// left them where they were is none.
+    fn widgets_rearranged(&mut self, before: Arranged) {
+        if !before.is_like(&self.arranged()) {
+            self.widgets_past.undone.clear();
+            self.widgets_past.push(Way::Undo, before);
+        }
+        self.widgets_changed();
+    }
+
+    /// Whether ⌘Z and ⇧⌘Z have a change to the widgets to take back and to make again. Only on
+    /// Home with them in sight: nothing changes unseen.
+    pub fn widgets_undoable(&self) -> (bool, bool) {
+        let seen = self.at_home && self.widgets_hidden() != Some(true);
+        let Past { done, undone } = &self.widgets_past;
+        (seen && !done.is_empty(), seen && !undone.is_empty())
+    }
+
+    /// Takes the newest change to the widgets back, whoever made it: one taken off is where it
+    /// was, at the size it had.
+    pub fn undo_widgets(&mut self) {
+        if self.widgets_undoable().0 {
+            self.step_widgets(Way::Undo, Way::Redo);
+        }
+    }
+
+    /// Makes the change to the widgets last taken back again.
+    pub fn redo_widgets(&mut self) {
+        if self.widgets_undoable().1 {
+            self.step_widgets(Way::Redo, Way::Undo);
+        }
+    }
+
+    /// Goes one change `way`, which can then be gone `back`. One that changes nothing now, since
+    /// its file has gone, is passed over.
+    fn step_widgets(&mut self, way: Way, back: Way) {
+        let now = self.arranged();
+        while let Some(to) = self.widgets_past.stack(way).pop() {
+            self.arrange_as(to);
+            if !now.is_like(&self.arranged()) {
+                self.widgets_past.push(back, now);
+                break;
+            }
+        }
+        self.widgets_changed();
+    }
+
+    fn arrange_as(&mut self, to: Arranged) {
+        let kept = to.pages.into_iter();
+        let pages: Vec<Widget> = kept
+            .filter_map(|page| page.again(&mut self.workspace))
+            .collect();
+        if pages.is_empty() {
+            self.dock = None;
+            return;
+        }
+        let dock = self.dock.get_or_insert_with(Dock::new);
+        dock.pages = pages;
+        dock.space = to.space;
+        dock.page = to.page;
+        dock.close_up();
+    }
+
     /// Gives the widgets that are named the cells they come with. Nothing is changed when two
     /// would overlap.
     pub fn place_widgets(&mut self, places: &[(String, Cells)]) -> bool {
@@ -229,6 +375,7 @@ impl Columns {
 
     /// Puts a widget at `cells`, the others making way. Whether there was room.
     pub fn put_widget(&mut self, id: &str, cells: Cells) -> bool {
+        let before = self.arranged();
         let Some(dock) = self.dock_mut() else {
             return false;
         };
@@ -238,13 +385,14 @@ impl Columns {
         let now = widgets::make_way(&dock.places(), at, cells, widgets::Change::Moved);
         let Some(now) = now else { return false };
         dock.put(&now);
-        self.widgets_changed();
+        self.widgets_rearranged(before);
         true
     }
 
     /// Arranges the widgets as `to` says, all of it or, when that is no arrangement of the pins
     /// there are, none of it.
     pub fn arrange_widgets(&mut self, to: Arrangement) -> bool {
+        let before = self.arranged();
         let Some(dock) = self.dock.as_mut() else {
             return false;
         };
@@ -258,7 +406,7 @@ impl Columns {
         if shows {
             self.refresh_widgets();
         }
-        self.widgets_changed();
+        self.widgets_rearranged(before);
         true
     }
 
@@ -336,6 +484,7 @@ impl Columns {
     }
 
     pub fn change_widget(&mut self, id: &str, action: WidgetAction) {
+        let before = self.arranged();
         match action {
             WidgetAction::Pin => {
                 self.pin_widget(id, None);
@@ -349,7 +498,7 @@ impl Columns {
             }
             WidgetAction::Full => return,
         }
-        self.widgets_changed();
+        self.widgets_rearranged(before);
     }
 
     /// Pins the page `id`, at `place` when one is given, those in it making way, and brings its
@@ -362,13 +511,8 @@ impl Columns {
         let Some(page) = Widget::resolve(&mut self.workspace, id) else {
             return false;
         };
-        let dock = self.dock.get_or_insert(Dock {
-            hidden: false,
-            editing: false,
-            space: widgets::SPACE,
-            page: 0,
-            pages: Vec::new(),
-        });
+        let before = self.arranged();
+        let dock = self.dock.get_or_insert_with(Dock::new);
         dock.hidden = false;
         let places = dock.places();
         let there = place.map(|place| {
@@ -384,7 +528,7 @@ impl Columns {
         dock.pages.push(page);
         dock.page = now.last().map_or(0, |cells| cells.page);
         dock.put(&now);
-        self.widgets_changed();
+        self.widgets_rearranged(before);
         put
     }
 

@@ -16,15 +16,26 @@ use crate::script::probe::Probe;
 use crate::{effects, keys, news};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle,
-    IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, Render,
-    Styled, Subscription, Window, canvas, div, prelude::*,
+    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point,
+    Render, Styled, Subscription, Window, canvas, div, prelude::*,
 };
+use kit::controls::input::{Redo, Undo};
 use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
 use kit::nr::*;
 use kit::theme::Token;
 use std::cell::Cell;
 use std::rc::Rc;
+
+/// The window's key context while ⌘Z or ⇧⌘Z changes Home's widgets (`undoes_widgets`).
+const WIDGETS_UNDO: &str = "NorthroomWidgets";
+
+pub fn bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new("cmd-z", Undo, Some(WIDGETS_UNDO)),
+        KeyBinding::new("cmd-shift-z", Redo, Some(WIDGETS_UNDO)),
+    ]
+}
 
 /// The open file and the view showing it.
 pub struct Opened {
@@ -70,7 +81,8 @@ impl Workspace {
         let bar = cx.new(|cx| TitleBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
         let pictured = Rc::<Cell<bool>>::default();
-        let widgets = cx.new(|_| Widgets::new(pictured.clone()));
+        let tree = sidebar.read(cx).keys(cx);
+        let widgets = cx.new(|_| Widgets::new(pictured.clone(), tree));
         let begin = cx.new(|cx| Begin::new(pictured.clone(), window, cx));
         let mut workspace = Self {
             focus,
@@ -652,6 +664,19 @@ impl Workspace {
             })
     }
 
+    /// Whether ⌘Z and ⇧⌘Z change Home's widgets now: they have a change to take back or to make
+    /// again, and the keys are nobody else's. The message box has them for its own words first.
+    fn undoes_widgets(&self, window: &Window, cx: &App) -> (bool, bool) {
+        let ours = self.focus.is_focused(window)
+            || self.widgets.read(cx).waits_for_escape(window)
+            || self.begin.read(cx).has_keys(window, cx);
+        if ours {
+            widgets_undoable()
+        } else {
+            (false, false)
+        }
+    }
+
     fn drive_views(&self, laid: &NrWindowLayout) -> Vec<AnyView> {
         let mut shown: Vec<AnyView> = Vec::new();
         if !laid.sidebar_hidden {
@@ -723,6 +748,7 @@ impl Render for Workspace {
         let glass = self.glass(&laid);
         let begin = self.begin.read(cx).shows().then(|| self.begin.clone());
         let workspace = cx.entity();
+        let (undoes, redoes) = self.undoes_widgets(window, cx);
         div()
             .id("northroom")
             .size_full()
@@ -730,6 +756,19 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 keys::window_key(workspace, event, window, cx)
             }))
+            .when(undoes || redoes, |root| root.key_context(WIDGETS_UNDO))
+            .when(undoes, |root| {
+                root.on_action(cx.listener(|workspace, _: &Undo, window, cx| {
+                    undo_widgets();
+                    workspace.changed(window, cx);
+                }))
+            })
+            .when(redoes, |root| {
+                root.on_action(cx.listener(|workspace, _: &Redo, window, cx| {
+                    redo_widgets();
+                    workspace.changed(window, cx);
+                }))
+            })
             // The ground, over the skin's picture if it has one, leaving holes for native hosted
             // views (`kit::hosted`).
             .child(kit::hosted::ground(Token::Ground))
