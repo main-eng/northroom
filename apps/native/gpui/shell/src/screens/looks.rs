@@ -6,6 +6,7 @@ use futures::future::{Either, select};
 use gpui::{App, AsyncApp};
 use kit::theme::Token;
 use northroom_core::sessions::tools::{self, Look, SEEN_AT, Seen};
+use northroom_core::window::widgets::Background;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,11 +39,11 @@ pub fn draw(cx: &mut App) {
 async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>), String> {
     let page = Rc::new(HtmlPage::unseen(&look.path));
     let glass = kit::scene::live();
-    page.set_clear(glass);
+    page.set_clear(glass || matches!(look.background, Background::Own(_)));
     let [_, (width, height, _), _] = SEEN_AT;
     page.resize(f64::from(width), f64::from(height));
     load(&page, cx).await?;
-    asked(&page, &super::widgets::skin_script(), cx).await?;
+    asked(&page, &super::widgets::skin_script(&look.background), cx).await?;
     cx.background_executor().timer(READS).await;
     let mut seen = Vec::new();
     for (width, height, when) in SEEN_AT {
@@ -53,7 +54,7 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
         let (below, beside): (u32, u32) = serde_json::from_str(&measured).unwrap_or_default();
         let picture = within(DRAWS, page.snapshot(), cx).await.flatten();
         let picture = picture.ok_or("The page did not draw in time.")?;
-        let png = webhost::host::png(&grounded(picture));
+        let png = webhost::host::png(&grounded(picture, &look.background));
         seen.push(Seen {
             width,
             height,
@@ -104,9 +105,13 @@ async fn within<T>(most: Duration, work: impl Future<Output = T>, cx: &AsyncApp)
     }
 }
 
-/// `picture` over the pane's own colour, which stands in for the glass a page is clear on.
-fn grounded(mut picture: Picture) -> Picture {
-    let ground = kit::theme::stated(Token::Panel);
+/// `picture` over what stands in for the glass a page is clear on, or for Home itself where it
+/// has no glass.
+fn grounded(mut picture: Picture, background: &Background) -> Picture {
+    let ground = kit::theme::stated(match background {
+        Background::Clear | Background::Own(_) => Token::Ground,
+        Background::Theme | Background::Glass | Background::Solid => Token::Panel,
+    });
     let ground = [ground.r, ground.g, ground.b].map(|part| part * 255.0);
     for pixel in picture.rgba.as_chunks_mut::<4>().0 {
         let clear = 1.0 - f32::from(pixel[3]) / 255.0;

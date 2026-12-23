@@ -5,6 +5,9 @@
 //! or sized (`make_way`). There are pages of it side by side, as on a phone, each with a grid of
 //! its own: two widgets on different pages are never in each other's way.
 
+mod background;
+pub use background::Background;
+
 use crate::geometry::Rect;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;

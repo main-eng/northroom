@@ -12,7 +12,7 @@
 use crate::columns::{Arrangement, Columns, Opening, WidgetAction};
 use crate::ffi::with_columns;
 use crate::terminal::Terminal;
-use crate::window::widgets::{Cells, ACROSS, DOWN, LEAST, PAGES};
+use crate::window::widgets::{Background, Cells, ACROSS, DOWN, LEAST, PAGES};
 use crate::Relock;
 use northroom_bridge::order::Order;
 use serde::Deserialize;
@@ -38,6 +38,8 @@ const NOT_A_PAGE: &str =
 const FULL: &str =
     "Every page of Home has eight widgets, the most there can be. Ask the person which \
     to take out, then use unpin_widget. Pinned now: ";
+const TOO_LONG: &str =
+    "That background is too long to keep. Name a picture's file in place of writing it out.";
 const NOT_PINNED: &str = "That is not pinned.";
 const NONE_PINNED: &str = "No widget is pinned.";
 const NOT_SO: &str =
@@ -78,12 +80,15 @@ struct Arrange {
 #[derive(Debug, Deserialize, PartialEq)]
 struct Placed {
     path: PathBuf,
-    place: Cells,
+    place: Option<Cells>,
+    background: Option<String>,
 }
 
 /// A widget an agent asks to see, for the shell to draw and `answer`.
 pub struct Look {
     pub path: PathBuf,
+    /// What it stands on, when it is pinned.
+    pub background: Background,
     request: u64,
     by: Asker,
 }
@@ -257,8 +262,14 @@ fn does(by: &Asker, tool: &str) {
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
         Does::SeeWidget { path } => match in_drive(|columns| seen_at(columns, &path)) {
             Ok(path) => {
+                let background = in_drive(|columns| {
+                    let mut pins = columns.widgets().iter();
+                    let pin = pins.find(|page| page.path == path);
+                    Ok(pin.map(|page| page.background.clone()))
+                });
                 LOOKS.relock().push(Look {
                     path,
+                    background: background.ok().flatten().unwrap_or_default(),
                     request,
                     by: Asker {
                         terminal: by.terminal.same(),
@@ -366,12 +377,20 @@ fn arrange(columns: &mut Columns, to: Arrange) -> Result<Value, String> {
     if columns.widgets().is_empty() {
         return Err(NONE_PINNED.to_owned());
     }
-    let mut id = |placed: Placed| {
-        let id = columns.workspace().id_at(&placed.path).unwrap_or_default();
-        (id, placed.place)
-    };
+    let (mut widgets, mut backgrounds) = (Vec::new(), Vec::new());
+    for asked in to.widgets {
+        let (id, _) = page(columns, &asked.path)?;
+        if let Some(place) = asked.place {
+            widgets.push((id.clone(), place));
+        }
+        if let Some(said) = asked.background {
+            let background = Background::read(&said).ok_or(TOO_LONG)?;
+            backgrounds.push((id, background));
+        }
+    }
     let arrangement = Arrangement {
-        widgets: to.widgets.into_iter().map(&mut id).collect(),
+        widgets,
+        backgrounds,
         space: to.space,
         hidden: to.hidden,
     };
@@ -385,7 +404,13 @@ fn arrange(columns: &mut Columns, to: Arrange) -> Result<Value, String> {
 fn pinned(columns: &Columns) -> Value {
     let pages = columns.widgets().iter();
     let widgets: Vec<Value> = pages
-        .map(|page| json!({ "path": page.path.to_string_lossy(), "place": page.cells }))
+        .map(|page| {
+            let mut told = json!({ "path": page.path.to_string_lossy(), "place": page.cells });
+            if !page.background.is_theme() {
+                told["background"] = json!(page.background);
+            }
+            told
+        })
         .collect();
     let least = [LEAST.0, LEAST.1];
     let grid = json!({ "across": ACROSS, "down": DOWN, "least": least, "pages": PAGES });
@@ -582,6 +607,21 @@ mod tests {
             assert!(arrange(&mut columns, to).is_err());
             assert_eq!(pinned(&columns), hidden);
         }
+        // What one stands on is changed alone, and told only where it is not the theme's.
+        for (said, told) in [
+            ("none", json!("none")),
+            ("#123", json!("#123")),
+            ("theme", json!(null)),
+        ] {
+            let to = asks(json!({ "widgets": [{ "path": at(2), "background": said }] }));
+            let now = arrange(&mut columns, to).expect("changed");
+            assert_eq!(now["widgets"][1]["background"], told);
+            assert_eq!(now["widgets"][1]["place"], json!(next));
+            let again = Workspace::open(root.path(), metadata.path()).expect("open");
+            assert_eq!(pinned(&Columns::open(again).expect("columns")), now);
+        }
+        let to = asks(json!({ "widgets": [{ "path": at(3), "background": "none" }] }));
+        assert!(arrange(&mut columns, to).is_err());
         // It is kept as the person's own arranging is.
         let again = Workspace::open(root.path(), metadata.path()).expect("open");
         assert_eq!(pinned(&Columns::open(again).expect("columns")), hidden);

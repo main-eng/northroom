@@ -35,7 +35,7 @@ NR_DO="$NR_DO,ev:click:760:70,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:h
 # Edit them from red's menu and make it twice as wide: the other is pushed on. Open it from its
 # menu: it has the whole tab, with no widget over it. Close it and the widgets are back as they
 # were. Then remove red's pin.
-NR_DO="$NR_DO,ev:rclick:420:200,ev:observe,ev:shot:menu,ev:click:480:243,ev:wait,ev:down:580:375,ev:move:700:375,ev:move:924:375,ev:wait,ev:up:924:375,ev:key:escape,ev:wait,ev:wait,ev:shot:wide,ev:rclick:420:200,ev:click:480:217,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:420:200,ev:click:480:272,ev:wait,ev:shot:removed,ev:observe"
+NR_DO="$NR_DO,ev:rclick:420:200,ev:observe,ev:shot:menu,ev:click:480:243,ev:wait,ev:down:580:375,ev:move:700:375,ev:move:924:375,ev:wait,ev:up:924:375,ev:key:escape,ev:wait,ev:wait,ev:shot:wide,ev:rclick:420:200,ev:click:480:217,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:420:200,ev:click:480:298,ev:wait,ev:shot:removed,ev:observe"
 "$here/native-run.sh" 45 "$scratch/app.log"
 python3 - "$scratch" <<'PY'
 import json
@@ -48,7 +48,7 @@ log = (folder / "app.log").read_text()
 states = [json.loads(line.split("\t", 1)[1]) for line in log.splitlines() if line.startswith("observe\t")]
 if len(states) != 5 or "Pin as Widget" not in states[0]["menus"][0] or states[1]["opened"]:
     raise SystemExit(f"Pinning failed or disturbed the tab.\n{log}")
-commands = ["Open in New Tab", "Edit Widgets", "-", "Remove Widget"]
+commands = ["Open in New Tab", "Edit Widgets", "Background", "-", "Remove Widget"]
 if states[2]["menus"] != [commands]:
     raise SystemExit(f"Missing widget commands.\n{log}")
 if states[3]["opened"] != "red.html" or states[4]["opened"]:

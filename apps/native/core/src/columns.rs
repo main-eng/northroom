@@ -2535,6 +2535,32 @@ mod tests {
     }
 
     #[test]
+    fn a_widgets_background_is_taken_back_and_outlives_other_changes() {
+        use crate::window::widgets::{Background, Cells};
+        let (root, _metadata, mut columns) = columns();
+        fs::write(root.path().join("a.html"), b"hello").unwrap();
+        columns.refresh().unwrap();
+        let id = id_of(&mut columns, "a.html");
+        assert!(columns.pin_widget(&id, Some(Cells::new(0, 0, 12, 8))));
+        let stands_on = |columns: &Columns| columns.widgets()[0].background.clone();
+        assert!(columns.arrange_widgets(Arrangement {
+            backgrounds: vec![(id.clone(), Background::Clear)],
+            ..Arrangement::default()
+        }));
+        columns.undo_widgets();
+        assert_eq!(stands_on(&columns), Background::Theme);
+        columns.redo_widgets();
+        assert_eq!(stands_on(&columns), Background::Clear);
+        // One that is moved and put back, or taken off and put back, stands on what it did.
+        assert!(columns.place_widgets(&[(id.clone(), Cells::new(12, 0, 12, 8))]));
+        columns.undo_widgets();
+        assert_eq!(stands_on(&columns), Background::Clear);
+        columns.change_widget(&id, WidgetAction::Remove);
+        columns.undo_widgets();
+        assert_eq!(stands_on(&columns), Background::Clear);
+    }
+
+    #[test]
     fn a_bad_widget_never_discards_the_sidebar_or_activates_an_unrelated_page() {
         let (root, metadata, mut columns) = columns();
         let page = root.path().join("Live.HTML");

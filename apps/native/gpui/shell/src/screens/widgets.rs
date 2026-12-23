@@ -33,20 +33,22 @@ use kit::theme::{Face, Token, color};
 use northroom_core::board;
 use northroom_core::columns::Widget;
 use northroom_core::window::ffi::PinnedWidgets;
-use northroom_core::window::widgets::{Cells, Change, Grid, make_way};
+use northroom_core::window::widgets::{Background, Cells, Change, Grid, make_way};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
 /// Only Northroom's fixed token names and sRGB numbers enter this script. A live page can
 /// opt into the skin, or keep all of its own colours. Nothing is written to its file.
-pub(super) fn skin_script() -> String {
+pub(super) fn skin_script(background: &Background) -> String {
     use std::fmt::Write;
     let mut script = String::from("(() => { const root = document.documentElement;");
     let glass = kit::scene::live();
     for token in Token::ALL {
         let mut rgba = kit::theme::stated(token);
-        if glass {
+        // A solid widget keeps the panel's colour, for what the page paints with it.
+        let ground = matches!(token, Token::Background | Token::Panel);
+        if glass && !(ground && *background == Background::Solid) {
             rgba = on_glass(token, rgba);
         }
         let byte = |value: f32| (value * 255.0).round() as u8;
@@ -57,8 +59,39 @@ pub(super) fn skin_script() -> String {
             "root.style.setProperty('--nr-{name}', '#{r:02x}{g:02x}{b:02x}{a:02x}');"
         );
     }
-    script.push_str("root.setAttribute('data-nr-widget',''); return null; })()");
+    let _ = write!(
+        script,
+        "root.setAttribute('data-nr-widget',''); ({GROUND})({}); return null; }})()",
+        serde_json::json!(ground_of(background, glass))
+    );
     script
+}
+
+/// Has the page stand on the CSS background it is given in place of its own, or on its own again
+/// when that is null. A sheet of the app's does it, so what the page says of itself is not lost.
+const GROUND: &str = "(ground) => { const kept = window.__nrGround;\
+    const others = document.adoptedStyleSheets.filter((sheet) => sheet !== kept);\
+    if (ground === null) { document.adoptedStyleSheets = others; return }\
+    const sheet = new CSSStyleSheet();\
+    sheet.insertRule(':root {}'); sheet.insertRule('body { background: none !important }', 1);\
+    sheet.cssRules[0].style.setProperty('background', ground, 'important');\
+    window.__nrGround = sheet; document.adoptedStyleSheets = [...others, sheet] }";
+
+/// The CSS a page's own ground gives way to; `None` where the page keeps its own.
+fn ground_of(background: &Background, glass: bool) -> Option<String> {
+    let of = |token| {
+        let ground = kit::theme::stated(token);
+        let [r, g, b] = [ground.r, ground.g, ground.b].map(|part| (part * 255.0).round() as u8);
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    Some(match background {
+        Background::Theme => return None,
+        // The pane, or the picture itself, is under the page.
+        Background::Glass | Background::Clear if glass => "transparent".to_owned(),
+        Background::Glass | Background::Solid => of(Token::Panel),
+        Background::Clear => of(Token::Ground),
+        Background::Own(css) => css.clone(),
+    })
 }
 
 /// `token` for a page pinned over the skin's glass: a page's ground is the glass itself, and what
@@ -404,10 +437,13 @@ impl Widgets {
             .find(|pin| pin.file.id == file.id && pin.file.path == file.path);
         let (html, rest, shown) = if let Some(pin) = kept {
             pin.html.update(cx, |html, cx| html.reload(window, cx));
+            pin.html
+                .update(cx, |html, cx| html.stand_on(&file.background, cx));
             (pin.html.clone(), pin.rest, pin.shown)
         } else {
             let path = file.path.to_string_lossy();
             let html = cx.new(|cx| Html::new(&path, Place::Widget, window, cx));
+            html.update(cx, |html, cx| html.stand_on(&file.background, cx));
             (html, Rect::default(), None)
         };
         Pin {
@@ -1216,7 +1252,9 @@ impl Widgets {
         self.paint_landing(window);
         for &(at, tile) in &tiles {
             let Carried { stance, within, .. } = self.carried(at, tile);
-            paint_edge(cut(tile, within), stance, window);
+            // One that stands on Home itself is no card, but its size shows while it is edited.
+            let lined = self.edited || self.pins[at].file.background != Background::Clear;
+            paint_edge(cut(tile, within), stance, lined, window);
         }
         self.paint_dots(window);
         if self.edited {
@@ -1349,14 +1387,19 @@ fn turns_to(page: u16, stands: f64, speed: f64) -> u16 {
     }
 }
 
-/// A widget's edge, which glass has of its own.
-fn paint_edge(tile: Rect, stance: Stance, window: &mut Window) {
+/// A widget's edge, which glass has of its own, and the line along it when `lined`.
+fn paint_edge(tile: Rect, stance: Stance, lined: bool, window: &mut Window) {
     if kit::scene::live() {
         return;
     }
     if stance == Stance::REST {
         round_corners(tile.bounds(), kit::scene::RADIUS, window);
-    } else {
+        if lined {
+            let edge = kit::core::inset(tile.bounds(), 0.5, 0.5);
+            let radius = kit::scene::RADIUS - 0.5;
+            stroke(window, edge, color(Token::Border), radius, 1.0);
+        }
+    } else if lined {
         let edge = card(tile, stance, 0.0, CARD_ALL);
         trace(window, &edge, color(Token::Border), 1.0);
     }
@@ -1498,9 +1541,8 @@ fn trace(window: &mut Window, points: &[Point<Pixels>], color: Hsla, width: f32)
     }
 }
 
-/// A page's hole in the window is square. This lays the ground over the hole's corners and an
-/// edge along the rounded page. Glass has a rim of its own, and a skin's flat picture, which
-/// shows through the ground, keeps its corners.
+/// A page's hole in the window is square. This lays the ground over the hole's corners. A skin's
+/// flat picture, which shows through the ground, keeps its corners.
 fn round_corners(page: Bounds<Pixels>, radius: f32, window: &mut Window) {
     let ground = color(Token::Ground);
     if ground.a >= 1.0 {
@@ -1509,8 +1551,6 @@ fn round_corners(page: Bounds<Pixels>, radius: f32, window: &mut Window) {
         let around = kit::core::inset(page, -over / 2.0, -over / 2.0);
         stroke(window, around, ground, radius + over / 2.0, over);
     }
-    let edge = kit::core::inset(page, 0.5, 0.5);
-    stroke(window, edge, color(Token::Border), radius - 0.5, 1.0);
 }
 
 impl Render for Widgets {

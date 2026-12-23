@@ -1,11 +1,14 @@
 //! Commands on a pinned page follow its file even if the neighbours change.
 
 use super::{key, strings, Entry, Glyph, Menu, WidgetAction};
-use crate::columns::Columns;
+use crate::columns::{Arrangement, Columns};
+use crate::window::widgets::Background;
 
 const OPEN: &str = "open";
 const REMOVE: &str = "remove";
 const EDIT: &str = "edit";
+/// Followed by the background's name (`Background::NAMED`).
+const STANDS_ON: &str = "on-";
 
 /// Whether Home shows a widget of `file`.
 fn shown(columns: &Columns, file: &str) -> bool {
@@ -23,9 +26,34 @@ pub(super) fn menu(columns: &Columns, file: &str, language: &str) -> Menu {
     if !columns.widgets_edited() {
         entries.push(item(EDIT, key::MENU_EDIT_WIDGETS).icon(Glyph::SquaresFour));
     }
+    entries.push(backgrounds(columns, file, language));
     entries.push(Entry::separator());
     entries.push(item(REMOVE, key::MENU_REMOVE_WIDGET).icon(Glyph::Close));
     Menu::new("", entries)
+}
+
+/// What the widget stands on. One of the person's own has no tick: an agent wrote it, or the
+/// person did, and any other can be chosen in its place.
+fn backgrounds(columns: &Columns, file: &str, language: &str) -> Entry {
+    let mut pins = columns.widgets().iter();
+    let now = pins
+        .find(|page| page.id == file)
+        .map(|page| &page.background);
+    let entries = Background::NAMED.into_iter().map(|(name, background)| {
+        let words = match background {
+            Background::Glass => key::MENU_WIDGET_GLASS,
+            Background::Solid => key::MENU_WIDGET_SOLID,
+            Background::Clear => key::MENU_WIDGET_CLEAR,
+            Background::Theme | Background::Own(_) => key::MENU_WIDGET_THEME,
+        };
+        Entry::item(
+            format!("{STANDS_ON}{name}:{file}"),
+            strings::text(language, words),
+        )
+        .ticked(now == Some(&background))
+    });
+    let title = strings::text(language, key::MENU_WIDGET_BACKGROUND);
+    Entry::submenu(title, Menu::new(title, entries.collect())).icon(Glyph::Image)
 }
 
 /// A stale menu cannot open a file that is no longer pinned in this space.
@@ -38,7 +66,15 @@ pub(super) fn choose(columns: &mut Columns, entry: &str) -> Option<()> {
         OPEN => columns.show_in_tab(file),
         REMOVE => columns.change_widget(file, WidgetAction::Remove),
         EDIT => columns.edit_widgets(true),
-        _ => return None,
+        _ => {
+            let name = command.strip_prefix(STANDS_ON)?;
+            let mut named = Background::NAMED.into_iter();
+            let (_, background) = named.find(|(called, _)| *called == name)?;
+            columns.arrange_widgets(Arrangement {
+                backgrounds: vec![(file.to_owned(), background)],
+                ..Arrangement::default()
+            });
+        }
     }
     Some(())
 }
@@ -64,6 +100,10 @@ mod tests {
         let command = |name: &str| format!("{name}:{first}");
         assert!(menu(&columns, &first, "en").find(&command(OPEN)).is_some());
         assert!(choose(&mut columns, &command("huge")).is_none());
+        choose(&mut columns, &command("on-none")).unwrap();
+        assert_eq!(columns.widgets()[0].background, Background::Clear);
+        assert_eq!(columns.widgets()[1].background, Background::Theme);
+        assert!(choose(&mut columns, &command("on-fire")).is_none());
         choose(&mut columns, &command(EDIT)).unwrap();
         assert!(columns.widgets_edited());
         assert!(menu(&columns, &first, "en").find(&command(EDIT)).is_none());

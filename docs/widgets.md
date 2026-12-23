@@ -64,6 +64,23 @@ so your layout keeps its shape: in a small window everything gets smaller togeth
 stays in sight. Widgets never overlap. One you drop on another changes places with it, or takes
 some of its room, and empty places stay empty.
 
+## Change what is behind a widget
+
+Right-click a widget and choose **Background**:
+
+| Choice         | What is behind the widget                                              |
+| -------------- | ---------------------------------------------------------------------- |
+| From the Theme | What the theme and the page say: glass over a living picture, at first |
+| Glass          | The theme's glass, over any background the page has                    |
+| Solid          | The theme's panel colour                                               |
+| None           | Nothing. The widget's words stand on Home itself.                      |
+
+For anything else, ask the agent in a conversation: "Put a blue gradient behind my clock", or "Use
+beach.jpg as the background of my to-do list". It can use any
+[CSS background](https://developer.mozilla.org/en-US/docs/Web/CSS/background): a colour, a gradient,
+or a picture in the widget's folder. Each widget has its own, and the page's file is not changed.
+A page that paints a box of its own inside keeps the box; ask the agent to change the page.
+
 ## Open files from a widget
 
 A widget can hold links to your files. `window.__nr.open(path)` opens a file of your drive in a

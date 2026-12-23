@@ -3,7 +3,7 @@
 
 use super::{Columns, Workspace};
 use crate::drive::history::HISTORY_DEPTH;
-use crate::window::widgets::{self, Cells, LIMIT, PAGES};
+use crate::window::widgets::{self, Background, Cells, LIMIT, PAGES};
 use crate::workspace::is_html;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
@@ -24,6 +24,13 @@ pub struct Widget {
     /// read, has none, and is given one (`restore_pages`).
     #[serde(default, deserialize_with = "read_cells")]
     pub cells: Cells,
+    /// What it stands on, kept only when it is not the theme's.
+    #[serde(
+        default,
+        skip_serializing_if = "Background::is_theme",
+        deserialize_with = "read_background"
+    )]
+    pub background: Background,
 }
 
 /// How the widgets are to be arranged, each part as it is when `None`.
@@ -31,6 +38,8 @@ pub struct Widget {
 pub struct Arrangement {
     /// Pins by their ids, each with the cells it is to have.
     pub widgets: Vec<(String, Cells)>,
+    /// Pins by their ids, each with what it is to stand on.
+    pub backgrounds: Vec<(String, Background)>,
     pub space: Option<u16>,
     pub hidden: Option<bool>,
 }
@@ -45,13 +54,15 @@ struct Arranged {
 }
 
 impl Arranged {
-    /// Whether the same widgets are at the same places in both. Files may have been renamed.
+    /// Whether the same widgets are at the same places, on the same backgrounds, in both. Files
+    /// may have been renamed.
     fn is_like(&self, other: &Self) -> bool {
-        let places = |of: &Self| -> Vec<(String, Cells)> {
-            let pages = of.pages.iter();
-            pages.map(|page| (page.id.clone(), page.cells)).collect()
+        let same = |(one, other): (&Widget, &Widget)| {
+            one.id == other.id && one.cells == other.cells && one.background == other.background
         };
-        self.space == other.space && places(self) == places(other)
+        self.space == other.space
+            && self.pages.len() == other.pages.len()
+            && self.pages.iter().zip(&other.pages).all(same)
     }
 }
 
@@ -87,6 +98,11 @@ impl Past {
 }
 
 fn read_cells<'de, D: Deserializer<'de>>(source: D) -> Result<Cells, D::Error> {
+    let kept = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value(kept).unwrap_or_default())
+}
+
+fn read_background<'de, D: Deserializer<'de>>(source: D) -> Result<Background, D::Error> {
     let kept = serde_json::Value::deserialize(source)?;
     Ok(serde_json::from_value(kept).unwrap_or_default())
 }
@@ -129,6 +145,7 @@ impl Widget {
             id: id.to_owned(),
             path,
             cells: Cells::default(),
+            background: Background::default(),
         })
     }
 
@@ -140,12 +157,13 @@ impl Widget {
         Self::resolve(workspace, &id).filter(|widget| widget.path == path)
     }
 
-    /// The pin at its place with its file as that is now; `None` once the file is gone or would
+    /// The pin at its place, on its background, with its file as that is now; `None` once the file is gone or would
     /// not open as a page.
     fn again(self, workspace: &mut Workspace) -> Option<Self> {
         match Self::resolve(workspace, &self.id) {
             Some(now) => Some(Self {
                 cells: self.cells,
+                background: self.background,
                 ..now
             }),
             None => temporarily_unavailable(&self.path).then_some(self),
@@ -399,6 +417,15 @@ impl Columns {
         let Some(places) = rearranged(&dock.pages, &to.widgets) else {
             return false;
         };
+        let pinned = |id: &String| dock.pages.iter().any(|page| page.id == *id);
+        if !to.backgrounds.iter().all(|(id, _)| pinned(id)) {
+            return false;
+        }
+        for (id, background) in to.backgrounds {
+            if let Some(page) = dock.pages.iter_mut().find(|page| page.id == id) {
+                page.background = background;
+            }
+        }
         dock.put(&places);
         dock.space = to.space.unwrap_or(dock.space).min(widgets::MOST_SPACE);
         let shows = dock.hidden && to.hidden == Some(false);
@@ -589,6 +616,7 @@ fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
             continue;
         };
         page.cells = saved.cells;
+        page.background = saved.background;
         if !pages.iter().any(|other: &Widget| other.id == page.id) {
             pages.push(page);
         }

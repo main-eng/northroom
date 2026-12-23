@@ -58,6 +58,9 @@ rounded: keep 14 points clear around the edge. Nothing scrolls sideways.
   `color-scheme: light dark` on `:root`.
 - `system-ui`, 13 to 14 px for text, one large thing to look at, `font-variant-numeric:
   tabular-nums` for numbers that change. Real buttons, with hover and `:focus-visible` states.
+- The person can have any background behind a widget: glass, a solid colour, a gradient, a picture
+  or none. Set it with arrange_widgets, which leaves the file alone. With none, or a picture, words
+  stand on whatever is there: give them a `text-shadow` or a ground of their own where they need it.
 
 ## Offline
 There is no network: no CDN, web font, API or remote picture. Write styles and scripts in the

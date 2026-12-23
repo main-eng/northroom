@@ -311,16 +311,28 @@ pub fn listed() -> Value {
             guide::ARRANGE_WIDGETS,
             "Arrange the widgets",
             "See what is pinned, or change how it is arranged when the person asks for that: the \
-             place and size of each, the space between them, or whether they show. What you leave \
-             out stays as it is, and with nothing given nothing changes. Answers with how it is now.",
+             place, size and background of each, the space between them, or whether they show. \
+             What you leave out stays as it is, and with nothing given nothing changes. Answers \
+             with how it is now.",
             takes(
                 json!({
                     "widgets": {
                         "type": "array",
-                        "description": "Those to move or size, each with its place. No two may overlap.",
+                        "description": "Those to change, each with its new place, background or \
+                            both. No two may overlap.",
                         "items": takes(
-                            json!({ "path": { "type": "string" }, "place": place() }),
-                            &["path", "place"],
+                            json!({
+                                "path": { "type": "string" },
+                                "place": place(),
+                                "background": {
+                                    "type": "string",
+                                    "description": "What it stands on: \"theme\" (at first), \
+                                        \"glass\", \"solid\", \"none\", or any CSS background, \
+                                        such as a colour, a gradient or url('picture.jpg') beside \
+                                        the page. It goes over the page's own.",
+                                },
+                            }),
+                            &["path"],
                         ),
                     },
                     "space": {

@@ -30,6 +30,7 @@ use kit::core::c;
 use kit::hosted_input::Forward;
 use kit::nr::*;
 use northroom_core::columns::PageIn;
+use northroom_core::window::widgets::Background;
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
@@ -122,6 +123,8 @@ enum Showing {
     Widget {
         /// The theme the page was last told, and whether it was over the skin's glass.
         skin: Option<(u64, bool)>,
+        /// What the person has it stand on.
+        background: Background,
     },
 }
 
@@ -142,7 +145,14 @@ impl Html {
                     _reading: cx.spawn(async move |html, cx| read_scroll(html, cx).await),
                 },
             ),
-            Place::Widget => (None, 0.0, Showing::Widget { skin: None }),
+            Place::Widget => (
+                None,
+                0.0,
+                Showing::Widget {
+                    skin: None,
+                    background: Background::default(),
+                },
+            ),
         };
         let scrolled = Rc::new(Scrolled {
             at: Cell::new(at),
@@ -253,7 +263,7 @@ impl Html {
     /// Each new document, including a followed local link, gets the active skin. A theme
     /// change only replaces the colour properties, leaving the page and its state intact.
     fn skin_widget(&mut self, fresh: bool) {
-        let Showing::Widget { skin } = &mut self.showing else {
+        let Showing::Widget { skin, background } = &mut self.showing else {
             return;
         };
         let revision = nr_theme_revision();
@@ -262,13 +272,27 @@ impl Html {
             return;
         }
         *skin = told;
-        let script = super::widgets::skin_script();
+        let script = super::widgets::skin_script(background);
         let page = self.page.clone();
         webhost::run::spawn(async move {
             if let Err(error) = page.evaluate(&script).await {
                 eprintln!("widget\tcould not set the skin: {error}");
             }
         });
+    }
+
+    /// Has the pinned page stand on `to`, at once and without loading it again.
+    pub fn stand_on(&mut self, to: &Background, cx: &mut Context<Self>) {
+        let Showing::Widget { skin, background } = &mut self.showing else {
+            return;
+        };
+        if background == to {
+            return;
+        }
+        *background = to.clone();
+        *skin = None;
+        self.skin_widget(false);
+        cx.notify();
     }
 
     /// Has the pinned page stand as `carried` says from its next frame.
@@ -416,6 +440,29 @@ impl Stack {
     }
 }
 
+/// What is behind a page that lets something through: Home itself for a background of the
+/// person's `own`, unless the scene is there already, else the theme's panel.
+#[cfg(target_os = "macos")]
+fn behind(own: bool, glass: bool) -> [f64; 3] {
+    let ground = kit::theme::stated(match own && !glass {
+        true => kit::theme::Token::Ground,
+        false => kit::theme::Token::Panel,
+    });
+    [ground.r, ground.g, ground.b].map(f64::from)
+}
+
+/// Lays the scene's glass under a pinned page in `frame`, standing as `stance` says.
+#[cfg(target_os = "macos")]
+fn lay_glass(frame: Bounds<Pixels>, stance: kit::hosted::Stance, window: &Window) {
+    let grown = gpui::size(
+        frame.size.width * stance.scale as f32,
+        frame.size.height * stance.scale as f32,
+    );
+    let middle = frame.center() + gpui::point(gpui::px(0.0), gpui::px(stance.drop as f32));
+    let pane = Bounds::centered_at(middle, grown);
+    kit::scene::turned_pane(window, pane, kit::scene::RADIUS, stance.tilt as f32);
+}
+
 /// What `page` shows, for a check: its text, how far down it is scrolled, the colours of its
 /// body and each element with an id, where it was served from, and the requests that failed.
 fn probe_page(page: Rc<HtmlPage>, cx: &mut App) {
@@ -492,38 +539,34 @@ impl Html {
     #[cfg(target_os = "macos")]
     fn place_host(&self, window: &Window) {
         let glass = kit::scene::live();
-        let pinned = matches!(self.showing, Showing::Widget { .. });
+        let on = match &self.showing {
+            Showing::Widget { background, .. } => Some(background),
+            Showing::Tab { .. } => None,
+        };
+        let pinned = on.is_some();
         let frame = self.stands(window);
         let Carried {
             stance,
             within,
             lifted,
         } = self.carried;
-        if glass && pinned {
-            let frame = self.shows(frame);
-            let grown = gpui::size(
-                frame.size.width * stance.scale as f32,
-                frame.size.height * stance.scale as f32,
-            );
-            let middle = frame.center() + gpui::point(gpui::px(0.0), gpui::px(stance.drop as f32));
-            let pane = Bounds::centered_at(middle, grown);
-            kit::scene::turned_pane(window, pane, kit::scene::RADIUS, stance.tilt as f32);
+        if glass && on.is_some_and(Background::on_glass) {
+            lay_glass(self.shows(frame), stance, window);
         }
         let clear = glass && pinned && !lifted;
-        let ground = kit::theme::stated(kit::theme::Token::Panel);
-        let ground = [ground.r, ground.g, ground.b].map(f64::from);
+        let own = matches!(on, Some(Background::Own(_)));
         let radius = if glass || pinned {
             kit::scene::RADIUS
         } else {
             0.0
         };
         let mut host = self.stack.host.borrow_mut();
-        host.shape(f64::from(radius), clear, ground);
+        host.shape(f64::from(radius), clear, behind(own, glass));
         match within {
             Some(within) => host.stand_cut(frame, within, window),
             None => host.stand(frame, stance, window),
         }
-        self.page.set_clear(glass && pinned);
+        self.page.set_clear(pinned && (glass || own));
     }
 
     /// Forwards presses, drags, releases and scrolls over the page to its web view. A press
