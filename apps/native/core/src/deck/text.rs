@@ -3,13 +3,25 @@
 
 use crate::geometry::Rect;
 
+/// How what begins a line reads after the line before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Begins {
+    /// On a line of its own.
+    #[default]
+    Apart,
+    /// As the next word: the line before had no room left.
+    Word,
+    /// As the rest of the word the line before ended in, which had no room left.
+    InsideWord,
+}
+
 /// A glyph as a view shows it: its text and its box in view points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub text: String,
     pub frame: Rect,
-    /// It begins a line only because the one before had no room left, so it reads on from it.
-    pub reads_on: bool,
+    /// How it reads when it begins a line.
+    pub begins: Begins,
 }
 
 fn middle(frame: &Rect) -> (f64, f64) {
@@ -41,12 +53,14 @@ pub fn glyph_at(glyphs: &[Glyph], (x, y): (f64, f64)) -> Option<usize> {
 }
 
 /// What reads between glyph `before` and the one after it: a line break where that starts a new
-/// line (a space where the line was broken only to fit) and a space where it stands apart by a
+/// line (a space, or nothing inside a word, where the line was broken only to fit) and a space where it stands apart by a
 /// fifth of its height, unless one of them is already a space.
 fn between(before: &Glyph, glyph: &Glyph) -> Option<char> {
     let on_line = same_line(&before.frame, &glyph.frame);
-    if !on_line && !glyph.reads_on {
-        return Some('\n');
+    match glyph.begins {
+        Begins::Apart if !on_line => return Some('\n'),
+        Begins::InsideWord if !on_line => return None,
+        Begins::Apart | Begins::Word | Begins::InsideWord => {}
     }
     let gap = glyph.frame.x - (before.frame.x + before.frame.width);
     let apart = !on_line || gap > glyph.frame.height * 0.2;
@@ -153,7 +167,7 @@ mod tests {
         Glyph {
             text: text.into(),
             frame: Rect::new(x, y, 6.0, 10.0),
-            reads_on: false,
+            begins: Begins::Apart,
         }
     }
 

@@ -1,7 +1,7 @@
 //! Key routing. A key goes first to the focused view (a list, column, board, field, open file,
 //! menu, dialog or palette). Keys it ignores reach the window (`window_key`), which runs the menu
 //! bar entry with that shortcut, as AppKit key equivalents do (`menu_bar::key`): ⌘K opens the
-//! palette, ⌘T a new tab. While a native view has AppKit focus (a live page's web view, a PDF),
+//! palette, ⌘T Home. While a native view has AppKit focus (a live page's web view, a PDF),
 //! the window runs nothing: AppKit sends keys to that view, and unhandled ones reach the menu
 //! bar, whose items (hidden ones too) carry every shortcut.
 

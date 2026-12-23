@@ -16,6 +16,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PAGE = """<!doctype html><style>body{margin:0;background:green;height:100vh}</style>
 <script>
+window.__nrPost({ type: 'open', path: '/Plan.md' })
 try { window.__nr.open('/Plan.md') } catch (error) {}
 document.addEventListener('click', () => window.__nr.open('/Films/Notes.md'))
 </script>"""

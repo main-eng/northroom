@@ -8,7 +8,7 @@
 //! follows GPUI focus (`follow_focus`).
 
 #[cfg(target_os = "macos")]
-pub use mac::{Forward, follow_focus, keep_keys};
+pub use mac::{Forward, follow_focus, keep_keys, since_key};
 
 /// No AppKit focus to keep outside macOS.
 #[cfg(not(target_os = "macos"))]
@@ -175,6 +175,20 @@ mod mac {
             }
         })
         .detach();
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(state: i32, kind: u32) -> f64;
+    }
+
+    /// How long ago a key last went down, in any app.
+    pub fn since_key() -> std::time::Duration {
+        const COMBINED_SESSION: i32 = 0;
+        const KEY_DOWN: u32 = 10;
+        // SAFETY: takes two numbers and touches no memory of this program's.
+        let seconds = unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, KEY_DOWN) };
+        std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::MAX)
     }
 
     /// Forwards events to one hosted view, remembering which subview took the press so it gets

@@ -451,10 +451,14 @@ impl Widgets {
     }
 
     /// Has `page` of `pages` in sight at once when it is another: pages closed up, or it is a new
-    /// pin's, and Home does not slide past the rest.
-    fn stand_at(&mut self, page: u16, pages: u16) {
+    /// pin's, and Home does not slide past the rest. The keys leave a widget that goes: an agent
+    /// may have pinned one while the person typed.
+    fn stand_at(&mut self, page: u16, pages: u16, window: &mut Window, cx: &mut Context<Self>) {
         self.pages = pages;
         if self.page != page {
+            if self.has_keys(window, cx) {
+                window.blur(cx);
+            }
             self.page = page;
             self.stands = f64::from(page);
         }
@@ -739,10 +743,12 @@ impl Widgets {
             if let Some(on) = self.on_bar(at) {
                 return Some(on);
             }
-            if let Some(at) = over(remove_button) {
+            // They are drawn once the page is there (`paint`).
+            let buttons = !self.turning();
+            if let Some(at) = over(remove_button).filter(|_| buttons) {
                 return Some(On::Remove(at));
             }
-            if let Some(at) = over(corner) {
+            if let Some(at) = over(corner).filter(|_| buttons) {
                 return Some(On::Corner(at));
             }
         }
@@ -1012,7 +1018,7 @@ impl Screen for Widgets {
             pages,
         } = pinned_widgets();
         self.grid.space = space;
-        self.stand_at(page, count);
+        self.stand_at(page, count, window, cx);
         if self.edited != edited {
             self.edited = edited;
             if edited {

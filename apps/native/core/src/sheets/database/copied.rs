@@ -58,7 +58,7 @@ impl Copied {
         let integer = |number: usize| Value::Integer(i64::try_from(number).unwrap_or(i64::MAX));
         // In the order the view reads them (`Shape::rows`).
         let (from, skipped) = match (self.shape.key, self.anchor) {
-            (None, _) => (String::new(), self.first),
+            (None, _) => (self.shape.order.clone(), self.first),
             (Some(key), None) => (format!("ORDER BY {key}"), self.first),
             (Some(key), Some((at, id))) => (
                 format!("WHERE {key} > {id} ORDER BY {key}"),
@@ -115,6 +115,9 @@ mod tests {
             &format!("UPDATE t SET words = '{long}', \"a b\" = x'00ff' WHERE n = 900"),
             "CREATE TABLE keyless (name TEXT PRIMARY KEY, n) WITHOUT ROWID",
             "INSERT INTO keyless VALUES ('a', 1.0), ('b', NULL)",
+            "CREATE TABLE indexed (name TEXT PRIMARY KEY, n) WITHOUT ROWID",
+            "INSERT INTO indexed VALUES ('a', 3), ('b', 2), ('c', 1)",
+            "CREATE INDEX by_n ON indexed (n)",
         ] {
             connection.run(sql).expect(sql);
         }
@@ -131,5 +134,9 @@ mod tests {
         assert_eq!(deep, Some(expected));
         assert_eq!(copied(1, (0, 0), (1, 1)).as_deref(), Some("a\t1.0\nb\t"));
         assert_eq!(copied(0, (0, 0), (0, 3)), None);
+        // One column of a table with an index on it is copied in the order the view shows.
+        let shown = super::super::rows(&path, 2, 0..3);
+        assert_eq!(shown.len(), 3);
+        assert_eq!(copied(2, (0, 1), (2, 1)).as_deref(), Some("3\n2\n1"));
     }
 }

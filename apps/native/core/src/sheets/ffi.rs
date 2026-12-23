@@ -678,7 +678,16 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
     match held() {
         Some(Held::Long(_)) => return Err(Refused::Long),
         Some(Held::Seen(_)) => return Err(Refused::Formula),
-        _ => {}
+        Some(
+            Held::Delimited
+            | Held::Workbook(_)
+            | Held::OpenSheet(_)
+            | Held::Legacy(_)
+            | Held::Archive(_)
+            | Held::Directory(_)
+            | Held::Database(_),
+        )
+        | None => {}
     }
     if table_cell_text(sheet, row, column).is_none() {
         return Err(Refused::Value);

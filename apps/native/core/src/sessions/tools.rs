@@ -117,9 +117,9 @@ pub struct Seen {
     pub png: Vec<u8>,
 }
 
-/// The folder of the pictures' files, in the system's for what is passed on, and how long one is
-/// left there.
-const PICTURES: &str = "northroom-widgets";
+/// The folder of the pictures' files, among the bridge's, which are the person's own, and how long
+/// one is left there.
+const PICTURES: &str = "pictures";
 const LEFT: Duration = Duration::from_secs(120);
 
 static LOOKS: Mutex<Vec<Look>> = Mutex::new(Vec::new());
@@ -134,7 +134,9 @@ impl Look {
     /// could not be drawn. The pictures are written on a thread of their own.
     pub fn answer(self, drew: Result<(Vec<Seen>, Vec<String>), String>) {
         std::thread::spawn(move || {
-            let done = drew.and_then(|(seen, errors)| told(&seen, &errors, self.request));
+            let pictures = crate::paths::get().bridge().join(PICTURES);
+            let done =
+                drew.and_then(|(seen, errors)| told(&pictures, &seen, &errors, self.request));
             reply(&self.by, self.request, done);
         });
     }
@@ -142,11 +144,10 @@ impl Look {
 
 /// `seen` as the bridge is told of it: each picture in a file of its own, which the program
 /// the agent asked removes as it reads it (`northroom_bridge::tools`).
-fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String> {
-    let folder = std::env::temp_dir().join(PICTURES);
+fn told(folder: &Path, seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String> {
     let refused = |why: std::io::Error| format!("The picture could not be kept: {why}");
-    std::fs::create_dir_all(&folder).map_err(refused)?;
-    tidy(&folder, LEFT);
+    std::fs::create_dir_all(folder).map_err(refused)?;
+    tidy(folder, LEFT);
     let stamp = format!("{}-{request}", since_1970().as_micros());
     let mut pictures = Vec::with_capacity(seen.len());
     for (index, one) in seen.iter().enumerate() {
@@ -245,7 +246,8 @@ fn in_drive<T>(action: impl FnOnce(&mut Columns) -> Result<T, String>) -> Result
 /// What `tool` asks at `now`. `None` for one that does not read as a request, or is old.
 fn read(tool: &str, now: Duration) -> Option<Asked> {
     let asked: Asked = serde_json::from_str(tool).ok()?;
-    let age = now.saturating_sub(Duration::from_millis(asked.at));
+    // One from a time to come was not written by a bridge: it would never be old.
+    let age = now.abs_diff(Duration::from_millis(asked.at));
     (age <= FRESH).then_some(asked)
 }
 
@@ -575,13 +577,13 @@ mod tests {
         };
         let mut errors = vec!["x is not defined".to_owned()];
         errors.resize(ERRORS_MOST + 1, "é".repeat(1 << 20));
-        let told = told(&[seen], &errors, 7).expect("told");
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = &kept.path().join(PICTURES);
+        let told = told(folder, &[seen], &errors, 7).expect("told");
         let file = told["pictures"][0]["file"].as_str().expect("a file");
         assert_eq!(std::fs::read(file).expect("the picture"), b"png");
         assert_eq!(told["pictures"][0]["below"], 4);
         // One no one took goes, once it was left long enough.
-        let folder = Path::new(file).parent().expect("a folder");
-        assert!(folder.ends_with(PICTURES));
         tidy(folder, LEFT);
         assert!(Path::new(file).exists());
         tidy(folder, Duration::ZERO);

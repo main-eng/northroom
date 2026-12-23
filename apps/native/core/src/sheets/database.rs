@@ -192,6 +192,27 @@ struct Shape {
     /// An unshadowed alias for the row id, if any. Rows are then seeked by row id, so a window
     /// deep in the table costs the same as one at the top.
     key: Option<&'static str>,
+    /// The order of the rows of a table without one: its primary key's, as they are stored.
+    /// Each query says it, since SQLite else reads one of few columns from an index, in that
+    /// index's order. Empty for a view, which has no key.
+    order: String,
+}
+
+/// The `ORDER BY` of table `name` by its primary key; empty when it has none.
+fn by_primary_key(connection: &Connection, name: &str) -> Result<String, Failure> {
+    let mut statement =
+        connection.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk")?;
+    statement.bind(&[Value::Text(name.to_owned())])?;
+    let mut columns = Vec::new();
+    while statement.step()? {
+        if let Some(Value::Text(column)) = statement.row().into_iter().next() {
+            columns.push(quoted(&column));
+        }
+    }
+    Ok(match columns.is_empty() {
+        true => String::new(),
+        false => format!("ORDER BY {}", columns.join(", ")),
+    })
 }
 
 impl Shape {
@@ -220,11 +241,16 @@ impl Shape {
                     .prepare(&format!("SELECT {key} FROM {table} LIMIT 0"))
                     .is_ok()
         });
+        let order = match key {
+            Some(_) => String::new(),
+            None => by_primary_key(connection, name)?,
+        };
         Ok((
             Self {
                 table,
                 columns,
                 key,
+                order,
             },
             names,
         ))
@@ -243,11 +269,13 @@ impl Shape {
             table,
             columns,
             key,
+            order,
         } = self;
         let integer = |number: usize| Value::Integer(i64::try_from(number).unwrap_or(i64::MAX));
         let Some(key) = key else {
-            let mut statement =
-                connection.prepare(&format!("SELECT {columns} FROM {table} LIMIT ? OFFSET ?"))?;
+            let mut statement = connection.prepare(&format!(
+                "SELECT {columns} FROM {table} {order} LIMIT ? OFFSET ?"
+            ))?;
             statement.bind(&[integer(count), integer(first)])?;
             let mut rows = Vec::new();
             while statement.step()? {
@@ -307,6 +335,7 @@ impl Shape {
             table,
             columns,
             key: Some(key),
+            ..
         } = self
         else {
             return Ok(Vec::new());

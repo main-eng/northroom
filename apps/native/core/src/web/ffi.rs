@@ -177,7 +177,7 @@ pub fn web_open(address: &str, place: Opening) -> Option<String> {
 }
 
 /// Closes every tab that shows page `id`, as a page that closes itself asks
-/// (`window.close()`). The last tab stays open, showing nothing.
+/// (`window.close()`). With none left, Home shows.
 pub fn web_close(id: &str) {
     with_columns(|columns| columns.close_tabs_of(id));
     crate::notify_changed();

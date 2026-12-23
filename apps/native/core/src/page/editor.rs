@@ -22,7 +22,7 @@ use crate::page::keys::{
     blocks_key, blocks_shortcut, cell_move, field_key, media_key, slash_key, words_key, BlocksKey,
     BlocksShortcut, CellMove, Command, FieldKey, Held, Key, MediaKey, WordsKey,
 };
-use crate::page::words::{Place, Words};
+use crate::page::words::{After, Place, Words};
 use crate::page::{BlockKind, Page};
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -792,12 +792,12 @@ impl Editor {
     /// Takes the selected words out of the page and puts the caret where they were. Returns
     /// whether it did: a page that can't be typed in keeps them.
     fn cut_words<P: Pages>(&mut self, pages: &mut P) -> bool {
-        self.cut(pages).is_some()
+        self.cut(pages, After::Nothing).is_some()
     }
 
-    /// Cuts them for what goes in their place, which is undone with them.
-    fn cut_words_for_more<P: Pages>(&mut self, pages: &mut P) -> bool {
-        let cut = self.cut(pages);
+    /// Cuts them for the text that goes in their place, which is undone with them.
+    fn cut_words_for_text<P: Pages>(&mut self, pages: &mut P) -> bool {
+        let cut = self.cut(pages, After::Text);
         if cut == Some(true) {
             pages.join_next();
         }
@@ -805,7 +805,7 @@ impl Editor {
     }
 
     /// Whether cutting the words changed the page; `None` when they were not cut.
-    fn cut<P: Pages>(&mut self, pages: &mut P) -> Option<bool> {
+    fn cut<P: Pages>(&mut self, pages: &mut P, after: After) -> Option<bool> {
         let words = self.words?;
         if pages.read_only() {
             self.emit(Effect::Beep);
@@ -815,7 +815,7 @@ impl Editor {
         let (changed, landing) = pages
             .edit(|page| {
                 let before = (page.title.clone(), page.blocks.clone());
-                let landing = page.cut_words(&words);
+                let landing = page.cut_words(&words, after);
                 let changed = before.0 != page.title || before.1 != page.blocks;
                 (changed, (changed, landing))
             })
@@ -832,7 +832,7 @@ impl Editor {
         if self.words.is_none() {
             return self.answer(false);
         }
-        if self.cut_words_for_more(pages) {
+        if self.cut_words_for_text(pages) {
             // The field the cut opened says where its caret is in the effect that opens it.
             let caret = self.effects.iter().rev().find_map(|effect| match effect {
                 Effect::Begin { caret, .. } => Some(*caret),
@@ -864,8 +864,8 @@ impl Editor {
                 self.cut_words(pages);
             }
             WordsKey::Split => {
-                if self.cut_words_for_more(pages) {
-                    self.split_at_caret(pages);
+                if let Some(changed) = self.cut(pages, After::Nothing) {
+                    self.split_at_caret(pages, changed);
                 }
             }
             WordsKey::Caret { start } => {
@@ -890,8 +890,9 @@ impl Editor {
     }
 
     /// Return over selected words: the line the cut left the caret in is split there. The title,
-    /// a cell and a caption hold one line, so there the cut is all it does.
-    fn split_at_caret<P: Pages>(&mut self, pages: &mut P) {
+    /// a cell and a caption hold one line, so there the cut is all it does. The split is
+    /// undone with a cut that `changed` the page.
+    fn split_at_caret<P: Pages>(&mut self, pages: &mut P, changed: bool) {
         let caret = self.effects.iter().rev().find_map(|effect| match effect {
             Effect::Begin { caret, .. } => Some(*caret),
             _ => None,
@@ -901,6 +902,9 @@ impl Editor {
         };
         self.editing = None;
         self.emit(Effect::EndEdit);
+        if changed {
+            pages.join_next();
+        }
         let landing = step(pages, |page| page.split(block, caret, caret));
         self.land(pages, landing);
     }
@@ -1031,6 +1035,8 @@ impl Editor {
         let Some((block, row, column)) = self.menu_cell else {
             return self.answer(false);
         };
+        // Selected words are places in the rows and columns as they were.
+        self.words = None;
         change(pages, |page| match command {
             PageTableCommand::AddRow => page.add_table_row(block, row),
             PageTableCommand::AddColumn => page.add_table_column(block),

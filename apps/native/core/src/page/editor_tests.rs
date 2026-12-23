@@ -794,6 +794,53 @@ fn typing_pasting_and_return_go_over_the_selected_words() {
 }
 
 #[test]
+fn text_typed_over_whole_blocks_has_a_line_where_they_were() {
+    let insert = Effect::Insert {
+        text: "x".into(),
+        start: 0,
+        end: 0,
+    };
+    for (after, stay) in [
+        (words("Below"), words("Below")),
+        (BlockKind::Divider, BlockKind::Divider),
+    ] {
+        let grid = table(&[&["a", "b"], &["c", "d"]]);
+        let mut pages = page(vec![words("Above"), grid, after]);
+        let mut editor = selected(&mut pages, in_cell(0, 0, 0), in_cell(1, 1, 1));
+        let answer = editor.type_over_words(&mut pages, "x");
+        assert_eq!(answer.effects.last(), Some(&insert));
+        assert_eq!(editor.editing, Some(Field::Block(1)));
+        let kinds: Vec<_> = pages.page.blocks.iter().map(|b| b.kind.clone()).collect();
+        assert_eq!(kinds, [words("Above"), words(""), stay]);
+    }
+}
+
+#[test]
+fn a_change_of_a_table_s_rows_lets_go_of_the_words_selected_in_it() {
+    let mut pages = page(vec![
+        words("Above"),
+        table(&[&["a", "b"], &["c", "d"], &["e", "f"]]),
+    ]);
+    let mut editor = selected(&mut pages, in_cell(0, 0, 0), in_cell(1, 1, 1));
+    editor.open_table_menu(&mut pages, 1, 0, 0, &typing("", 0, 0));
+    editor.table_menu(&mut pages, PageTableCommand::DeleteRow);
+    assert_eq!(editor.words, None);
+}
+
+#[test]
+fn return_over_selected_cells_leaves_the_next_change_a_step_of_its_own() {
+    let mut pages = page(vec![words("One"), table(&[&["ab", "cd"], &["e", "f"]])]);
+    let mut editor = selected(&mut pages, in_cell(0, 0, 1), in_cell(0, 1, 1));
+    editor.key(&mut pages, Key::Return, Held::default());
+    let cut = pages.page.blocks.clone();
+    change(&mut pages, |page| page.set_text(0, "Two"));
+    let undo = Key::Character('z');
+    let command = keys::held(menus::COMMAND);
+    editor.field_shortcut(&mut pages, undo, command, &typing("a", 1, 1));
+    assert_eq!(pages.page.blocks, cut);
+}
+
+#[test]
 fn selected_words_take_the_arrows_escape_select_all_and_undo() {
     let mut pages = page(vec![words("One"), words("Two"), words("Three")]);
     let none = Held::default();

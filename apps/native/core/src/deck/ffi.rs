@@ -171,7 +171,7 @@ fn as_glyphs(text: Vec<crate::pdf::TextGlyph>) -> Vec<Glyph> {
         .map(|glyph| Glyph {
             text: glyph.text,
             frame: glyph.frame,
-            reads_on: false,
+            begins: super::text::Begins::Apart,
         })
         .collect()
 }
@@ -191,7 +191,7 @@ pub fn deck_text(slide: usize, frame: Rect) -> Vec<Glyph> {
         .iter()
         .map(|glyph| Glyph {
             text: glyph.text.clone(),
-            reads_on: glyph.reads_on,
+            begins: glyph.begins,
             frame: Rect::new(
                 frame.x + glyph.frame.x * zoom,
                 frame.y + glyph.frame.y * zoom,

@@ -207,13 +207,17 @@ pub fn keep(keeps_in: &Path, agent: &str, change: &Change) -> io::Result<()> {
     let Some(file) = file(keeps_in, agent) else {
         return Ok(());
     };
+    fs::create_dir_all(keeps_in.join(FOLDER))?;
+    // Another conversation's bridge may be keeping its own meanwhile: one at a time, until the
+    // lock is dropped at the end.
+    let turn = fs::File::create(file.with_extension("lock"))?;
+    turn.lock()?;
     let before = read(keeps_in, agent);
     let mut next = before.clone();
     next.take(change);
     if next == before {
         return Ok(());
     }
-    fs::create_dir_all(keeps_in.join(FOLDER))?;
     let apart = file.with_extension(std::process::id().to_string());
     let kept = json!({ "opens": next.opens, "picked": next.picked });
     fs::write(&apart, kept.to_string())?;
@@ -332,6 +336,34 @@ mod tests {
         let file = file(folder.path(), "gemini").expect("a file");
         fs::write(file, "{").expect("written");
         assert_eq!(read(folder.path(), "gemini"), Next::default());
+    }
+
+    #[test]
+    fn two_conversations_keeping_at_once_lose_nothing() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        for _ in 0..20 {
+            let _ = fs::remove_dir_all(folder.join(FOLDER));
+            let model = picked(
+                &said("fable", "medium", "auto"),
+                "model",
+                &["effort".to_owned()],
+            );
+            let effort = picked(
+                &said("opus", "high", "auto"),
+                "effort",
+                &["model".to_owned()],
+            );
+            let changes = [model.expect("a model"), effort.expect("an effort")];
+            std::thread::scope(|scope| {
+                for change in &changes {
+                    scope.spawn(move || keep(folder, "claude", change).expect("kept"));
+                }
+            });
+            let picked = read(folder, "claude").picked;
+            assert_eq!(picked.get(MODEL).map(String::as_str), Some("fable"));
+            assert_eq!(picked.get(EFFORT).map(String::as_str), Some("high"));
+        }
     }
 
     #[test]

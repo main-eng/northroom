@@ -1366,13 +1366,15 @@ impl Columns {
         let Some(path) = path.and_then(|path| path.canonicalize().ok()) else {
             return false;
         };
-        asks && path.is_file()
+        // A document that is a folder on disk opens as the tree opens it.
+        let is_file = path.is_file() || crate::workspace::is_package_folder(&path);
+        asks && is_file
             && self.open_from_outside(&path, Opening::Front).is_ok()
             && self.tab_showing(&path).is_some()
     }
 
     /// Closes every tab that shows the session `id`, alone or beside other terminals, as
-    /// ending it does. The last tab stays open and shows nothing.
+    /// ending it does. With none left, Home shows.
     pub fn close_tabs_of(&mut self, id: &str) {
         let shows = |tab: &Tab| {
             tab.opened.as_ref().is_some_and(|opened| {
@@ -3694,6 +3696,15 @@ mod tests {
         assert!(!columns.open_from_page(&links, "/AGENTS.md", true));
         columns.edit_widgets(false);
         assert!(columns.at_home());
+        #[cfg(target_os = "macos")]
+        {
+            let letter = root.path().join("Letter.rtfd");
+            fs::create_dir(&letter).expect("package");
+            fs::write(letter.join("TXT.rtf"), b"{\\rtf1 A}").expect("its text");
+            assert!(columns.open_from_page(&links, "/Letter.rtfd", true));
+            columns.close_tab(columns.active_tab().expect("its tab"));
+            columns.open_home();
+        }
         // From its folder, and from a tab that shows the page.
         assert!(!columns.open_from_page(&links, "../AGENTS.md", false));
         assert!(columns.open_from_page(&links, "Links.html", true));

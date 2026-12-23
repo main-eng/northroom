@@ -6,6 +6,7 @@
 //! bottom of its frame. Text is never shrunk or clipped to its frame: a file's faces are
 //! narrower or wider than the app's, so a line may end a little short of or past the frame.
 
+use super::text::Begins;
 use super::{
     Align, Anchor, Body, Colour, Command, Deck, Fit, Form, Item, Paragraph, Run, Shape, Slide,
     Spacing, Stroke,
@@ -75,8 +76,7 @@ pub struct Words {
     pub font: Font,
     pub line_font: Font,
     pub colour: Colour,
-    /// They begin a line only because the one before had no room left, so they read on from it.
-    pub reads_on: bool,
+    pub begins: Begins,
 }
 
 /// One thing a slide's view draws, in the view's points.
@@ -189,11 +189,22 @@ struct Line<'a> {
     segments: Vec<Segment<'a>>,
     width: f64,
     size: f64,
-    /// It was begun because the line before had no room left.
-    reads_on: bool,
+    begins: Begins,
 }
 
 impl<'a> Line<'a> {
+    /// The line after this one, begun because this one has no room left.
+    fn wrapped(&self) -> Self {
+        let ended = |segment: &Segment| segment.text.ends_with(char::is_whitespace);
+        Self {
+            begins: match self.segments.last().is_none_or(ended) {
+                true => Begins::Word,
+                false => Begins::InsideWord,
+            },
+            ..Self::default()
+        }
+    }
+
     /// Adds a word of `run`, joining it to the segment before when that is the same run.
     fn push(&mut self, run: &'a Run, (start, word): (usize, &str), width: f64, size: f64) {
         self.width += width;
@@ -253,10 +264,8 @@ fn break_lines<'a>(
             let fits = width - measure(" ", font) * f64::from(u8::from(word.ends_with(' ')));
             let line = lines.last().expect("a line");
             if !line.segments.is_empty() && line.width + fits > room(lines.len() - 1) {
-                lines.push(Line {
-                    reads_on: true,
-                    ..Line::default()
-                });
+                let next = line.wrapped();
+                lines.push(next);
             }
             lines
                 .last_mut()
@@ -386,7 +395,7 @@ impl Setting<'_> {
                 ..font
             }),
             colour: run.colour,
-            reads_on: false,
+            begins: Begins::Apart,
         }));
         if run.underline {
             let under = Rect::new(
@@ -429,7 +438,7 @@ impl Setting<'_> {
             x += segment.width;
         }
         if let Some(Mark::Words(words)) = self.marks.get_mut(first) {
-            words.reads_on = line.reads_on;
+            words.begins = line.begins;
         }
     }
 
@@ -522,6 +531,11 @@ pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> V
     })
 }
 
+/// How many letters of a stretch of words are measured from one place. Each letter's place is
+/// the width of the words before it, so a stretch measured whole for each of them would take
+/// time by the square of its length, and a file can hold a word of any length.
+const MEASURED_TOGETHER: usize = 128;
+
 /// The letters slide `slide` of `deck` shows at `frame`, in the order they are drawn, each with
 /// the room it takes: what a view selects, copies and finds in.
 pub fn letters(
@@ -530,20 +544,35 @@ pub fn letters(
     frame: Rect,
     measure: &mut Measure,
 ) -> Vec<super::text::Glyph> {
-    let mut letters = Vec::new();
-    for mark in marks(deck, slide, frame, measure) {
-        let Mark::Words(words) = mark else { continue };
-        let mut left = 0.0;
-        for (index, character) in words.text.char_indices() {
-            let end = index + character.len_utf8();
-            let right = measure(&words.text[..end], words.font);
-            letters.push(super::text::Glyph {
-                text: character.to_string(),
-                frame: Rect::new(words.x + left, words.top, right - left, words.height),
-                reads_on: index == 0 && words.reads_on,
-            });
-            left = right;
+    marks(deck, slide, frame, measure)
+        .iter()
+        .filter_map(|mark| match mark {
+            Mark::Words(words) => Some(letters_of(words, measure)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The letters of one stretch of words, each with the room it takes.
+fn letters_of(words: &Words, measure: &mut Measure) -> Vec<super::text::Glyph> {
+    let mut letters: Vec<super::text::Glyph> = Vec::new();
+    let (mut left, mut from, mut before) = (0.0, 0, 0.0);
+    for (index, character) in words.text.char_indices() {
+        if !letters.is_empty() && letters.len().is_multiple_of(MEASURED_TOGETHER) {
+            (from, before) = (index, left);
         }
+        let end = index + character.len_utf8();
+        let right = before + measure(&words.text[from..end], words.font);
+        letters.push(super::text::Glyph {
+            text: character.to_string(),
+            frame: Rect::new(words.x + left, words.top, right - left, words.height),
+            begins: match index {
+                0 => words.begins,
+                _ => Begins::Apart,
+            },
+        });
+        left = right;
     }
     letters
 }
@@ -852,6 +881,53 @@ mod tests {
         // Each has its own room, at the size the slide is drawn.
         assert_eq!(letters[1].frame, Rect::new(120.0, 0.0, 20.0, 48.0));
         assert_eq!(letters[7].frame, Rect::new(100.0, 48.0, 20.0, 48.0));
+    }
+
+    #[test]
+    fn a_word_in_two_runs_broken_between_them_reads_as_one() {
+        let words = vec![run("aaaa"), run("bbbbbb "), run("cc")];
+        let deck = deck_of(
+            body(vec![paragraph(words)]),
+            Rect::new(0.0, 0.0, 80.0, 100.0),
+        );
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let letters = letters(&deck, 0, frame, &mut measure);
+        assert!(letters[4].frame.y > letters[3].frame.y, "broken there");
+        let read = super::super::text::text_between(&letters, 0, letters.len() - 1);
+        assert_eq!(read, "aaaabbbbbb cc");
+    }
+
+    #[test]
+    fn a_long_word_s_letters_stand_where_measuring_it_whole_puts_them() {
+        let deck = deck_of(
+            body(vec![paragraph(vec![run(&"a".repeat(1000))])]),
+            Rect::new(0.0, 0.0, 80.0, 100.0),
+        );
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let set = letters(&deck, 0, frame, &mut measure);
+        assert_eq!(set.len(), 1000);
+        let first = set[0].frame.x;
+        for (index, letter) in set.iter().enumerate() {
+            assert!((letter.frame.x - first - index as f64 * 10.0).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_long_word_s_letters_are_measured_in_step_with_its_length() {
+        let measured = |count: usize| {
+            let deck = deck_of(
+                body(vec![paragraph(vec![run(&"a".repeat(count))])]),
+                Rect::new(0.0, 0.0, 80.0, 100.0),
+            );
+            let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+            let mut shaped = 0;
+            letters(&deck, 0, frame, &mut |text: &str, font: Font| {
+                shaped += text.len();
+                measure(text, font)
+            });
+            shaped
+        };
+        assert!(measured(10_000) <= measured(1_000) * 20);
     }
 
     #[test]

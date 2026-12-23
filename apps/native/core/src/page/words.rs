@@ -238,16 +238,27 @@ enum Left {
     Kept(BlockKind),
 }
 
+/// What comes after a cut, which decides where the caret goes when whole blocks went from where
+/// the selection began.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum After {
+    /// Nothing: the caret goes to what took their place, when it can hold one.
+    Nothing,
+    /// Text is put there: it has a line of its own, since what took their place is not what was
+    /// written over, and may hold no text.
+    Text,
+}
+
 impl Page {
     /// Takes the words `selected` out of the page. Lines the selection began and ended in are
     /// joined, as in any text; a table or picture it ends in keeps its place and loses only the
     /// words selected, and what is between the two goes. The title loses its words only where
     /// the file holds them (`states_title`), since otherwise they are the file's name, and it is
     /// never left empty. Returns the place the caret goes, in the page as it is now.
-    pub fn cut_words(&mut self, selected: &Words) -> Option<Place> {
+    pub fn cut_words(&mut self, selected: &Words, after: After) -> Option<Place> {
         let (first, last) = selected.ends();
         let title = selected.within(self, Field::Title, &self.title);
-        let landing = self.cut_blocks(selected, first.field, last.field);
+        let landing = self.cut_blocks(selected, first.field, last.field, after);
         let Some(range) = title.filter(|range| !range.is_empty()) else {
             self.derive();
             return landing;
@@ -263,7 +274,13 @@ impl Page {
     }
 
     /// `cut_words` for the blocks: the caret's place when it goes in one.
-    fn cut_blocks(&mut self, selected: &Words, first: Field, last: Field) -> Option<Place> {
+    fn cut_blocks(
+        &mut self,
+        selected: &Words,
+        first: Field,
+        last: Field,
+        after: After,
+    ) -> Option<Place> {
         let end = last.block()?;
         if let (Field::Block(from), Field::Block(until)) = (first, last) {
             return self.join_across(selected, from, until);
@@ -273,6 +290,7 @@ impl Page {
             .map(|index| self.left_of(selected, index))
             .collect();
         let began_in = matches!(kept.first(), Some(Left::Kept(_))) && first.block().is_some();
+        let went = matches!(kept.first(), Some(Left::Gone));
         let mut index = start;
         for left in kept {
             match left {
@@ -285,8 +303,8 @@ impl Page {
                 }
             }
         }
-        if self.blocks.is_empty() {
-            self.blocks.push(plain(String::new()));
+        if self.blocks.is_empty() || (went && after == After::Text) {
+            self.blocks.insert(start, plain(String::new()));
         }
         // The caret stays where the selection began when that is still there.
         if began_in {

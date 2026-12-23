@@ -1625,7 +1625,7 @@ fn widget_entry(action: WidgetAction, language: &str) -> Entry {
         .enabled(action != WidgetAction::Full)
 }
 
-/// A tab's context menu: Close tab, disabled on the last tab, and Reopen closed tab with its
+/// A tab's context menu: Close tab, enabled for a tab that is there, and Reopen closed tab with its
 /// shortcut, enabled while a closed tab is remembered. At least 160 pt wide.
 pub fn tab_menu(
     closable: bool,
@@ -2906,7 +2906,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tabs_menu_closes_it_unless_it_is_the_last() {
+    fn a_tabs_menu_closes_it_and_reopens_the_last_closed() {
         let menu = tab_menu(true, false, None, "en");
         assert_eq!(titles(&menu), ["Close tab", "Reopen closed tab"]);
         assert!(!menu.entries[1].enabled, "nothing closed yet");
@@ -2919,7 +2919,7 @@ mod tests {
         );
         assert!(
             !tab_menu(false, false, None, "en").entries[0].enabled,
-            "the last tab stays"
+            "no such tab"
         );
     }
 

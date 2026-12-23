@@ -34,12 +34,16 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use webhost::HtmlPage;
 
 /// How often a shown page is asked how far down it is scrolled: the web view scrolls it out of
 /// the window's sight, by wheel, keys or its own script.
 const READ_SCROLL: Duration = Duration::from_millis(500);
+
+/// How long after a press or a key in a page it may open a file (`window.__nr.open`), as long as a
+/// browser lets a page act on one.
+const ACTS_WITHIN: Duration = Duration::from_secs(5);
 
 /// How far past its frame the window is left clear for a page that is turned or lifted.
 const CARRIED_PAST: f32 = 10.0;
@@ -63,6 +67,9 @@ pub struct Html {
     showing: Showing,
     /// How a pinned page stands while the widgets are moved by hand.
     carried: Carried,
+    /// When the person last pressed in the page, or a key off the Mac, until it opens a file for
+    /// that. The page can't say so itself: its scripts can post what they like.
+    acted: Rc<Cell<Option<Instant>>>,
     opening: Option<Task<()>>,
     failed: Option<String>,
     #[cfg(target_os = "macos")]
@@ -145,7 +152,22 @@ impl Html {
         });
         let (woken, async_cx) = (cx.weak_entity(), cx.to_async());
         let widget = matches!(showing, Showing::Widget { .. });
+        let focus = cx.focus_handle();
+        let acted = Rc::<Cell<Option<Instant>>>::default();
+        let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
         page.on_said(move |message| {
+            if northroom_core::page::host::asks_to_open(message).is_none() {
+                return;
+            }
+            let typed = shown_in
+                .update(&mut async_cx.clone(), |_, window, _| {
+                    holds.is_focused(window) && typed_lately()
+                })
+                .unwrap_or_default();
+            let pressed = did.take().is_some_and(|at| at.elapsed() < ACTS_WITHIN);
+            if !pressed && !typed {
+                return;
+            }
             let message = c(message);
             // SAFETY: NUL-terminated strings.
             if unsafe { nr_html_page_said(named.as_ptr(), message.as_ptr(), widget) } {
@@ -154,7 +176,6 @@ impl Html {
         });
         let starting = page.clone();
         webhost::run::spawn(async move { starting.start().await });
-        let focus = cx.focus_handle();
         #[cfg(target_os = "macos")]
         kit::hosted_input::follow_focus(page.view(), &focus, window, cx);
         Self {
@@ -173,6 +194,7 @@ impl Html {
             scrolled,
             showing,
             carried: Carried::REST,
+            acted,
             opening: Some(cx.spawn(async move |html, cx| {
                 let deadline = Duration::from_secs_f64(webhost::core::ready_timeout_seconds());
                 cx.background_executor().timer(deadline).await;
@@ -504,8 +526,9 @@ impl Html {
     /// gives the view the keys.
     #[cfg(not(target_os = "macos"))]
     fn listen(&self, hitbox: &Hitbox, window: &mut Window, _: &mut Context<Self>) {
-        let focus = self.focus.clone();
+        let (focus, acted) = (self.focus.clone(), self.acted.clone());
         drawn::listen(&self.drawn.shown, hitbox, window, move |window, cx| {
+            acted.set(Some(Instant::now()));
             window.focus(&focus, cx)
         });
     }
@@ -519,11 +542,24 @@ impl Html {
             entity.update(cx, |html, cx| {
                 let view = html.page.view();
                 if html.forward.pass_on(view, over, window) && over {
+                    html.acted.set(Some(Instant::now()));
                     window.focus(&html.focus, cx);
                 }
             });
         });
     }
+}
+
+/// Whether a key went down within `ACTS_WITHIN`. AppKit gives a page its keys itself, so on a Mac
+/// the system is asked; elsewhere each key is passed on from here.
+#[cfg(target_os = "macos")]
+fn typed_lately() -> bool {
+    kit::hosted_input::since_key() < ACTS_WITHIN
+}
+
+#[cfg(not(target_os = "macos"))]
+fn typed_lately() -> bool {
+    false
 }
 
 /// Sends each bubbling press, release and scroll, and each move with a button held, to
@@ -640,8 +676,12 @@ impl Render for Html {
         let placed = {
             if self.drawn.shown.ready.get() {
                 let (down, up) = (self.drawn.shown.clone(), self.drawn.shown.clone());
+                let acted = self.acted.clone();
                 placed
-                    .on_key_down(move |event, _, _| down.key_down(event))
+                    .on_key_down(move |event, _, _| {
+                        acted.set(Some(Instant::now()));
+                        down.key_down(event);
+                    })
                     .on_key_up(move |event, _, _| up.key_up(event))
             } else {
                 placed

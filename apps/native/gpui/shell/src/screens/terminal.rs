@@ -378,7 +378,8 @@ impl Terminal {
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
-            directories: true,
+            // Where the system's picker takes only one or the other, it is files.
+            directories: cx.can_select_mixed_files_and_dirs(),
             multiple: true,
             prompt: Some(conversation::Shown::picks_files_with().into()),
         });
