@@ -218,10 +218,14 @@ impl Engine {
         // The agent is found before its earlier reports are heard, as it would have been.
         pty.follow_agent();
         self.feed(&earlier);
-        // What an agent asked of the app then was done then, and is not done again. Of what it
-        // asked while the app was away, its bridge says that nobody answered, and it can ask again.
-        let _ = pty.hear(&earlier);
+        // What an agent asked of the app and had an answer to was done, and is not done again
+        // (`activity::TOOL_ANSWERED_PREFIX`). What it asked while the app was away still waits.
+        let waits = pty.hear(&earlier);
         self.read_from(shared, pty)?;
+        if !waits.is_empty() {
+            let shared = Arc::clone(shared);
+            crate::sessions::tools::asked(super::Terminal { shared }, waits);
+        }
         Ok(grid)
     }
 

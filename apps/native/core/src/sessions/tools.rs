@@ -249,6 +249,12 @@ fn read(tool: &str, now: Duration) -> Option<Asked> {
     (age <= FRESH).then_some(asked)
 }
 
+/// The number the bridge gave the request `tool`, as it is written.
+pub(crate) fn request_of(tool: &str) -> Option<String> {
+    let asks: Value = serde_json::from_str(tool).ok()?;
+    asks["request"].as_u64().map(|request| request.to_string())
+}
+
 fn reply(to: &Asker, request: u64, done: Result<Value, String>) {
     if !to.hears() {
         return;

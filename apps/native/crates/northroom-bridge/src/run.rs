@@ -338,7 +338,7 @@ impl Passing<'_> {
                     Vec::new()
                 }
                 Event::Told(Order::Done { request, done }) => {
-                    self.desk.done(request, done);
+                    tty::report(&self.desk.done(request, done));
                     Vec::new()
                 }
                 Event::Told(Order::Say { text, files }) => {

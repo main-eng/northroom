@@ -4,7 +4,8 @@
 //! The app is asked through the session's terminal, as it is told everything else (OSC 6973):
 //! `tool={"request":3,"at":1766430000000,"tool":"open_file","with":{"path":"/a/file"}}`, each path
 //! whole. `at` is when, in milliseconds since 1970: a terminal shown again says its last reports
-//! again, and the app passes over one that is old. The app answers with an order (`Order::Done`).
+//! again, and the app passes over one that is old. The app answers with an order (`Order::Done`),
+//! which the bridge reports as heard: `tool-answered=3`.
 
 use crate::tools::{wrong, Call};
 use serde_json::{json, Value};
@@ -53,11 +54,13 @@ impl Desk {
     }
 
     /// The app answered `request` with `done`. An agent that no longer waits was told the app is
-    /// away.
-    pub fn done(&mut self, request: u64, done: Value) {
+    /// away. Returns what is said of it, as a report: an app that joins the session later reads
+    /// all that was said, and does not do again what was answered.
+    pub fn done(&mut self, request: u64, done: Value) -> String {
         if let Some(reply) = self.waits.remove(&request) {
             let _ = reply.send(done);
         }
+        format!("tool-answered={request}")
     }
 
     /// Makes each `path` in `with` whole.
@@ -131,7 +134,8 @@ mod tests {
         // Each answer goes to its own call, once.
         desk.done(2, json!({ "side": "left" }));
         desk.done(2, json!({}));
-        desk.done(1, json!({}));
+        // The terminal is told which one it was, for an app that comes later.
+        assert_eq!(desk.done(1, json!({})), "tool-answered=1");
         assert_eq!(answer.try_recv(), Ok(json!({})));
         assert_eq!(arranged.try_recv(), Ok(json!({ "side": "left" })));
         assert!(arranged.try_recv().is_err());

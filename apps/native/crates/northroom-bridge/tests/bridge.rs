@@ -8,7 +8,6 @@ use northroom_bridge::{log, KEEPS_IN, RESUMES, SETS};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -43,9 +42,21 @@ fn kept_for(set: &str) -> tempfile::TempDir {
         "#!/bin/sh\nshift 2\n{set} exec '{}' \"$@\"\n",
         stand_in().display()
     );
-    fs::write(&runner, script).expect("runner");
-    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).expect("runnable");
+    write_runnable(&runner, &script);
     folder
+}
+
+/// Writes the program `script` at `file`, by a program of its own. Were it open here, what
+/// another test starts at that moment would hold it too, and Linux runs no file that is held to
+/// be written.
+fn write_runnable(file: &Path, script: &str) {
+    let written = Command::new("/bin/sh")
+        .args(["-c", r#"printf %s "$1" > "$0" && chmod 755 "$0""#])
+        .arg(file)
+        .arg(script)
+        .status()
+        .expect("a shell");
+    assert!(written.success(), "a program to run");
 }
 
 /// A bridge running, what it is told written to it and what it reports read from it.
@@ -799,8 +810,7 @@ fn downloads(kept: &Path) -> String {
          exec cp '{here}/packed.tar.gz' \"$to\"\n",
         here = kept.display()
     );
-    fs::write(&curl, script).expect("curl");
-    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).expect("runnable");
+    write_runnable(&curl, &script);
     let sum = Sha256::digest(fs::read(&packed).expect("packed"));
     sum.iter().map(|byte| format!("{byte:02x}")).collect()
 }

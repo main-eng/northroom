@@ -203,6 +203,7 @@ mod tests {
     use crate::registry::How;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
 
     /// An agent whose own program, kept in `keeps_in`, is the shell `script`.
     fn program(keeps_in: &Path, script: &str) -> Program {
@@ -221,8 +222,18 @@ mod tests {
         let home = start::programs(keeps_in).join("an-agent").join("1.0.0");
         fs::create_dir_all(&home).expect("its folder");
         let file = home.join("agent");
-        fs::write(&file, format!("#!/bin/sh\n{script}\n")).expect("its program");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("runnable");
+        // Written by a program of its own. Were it open here, what another test starts at that
+        // moment would hold it too, and Linux runs no file that is held to be written.
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#,
+            ])
+            .arg(&file)
+            .arg(script)
+            .status()
+            .expect("a shell");
+        assert!(written.success(), "its program");
         Program::of(&listed, keeps_in, keeps_in)
     }
 
@@ -284,7 +295,8 @@ mod tests {
         let mut program = program(kept.path(), script);
         let how = ended(&mut program, &Runs::default());
         // It waits: nothing ends it by itself.
-        assert!(how.recv_timeout(Duration::from_millis(400)).is_err());
+        let early = how.recv_timeout(Duration::from_millis(400));
+        assert_eq!(early, Err(RecvTimeoutError::Timeout));
         program.end();
         assert_eq!(how.recv_timeout(PATIENCE), Ok(Some(STOPPED.to_owned())));
         // Ended, there is nothing more to end.
@@ -298,7 +310,8 @@ mod tests {
         let script = "trap '' TERM; echo 'Opening browser to sign in'; exec sleep 600";
         let mut program = program(kept.path(), script);
         let how = ended(&mut program, &Runs::default());
-        assert!(how.recv_timeout(Duration::from_millis(400)).is_err());
+        let early = how.recv_timeout(Duration::from_millis(400));
+        assert_eq!(early, Err(RecvTimeoutError::Timeout));
         program.end();
         assert_eq!(how.recv_timeout(PATIENCE), Ok(Some(STOPPED.to_owned())));
     }

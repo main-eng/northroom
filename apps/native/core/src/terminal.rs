@@ -1885,21 +1885,51 @@ mod tests {
         }
     }
 
-    /// What an agent asked before the app went away was done then. The answer says that there is
-    /// no drive here, and that one came at all is what counts.
+    /// What an agent asked before the app went away was done then, and what it asked while the
+    /// app was away is done once it is back. The answers say that there is no drive here, and
+    /// that they came at all is what counts.
     #[cfg(unix)]
     #[test]
-    fn what_an_agent_asked_is_not_done_again_as_its_session_is_joined() {
+    fn what_an_agent_asked_is_done_once_whether_or_not_the_app_was_there() {
         let folder = tempfile::tempdir().expect("folder");
-        std::os::unix::fs::symlink("/bin/bash", folder.path().join("northroom-bridge"))
-            .expect("a program");
-        let script = "echo is-ready; while [ ! -f ask ]; do sleep 0.05; done\n\
-            printf '\\033]6973;northroom;tool=%s\\007' \"$(cat ask)\"\n\
-            while IFS= read -r line; do printf '%s\\n' \"$line\" >> heard; done\n";
-        std::fs::write(folder.path().join("claude-acp"), script).expect("a script");
-        let answers = || {
-            let heard = std::fs::read_to_string(folder.path().join("heard"));
-            heard.map_or(0, |heard| heard.matches("\"request\":7").count())
+        let at = |name: &str| folder.path().join(name);
+        std::os::unix::fs::symlink("/bin/bash", at("northroom-bridge")).expect("a program");
+        // It stands in for the bridge: it asks what is put in `ask-1` and `ask-2`, keeps the
+        // answers, and says that they came.
+        let script = r#"stty -echo
+asks() {
+  while [ ! -f "ask-$1" ]; do sleep 0.05; done
+  printf '\033]6973;northroom;tool=%s\007' "$(cat "ask-$1")"
+  echo "asked-$1"
+}
+echo is-ready
+(asks 1; asks 2) &
+while IFS= read -r line; do
+  case "$line" in
+    *'"request":1'*) echo 1 >> heard; printf '\033]6973;northroom;tool-answered=1\007' ;;
+    *'"request":2'*) echo 2 >> heard; printf '\033]6973;northroom;tool-answered=2\007' ;;
+  esac
+done
+"#;
+        std::fs::write(at("claude-acp"), script).expect("a script");
+        let ask = |request: u64| {
+            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let asks = serde_json::json!({
+                "request": request,
+                "at": since.expect("a time").as_millis() as u64,
+                "tool": "unpin_widget",
+                "with": { "path": "/none.html" },
+            });
+            std::fs::write(at("apart"), asks.to_string()).expect("written");
+            std::fs::rename(at("apart"), at(&format!("ask-{request}"))).expect("asked");
+        };
+        let heard = |lines: &str| {
+            let until = Instant::now() + Duration::from_secs(20);
+            let said = || std::fs::read_to_string(at("heard")).unwrap_or_default();
+            while said() != lines && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert_eq!(said(), lines);
         };
         let kept = KeptSession::new();
         let terminal = kept.start();
@@ -1913,24 +1943,17 @@ mod tests {
         while !(terminal.bridged() && terminal.bridge().is_some()) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let asks = serde_json::json!({
-            "request": 7,
-            "at": at.expect("a time").as_millis() as u64,
-            "tool": "unpin_widget",
-            "with": { "path": "/none.html" },
-        });
-        std::fs::write(folder.path().join("apart"), asks.to_string()).expect("written");
-        std::fs::rename(folder.path().join("apart"), folder.path().join("ask")).expect("asked");
-        while answers() == 0 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert_eq!(answers(), 1);
+        ask(1);
+        heard("1\n");
         terminal.vanish();
+        ask(2);
+        std::thread::sleep(Duration::from_millis(500));
         let back = kept.rejoin().expect("its keeper still holds it");
-        std::thread::sleep(Duration::from_millis(1500));
+        heard("1\n2\n");
+        // Whatever would be done a second time has had the time to be.
+        std::thread::sleep(Duration::from_millis(500));
         back.stop();
-        assert_eq!(answers(), 1);
+        heard("1\n2\n");
     }
 
     /// Waits until what `terminal` shows passes `shows`, and returns it.

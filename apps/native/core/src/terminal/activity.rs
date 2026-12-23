@@ -234,7 +234,7 @@ pub struct Changes {
     /// a line of words; empty when it left nothing (`read_jobs`).
     pub jobs: Option<Vec<String>>,
     /// What the app's bridge asked the app to do for the agent, each as it came: several can
-    /// come in one chunk, and none stands for another.
+    /// come in one chunk, and none stands for another. One it says was answered is not here.
     pub tools: Vec<String>,
 }
 
@@ -378,6 +378,8 @@ const SAID_PREFIX: &str = "northroom;said=";
 const JOBS_PREFIX: &str = "northroom;jobs=";
 /// Something the app's bridge asks the app to do for the agent (`sessions::tools`).
 const TOOL_PREFIX: &str = "northroom;tool=";
+/// The number of one of those that the app has answered.
+const TOOL_ANSWERED_PREFIX: &str = "northroom;tool-answered=";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Parser {
@@ -420,6 +422,7 @@ fn report_kind(osc: &str) -> Option<&'static str> {
         "777" if text.starts_with("notify;") => Some("notification"),
         // What was asked for once is not asked again.
         ACTIVITY_OSC if text.starts_with(TOOL_PREFIX) => None,
+        ACTIVITY_OSC if text.starts_with(TOOL_ANSWERED_PREFIX) => None,
         ACTIVITY_OSC => Some(hook_kind(text)),
         _ => None,
     }
@@ -548,6 +551,10 @@ fn read_hook(text: &str, changes: &mut Changes) {
         changes.jobs = Some(read_jobs(jobs));
     } else if let Some(asks) = text.strip_prefix(TOOL_PREFIX) {
         changes.tools.push(asks.to_owned());
+    } else if let Some(answered) = text.strip_prefix(TOOL_ANSWERED_PREFIX) {
+        changes
+            .tools
+            .retain(|asks| crate::sessions::tools::request_of(asks).as_deref() != Some(answered));
     } else if let Some(id) = text
         .strip_prefix(SESSION_PREFIX)
         .filter(|id| crate::terminal::resume::is_conversation_id(id))
@@ -1056,6 +1063,12 @@ mod tests {
         assert_eq!(changes.tools, ["{1}", "{2}"]);
         assert_eq!(signals.again(), "");
         assert!(changes.but_the_title().is_some());
+        // One that was answered is not asked again when all that was said is read once more.
+        let asks = |request| format!("\u{1b}]6973;northroom;tool={{\"request\":{request}}}\u{7}");
+        let answered = "\u{1b}]6973;northroom;tool-answered=1\u{7}";
+        let changes = signals.observe(&format!("{}{answered}{}", asks(1), asks(11)));
+        assert_eq!(changes.tools, [r#"{"request":11}"#]);
+        assert_eq!(signals.again(), "");
     }
 
     #[test]
