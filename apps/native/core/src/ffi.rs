@@ -2237,9 +2237,16 @@ pub extern "C" fn nr_tabs_count() -> usize {
     with_columns(|columns| columns.tab_count()).unwrap_or(0)
 }
 
+/// The active tab's place; as many as there are tabs, which is no tab's, while Home shows.
 #[no_mangle]
 pub extern "C" fn nr_tabs_active() -> usize {
-    with_columns(|columns| columns.active_tab()).unwrap_or(0)
+    with_columns(|columns| columns.active_tab().unwrap_or(columns.tab_count())).unwrap_or(0)
+}
+
+/// Whether Home shows (`Columns::at_home`): the house in the title bar is lit.
+#[no_mangle]
+pub extern "C" fn nr_home_shows() -> bool {
+    with_columns(|columns| columns.at_home()).unwrap_or(false)
 }
 
 /// The name a tab shows: the file or folder it holds, "Settings" for the Settings tab, or for a
@@ -2269,10 +2276,9 @@ pub extern "C" fn nr_tab_title(index: usize) -> NrText {
     NrText::lend_into(&TITLE, title)
 }
 
-/// Goes to the Home tab, opening it beside the active one when there is none
-/// (`Columns::open_home`): what the home button and New Tab do.
+/// Shows Home (`Columns::open_home`): what the home button and ⌘T do.
 #[no_mangle]
-pub extern "C" fn nr_tab_open() {
+pub extern "C" fn nr_home_open() {
     with_columns(|columns| columns.open_home());
     watch_open_columns();
 }
@@ -2289,10 +2295,10 @@ pub extern "C" fn nr_tab_unseen(index: usize) -> bool {
     with_columns(|columns| columns.tab_unseen(index)).unwrap_or(false)
 }
 
-/// Whether the tab at `index` can close: any but the last one open.
+/// Whether there is a tab at `index` to close.
 #[no_mangle]
 pub extern "C" fn nr_tab_closable(index: usize) -> bool {
-    with_columns(|columns| columns.can_close_tab(index)).unwrap_or(false)
+    index < nr_tabs_count()
 }
 
 /// The name of the glyph before a tab's title (`glyph::Glyph`), chosen by what the tab holds.
@@ -2300,7 +2306,7 @@ pub extern "C" fn nr_tab_closable(index: usize) -> bool {
 pub extern "C" fn nr_tab_glyph(index: usize) -> NrText {
     NrText::borrowing(
         with_columns(|columns| columns.tab_glyph(index))
-            .unwrap_or(crate::list::Glyph::House)
+            .unwrap_or(crate::list::Glyph::File)
             .name(),
     )
 }
@@ -2340,15 +2346,11 @@ pub extern "C" fn nr_tab_reopen_closed() {
     watch_open_columns();
 }
 
-/// Closes a tab. The last one stays open. A session it showed runs on and stays in the
+/// Closes a tab; Home shows after the last. A session it showed runs on and stays in the
 /// sessions list: only the person ends one, by its X or End Session.
 #[no_mangle]
 pub extern "C" fn nr_tab_close(index: usize) {
-    with_columns(|columns| {
-        if columns.can_close_tab(index) {
-            columns.close_tab(index);
-        }
-    });
+    with_columns(|columns| columns.close_tab(index));
     watch_open_columns();
 }
 

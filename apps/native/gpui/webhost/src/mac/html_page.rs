@@ -58,6 +58,7 @@ const UNSEEN: &str = r#"(() => {
 })()"#;
 
 type Loaded = dyn Fn(Option<HostError>);
+type Said = dyn Fn(&str);
 
 struct Inner {
     files: Rc<Files>,
@@ -66,6 +67,8 @@ struct Inner {
     started: Cell<bool>,
     /// Called when the page loads, with the error if loading failed.
     on_loaded: RefCell<Option<Box<Loaded>>>,
+    /// Called with each message the page posts.
+    on_said: RefCell<Option<Box<Said>>>,
 }
 
 impl Inner {
@@ -73,6 +76,13 @@ impl Inner {
         self.web_view.setAlphaValue(1.0);
         if let Some(loaded) = self.on_loaded.borrow().as_ref() {
             loaded(result);
+        }
+    }
+
+    fn said(&self, message: &str) {
+        self.files.received(message);
+        if let Some(said) = self.on_said.borrow().as_ref() {
+            said(message);
         }
     }
 
@@ -130,6 +140,7 @@ impl HtmlPage {
             events,
             started: Cell::new(false),
             on_loaded: RefCell::new(None),
+            on_said: RefCell::new(None),
         });
         let weak: Weak<Inner> = Rc::downgrade(&inner);
         inner.events.set_handler(move |event| {
@@ -145,7 +156,7 @@ impl HtmlPage {
                         inner.reload();
                     }
                 }
-                WebEvent::Message(body) => drop(inner.files.received(&body)),
+                WebEvent::Message(body) => inner.said(&body),
             }
         });
         Self {
@@ -157,6 +168,10 @@ impl HtmlPage {
 
     pub fn on_loaded(&self, loaded: impl Fn(Option<HostError>) + 'static) {
         *self.inner.on_loaded.borrow_mut() = Some(Box::new(loaded));
+    }
+
+    pub fn on_said(&self, said: impl Fn(&str) + 'static) {
+        *self.inner.on_said.borrow_mut() = Some(Box::new(said));
     }
 
     /// Blocks the network, then loads the page.

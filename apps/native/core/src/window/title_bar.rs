@@ -59,12 +59,12 @@ pub struct Shown<'a> {
     /// How wide, in the tab font, the start is that each tab's name shares with another's, up
     /// to where its own part begins (`own_parts`); `None` for a name that shares none.
     pub shared: &'a [Option<f64>],
-    /// Whether each tab can close (`Columns::can_close_tab`); its cross shows on hover.
+    /// Whether each tab can close; its cross shows on hover.
     pub closes: &'a [bool],
     /// The pointer position, while it is over the bar.
     pub pointer: Option<(f64, f64)>,
     pub active: usize,
-    /// The active tab (`Columns::active_tab_id`); `None` with no tab open.
+    /// The active tab (`Columns::active_tab_id`); `None` while Home shows.
     pub active_id: Option<TabId>,
     /// The update button sits at the bar's right end.
     pub update: bool,
@@ -285,8 +285,9 @@ impl TitleBar {
         });
         layout.clipped = strip.length > available;
         layout.length = strip.length;
-        if shown.active_id != self.revealed {
-            self.revealed = shown.active_id;
+        let newly = shown.active_id != self.revealed;
+        self.revealed = shown.active_id;
+        if newly && shown.active_id.is_some() {
             let before: f64 =
                 strip.widths.iter().take(shown.active).sum::<f64>() + TAB_GAP * shown.active as f64;
             let width = strip.widths.get(shown.active).copied().unwrap_or(0.0);

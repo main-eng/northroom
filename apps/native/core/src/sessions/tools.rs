@@ -12,7 +12,7 @@
 use crate::columns::{Arrangement, Columns, Opening, WidgetAction};
 use crate::ffi::with_columns;
 use crate::terminal::Terminal;
-use crate::window::widgets::{Cells, ACROSS, DOWN, LEAST};
+use crate::window::widgets::{Cells, ACROSS, DOWN, LEAST, PAGES};
 use crate::Relock;
 use northroom_bridge::order::Order;
 use serde::Deserialize;
@@ -36,7 +36,7 @@ const NOT_A_PAGE: &str =
     "A widget is one HTML file in the folder the person has open in Northroom, \
     and there is none there.";
 const FULL: &str =
-    "Eight widgets are pinned, which is the most there can be. Ask the person which \
+    "Every page of Home has eight widgets, the most there can be. Ask the person which \
     to take out, then use unpin_widget. Pinned now: ";
 const NOT_PINNED: &str = "That is not pinned.";
 const NONE_PINNED: &str = "No widget is pinned.";
@@ -349,7 +349,8 @@ fn pinned(columns: &Columns) -> Value {
     let widgets: Vec<Value> = pages
         .map(|page| json!({ "path": page.path.to_string_lossy(), "place": page.cells }))
         .collect();
-    let grid = json!({ "across": ACROSS, "down": DOWN, "least": [LEAST.0, LEAST.1] });
+    let least = [LEAST.0, LEAST.1];
+    let grid = json!({ "across": ACROSS, "down": DOWN, "least": least, "pages": PAGES });
     match columns.widgets_hidden() {
         Some(hidden) => json!({
             "widgets": widgets,
@@ -484,8 +485,10 @@ mod tests {
 
     #[test]
     fn an_agent_pins_arranges_and_takes_out_widgets() {
-        let pages = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|n| format!("{n}.html"));
-        let (root, metadata, mut columns) = drive(&pages.each_ref().map(String::as_str));
+        let most = widgets::LIMIT * usize::from(PAGES);
+        let pages: Vec<String> = (1..=most + 1).map(|n| format!("{n}.html")).collect();
+        let names: Vec<&str> = pages.iter().map(String::as_str).collect();
+        let (root, metadata, mut columns) = drive(&names);
         let at = |n: usize| root.path().join(format!("{n}.html"));
         let place = |x, y, width, height| Cells::new(x, y, width, height);
         let is = |now: &Value, pins: &[(usize, Cells)]| {
@@ -546,17 +549,17 @@ mod tests {
         assert_eq!(pinned(&Columns::open(again).expect("columns")), hidden);
 
         // One pinned shows them all.
-        for n in 3..=8 {
+        for n in 3..=most {
             let now = pin(&mut columns, &at(n), None).expect("pinned");
             assert_eq!(now["hidden"], false);
         }
-        let full = pin(&mut columns, &at(9), None).expect_err("full");
+        let full = pin(&mut columns, &at(most + 1), None).expect_err("full");
         assert!(full.starts_with(FULL) && full.contains("8.html"));
         // One can be looked at though there is no room for it.
-        assert!(page(&mut columns, &at(9)).is_ok());
-        assert_eq!(unpin(&mut columns, &at(9)), Err(NOT_PINNED.into()));
+        assert!(page(&mut columns, &at(most + 1)).is_ok());
+        assert_eq!(unpin(&mut columns, &at(most + 1)), Err(NOT_PINNED.into()));
         let now = unpin(&mut columns, &at(2)).expect("taken out");
-        assert_eq!(now["widgets"].as_array().map(Vec::len), Some(7));
+        assert_eq!(now["widgets"].as_array().map(Vec::len), Some(most - 1));
         assert!(at(2).exists());
     }
 
@@ -615,6 +618,7 @@ mod tests {
             format!("Cells across, {} or more.", LEAST.0)
         );
         assert_eq!(least("height"), format!("Cells down, {} or more.", LEAST.1));
+        assert_eq!((widgets::LIMIT, PAGES), (8, 5));
         let space = &takes(guide::ARRANGE_WIDGETS)["space"];
         assert_eq!(space["maximum"], widgets::MOST_SPACE);
     }

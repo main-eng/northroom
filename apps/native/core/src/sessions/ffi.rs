@@ -144,8 +144,12 @@ pub fn listed_rows() -> Vec<Row> {
     let mut running = running_for_devices();
     // One that has ended has no row.
     with_columns(|columns| running.retain(|session| columns.session(&session.id).is_some()));
-    let shown =
-        with_columns(|columns| columns.tab_terminal_ids(columns.active_tab())).unwrap_or_default();
+    let shown = with_columns(|columns| {
+        let active = columns.active_tab()?;
+        Some(columns.tab_terminal_ids(active))
+    })
+    .flatten()
+    .unwrap_or_default();
     let rows_of = |session: &Running| {
         let state = crate::ffi::running_session(&session.id);
         let jobs = state.as_ref().map_or(&[][..], |state| &state.jobs);

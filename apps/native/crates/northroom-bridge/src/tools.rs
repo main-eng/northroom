@@ -249,6 +249,7 @@ pub fn listed() -> Value {
                 "y": cells("Cells from the top."),
                 "width": cells("Cells across, 6 or more."),
                 "height": cells("Cells down, 5 or more."),
+                "page": cells("The page of Home, 0 the first and at first in sight."),
             }),
             &["x", "y", "width", "height"],
         );
@@ -286,8 +287,8 @@ pub fn listed() -> Value {
             "Pin a widget",
             "Pin a widget's HTML file to Home, in a free place or in the one you give. It shows there \
              and not while a file or conversation is open, so tell the person where it is. Do it \
-             when the person asked for a widget and see_widget shows that it looks right. Up to \
-             eight fit. Pinned already, it goes to the place you give. Answers with what is pinned now.",
+             when the person asked for a widget and see_widget shows that it looks right. A page \
+             of Home has up to eight, and there are up to five pages. Pinned already, it goes to the place you give. Answers with what is pinned now.",
             takes(
                 json!({
                     "path": {

@@ -332,6 +332,8 @@ mod elsewhere {
 
         pub fn stand(&mut self, _: Bounds<Pixels>, _: super::Stance, _: &Window) {}
 
+        pub fn stand_cut(&mut self, _: Bounds<Pixels>, _: Bounds<Pixels>, _: &Window) {}
+
         pub fn raise(&self) {}
     }
 }
@@ -582,6 +584,8 @@ mod mac {
         shown: Option<(Rect, f64)>,
         /// How it stands in that frame (`stand`).
         stance: Stance,
+        /// Where what it holds is in it while it shows a part of that only (`stand_cut`).
+        cut: Option<Rect>,
         /// How it was last shaped (`shape`).
         shaped: Option<(f64, bool, [f64; 3])>,
         /// Unique number, used to name the accessibility element that stands in for the view.
@@ -621,6 +625,7 @@ mod mac {
                     layer,
                     shown: None,
                     stance: Stance::REST,
+                    cut: None,
                     shaped: None,
                     number: numbered(),
                 }
@@ -667,6 +672,7 @@ mod mac {
                     layer,
                     shown: None,
                     stance: Stance::REST,
+                    cut: None,
                     shaped: None,
                     number: numbered(),
                 }
@@ -772,8 +778,67 @@ mod mac {
             self.stand(frame, Stance::REST, window);
         }
 
+        /// `place`, showing only what is in `within` of it. What it holds keeps its size, so a
+        /// page is not laid out again as it goes out of sight.
+        pub fn stand_cut(
+            &mut self,
+            frame: Bounds<Pixels>,
+            within: Bounds<Pixels>,
+            window: &Window,
+        ) {
+            let shows = frame.intersect(&within);
+            let held = Rect {
+                x: f64::from(frame.left() - shows.left()),
+                // AppKit's y goes up from the foot.
+                y: f64::from(shows.bottom() - frame.bottom()),
+                width: f64::from(frame.size.width),
+                height: f64::from(frame.size.height),
+            };
+            self.fit(
+                shows,
+                (shows != frame).then_some(held),
+                Stance::REST,
+                window,
+            );
+        }
+
         /// `place`, standing in the frame as `stance` says.
         pub fn stand(&mut self, frame: Bounds<Pixels>, stance: Stance, window: &Window) {
+            self.fit(frame, None, stance, window);
+        }
+
+        /// Moves the view to `frame`, with what it holds at `cut` in it, or filling it with none.
+        fn fit(
+            &mut self,
+            frame: Bounds<Pixels>,
+            cut: Option<Rect>,
+            stance: Stance,
+            window: &Window,
+        ) {
+            if self.cut == cut {
+                return self.move_to(frame, stance, window);
+            }
+            self.cut = cut;
+            let view = self.view;
+            at_once(|| {
+                // SAFETY: live views, on the main thread.
+                unsafe {
+                    // Else they are laid out at the size between the two as well.
+                    let _: () = msg_send![view, setAutoresizesSubviews: Bool::NO];
+                    self.move_to(frame, stance, window);
+                    let whole: Rect = msg_send![view, bounds];
+                    let held: Id = msg_send![view, subviews];
+                    let count: usize = msg_send![held, count];
+                    for at in 0..count {
+                        let child: Id = msg_send![held, objectAtIndex: at];
+                        let _: () = msg_send![child, setFrame: cut.unwrap_or(whole)];
+                    }
+                    let _: () = msg_send![view, setAutoresizesSubviews: Bool::new(cut.is_none())];
+                }
+            });
+        }
+
+        fn move_to(&mut self, frame: Bounds<Pixels>, stance: Stance, window: &Window) {
             let content_height = f64::from(window.viewport_size().height);
             let flipped = Rect {
                 x: f64::from(frame.origin.x),

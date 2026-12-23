@@ -90,7 +90,11 @@ def main():
     shows("sized", ["green"], [(767, 200)])
     shows("spaced", ["-"], [(764, 200)])
     widgets = json.loads((folder / "metadata/view.json").read_text())["widgets"]
-    kept = {Path(page["path"]).stem: tuple(page["cells"].values()) for page in widgets["pages"]}
+    sides = ("x", "y", "width", "height")
+    kept = {
+        Path(page["path"]).stem: tuple(page["cells"][side] for side in sides)
+        for page in widgets["pages"]
+    }
     places = {"red": (24, 16, 24, 16), "green": (24, 0, 24, 16)}
     places |= {"blue": (0, 21, 24, 11), "yellow": (0, 0, 24, 21)}
     if kept != places or widgets["space"] != 16:

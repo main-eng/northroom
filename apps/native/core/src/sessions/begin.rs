@@ -127,6 +127,11 @@ pub fn rests(area: Frame) -> Frame {
     place(area, 1, &[], false).frame
 }
 
+/// The line under the box in a tab at `area`, which stays where it is as the box grows.
+pub fn line_under(area: Frame) -> Frame {
+    place(area, 1, &[], false).line
+}
+
 /// The box in a tab at `area` when what is typed in it is set in `lines` lines: where a
 /// conversation in that tab has its box over the line that says what its agent is set to, as
 /// wide as a conversation's column, at the tab's foot. Lines are added over its foot, as a

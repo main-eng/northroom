@@ -5,7 +5,8 @@
 //! runs a drive HTML file as a live page; 3D models are drawn by the core itself (`model`).
 //!
 //! The web view scripts live in `core/assets/host`: `page-errors.js` (for live pages),
-//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder) and
+//! `page-data.js` (`window.__nr.sql`, for querying a database in the page's folder),
+//! `page-open.js` (`window.__nr.open`, for opening a file of the drive in a tab) and
 //! `data-changed.js` (telling every window of the page that a database it asked changed). Each
 //! shell defines one bridge, `window.__nrPost(message)`, that passes a message object to the host
 //! as JSON (`page_message`).
@@ -61,8 +62,17 @@ pub const PAGE_DATA: &str = include_str!("../../../assets/host/page-data.js");
 pub const PAGE_SCRIPT: &str = concat!(
     include_str!("../../../assets/host/page-errors.js"),
     "\n",
-    include_str!("../../../assets/host/page-data.js")
+    include_str!("../../../assets/host/page-data.js"),
+    "\n",
+    include_str!("../../../assets/host/page-open.js")
 );
+
+/// The file a page's message asks to open in a tab (`page-open.js`), as the page named it.
+pub fn asks_to_open(message: &str) -> Option<String> {
+    let body: Value = serde_json::from_str(message).ok()?;
+    let path = (body.get("type")?.as_str()? == "open").then(|| body.get("path")?.as_str())?;
+    path.map(str::to_owned)
+}
 /// What a shell evaluates in a live page's top window when something else changed a database it
 /// queried (`Host::data_changed`). It dispatches `nr:change` on every window of the page, the
 /// top's and each frame's of its own origin, so a page in a frame hears it too.

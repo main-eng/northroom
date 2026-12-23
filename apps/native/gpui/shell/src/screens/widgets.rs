@@ -6,6 +6,10 @@
 //! is what letting go would leave. Its corner gives it any size, and a bar in the message box's
 //! place has the space between them and ends it. The core has the grid, each one's cells and how
 //! they make way (`window::widgets`); here is only what is on its way to its place.
+//!
+//! Home has pages of them side by side, turned by a swipe across, by a press on the dots under
+//! the message box, and by holding a widget at Home's edge. A page's widgets are laid out where
+//! they are once it is in sight, and drawn as far to a side as it is from there (`aside`).
 
 use super::html::{Carried, Html, Place};
 use super::{Ask, Screen, on_bubble};
@@ -15,21 +19,22 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
     Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, LineCap,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
-    PathStyle, Pixels, Point, Render, ScrollEvent, StrokeOptions, Styled, Task, Window, canvas,
-    div, point, px, size,
+    PathStyle, Pixels, Point, Render, ScrollDelta, ScrollEvent, StrokeOptions, Styled, Task,
+    TouchPhase, Window, canvas, div, point, px, size,
 };
 use kit::controls::{Frame, Rect};
 use kit::draw::{oval, rounded, stroke};
 use kit::hosted::Stance;
 use kit::nr::{
     NrMenu, NrWindowLayout, edit_widgets, menu_widget, nr_motion_spins, pinned_widgets,
-    place_widgets, remove_widget, space_widgets, widgets_space_words,
+    place_widgets, remove_widget, space_widgets, turn_widgets, widgets_space_words,
 };
 use kit::theme::{Face, Token, color};
 use northroom_core::board;
 use northroom_core::columns::Widget;
 use northroom_core::window::ffi::PinnedWidgets;
 use northroom_core::window::widgets::{Cells, Change, Grid, make_way};
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -129,6 +134,19 @@ const NUMBER: f64 = 36.0;
 const BAR_IN: f64 = 8.0;
 /// The narrowest bar that says what its buttons change.
 const SAYS_FROM: f64 = 340.0;
+/// How large a page's dot is, and the room each takes presses in across the line it is on.
+const DOT: f32 = 6.0;
+const DOT_ROOM: f64 = 16.0;
+/// How near Home's side a widget is held, and for how long, for the next page to come.
+const EDGE: f64 = 24.0;
+const EDGE_HOLD: Duration = Duration::from_millis(600);
+/// How much of a page a swipe goes, or how quickly at its end in points a second, to turn it.
+const TURNS_AT: f64 = 0.4;
+const TURNS_FROM: f64 = 300.0;
+/// How much of a swipe past the first or last page is followed.
+const PAST_END: f64 = 0.25;
+/// The longest between two events of one momentum, in seconds.
+const MOMENTUM_GAP: f64 = 0.25;
 
 struct Pin {
     file: Widget,
@@ -169,6 +187,8 @@ enum On {
     Remove(usize),
     Corner(usize),
     Widget(usize),
+    /// A page's dot.
+    Dot(u16),
     /// Home itself, beside the widgets.
     Home,
 }
@@ -177,6 +197,22 @@ enum On {
 struct Holding {
     start: (f64, f64),
     _waits: Task<()>,
+}
+
+/// Two fingers on the trackpad over Home, from when they are put down.
+#[derive(Clone, Copy, Default)]
+enum Swipe {
+    /// None are, and the last to be did not turn a page.
+    #[default]
+    None,
+    /// They have not moved yet.
+    Begun,
+    /// They went up or down first: what is under them scrolls.
+    Scrolls,
+    /// They went across: the pages go with them, at so many points a second, last at a time.
+    Turns { speed: f64, at: f64 },
+    /// They were lifted from that, and what comes of their momentum, last at a time, is nobody's.
+    Turned { at: f64 },
 }
 
 #[derive(Default)]
@@ -192,6 +228,16 @@ pub struct Widgets {
     bar: Rect,
     held: Option<Held>,
     holding: Option<Holding>,
+    /// The page in sight, or on its way there, and how many there are.
+    page: u16,
+    pages: u16,
+    /// Which page Home stands at: between two of them while it is turned.
+    stands: f64,
+    swipe: Swipe,
+    /// The page to a side that comes when the held widget stays at that side, and the wait.
+    beside: Option<(u16, Task<()>)>,
+    /// Home is over a skin's picture, where the dots need a ground of their own.
+    pictured: Rc<Cell<bool>>,
     /// When the widgets were last moved on their way, while any is.
     moved: Option<f64>,
     keys: Option<FocusHandle>,
@@ -282,11 +328,22 @@ fn space_buttons(bar: Rect) -> [Rect; 2] {
 }
 
 impl Widgets {
+    pub fn new(pictured: Rc<Cell<bool>>) -> Self {
+        Self {
+            pictured,
+            ..Self::default()
+        }
+    }
+
     pub fn visible_pages(&self) -> impl Iterator<Item = &Entity<Html>> {
-        self.pins
-            .iter()
-            .filter(|_| self.visible)
-            .map(|pin| &pin.html)
+        self.in_sight().map(|(at, _)| &self.pins[at].html)
+    }
+
+    /// The pins on the page in sight, or on those it is turned between, and where each shows.
+    fn in_sight(&self) -> impl DoubleEndedIterator<Item = (usize, Rect)> + '_ {
+        let pins = 0..self.pins.len();
+        pins.filter(|_| self.visible)
+            .filter_map(|at| Some((at, self.seen(at)?)))
     }
 
     /// Whether the person is moving and sizing them, with the bar where the message box is.
@@ -298,10 +355,12 @@ impl Widgets {
         if !self.visible {
             return;
         }
-        for page in self.visible_pages() {
-            page.read(cx).hide();
+        for pin in &self.pins {
+            pin.html.read(cx).hide();
         }
         self.visible = false;
+        self.swipe = Swipe::None;
+        self.stands = f64::from(self.page);
         self.cancel();
         // Away from Home the widgets are at rest again.
         if self.edited {
@@ -349,6 +408,210 @@ impl Widgets {
     fn cancel(&mut self) {
         self.held = None;
         self.holding = None;
+        self.beside = None;
+    }
+
+    // MARK: Home's pages
+
+    /// How far from one page to the next is.
+    fn stride(&self) -> f64 {
+        (self.grid.room.width + f64::from(self.grid.space())).max(1.0)
+    }
+
+    /// How far to the right of its place the pin at `at` is drawn.
+    fn aside(&self, at: usize) -> f64 {
+        if self.in_hand(at) {
+            return 0.0;
+        }
+        let held = self.held.as_ref().map(|held| held.places[at]);
+        let cells = held.unwrap_or(self.pins[at].file.cells);
+        (f64::from(cells.page) - self.stands) * self.stride()
+    }
+
+    /// Whether the pin at `at` is where the hand that drags it is.
+    fn in_hand(&self, at: usize) -> bool {
+        let held = self.held.as_ref().filter(|held| held.at == at);
+        held.is_some_and(|held| held.drags && matches!(held.act, Act::Move { .. }))
+    }
+
+    /// Where the pin at `at` is drawn, part of it out of Home or none; `None` out of sight.
+    fn seen(&self, at: usize) -> Option<Rect> {
+        let tile = self.pins[at].shown?;
+        let tile = Rect::new(tile.x + self.aside(at), tile.y, tile.width, tile.height);
+        let room = self.grid.room;
+        let shows = tile.x < room.max_x() - 1.0 && room.x < tile.max_x() - 1.0;
+        (shows || self.in_hand(at)).then_some(tile)
+    }
+
+    /// Where the pin at `at`, drawn at `tile`, is cut while its page is turned.
+    fn within(&self, at: usize, tile: Rect) -> Option<Bounds<Pixels>> {
+        let room = self.grid.room;
+        let out = tile.x < room.x || tile.max_x() > room.max_x();
+        (out && !self.in_hand(at) && self.turning()).then(|| room.bounds())
+    }
+
+    /// Has `page` of `pages` in sight at once when it is another: pages closed up, or it is a new
+    /// pin's, and Home does not slide past the rest.
+    fn stand_at(&mut self, page: u16, pages: u16) {
+        self.pages = pages;
+        if self.page != page {
+            self.page = page;
+            self.stands = f64::from(page);
+        }
+    }
+
+    fn turning(&self) -> bool {
+        self.stands != f64::from(self.page)
+    }
+
+    /// Brings `page` in sight. The keys leave a widget that goes.
+    fn turn(&mut self, page: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let page = page.min(self.pages.saturating_sub(1));
+        if page != self.page {
+            if self.has_keys(window, cx) {
+                window.blur(cx);
+            }
+            self.page = page;
+            turn_widgets(page);
+        }
+        cx.notify();
+    }
+
+    /// Two fingers moved on the trackpad over Home. Whether that was to turn the page, and so is
+    /// not for the widget under them.
+    fn scrolled(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ScrollDelta::Pixels(moved) = event.delta else {
+            return false;
+        };
+        match event.touch_phase {
+            TouchPhase::Started => self.swipe = Swipe::Begun,
+            TouchPhase::Moved if self.takes_momentum() => return true,
+            TouchPhase::Moved => {}
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                self.lifted_from_swipe(window, cx);
+                // The widget under them hears it too: it may have heard them begin.
+                return false;
+            }
+        }
+        let moved = xy(moved);
+        self.choose_way(moved);
+        self.follow(moved.0, cx)
+    }
+
+    /// Whether what comes now is the momentum of the swipe that turned a page.
+    fn takes_momentum(&mut self) -> bool {
+        let Swipe::Turned { at } = &mut self.swipe else {
+            return false;
+        };
+        let now = kit::motion::now();
+        let takes = now - *at < MOMENTUM_GAP;
+        *at = now;
+        if !takes {
+            // Momentum comes without a break: this is another device's.
+            self.swipe = Swipe::None;
+        }
+        takes
+    }
+
+    /// The fingers of a swipe were lifted: the page it went far or quickly enough to comes.
+    fn lifted_from_swipe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Swipe::Turns { speed, at } = self.swipe else {
+            return;
+        };
+        let now = kit::motion::now();
+        // Fingers that rested before they were lifted threw nothing.
+        let speed = if now - at > 0.1 { 0.0 } else { speed };
+        self.swipe = Swipe::Turned { at: now };
+        self.turn(turns_to(self.page, self.stands, speed), window, cx);
+    }
+
+    /// The first way the fingers go is the swipe's to its end.
+    fn choose_way(&mut self, (across, down): (f64, f64)) {
+        if !matches!(self.swipe, Swipe::Begun) || (across, down) == (0.0, 0.0) {
+            return;
+        }
+        let turns = across.abs() > down.abs() && self.pages > 1 && self.held.is_none();
+        if !turns {
+            self.swipe = Swipe::Scrolls;
+            return;
+        }
+        self.holding = None;
+        let at = kit::motion::now();
+        self.swipe = Swipe::Turns { speed: 0.0, at };
+    }
+
+    /// Takes the pages along with fingers that went `across`, when they turn them.
+    fn follow(&mut self, across: f64, cx: &mut Context<Self>) -> bool {
+        let Swipe::Turns { speed, at } = &mut self.swipe else {
+            return false;
+        };
+        let now = kit::motion::now();
+        let since = (now - *at).max(1.0 / 120.0);
+        (*speed, *at) = (*speed * 0.4 - across / since * 0.6, now);
+        let last = f64::from(self.pages.saturating_sub(1));
+        let past = !(0.0..=last).contains(&self.stands);
+        let share = if past { PAST_END } else { 1.0 };
+        // One swipe turns one page.
+        let from = f64::from(self.page);
+        let to = self.stands - across * share / self.stride();
+        self.stands = to.clamp(from - 1.0, from + 1.0);
+        cx.notify();
+        true
+    }
+
+    /// Begins to wait for the next page while a widget is dragged at Home's side, or stops.
+    fn wait_beside(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let next = self.next_beside();
+        if self.beside.as_ref().map(|(page, _)| *page) == next {
+            return;
+        }
+        self.beside = next.map(|page| {
+            let wait = cx.spawn_in(window, async move |widgets, cx| {
+                cx.background_executor().timer(EDGE_HOLD).await;
+                let _ = widgets.update_in(cx, |widgets, window, cx| {
+                    widgets.beside = None;
+                    let Some(at) = widgets.held.as_ref().map(|held| held.pointer) else {
+                        return;
+                    };
+                    widgets.turn(page, window, cx);
+                    widgets.drag(at);
+                    widgets.wait_beside(window, cx);
+                });
+            });
+            (page, wait)
+        });
+    }
+
+    /// The page to the side a dragged widget is held at.
+    fn next_beside(&self) -> Option<u16> {
+        let held = self.held.as_ref().filter(|held| self.in_hand(held.at))?;
+        let room = self.grid.room;
+        if held.pointer.0 < room.x + EDGE {
+            self.page.checked_sub(1)
+        } else {
+            let next = held.pointer.0 > room.max_x() - EDGE;
+            (next && self.page + 1 < self.pages).then_some(self.page + 1)
+        }
+    }
+
+    /// Where the pages' dots take presses, the first page's first: in the middle of the line
+    /// under the message box. None with a single page.
+    fn dots(&self) -> Vec<Rect> {
+        if self.pages < 2 || !self.visible {
+            return Vec::new();
+        }
+        let line = northroom_core::sessions::begin::line_under(framed(self.tab));
+        let left = line.x + (line.width - DOT_ROOM * f64::from(self.pages)) / 2.0;
+        let dot = |page| {
+            let x = left + DOT_ROOM * f64::from(page);
+            Rect::new(x, line.y, DOT_ROOM, line.height)
+        };
+        (0..self.pages).map(dot).collect()
     }
 
     // MARK: Where they are
@@ -364,6 +627,22 @@ impl Widgets {
     /// The cells each pin has.
     fn cells(&self) -> Vec<Cells> {
         self.pins.iter().map(|pin| pin.file.cells).collect()
+    }
+
+    /// Takes the page in sight `share` of what is left nearer to its place, unless fingers have it.
+    fn slide(&mut self, share: f64) {
+        if matches!(self.swipe, Swipe::Turns { .. }) {
+            return;
+        }
+        let page = f64::from(self.page);
+        let left = page - self.stands;
+        // Less than half a point from its place it is there.
+        let there = left.abs() * self.stride() < 0.5;
+        self.stands = if there {
+            page
+        } else {
+            self.stands + left * share
+        };
     }
 
     /// Gives each pin its place on the grid, and takes each a frame nearer to it.
@@ -392,7 +671,9 @@ impl Widgets {
             };
             pin.shown = Some(nearer(from, to, share));
         }
-        let moves = (0..self.pins.len()).any(|at| self.pins[at].shown != Some(self.goes(at)));
+        self.slide(share);
+        let moves = (0..self.pins.len()).any(|at| self.pins[at].shown != Some(self.goes(at)))
+            || self.turning();
         self.moved = moves.then_some(now);
     }
 
@@ -430,7 +711,14 @@ impl Widgets {
         } else {
             Stance::REST
         };
-        Carried { stance, lifted }
+        // One that is cut is on its way with its page, and does not sway.
+        let within = self.within(at, frame);
+        let stance = within.map_or(stance, |_| Stance::REST);
+        Carried {
+            stance,
+            within,
+            lifted,
+        }
     }
 
     // MARK: The pointer
@@ -438,13 +726,15 @@ impl Widgets {
     /// What is at `at`: the buttons over the widgets first, and of two widgets the later one.
     fn on(&self, at: (f64, f64)) -> Option<On> {
         let within = |rect: Rect| within(rect, at);
-        let tiles = || self.pins.iter().enumerate().rev();
         let over = |button: fn(Rect) -> Rect| {
-            let mut tiles = tiles().filter_map(|(at, pin)| Some((at, pin.shown?)));
+            let mut tiles = self.in_sight().rev();
             tiles
                 .find(|(_, tile)| within(button(*tile)))
                 .map(|(at, _)| at)
         };
+        if let Some(page) = self.dots().into_iter().position(within) {
+            return Some(On::Dot(page as u16));
+        }
         if self.edited {
             if let Some(on) = self.on_bar(at) {
                 return Some(on);
@@ -498,8 +788,22 @@ impl Widgets {
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let left = event.button == MouseButton::Left;
+        match self.on(xy(event.position)) {
+            Some(On::Dot(page)) => self.press_dot(page, left, window, cx),
+            Some(on) => self.press_on(on, event, window, cx),
+            None => {}
+        }
+    }
+
+    fn press_on(
+        &mut self,
+        on: On,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let at = xy(event.position);
-        let Some(on) = self.on(at) else { return };
         let left = event.button == MouseButton::Left;
         if event.button == MouseButton::Right || (left && event.modifiers.control) {
             self.press_for_menu(on, event, cx);
@@ -511,6 +815,14 @@ impl Widgets {
             }
         } else if left {
             self.press_at_rest(on, event, window, cx);
+        }
+    }
+
+    fn press_dot(&mut self, page: u16, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if left {
+            self.turn(page, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
         }
     }
 
@@ -548,7 +860,7 @@ impl Widgets {
     fn press_edited(&mut self, on: On, at: (f64, f64), cx: &mut Context<Self>) {
         match on {
             On::Done | On::Home => self.edit(false, cx),
-            On::Bar => {}
+            On::Bar | On::Dot(_) => {}
             On::Space(space) => {
                 space_widgets(space);
                 cx.emit(Ask::Changed);
@@ -559,8 +871,7 @@ impl Widgets {
                 cx.emit(Ask::Changed);
             }
             On::Corner(index) => {
-                let pin = &self.pins[index];
-                let tile = pin.shown.unwrap_or(pin.rest);
+                let tile = self.seen(index).unwrap_or(self.pins[index].rest);
                 let past = (at.0 - tile.max_x(), at.1 - tile.max_y());
                 self.hold(index, at, Act::Size { past });
                 cx.notify();
@@ -583,9 +894,10 @@ impl Widgets {
 
     /// Picks up the pin at `at`, held where the pointer is on it.
     fn take(&mut self, at: usize, start: (f64, f64), cx: &mut Context<Self>) {
-        let Some(tile) = self.pins.get(at).map(|pin| pin.shown.unwrap_or(pin.rest)) else {
+        if at >= self.pins.len() {
             return;
-        };
+        }
+        let tile = self.seen(at).unwrap_or(self.pins[at].rest);
         let hold = (
             (start.0 - tile.x) / tile.width.max(1.0),
             (start.1 - tile.y) / tile.height.max(1.0),
@@ -634,7 +946,8 @@ impl Widgets {
         let (to, change) = match act {
             Act::Move { .. } => {
                 let tile = self.goes(from);
-                (self.grid.moved(cells, (tile.x, tile.y)), Change::Moved)
+                let to = self.grid.moved(cells, (tile.x, tile.y));
+                (to.on(self.page), Change::Moved)
             }
             Act::Size { past } => {
                 let corner = (at.0 - past.0, at.1 - past.1);
@@ -653,6 +966,7 @@ impl Widgets {
 
     fn release(&mut self, at: (f64, f64), cx: &mut Context<Self>) {
         self.drag(at);
+        self.beside = None;
         let Some(held) = self.held.take() else { return };
         if held.drags {
             let ids = self.pins.iter().map(|pin| pin.file.id.clone());
@@ -694,9 +1008,11 @@ impl Screen for Widgets {
             show,
             edited,
             space,
+            page: (page, count),
             pages,
         } = pinned_widgets();
         self.grid.space = space;
+        self.stand_at(page, count);
         if self.edited != edited {
             self.edited = edited;
             if edited {
@@ -741,11 +1057,15 @@ impl Screen for Widgets {
             for pin in &mut self.pins {
                 pin.shown = None;
             }
+            self.stands = f64::from(self.page);
             cx.notify();
         }
         self.lay();
         for (at, pin) in self.pins.iter().enumerate() {
-            let tile = pin.shown.unwrap_or(pin.rest);
+            let Some(tile) = self.seen(at) else {
+                pin.html.read(cx).hide();
+                continue;
+            };
             let carried = self.carried(at, tile);
             pin.html.update(cx, |html, cx| {
                 html.carry(carried, cx);
@@ -769,7 +1089,9 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
         (Some(Act::Move { .. }), _) => Some(CursorStyle::ClosedHand),
         (Some(Act::Size { .. }), _) => Some(CursorStyle::ResizeUpLeftDownRight),
         (None, Some(On::Corner(_))) => Some(CursorStyle::ResizeUpLeftDownRight),
-        (None, Some(On::Done | On::Space(_) | On::Remove(_))) => Some(CursorStyle::PointingHand),
+        (None, Some(On::Done | On::Space(_) | On::Remove(_) | On::Dot(_))) => {
+            Some(CursorStyle::PointingHand)
+        }
         (None, Some(On::Widget(_))) if widgets.edited || window.modifiers().alt => {
             Some(CursorStyle::OpenHand)
         }
@@ -785,8 +1107,11 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
         }
     });
     let moving = entity.clone();
-    on_bubble(window, move |event: &MouseMoveEvent, _, cx| {
-        moving.update(cx, |widgets, cx| widgets.pointer_moved(event, cx));
+    on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
+        moving.update(cx, |widgets, cx| {
+            widgets.pointer_moved(event, cx);
+            widgets.wait_beside(window, cx);
+        });
     });
     let up = entity.clone();
     on_bubble(window, move |event: &MouseUpEvent, _, cx| {
@@ -799,8 +1124,19 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
             widgets.release(xy(event.position), cx);
         });
     });
-    on_bubble(window, move |_: &ScrollEvent, window, cx| {
-        if entity.read(cx).edited && home.should_handle_scroll(window) {
+    listen_to_swipes(entity, home, window);
+}
+
+/// Swipes over `home`, which turn its pages, before the page under the pointer has them.
+fn listen_to_swipes(entity: Entity<Widgets>, home: Hitbox, window: &mut Window) {
+    on_bubble(window, move |event: &ScrollEvent, window, cx| {
+        // A swipe that turns a page is followed to its end, wherever the pointer is by then.
+        let follows = matches!(entity.read(cx).swipe, Swipe::Turns { .. });
+        if !follows && !home.should_handle_scroll(window) {
+            return;
+        }
+        let turns = entity.update(cx, |widgets, cx| widgets.scrolled(event, window, cx));
+        if turns || entity.read(cx).edited {
             cx.stop_propagation();
         }
     });
@@ -808,22 +1144,42 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
 
 impl Widgets {
     fn paint(&self, window: &mut Window, cx: &mut App) {
-        let tiles: Vec<(usize, Rect)> = self
-            .pins
-            .iter()
-            .enumerate()
-            .filter_map(|(at, pin)| Some((at, pin.shown?)))
-            .collect();
+        let tiles: Vec<(usize, Rect)> = self.in_sight().collect();
         self.paint_landing(window);
         for &(at, tile) in &tiles {
-            paint_edge(tile, self.carried(at, tile).stance, window);
+            let Carried { stance, within, .. } = self.carried(at, tile);
+            paint_edge(cut(tile, within), stance, window);
         }
+        self.paint_dots(window);
         if self.edited {
-            self.paint_buttons(&tiles, window);
+            // On a page that is turned they come with it once it is there.
+            if !self.turning() {
+                self.paint_buttons(&tiles, window);
+            }
             paint_bar(self.bar, self.grid, window, cx);
         }
         if self.edited && sways() || self.moved.is_some() {
             window.request_animation_frame();
+        }
+    }
+
+    /// A dot for each page, the one in sight full.
+    fn paint_dots(&self, window: &mut Window) {
+        let dots = self.dots();
+        let (Some(first), Some(last)) = (dots.first(), dots.last()) else {
+            return;
+        };
+        if self.pictured.get() {
+            let ground = Bounds::from_corners(first.bounds().origin, last.bounds().bottom_right());
+            let round = f32::from(ground.size.height) / 2.0;
+            rounded(window, ground, color(Token::Panel), round);
+        }
+        for (dot, page) in dots.iter().zip(0..) {
+            // Between two pages each has its share.
+            let near = (1.0 - (self.stands - f64::from(page)).abs()).clamp(0.0, 1.0);
+            let ink = color(Token::Foreground).alpha(0.28 + 0.6 * near as f32);
+            let round = Bounds::centered_at(dot.bounds().center(), size(px(DOT), px(DOT)));
+            oval(window, round, ink);
         }
     }
 
@@ -881,14 +1237,40 @@ fn around(whole: Bounds<Pixels>, but: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
 /// The bar the widgets are edited with in `tab`: the message box's place, which has no use
 /// while they are.
 fn bar(tab: Rect) -> Rect {
-    let area = board::Frame {
+    let laid = northroom_core::sessions::begin::rests(framed(tab));
+    Rect::new(laid.x, laid.y, laid.width, laid.height)
+}
+
+fn framed(tab: Rect) -> board::Frame {
+    board::Frame {
         x: tab.x,
         y: tab.y,
         width: tab.width,
         height: tab.height,
-    };
-    let laid = northroom_core::sessions::begin::rests(area);
-    Rect::new(laid.x, laid.y, laid.width, laid.height)
+    }
+}
+
+/// The part of `tile` that is `within`.
+fn cut(tile: Rect, within: Option<Bounds<Pixels>>) -> Rect {
+    let Some(within) = within else { return tile };
+    let shows = tile.bounds().intersect(&within);
+    let ((x, y), (right, foot)) = (xy(shows.origin), xy(shows.bottom_right()));
+    Rect::new(x, y, right - x, foot - y)
+}
+
+/// The page a swipe leaves in sight that began on `page` and left Home standing at `stands`,
+/// going `speed` points a second towards the pages after it.
+fn turns_to(page: u16, stands: f64, speed: f64) -> u16 {
+    let gone = stands - f64::from(page);
+    // Thrown back the way it came, it stays.
+    let thrown = |way: f64| speed * way > TURNS_FROM;
+    if (gone > TURNS_AT && !thrown(-1.0)) || (gone > 0.0 && thrown(1.0)) {
+        page + 1
+    } else if (gone < -TURNS_AT && !thrown(1.0)) || (gone < 0.0 && thrown(-1.0)) {
+        page.saturating_sub(1)
+    } else {
+        page
+    }
 }
 
 /// A widget's edge, which glass has of its own.
@@ -1061,8 +1443,10 @@ impl Render for Widgets {
         let painting = cx.entity();
         // The one in the hand is drawn over the others.
         let held = self.held.as_ref().map(|held| held.at);
-        let mut pages: Vec<(usize, Entity<Html>)> =
-            self.visible_pages().cloned().enumerate().collect();
+        let mut pages: Vec<(usize, Entity<Html>)> = self
+            .in_sight()
+            .map(|(at, _)| (at, self.pins[at].html.clone()))
+            .collect();
         pages.sort_by_key(|(at, _)| Some(*at) == held);
         div()
             .absolute()
@@ -1071,11 +1455,14 @@ impl Render for Widgets {
             .size_full()
             .when_some(self.keys.as_ref().filter(|_| self.edited), |home, keys| {
                 home.track_focus(keys).on_key_down(cx.listener(
-                    |widgets, event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
-                            widgets.edit(false, cx);
-                            cx.stop_propagation();
+                    |widgets, event: &KeyDownEvent, window, cx| {
+                        match event.keystroke.key.as_str() {
+                            "escape" | "enter" => widgets.edit(false, cx),
+                            "left" => widgets.turn(widgets.page.saturating_sub(1), window, cx),
+                            "right" => widgets.turn(widgets.page + 1, window, cx),
+                            _ => return,
                         }
+                        cx.stop_propagation();
                     },
                 ))
             })
@@ -1083,7 +1470,13 @@ impl Render for Widgets {
             .child(
                 canvas(
                     move |_, window, cx| {
-                        let home = placing.read(cx).reach().bounds();
+                        let widgets = placing.read(cx);
+                        let home = widgets.reach().bounds();
+                        let dots = widgets.dots();
+                        // One place to press: Home, down to the dots when it has any.
+                        let home = dots
+                            .iter()
+                            .fold(home, |home, dot| home.union(&dot.bounds()));
                         window.insert_hitbox(home, HitboxBehavior::Normal)
                     },
                     move |_, home, window, cx| {
@@ -1101,6 +1494,25 @@ impl Render for Widgets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A swipe turns one page, once it has gone far enough or was quick, and never one it was
+    /// taken back from.
+    #[test]
+    fn a_swipe_turns_a_page_by_how_far_or_how_quickly_it_went() {
+        for (stands, speed, to) in [
+            (1.5, 0.0, 2),
+            (1.3, 0.0, 1),
+            (1.1, 900.0, 2),
+            (1.5, -900.0, 1),
+            (0.5, 0.0, 0),
+            (0.9, -900.0, 0),
+            (0.5, 900.0, 1),
+            (1.0, 0.0, 1),
+        ] {
+            assert_eq!(turns_to(1, stands, speed), to, "{stands} {speed}");
+        }
+        assert_eq!(turns_to(0, -0.5, -900.0), 0);
+    }
 
     /// However large a widget is, its edge moves a point or two, and two side by side are soon
     /// not in time.

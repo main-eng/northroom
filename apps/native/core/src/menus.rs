@@ -396,7 +396,7 @@ pub enum BarCommand {
     Reload,
     ToggleHiddenFiles,
     TogglePalette,
-    NewTab,
+    Home,
     /// Makes a terminal in the folder on screen and opens it in a tab (`Columns::start_terminal`).
     StartTerminal,
     CloseTab,
@@ -617,7 +617,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("hidden-files", say(key::MENU_HIDDEN_FILES))
                     .keys(HIDDEN_FILES_KEYS)
                     .hidden(),
-                Entry::item("new-tab", say(key::MENU_NEW_TAB))
+                Entry::item("home", say(key::MENU_HOME))
                     .keys(Shortcut::command('t'))
                     .hidden(),
                 Entry::item("close-tab", say(key::MENU_CLOSE_TAB))
@@ -810,7 +810,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "turn-right" => BarCommand::Turn { clockwise: true },
         "hidden-files" => BarCommand::ToggleHiddenFiles,
         "palette" => BarCommand::TogglePalette,
-        "new-tab" => BarCommand::NewTab,
+        "home" => BarCommand::Home,
         START_TERMINAL_ENTRY => BarCommand::StartTerminal,
         "close-tab" => BarCommand::CloseTab,
         "quit" => BarCommand::Quit,
@@ -2222,7 +2222,7 @@ mod tests {
                 "Rotate Right l 5",
                 "Toggle Full Screen f 3",
                 "Show or Hide Hidden Files . 9",
-                "New Tab t 1",
+                "Home t 1",
                 "Close Tab w 1",
                 "Reopen Closed Tab t 9",
                 "Back [ 1",

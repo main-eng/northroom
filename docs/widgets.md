@@ -1,6 +1,6 @@
 # Widgets
 
-Keep small pages on Home, the tab with no file or session open. You put them where you
+Keep small pages on Home, which shows while no file or session does. You put them where you
 like, at any size, and they can fill it. A widget can be a timer,
 a list of tasks, a chart or any other local HTML page that works in Northroom.
 
@@ -11,10 +11,10 @@ a list of tasks, a chart or any other local HTML page that works in Northroom.
    With the file open, you can also choose **View → Pin as Widget**.
 3. Go to Home, with the house beside Back and Forward. The page is there and you can use its controls directly.
 
-A file or session you open takes the whole tab, and the widgets go out of sight. They keep
+A file or session you open has a tab of its own, and the widgets go out of sight. They keep
 running, and are as you left them when you are back on Home.
 
-A drive has up to eight widgets. Northroom remembers them when you reopen your drive. Removing a
+A page of Home has up to eight widgets, and there are up to five pages. Northroom remembers them when you reopen your drive. Removing a
 widget leaves its file and any open tabs alone.
 
 ## Ask for one
@@ -24,6 +24,16 @@ looks at its own work in your theme, and pins it for you. Ask it to change one, 
 make it larger or smaller, or take it out, and it does. Taking one out keeps its file. An
 agent you run in a plain terminal does not know about widgets; send it this page.
 
+## Pages
+
+Home can have more than one page, as a phone's home screen does. With two or more there is a dot for
+each under the message box, and the full one is the page you see.
+
+- **Go to another page**: swipe left or right with two fingers on the trackpad, or press its dot.
+- **Make a page**: hold a widget to edit, then drag it to Home's right edge and wait a moment. An
+  empty page follows the last one while you edit. A new pin that has no room also starts one.
+- **Take a page away**: move or remove its last widget. Northroom opens on the first page.
+
 ## Arrange widgets
 
 Hold a widget down for a moment, as on a phone's home screen. You can also choose
@@ -32,6 +42,7 @@ Hold a widget down for a moment, as on a phone's home screen. You can also choos
 | To do this        | Do this                                                                                       |
 | ----------------- | --------------------------------------------------------------------------------------------- |
 | Move one          | Drag it. The others make way as you go.                                                       |
+| Move it to a page | Hold it at Home's left or right edge until that page comes. **←** and **→** turn pages too.   |
 | Change its size   | Drag its bottom right corner, to any shape. The others give it room.                          |
 | Space them        | Press **−** or **+** at the bottom, from 0 to 48 points between them, less in a small window. |
 | Take one off      | Press the **−** at its top left. Its file stays.                                              |
@@ -44,9 +55,19 @@ one straight away.
 
 Home is a fine grid, 48 cells across and 32 down, and a widget takes any of them. That is fine
 enough for any shape, and two side by side still line up. The grid is the same in every window,
-so your layout keeps its shape: in a small window everything gets smaller together, and all of it
+so your layout keeps its shape: in a small window everything gets smaller together, and all of a page
 stays in sight. Widgets never overlap. One you drop on another changes places with it, or takes
 some of its room, and empty places stay empty.
+
+## Open files from a widget
+
+A widget can hold links to your files. `window.__nr.open(path)` opens a file of your drive in a
+tab, in front. The path is from the widget's folder, or from the top of your drive when it starts
+with `/`. Call it from a press or a key; a page can't open tabs by itself.
+
+```js
+button.onclick = () => window.__nr.open("/Plans/Board.html");
+```
 
 ## Make a page work in a small space
 

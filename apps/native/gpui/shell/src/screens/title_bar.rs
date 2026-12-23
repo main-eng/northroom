@@ -55,6 +55,8 @@ struct Bar {
     /// (`nr_tab_unseen`).
     unseen: Vec<bool>,
     active: usize,
+    /// Home shows, so its button is lit as an active tab is.
+    home: bool,
     back: bool,
     forward: bool,
     /// The update button's label (`nr_update_button_label`); empty while it is hidden.
@@ -89,6 +91,7 @@ impl Bar {
             terminals: (0..count).map(TabTerminal::read).collect(),
             unseen: (0..count).map(|index| nr_tab_unseen(index)).collect(),
             active: nr_tabs_active(),
+            home: nr_home_shows(),
             back: nr_history_can_go_back(),
             forward: nr_history_can_go_forward(),
             update: text(&nr_update_button_label()),
@@ -181,7 +184,7 @@ impl TitleBar {
             NrBarControl::Back => nr_history_back(),
             NrBarControl::Forward => nr_history_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
-            NrBarControl::Home => nr_tab_open(),
+            NrBarControl::Home => nr_home_open(),
             NrBarControl::Tab => {
                 nr_tab_select(hit.tab as usize);
                 nr_title_bar_hold(hit.tab as usize, x, y);
@@ -539,7 +542,7 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
     ));
 }
 
-/// Paints back, forward and home. Back and forward each highlight on hover when enabled and draw
+/// Paints back, forward and home, which is lit while Home shows. Back and forward each highlight on hover when enabled and draw
 /// their arrow at 50% opacity when not.
 fn paint_ways(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, place: &Placed) {
     let text_color = color(Token::Foreground);
@@ -571,7 +574,7 @@ fn paint_ways(window: &mut Window, cx: &mut App, read: &Bar, bar: &NrTitleBar, p
         half(read.forward),
     );
     let home = rect(&bar.home);
-    let home_level = fade(window, c"home", place.lit(home));
+    let home_level = fade(window, c"home", read.home || place.lit(home));
     place.light(window, home, 0.08 * home_level);
     icons::draw(
         window,

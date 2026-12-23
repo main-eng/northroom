@@ -2,15 +2,18 @@
 //! that fills Home over the message box. The grid is as many cells in every window, so what is
 //! arranged in one keeps its shape in another and all of it is always in sight: the cells grow
 //! and shrink with the window. Nothing overlaps: the others make way for the one that is moved
-//! or sized (`make_way`).
+//! or sized (`make_way`). There are pages of it side by side, as on a phone, each with a grid of
+//! its own: two widgets on different pages are never in each other's way.
 
 use crate::geometry::Rect;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
-/// The most there can be. With this many a page still has room for one plain thing in the
-/// smallest window.
+/// The most there can be on a page. With this many each still has room for one plain thing in
+/// the smallest window.
 pub const LIMIT: usize = 8;
+/// The most pages there can be: each widget is a live page that runs while it is out of sight.
+pub const PAGES: u16 = 5;
 /// The grid's cells across and down. In the first window one is some 20 points a side: fine
 /// enough to give a widget any shape, and coarse enough that two put side by side line up.
 /// Both halve, and the first splits in three, as a person would divide Home.
@@ -27,23 +30,32 @@ pub const MOST_SPACE: u16 = 48;
 /// What one press on the spacing's buttons changes it by.
 pub const SPACE_STEP: u16 = 4;
 
-/// The cells a widget has: its top left one, and how many across and down.
+/// The cells a widget has: its page, the first being 0, its top left cell there, and how many
+/// across and down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Cells {
     pub x: u16,
     pub y: u16,
     pub width: u16,
     pub height: u16,
+    #[serde(default)]
+    pub page: u16,
 }
 
 impl Cells {
+    /// Those on the first page.
     pub const fn new(x: u16, y: u16, width: u16, height: u16) -> Self {
         Self {
             x,
             y,
             width,
             height,
+            page: 0,
         }
+    }
+
+    pub const fn on(self, page: u16) -> Self {
+        Self { page, ..self }
     }
 
     fn right(self) -> u16 {
@@ -60,10 +72,12 @@ impl Cells {
             && self.height >= LEAST.1
             && self.right() <= ACROSS
             && self.foot() <= DOWN
+            && self.page < PAGES
     }
 
     pub fn apart(self, other: Self) -> bool {
-        self.right() <= other.x
+        self.page != other.page
+            || self.right() <= other.x
             || other.right() <= self.x
             || self.foot() <= other.y
             || other.foot() <= self.y
@@ -78,10 +92,30 @@ impl Cells {
     }
 }
 
-/// Whether every one of `places` can be, and no two overlap.
+/// Whether every one of `places` can be, no two overlap and no page has too many.
 pub fn stand_apart(places: &[Cells]) -> bool {
     let mut each = places.iter().enumerate();
     each.all(|(at, cells)| cells.can_be() && cells.apart_from(&places[..at]))
+        && places
+            .iter()
+            .all(|cells| count_on(places, cells.page) <= LIMIT)
+}
+
+fn count_on(places: &[Cells], page: u16) -> usize {
+    places.iter().filter(|cells| cells.page == page).count()
+}
+
+/// How many pages `places` are on.
+pub fn pages(places: &[Cells]) -> u16 {
+    places.iter().map(|cells| cells.page + 1).max().unwrap_or(0)
+}
+
+/// `places` with no page left empty between two others, and where `page` is then: the same page,
+/// or, when it is gone, the one that has its place.
+pub fn close_up(places: &[Cells], page: u16) -> (Vec<Cells>, u16) {
+    let before = |page: u16| (0..page).filter(|page| count_on(places, *page) > 0).count() as u16;
+    let closed = places.iter().map(|cells| cells.on(before(cells.page)));
+    (closed.collect(), before(page))
 }
 
 /// The grid as it is laid in a window: the room its widgets fill to the edge, and the points the
@@ -187,6 +221,10 @@ pub fn make_way(places: &[Cells], at: usize, to: Cells, change: Change) -> Optio
     if at >= places.len() || !to.can_be() {
         return None;
     }
+    let comes = to.page != places[at].page;
+    if comes && count_on(places, to.page) >= LIMIT {
+        return None;
+    }
     let mut places = places.to_vec();
     let left = (change == Change::Moved).then_some(places[at]);
     places[at] = to;
@@ -216,19 +254,22 @@ fn room_for(was: Cells, taken: &[Cells], left: Option<Cells>) -> Option<Cells> {
     }
     let left = left.filter(|cells| cells.apart_from(taken));
     let less = less.map(|(_, less)| less);
-    let most = left
+    // To another page it goes only when nothing else is left: there it would be out of sight.
+    let (here, away): (Vec<_>, Vec<_>) = left.into_iter().partition(|left| left.page == was.page);
+    let most = here
         .into_iter()
         .chain(less)
         .max_by_key(|cells| cells.area());
     most.or_else(|| smaller(was, taken))
+        .or_else(|| away.first().copied())
 }
 
-/// The nearest free place of `size` to where `was` is, and how many cells away.
+/// The nearest free place of `size` to where `was` is, on its page, and how many cells away.
 fn elsewhere(was: Cells, size: (u16, u16), taken: &[Cells]) -> Option<(u16, Cells)> {
     let (width, height) = size;
     let rows = 0..=DOWN.checked_sub(height)?;
     let columns = ACROSS.checked_sub(width)?;
-    rows.flat_map(|y| (0..=columns).map(move |x| Cells::new(x, y, width, height)))
+    rows.flat_map(|y| (0..=columns).map(move |x| Cells::new(x, y, width, height).on(was.page)))
         .filter(|cells| cells.apart_from(taken))
         .map(|cells| (cells.x.abs_diff(was.x) + cells.y.abs_diff(was.y), cells))
         .min_by_key(|(away, _)| *away)
@@ -239,7 +280,7 @@ fn elsewhere(was: Cells, size: (u16, u16), taken: &[Cells]) -> Option<(u16, Cell
 fn trimmed(was: Cells, taken: &[Cells]) -> Option<(u16, Cells)> {
     let sides = |other: &Cells| {
         let from = |x: u16, y: u16, right: u16, foot: u16| {
-            Cells::new(x, y, right.saturating_sub(x), foot.saturating_sub(y))
+            Cells::new(x, y, right.saturating_sub(x), foot.saturating_sub(y)).on(was.page)
         };
         [
             from(other.right(), was.y, was.right(), was.foot()),
@@ -270,31 +311,36 @@ fn smaller(was: Cells, taken: &[Cells]) -> Option<Cells> {
 }
 
 /// `places` with one more after them: in the first free place that holds a new pin, or a
-/// smaller one; with none, in half of the largest widget's place.
-pub fn with_one_more(places: &[Cells]) -> Vec<Cells> {
-    let mut places = places.to_vec();
-    let start = Cells::default();
-    let free = |size| elsewhere(start, size, &places).map(|_| size);
+/// smaller one, on `page`, else on the pages after it, a new one the last, else on those before.
+/// With no such place on any it has half of the largest widget's that can be halved. `None` when
+/// every page is full.
+pub fn with_one_more(places: &[Cells], page: u16) -> Option<Vec<Cells>> {
+    let open = |page: &u16| count_on(places, *page) < LIMIT;
+    let last = pages(places).min(PAGES - 1);
+    let page = page.min(last);
+    let order: Vec<u16> = (page..=last).chain(0..page).filter(open).collect();
     let (wide, tall) = NEW;
     let sizes = [(wide, tall), (12, tall), (wide, 10), (12, 10)];
-    if let Some(size) = sizes.into_iter().find_map(free) {
-        places.extend(first_free(size, &places));
-        return places;
+    let mut free = order
+        .iter()
+        .flat_map(|page| sizes.map(|size| (size, *page)));
+    let mut more = places.to_vec();
+    if let Some(cells) = free.find_map(|(size, page)| first_free(size, page, places)) {
+        more.push(cells);
+        return Some(more);
     }
-    let largest = (0..places.len()).max_by_key(|at| (places[*at].area(), Reverse(*at)));
-    let halves = largest.and_then(|at| Some((at, halved(places[at])?)));
-    if let Some((at, (one, other))) = halves {
-        places[at] = one;
-        places.push(other);
-        return places;
-    }
-    evenly(places.len() + 1)
+    let of_open = (0..places.len()).filter(|at| order.contains(&places[*at].page));
+    let halves = of_open.filter_map(|at| Some((at, halved(places[at])?)));
+    let (at, (one, other)) = halves.max_by_key(|(at, _)| (places[*at].area(), Reverse(*at)))?;
+    more[at] = one;
+    more.push(other);
+    Some(more)
 }
 
-/// The first free place of `size`, row by row.
-fn first_free((width, height): (u16, u16), taken: &[Cells]) -> Option<Cells> {
+/// The first free place of `size` on `page`, row by row.
+fn first_free((width, height): (u16, u16), page: u16, taken: &[Cells]) -> Option<Cells> {
     (0..=DOWN - height)
-        .flat_map(|y| (0..=ACROSS - width).map(move |x| Cells::new(x, y, width, height)))
+        .flat_map(|y| (0..=ACROSS - width).map(move |x| Cells::new(x, y, width, height).on(page)))
         .find(|cells| cells.apart_from(taken))
 }
 
@@ -303,7 +349,11 @@ fn halved(cells: Cells) -> Option<(Cells, Cells)> {
     let half = |side: u16| (side / 2, side - side / 2);
     let halves = if cells.width >= cells.height {
         let (one, other) = half(cells.width);
-        let right = Cells::new(cells.x + one, cells.y, other, cells.height);
+        let right = Cells {
+            x: cells.x + one,
+            width: other,
+            ..cells
+        };
         (
             Cells {
                 width: one,
@@ -313,7 +363,11 @@ fn halved(cells: Cells) -> Option<(Cells, Cells)> {
         )
     } else {
         let (one, other) = half(cells.height);
-        let under = Cells::new(cells.x, cells.y + one, cells.width, other);
+        let under = Cells {
+            y: cells.y + one,
+            height: other,
+            ..cells
+        };
         (
             Cells {
                 height: one,
@@ -325,8 +379,8 @@ fn halved(cells: Cells) -> Option<(Cells, Cells)> {
     (halves.0.can_be() && halves.1.can_be()).then_some(halves)
 }
 
-/// Places for `count` widgets, up to the most there can be, that no one has arranged: up to
-/// three side by side, and more in two rows that fill Home.
+/// Places on one page for `count` widgets, up to the most it can have, that no one has arranged:
+/// up to three side by side, and more in two rows that fill Home.
 pub fn evenly(count: usize) -> Vec<Cells> {
     let row = |count: u16, y: u16, wide: u16| {
         (0..count).map(move |at| Cells::new(at * wide, y, wide, NEW.1))
@@ -495,7 +549,7 @@ mod tests {
     fn each_new_pin_finds_room_and_leaves_the_others_where_it_can() {
         let mut places = Vec::new();
         for count in 1..=LIMIT {
-            let more = with_one_more(&places);
+            let more = with_one_more(&places, 0).expect("room");
             assert_eq!(more.len(), count);
             assert!(stand_apart(&more), "{more:?}");
             if count <= 6 {
@@ -503,9 +557,49 @@ mod tests {
             }
             places = more;
         }
-        // With one over all of Home, that one gives it half.
+        // With one over all of a page, it is on the next, and the page in sight comes first.
         let whole = Cells::new(0, 0, ACROSS, DOWN);
-        assert_eq!(with_one_more(&[whole]), HALVES);
+        let new = Cells::new(0, 0, NEW.0, NEW.1);
+        assert_eq!(with_one_more(&[whole], 0), Some(vec![whole, new.on(1)]));
+        let two = [new, whole.on(1)];
+        let more = with_one_more(&two, 1).expect("room");
+        assert_eq!(more[2], new.on(2));
+        // With no page left to begin, the largest gives it half.
+        let all: Vec<Cells> = (0..PAGES).map(|page| whole.on(page)).collect();
+        let more = with_one_more(&all, 0).expect("room");
+        assert_eq!((more[0], more[usize::from(PAGES)]), (HALVES[0], HALVES[1]));
+        assert!(stand_apart(&more));
+        let full: Vec<Cells> = (0..PAGES)
+            .flat_map(|page| evenly(LIMIT).into_iter().map(move |cells| cells.on(page)))
+            .collect();
+        assert!(stand_apart(&full));
+        assert_eq!(with_one_more(&full, 2), None);
+    }
+
+    #[test]
+    fn a_page_is_a_grid_of_its_own_and_none_is_left_empty() {
+        let [left, right] = HALVES;
+        assert!(stand_apart(&[left, left.on(1)]));
+        assert!(!left.on(PAGES).can_be());
+        // One that comes from another page is made way for, and none goes back there unasked.
+        let small = Cells::new(0, 0, 10, 10);
+        let now = make_way(&[small, left.on(1)], 0, small.on(1), Change::Moved).expect("room");
+        assert_eq!(now[0], small.on(1));
+        assert!(stand_apart(&now) && now[1].page == 1);
+        // Over one that fills its page, they change pages.
+        let whole = Cells::new(0, 0, ACROSS, DOWN);
+        let now = make_way(&[whole, whole.on(1)], 0, whole.on(1), Change::Moved);
+        assert_eq!(now, Some(vec![whole.on(1), whole]));
+        // A page with the most there can be takes no more.
+        let mut full = evenly(LIMIT);
+        full.push(left.on(1));
+        assert_eq!(make_way(&full, LIMIT, left, Change::Moved), None);
+        // The empty page closes up, and who looks at one stays with it.
+        let gap = [left, right.on(2)];
+        assert_eq!(pages(&gap), 3);
+        assert_eq!(close_up(&gap, 2), (vec![left, right.on(1)], 1));
+        assert_eq!(close_up(&gap, 1).1, 1);
+        assert_eq!(close_up(&[], 3), (vec![], 0));
     }
 
     #[test]

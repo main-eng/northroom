@@ -91,32 +91,32 @@ impl Columns {
         }
     }
 
-    /// Opens `address` (`None`: a new web tab with none typed yet) in a web tab: the active tab
-    /// when it shows nothing, else a new one beside it, which is the one in use (`Front`) or
-    /// waits behind it (`Behind`), as a link ⌘-pressed in a browser does. Returns its id.
+    /// Opens `address` (`None`: a new web tab with none typed yet) in a web tab beside the
+    /// active one, which is the one in use (`Front`, and always from Home) or waits behind it
+    /// (`Behind`), as a link ⌘-pressed in a browser does. Returns its id.
     pub fn open_web(&mut self, address: Option<&str>, place: Opening) -> String {
         let opened = self.web_tab(address.unwrap_or_default().to_owned());
         let id = opened.id.clone();
-        let empty = self.tab().opened.is_none() && !self.tab().settings;
-        if empty {
+        if self.at_home {
             self.show_opened(opened);
             return id;
         }
         let mut tab = self.new_tab();
         tab.opened = Some(opened);
-        self.tabs.insert(self.active + 1, tab);
         match place {
-            Opening::Front => self.active += 1,
-            Opening::Behind => self.tabs[self.active + 1].unseen = true,
+            Opening::Front => self.add_tab(tab),
+            Opening::Behind => {
+                tab.unseen = true;
+                self.tabs.insert(self.beside(), tab);
+                self.revision += 1;
+            }
         }
-        self.revision += 1;
         self.choose_opened();
         id
     }
 
     /// Open Location… (⌘L): the address field of the web page the active tab shows takes the
-    /// keys; a tab that shows nothing becomes a web tab with none typed yet, and from any
-    /// other tab a new web tab opens beside it.
+    /// keys; from Home and any other tab a new web tab opens, with none typed yet.
     pub fn open_location(&mut self) {
         if self.web_shown().is_none() {
             self.open_web(None, Opening::Front);
@@ -239,15 +239,11 @@ mod tests {
     fn a_web_tab_opens_beside_the_tab_in_use_and_back_walks_its_page_first() {
         let (_root, _metadata, mut columns) = columns();
         let first = columns.open_web(Some("https://example.com/"), Opening::Front);
-        assert_eq!(
-            columns.tab_count(),
-            1,
-            "a tab that shows nothing becomes the web tab"
-        );
+        assert_eq!(columns.tab_count(), 1, "from Home it is the only tab");
         assert_eq!(columns.tab_title(0), "example.com");
         let second = columns.open_web(Some("https://docs.rs/"), Opening::Front);
         assert_ne!(first, second);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert!(
             !columns.can_go_back(),
             "a new web tab has nothing to go back to"
@@ -265,7 +261,7 @@ mod tests {
         columns.go_back();
         assert_eq!(
             columns.active_tab(),
-            1,
+            Some(1),
             "Back stays in the tab, in its page"
         );
         assert_eq!(
@@ -282,7 +278,7 @@ mod tests {
         columns.open_web(Some("https://example.org/"), Opening::Behind);
         assert_eq!(
             columns.active_tab(),
-            1,
+            Some(1),
             "a link ⌘-pressed in a page waits behind it"
         );
         assert!(columns.tab_unseen(2));
@@ -346,7 +342,7 @@ mod tests {
         }
         let back = columns.open_web(Some("https://docs.rs/"), Opening::Front);
         let at = columns.active_tab();
-        columns.close_tab(at);
+        columns.close_tab(at.expect("a tab"));
         assert!(!columns.web_ids().contains(&back));
         columns.reopen_closed_tab();
         let (_, web) = columns.web_shown().expect("reopened");

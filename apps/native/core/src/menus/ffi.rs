@@ -307,8 +307,8 @@ pub extern "C" fn nr_menu_tray_tooltip() -> NrText {
 
 fn run_bar(command: BarCommand) -> Effect {
     use crate::ffi::{
-        nr_history_back, nr_history_forward, nr_settings_open, nr_tab_closable, nr_tab_close,
-        nr_tab_open, nr_tab_reopen_closed, nr_tabs_active, toggle_hidden_files,
+        nr_history_back, nr_history_forward, nr_home_open, nr_settings_open, nr_tab_closable,
+        nr_tab_close, nr_tab_reopen_closed, nr_tabs_active, nr_tabs_count, toggle_hidden_files,
     };
     match command {
         BarCommand::CheckForUpdates => Effect::CheckForUpdates,
@@ -359,18 +359,19 @@ fn run_bar(command: BarCommand) -> Effect {
             Effect::Changed
         }
         BarCommand::TogglePalette => Effect::TogglePalette,
-        BarCommand::NewTab => {
-            nr_tab_open();
+        BarCommand::Home => {
+            nr_home_open();
             Effect::Changed
         }
         BarCommand::StartTerminal => start_terminal(),
         BarCommand::File(command) => run_file(command),
-        // The last tab closes the window instead.
         BarCommand::CloseTab if nr_tab_closable(nr_tabs_active()) => {
             nr_tab_close(nr_tabs_active());
             Effect::Changed
         }
-        // The last tab closes the window, which quits.
+        // On Home there is no tab in use to close.
+        BarCommand::CloseTab if nr_tabs_count() > 0 => Effect::Nothing,
+        // With no tab left it closes the window, which quits.
         BarCommand::CloseTab | BarCommand::Quit => quit_or_ask(),
         BarCommand::ReopenClosedTab => {
             nr_tab_reopen_closed();
@@ -647,7 +648,7 @@ fn show_session_in_front(id: &str) -> Effect {
 fn show_next_session() -> Effect {
     let shown = with_columns(|columns| {
         columns
-            .tab_terminal(columns.active_tab())
+            .tab_terminal(columns.active_tab()?)
             .map(|opened| opened.id.clone())
     })
     .flatten();

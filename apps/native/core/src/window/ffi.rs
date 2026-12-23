@@ -84,6 +84,8 @@ pub struct PinnedWidgets {
     pub edited: bool,
     /// The points between two of them.
     pub space: u16,
+    /// The page of Home in sight, the first being 0, and how many there are.
+    pub page: (u16, u16),
     pub pages: Vec<Widget>,
 }
 
@@ -94,6 +96,7 @@ pub fn pinned_widgets() -> PinnedWidgets {
         show: columns.widgets_show(),
         edited: columns.widgets_edited(),
         space: columns.widget_space(),
+        page: columns.widget_page(),
         pages: columns.widgets().to_vec(),
     })
     .unwrap_or_default()
@@ -101,6 +104,11 @@ pub fn pinned_widgets() -> PinnedWidgets {
 
 pub fn edit_widgets(on: bool) {
     with_columns(|columns| columns.edit_widgets(on));
+}
+
+/// Brings a page of Home in sight.
+pub fn turn_widgets(page: u16) {
+    with_columns(|columns| columns.turn_widgets(page));
 }
 
 /// Gives each widget named the cells it comes with.
@@ -558,10 +566,10 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     let (closes, active, active_id) = with_columns(|columns| {
         (
             (0..count)
-                .map(|tab| columns.can_close_tab(tab))
+                .map(|tab| tab < columns.tab_count())
                 .collect::<Vec<bool>>(),
-            columns.active_tab(),
-            Some(columns.active_tab_id()),
+            columns.active_tab().unwrap_or(count),
+            columns.active_tab().map(|_| columns.active_tab_id()),
         )
     })
     .unwrap_or_else(|| (vec![false; count], 0, None));
@@ -704,8 +712,7 @@ pub(crate) fn title_bar_tab_at(x: f64, y: f64) -> Option<usize> {
     with_title_bar(|bar| bar.tab_at(x, y))
 }
 
-/// Handles a middle-button release at (`x`, `y`): closes the tab under it unless it is the
-/// last. Returns whether one closed.
+/// Handles a middle-button release at (`x`, `y`): closes the tab under it. Returns whether one closed.
 #[no_mangle]
 pub extern "C" fn nr_title_bar_middle_up(x: f64, y: f64) -> bool {
     match title_bar_tab_at(x, y) {

@@ -79,10 +79,13 @@ pub enum Place {
     Widget,
 }
 
-/// How a pinned page stands while the widgets are moved by hand (`Widgets`).
+/// How a pinned page stands while the widgets are moved by hand, or Home's pages turned
+/// (`Widgets`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carried {
     pub stance: kit::hosted::Stance,
+    /// Where the page may show, while it is partly out of Home.
+    pub within: Option<Bounds<Pixels>>,
     /// The person holds it over the others, so nothing of them may show through it.
     pub lifted: bool,
 }
@@ -90,6 +93,7 @@ pub struct Carried {
 impl Carried {
     pub const REST: Self = Self {
         stance: kit::hosted::Stance::REST,
+        within: None,
         lifted: false,
     };
 }
@@ -138,6 +142,15 @@ impl Html {
         });
         page.on_loaded(move |failure| {
             let _ = woken.update(&mut async_cx.clone(), |html, cx| html.loaded(failure, cx));
+        });
+        let (woken, async_cx) = (cx.weak_entity(), cx.to_async());
+        let widget = matches!(showing, Showing::Widget { .. });
+        page.on_said(move |message| {
+            let message = c(message);
+            // SAFETY: NUL-terminated strings.
+            if unsafe { nr_html_page_said(named.as_ptr(), message.as_ptr(), widget) } {
+                let _ = woken.update(&mut async_cx.clone(), |_, cx| cx.emit(Ask::Changed));
+            }
         });
         let starting = page.clone();
         webhost::run::spawn(async move { starting.start().await });
@@ -253,6 +266,12 @@ impl Html {
                 eprintln!("widget\tcould not let go of a press: {error}");
             }
         });
+    }
+
+    /// The part of its frame the page shows in.
+    fn shows(&self, frame: Bounds<Pixels>) -> Bounds<Pixels> {
+        let within = self.carried.within;
+        within.map_or(frame, |within| frame.intersect(&within))
     }
 
     pub fn hide(&self) {
@@ -421,7 +440,10 @@ impl Html {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            self.drawn.paint(self.frame, window);
+            let bounds = self.shows(self.frame);
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                self.drawn.paint(self.frame, window);
+            });
             if !self.drawn.shown.ready.get() {
                 return;
             }
@@ -446,8 +468,13 @@ impl Html {
         let glass = kit::scene::live();
         let pinned = matches!(self.showing, Showing::Widget { .. });
         let frame = self.stands(window);
-        let Carried { stance, lifted } = self.carried;
+        let Carried {
+            stance,
+            within,
+            lifted,
+        } = self.carried;
         if glass && pinned {
+            let frame = self.shows(frame);
             let grown = gpui::size(
                 frame.size.width * stance.scale as f32,
                 frame.size.height * stance.scale as f32,
@@ -466,7 +493,10 @@ impl Html {
         };
         let mut host = self.stack.host.borrow_mut();
         host.shape(f64::from(radius), clear, ground);
-        host.stand(frame, stance, window);
+        match within {
+            Some(within) => host.stand_cut(frame, within, window),
+            None => host.stand(frame, stance, window),
+        }
         self.page.set_clear(glass && pinned);
     }
 
@@ -618,10 +648,12 @@ impl Render for Html {
             }
         };
         let live = self.failed.is_none();
-        let moves = self.carried != Carried::REST;
+        let moves = self.carried.stance != kit::hosted::Stance::REST || self.carried.lifted;
+        let shows = self.shows(self.frame);
         placed.child(
             canvas(
                 move |bounds, window, _| {
+                    let bounds = bounds.intersect(&shows);
                     // The page shows through the window here.
                     if live && cfg!(target_os = "macos") {
                         // One that is turned or lifted reaches a little past its frame.
@@ -680,9 +712,9 @@ fn viewport(
 ) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let page = html.read(cx);
     let frame = page.stands(window);
-    page.failed
-        .is_none()
-        .then(|| (page.stack.visible(&page.page).clone(), frame))
+    // One on its way out of sight is left out: its picture is of the whole page.
+    let whole = page.shows(frame) == frame;
+    (whole && page.failed.is_none()).then(|| (page.stack.visible(&page.page).clone(), frame))
 }
 
 /// Reports what the open HTML page shows, or that none is open.

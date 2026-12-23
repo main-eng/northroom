@@ -146,6 +146,9 @@ const TABS_FILE: &str = "tabs.json";
 struct KeptTabs {
     tabs: Vec<KeptTab>,
     active: usize,
+    /// Home was showing. A version before 2026-12-23 kept Home as a tab that shows nothing.
+    #[serde(default)]
+    home: bool,
     /// The tabs put away by a version that showed one folder of the drive at a time, each
     /// folder with tabs of its own (until 2026-12-21). Only read: they open after `tabs`
     /// (`with_put_away`), and the next keeping leaves them out.
@@ -251,9 +254,20 @@ struct Tab {
 }
 
 impl Tab {
-    /// What the tab shows closes, and the tab shows nothing beside the tree.
-    fn close_opened(&mut self) {
-        self.opened = None;
+    fn new(id: TabId) -> Self {
+        Self {
+            id,
+            opened: None,
+            past: Vec::new(),
+            future: Vec::new(),
+            settings: false,
+            unseen: false,
+        }
+    }
+
+    /// Whether it shows a file, a session, a web page or Settings, as every tab in the row does.
+    fn shows_something(&self) -> bool {
+        self.settings || self.opened.is_some()
     }
 }
 
@@ -379,7 +393,11 @@ const VIEW_CHOICES_FILE: &str = "view.json";
 pub struct Columns {
     workspace: Workspace,
     tabs: Vec<Tab>,
+    /// The active tab, or while Home shows the one used last.
     active: usize,
+    /// Home, which is no tab of the row: it shows no file or session, and is always there.
+    home: Tab,
+    at_home: bool,
     /// How many tabs have been opened: the next one's id.
     tabs_opened: u64,
     /// The share of the sidebar its sessions list takes, once dragged
@@ -438,7 +456,9 @@ impl Columns {
             workspace,
             tabs: Vec::new(),
             active: 0,
-            tabs_opened: 0,
+            home: Tab::new(TabId(0)),
+            at_home: true,
+            tabs_opened: 1,
             sessions_share: None,
             sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
@@ -467,17 +487,12 @@ impl Columns {
             columns.choose_as(kept);
         }
         columns.top = columns.workspace.all_contents(&Location::ROOT)?.into();
-        // The tabs open at the last quit come back; with none, the drive's root opens.
+        // The tabs open at the last quit come back; with none, Home shows.
         let kept: Option<KeptTabs> =
             std::fs::read_to_string(columns.workspace.metadata_directory().join(TABS_FILE))
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok());
         columns.restore_tabs(kept.unwrap_or_default().with_put_away());
-        if columns.tabs.is_empty() {
-            let first = columns.new_tab();
-            columns.tabs.push(first);
-            columns.active = 0;
-        }
         columns.choose_opened();
         Ok(columns)
     }
@@ -496,7 +511,7 @@ impl Columns {
     }
 
     /// Opens `kept`'s tabs again in their order, each showing what it showed, and makes the
-    /// kept one active. A tab whose file is gone shows nothing.
+    /// kept one active, unless Home was showing. A tab whose file is gone does not come back.
     fn restore_tabs(&mut self, kept: KeptTabs) {
         for tab in kept.tabs {
             let opened = tab
@@ -513,11 +528,12 @@ impl Columns {
             self.place_tab(closed);
         }
         self.active = kept.active.min(self.tabs.len().saturating_sub(1));
-        self.keep_one_home();
+        self.at_home = kept.home || self.tabs.is_empty();
+        self.drop_empty_tabs();
     }
 
     /// Keeps the open tabs for the next launch (`restore_tabs`). A failure to write is only
-    /// reported: the next launch then opens the drive's root.
+    /// reported: the next launch then opens the tabs kept before.
     pub fn keep_tabs(&mut self) {
         let (workspace, sessions) = (&mut self.workspace, &self.sessions);
         let mut kept_of = |tabs: &[Tab]| -> Vec<KeptTab> {
@@ -528,6 +544,7 @@ impl Columns {
         let kept = KeptTabs {
             tabs: kept_of(&self.tabs),
             active: self.active,
+            home: self.at_home,
             away: Vec::new(),
         };
         let directory = self.workspace.metadata_directory().to_path_buf();
@@ -587,29 +604,47 @@ impl Columns {
     fn new_tab(&mut self) -> Tab {
         let id = TabId(self.tabs_opened);
         self.tabs_opened += 1;
-        Tab {
-            id,
-            opened: None,
-            past: Vec::new(),
-            future: Vec::new(),
-            settings: false,
-            unseen: false,
+        Tab::new(id)
+    }
+
+    /// Puts `tab` in the row beside the one used last and makes it active.
+    fn add_tab(&mut self, tab: Tab) {
+        let at = self.beside();
+        self.tabs.insert(at, tab);
+        self.active = at;
+        self.at_home = false;
+        self.revision += 1;
+    }
+
+    /// The place in the row beside the tab used last, where a new one opens.
+    fn beside(&self) -> usize {
+        (self.active + 1).min(self.tabs.len())
+    }
+
+    /// The active tab, or Home.
+    fn tab(&self) -> &Tab {
+        match self.at_home {
+            true => &self.home,
+            false => &self.tabs[self.active],
         }
     }
 
-    /// The active tab.
-    fn tab(&self) -> &Tab {
-        &self.tabs[self.active]
-    }
-
-    /// The active tab, to change.
+    /// The active tab, or Home, to change.
     fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+        match self.at_home {
+            true => &mut self.home,
+            false => &mut self.tabs[self.active],
+        }
     }
 
-    /// Shows `opened` in the active tab in place of what it showed, which Back returns to. The
-    /// tree selects its row (`choose_opened`).
+    /// Shows `opened` in the active tab in place of what it showed, which Back returns to. From
+    /// Home it takes a tab of its own, and Home stays as it was. The tree selects its row
+    /// (`choose_opened`).
     fn show_opened(&mut self, mut opened: Opened) {
+        if self.at_home {
+            let tab = self.new_tab();
+            self.add_tab(tab);
+        }
         let tab = self.tab_mut();
         tab.settings = false;
         match tab.opened.take() {
@@ -628,7 +663,7 @@ impl Columns {
 
     /// The tree selects the row of what the active tab shows, so the row and the tab agree:
     /// the folders a file is in open in place, so its row is listed. A session, which no row
-    /// lists, and a tab that shows nothing leave nothing selected.
+    /// lists, and Home leave nothing selected.
     fn choose_opened(&mut self) {
         let id = self.tab().opened.as_ref().map(|opened| opened.id.clone());
         let placed = id.as_ref().and_then(|id| self.workspace.place_of(id).ok());
@@ -907,21 +942,20 @@ impl Columns {
             }
             return Ok(());
         }
-        let before = self.active;
-        self.open_tab();
-        let opened_at = self.active;
+        // What opens from Home takes a tab of its own.
+        let before = (self.active, std::mem::replace(&mut self.at_home, true));
         let opened = self.go_to_path(path);
         // A file the window can't show is not handed on to its application: another program
         // sent it here, and when Northroom is that application it would come straight back and
         // open one more tab each time. It stays in the tree, its folders open, and takes no
         // tab.
         let handed_on = self.elsewhere.take().is_some();
-        let shown = opened.is_ok() && !handed_on && self.tab().opened.is_some();
-        if !shown {
-            self.tabs.remove(self.active);
-        }
+        let shown = opened.is_ok() && !handed_on && !self.at_home;
+        let opened_at = self.active;
         if !shown || opening == Opening::Behind {
-            self.select_tab(before);
+            (self.active, self.at_home) = before;
+            self.revision += 1;
+            self.choose_opened();
         }
         if shown && opening == Opening::Behind {
             self.mark_unseen(opened_at);
@@ -931,7 +965,7 @@ impl Columns {
 
     /// Marks tab `index` as not yet seen, unless it is the one in use.
     fn mark_unseen(&mut self, index: usize) {
-        if index == self.active {
+        if self.active_tab() == Some(index) {
             return;
         }
         if let Some(tab) = self.tabs.get_mut(index) {
@@ -1050,13 +1084,13 @@ impl Columns {
         self.tabs.len()
     }
 
-    /// The active tab's place among the tabs.
-    pub fn active_tab(&self) -> usize {
-        self.active
+    /// The active tab's place among the tabs; `None` while Home shows.
+    pub fn active_tab(&self) -> Option<usize> {
+        (!self.at_home).then_some(self.active)
     }
 
     /// Which tab the active one is: another id when another tab becomes active, the same
-    /// when a tab beside it closes and it only moves along the row.
+    /// when a tab beside it closes and it only moves along the row. Home has one of its own.
     pub fn active_tab_id(&self) -> TabId {
         self.tab().id
     }
@@ -1131,9 +1165,7 @@ impl Columns {
             return;
         }
         let tab = self.new_tab();
-        self.tabs.insert(self.active + 1, tab);
-        self.active += 1;
-        self.revision += 1;
+        self.add_tab(tab);
         self.show_id(id)
     }
 
@@ -1209,20 +1241,18 @@ impl Columns {
             }
         }
         match self.tab_kind(index) {
-            3 if page => Glyph::FileText,
-            3 => Glyph::File,
             5 => Glyph::TerminalWindow,
             7 => Glyph::Gear,
-            _ => Glyph::House,
+            _ if page => Glyph::FileText,
+            _ => Glyph::File,
         }
     }
 
-    /// The name a tab shows: the file or session it shows (`tab_file`), or the drive's own.
+    /// The name of the file or session a tab shows (`tab_file`); none for Settings, which the
+    /// title bar names.
     pub fn tab_title(&self, index: usize) -> String {
-        match self.tab_file(index) {
-            Some(opened) => opened.title.clone(),
-            None => self.workspace.root_label().to_owned(),
-        }
+        self.tab_file(index)
+            .map_or_else(String::new, |opened| opened.title.clone())
     }
 
     /// Whether the active tab is the Settings tab.
@@ -1238,62 +1268,43 @@ impl Columns {
         }
         let mut tab = self.new_tab();
         tab.settings = true;
-        self.tabs.insert(self.active + 1, tab);
-        self.active += 1;
-        self.revision += 1;
+        self.add_tab(tab);
     }
 
-    /// Whether tab `index` is Home: it shows no file, session or web page, and is not Settings.
-    pub fn is_home(&self, index: usize) -> bool {
-        self.tabs
-            .get(index)
-            .is_some_and(|tab| tab.opened.is_none() && !tab.settings)
+    /// Whether Home shows: no tab is in use.
+    pub fn at_home(&self) -> bool {
+        self.at_home
     }
 
-    /// Selects the Home tab, or opens it beside the active tab and makes it active. There is
-    /// only ever one (`keep_one_home`), as a session has one tab.
+    /// Shows Home. The tabs stay as they are, and the one used last is where new ones open beside.
     pub fn open_home(&mut self) {
-        match (0..self.tabs.len()).find(|&index| self.is_home(index)) {
-            Some(index) => self.select_tab(index),
-            None => self.open_tab(),
+        if !std::mem::replace(&mut self.at_home, true) {
+            self.revision += 1;
+            self.choose_opened();
         }
     }
 
-    /// Closes every Home tab but one, the active one if it is Home, else the first. More than
-    /// one comes of files that have gone from their tabs, and of tabs opened again.
-    fn keep_one_home(&mut self) {
-        let homes = (0..self.tabs.len()).filter(|&index| self.is_home(index));
-        let homes: Vec<usize> = homes.collect();
-        let kept = match homes.contains(&self.active) {
-            true => Some(self.active),
-            false => homes.first().copied(),
-        };
-        for index in homes.into_iter().rev() {
-            if Some(index) == kept {
+    /// Takes the tabs that show nothing out of the row: their files have gone. Home shows when
+    /// the active one is among them.
+    fn drop_empty_tabs(&mut self) {
+        for index in (0..self.tabs.len()).rev() {
+            if self.tabs[index].shows_something() {
                 continue;
             }
             self.tabs.remove(index);
-            if index < self.active {
-                self.active -= 1;
+            self.at_home |= index == self.active;
+            if index <= self.active {
+                self.active = self.active.saturating_sub(1);
             }
             self.revision += 1;
         }
     }
 
-    /// Opens a new tab beside the active one, showing nothing yet, and makes it active, for
-    /// what is about to show in it.
-    fn open_tab(&mut self) {
-        let tab = self.new_tab();
-        self.tabs.insert(self.active + 1, tab);
-        self.active += 1;
-        self.revision += 1;
-        self.choose_opened();
-    }
-
     /// Makes the tab at `index` the active one, which the person has then seen.
     pub fn select_tab(&mut self, index: usize) {
-        if index < self.tabs.len() && index != self.active {
+        if index < self.tabs.len() && self.active_tab() != Some(index) {
             self.active = index;
+            self.at_home = false;
             self.tab_mut().unseen = false;
             self.revision += 1;
             self.choose_opened();
@@ -1332,6 +1343,34 @@ impl Columns {
         opened.together.iter().map(|(id, _)| id.clone()).collect()
     }
 
+    /// Opens the file a live page names (`window.__nr.open`) in a tab in front: a press in the
+    /// page asked for it. `named` is a path from the page's folder, or from the drive's top when
+    /// it starts with a slash. Only the page the person is in may ask: a widget on Home while
+    /// they are not being moved, or the page the active tab shows. False when it may not, or
+    /// the drive has no such file the window can show.
+    pub fn open_from_page(&mut self, page: &std::path::Path, named: &str, widget: bool) -> bool {
+        let asks = match (widget, self.opened().map(|opened| opened.id.clone())) {
+            (true, _) => self.at_home && self.widgets_show() && !self.widgets_edited(),
+            (false, Some(id)) => self.workspace.path_of(&id).is_ok_and(|path| path == page),
+            (false, None) => false,
+        };
+        let path = match named.strip_prefix('/') {
+            Some(from_top) => self
+                .workspace
+                .require_directory(&Location::ROOT)
+                .ok()
+                .map(|top| top.join(from_top)),
+            None => page.parent().map(|folder| folder.join(named)),
+        };
+        // `..` is taken out by the disk, so the drive sees the file's one true path.
+        let Some(path) = path.and_then(|path| path.canonicalize().ok()) else {
+            return false;
+        };
+        asks && path.is_file()
+            && self.open_from_outside(&path, Opening::Front).is_ok()
+            && self.tab_showing(&path).is_some()
+    }
+
     /// Closes every tab that shows the session `id`, alone or beside other terminals, as
     /// ending it does. The last tab stays open and shows nothing.
     pub fn close_tabs_of(&mut self, id: &str) {
@@ -1344,13 +1383,7 @@ impl Columns {
             if !shows(&self.tabs[index]) {
                 continue;
             }
-            if self.can_close_tab(index) {
-                self.close_tab(index);
-            } else {
-                self.tabs[index].close_opened();
-                self.revision += 1;
-                self.choose_opened();
-            }
+            self.close_tab(index);
         }
     }
 
@@ -1360,12 +1393,18 @@ impl Columns {
     }
 
     /// Reopens the last closed tab in its old position showing what it showed, and makes it
-    /// active. A terminal comes back live, since closing its tab never ends its session. If the
-    /// file is gone the tab shows nothing.
+    /// active. A terminal comes back live, since closing its tab never ends its session. One
+    /// whose file is gone is passed over for the one closed before it.
     pub fn reopen_closed_tab(&mut self) {
-        if let Some(closed) = self.closed.pop() {
+        let before = (self.active, self.at_home);
+        while let Some(closed) = self.closed.pop() {
             self.place_tab(closed);
-            self.keep_one_home();
+            if self.tab().shows_something() {
+                return;
+            }
+            self.tabs.remove(self.active);
+            (self.active, self.at_home) = before;
+            self.choose_opened();
         }
     }
 
@@ -1377,6 +1416,7 @@ impl Columns {
         let at = closed.at.min(self.tabs.len());
         self.tabs.insert(at, tab);
         self.active = at;
+        self.at_home = false;
         self.revision += 1;
         self.choose_opened();
         if let Some(address) = closed.web.filter(|_| !closed.settings) {
@@ -1395,15 +1435,10 @@ impl Columns {
         }
     }
 
-    /// Whether the tab at `index` can close: any but the last one open.
-    pub fn can_close_tab(&self, index: usize) -> bool {
-        self.tabs.len() > 1 && index < self.tabs.len()
-    }
-
-    /// Closes a tab; closing the active one activates its neighbour. The last tab stays open.
-    /// It is kept for Reopen Closed Tab.
+    /// Closes a tab; closing the active one activates its neighbour, and closing the last shows
+    /// Home. It is kept for Reopen Closed Tab.
     pub fn close_tab(&mut self, index: usize) {
-        if !self.can_close_tab(index) {
+        if index >= self.tabs.len() {
             return;
         }
         let tab = self.tabs.remove(index);
@@ -1418,8 +1453,9 @@ impl Columns {
             settings: tab.settings,
         });
         if index < self.active || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
+            self.active = self.active.saturating_sub(1);
         }
+        self.at_home |= self.tabs.is_empty();
         self.tab_mut().unseen = false;
         self.revision += 1;
         self.choose_opened();
@@ -2119,7 +2155,7 @@ impl Columns {
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
         }
-        self.keep_one_home();
+        self.drop_empty_tabs();
         self.revision += 1;
         Ok(())
     }
@@ -2253,7 +2289,7 @@ mod tests {
         press(&mut columns, "Today.HTML");
         assert_eq!(columns.open_widget_action(), Some(WidgetAction::Remove));
         assert_eq!(
-            columns.tab_widget(columns.active_tab()),
+            columns.tab_widget(0),
             Some((id.clone(), WidgetAction::Remove))
         );
         let mut again = reopened(&root, &metadata);
@@ -2292,17 +2328,18 @@ mod tests {
 
     #[test]
     fn widgets_keep_their_places_space_and_visibility() {
-        use crate::window::widgets::{Cells, LIMIT, MOST_SPACE};
+        use crate::window::widgets::{Cells, LIMIT, MOST_SPACE, PAGES};
         let (root, metadata, mut columns) = columns();
-        for n in 0..=LIMIT {
+        const MOST: usize = LIMIT * PAGES as usize;
+        for n in 0..=MOST {
             fs::write(root.path().join(format!("{n}.html")), b"hello").unwrap();
         }
         columns.refresh().unwrap();
-        for n in 0..=LIMIT {
+        for n in 0..=MOST {
             let id = id_of(&mut columns, &format!("{n}.html"));
             columns.change_widget(&id, WidgetAction::Pin);
         }
-        assert_eq!(columns.widgets().len(), LIMIT);
+        assert_eq!(columns.widgets().len(), MOST);
         let id = columns.widgets()[0].id.clone();
         let next = columns.widgets()[1].cells;
         assert!(columns.put_widget(&id, next));
@@ -2322,6 +2359,48 @@ mod tests {
         let kept: Vec<Cells> = again.widgets().iter().map(|page| page.cells).collect();
         assert_eq!(kept, moved);
         assert_eq!(again.widget_space(), MOST_SPACE);
+    }
+
+    #[test]
+    fn home_has_the_pages_its_widgets_are_on_and_an_empty_one_to_move_them_to() {
+        use crate::window::widgets::{Cells, ACROSS, DOWN};
+        let (root, metadata, mut columns) = columns();
+        let ids = ["a.html", "b.html", "c.html"].map(|name| {
+            fs::write(root.path().join(name), b"hello").unwrap();
+            columns.refresh().unwrap();
+            id_of(&mut columns, name)
+        });
+        assert_eq!(columns.widget_page(), (0, 0));
+        let whole = Cells::new(0, 0, ACROSS, DOWN);
+        for (id, page) in ids.iter().zip(0..) {
+            assert!(columns.pin_widget(id, Some(whole.on(page))));
+            assert_eq!(
+                columns.widget_page(),
+                (page, page + 1),
+                "a new one is in sight"
+            );
+        }
+        // The page after the last is there only while they are moved.
+        columns.turn_widgets(9);
+        assert_eq!(columns.widget_page(), (2, 3));
+        columns.edit_widgets(true);
+        columns.turn_widgets(9);
+        assert_eq!(columns.widget_page(), (3, 4));
+        columns.edit_widgets(false);
+        assert_eq!(columns.widget_page(), (2, 3));
+        // A page left empty goes, and the one in sight stays in sight.
+        columns.change_widget(&ids[0], WidgetAction::Remove);
+        assert_eq!(columns.widget_page(), (1, 2));
+        let on = |columns: &Columns| -> Vec<u16> {
+            columns
+                .widgets()
+                .iter()
+                .map(|widget| widget.cells.page)
+                .collect()
+        };
+        assert_eq!(on(&columns), [0, 1]);
+        let again = reopened(&root, &metadata);
+        assert_eq!((on(&again), again.widget_page()), (vec![0, 1], (0, 2)));
     }
 
     #[test]
@@ -2421,13 +2500,13 @@ mod tests {
         // The first tab shows the clip in Films; the second shows AGENTS.
         toggle(&mut columns, "Films");
         press(&mut columns, "cut.mp4");
-        columns.open_tab();
+        columns.open_home();
         press(&mut columns, "AGENTS");
         columns.select_tab(0);
         columns.keep_tabs();
 
         let mut again = reopened(&root, &metadata);
-        assert_eq!((again.tab_count(), again.active_tab()), (2, 0));
+        assert_eq!((again.tab_count(), again.active_tab()), (2, Some(0)));
         assert_eq!(opened_title(&again), Some("cut.mp4"));
         assert_eq!(
             listed(&mut again),
@@ -2438,14 +2517,14 @@ mod tests {
         again.select_tab(1);
         assert_eq!(opened_title(&again), Some("AGENTS"));
 
-        // A tab whose file is gone shows nothing.
+        // A tab whose file is gone does not come back: it was in use, so Home shows.
         again.select_tab(0);
         again.keep_tabs();
         fs::remove_dir_all(root.path().join("Films")).expect("gone");
         let mut gone = reopened(&root, &metadata);
-        assert_eq!(gone.tab_count(), 2);
+        assert_eq!((gone.tab_count(), gone.active_tab()), (1, None));
         assert_eq!(gone.opened(), None);
-        gone.select_tab(1);
+        gone.select_tab(0);
         assert_eq!(opened_title(&gone), Some("AGENTS"));
     }
 
@@ -2466,11 +2545,8 @@ mod tests {
         });
         fs::write(metadata.path().join(TABS_FILE), kept.to_string()).expect("kept");
         let columns = reopened(&root, &metadata);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
-        assert_eq!(
-            (0..2).map(|tab| columns.tab_kind(tab)).collect::<Vec<_>>(),
-            [0, 7]
-        );
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        assert_eq!(columns.tab_kind(0), 7);
     }
 
     /// A view kept by a version that had folder views names a view, a sort and list columns.
@@ -2564,15 +2640,10 @@ mod tests {
     #[test]
     fn a_tab_is_named_and_marked_for_what_it_shows() {
         let (_root, _metadata, mut columns) = columns();
-        let drive = columns.workspace().root_label().to_owned();
-        assert_eq!(
-            (columns.tab_kind(0), columns.tab_title(0)),
-            (0, drive.clone())
-        );
-        // A folder selected or opened in place is the tree's: the tab still shows nothing.
+        // A folder selected or opened in place is the tree's: Home still shows.
         toggle(&mut columns, "Films");
         press(&mut columns, "Films");
-        assert_eq!((columns.tab_kind(0), columns.tab_title(0)), (0, drive));
+        assert!(columns.at_home());
         press(&mut columns, "cut.mp4");
         assert_eq!(
             (columns.tab_kind(0), columns.tab_title(0).as_str()),
@@ -2844,10 +2915,10 @@ mod tests {
         columns
             .open_from_outside(&root.path().join("AGENTS.md"), Opening::Front)
             .expect("a file");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         // The session's row goes back to its tab, and the file keeps the other one.
         columns.show_session(&session);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
         assert_eq!(
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*session)
@@ -2857,11 +2928,11 @@ mod tests {
         // The file's row in the tree goes to its tab the same way, by a press or by Return.
         columns.select_tab(0);
         press(&mut columns, "AGENTS");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         columns.select_tab(0);
         let page = id_of(&mut columns, "AGENTS");
         columns.open_in_folder(&page).expect("opened");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         columns.select_tab(0);
         assert_eq!(
             columns.opened().map(|opened| opened.id.as_str()),
@@ -2870,7 +2941,7 @@ mod tests {
         );
         // A file no tab shows still takes the place of what the tab in use showed.
         press(&mut columns, "Claude Code");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
         assert_eq!(opened_title(&columns), Some("Claude Code"));
     }
 
@@ -2883,7 +2954,7 @@ mod tests {
         columns
             .open_from_outside(&page, Opening::Front)
             .expect("a file");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         columns.select_tab(0);
         assert_eq!(opened_title(&columns), Some("Claude Code"));
@@ -2892,13 +2963,13 @@ mod tests {
         columns
             .open_from_outside(&page, Opening::Front)
             .expect("again");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
 
         // A folder opens in the tree with the folders it is in, selected, and takes no tab.
         columns
             .open_from_outside(&root.path().join("Films").join("Shots"), Opening::Front)
             .expect("a folder");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(
             listed(&mut columns),
             [
@@ -2917,7 +2988,7 @@ mod tests {
         assert!(columns
             .open_from_outside(&root.path().join("missing"), Opening::Front)
             .is_err());
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
     }
 
     #[test]
@@ -2929,7 +3000,7 @@ mod tests {
             .expect("a file");
         assert!(columns.tab_unseen(1));
         columns.close_tab(0);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (1, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         assert!(!columns.tab_unseen(0));
     }
@@ -2944,7 +3015,7 @@ mod tests {
         columns
             .open_from_outside(&page, Opening::Behind)
             .expect("a file");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
         assert_eq!(
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*session)
@@ -2964,14 +3035,14 @@ mod tests {
         columns
             .open_from_outside(&page, Opening::Behind)
             .expect("again");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
         assert!(columns.tab_unseen(1));
 
         // Asked for in front, it shows and is seen.
         columns
             .open_from_outside(&page, Opening::Front)
             .expect("in front");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert!(!columns.tab_unseen(1));
 
         // The tab in use asked for behind is not marked: the person is looking at it.
@@ -2985,7 +3056,7 @@ mod tests {
         assert!(columns
             .open_from_outside(&root.path().join("missing"), Opening::Behind)
             .is_err());
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
         assert_eq!(
             columns.opened().map(|opened| opened.id.as_str()),
             Some(&*session)
@@ -3032,7 +3103,7 @@ mod tests {
             columns
                 .open_from_outside(&image, Opening::Front)
                 .expect("a file");
-            assert_eq!(columns.tab_count(), 1);
+            assert_eq!(columns.tab_count(), 0);
             assert!(columns.take_opened_elsewhere().is_none(), "not handed on");
         }
     }
@@ -3080,12 +3151,12 @@ mod tests {
     }
 
     #[test]
-    fn each_tab_shows_its_own_file_and_the_last_one_stays() {
+    fn each_tab_shows_its_own_file() {
         let (_root, _metadata, mut columns) = columns();
         press(&mut columns, "AGENTS");
-        columns.open_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
-        assert!(columns.opened().is_none(), "a new tab shows nothing yet");
+        columns.open_home();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        assert!(columns.opened().is_none(), "Home shows no file");
         assert!(chosen_titles(&columns).is_empty());
         assert_eq!(columns.tab_title(0), "AGENTS");
         press(&mut columns, "Claude Code");
@@ -3095,20 +3166,22 @@ mod tests {
         assert_eq!(chosen_titles(&columns), ["AGENTS"]);
 
         columns.close_tab(0);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (1, 0));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
         assert_eq!(opened_title(&columns), Some("Claude Code"));
         columns.close_tab(0);
-        assert_eq!(columns.tab_count(), 1);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (0, None));
     }
 
     #[test]
     fn a_closed_tab_reopens_where_it_stood_showing_what_it_showed() {
         let (_root, _metadata, mut columns) = columns();
         assert!(!columns.can_reopen_closed_tab());
-        // A second tab showing a session, and a third showing nothing.
-        columns.open_tab();
+        // A tab showing a file, a second showing a session, and a third another file.
+        press(&mut columns, "AGENTS");
+        columns.open_home();
         let terminal = columns.start_terminal("en").expect("a session");
-        columns.open_tab();
+        columns.open_home();
+        press(&mut columns, "Claude Code");
         assert_eq!(columns.tab_count(), 3);
 
         columns.close_tab(1);
@@ -3116,13 +3189,12 @@ mod tests {
         assert_eq!(columns.tab_count(), 1);
         assert!(columns.can_reopen_closed_tab());
 
-        // The last closed comes back first, as the one Home tab, then the one before it, where
-        // it stood.
+        // The last closed comes back first, then the one before it, each where it stood.
         columns.reopen_closed_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (1, 0));
-        assert_eq!(columns.tab_terminal(0), None);
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
+        assert_eq!(opened_title(&columns), Some("Claude Code"));
         columns.reopen_closed_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, Some(1)));
         assert_eq!(
             columns.tab_terminal(1).map(|opened| opened.id.clone()),
             Some(terminal)
@@ -3130,27 +3202,29 @@ mod tests {
         assert!(!columns.can_reopen_closed_tab());
         // Nothing left: nothing changes.
         columns.reopen_closed_tab();
-        assert_eq!(columns.tab_count(), 2);
+        assert_eq!(columns.tab_count(), 3);
     }
 
     #[test]
-    fn ending_a_session_closes_the_tabs_that_show_it_and_the_last_tab_shows_nothing() {
+    fn ending_a_session_closes_the_tabs_that_show_it_and_the_last_shows_home() {
         let (_root, _metadata, mut columns) = columns();
-        columns.open_tab();
+        press(&mut columns, "AGENTS");
+        columns.open_home();
         let session = columns.start_terminal("en").expect("in the second tab");
-        columns.open_tab();
+        columns.open_home();
+        press(&mut columns, "Claude Code");
         assert_eq!(columns.tab_count(), 3);
         columns.end_session(&session);
         assert_eq!(columns.tab_count(), 2, "the tab that showed it closed");
         assert!(columns.session(&session).is_none(), "it is open no longer");
-        // In the last tab: the tab stays and shows nothing.
+        // In the last tab: Home shows.
         columns.close_tab(1);
-        assert_eq!(columns.tab_count(), 1);
+        columns.close_tab(0);
         let alone = columns.start_terminal("en").expect("in the only tab");
         assert_eq!(columns.tab_count(), 1);
         columns.end_session(&alone);
-        assert_eq!(columns.tab_count(), 1);
-        assert!(columns.opened().is_none());
+        assert!(columns.at_home());
+        assert_eq!(columns.tab_count(), 0);
     }
 
     #[test]
@@ -3253,20 +3327,21 @@ mod tests {
     #[test]
     fn a_session_shown_from_settings_takes_a_tab_of_its_own() {
         let (_root, _metadata, mut columns) = columns();
-        columns.open_tab();
+        press(&mut columns, "AGENTS");
+        columns.open_home();
         let session = columns.start_terminal("en").expect("in the second tab");
         columns.select_tab(0);
         columns.open_settings_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, Some(1)));
         // The tab that shows it is selected; Settings stays Settings.
         columns.show_session(&session);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 2));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, Some(2)));
         assert_eq!(columns.tab_kind(1), 7);
         // With no tab showing it, it opens one.
         columns.close_tab(2);
         columns.select_tab(1);
         columns.show_session(&session);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 2));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, Some(2)));
         assert_eq!(columns.tab_terminal_ids(2), std::slice::from_ref(&session));
     }
 
@@ -3278,10 +3353,11 @@ mod tests {
             computer: "ab12".to_owned(),
             session: "one".to_owned(),
         };
+        press(&mut columns, "AGENTS");
         let id = columns
             .show_far_terminal(&far, "Shell on Studio")
             .expect("opened");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(columns.tab_title(1), "Shell on Studio");
         columns.select_tab(0);
         // Shown again, it is the same session in the tab it fills.
@@ -3291,7 +3367,7 @@ mod tests {
                 .expect("again"),
             id
         );
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(columns.sessions().len(), 1);
     }
 
@@ -3362,7 +3438,7 @@ mod tests {
         assert_eq!(shows(&again, 0), ("cut.mp4".to_owned(), false));
         assert_eq!(shows(&again, 1), ("AGENTS".to_owned(), false));
         assert!(shows(&again, 2).1, "Settings");
-        assert_eq!((again.active_tab(), again.opened_scroll()), (0, 40.0));
+        assert_eq!((again.active_tab(), again.opened_scroll()), (Some(0), 40.0));
         // What is kept from now on has the one row, and it opens the same again.
         again.keep_tabs();
         drop(again);
@@ -3396,7 +3472,7 @@ mod tests {
         columns.go_forward();
         assert_eq!(columns.opened_scroll(), 90.0);
         // Another tab leaves it where it was.
-        columns.open_tab();
+        columns.open_home();
         assert_eq!(columns.opened_scroll(), 0.0);
         columns.select_tab(0);
         assert_eq!(columns.opened_scroll(), 90.0);
@@ -3473,7 +3549,7 @@ mod tests {
         let (_root, _metadata, mut columns) = columns();
         press(&mut columns, "AGENTS");
         columns.open_settings_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert!(columns.active_settings());
         assert_eq!(
             (columns.tab_kind(1), columns.tab_glyph(1)),
@@ -3485,7 +3561,7 @@ mod tests {
         assert!(!columns.active_settings());
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         columns.open_settings_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         // The next launch opens the tab again.
         let kept = Columns::kept_tab(&mut columns.workspace, &columns.sessions, &columns.tabs[1]);
         assert!(kept.settings);
@@ -3497,59 +3573,140 @@ mod tests {
     }
 
     #[test]
-    fn home_opens_in_one_tab_that_is_selected_again() {
+    fn home_is_no_tab_and_stays_as_files_open_from_it() {
         let (_root, _metadata, mut columns) = columns();
-        assert!(columns.is_home(0));
-        columns.open_home();
-        assert_eq!(columns.tab_count(), 1, "the first tab is Home already");
+        assert!(columns.at_home());
+        assert_eq!((columns.tab_count(), columns.active_tab()), (0, None));
         press(&mut columns, "AGENTS");
-        assert!(!columns.is_home(0));
+        assert!(!columns.at_home());
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
         columns.open_home();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
-        assert!(columns.is_home(1));
+        columns.open_home();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, None));
+        assert!(columns.opened().is_none() && !columns.can_go_back());
+        // A file opened from Home has a tab of its own beside the one used last; one open already
+        // is gone to.
+        press(&mut columns, "Claude Code");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
+        columns.open_home();
+        press(&mut columns, "AGENTS");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(0)));
+        columns.open_home();
         columns.open_settings_tab();
-        assert!(!columns.is_home(2), "Settings is not Home");
+        assert!(columns.active_settings() && !columns.at_home());
+        // The tab used last is gone to from Home by a press on it too.
         columns.open_home();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 1));
+        columns.select_tab(1);
+        assert!(!columns.at_home());
     }
 
     #[test]
-    fn a_tab_whose_file_goes_or_that_comes_back_empty_makes_no_second_home() {
-        let (root, metadata, mut columns) = columns();
+    fn closing_the_last_tab_shows_home_and_it_can_be_reopened() {
+        let (_root, _metadata, mut columns) = columns();
+        press(&mut columns, "AGENTS");
+        columns.close_tab(0);
+        assert!(columns.at_home());
+        assert_eq!(columns.tab_count(), 0);
+        columns.close_tab(0);
+        columns.reopen_closed_tab();
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
+        // One closed while Home shows leaves Home showing.
+        columns.open_home();
+        columns.close_tab(0);
+        assert!(columns.at_home());
+    }
+
+    #[test]
+    fn a_tab_whose_file_goes_leaves_the_row_and_is_not_reopened() {
+        let (_root, _metadata, mut columns) = columns();
         press(&mut columns, "AGENTS");
         let agents = id_of(&mut columns, "AGENTS");
-        let path = columns.workspace.path_of(&agents);
+        let path = columns.workspace.path_of(&agents).expect("a path");
         columns.open_home();
         press(&mut columns, "Claude Code");
-        columns.open_home();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (3, 2));
-        fs::remove_file(path.expect("a path")).expect("removed");
+        columns.close_tab(0);
+        fs::remove_file(path).expect("removed");
         columns.refresh().expect("refreshed");
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
-        assert_eq!(columns.tab_title(0), "Claude Code");
-        assert!(columns.is_home(1), "the Home tab in use is the one kept");
-
-        // Home closed, opened anew, and the closed one asked for again.
-        columns.close_tab(1);
-        columns.open_home();
         columns.reopen_closed_tab();
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
+        // The file in use goes: Home shows.
+        let claude = id_of(&mut columns, "Claude Code");
+        let path = columns.workspace.path_of(&claude).expect("a path");
+        fs::remove_file(path).expect("removed");
+        columns.refresh().expect("refreshed");
+        assert_eq!((columns.tab_count(), columns.active_tab()), (0, None));
+    }
 
-        // Several kept by a version that let them be open come back as one.
-        columns.open_tab();
-        columns.open_tab();
+    #[test]
+    fn home_is_kept_for_the_next_launch_and_an_older_versions_home_tab_becomes_it() {
+        let (root, metadata, mut columns) = columns();
+        press(&mut columns, "AGENTS");
+        columns.open_home();
+        press(&mut columns, "Claude Code");
         columns.keep_tabs();
-        let again = reopened(&root, &metadata);
-        assert_eq!((again.tab_count(), again.active_tab()), (2, 1));
-        assert!(again.is_home(1));
+        assert_eq!(reopened(&root, &metadata).active_tab(), Some(1));
+        columns.open_home();
+        columns.keep_tabs();
+        let mut again = reopened(&root, &metadata);
+        assert_eq!((again.tab_count(), again.active_tab()), (2, None));
+        // An older version kept Home as a tab that shows nothing, here between the two.
+        again.keep_tabs();
+        let file = metadata.path().join(TABS_FILE);
+        let mut kept: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).expect("kept")).expect("read");
+        kept.as_object_mut().expect("tabs").remove("home");
+        let empty = serde_json::to_value(KeptTab::default()).expect("a tab");
+        kept["tabs"].as_array_mut().expect("tabs").insert(1, empty);
+        for (active, shows) in [(1, None), (2, Some(1)), (0, Some(0))] {
+            kept["active"] = active.into();
+            fs::write(&file, kept.to_string()).expect("written");
+            let old = reopened(&root, &metadata);
+            assert_eq!((old.tab_count(), old.active_tab()), (2, shows));
+        }
+    }
+
+    #[test]
+    fn a_page_opens_a_file_of_the_drive_in_front_only_while_the_person_is_in_it() {
+        let (root, _metadata, mut columns) = columns();
+        let links = root.path().join("Films").join("Links.html");
+        fs::write(&links, b"hello").expect("written");
+        columns.refresh().expect("refreshed");
+        let at = columns.workspace.id_at(&links).expect("an id");
+        assert!(columns.pin_widget(&at, None));
+        let links = columns.workspace.path_of(&at).expect("a path");
+        assert!(columns.open_from_page(&links, "/AGENTS.md", true));
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
+        // Out of sight, being moved, outside the drive, a folder or nothing there: no.
+        assert!(!columns.open_from_page(&links, "Links.html", true));
+        columns.open_home();
+        for named in [
+            "/../..",
+            "/etc/hosts",
+            "../../etc",
+            "/Films",
+            "gone.md",
+            "/",
+        ] {
+            assert!(!columns.open_from_page(&links, named, true), "{named}");
+        }
+        columns.edit_widgets(true);
+        assert!(!columns.open_from_page(&links, "/AGENTS.md", true));
+        columns.edit_widgets(false);
+        assert!(columns.at_home());
+        // From its folder, and from a tab that shows the page.
+        assert!(!columns.open_from_page(&links, "../AGENTS.md", false));
+        assert!(columns.open_from_page(&links, "Links.html", true));
+        assert!(columns.open_from_page(&links, "../AGENTS.md", false));
+        assert_eq!(opened_title(&columns), Some("AGENTS"));
     }
 
     #[test]
     fn only_the_last_twenty_closed_tabs_are_kept() {
         let (_root, _metadata, mut columns) = columns();
         for _ in 0..25 {
-            columns.open_tab();
-            columns.close_tab(1);
+            press(&mut columns, "AGENTS");
+            columns.close_tab(0);
         }
         let mut reopened = 0;
         while columns.can_reopen_closed_tab() {
@@ -3563,24 +3720,26 @@ mod tests {
     fn a_moved_tab_keeps_its_place_and_the_active_tab_stays_active() {
         let (_root, _metadata, mut columns) = columns();
         press(&mut columns, "AGENTS");
-        columns.open_tab();
-        columns.open_tab();
-        let drive = columns.tab_title(1);
+        columns.open_home();
+        press(&mut columns, "Claude Code");
+        let session = columns.start_unshown_terminal(&Location::ROOT, "en");
+        columns.show_in_tab(&session.expect("a session"));
         assert_eq!(
             (columns.tab_title(0), columns.active_tab()),
-            ("AGENTS".to_owned(), 2)
+            ("AGENTS".to_owned(), Some(2))
         );
 
         // The first tab carried to the end: the active third tab is now second.
         columns.move_tab(0, 2);
         assert_eq!(
             (0..3).map(|tab| columns.tab_title(tab)).collect::<Vec<_>>(),
-            [drive.clone(), drive.clone(), "AGENTS".to_owned()]
+            ["Claude Code", "Terminal", "AGENTS"]
         );
-        assert_eq!(columns.active_tab(), 1);
-        assert!(
-            columns.opened().is_none(),
-            "the active tab is still the new one"
+        assert_eq!(columns.active_tab(), Some(1));
+        assert_eq!(
+            opened_title(&columns),
+            Some("Terminal"),
+            "the active tab is still the session's"
         );
 
         // The active tab carried to the front goes on being active, its file with it.
@@ -3588,13 +3747,13 @@ mod tests {
         columns.move_tab(2, 0);
         assert_eq!(
             (columns.tab_title(0), columns.active_tab()),
-            ("AGENTS".to_owned(), 0)
+            ("AGENTS".to_owned(), Some(0))
         );
         assert_eq!(opened_title(&columns), Some("AGENTS"));
 
         // A tab carried past the active one from its right moves the active one right.
         columns.move_tab(2, 0);
-        assert_eq!(columns.active_tab(), 1);
+        assert_eq!(columns.active_tab(), Some(1));
         let revision = columns.revision();
         columns.move_tab(1, 1);
         columns.move_tab(0, 3);
@@ -3712,10 +3871,12 @@ mod tests {
         // A second tab opens showing the file, and the tree opens the folders it is in.
         let shown =
             |columns: &Columns, tab: usize| columns.tab_file(tab).map(|opened| opened.id.clone());
+        press(&mut columns, "AGENTS");
+        let first = shown(&columns, 0);
         columns.show_in_tab(&id);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(shown(&columns, 1), Some(id.clone()));
-        assert_eq!(shown(&columns, 0), None, "the first tab stays");
+        assert_eq!(shown(&columns, 0), first, "the first tab stays");
         assert_eq!(
             listed(&mut columns),
             [
@@ -3731,7 +3892,7 @@ mod tests {
         // Shown again from the first tab, its own tab is chosen; no third opens.
         columns.select_tab(0);
         columns.show_in_tab(&id);
-        assert_eq!((columns.tab_count(), columns.active_tab()), (2, 1));
+        assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
     }
 
     #[test]
@@ -3739,9 +3900,9 @@ mod tests {
         let (_root, _metadata, mut columns) = columns();
         let films = id_of(&mut columns, "Films");
         columns.show_in_tab(&films);
-        assert_eq!(columns.tab_count(), 1, "no tab shows a folder");
+        assert_eq!(columns.tab_count(), 0, "no tab shows a folder");
         columns.show_in_tab("gone");
-        assert_eq!(columns.tab_count(), 1);
+        assert_eq!(columns.tab_count(), 0);
         assert!(columns.opened().is_none());
     }
 
@@ -4119,24 +4280,34 @@ mod tests {
     #[test]
     fn a_tab_is_the_same_tab_wherever_it_sits_and_whatever_it_shows() {
         let (_root, _metadata, mut columns) = columns();
-        let first = columns.active_tab_id();
+        let home = columns.active_tab_id();
         press(&mut columns, "AGENTS");
+        let first = columns.active_tab_id();
+        press(&mut columns, "Claude Code");
         assert_eq!(columns.active_tab_id(), first, "another file, the same tab");
-        columns.open_tab();
+        columns.open_home();
+        assert_eq!(columns.active_tab_id(), home, "Home is always the same");
+        press(&mut columns, "AGENTS");
         let second = columns.active_tab_id();
-        columns.open_tab();
+        columns.open_settings_tab();
         let third = columns.active_tab_id();
-        assert!(first != second && second != third && first != third);
+        assert!(home != first && first != second && second != third && first != third);
 
         // A tab before the active one closes: the active tab moves along the row, and is
         // still the third one opened.
         columns.close_tab(0);
-        assert_eq!((columns.active_tab(), columns.active_tab_id()), (1, third));
+        assert_eq!(
+            (columns.active_tab(), columns.active_tab_id()),
+            (Some(1), third)
+        );
         // The active tab closes: its neighbour is active.
         columns.close_tab(1);
-        assert_eq!((columns.active_tab(), columns.active_tab_id()), (0, second));
+        assert_eq!(
+            (columns.active_tab(), columns.active_tab_id()),
+            (Some(0), second)
+        );
         // A tab opened later is never given a closed tab's id.
-        columns.open_tab();
+        columns.open_settings_tab();
         let fourth = columns.active_tab_id();
         assert!(fourth != first && fourth != third);
         columns.select_tab(0);
@@ -4198,24 +4369,17 @@ mod tests {
     }
 
     #[test]
-    fn every_tab_but_the_last_one_open_can_close() {
+    fn a_tab_is_marked_for_what_it_holds() {
         use crate::list::Glyph;
         let (_root, _metadata, mut columns) = columns();
-        assert!(!columns.can_close_tab(0));
-        assert_eq!(columns.tab_glyph(0), Glyph::House);
-        columns.open_tab();
-        assert!(columns.can_close_tab(0) && columns.can_close_tab(1) && !columns.can_close_tab(2));
         // A page's tab shows a sheet with lines; any other file's, a plain sheet; a
         // session's, a terminal window.
         press(&mut columns, "AGENTS");
-        assert_eq!(
-            (columns.tab_glyph(0), columns.tab_glyph(1)),
-            (Glyph::House, Glyph::FileText)
-        );
+        assert_eq!(columns.tab_glyph(0), Glyph::FileText);
         press(&mut columns, "Claude Code");
-        assert_eq!(columns.tab_glyph(1), Glyph::File);
+        assert_eq!(columns.tab_glyph(0), Glyph::File);
         columns.start_terminal("en").expect("a session");
-        assert_eq!(columns.tab_glyph(1), Glyph::TerminalWindow);
+        assert_eq!(columns.tab_glyph(0), Glyph::TerminalWindow);
     }
 
     #[test]

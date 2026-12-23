@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "\
 You are working in Northroom, the app that shows the person this conversation beside their \
 files. When they ask for a widget, or for something to keep in sight while they work (a timer, \
 a list, a clock, a chart, a calculator), they mean a Northroom widget: one local HTML file, \
-pinned to Home, the tab with no file or conversation open. Do not build an app, a menu bar item, a browser page or a \
+pinned to Home, which shows while no file or conversation does. Do not build an app, a menu bar item, a browser page or a \
 panel for another program instead, unless they ask for one or are working on such code. Call \
 widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
@@ -29,16 +29,17 @@ you changed. To show them any other file you made, call open_file; it opens in N
 /// How a widget is made, as `widget_guide` answers.
 pub const GUIDE: &str = r#"# Making a Northroom widget
 
-A widget is one HTML file in the person's folder, pinned to Home, the tab with
-nothing open, where widgets stand on a grid as the person arranged them. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
+A widget is one HTML file in the person's folder, pinned to Home, which shows while
+no tab is in use, where widgets stand on a grid as the person arranged them. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
 keep running. Give it a plain name, such as Timer.html.
 
 ## Size
 The person gives it any size, on a grid of 48 cells across and 32 down that fills Home, 6 by 5 at
 the least. A cell is about 20 points in a usual window. See_widget shows it at three sizes, in
 points: **small** 180 × 140, **usual** 340 × 300, **wide** 700 × 300. Choose the place that holds it
-well: one number or button is 8 by 7, a short list 16 by 12, a month or a chart 16 by 16. All of
-them, up to eight, are always in sight, so they grow and shrink with the window: let the page fill
+well: one number or button is 8 by 7, a short list 16 by 12, a month or a chart 16 by 16. Home has
+pages the person swipes between, each a grid with up to eight; a widget belongs on the first unless
+it is full or they say otherwise. All of a page is always in sight, so widgets grow and shrink with the window: let yours fill
 what room it has, and keep the one thing they look for in sight in little of it, dropping what
 matters less with `@media (max-height: 140px)`. Nothing overlaps: the others make way. Corners are
 rounded: keep 14 points clear around the edge. Nothing scrolls sideways.
@@ -74,6 +75,9 @@ const { rows } = await db('SELECT * FROM tasks ORDER BY id');
 await db('INSERT INTO tasks (name) VALUES (?)', ['Buy milk']);
 addEventListener('nr:change', load); // something else changed it
 ```
+
+A press can open a file of theirs in a tab: `window.__nr.open('/Plans/Board.html')`, from the top of
+their folder, or without the slash from the widget's own. Call it only from a press or a key.
 
 Save as they go, with no Save button. See_widget runs the page for real: do not fill it with
 made-up entries. Start empty, with a line that says what to do.

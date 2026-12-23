@@ -2,7 +2,7 @@
 //! select the file or move it. Like tabs, the pins are kept by path.
 
 use super::{Columns, Workspace};
-use crate::window::widgets::{self, Cells, LIMIT};
+use crate::window::widgets::{self, Cells, LIMIT, PAGES};
 use crate::workspace::is_html;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
@@ -95,6 +95,8 @@ pub(super) struct Dock {
     editing: bool,
     /// The points between two of them.
     space: u16,
+    /// The page of Home in sight. Not kept: the app opens with the first.
+    page: u16,
     pages: Vec<Widget>,
 }
 
@@ -118,6 +120,23 @@ impl Dock {
         for (page, cells) in self.pages.iter_mut().zip(places) {
             page.cells = *cells;
         }
+        self.close_up();
+    }
+
+    /// Leaves no page of Home empty between two others, and one that is there in sight.
+    fn close_up(&mut self) {
+        let (places, page) = widgets::close_up(&self.places(), self.page);
+        for (widget, cells) in self.pages.iter_mut().zip(places) {
+            widget.cells = cells;
+        }
+        self.page = page.min(self.page_count().saturating_sub(1));
+    }
+
+    /// How many pages Home has. While the widgets are moved there is an empty one after them, to
+    /// take one to.
+    fn page_count(&self) -> u16 {
+        let pages = widgets::pages(&self.places());
+        (pages + u16::from(self.editing)).min(PAGES)
     }
 }
 
@@ -144,6 +163,7 @@ impl Columns {
         let Some(dock) = self.dock_mut() else { return };
         dock.hidden = !dock.hidden;
         dock.editing = false;
+        dock.close_up();
         if !dock.hidden {
             self.refresh_widgets();
         }
@@ -168,8 +188,24 @@ impl Columns {
         }
         if let Some(dock) = self.dock_mut() {
             dock.editing = on;
+            dock.close_up();
         }
         self.revision += 1;
+    }
+
+    /// The page of Home in sight, the first being 0, and how many there are.
+    pub fn widget_page(&self) -> (u16, u16) {
+        self.dock()
+            .map_or((0, 0), |dock| (dock.page, dock.page_count()))
+    }
+
+    /// Brings `page` of Home in sight, or the last when there are fewer.
+    pub fn turn_widgets(&mut self, page: u16) {
+        let Some(dock) = self.dock_mut() else { return };
+        let page = page.min(dock.page_count().saturating_sub(1));
+        if std::mem::replace(&mut dock.page, page) != page {
+            self.revision += 1;
+        }
     }
 
     fn widgets_changed(&mut self) {
@@ -267,6 +303,7 @@ impl Columns {
                 }
                 true
             });
+            dock.close_up();
         }
         self.dock = self.dock.take().filter(|dock| !dock.pages.is_empty());
         changed
@@ -283,7 +320,7 @@ impl Columns {
         if !is_html(self.workspace.listed_path(id)?) {
             return None;
         }
-        Some(if self.widgets().len() >= LIMIT {
+        Some(if self.widgets().len() >= LIMIT * usize::from(PAGES) {
             WidgetAction::Full
         } else {
             WidgetAction::Pin
@@ -307,6 +344,7 @@ impl Columns {
             WidgetAction::Remove => {
                 let Some(dock) = self.dock_mut() else { return };
                 dock.pages.retain(|page| page.id != id);
+                dock.close_up();
                 self.dock = self.dock.take().filter(|dock| !dock.pages.is_empty());
             }
             WidgetAction::Full => return,
@@ -314,8 +352,9 @@ impl Columns {
         self.widgets_changed();
     }
 
-    /// Pins the page `id`, at `place` when one is given, those in it making way. Whether it is
-    /// pinned there: with no room for it there it is pinned where one is without a place.
+    /// Pins the page `id`, at `place` when one is given, those in it making way, and brings its
+    /// page of Home in sight. Whether it is pinned there: with no room for it there it is pinned
+    /// where one is without a place.
     pub fn pin_widget(&mut self, id: &str, place: Option<Cells>) -> bool {
         if self.offer_widget(id) != Some(WidgetAction::Pin) {
             return false;
@@ -327,18 +366,23 @@ impl Columns {
             hidden: false,
             editing: false,
             space: widgets::SPACE,
+            page: 0,
             pages: Vec::new(),
         });
         dock.hidden = false;
         let places = dock.places();
         let there = place.map(|place| {
             let with = [&places[..], &[place]].concat();
-            widgets::make_way(&with, places.len(), place, widgets::Change::Sized)
+            let now = widgets::make_way(&with, places.len(), place, widgets::Change::Sized);
+            now.filter(|now| widgets::stand_apart(now))
         });
         let put = !matches!(there, Some(None));
         let now = there.flatten();
-        let now = now.unwrap_or_else(|| widgets::with_one_more(&places));
+        let Some(now) = now.or_else(|| widgets::with_one_more(&places, dock.page)) else {
+            return false;
+        };
         dock.pages.push(page);
+        dock.page = now.last().map_or(0, |cells| cells.page);
         dock.put(&now);
         self.widgets_changed();
         put
@@ -355,6 +399,7 @@ impl Columns {
                     .space
                     .unwrap_or(widgets::SPACE)
                     .min(widgets::MOST_SPACE),
+                page: 0,
                 pages,
             });
         }
@@ -393,7 +438,7 @@ fn rearranged(pages: &[Widget], to: &[(String, Cells)]) -> Option<Vec<Cells>> {
 fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
     let mut pages = Vec::new();
     for saved in kept {
-        if pages.len() == LIMIT {
+        if pages.len() == LIMIT * usize::from(PAGES) {
             break;
         }
         let Some(mut page) = Widget::restore(workspace, &saved.path) else {
@@ -408,10 +453,10 @@ fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
     pages
 }
 
-/// Gives those of `pages` a place that have none they can keep. With none that has one, they
-/// share Home evenly.
+/// Gives those of `pages` a place that have none they can keep. With none that has one, as many
+/// as a page can have share it evenly.
 fn give_places(pages: &mut [Widget]) {
-    if pages.iter().all(|page| !page.cells.can_be()) {
+    if pages.len() <= LIMIT && pages.iter().all(|page| !page.cells.can_be()) {
         let places = widgets::evenly(pages.len());
         for (page, cells) in pages.iter_mut().zip(places) {
             page.cells = cells;
@@ -421,17 +466,20 @@ fn give_places(pages: &mut [Widget]) {
     let (mut order, mut without) = (Vec::new(), Vec::new());
     let mut had: Vec<Cells> = Vec::new();
     for (at, page) in pages.iter().enumerate() {
-        if page.cells.can_be() && page.cells.apart_from(&had) {
-            had.push(page.cells);
+        had.push(page.cells);
+        if widgets::stand_apart(&had) {
             order.push(at);
         } else {
+            had.pop();
             without.push(at);
         }
     }
+    // There is room: no more are restored than the pages can have.
     for at in without {
-        had = widgets::with_one_more(&had);
+        had = widgets::with_one_more(&had, 0).unwrap_or(had);
         order.push(at);
     }
+    let (had, _) = widgets::close_up(&had, 0);
     for (at, cells) in order.into_iter().zip(had) {
         pages[at].cells = cells;
     }

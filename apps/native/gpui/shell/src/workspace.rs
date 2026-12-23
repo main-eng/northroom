@@ -72,8 +72,8 @@ impl Workspace {
         window.focus(&focus, cx);
         let bar = cx.new(|cx| TitleBar::new(window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(window, cx));
-        let widgets = cx.new(|_| Widgets::default());
         let pictured = Rc::<Cell<bool>>::default();
+        let widgets = cx.new(|_| Widgets::new(pictured.clone()));
         let begin = cx.new(|cx| Begin::new(pictured.clone(), window, cx));
         let mut workspace = Self {
             focus,

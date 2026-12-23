@@ -567,7 +567,7 @@ fn run_step(runner: &mut Runner, step: Step) -> Shell {
     match step {
         Step::Back => nr_history_back(),
         Step::Forward => nr_history_forward(),
-        Step::NewTab => nr_tab_open(),
+        Step::NewTab => nr_home_open(),
         Step::CloseTab => nr_tab_close(nr_tabs_active()),
         Step::FirstTab => nr_tab_select(0),
         Step::Settings => nr_settings_open(),
