@@ -5,11 +5,12 @@
 //! It is the conversation's own box where a conversation has it, at the tab's foot
 //! (`conversation::layout::message_box_over_footer`), so it is where it was once the session
 //! shows, and a skin's picture is whole over it. It has that box's buttons in their places: a
-//! plus that attaches files, the microphone and the button that says what is in it. On the line
+//! plus that lists what the box takes, the microphone and the button that says what is in it. On the line
 //! under it, where a conversation says what its agent is set to, is the name of the agent a
-//! session would start with, and a press on it lists the others over the box. While it
-//! is empty the tab's hint, "Search ⌘K", is at the end of its line (`Placed::hint`). Return,
-//! or the button at its right, starts a session in the folder worked in, as the sessions list's first row does
+//! session would start with, and a press on it lists the others over the box; then the model and
+//! effort one starts with, which a press sets for the next (`northroom_bridge::next`). The mark
+//! that begins a command, the plus, and a press on an option's word list what the agent last said
+//! it takes (`Begins::takes`) over the box, as no agent runs yet to say it. Return, or the button at its right, starts a session in the folder worked in, as the sessions list's first row does
 //! (`Columns::start_terminal`), and what was typed is the first thing said in it, once its
 //! conversation shows (`take_first`).
 //!
@@ -18,21 +19,19 @@
 //! With none of those the tab has no box, and the sessions list's first row starts a terminal
 //! as before.
 
+use super::conversation::commands;
 use super::conversation::layout::{self, Attached};
+use super::history::{self, Live};
 use super::start::{self, Choice, Source};
 use crate::board::Frame;
 use crate::menus::{Entry, Menu};
 use crate::strings::{self, key};
+use crate::terminal::agent::Agent;
 use crate::Relock;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// The room the box keeps at the end of its line for the tab's hint while it is empty, and
-/// the least its words are across for it to keep any: in a narrower box the hint would be over
-/// what the box says it takes.
-const HINT_ROOM: f64 = 96.0;
-const HINT_LEAST: f64 = 420.0;
 /// The room between the box's menu and the top of the box, or of what is attached over it.
 const MENU_OVER: f64 = 8.0;
 /// What the box dictates as (`dictation`), where a conversation's box does as its terminal's
@@ -91,12 +90,9 @@ pub struct Placed {
     pub words: Frame,
     /// Its type's size and its line.
     pub face: (f64, f64),
-    /// The room at the end of its first line for the tab's hint while nothing is typed; none
-    /// in a box too narrow for it.
-    pub hint: Option<Frame>,
-    /// The square at its left end of the button that attaches files, at the last line, and the
-    /// plus on it.
-    pub attach: Frame,
+    /// The square at its left end of the button that lists what the box takes, at the last
+    /// line, and the plus on it.
+    pub lists: Frame,
     pub plus: Frame,
     /// The microphone's square, where the app dictates.
     pub microphone: Option<Frame>,
@@ -146,18 +142,11 @@ pub fn place(area: Frame, lines: usize, attached: &[Attached], dictates: bool) -
         ..frame
     };
     let words = moved(laid.words);
-    let hint = (words.width >= HINT_LEAST).then_some(Frame {
-        x: words.x + words.width - HINT_ROOM,
-        width: HINT_ROOM,
-        height: laid.face.1,
-        ..words
-    });
     Placed {
         frame: moved(laid.frame),
         words,
         face: laid.face,
-        hint,
-        attach: moved(laid.lists),
+        lists: moved(laid.lists),
         plus: moved(layout::lists_mark(laid.lists)),
         microphone: laid.microphone.map(moved),
         says: moved(laid.says),
@@ -201,8 +190,9 @@ static WAITING: Mutex<Waiting> = Mutex::new(Waiting(BTreeMap::new()));
 // MARK: For the shell
 
 /// The box as a tab shows it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Begins {
+    pub agent: Agent,
     /// The command of the row it starts.
     pub command: String,
     /// What the line under the box calls it: the agent's name, or the command as typed when it
@@ -214,6 +204,10 @@ pub struct Begins {
     pub hint: String,
     /// Whether it offers more than the one row, so the name takes a press.
     pub chooses: bool,
+    /// What the agent takes by name, and the options its next conversation starts with
+    /// (`history::starts_with`). No options for a command from the settings file, which may ask
+    /// for a model itself.
+    pub takes: Live,
 }
 
 fn language() -> &'static str {
@@ -248,6 +242,7 @@ pub fn begins(picked: Option<&str>) -> Option<Begins> {
     let chooses = offered.len() > 1;
     let says = |key| strings::text(language(), key).replace("{agent}", agent.label());
     Some(Begins {
+        agent,
         command: choice.command.clone(),
         name: match choice.source {
             Source::Settings => choice.name.clone(),
@@ -260,7 +255,47 @@ pub fn begins(picked: Option<&str>) -> Option<Begins> {
             key::SESSIONS_BEGIN_STARTS
         }),
         chooses,
+        takes: takes(choice, agent),
     })
+}
+
+fn takes(choice: &Choice, agent: Agent) -> Live {
+    let mut takes = history::starts_with(&crate::paths::get().bridge(), agent);
+    if choice.source != Source::Known {
+        takes.settings.clear();
+    }
+    takes
+}
+
+/// Has the next conversation of the agent `begins` names start with `option` set to `value`, as
+/// one picked in a conversation would.
+pub fn set(begins: &Begins, option: &str, value: &str) {
+    let Some(agent) = begins.agent.bridged() else {
+        return;
+    };
+    let kept = northroom_bridge::next::pick(&crate::paths::get().bridge(), agent, option, value);
+    if let Err(error) = kept {
+        eprintln!("what a new session starts with was not kept: {error}");
+    }
+}
+
+/// What `said` in the box does in place of starting a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// The person is asked which files go with what is said.
+    PicksFiles,
+    /// The next session starts with this option (its id) set to this value.
+    Sets(String, String),
+}
+
+/// What `said` does of `takes` other than being the first thing said (`Does`), as it would in a
+/// conversation. `None` when it is said.
+pub fn does(takes: &Live, said: &str) -> Option<Does> {
+    if commands::attaches(takes, said) {
+        return Some(Does::PicksFiles);
+    }
+    let (setting, value) = commands::sets(takes, said)?;
+    Some(Does::Sets(setting.id.clone(), value.to_owned()))
 }
 
 /// What the pointer resting on the button at the box's right is told: what a conversation's
@@ -269,9 +304,9 @@ pub fn says_hint() -> &'static str {
     strings::text(language(), key::SESSIONS_MESSAGE_SAYS)
 }
 
-/// What the pointer resting on the plus is told.
-pub fn attach_hint() -> &'static str {
-    strings::text(language(), key::SESSIONS_BEGIN_ATTACH)
+/// What the pointer resting on the plus is told, as a conversation's box says of its own.
+pub fn lists_hint() -> &'static str {
+    strings::text(language(), key::SESSIONS_MESSAGE_LISTS)
 }
 
 /// The box's menu as it stands (`menu`), the row it starts ticked.
@@ -328,7 +363,7 @@ pub fn take_first(number: u64) -> Option<First> {
 mod tests {
     use super::*;
     use crate::menus::Check;
-    use crate::terminal::agent::Agent;
+    use crate::sessions::history::{Kind, Role, Setting, Value};
 
     fn row(command: &str, agent: Option<Agent>, source: Source) -> Choice {
         Choice {
@@ -353,6 +388,45 @@ mod tests {
 
     fn commands(rows: &[Choice]) -> Vec<&str> {
         rows.iter().map(|row| row.command.as_str()).collect()
+    }
+
+    fn begins_with_a_model() -> Begins {
+        let value = |id: &str, name: &str| Value {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            about: String::new(),
+        };
+        Begins {
+            agent: Agent::Claude,
+            command: "claude".to_owned(),
+            name: "Claude Code".to_owned(),
+            asks: String::new(),
+            hint: String::new(),
+            chooses: false,
+            takes: Live {
+                settings: vec![Setting {
+                    id: "model".to_owned(),
+                    name: "Model".to_owned(),
+                    current: "opus".to_owned(),
+                    values: vec![value("opus", "Opus 5.6"), value("fable", "")],
+                    kind: Kind::Choice,
+                    role: Role::Model,
+                }],
+                ..Live::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_command_of_the_box_s_own_starts_no_session() {
+        let takes = begins_with_a_model().takes;
+        assert_eq!(does(&takes, "/attach "), Some(Does::PicksFiles));
+        let sets = Does::Sets("model".to_owned(), "fable".to_owned());
+        assert_eq!(does(&takes, "/model fable"), Some(sets));
+        // The agent's to answer.
+        assert_eq!(does(&takes, "/model retired"), None);
+        assert_eq!(does(&takes, "/review"), None);
+        assert_eq!(does(&takes, "Tidy the notes"), None);
     }
 
     #[test]
@@ -437,10 +511,10 @@ mod tests {
         // says what is typed, the words between.
         let theirs = layout::message_box_over_footer(1040.0, 758.0, 1, &[], true);
         let microphone = placed.microphone.expect("a microphone");
-        assert_eq!(placed.attach.x, 240.0 + theirs.lists.x);
+        assert_eq!(placed.lists.x, 240.0 + theirs.lists.x);
         assert_eq!(placed.says.x, 240.0 + theirs.says.x);
         assert_eq!(microphone.x, 240.0 + theirs.microphone.expect("theirs").x);
-        assert!(placed.attach.x > placed.frame.x && placed.attach.x < placed.words.x);
+        assert!(placed.lists.x > placed.frame.x && placed.lists.x < placed.words.x);
         assert!(placed.words.x + placed.words.width < microphone.x);
         // The agent's name is on the line a conversation has under its box.
         assert_eq!(placed.line.y, 42.0 + theirs.footer.expect("a line").y);
@@ -452,28 +526,9 @@ mod tests {
                 && inner.y + inner.height <= outer.y + outer.height
         };
         assert!(within(placed.arrow, placed.says) && within(placed.says, placed.frame));
-        assert!(within(placed.plus, placed.attach) && within(placed.attach, placed.frame));
+        assert!(within(placed.plus, placed.lists) && within(placed.lists, placed.frame));
         assert!(within(microphone, placed.frame) && within(placed.words, placed.frame));
         assert_eq!(placed.face, (15.0, 24.0));
-    }
-
-    #[test]
-    fn the_hint_has_the_end_of_the_boxs_line_unless_the_box_is_narrow() {
-        let tab = |width: f64| Frame {
-            x: 0.0,
-            y: 0.0,
-            width,
-            height: 758.0,
-        };
-        let placed = place(tab(1040.0), 1, &[], true);
-        let hint = placed.hint.expect("a wide box keeps room for the hint");
-        // On the words' line, ending where the words end, before the button.
-        assert_eq!((hint.y, hint.height), (placed.words.y, 24.0));
-        assert_eq!(hint.x + hint.width, placed.words.x + placed.words.width);
-        assert!(hint.x + hint.width < placed.says.x);
-        assert_eq!(hint.width, HINT_ROOM);
-        // A narrow tab's box says only what it takes.
-        assert_eq!(place(tab(420.0), 1, &[], true).hint, None);
     }
 
     #[test]
@@ -489,7 +544,7 @@ mod tests {
         assert_eq!(foot(&four), foot(&one));
         assert_eq!(four.frame.height, one.frame.height + 3.0 * 24.0);
         // Its buttons stay at the last line, at its foot.
-        assert_eq!((four.says.y, four.attach.y), (one.says.y, one.says.y));
+        assert_eq!((four.says.y, four.lists.y), (one.says.y, one.says.y));
         // The box never leaves a short tab.
         let short = Frame {
             height: 120.0,

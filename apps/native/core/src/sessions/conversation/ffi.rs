@@ -13,6 +13,7 @@ use crate::dictation::{self, Heard, Hears, State, BARS};
 use crate::ffi::{paths_of, with_shown, NrRect};
 use crate::glyph::Glyph;
 use crate::page::inline::is_safe_link;
+use crate::sessions::begin::Begins;
 use northroom_bridge::order::Order;
 use std::time::Instant;
 
@@ -187,6 +188,21 @@ impl Footer {
     }
 }
 
+fn footer_word(word: super::footer::Word) -> FooterWord {
+    let hint = match word.role {
+        Role::Model => crate::strings::key::SESSIONS_FOOTER_MODEL,
+        Role::Effort => crate::strings::key::SESSIONS_FOOTER_EFFORT,
+        Role::Mode => crate::strings::key::SESSIONS_FOOTER_MODE,
+        Role::Other => crate::strings::key::SESSIONS_MESSAGE_LISTS,
+    };
+    FooterWord {
+        square: rect(word.square),
+        role: word.role,
+        hint: crate::strings::text(crate::ffi::interface_language(), hint).to_owned(),
+        lists: format!("{}{} ", super::commands::BEGINS, word.option),
+    }
+}
+
 /// The line under the message box of terminal `number` in a view `width` × `height` whose box
 /// holds `lines` lines. `None` while the agent says nothing the line shows.
 pub fn conversation_footer(
@@ -196,24 +212,9 @@ pub fn conversation_footer(
 ) -> Option<Footer> {
     let line = placed(number, width, height, lines).footer?;
     let shown = screen::shown(number, |shown| shown.footer(line)).flatten()?;
-    let language = crate::ffi::interface_language();
-    let word = |word: super::footer::Word| {
-        let hint = match word.role {
-            Role::Model => crate::strings::key::SESSIONS_FOOTER_MODEL,
-            Role::Effort => crate::strings::key::SESSIONS_FOOTER_EFFORT,
-            Role::Mode => crate::strings::key::SESSIONS_FOOTER_MODE,
-            Role::Other => crate::strings::key::SESSIONS_MESSAGE_LISTS,
-        };
-        FooterWord {
-            square: rect(word.square),
-            role: word.role,
-            hint: crate::strings::text(language, hint).to_owned(),
-            lists: format!("{}{} ", super::commands::BEGINS, word.option),
-        }
-    };
     Some(Footer {
         marks: shown.lent,
-        words: shown.words.into_iter().map(word).collect(),
+        words: shown.words.into_iter().map(footer_word).collect(),
     })
 }
 
@@ -671,6 +672,17 @@ pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Li
         let input = named_at.is_none() && row.calls.is_none() && shown.takes_input(&row.name);
         Some((row, named_at, input))
     })??;
+    Some(typed_out(&row, named_at, input, typed))
+}
+
+/// What picking `row` of the list for what is `typed` does: a command, or what is named from byte
+/// `named_at` of it, which takes `input`.
+fn typed_out(
+    row: &super::commands::Listed,
+    named_at: Option<usize>,
+    input: bool,
+    typed: &str,
+) -> Listed {
     let calls = row.calls.as_ref().unwrap_or(&row.name);
     let typed = match named_at {
         // A file's name takes the place of what was typed of it; a folder's is left open.
@@ -678,12 +690,12 @@ pub fn conversation_command(number: u64, typed: &str, index: usize) -> Option<Li
         Some(at) => format!("{}{calls} ", &typed[..at]),
         None => format!("{}{calls} ", super::commands::BEGINS),
     };
-    Some(Listed {
+    Listed {
         typed,
         goes_on: row.asks,
         command: named_at.is_none(),
         input,
-    })
+    }
 }
 
 /// Tells the conversation of terminal `number` the folder its session was started in when a
@@ -812,11 +824,81 @@ pub fn begin_dictation(
     dictating(crate::sessions::begin::NUMBER, at, loud, asks)
 }
 
-/// The name of the agent the start box starts, on the line under the box, and the square a
-/// press on it lands in.
-pub fn begin_agent(name: &str, line: crate::board::Frame) -> (Drawn, crate::board::Frame) {
-    let (mark, square) = super::footer::lay_name(name, line, &mut crate::text::typeset::measure);
-    (Drawn(Lent::of(&[mark])), square)
+/// The line under the start box: the name of the agent it starts, and what the agent's next
+/// conversation starts with.
+pub struct BeginLine {
+    pub drawn: Drawn,
+    /// Where a press on the agent's name lands, in the window.
+    pub agent: crate::board::Frame,
+    /// The words of its options, in the window.
+    pub words: Vec<FooterWord>,
+}
+
+/// The line at `line` under the box that starts what `begins` says.
+pub fn begin_line(begins: &Begins, line: crate::board::Frame) -> BeginLine {
+    let mut measure = crate::text::typeset::measure;
+    let (laid, agent) =
+        super::footer::lay_to_begin(&begins.name, &begins.takes.settings, line, &mut measure);
+    BeginLine {
+        drawn: Drawn(Lent::of(&laid.marks)),
+        agent,
+        words: laid.words.into_iter().map(footer_word).collect(),
+    }
+}
+
+/// What the start box offers for what is `typed` in it: the commands, options and skills of the
+/// agent it starts, as a conversation's box does (`screen::OnScreen::offers`), with where in
+/// `typed` a skill's name begins.
+fn begin_offers(begins: &Begins, typed: &str) -> (Vec<super::commands::Listed>, Option<usize>) {
+    if super::commands::being_typed(typed).is_some() {
+        return (super::commands::listed_to_begin(&begins.takes, typed), None);
+    }
+    match super::skills::being_typed(typed) {
+        Some((at, name)) => (super::skills::matching(&begins.takes, name), Some(at)),
+        None => (Vec::new(), None),
+    }
+}
+
+/// The list over the start box while a command is being typed in it, lit and scrolled as
+/// `place` has it: from the box's left edge, `across` wide, and the top of its tab, which the
+/// box, or what is attached over it, is `bottom` under. `None` with nothing to list.
+pub fn begin_commands(
+    begins: &Begins,
+    typed: &str,
+    place: Place,
+    (across, bottom): (f64, f64),
+) -> Option<Commands> {
+    let (found, _) = begin_offers(begins, typed);
+    let menu = super::commands::lay_out(
+        &found,
+        super::commands::Lists::Commands,
+        place,
+        (across, bottom),
+        &mut crate::text::typeset::measure,
+    )?;
+    Some(Commands {
+        marks: Lent::of(&menu.marks),
+        row_marks: Lent::of(&menu.row_marks),
+        frame: rect(menu.frame),
+        view: rect(menu.view),
+        length: menu.length,
+        rows: menu.rows.iter().map(|row| rect(*row)).collect(),
+        first: menu.first,
+        lit: menu.lit,
+        scrolled: menu.scrolled,
+        asked: false,
+        anew: false,
+    })
+}
+
+/// What picking row `index` of that list does, as `conversation_command` says.
+pub fn begin_command(begins: &Begins, typed: &str, index: usize) -> Option<Listed> {
+    let (found, named_at) = begin_offers(begins, typed);
+    let row = found.into_iter().nth(index)?;
+    let takes =
+        |command: &crate::sessions::history::Command| command.name == row.name && command.input;
+    let input = named_at.is_none() && begins.takes.commands.iter().any(takes);
+    Some(typed_out(&row, named_at, input, typed))
 }
 
 /// How the start box shows the files at `paths`, attached to what is said in it.

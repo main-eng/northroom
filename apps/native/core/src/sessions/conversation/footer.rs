@@ -260,20 +260,21 @@ fn lay_limit(
 }
 
 /// Adds to `footer` the values of the options `settings` from the left of the line at `line`,
-/// each a word a press acts on, with a dot between two. A word that would pass `end` is left
-/// out with those after it.
+/// each a word a press acts on, with a dot between two, and one before the first when they
+/// come `after` a word that ends there. A word that would pass `end` is left out with those
+/// after it.
 fn lay_options(
     footer: &mut Footer,
     settings: &[Setting],
     line: Frame,
-    end: f64,
+    (after, end): (Option<f64>, f64),
     measure: &mut Measure,
 ) {
     let (top, font) = set_at(line);
     let dot = width_of(DOT, font, measure);
-    let mut x = line.x + IN;
+    let mut x = after.unwrap_or(line.x + IN);
     for (setting, name) in named(settings) {
-        let parted = match footer.words.is_empty() {
+        let parted = match footer.words.is_empty() && after.is_none() {
             true => 0.0,
             false => APART * 2.0 + dot,
         };
@@ -303,10 +304,15 @@ fn lay_options(
     }
 }
 
-/// `name` as the first word of the line at `line`, cut to its room: its mark, and the square a
-/// press on it lands in. It is what the line says before a session, where there is no agent yet
-/// to say what it is set to: which one it would be (`sessions::begin`).
-pub fn lay_name(name: &str, line: Frame, measure: &mut Measure) -> ((Mark, Frame), Frame) {
+/// The line at `line` before a session, where there is no agent yet (`sessions::begin`): the
+/// `name` of the one it would be, cut to its room, then what its next conversation starts with
+/// of `settings`. With it, the square a press on the name lands in.
+pub fn lay_to_begin(
+    name: &str,
+    settings: &[Setting],
+    line: Frame,
+    measure: &mut Measure,
+) -> (Footer, Frame) {
     let (top, font) = set_at(line);
     let wide = width_of(name, font, measure).min((line.width - IN * 2.0).max(0.0));
     let x = line.x + IN;
@@ -316,7 +322,13 @@ pub fn lay_name(name: &str, line: Frame, measure: &mut Measure) -> ((Mark, Frame
         width: wide + PRESS_IN * 2.0,
         height: LINE,
     };
-    (words(name, Token::MutedForeground, (x, top), wide), square)
+    let mut footer = Footer {
+        marks: vec![words(name, Token::MutedForeground, (x, top), wide)],
+        words: Vec::new(),
+    };
+    let room = (Some(x + wide), line.x + line.width - IN);
+    lay_options(&mut footer, settings, line, room, measure);
+    (footer, square)
 }
 
 /// The line at `line` for the agent of `live`, at `now` in `zone`: its options' values from
@@ -340,9 +352,9 @@ pub fn lay_out(
         end = before;
     }
     if !opens(live) {
-        lay_options(&mut footer, &live.settings, line, end, measure);
+        lay_options(&mut footer, &live.settings, line, (None, end), measure);
     } else if live.asks.is_empty() {
-        lay_options(&mut footer, before, line, end, measure);
+        lay_options(&mut footer, before, line, (None, end), measure);
         footer.words.clear();
     }
     (!footer.marks.is_empty()).then_some(footer)
@@ -637,6 +649,26 @@ mod tests {
             resets("2027-01-05T22:00:00Z"),
             "Limit reached · resets Jan 5"
         );
+    }
+
+    #[test]
+    fn before_a_session_the_line_names_its_agent_then_what_it_starts_with() {
+        let begins =
+            |line: Frame| lay_to_begin("Claude Code", &live().settings[..2], line, &mut measure);
+        let (footer, name) = begins(LINE_AT);
+        assert_eq!(
+            texts(&footer),
+            ["Claude Code", "·", "Fable 5.2", "·", "High"]
+        );
+        let options: Vec<&str> = footer.words.iter().map(|word| &*word.option).collect();
+        assert_eq!(options, ["model", "effort"]);
+        // No two presses are on the same place.
+        assert!(name.x + name.width <= footer.words[0].square.x);
+        let narrow = Frame {
+            width: 130.0,
+            ..LINE_AT
+        };
+        assert_eq!(texts(&begins(narrow).0), ["Claude Code"]);
     }
 
     #[test]

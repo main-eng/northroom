@@ -14,7 +14,7 @@
 mod bridged;
 mod opened;
 
-pub use opened::opens_with;
+pub use opened::{opens_with, starts_with};
 
 use crate::terminal::agent::Agent;
 use serde::Serialize;

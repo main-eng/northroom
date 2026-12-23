@@ -4,8 +4,10 @@ Run after building the app and the bridge's stand-in-agent example. On a skin wi
 and on a plain one, the box must show at the tab's foot over whatever the tab draws, and what
 is typed in it must be the first thing said in the session Return starts, with the file pasted
 in it. A press on the agent's name under it must leave the menu open once it is let go, and the
-agent picked there must be the one that starts. It needs FFmpeg and
-a desktop session, and keeps its pictures and logs under the printed scratch directory.
+agent picked there must be the one that starts. With an agent that had a conversation before, a
+model picked on that line and a command picked in the list for "/" or the plus must reach the
+session, with what was typed left alone. It
+needs FFmpeg and a desktop session, and keeps its pictures and logs under the printed scratch directory.
 """
 
 import importlib.util
@@ -21,11 +23,18 @@ HERE = Path(__file__).resolve().parent
 SAID = "Tidy the notes"
 # Points of the 1280 x 800 window. The tab is 1040 x 758 at (240, 42), and its box is where a
 # conversation's is: 720 across from x 400, 44 tall, its middle at y 746. Points of the box
-# clear of its words, its hint and its buttons, and one of the tab over it.
+# clear of its words and its buttons, and one of the tab over it.
 IN_BOX = [(x, 746) for x in range(780, 941, 20)]
 OVER_BOX = (800, 600)
 # The agent's name on the line under the box.
 AGENT = "430:782"
+# The model after it, of an agent that had a conversation before.
+MODEL = "522:782"
+# The second of four rows of the list over the box, and a point of the widget over the list.
+ROW = "600:639"
+OVER_LIST = (800, 300)
+# The plus at the left end of the box.
+PLUS = "418:746"
 
 
 def providers():
@@ -61,24 +70,7 @@ def apart(one, other):
     return max(abs(a - b) for a, b in zip(one, other))
 
 
-def check(folder, app, skin):
-    module = providers()
-    module.prepare(folder, "claude", "claude-acp")
-    add_codex(folder, module.EXAMPLE)
-    (folder / "drive/plan.md").write_text("# Plan\n")
-    settings = {"appearance": {"theme": "dark", "skin": skin}} if skin else {}
-    (folder / "metadata/settings.json").write_text(json.dumps(settings))
-    # The menu is opened by a press held a moment and let go with the pointer still, as a hand
-    # does; Down and Return then pick the second agent. The file is copied in the tree.
-    steps = (
-        "ev:wait,ev:wait,ev:wait,ev:shot:empty,"
-        f"ev:down:{AGENT},ev:wait,ev:up:{AGENT},ev:wait,ev:observe,ev:shot:menu,"
-        "ev:key:down,ev:key:down,ev:key:return,ev:wait,ev:shot:picked,"
-        "ev:click:100:61,ev:wait,ev:key:c:cmd,ev:key:t:cmd,ev:wait,"
-        "ev:click:700:746,ev:wait,ev:key:v:cmd,ev:wait,"
-        f"ev:text:{SAID.replace(' ', '_')},ev:wait,ev:shot:typed,ev:key:return,"
-        "ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
-    )
+def start(folder, app, steps):
     silence = folder / "silence.raw"
     silence.write_bytes(bytes(64000))
     kept = ("NR_", "STAND_IN_")
@@ -99,6 +91,97 @@ def check(folder, app, skin):
     )
     run = ["sh", HERE / "native-run.sh", "24", folder / "app.log"]
     subprocess.run(run, env=env, check=True)
+
+
+def told(folder):
+    """What the app told the agent of the one conversation there is, and the log's lines."""
+    (log,) = (folder / "support/agents/conversations").glob("*.jsonl")
+    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    return [line["sent"] for line in lines if "sent" in line], lines
+
+
+def check_known(folder, app):
+    """The model and the commands of an agent that had a conversation before, listed over a
+    widget that fills Home: a press on a row is the row's and not the widget's."""
+    module = providers()
+    module.prepare(folder, "claude", "claude-acp")
+    page = "<body style='margin:0;height:100vh;background:#c33'>"
+    page += "<script>onmousedown=()=>{document.body.style.background='#3c3'}</script>"
+    (folder / "drive/red.html").write_text(page)
+    cells = {"x": 0, "y": 0, "width": 48, "height": 32}
+    pages = [{"path": str((folder / "drive/red.html").resolve()), "cells": cells}]
+    (folder / "metadata/view.json").write_text(json.dumps({"widgets": {"pages": pages}}))
+    kept = folder / "support/agents/next"
+    kept.mkdir()
+    model = {
+        "id": "model",
+        "name": "Model",
+        "category": "model",
+        "type": "select",
+        # The stand-in starts with this one itself, so the other is picked.
+        "currentValue": "smart",
+        "options": [
+            {"value": "fast", "name": "Fast"},
+            {"value": "smart", "name": "Smart"},
+        ],
+    }
+    commands = [
+        {"name": "plan", "description": "Plan the work", "input": {"hint": "what"}},
+        {"name": "review", "description": "Review the changes"},
+    ]
+    known = {"opens": {"configOptions": [model]}, "picked": {}, "commands": commands}
+    (kept / "claude-acp.json").write_text(json.dumps(known))
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:shot:known,"
+        f"ev:click:{MODEL},ev:wait,ev:shot:models,"
+        "ev:key:return,ev:wait,ev:shot:set,"
+        "ev:click:700:746,ev:wait,ev:text:/,ev:wait,ev:shot:slash,"
+        # The first row is the box's own; the next is the model, which lists its values.
+        f"ev:click:{ROW},ev:wait,ev:shot:values,"
+        # The plus lists the same over what is typed, which is neither changed nor said: the
+        # last of its rows is the command.
+        f"ev:key:a:cmd,ev:text:later,ev:wait,ev:click:{PLUS},ev:wait,ev:shot:plus,"
+        "ev:key:up,ev:wait,ev:shot:review,ev:key:return,"
+        "ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
+    )
+    start(folder, app, steps)
+    red, green, _ = colour(folder / "shots/values.png", OVER_LIST)
+    if red < green + 60:
+        raise ValueError("no widget is under the list, or a press on the list went to it")
+    calls, _ = told(folder)
+    sets = [
+        (call["params"]["configId"], call["params"]["value"])
+        for call in calls
+        if call["method"] == "session/set_config_option"
+    ]
+    prompts = [
+        call["params"]["prompt"][0]["text"].strip()
+        for call in calls
+        if call["method"] == "session/prompt"
+    ]
+    if sets != [("model", "fast")] or prompts != ["/review"]:
+        raise ValueError(f"the model or the command was not the session's: {sets} {prompts}")
+
+
+def check(folder, app, skin):
+    module = providers()
+    module.prepare(folder, "claude", "claude-acp")
+    add_codex(folder, module.EXAMPLE)
+    (folder / "drive/plan.md").write_text("# Plan\n")
+    settings = {"appearance": {"theme": "dark", "skin": skin}} if skin else {}
+    (folder / "metadata/settings.json").write_text(json.dumps(settings))
+    # The menu is opened by a press held a moment and let go with the pointer still, as a hand
+    # does; Down and Return then pick the second agent. The file is copied in the tree.
+    steps = (
+        "ev:wait,ev:wait,ev:wait,ev:shot:empty,"
+        f"ev:down:{AGENT},ev:wait,ev:up:{AGENT},ev:wait,ev:observe,ev:shot:menu,"
+        "ev:key:down,ev:key:down,ev:key:return,ev:wait,ev:shot:picked,"
+        "ev:click:100:61,ev:wait,ev:key:c:cmd,ev:key:t:cmd,ev:wait,"
+        "ev:click:700:746,ev:wait,ev:key:v:cmd,ev:wait,"
+        f"ev:text:{SAID.replace(' ', '_')},ev:wait,ev:shot:typed,ev:key:return,"
+        "ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
+    )
+    start(folder, app, steps)
     empty = folder / "shots/empty.png"
     box = [colour(empty, point) for point in IN_BOX]
     # The box is one flat colour, or glass, whose colour changes slowly. A picture drawn over
@@ -109,11 +192,9 @@ def check(folder, app, skin):
         raise ValueError("the skin's picture is not over the box")
     if '"menus":[["claude","codex"]]' not in (folder / "app.log").read_text():
         raise ValueError("the agents' menu did not stay open once the press was let go")
-    (log,) = (folder / "support/agents/conversations").glob("*.jsonl")
-    lines = [json.loads(line) for line in log.read_text().splitlines()]
+    calls, lines = told(folder)
     if lines[0]["note"]["opened"]["agent"] != "codex-acp":
         raise ValueError("the agent picked under the box is not the one that started")
-    calls = [line["sent"] for line in lines if "sent" in line]
     prompts = [
         call["params"]["prompt"] for call in calls if call["method"] == "session/prompt"
     ]
@@ -134,9 +215,14 @@ def main():
     if not Path(app).with_name("northroom-bridge").is_file():
         sys.exit("Build the app and its bridge first.")
     failed = []
-    for name, skin in [("picture", "glasshouse"), ("plain", None)]:
+    checks = [
+        ("picture", lambda folder: check(folder, app, "glasshouse")),
+        ("plain", lambda folder: check(folder, app, None)),
+        ("known", lambda folder: check_known(folder, app)),
+    ]
+    for name, run in checks:
         try:
-            check(root / name, app, skin)
+            run(root / name)
             print("PASS", name, flush=True)
         except (
             OSError,

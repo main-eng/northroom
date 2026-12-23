@@ -2159,18 +2159,6 @@ pub fn palette_layout(width: f64, height: f64) -> Option<crate::commands::Parts>
     })
 }
 
-/// What a tab that shows nothing says so the palette can be found (`commands::hint`), centred
-/// in `area`, the tab's frame in window points.
-pub fn palette_hint(area: crate::geometry::Rect) -> crate::commands::Hint {
-    crate::commands::hint(area, interface_language(), &mut crate::text::typeset::width)
-}
-
-/// The same hint where the box a session begins in has it (`commands::hint_at_end`): its end
-/// at the end of `area`, the room the box keeps for it, in window points.
-pub fn palette_hint_at_end(area: crate::geometry::Rect) -> crate::commands::Hint {
-    crate::commands::hint_at_end(area, interface_language(), &mut crate::text::typeset::width)
-}
-
 /// What a key did in the palette.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

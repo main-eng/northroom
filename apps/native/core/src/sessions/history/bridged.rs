@@ -421,7 +421,8 @@ fn emptied(update: &Value, log: &mut Log) {
     }
 }
 
-fn lists(update: &Value, held: &mut Held) {
+/// The agent said which commands it takes: those `update` lists.
+pub(super) fn lists(update: &Value, held: &mut Held) {
     held.live.commands = list_at(update, "/availableCommands")
         .filter_map(|command| {
             Some(Command {

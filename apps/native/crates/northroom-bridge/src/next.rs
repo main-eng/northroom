@@ -8,7 +8,9 @@
 //! (`MOST`) is for the conversation it was picked in, as Claude's own program has it.
 //!
 //! With them is kept what the last conversation opened with, as the agent said it, so the app
-//! can show what a new one will be set to before its agent is there to say.
+//! can show what a new one will be set to before its agent is there to say; and the commands it
+//! last said it takes, for the box a session begins in to list. A model or an effort picked in
+//! that box (`pick`) is kept as one picked in a conversation is.
 //!
 //! The file is the app's own: the agent's settings are not written, so its program in a
 //! terminal starts as it did.
@@ -39,6 +41,8 @@ pub struct Next {
     /// gives them in its answer to `session/new`.
     pub opens: Value,
     pub picked: Picked,
+    /// The commands the agent last said it takes, as it gives them.
+    pub commands: Value,
 }
 
 impl Default for Next {
@@ -46,6 +50,7 @@ impl Default for Next {
         Self {
             opens: json!({ "configOptions": [] }),
             picked: Picked::new(),
+            commands: json!([]),
         }
     }
 }
@@ -170,6 +175,27 @@ impl Next {
         self.opens = opens;
         self.picked.extend(change.picked.clone());
     }
+
+    fn pick(&mut self, id: &str, value: &str) {
+        let options = self.opens.get_mut("configOptions");
+        let options = options.and_then(Value::as_array_mut);
+        let option = options
+            .into_iter()
+            .flatten()
+            .find(|option| text(option, "id") == Some(id));
+        let Some(option) = option.filter(|option| lists(option, value)) else {
+            return;
+        };
+        let category = text(option, "category").and_then(|category| {
+            CARRIED
+                .into_iter()
+                .find(|carried| *carried == category && (category, value) != (EFFORT, MOST))
+        });
+        if let Some(category) = category {
+            option["currentValue"] = json!(value);
+            self.picked.insert(category.to_owned(), value.to_owned());
+        }
+    }
 }
 
 /// The file kept for `agent`, by its id in the registry; `None` for a name that is no id.
@@ -198,12 +224,30 @@ pub fn read(keeps_in: &Path, agent: &str) -> Next {
     Next {
         picked: picked.collect(),
         opens: kept.get("opens").cloned().unwrap_or_default(),
+        commands: kept.get("commands").cloned().unwrap_or(json!([])),
     }
 }
 
-/// Keeps `change` for `agent`, over what other conversations kept since. The file is put in
-/// place whole: a conversation begun meanwhile reads all of it.
+/// Keeps `change` for `agent`, over what other conversations kept since.
 pub fn keep(keeps_in: &Path, agent: &str, change: &Change) -> io::Result<()> {
+    keep_with(keeps_in, agent, |next| next.take(change))
+}
+
+/// Keeps the `commands` that `agent` says it takes, in place of those it said before.
+pub fn keep_commands(keeps_in: &Path, agent: &str, commands: &Value) -> io::Result<()> {
+    keep_with(keeps_in, agent, |next| next.commands = commands.clone())
+}
+
+/// The person picked `value` for option `id` of `agent` with no conversation open: its next
+/// starts with it. Nothing for an option that is not carried, a value the agent does not list,
+/// or the effort that is for one conversation alone (`MOST`).
+pub fn pick(keeps_in: &Path, agent: &str, id: &str, value: &str) -> io::Result<()> {
+    keep_with(keeps_in, agent, |next| next.pick(id, value))
+}
+
+/// Changes what is kept for `agent`. The file is put in place whole: a conversation begun
+/// meanwhile reads all of it.
+fn keep_with(keeps_in: &Path, agent: &str, change: impl FnOnce(&mut Next)) -> io::Result<()> {
     let Some(file) = file(keeps_in, agent) else {
         return Ok(());
     };
@@ -214,12 +258,16 @@ pub fn keep(keeps_in: &Path, agent: &str, change: &Change) -> io::Result<()> {
     turn.lock()?;
     let before = read(keeps_in, agent);
     let mut next = before.clone();
-    next.take(change);
+    change(&mut next);
     if next == before {
         return Ok(());
     }
     let apart = file.with_extension(std::process::id().to_string());
-    let kept = json!({ "opens": next.opens, "picked": next.picked });
+    let kept = json!({
+        "opens": next.opens,
+        "picked": next.picked,
+        "commands": next.commands,
+    });
     fs::write(&apart, kept.to_string())?;
     fs::rename(&apart, file)
 }
@@ -290,6 +338,48 @@ mod tests {
         // Another agent has its own, and a name that is no agent's has none.
         assert_eq!(read(folder.path(), "codex-acp"), Next::default());
         assert_eq!(file(folder.path(), "../claude-acp"), None);
+    }
+
+    #[test]
+    fn a_pick_with_no_conversation_open_is_what_the_next_starts_with() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        // Nothing is known of an agent that never opened a conversation.
+        pick(folder, "claude", "model", "fable").expect("kept");
+        assert_eq!(read(folder, "claude"), Next::default());
+        let change = opened(&said("opus", "medium", "auto"), &[]).expect("opened");
+        keep(folder, "claude", &change).expect("kept");
+        for (id, value) in [
+            ("model", "fable"),
+            ("effort", "high"),
+            // For one conversation alone, not carried, not listed, and no option.
+            ("effort", "max"),
+            ("mode", "bypass"),
+            ("model", "retired"),
+            ("speed", "on"),
+        ] {
+            pick(folder, "claude", id, value).expect("kept");
+        }
+        let next = read(folder, "claude");
+        let set = [("mode", "auto"), ("model", "fable"), (EFFORT, "high")];
+        assert_eq!(opens(&next), set);
+        assert_eq!(picks(&next), [("model", "fable"), (EFFORT, "high")]);
+    }
+
+    #[test]
+    fn the_commands_last_said_are_kept_beside_what_was_picked() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        let change = picked(&said("fable", "high", "auto"), "model", &[]).expect("picked");
+        keep(folder, "claude", &change).expect("kept");
+        let commands = json!([{ "name": "review", "description": "Review" }]);
+        keep_commands(folder, "claude", &json!([{ "name": "old" }])).expect("kept");
+        keep_commands(folder, "claude", &commands).expect("kept");
+        let next = read(folder, "claude");
+        assert_eq!(next.commands, commands);
+        assert_eq!(picks(&next), [("model", "fable"), (EFFORT, "high")]);
+        keep(folder, "claude", &change).expect("kept");
+        assert_eq!(read(folder, "claude").commands, commands);
     }
 
     #[test]

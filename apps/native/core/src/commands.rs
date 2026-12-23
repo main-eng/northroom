@@ -874,65 +874,6 @@ impl Palette {
     }
 }
 
-// MARK: The empty tab's hint
-
-/// The hint's words: 13 px on an 18 px line, the muted colour, the key cap 8 pt after them. A
-/// press anywhere within 8 pt of the line opens the palette.
-const HINT_FONT: Font = Font::sans(13.0, Font::REGULAR);
-const HINT_LINE: f64 = 18.0;
-const HINT_GAP: f64 = 8.0;
-const HINT_REACH: f64 = 8.0;
-
-/// What a tab that shows nothing says, so the palette can be found: "Search" and its key
-/// (`menus::SEARCH_KEYS`) on a key cap, as the palette draws its keys, as one line centred in
-/// the tab.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hint {
-    pub words: Line,
-    pub key: KeyCap,
-    /// Where a press opens the palette.
-    pub frame: Place,
-}
-
-/// The empty tab's hint, centred in `area` (window points), with words in `language`.
-pub fn hint(area: Place, language: &str, measure: &mut Measure) -> Hint {
-    hint_in(area, false, language, measure)
-}
-
-/// The hint where the box a session begins in has it (`sessions::begin`): its end at the end
-/// of `area`, the room the box keeps for it, on the line of the box's words.
-pub fn hint_at_end(area: Place, language: &str, measure: &mut Measure) -> Hint {
-    hint_in(area, true, language, measure)
-}
-
-/// The hint on a line through the middle of `area`: at `area`'s end, or centred in it.
-fn hint_in(area: Place, at_end: bool, language: &str, measure: &mut Measure) -> Hint {
-    let words = strings::text(language, key::PALETTE_HINT);
-    let keys = crate::menus::SEARCH_KEYS.text();
-    let words_width = measure(words, HINT_FONT) + 1.0;
-    let key_width = key_width(&keys, measure);
-    let width = words_width + HINT_GAP + key_width;
-    let x = if at_end {
-        (area.max_x() - width).round()
-    } else {
-        (area.mid_x() - width / 2.0).round()
-    };
-    let y = (area.mid_y() - HINT_LINE / 2.0).round();
-    Hint {
-        words: Line::new(
-            words,
-            x,
-            y,
-            words_width,
-            HINT_LINE,
-            HINT_FONT,
-            Token::MutedForeground,
-        ),
-        key: key_cap(&keys, x + words_width + HINT_GAP, y, key_width),
-        frame: Place::new(x, y, width, HINT_LINE).outset(HINT_REACH),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1532,34 +1473,5 @@ mod tests {
             (0, "Plan"),
             "a better match that arrives later is selected, at the top"
         );
-    }
-
-    #[test]
-    fn an_empty_tab_names_the_palette_and_its_key_in_its_middle() {
-        let area = Place::new(240.0, 40.0, 1040.0, 760.0);
-        let hint = hint(area, "en", &mut |text, _| text.chars().count() as f64 * 7.0);
-        // "Search" is 6 characters (42 pt and 1 more), then 8 pt, then "⌘K" on a 22 pt key.
-        assert_eq!(hint.words.text, "Search");
-        assert_eq!(hint.key.words.text, crate::menus::SEARCH_KEYS.text());
-        let width = 43.0 + 8.0 + 22.0;
-        let x = (760.0 - width / 2.0_f64).round();
-        assert_eq!(hint.words.frame, Place::new(x, 411.0, 43.0, 18.0));
-        assert_eq!(hint.key.frame, Place::new(x + 51.0, 411.0, 22.0, 18.0));
-        assert_eq!(hint.frame, Place::new(x - 8.0, 403.0, width + 16.0, 34.0));
-    }
-
-    #[test]
-    fn in_the_box_a_session_begins_in_the_hint_ends_where_its_room_ends() {
-        // The room the box keeps at the end of its one line of words, 24 pt tall.
-        let room = Place::new(1020.0, 742.0, 96.0, 24.0);
-        let hint = hint_at_end(room, "en", &mut |text, _| text.chars().count() as f64 * 7.0);
-        let width = 43.0 + 8.0 + 22.0;
-        // Its key ends at the room's end, and its line is in the middle of the words' line.
-        assert_eq!(hint.key.frame.max_x(), 1116.0);
-        assert_eq!(
-            hint.words.frame,
-            Place::new(1116.0 - width, 745.0, 43.0, 18.0)
-        );
-        assert_eq!(hint.words.text, "Search");
     }
 }

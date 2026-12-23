@@ -22,7 +22,7 @@ use gpui::{
     IntoElement, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, ScrollEvent,
     Styled, Subscription, Window, canvas, div, prelude::*, px, size,
 };
-use northroom_core::commands::{Heading, Hint, KeyCap, Parts, PartsRow};
+use northroom_core::commands::{Heading, KeyCap, Parts, PartsRow};
 use northroom_core::ffi::{
     NrKey, NrKeyPress, NrPaletteKey, NrText, nr_palette_close, nr_palette_key, nr_palette_open,
     nr_palette_placeholder, nr_palette_point, nr_palette_refresh, nr_palette_scroll,
@@ -307,21 +307,6 @@ fn paint_row(window: &mut Window, cx: &mut App, row: &PartsRow) {
     if let Some(detail) = &row.detail {
         detail.draw(window, cx, Point::default(), None);
     }
-}
-
-/// Draws the empty tab's hint (`commands::Hint`): "Search" and the palette's key cap, the words
-/// in the text colour while the pointer is `over` them, as a link lights.
-/// Over a picture the hint needs an opaque ground of its own.
-pub fn paint_hint(window: &mut Window, cx: &mut App, hint: &Hint, over: bool, picture: bool) {
-    if picture {
-        let frame = hint.frame.bounds();
-        let base = if over { Token::Accent } else { Token::Panel };
-        rounded(window, frame, color(base), 9.0);
-        stroke(window, frame, color(Token::Border), 9.0, 1.0);
-    }
-    let ink = over.then(|| color(Token::Foreground));
-    hint.words.draw(window, cx, Point::default(), ink);
-    key_cap(window, cx, &hint.key);
 }
 
 /// Draws a key cap: a small fill of the text colour at 10% with round corners, and the key's

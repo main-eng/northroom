@@ -87,6 +87,9 @@ pub enum Out {
     EndSignIn,
     /// Keep this of what the agent's next conversation opens with.
     Next(Change),
+    /// Keep these commands, which the agent says it takes, for the box its next conversation
+    /// begins in.
+    Commands(Value),
 }
 
 /// How a way of signing in that is the agent's own program is taken: the program is run with
@@ -1087,6 +1090,10 @@ impl Client {
             }
             // What it said before it went on working is not what it ended its turn with.
             Some("tool_call") if !self.replaying => self.said.clear(),
+            Some("available_commands_update") => {
+                let commands = update.get("availableCommands").filter(|all| all.is_array());
+                return commands.cloned().map(Out::Commands).into_iter().collect();
+            }
             Some(PLACE) if !self.replaying => return self.placed(update),
             _ => {}
         }

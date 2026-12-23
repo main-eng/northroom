@@ -398,12 +398,21 @@ impl Passing<'_> {
                 Out::EndSignIn => self.signs_in.end(),
                 Out::Next(change) => {
                     let (keeps_in, agent) = self.next;
-                    // The conversation is none the worse for it: the next starts as this did.
-                    if let Err(why) = next::keep(keeps_in, agent, &change) {
-                        self.log.note(&json!({ "not-carried": why.to_string() }));
-                    }
+                    self.note_uncarried(next::keep(keeps_in, agent, &change));
+                }
+                Out::Commands(commands) => {
+                    let (keeps_in, agent) = self.next;
+                    self.note_uncarried(next::keep_commands(keeps_in, agent, &commands));
                 }
             }
+        }
+    }
+
+    /// Notes why something was not kept for the agent's next conversation. This one is none the
+    /// worse for it: the next starts as this did.
+    fn note_uncarried(&mut self, kept: std::io::Result<()>) {
+        if let Err(why) = kept {
+            self.log.note(&json!({ "not-carried": why.to_string() }));
         }
     }
 

@@ -81,7 +81,7 @@ def main():
     places = {"red": LEFT, "green": RIGHT, "blue": {**WHOLE, "page": 1}}
     pages = [{"path": str(drive / f"{n}.html"), "cells": cells} for n, cells in places.items()]
     (folder / "metadata/view.json").write_text(json.dumps({"widgets": {"pages": pages}}))
-    run = ["sh", HERE / "native-run.sh", "20", folder / "app.log"]
+    run = ["sh", HERE / "native-run.sh", "30", folder / "app.log"]
     subprocess.run(run, env=env, check=True)
 
     def shows(shot, *expected):

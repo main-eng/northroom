@@ -359,6 +359,19 @@ pub fn listed(live: &Live, typed: &str) -> Vec<Listed> {
     rows
 }
 
+/// The rows the list shows over the box a session begins in (`sessions::begin`) while a command
+/// is being typed in `typed`: those of `listed`, but for the app's own that act on a
+/// conversation, since there is none yet.
+pub fn listed_to_begin(live: &Live, typed: &str) -> Vec<Listed> {
+    let mut rows = listed(live, typed);
+    rows.retain(|row| match row.name.as_str() {
+        CLEAR => !app_clears(live),
+        EXPORT => !app_exports(live),
+        _ => true,
+    });
+    rows
+}
+
 /// Saving the conversation is the app's to do: the agent has no command of its own by that
 /// name.
 fn app_exports(live: &Live) -> bool {
@@ -807,6 +820,27 @@ mod tests {
             ["High", "Max · This session only"]
         );
         assert_eq!(abouts(&effort(Role::Other)), ["High", "Max · Slowest"]);
+    }
+
+    #[test]
+    fn the_box_a_session_begins_in_lists_nothing_that_acts_on_a_conversation() {
+        let command = |name: &str| Command {
+            name: name.to_owned(),
+            input: false,
+            about: String::new(),
+        };
+        let mut live = Live {
+            commands: vec![command("review")],
+            ..Live::default()
+        };
+        let names = |live: &Live| -> Vec<String> {
+            let rows = listed_to_begin(live, "/");
+            rows.into_iter().map(|row| row.name).collect()
+        };
+        assert_eq!(names(&live), ["attach", "review"]);
+        // One the agent has by the name is the agent's.
+        live.commands.push(command("clear"));
+        assert_eq!(names(&live), ["attach", "review", "clear"]);
     }
 
     fn value(id: &str, name: &str, about: &str) -> Value {

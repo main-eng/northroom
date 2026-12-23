@@ -654,6 +654,18 @@ fn a_conversation_is_taken_up_again_the_way_the_agent_can() {
 }
 
 #[test]
+fn the_commands_an_agent_says_it_takes_are_kept_for_the_next() {
+    let (mut client, _) = begin_with_options();
+    let commands = json!([{ "name": "review", "description": "Review" }]);
+    let said = |update_of: Value| update(update_of);
+    let outs = client.heard(&said(json!({
+        "sessionUpdate": "available_commands_update", "availableCommands": commands })));
+    assert_eq!(outs, [Out::Commands(commands)]);
+    let nothing = said(json!({ "sessionUpdate": "available_commands_update" }));
+    assert_eq!(client.heard(&nothing), []);
+}
+
+#[test]
 fn a_missing_session_id_never_leaves_an_idle_conversation_that_cannot_receive_prompts() {
     for missing in [
         json!({}),

@@ -13,6 +13,7 @@
 //! and a line in `script::table`.
 
 pub mod begin;
+pub mod command_list;
 pub mod controls;
 pub mod deck;
 pub mod details;

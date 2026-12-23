@@ -5,7 +5,7 @@
 //! takes go to the window (`keys`).
 
 use crate::overlay::Overlay;
-use crate::screens::begin::{Begin, Hinted};
+use crate::screens::begin::Begin;
 use crate::screens::onboarding::Onboarding;
 use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
@@ -15,17 +15,14 @@ use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
 use crate::{effects, keys, news};
 use gpui::{
-    AnyElement, AnyView, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, Entity,
-    FocusHandle, HitboxBehavior, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, Styled, Subscription, Window, canvas, div,
-    prelude::*,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle,
+    IntoElement, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point, Render,
+    Styled, Subscription, Window, canvas, div, prelude::*,
 };
-use kit::controls::Frame;
 use kit::core::{contains, rect, text};
 use kit::lists::{chip, thumbs};
 use kit::nr::*;
 use kit::theme::Token;
-use northroom_core::commands::Hint;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -52,7 +49,7 @@ pub struct Workspace {
     /// so the person who has never started a session is shown where to type.
     begins_typing: bool,
     /// Whether the skin's picture showed in the empty tab as it was last drawn
-    /// (`empty_picture`): the tab's hint then has a ground of its own.
+    /// (`empty_picture`): the line under the box then has a ground of its own.
     pictured: Rc<Cell<bool>>,
     pub opened: Option<Opened>,
     pub overlay: Overlay,
@@ -260,7 +257,7 @@ impl Workspace {
     }
 
     /// Whether the tab shows nothing, with no first screen or settings over it: it then has
-    /// the box where a session begins, and the palette's hint.
+    /// the box where a session begins.
     fn tab_is_empty(&self, laid: &NrWindowLayout) -> bool {
         self.opened.is_none()
             && self.settings.is_none()
@@ -428,8 +425,7 @@ impl Workspace {
     }
 
     /// The skin's picture in a tab that shows nothing. It is drawn before the box where a
-    /// session begins and the tab's hint, which are over it: drawn with the hint, after the
-    /// box, it covered the box. Says whether it shows (`pictured`).
+    /// session begins, which is over it: drawn after the box, it covered it. Says whether it shows (`pictured`).
     fn empty_picture(&self, laid: &NrWindowLayout) -> Option<AnyElement> {
         if !self.tab_is_empty(laid) {
             return None;
@@ -471,74 +467,6 @@ impl Workspace {
         .absolute()
         .size_full()
         .into_any_element()
-    }
-
-    /// The empty tab's hint as it is laid out now, and whether it is over the tab itself and
-    /// not in the box: in the tab's middle while the tab has no box where a session begins,
-    /// at the end of that box's line while the box is empty, and none once something is typed
-    /// in it.
-    fn hint_laid(&self, laid: &NrWindowLayout, cx: &App) -> Option<(Hint, bool)> {
-        let room = |frame: northroom_core::board::Frame| {
-            kit::controls::Rect::new(frame.x, frame.y, frame.width, frame.height)
-        };
-        match self.begin.read(cx).hinted(cx) {
-            Hinted::Tab => {
-                let tab = &laid.opened;
-                // Widgets have the tab's middle: the hint is under them, where the box would be.
-                let widgets = laid.widgets.height;
-                let area = kit::controls::Rect::new(
-                    tab.x,
-                    tab.y + widgets,
-                    tab.width,
-                    tab.height - widgets,
-                );
-                Some((northroom_core::ffi::palette_hint(area), true))
-            }
-            Hinted::Box(frame) => {
-                let hint = northroom_core::ffi::palette_hint_at_end(room(frame));
-                Some((hint, false))
-            }
-            Hinted::Nowhere => None,
-        }
-    }
-
-    /// The empty tab's hint, "Search ⌘K" (`commands::hint`), while the tab shows nothing and no
-    /// first screen or settings is over it (`hint_laid`). A press on it opens the palette, as
-    /// ⌘K does. Over a skin's picture, outside the box, it has a ground of its own.
-    fn search_hint(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.begins(laid, cx) {
-            return None;
-        }
-        let (hint, on_tab) = self.hint_laid(laid, cx)?;
-        let frame = hint.frame.bounds();
-        let pictured = self.pictured.clone();
-        let workspace = cx.entity();
-        let hint = canvas(
-            move |_, window, _| window.insert_hitbox(frame, HitboxBehavior::Normal),
-            move |_, over, window, cx| {
-                let pointed = over.is_hovered(window);
-                if pointed {
-                    window.set_cursor_style(CursorStyle::PointingHand, &over);
-                }
-                let plate = on_tab && pictured.get();
-                kit::lists::palette::paint_hint(window, cx, &hint, pointed, plate);
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && over.is_hovered(window)
-                    {
-                        // Once the press is handled, so its field keeps the keys it is given.
-                        let workspace = workspace.clone();
-                        window.defer(cx, move |window, cx| {
-                            workspace.update(cx, |workspace, cx| {
-                                workspace.overlay.toggle_palette(window, cx);
-                            });
-                        });
-                    }
-                });
-            },
-        );
-        Some(hint.absolute().size_full().into_any_element())
     }
 
     /// The core's layout for the current window size and content.
@@ -790,7 +718,6 @@ impl Render for Workspace {
         let whole = self.picture_whole;
         let picture = self.empty_picture(&laid);
         let glass = self.glass(&laid);
-        let hint = self.search_hint(&laid, cx);
         let begin = self.begin.read(cx).shows().then(|| self.begin.clone());
         let workspace = cx.entity();
         div()
@@ -825,7 +752,6 @@ impl Render for Workspace {
             .children(picture)
             .children(widgets)
             .children(begin)
-            .children(hint)
             .children(above)
             .children(filling)
             .child(
