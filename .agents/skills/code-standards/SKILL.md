@@ -1,6 +1,6 @@
 ---
 name: code-standards
-description: Northroom's coding standards for its Rust (core, GPUI shell, crates) and its small TypeScript build scripts. Names that say what a function does, one name per concept, no magic values, parse at the boundary and trust the types, one owner per default, exhaustive matches, no boolean flag parameters, tests through seams, named errors, no hidden global state, an injected clock. Use it whenever writing, editing, refactoring or reviewing code in this repo, even if standards aren't mentioned.
+description: Northroom's coding standards for its Rust (core, GPUI shell, crates) and its small TypeScript build scripts. Names that say what a function does, one name per concept, no magic values, parse at the boundary and trust the types, one owner per default, exhaustive matches, no boolean flag parameters, tests through seams, named errors, no hidden global state, an injected clock, live views that follow events instead of polling. Use it whenever writing, editing, refactoring or reviewing code in this repo, even if standards aren't mentioned.
 ---
 
 # Northroom code standards
@@ -85,6 +85,19 @@ If there's no good answer, change the design.
   rename one silently. A removed command fails with a message naming its replacement.
 - The app's own data can go. Preferences and caches parse field by field; data the app stops
   using is deleted by the version that stops using it.
+
+## 14. Live, not polled
+
+What the window shows follows its source by itself. Nobody has to refresh.
+
+- Push a change from where it happens (a folder or database watch, a message from an agent or a
+  phone) to every view that shows it. One owner holds the state; a view keeps no copy that can
+  fall behind.
+- Ask on a timer only where the source gives no event. The timer's `const` says why.
+- Events get lost: the computer sleeps, a link drops, a watch fails. Read the whole state on
+  start, on waking and on joining again, then follow events. The same event twice changes nothing.
+- While nothing changes, nothing runs. Join a burst of events into one update.
+- When a source is slow, show the time its data is from.
 
 ## Reviewing
 
