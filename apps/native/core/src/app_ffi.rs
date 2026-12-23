@@ -953,8 +953,8 @@ pub unsafe extern "C" fn nr_html_page_loaded(id: u64, served: *const c_char) {
 }
 
 /// Handles a message the live page of `file` posted (`window.__nrPost`). Returns whether it opened
-/// a file in a tab (`Columns::open_from_page`), so the window catches up. `widget` says the page
-/// is pinned to Home.
+/// a file in a tab (`Columns::open_from_page`), so the window catches up. `shown` says where the page
+/// is.
 ///
 /// # Safety
 /// `file` and `message` are NUL-terminated strings.
@@ -962,16 +962,15 @@ pub unsafe extern "C" fn nr_html_page_loaded(id: u64, served: *const c_char) {
 pub unsafe extern "C" fn nr_html_page_said(
     file: *const c_char,
     message: *const c_char,
-    widget: bool,
+    shown: crate::columns::PageIn,
 ) -> bool {
     // SAFETY: the caller passes NUL-terminated strings.
     let (file, message) = unsafe { (text_of(file), text_of(message)) };
     let Some(named) = crate::page::host::asks_to_open(&message) else {
         return false;
     };
-    let opened = crate::ffi::with_columns(|columns| {
-        columns.open_from_page(Path::new(&file), &named, widget)
-    });
+    let opened =
+        crate::ffi::with_columns(|columns| columns.open_from_page(Path::new(&file), &named, shown));
     crate::ffi::watch_open_columns();
     opened.unwrap_or(false)
 }

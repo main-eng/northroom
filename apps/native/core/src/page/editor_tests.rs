@@ -2504,3 +2504,11 @@ fn a_checks_steps_reach_the_gutter_media_and_the_first_block() {
     editor.debug_media(&mut pages, 1, "mediadelete");
     assert_eq!(pages.page.blocks.len(), 2);
 }
+
+#[test]
+fn return_over_a_whole_last_table_leaves_the_line_before_it_where_it_was() {
+    let mut pages = page(vec![words("Above"), table(&[&["a", "b"], &["c", "d"]])]);
+    let mut editor = selected(&mut pages, in_cell(0, 0, 0), in_cell(1, 1, 1));
+    editor.key(&mut pages, Key::Return, Held::default());
+    assert_eq!(texts(&pages).first().map(String::as_str), Some("Above"));
+}

@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 /// The largest picture given as itself. A larger one is given as a link.
@@ -63,10 +64,18 @@ fn path_at(address: &str) -> Option<String> {
 fn picture(path: &Path) -> Option<Value> {
     let ending = path.extension()?.to_str()?.to_ascii_lowercase();
     let (_, kind) = PICTURES.iter().find(|(named, _)| *named == ending)?;
-    if fs::metadata(path).ok()?.len() > PICTURE_MOST_BYTES {
+    // Only a plain file: a pipe or a device may have no end, or never answer.
+    let about = fs::metadata(path).ok()?;
+    if !about.is_file() || about.len() > PICTURE_MOST_BYTES {
         return None;
     }
-    let data = base64(&fs::read(path).ok()?);
+    let mut read = Vec::new();
+    let opened = fs::File::open(path).ok()?;
+    opened
+        .take(PICTURE_MOST_BYTES)
+        .read_to_end(&mut read)
+        .ok()?;
+    let data = base64(&read);
     Some(json!({ "type": "image", "mimeType": kind, "data": data, "uri": address(path) }))
 }
 

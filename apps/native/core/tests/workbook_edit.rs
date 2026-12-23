@@ -59,7 +59,7 @@ fn check_change(
         // change, is refused.
         assert!(
             (was.is_empty() && value.is_empty())
-                || cell_text(bytes, sheet, row, column, &was).is_none(),
+                || cell_text(bytes, sheet, row, column, &was).is_err(),
             "{name} {sheet} {row} {column} {value:?}"
         );
         return;
@@ -116,7 +116,7 @@ fn a_number_is_typed_over_as_the_file_holds_it_and_a_date_is_left_alone() {
     for (row, cells) in sheet.rows.iter().enumerate().take(4) {
         for (column, cell) in cells.iter().enumerate() {
             let Some(cell) = cell else { continue };
-            if cell_text(&numbers, 0, row, column, &cell.text).is_none() {
+            if cell_text(&numbers, 0, row, column, &cell.text).is_err() {
                 continue;
             }
             // A changed number keeps its cell's format, so it reads as some text. A format that
@@ -142,7 +142,7 @@ fn a_number_is_typed_over_as_the_file_holds_it_and_a_date_is_left_alone() {
                 .map(move |(column, cell)| (row, column, cell))
         })
         .filter_map(|(row, column, cell)| Some((row, column, cell.as_ref()?)))
-        .filter(|(row, column, cell)| cell_text(&dates, 0, *row, *column, &cell.text).is_none())
+        .filter(|(row, column, cell)| cell_text(&dates, 0, *row, *column, &cell.text).is_err())
         .count();
     assert!(refused > 0);
 }
@@ -215,10 +215,10 @@ fn a_cell_formulas_read_changes_with_every_formula_that_depends_on_it() {
 fn a_formula_is_not_typed_over_and_text_reaches_the_formulas_that_test_it() {
     let bytes = fixture("sample-orders.xlsx");
     // The total is worked out by a formula.
-    assert!(northroom_core::sheets::workbook_edit::holds_formula(
-        &bytes, 0, 1, 6
-    ));
-    assert_eq!(cell_text(&bytes, 0, 1, 6, "$582.00"), None);
+    assert_eq!(
+        cell_text(&bytes, 0, 1, 6, "$582.00"),
+        Err(northroom_core::sheets::workbook_edit::Refused::Formula)
+    );
     assert!(set_cell(&bytes, 0, 1, 6, "1").is_err());
     // A status typed over moves its order from one count to another.
     let status = shown(&bytes, 0, 1, 7);

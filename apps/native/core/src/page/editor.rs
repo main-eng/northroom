@@ -863,11 +863,7 @@ impl Editor {
             WordsKey::Delete => {
                 self.cut_words(pages);
             }
-            WordsKey::Split => {
-                if let Some(changed) = self.cut(pages, After::Nothing) {
-                    self.split_at_caret(pages, changed);
-                }
-            }
+            WordsKey::Split => self.split_words(pages),
             WordsKey::Caret { start } => {
                 let (first, last) = words.ends();
                 let place = if start { first } else { last };
@@ -889,22 +885,36 @@ impl Editor {
         }
     }
 
-    /// Return over selected words: the line the cut left the caret in is split there. The title,
-    /// a cell and a caption hold one line, so there the cut is all it does. The split is
-    /// undone with a cut that `changed` the page.
-    fn split_at_caret<P: Pages>(&mut self, pages: &mut P, changed: bool) {
+    /// Where Return over selected words splits the line the cut left the caret in. `None` in the
+    /// title, a cell and a caption, which hold one line, and in an empty line, which is the new
+    /// one already: there the cut is all it does.
+    fn splits_at(&self) -> Option<(usize, usize)> {
+        let Some(Field::Block(block)) = self.editing else {
+            return None;
+        };
         let caret = self.effects.iter().rev().find_map(|effect| match effect {
-            Effect::Begin { caret, .. } => Some(*caret),
+            Effect::Begin { text, caret, .. } if !text.is_empty() => Some(*caret),
             _ => None,
         });
-        let (Some(Field::Block(block)), Some(caret)) = (self.editing, caret) else {
+        Some((block, caret?))
+    }
+
+    /// Return over the words selected: they go, and their line is split there.
+    fn split_words<P: Pages>(&mut self, pages: &mut P) {
+        let cut = self.cut(pages, After::Text);
+        let (Some(changed), Some((block, caret))) = (cut, self.splits_at()) else {
             return;
         };
-        self.editing = None;
-        self.emit(Effect::EndEdit);
         if changed {
+            // Undone with the cut.
             pages.join_next();
         }
+        self.split_line(pages, block, caret);
+    }
+
+    fn split_line<P: Pages>(&mut self, pages: &mut P, block: usize, caret: usize) {
+        self.editing = None;
+        self.emit(Effect::EndEdit);
         let landing = step(pages, |page| page.split(block, caret, caret));
         self.land(pages, landing);
     }

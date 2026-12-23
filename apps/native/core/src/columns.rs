@@ -222,6 +222,15 @@ impl KeptTab {
     }
 }
 
+/// Where a live page shows.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageIn {
+    Tab,
+    /// Pinned to Home.
+    Widget,
+}
+
 /// A tab's id, unique among the tabs a drive has opened. It stays the same whatever the tab
 /// shows and wherever it moves in the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1348,11 +1357,11 @@ impl Columns {
     /// it starts with a slash. Only the page the person is in may ask: a widget on Home while
     /// they are not being moved, or the page the active tab shows. False when it may not, or
     /// the drive has no such file the window can show.
-    pub fn open_from_page(&mut self, page: &std::path::Path, named: &str, widget: bool) -> bool {
-        let asks = match (widget, self.opened().map(|opened| opened.id.clone())) {
-            (true, _) => self.at_home && self.widgets_show() && !self.widgets_edited(),
-            (false, Some(id)) => self.workspace.path_of(&id).is_ok_and(|path| path == page),
-            (false, None) => false,
+    pub fn open_from_page(&mut self, page: &std::path::Path, named: &str, shown: PageIn) -> bool {
+        let asks = match (shown, self.opened().map(|opened| opened.id.clone())) {
+            (PageIn::Widget, _) => self.at_home && self.widgets_show() && !self.widgets_edited(),
+            (PageIn::Tab, Some(id)) => self.workspace.path_of(&id).is_ok_and(|path| path == page),
+            (PageIn::Tab, None) => false,
         };
         let path = match named.strip_prefix('/') {
             Some(from_top) => self
@@ -1461,6 +1470,15 @@ impl Columns {
         self.tab_mut().unseen = false;
         self.revision += 1;
         self.choose_opened();
+        self.forget_closed();
+    }
+
+    /// Lets go of the document last read when no tab shows it any more.
+    fn forget_closed(&mut self) {
+        let read = crate::deck::ffi::last_read();
+        if read.is_some_and(|path| !self.shows(&path)) {
+            crate::deck::ffi::forget_read();
+        }
     }
 
     /// The drive itself.
@@ -3208,6 +3226,27 @@ mod tests {
     }
 
     #[test]
+    fn a_document_is_let_go_of_once_no_tab_shows_it() {
+        use crate::deck::{ffi, Kind};
+        let (root, _metadata, mut columns) = columns();
+        for name in ["Letter.rtf", "Other.rtf"] {
+            std::fs::write(root.path().join(name), r"{\rtf1 Hello}").expect("a letter");
+        }
+        let letter = root.path().join("Letter.rtf").canonicalize().expect("it");
+        for name in ["Letter.rtf", "Other.rtf"] {
+            let path = letter.with_file_name(name);
+            columns
+                .open_from_outside(&path, Opening::Front)
+                .expect("opened");
+        }
+        assert!(ffi::read(&letter, Kind::RichText).is_some());
+        columns.close_tab(1);
+        assert_eq!(ffi::last_read().as_deref(), Some(letter.as_path()));
+        columns.close_tab(0);
+        assert_eq!(ffi::last_read(), None);
+    }
+
+    #[test]
     fn ending_a_session_closes_the_tabs_that_show_it_and_the_last_shows_home() {
         let (_root, _metadata, mut columns) = columns();
         press(&mut columns, "AGENTS");
@@ -3676,11 +3715,11 @@ mod tests {
         let at = columns.workspace.id_at(&links).expect("an id");
         assert!(columns.pin_widget(&at, None));
         let links = columns.workspace.path_of(&at).expect("a path");
-        assert!(columns.open_from_page(&links, "/AGENTS.md", true));
+        assert!(columns.open_from_page(&links, "/AGENTS.md", PageIn::Widget));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
         assert_eq!((columns.tab_count(), columns.active_tab()), (1, Some(0)));
         // Out of sight, being moved, outside the drive, a folder or nothing there: no.
-        assert!(!columns.open_from_page(&links, "Links.html", true));
+        assert!(!columns.open_from_page(&links, "Links.html", PageIn::Widget));
         columns.open_home();
         for named in [
             "/../..",
@@ -3690,10 +3729,13 @@ mod tests {
             "gone.md",
             "/",
         ] {
-            assert!(!columns.open_from_page(&links, named, true), "{named}");
+            assert!(
+                !columns.open_from_page(&links, named, PageIn::Widget),
+                "{named}"
+            );
         }
         columns.edit_widgets(true);
-        assert!(!columns.open_from_page(&links, "/AGENTS.md", true));
+        assert!(!columns.open_from_page(&links, "/AGENTS.md", PageIn::Widget));
         columns.edit_widgets(false);
         assert!(columns.at_home());
         #[cfg(target_os = "macos")]
@@ -3701,14 +3743,14 @@ mod tests {
             let letter = root.path().join("Letter.rtfd");
             fs::create_dir(&letter).expect("package");
             fs::write(letter.join("TXT.rtf"), b"{\\rtf1 A}").expect("its text");
-            assert!(columns.open_from_page(&links, "/Letter.rtfd", true));
+            assert!(columns.open_from_page(&links, "/Letter.rtfd", PageIn::Widget));
             columns.close_tab(columns.active_tab().expect("its tab"));
             columns.open_home();
         }
         // From its folder, and from a tab that shows the page.
-        assert!(!columns.open_from_page(&links, "../AGENTS.md", false));
-        assert!(columns.open_from_page(&links, "Links.html", true));
-        assert!(columns.open_from_page(&links, "../AGENTS.md", false));
+        assert!(!columns.open_from_page(&links, "../AGENTS.md", PageIn::Tab));
+        assert!(columns.open_from_page(&links, "Links.html", PageIn::Widget));
+        assert!(columns.open_from_page(&links, "../AGENTS.md", PageIn::Tab));
         assert_eq!(opened_title(&columns), Some("AGENTS"));
     }
 

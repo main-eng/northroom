@@ -145,6 +145,11 @@ const TURNS_AT: f64 = 0.4;
 const TURNS_FROM: f64 = 300.0;
 /// How much of a swipe past the first or last page is followed.
 const PAST_END: f64 = 0.25;
+/// How long after its last event a swipe that does not say it ended has: Linux, and a wheel
+/// anywhere, say only how far they went.
+const QUIET: Duration = Duration::from_millis(120);
+/// How far one line of a wheel goes, in points.
+const WHEEL_LINE: f64 = 20.0;
 /// The longest between two events of one momentum, in seconds.
 const MOMENTUM_GAP: f64 = 0.25;
 
@@ -234,6 +239,8 @@ pub struct Widgets {
     /// Which page Home stands at: between two of them while it is turned.
     stands: f64,
     swipe: Swipe,
+    /// The wait for the end of a swipe that does not say when that is (`QUIET`).
+    quiet: Option<Task<()>>,
     /// The page to a side that comes when the held widget stays at that side, and the wait.
     beside: Option<(u16, Task<()>)>,
     /// Home is over a skin's picture, where the dots need a ground of their own.
@@ -360,6 +367,7 @@ impl Widgets {
         }
         self.visible = false;
         self.swipe = Swipe::None;
+        self.quiet = None;
         self.stands = f64::from(self.page);
         self.cancel();
         // Away from Home the widgets are at rest again.
@@ -451,14 +459,10 @@ impl Widgets {
     }
 
     /// Has `page` of `pages` in sight at once when it is another: pages closed up, or it is a new
-    /// pin's, and Home does not slide past the rest. The keys leave a widget that goes: an agent
-    /// may have pinned one while the person typed.
-    fn stand_at(&mut self, page: u16, pages: u16, window: &mut Window, cx: &mut Context<Self>) {
+    /// pin's, and Home does not slide past the rest.
+    fn stand_at(&mut self, page: u16, pages: u16) {
         self.pages = pages;
         if self.page != page {
-            if self.has_keys(window, cx) {
-                window.blur(cx);
-            }
             self.page = page;
             self.stands = f64::from(page);
         }
@@ -489,22 +493,48 @@ impl Widgets {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let ScrollDelta::Pixels(moved) = event.delta else {
-            return false;
+        let moved = match event.delta {
+            ScrollDelta::Pixels(moved) => xy(moved),
+            ScrollDelta::Lines(lines) => (
+                f64::from(lines.x) * WHEEL_LINE,
+                f64::from(lines.y) * WHEEL_LINE,
+            ),
         };
         match event.touch_phase {
-            TouchPhase::Started => self.swipe = Swipe::Begun,
+            TouchPhase::Started => {
+                self.quiet = None;
+                self.swipe = Swipe::Begun;
+            }
             TouchPhase::Moved if self.takes_momentum() => return true,
-            TouchPhase::Moved => {}
+            TouchPhase::Moved => self.wait_for_quiet(window, cx),
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 self.lifted_from_swipe(window, cx);
                 // The widget under them hears it too: it may have heard them begin.
                 return false;
             }
         }
-        let moved = xy(moved);
         self.choose_way(moved);
         self.follow(moved.0, cx)
+    }
+
+    /// Begins a swipe that did not say it began, and waits for no more of it to come.
+    fn wait_for_quiet(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if matches!(self.swipe, Swipe::None) {
+            self.swipe = Swipe::Begun;
+        } else if self.quiet.is_none() {
+            return;
+        }
+        self.quiet = Some(cx.spawn_in(window, async move |widgets, cx| {
+            cx.background_executor().timer(QUIET).await;
+            let _ = widgets.update_in(cx, |widgets, window, cx| {
+                widgets.quiet = None;
+                // No momentum follows: what comes next is another swipe.
+                if let Swipe::Turns { speed, .. } = std::mem::take(&mut widgets.swipe) {
+                    let page = turns_to(widgets.page, widgets.stands, speed);
+                    widgets.turn(page, window, cx);
+                }
+            });
+        }));
     }
 
     /// Whether what comes now is the momentum of the swipe that turned a page.
@@ -1006,6 +1036,21 @@ impl Widgets {
     }
 }
 
+impl Widgets {
+    /// Editing the widgets begins or ends: its keys are Home's while it lasts.
+    fn take_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.edited {
+            let keys = self.keys.get_or_insert_with(|| cx.focus_handle()).clone();
+            window.focus(&keys, cx);
+            return;
+        }
+        self.cancel();
+        if self.waits_for_escape(window) {
+            window.blur(cx);
+        }
+    }
+}
+
 impl EventEmitter<Ask> for Widgets {}
 
 impl Screen for Widgets {
@@ -1018,18 +1063,11 @@ impl Screen for Widgets {
             pages,
         } = pinned_widgets();
         self.grid.space = space;
-        self.stand_at(page, count, window, cx);
+        let had_keys = self.has_keys(window, cx);
+        self.stand_at(page, count);
         if self.edited != edited {
             self.edited = edited;
-            if edited {
-                let keys = self.keys.get_or_insert_with(|| cx.focus_handle()).clone();
-                window.focus(&keys, cx);
-            } else {
-                self.cancel();
-                if self.waits_for_escape(window) {
-                    window.blur(cx);
-                }
-            }
+            self.take_keys(window, cx);
         }
         if !show {
             self.pins.retain(|pin| {
@@ -1046,6 +1084,11 @@ impl Screen for Widgets {
             .into_iter()
             .map(|page| self.screen(page, window, cx))
             .collect();
+        // The keys leave a widget that went out of sight: an agent may have pinned another while
+        // the person typed. One still in sight keeps them, though its page has a new number.
+        if had_keys && !self.has_keys(window, cx) {
+            window.blur(cx);
+        }
         cx.notify();
     }
 

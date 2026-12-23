@@ -150,10 +150,11 @@ pub fn cell_text(path: &Path, table: &Table, at: CellAt) -> Result<String, Why> 
         Held::Delimited => (sheet == 0).then_some(shown),
         Held::Workbook => {
             let bytes = read().ok_or(Why::Value)?;
-            if workbook_edit::holds_formula(&bytes, sheet, row, column) {
-                return Err(Why::FormulaCell);
-            }
-            workbook_edit::cell_text(&bytes, sheet, row, column, &shown)
+            let said = workbook_edit::cell_text(&bytes, sheet, row, column, &shown);
+            return said.map_err(|refused| match refused {
+                workbook_edit::Refused::Formula => Why::FormulaCell,
+                workbook_edit::Refused::Value | workbook_edit::Refused::Long => Why::Value,
+            });
         }
         Held::OpenSheet => read().and_then(|bytes| {
             let place = open_sheet_place(&bytes, at)?;

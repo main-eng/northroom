@@ -1866,3 +1866,32 @@ fn missed_steers_are_delivered_in_the_order_spoken() {
         assert_eq!(second["params"]["prompt"][0]["text"], "Second");
     }
 }
+
+/// A pipe named as a picture is no picture: it stays a link and is never opened, so the
+/// conversation still opens. (crates/northroom-bridge/src/client/tests.rs)
+#[cfg(unix)]
+#[test]
+fn a_pipe_named_as_a_picture_said_first_stays_a_link() {
+    let folder = tempfile::tempdir().expect("folder");
+    let pipe = folder.path().join("shot.png");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.expect("mkfifo").success());
+    let files = [pipe.to_string_lossy().into_owned()];
+    let (told, hears) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut client, first) = Client::begin("/work", None, StartsWith::default());
+        client.say(attach::blocks("", &files, client.takes_pictures()));
+        let can = json!({ "agentCapabilities": { "promptCapabilities": { "image": true } } });
+        let new = client.heard(&answer(sent(&first), can));
+        let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+        let kind = outs.iter().find_map(|out| match out {
+            Out::Deliver(prompt) => Some(prompt["params"]["prompt"][0]["type"].clone()),
+            _ => None,
+        });
+        let _ = told.send(kind);
+    });
+    let kind = hears
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the agent's first answer was never handled: the pipe is being read");
+    assert_eq!(kind.expect("a prompt"), "resource_link");
+}

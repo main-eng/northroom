@@ -29,6 +29,7 @@ use kit::core::c;
 #[cfg(target_os = "macos")]
 use kit::hosted_input::Forward;
 use kit::nr::*;
+use northroom_core::columns::PageIn;
 use std::cell::Cell;
 #[cfg(target_os = "macos")]
 use std::cell::RefCell;
@@ -151,7 +152,10 @@ impl Html {
             let _ = woken.update(&mut async_cx.clone(), |html, cx| html.loaded(failure, cx));
         });
         let (woken, async_cx) = (cx.weak_entity(), cx.to_async());
-        let widget = matches!(showing, Showing::Widget { .. });
+        let shown = match showing {
+            Showing::Tab { .. } => PageIn::Tab,
+            Showing::Widget { .. } => PageIn::Widget,
+        };
         let focus = cx.focus_handle();
         let acted = Rc::<Cell<Option<Instant>>>::default();
         let (did, holds, shown_in) = (acted.clone(), focus.clone(), window.window_handle());
@@ -161,7 +165,7 @@ impl Html {
             }
             let typed = shown_in
                 .update(&mut async_cx.clone(), |_, window, _| {
-                    holds.is_focused(window) && typed_lately()
+                    window.is_window_active() && holds.is_focused(window) && typed_lately()
                 })
                 .unwrap_or_default();
             let pressed = did.take().is_some_and(|at| at.elapsed() < ACTS_WITHIN);
@@ -170,7 +174,7 @@ impl Html {
             }
             let message = c(message);
             // SAFETY: NUL-terminated strings.
-            if unsafe { nr_html_page_said(named.as_ptr(), message.as_ptr(), widget) } {
+            if unsafe { nr_html_page_said(named.as_ptr(), message.as_ptr(), shown) } {
                 let _ = woken.update(&mut async_cx.clone(), |_, cx| cx.emit(Ask::Changed));
             }
         });

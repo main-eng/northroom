@@ -32,6 +32,10 @@ STEPS = [
     "swipe:760:300:0:-600", "wait", "shot:back",
     # Past the first page there is none.
     "swipe:760:300:0:-600", "wait", "shot:end",
+    # So does what says no beginning and end, as every swipe on Linux.
+    "wheel:760:300:0:40", "wait", "wait", "shot:wheeled",
+    "wheel:760:300:40:0", "wait", "wait", "shot:rolled",
+    "wheel:760:300:0:-40", "wait", "wait", "shot:unwheeled",
     f"click:768:{LINE}", "wait", "shot:dotted",
     f"click:752:{LINE}", "wait",
     # Green is picked up and held at Home's right side until the next page comes.
@@ -90,6 +94,9 @@ def main():
     shows("down", "blue", "blue")
     shows("back", "red", "green")
     shows("end", "red", "green")
+    shows("wheeled", "blue", "blue")
+    shows("rolled", "blue", "blue")
+    shows("unwheeled", "red", "green")
     shows("dotted", "blue", "blue")
     shows("carried", "blue", "green")
     shows("moved", "blue", "green")

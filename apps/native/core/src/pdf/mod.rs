@@ -605,7 +605,7 @@ pub fn extract_picture(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A PDF of `objects` (numbered from 1, the first the catalog) with a correct cross-reference
@@ -640,7 +640,7 @@ mod tests {
     }
 
     /// Two pages: a red square and a line of text, then a page turned a quarter.
-    fn sample() -> Vec<u8> {
+    pub(crate) fn sample() -> Vec<u8> {
         pdf_of(&[
             "<< /Type /Catalog /Pages 2 0 R >>".into(),
             "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 200 100] \

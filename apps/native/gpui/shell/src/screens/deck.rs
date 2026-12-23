@@ -17,7 +17,7 @@ use gpui::{
     App, AppContext, Bounds, ContentMask, Context, Corners, Entity, EventEmitter, FocusHandle,
     Focusable, Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels, Point,
-    Render, Rgba, ScrollEvent, Styled, Subscription, Window, canvas, point, px,
+    Render, Rgba, ScrollEvent, Styled, Subscription, Task, Window, canvas, point, px,
 };
 use kit::controls::input::{
     Changed, Command as FieldKey, Committed, Field, Ground, Keys, Placeholder, Redo, Undo,
@@ -34,11 +34,12 @@ use kit::theme::{Face, Token, color};
 use northroom_core::board::card::Font;
 use northroom_core::deck::ffi::{
     Typing, deck_make_again, deck_marks, deck_page, deck_picture, deck_take_back, deck_text,
-    field_at, field_frame, field_set, field_text, opened_deck, refused_note, run_at, run_set,
-    typing_caret, typing_chosen, typing_line_from, typing_marks, typing_offset_at,
+    field_at, field_frame, field_set, field_text, keep_text, opened_deck, refused_note, run_at,
+    run_set, text_unread, typing_caret, typing_chosen, typing_line_from, typing_marks,
+    typing_offset_at,
 };
 use northroom_core::deck::layout::{Mark, Page, Words};
-use northroom_core::deck::text::{glyph_at, lines_of, text_between};
+use northroom_core::deck::text::{Glyph, glyph_at, lines_of, text_between};
 use northroom_core::deck::{Colour, Command, Deck as Read, Form, Origin, Stroke};
 use northroom_core::geometry::Rect;
 use northroom_core::pdf::forms::Value;
@@ -125,6 +126,9 @@ pub struct Deck {
     /// when the press didn't drag.
     pressed_at: Option<Point<Pixels>>,
     finder: Option<Finder>,
+    /// What is copied or found once the text of a long PDF was read.
+    copying: Option<Task<()>>,
+    searching: Option<Task<()>>,
     fill: Option<Fill>,
     /// Where a press in the run being typed was, while a drag from it selects there.
     typed_from: Option<Point<Pixels>>,
@@ -341,6 +345,31 @@ fn paint_words(window: &mut Window, cx: &mut App, words: &Words, origin: Point<P
     );
 }
 
+/// The text `chosen` on each slide, whose glyphs `text` gives, a line between two slides'.
+fn copied(chosen: &[(usize, Range<usize>)], text: impl Fn(usize) -> Vec<Glyph>) -> String {
+    let texts = chosen.iter().filter_map(|(slide, chosen)| {
+        let glyphs = text(*slide);
+        let last = chosen.end.min(glyphs.len()).checked_sub(1)?;
+        (chosen.start <= last).then(|| text_between(&glyphs, chosen.start, last))
+    });
+    texts.collect::<Vec<_>>().join("\n")
+}
+
+fn keep_copied(text: &str, cx: &mut App) {
+    if !text.is_empty() {
+        kit::platform::write_clipboard(text, cx);
+    }
+}
+
+impl Drop for Deck {
+    /// What was asked to be copied is, though the person went on to another tab.
+    fn drop(&mut self) {
+        if let Some(copying) = self.copying.take() {
+            copying.detach();
+        }
+    }
+}
+
 impl Deck {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut deck = Self {
@@ -355,6 +384,8 @@ impl Deck {
             edge: DragEdge::default(),
             pressed_at: None,
             finder: None,
+            copying: None,
+            searching: None,
             fill: None,
             typed_from: None,
         };
@@ -845,23 +876,45 @@ impl Deck {
         Some(from..until)
     }
 
-    /// The selected text, as it reads, a line between two slides' text.
-    fn selected_text(&self) -> Option<String> {
-        let (anchor, reached) = self.selection?;
-        let page = self.page.as_ref()?;
-        let texts = (anchor.0.min(reached.0)..=anchor.0.max(reached.0)).filter_map(|slide| {
-            let glyphs = deck_text(slide, slide_frame(page, slide, 0.0)?);
-            let chosen = self.chosen_on(slide)?;
-            let last = chosen.end.min(glyphs.len()).checked_sub(1)?;
-            (chosen.start <= last).then(|| text_between(&glyphs, chosen.start, last))
-        });
-        Some(texts.collect::<Vec<_>>().join("\n"))
+    /// The slides the selection reaches over, and what is chosen on each.
+    fn chosen(&self) -> Vec<(usize, Range<usize>)> {
+        let Some((anchor, reached)) = self.selection else {
+            return Vec::new();
+        };
+        (anchor.0.min(reached.0)..=anchor.0.max(reached.0))
+            .filter_map(|slide| Some((slide, self.chosen_on(slide)?)))
+            .collect()
     }
 
+    /// Copies the selected text, as it reads. A long PDF's is read first, off the window's
+    /// thread; what is copied is what was selected then, whatever the window shows by now.
     fn copy(&mut self, _: &kit::controls::input::Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text().filter(|text| !text.is_empty()) {
-            kit::platform::write_clipboard(&text, cx);
-        }
+        self.copying = None;
+        let chosen = self.chosen();
+        let (Some((first, _)), Some((last, _))) = (chosen.first(), chosen.last()) else {
+            return;
+        };
+        let Some(unread) = text_unread(*first..last + 1) else {
+            let Some(page) = self.page.as_ref() else {
+                return;
+            };
+            let text = copied(&chosen, |slide| {
+                slide_frame(page, slide, 0.0).map_or_else(Vec::new, |frame| deck_text(slide, frame))
+            });
+            return keep_copied(&text, cx);
+        };
+        let read = cx.background_executor().spawn(async move {
+            let read = unread.read();
+            let text = copied(&chosen, |slide| read.page(slide).to_vec());
+            (read, text)
+        });
+        self.copying = Some(cx.spawn(async move |_, cx| {
+            let (read, text) = read.await;
+            cx.update(|cx| {
+                keep_text(read);
+                keep_copied(&text, cx);
+            });
+        }));
     }
 
     /// Selects the whole text of the page most in view.
@@ -933,7 +986,33 @@ impl Deck {
         cx.notify();
     }
 
+    /// Finds `query`. A long PDF's text is read first, off the window's thread.
     fn search(&mut self, query: &str, cx: &mut Context<Self>) {
+        // One reading does for all that is typed while it runs.
+        if self.searching.is_some() {
+            return;
+        }
+        let slides = self.page.as_ref().map_or(0, |page| page.slides.len());
+        let unread = text_unread(0..slides).filter(|_| !query.is_empty());
+        let Some(unread) = unread else {
+            return self.found(query, cx);
+        };
+        let read = cx.background_executor().spawn(async move { unread.read() });
+        self.searching = Some(cx.spawn(async move |deck, cx| {
+            let read = read.await;
+            let _ = deck.update(cx, |deck, cx| {
+                keep_text(read);
+                deck.searching = None;
+                let typed = deck.finder.as_ref().map(|finder| finder.field.clone());
+                if let Some(field) = typed {
+                    let query = field.read(cx).editing.content.clone();
+                    deck.found(&query, cx);
+                }
+            });
+        }));
+    }
+
+    fn found(&mut self, query: &str, cx: &mut Context<Self>) {
         let matches = northroom_core::deck::ffi::deck_find(query);
         if let Some(finder) = &mut self.finder {
             finder.matches = matches;

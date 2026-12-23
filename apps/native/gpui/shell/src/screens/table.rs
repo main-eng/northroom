@@ -243,10 +243,13 @@ impl Table {
         let Some((row, column)) = self.chosen else {
             return;
         };
-        let Some(before) = table_cell_text(self.sheet, row, column) else {
-            self.note = northroom_core::sheets::ffi::table_locked_note(self.sheet, row, column);
-            cx.notify();
-            return;
+        let before = match table_typed_over(self.sheet, row, column) {
+            Ok(before) => before,
+            Err(note) => {
+                self.note = note;
+                cx.notify();
+                return;
+            }
         };
         self.choose(row, column, cx);
         let field = cx.new(|cx| {

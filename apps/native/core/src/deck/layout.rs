@@ -531,10 +531,10 @@ pub fn marks(deck: &Deck, slide: usize, frame: Rect, measure: &mut Measure) -> V
     })
 }
 
-/// How many letters of a stretch of words are measured from one place. Each letter's place is
+/// How many letters of a stretch of words are measured from one place, at most. Each letter's place is
 /// the width of the words before it, so a stretch measured whole for each of them would take
 /// time by the square of its length, and a file can hold a word of any length.
-const MEASURED_TOGETHER: usize = 128;
+const MEASURED_TOGETHER: usize = 512;
 
 /// The letters slide `slide` of `deck` shows at `frame`, in the order they are drawn, each with
 /// the room it takes: what a view selects, copies and finds in.
@@ -1067,5 +1067,29 @@ mod tests {
         assert_eq!((words.x, words.top, words.height), (70.0, 40.0, 48.0));
         assert_eq!((words.font.size, words.line_font.size), (40.0, 40.0));
         assert!(marks(&filled, 3, Rect::new(0.0, 0.0, 1.0, 1.0), &mut measure).is_empty());
+    }
+
+    #[test]
+    fn a_long_run_s_letters_stand_where_the_run_is_drawn() {
+        let text = format!("{}AVX", "i".repeat(127));
+        let mut deck = deck_of(
+            body(vec![paragraph(vec![run(&text)])]),
+            Rect::new(0.0, 0.0, 4000.0, 100.0),
+        );
+        deck.width = 4000.0;
+        let frame = Rect::new(0.0, 0.0, deck.width, deck.height);
+        let width = &mut crate::text::typeset::width;
+        let drawn = marks(&deck, 0, frame, width);
+        let [Mark::Fill { .. }, Mark::Words(words)] = drawn.as_slice() else {
+            panic!("one stretch, drawn together: {drawn:?}");
+        };
+        let set = letters(&deck, 0, frame, width);
+        let expected = words.x + width(&text[..129], words.font);
+        let found = set[129].frame.x;
+        assert_eq!(set[129].text, "X");
+        assert!(
+            (found - expected).abs() < 0.01,
+            "X is drawn at {expected} and selected at {found}"
+        );
     }
 }

@@ -460,29 +460,39 @@ pub fn table_refused_note(refused: Refused) -> &'static str {
     )
 }
 
-/// What the table says under the cell at `row`, `column` of sheet `sheet` when it cannot be
-/// typed over for a reason worth saying: a formula works it out, one in its workbook cannot be
-/// read, or the file is too large to change here. `None` for any other cell.
-pub fn table_locked_note(sheet: usize, row: usize, column: usize) -> Option<&'static str> {
-    let formula = |path: &Path| {
-        std::fs::read(path)
-            .is_ok_and(|file| workbook_edit::holds_formula(&file, sheet, row, column))
-    };
-    match held()? {
-        Held::Workbook(path) if formula(&path) => Some(crate::strings::text(
-            crate::ffi::interface_language(),
-            crate::strings::key::TABLE_FORMULA_CELL,
-        )),
+/// What the cell at `row`, `column` of sheet `sheet` is typed over (`table_cell_text`), or what
+/// the table says under one that cannot be, for a reason worth saying: a formula works it out,
+/// one in its workbook cannot be read, or the file is too large to change here.
+pub fn table_typed_over(
+    sheet: usize,
+    row: usize,
+    column: usize,
+) -> Result<String, Option<&'static str>> {
+    match held() {
+        Some(Held::Workbook(path)) => {
+            let shown = shown_text(sheet, row, column).ok_or(None)?;
+            let bytes = std::fs::read(path).map_err(|_| None)?;
+            workbook_edit::cell_text(&bytes, sheet, row, column, &shown).map_err(|refused| {
+                (refused == Refused::Formula).then(|| {
+                    crate::strings::text(
+                        crate::ffi::interface_language(),
+                        crate::strings::key::TABLE_FORMULA_CELL,
+                    )
+                })
+            })
+        }
         // Of the whole file, so it is not read again for the one cell.
-        Held::Seen => Some(table_refused_note(Refused::Formula)),
-        Held::Long(_) => Some(table_refused_note(Refused::Long)),
-        Held::Delimited
-        | Held::Workbook(_)
-        | Held::OpenSheet(_)
-        | Held::Legacy(_)
-        | Held::Archive(_)
-        | Held::Directory(_)
-        | Held::Database(_) => None,
+        Some(Held::Seen) => Err(Some(table_refused_note(Refused::Formula))),
+        Some(Held::Long(_)) => Err(Some(table_refused_note(Refused::Long))),
+        Some(
+            Held::Delimited
+            | Held::OpenSheet(_)
+            | Held::Legacy(_)
+            | Held::Archive(_)
+            | Held::Directory(_)
+            | Held::Database(_),
+        )
+        | None => table_cell_text(sheet, row, column).ok_or(None),
     }
 }
 
@@ -636,7 +646,7 @@ pub fn table_cell_text(sheet: usize, row: usize, column: usize) -> Option<String
         Held::Delimited => Some(shown),
         Held::Workbook(path) => {
             let bytes = std::fs::read(path).ok()?;
-            workbook_edit::cell_text(&bytes, sheet, row, column, &shown)
+            workbook_edit::cell_text(&bytes, sheet, row, column, &shown).ok()
         }
         Held::OpenSheet(path) => {
             let bytes = std::fs::read(path).ok()?;

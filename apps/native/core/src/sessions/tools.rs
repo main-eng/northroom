@@ -43,6 +43,9 @@ const NONE_PINNED: &str = "No widget is pinned.";
 const NOT_SO: &str =
     "They can't be arranged so: each has to be pinned, all of it on the grid, no smaller than the \
     least, and over no other. Nothing was changed. Pinned now: ";
+const INTERRUPTED: &str =
+    "Northroom closed while it did this, so it may be done already. See how things are, and ask \
+    again only if it is not.";
 const NO_ROOM: &str = "It is pinned, but there is no room for it there. Pinned now: ";
 
 /// What the bridge asks, as it writes it (`northroom_bridge::desk`).
@@ -122,6 +125,10 @@ pub struct Seen {
 const PICTURES: &str = "pictures";
 const LEFT: Duration = Duration::from_secs(120);
 
+/// The folder that says which changes were begun (`begins`), each in an empty file left for as
+/// long, which is longer than a request is `FRESH`.
+const BEGUN: &str = "begun";
+
 static LOOKS: Mutex<Vec<Look>> = Mutex::new(Vec::new());
 
 /// The widgets agents asked to see since this was last asked, for the shell to draw.
@@ -189,6 +196,24 @@ fn tidy(folder: &Path, left: Duration) {
     }
 }
 
+/// Whether the change `name` was not begun before, which is written in `folder` before it is
+/// made: the app may close after it and before the bridge heard, and is asked again when it is
+/// opened. One that cannot be written down is made.
+fn begins(folder: &Path, name: &str) -> bool {
+    let made = std::fs::create_dir_all(folder).and_then(|()| {
+        tidy(folder, LEFT);
+        std::fs::File::create_new(folder.join(name))
+    });
+    match made {
+        Ok(_) => true,
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(why) => {
+            eprintln!("an agent's request was not written down: {why}");
+            true
+        }
+    }
+}
+
 fn since_1970() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -211,9 +236,20 @@ pub(crate) fn asked(terminal: Terminal, tools: Vec<String>) {
 }
 
 fn does(by: &Asker, tool: &str) {
-    let Some(Asked { request, does, .. }) = read(tool, since_1970()) else {
+    let Some(Asked { request, at, does }) = read(tool, since_1970()) else {
         return;
     };
+    let begun = crate::paths::get().bridge().join(BEGUN);
+    // One to look at changes nothing, so it can be done again.
+    let once = !matches!(does, Does::SeeWidget { .. });
+    if once
+        && !begins(
+            &begun,
+            &format!("{at}-{request}-{}", by.bridge.unwrap_or(0)),
+        )
+    {
+        return reply(by, request, Err(INTERRUPTED.to_owned()));
+    }
     let done = match does {
         Does::OpenFile { path } => in_drive(|columns| open(columns, &path)),
         Does::PinWidget { path, place } => in_drive(|columns| pin(columns, &path, place)),
@@ -563,6 +599,18 @@ mod tests {
         let now = unpin(&mut columns, &at(2)).expect("taken out");
         assert_eq!(now["widgets"].as_array().map(Vec::len), Some(most - 1));
         assert!(at(2).exists());
+    }
+
+    #[test]
+    fn a_change_is_begun_once_and_forgotten_when_it_is_too_old_to_be_asked_again() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = &kept.path().join(BEGUN);
+        assert!(begins(folder, "9-1-40"));
+        assert!(!begins(folder, "9-1-40"));
+        assert!(begins(folder, "9-2-40"));
+        assert!(LEFT > FRESH);
+        tidy(folder, Duration::ZERO);
+        assert!(begins(folder, "9-1-40"));
     }
 
     #[test]

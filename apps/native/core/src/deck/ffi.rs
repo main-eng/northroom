@@ -54,7 +54,7 @@ struct Read {
 /// once per version.
 static READ: Mutex<Option<Read>> = Mutex::new(None);
 
-fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
+pub(crate) fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
     let version = version_of(path);
     let mut read = READ.relock();
     if let Some(known) = read.as_ref() {
@@ -136,8 +136,8 @@ fn cached<T>(
 static TEXT: Mutex<Option<PageCache<Glyph>>> = Mutex::new(None);
 static LINKS: Mutex<Option<PageCache<crate::pdf::Link>>> = Mutex::new(None);
 
-/// The letters of each slide of the deck last asked, laid out at its own size. It does not keep
-/// that deck, which goes when no tab shows it.
+/// The letters of each slide of the deck last asked, laid out at its own size. The deck
+/// itself is `READ`'s to keep.
 type Letters = (
     std::sync::Weak<Deck>,
     std::collections::HashMap<usize, Arc<Vec<Glyph>>>,
@@ -643,12 +643,11 @@ pub fn find_placeholder() -> &'static str {
 }
 
 /// Where `query` occurs in the open deck's text, page by page: each match's page and its first
-/// and last glyph (`text::find`).
+/// and last glyph (`text::find`). `text_unread` says what is to be read before.
 pub fn deck_find(query: &str) -> Vec<(usize, usize, usize)> {
     let Some(deck) = opened_deck() else {
         return Vec::new();
     };
-    read_all_text(deck.slides.len());
     (0..deck.slides.len())
         .flat_map(|slide| {
             super::text::find(&page_glyphs(slide), query)
@@ -658,41 +657,82 @@ pub fn deck_find(query: &str) -> Vec<(usize, usize, usize)> {
         .collect()
 }
 
-/// Reads every page's text the cache lacks in one reading of the open PDF, so finding across
-/// it reads the file once rather than once a page.
-fn read_all_text(count: usize) {
-    let Some((path, Kind::Pdf)) = opened_path() else {
-        return;
-    };
-    let complete = TEXT.relock().as_ref().is_some_and(|known| {
-        known.path == path
-            && known.version == version_of(&path)
-            && (0..count).all(|page| known.pages.contains_key(&page))
-    });
-    if complete {
-        return;
-    }
-    let password = crate::pdf::passwords::of(&path);
-    let Some(pages) = super::read_bytes(&path)
-        .ok()
-        .and_then(|bytes| crate::pdf::document_text(bytes, password.as_deref()).ok())
-    else {
-        return;
-    };
-    *TEXT.relock() = Some(PageCache {
-        path: path.clone(),
-        version: version_of(&path),
-        pages: pages
-            .into_iter()
-            .map(|page| Arc::new(as_glyphs(page)))
-            .enumerate()
-            .collect(),
-    });
+/// The open PDF, of whose pages the text of some is not known yet. Reading it takes seconds in
+/// a long one, so it is done off the window's thread, once for all of its pages.
+pub struct Unread {
+    path: PathBuf,
+    version: Version,
+    count: usize,
 }
 
-/// Forgets the file last read, so the next ask reads it again, as after a password is typed.
+/// The text of every page of a PDF, for `keep_text`.
+pub struct ReadText(PageCache<Glyph>);
+
+/// What is to be read before the text of `pages` of the open deck is asked for; `None` when that
+/// is known, or is not a PDF's, whose deck holds it.
+pub fn text_unread(mut pages: std::ops::Range<usize>) -> Option<Unread> {
+    let deck = opened_deck()?;
+    let (path, Kind::Pdf) = opened_path()? else {
+        return None;
+    };
+    let version = version_of(&path);
+    let known = TEXT.relock().as_ref().is_some_and(|known| {
+        known.path == path
+            && known.version == version
+            && pages.all(|page| known.pages.contains_key(&page))
+    });
+    (!known).then_some(Unread {
+        path,
+        version,
+        count: deck.slides.len(),
+    })
+}
+
+impl Unread {
+    /// Reads the text of every page: none of one that cannot be read.
+    pub fn read(self) -> ReadText {
+        let password = crate::pdf::passwords::of(&self.path);
+        let mut read = super::read_bytes(&self.path)
+            .ok()
+            .and_then(|bytes| crate::pdf::document_text(bytes, password.as_deref()).ok())
+            .unwrap_or_default();
+        read.resize_with(self.count, Vec::new);
+        let pages = read.into_iter().map(|page| Arc::new(as_glyphs(page)));
+        ReadText(PageCache {
+            pages: pages.enumerate().collect(),
+            path: self.path,
+            version: self.version,
+        })
+    }
+}
+
+impl ReadText {
+    /// The glyphs of page `page`, in its own points.
+    pub fn page(&self, page: usize) -> &[Glyph] {
+        self.0.pages.get(&page).map_or(&[], |glyphs| glyphs)
+    }
+}
+
+/// Keeps `text` for the view that asked for it, unless another file is open by now.
+pub fn keep_text(text: ReadText) {
+    if opened_path().is_some_and(|(path, _)| path == text.0.path) {
+        *TEXT.relock() = Some(text.0);
+    }
+}
+
+/// Forgets the file last read and all that was read of it, so the next ask reads it again, as
+/// after a password is typed, and one no tab shows takes no memory.
 pub fn forget_read() {
     *READ.relock() = None;
+    *LETTERS.relock() = None;
+    *TEXT.relock() = None;
+    *LINKS.relock() = None;
+    *FIELDS.relock() = None;
+}
+
+/// The path of the file last read as pages.
+pub fn last_read() -> Option<PathBuf> {
+    READ.relock().as_ref().map(|read| read.path.clone())
 }
 
 /// The open file as a deck; `None` when it is not a presentation or cannot be read, and it
@@ -882,6 +922,29 @@ pub fn deck_picture(index: usize) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pdfs_text_read_at_once_is_what_each_page_says() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("two.pdf");
+        let bytes = crate::pdf::tests::sample();
+        std::fs::write(&path, &bytes).expect("the file");
+        let version = version_of(&path);
+        // A page the file turned out not to have says nothing, and is not read again.
+        let count = 9;
+        let read = Unread {
+            path,
+            version,
+            count,
+        }
+        .read();
+        assert_eq!(read.0.pages.len(), count);
+        assert!(!read.page(0).is_empty());
+        for page in 0..count {
+            let alone = crate::pdf::page_text(bytes.clone(), None, page).unwrap_or_default();
+            assert_eq!(read.page(page), as_glyphs(alone));
+        }
+    }
 
     #[test]
     fn a_picture_is_written_once_and_another_decks_pictures_are_removed() {

@@ -610,18 +610,6 @@ fn placed_cell<'a, 'x>(
         .and_then(|held| held.cells.iter().find(|cell| cell.column == column))
 }
 
-/// Whether the cell at `row`, `column` of shown sheet `sheet` of the workbook `bytes` holds a
-/// formula, which works out what it says.
-pub fn holds_formula(bytes: &[u8], sheet: usize, row: usize, column: usize) -> bool {
-    let formula = || {
-        let parts = parts(bytes)?;
-        let xml = part_text(&parts.archive, parts.shown.get(sheet)?)?;
-        let placed = sheet_at(&xml)?;
-        placed_cell(&placed, row, column)?.formula
-    };
-    formula().is_some()
-}
-
 /// What the cell at `row`, `column` of shown sheet `sheet` is typed over: its number as the
 /// file holds it, or for any other cell `shown`, the text the view shows. `None` when the cell
 /// takes no change: its sheet has a table or protection, it holds a formula, or it is shown as
@@ -632,28 +620,39 @@ pub fn cell_text(
     row: usize,
     column: usize,
     shown: &str,
-) -> Option<String> {
-    let parts = parts(bytes)?;
-    let xml = part_text(&parts.archive, parts.shown.get(sheet)?)?;
-    let placed = sheet_at(&xml).filter(|placed| !placed.locked)?;
+) -> Result<String, Refused> {
+    let parts = parts(bytes).ok_or(Refused::Value)?;
+    let xml = parts.shown.get(sheet);
+    let xml = xml.and_then(|part| part_text(&parts.archive, part));
+    let xml = xml.ok_or(Refused::Value)?;
+    let placed = sheet_at(&xml).ok_or(Refused::Value)?;
     let cell = placed_cell(&placed, row, column);
     if cell.is_some_and(|cell| cell.formula.is_some()) {
-        return None;
+        return Err(Refused::Formula);
+    }
+    if placed.locked {
+        return Err(Refused::Value);
     }
     let number = cell
         .filter(|cell| matches!(cell.kind, None | Some("n")))
         .and_then(|cell| Some((cell.value.filter(|value| !value.is_empty())?, cell.style)));
     let Some((number, style)) = number else {
-        return Some(shown.to_owned());
+        return Ok(shown.to_owned());
     };
     let formats = match &parts.styles {
-        Some(path) => read_cell_formats(read_part(&parts.archive, path).ok()?.as_ref()),
+        Some(path) => {
+            let styles = read_part(&parts.archive, path).map_err(|_| Refused::Value)?;
+            read_cell_formats(styles.as_ref())
+        }
         None => Vec::new(),
     };
     let dated = style
         .and_then(|style| formats.get(style.parse::<usize>().ok()?))
         .is_some_and(|format| is_date_code(&format.code));
-    (!dated).then(|| number.to_owned())
+    match dated {
+        true => Err(Refused::Value),
+        false => Ok(number.to_owned()),
+    }
 }
 
 /// A change to a workbook: the replacement in the XML of each worksheet part it touches, the
@@ -850,7 +849,7 @@ pub fn set_cell(
 ) -> Result<Change, Refused> {
     let before = parse(bytes).ok().ok_or(Refused::Value)?;
     let shown = cell_of(&before, sheet, row, column).map_or("", |cell| cell.text.as_str());
-    cell_text(bytes, sheet, row, column, shown).ok_or(Refused::Value)?;
+    cell_text(bytes, sheet, row, column, shown).map_err(|_| Refused::Value)?;
     let parts = parts(bytes).ok_or(Refused::Value)?;
     let part = parts.shown.get(sheet).ok_or(Refused::Value)?;
     let among_all = |part: &str| parts.all.iter().position(|(_, path)| path == part);

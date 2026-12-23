@@ -198,21 +198,46 @@ struct Shape {
     order: String,
 }
 
-/// The `ORDER BY` of table `name` by its primary key; empty when it has none.
+/// The `ORDER BY` of table `name` by its primary key, each column in the order and by the
+/// collation the key has it in, so that the rows come as they are stored and are not sorted;
+/// empty when it has no key.
 fn by_primary_key(connection: &Connection, name: &str) -> Result<String, Failure> {
-    let mut statement =
-        connection.prepare("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk")?;
-    statement.bind(&[Value::Text(name.to_owned())])?;
-    let mut columns = Vec::new();
+    // As statements, and not the functions of the same names, which a table can hide.
+    let listed = said_by(connection, &format!("PRAGMA index_list({})", quoted(name)))?;
+    let index = listed.iter().find_map(|index| match index.as_slice() {
+        [_, Value::Text(index), _, Value::Text(origin), ..] if origin == "pk" => Some(index),
+        _ => None,
+    });
+    let Some(index) = index else {
+        return Ok(String::new());
+    };
+    let parts = said_by(
+        connection,
+        &format!("PRAGMA index_xinfo({})", quoted(index)),
+    )?;
+    let columns: Vec<String> = parts
+        .iter()
+        .filter_map(|part| match part.as_slice() {
+            [_, _, Value::Text(column), Value::Integer(down), Value::Text(collation), Value::Integer(1)] =>
+            {
+                let way = if *down == 0 { "ASC" } else { "DESC" };
+                let (column, collation) = (quoted(column), quoted(collation));
+                Some(format!("{column} COLLATE {collation} {way}"))
+            }
+            _ => None,
+        })
+        .collect();
+    Ok(format!("ORDER BY {}", columns.join(", ")))
+}
+
+/// Every row `pragma` answers with.
+fn said_by(connection: &Connection, pragma: &str) -> Result<Vec<Vec<Value>>, Failure> {
+    let mut statement = connection.prepare(pragma)?;
+    let mut rows = Vec::new();
     while statement.step()? {
-        if let Some(Value::Text(column)) = statement.row().into_iter().next() {
-            columns.push(quoted(&column));
-        }
+        rows.push(statement.row());
     }
-    Ok(match columns.is_empty() {
-        true => String::new(),
-        false => format!("ORDER BY {}", columns.join(", ")),
-    })
+    Ok(rows)
 }
 
 impl Shape {
@@ -563,6 +588,16 @@ fn with_reading<T>(path: &Path, action: impl FnOnce(&mut Reading) -> T) -> T {
         *reading = Some(Reading::of(path));
     }
     action(reading.as_mut().expect("a reading was just made"))
+}
+
+/// Runs `action` on the reading held of `path`, whatever changed in the file since: it is what
+/// the view shows. Reads it only when none is held.
+fn with_shown<T>(path: &Path, action: impl FnOnce(&mut Reading) -> T) -> T {
+    let mut reading = READING.relock();
+    match reading.as_mut().filter(|held| held.path == path) {
+        Some(held) => action(held),
+        None => action(reading.insert(Reading::of(path))),
+    }
 }
 
 /// The view's table for `path` (`Table::Database` with empty sheets), or `Table::Unreadable`.
@@ -1315,5 +1350,61 @@ mod tests {
             Access::Writes
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_table_named_as_a_pragma_function_hides_no_other_table() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = made(
+            folder.path(),
+            "made.db",
+            &[
+                "CREATE TABLE pragma_table_info(a)",
+                "CREATE TABLE records(id TEXT PRIMARY KEY) WITHOUT ROWID",
+                "INSERT INTO records VALUES ('one')",
+            ],
+        );
+        let names: Vec<String> = sheets(table(&file)).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["pragma_table_info", "records"]);
+    }
+
+    #[test]
+    fn a_window_of_rows_is_read_in_stored_order_without_a_sort() {
+        let mut sorted = Vec::new();
+        for key in ["n COLLATE NOCASE", "n DESC, v"] {
+            let folder = tempfile::tempdir().expect("folder");
+            let create = format!("CREATE TABLE a(n TEXT, v, PRIMARY KEY({key})) WITHOUT ROWID");
+            let file = made(
+                folder.path(),
+                "made.db",
+                &[
+                    &create,
+                    "INSERT INTO a VALUES ('a', 1), ('B', 2), ('c', 3), ('D', 4)",
+                ],
+            );
+            let connection = Connection::open(&file, Access::Reads, PATIENT).expect("open");
+            let (
+                Shape {
+                    table,
+                    columns,
+                    order,
+                    ..
+                },
+                _,
+            ) = Shape::of(&connection, "a").expect("a shape");
+            let mut plan = connection
+                .prepare(&format!(
+                    "EXPLAIN QUERY PLAN SELECT {columns} FROM {table} {order} LIMIT 200 OFFSET 5"
+                ))
+                .expect("a plan");
+            let mut steps = Vec::new();
+            while plan.step().expect("a step") {
+                steps.push(format!("{:?}", plan.row()));
+            }
+            if steps.concat().contains("TEMP B-TREE") {
+                sorted.push(format!("{key}: {order}: {steps:?}"));
+            }
+        }
+        assert_eq!(sorted, Vec::<String>::new());
     }
 }
