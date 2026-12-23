@@ -4,12 +4,13 @@
 use super::Settings;
 use crate::settings::page::{SkinPicture, SkinTile};
 use crate::skin::library::{self, Entry};
-use crate::skin::{share, Skin};
+use crate::skin::share::{self, Arrived};
+use crate::skin::Skin;
 use crate::strings::{self, key};
 use crate::theme::Mode;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests;
@@ -18,8 +19,16 @@ mod tests;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Coming {
     pub id: String,
-    /// Whether to keep it, or only try it on (`Settings::try_skin`).
-    keep: bool,
+    picked: Picked,
+}
+
+/// What the person picked a theme for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Picked {
+    /// To keep it (`Settings::keep_skin`).
+    ToKeep,
+    /// Only to try it on (`Settings::try_skin`).
+    ToTry,
 }
 
 /// The collections the library may put a theme in by the app's own names for them. One it has
@@ -106,22 +115,30 @@ impl Settings {
 
     /// Whether the theme `id` is the library's and not here, so that it is on its way from now
     /// on and put on when it is here (`theme_came`), unless the person picks another first.
-    pub(super) fn comes_from_the_library(&mut self, id: &str, keep: bool) -> bool {
+    pub(super) fn comes_from_the_library(&mut self, id: &str, picked: Picked) -> bool {
         let here = crate::skin::is_named_by_the_app(id) || self.folder_skin_of(id).is_some();
         if here || !library::get(id) {
             return false;
         }
         self.coming = Some(Coming {
             id: id.to_owned(),
-            keep,
+            picked,
         });
         true
     }
 
-    /// The theme `id` of the library's is in `file`: one the person picked is put on, and a new
-    /// version of one they have takes the place of the last. One they passed by is not kept.
-    /// Whether anything of the appearance changed.
-    pub fn theme_came(&mut self, id: &str, version: u64, file: &Path) -> std::io::Result<bool> {
+    /// The skins folder, when the theme `id` of the library's, which has come, is to go into it:
+    /// the person has it, or waits for it. One they passed by is not kept.
+    pub fn wants(&self, id: &str) -> Option<PathBuf> {
+        let skins = self.skins_folder()?;
+        let waits = self.coming.as_ref().is_some_and(|coming| coming.id == id);
+        (waits || share::here(&skins, id).is_some()).then_some(skins)
+    }
+
+    /// The theme `id` of the library's has come and is unpacked: one the person picked is put on,
+    /// and a new version of one they have takes the place of the last. Whether anything of the
+    /// appearance changed.
+    pub fn theme_came(&mut self, id: &str, theme: Arrived) -> std::io::Result<bool> {
         let Some(skins) = self.skins_folder() else {
             return Ok(false);
         };
@@ -130,15 +147,15 @@ impl Settings {
         if had.is_none() && coming.is_none() {
             return Ok(false);
         }
-        let now = share::bring(&skins, file, id, version)?;
+        let now = theme.install()?;
         if let Some(had) = &had {
             for used in self.used.iter_mut().filter(|used| *used == had) {
                 used.clone_from(&now);
             }
         }
         Ok(match coming {
-            Some(Coming { keep: true, .. }) => self.keep_skin(&now),
-            Some(Coming { keep: false, .. }) => self.try_skin(&now),
+            Some(coming) if coming.picked == Picked::ToKeep => self.keep_skin(&now),
+            Some(_) => self.try_skin(&now),
             None if had.as_ref() == Some(&self.skin) => {
                 // Not a choice of the person's, so what they were trying on or waiting for stays.
                 self.skin = now;

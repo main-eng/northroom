@@ -2,12 +2,22 @@ use super::*;
 use crate::settings::appearance::changes::ByTheme;
 use crate::settings::appearance::{well_formed, PICTURE_ACTION};
 use crate::skin::{FILE, FOLDER};
+use crate::theme::Mode;
 
 /// A person's settings with a folder of their own for themes.
 fn person() -> (tempfile::TempDir, Settings) {
     let home = tempfile::tempdir().expect("folder");
     let settings = Settings::open(&home.path().join("settings.json"));
     (home, settings)
+}
+
+impl Settings {
+    /// Takes in the theme at `path` and puts it on, as `app_ffi::open_skin` does.
+    fn receive(&mut self, path: &Path) -> Result<bool> {
+        let expected = self.picks;
+        let arrived = self.unpack(path)?;
+        self.take_in(arrived, expected)
+    }
 }
 
 fn sent(settings: &Settings, home: &tempfile::TempDir, id: &str) -> PathBuf {
@@ -175,4 +185,105 @@ fn a_theme_that_is_gone_or_no_theme_changes_nothing() {
 fn a_remix_changed_again_keeps_its_name() {
     assert_eq!(remixed("Ronin", "en"), "Ronin Remix");
     assert_eq!(remixed("Ronin Remix", "en"), "Ronin Remix");
+}
+
+#[test]
+fn a_theme_arrives_with_the_button_its_sender_sees() {
+    let ((home, mut mine), (_friend, mut theirs)) = (person(), person());
+    // Its button is its accent's colour, which it does not say.
+    make(
+        &home,
+        "Work.nrskin",
+        r##"{ "name": "Work", "dark": { "accent": "#CC0000", "foreground": "#F0F0F0" } }"##,
+    );
+    assert!(mine.choose_skin("Work.nrskin"));
+    assert!(mine.act("appearance.dark.accent-color", "#0000CC"));
+    assert_eq!(mine.dark.cta_color, "#CC0000");
+    assert!(theirs.receive(&sent(&mine, &home, "")).expect("received"));
+    assert_eq!(looks(&theirs), looks(&mine));
+}
+
+#[test]
+fn an_illustrated_theme_s_colours_can_be_one_of_two_that_go_together() {
+    let ((home, mut mine), (_friend, mut theirs)) = (person(), person());
+    // As files from 1.15 may have it.
+    mine.skin.clear();
+    mine.pair = Some(super::super::Pair {
+        light: "ronin".to_owned(),
+        dark: "nord".to_owned(),
+    });
+    mine.wear();
+    assert!(theirs.receive(&sent(&mine, &home, "")).expect("received"));
+    assert_eq!(theirs.folder_skin().expect("on").name, "Ronin + Nord");
+    assert_eq!(looks(&theirs), looks(&mine));
+}
+
+#[test]
+fn a_style_is_the_person_s_change_and_goes_with_the_theme() {
+    use crate::settings::appearance::{RESET_ACTION, STYLE_ACTION};
+    let ((home, mut mine), (friend, mut theirs), (_other, mut third)) =
+        (person(), person(), person());
+    make(&home, "Work.nrskin", r#"{ "name": "Work" }"#);
+    assert!(mine.choose_skin("Work.nrskin"));
+    let first = sent(&mine, &home, "");
+    let style = |settings: &Settings| {
+        let worn = settings.folder_skin().expect("on");
+        worn.style.map(|style| style.name)
+    };
+    for settings in [&mut theirs, &mut third] {
+        assert!(settings.receive(&first).expect("received"));
+    }
+    assert!(theirs.act(STYLE_ACTION, "kingdom"));
+    assert_eq!(
+        (style(&theirs).as_deref(), theirs.changed()),
+        (Some("Kingdom"), 1)
+    );
+    // The same file again, and a newer one, leave it on.
+    assert!(theirs.receive(&first).expect("received"));
+    assert_eq!(style(&theirs).as_deref(), Some("Kingdom"));
+    make(
+        &home,
+        "Work.nrskin",
+        r#"{ "name": "Work", "strength": 20 }"#,
+    );
+    assert!(theirs.receive(&sent(&mine, &home, "")).expect("received"));
+    assert_eq!(theirs.folder_skin().expect("on").version(), 2);
+    assert_eq!(style(&theirs).as_deref(), Some("Kingdom"));
+
+    // Sent on, it is a theme of its own beside the maker's.
+    let restyled = sent(&theirs, &friend, "");
+    assert!(third.receive(&restyled).expect("received"));
+    assert_eq!(third.folder_skin().expect("on").name, "Work Remix");
+    assert_eq!(
+        (style(&third).as_deref(), third.changed()),
+        (Some("Kingdom"), 0)
+    );
+    assert!(
+        third.choose_skin("Work.nrskin"),
+        "the maker's is there still"
+    );
+    assert_eq!(style(&third), None);
+
+    assert!(theirs.act(RESET_ACTION, "style"));
+    assert_eq!((style(&theirs), theirs.changed()), (None, 0));
+    // None over a theme that has a style is a change too.
+    assert!(third.choose_skin("Work Remix.nrskin"));
+    assert!(third.act(STYLE_ACTION, ""));
+    assert_eq!((style(&third), third.changed()), (None, 1));
+    assert!(third.act(STYLE_ACTION, "kingdom"));
+    assert_eq!(third.changed(), 0, "set back by hand");
+}
+
+#[test]
+fn a_theme_that_comes_after_another_was_picked_is_kept_and_not_put_on() {
+    let ((home, mut mine), (_friend, mut theirs)) = (person(), person());
+    make(&home, "Work.nrskin", r#"{ "name": "Work" }"#);
+    assert!(mine.choose_skin("Work.nrskin"));
+    let file = sent(&mine, &home, "");
+    let expected = theirs.expect_one();
+    let arrived = theirs.unpack(&file).expect("unpacked");
+    assert!(theirs.choose_skin("nord"));
+    assert!(!theirs.take_in(arrived, expected).expect("taken in"));
+    assert_eq!(theirs.skin, "nord");
+    assert!(theirs.choose_skin("Work.nrskin"), "it is here");
 }

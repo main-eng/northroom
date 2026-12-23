@@ -437,30 +437,47 @@ pub fn theme_at(path: &str) -> Option<&'static str> {
         .then(|| crate::strings::text(crate::ffi::interface_language(), title))
 }
 
-/// Puts the theme in the file at `path` on (`open_skin`), which leaves a notice of one it refuses.
+/// Puts the theme in the file at `path` on (`open_skin`).
 pub fn use_theme(path: &str) {
-    if open_skin(std::path::Path::new(path)).is_some() {
-        crate::notify_changed();
-    }
+    let _ = open_skin(std::path::Path::new(path));
 }
 
 /// A theme another program asked the app to open (a double click on one sent to the person), or
-/// one used from its view (`use_theme`): taken in and put on (`Settings::receive`). `None` for a path that
-/// is no theme, which opens as any other; else what refused it, empty when it was put on. A
-/// refusal is shown as a notice too.
+/// one used from its view (`use_theme`): taken in and put on, unless the person picks another
+/// before it is unpacked. `None` for a path that is no theme, which opens as any other. The
+/// unpacking takes as long as the theme is large, so it goes on after this returns and off the
+/// thread that asked, and a theme that is refused leaves a notice; the text is empty.
 pub(crate) fn open_skin(path: &std::path::Path) -> Option<String> {
     if !crate::skin::share::is_theme(path) {
         return None;
     }
-    let mut refusal = String::new();
-    crate::ffi::change_appearance(|settings| {
-        settings.receive(path).unwrap_or_else(|error| {
-            refusal = error.to_string();
-            theme_refused(crate::strings::key::APPEARANCE_OPEN_FAILED, &error);
-            false
-        })
+    let refused = |error| theme_refused(crate::strings::key::APPEARANCE_OPEN_FAILED, &error);
+    let path = path.to_owned();
+    let (settings, expected) = crate::ffi::with_appearance(|settings| {
+        let expected = settings.expect_one();
+        (settings.clone(), expected)
     });
-    Some(refusal)
+    let begun = std::thread::Builder::new()
+        .name("theme".to_owned())
+        .spawn(move || {
+            let taken = settings.unpack(&path).and_then(|arrived| {
+                let mut taken = Ok(false);
+                crate::ffi::change_appearance(|settings| {
+                    taken = settings.take_in(arrived, expected);
+                    matches!(taken, Ok(true))
+                });
+                taken
+            });
+            if let Err(error) = taken {
+                refused(error);
+            }
+            crate::notify_changed();
+        });
+    if let Err(error) = begun {
+        refused(error);
+        crate::notify_changed();
+    }
+    Some(String::new())
 }
 
 /// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).

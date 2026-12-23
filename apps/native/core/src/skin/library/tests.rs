@@ -65,7 +65,7 @@ fn a_list_is_taken_only_as_its_maker_signed_it() {
 fn the_list_is_asked_for_once_a_day_and_sooner_after_a_failure() {
     let folder = tempfile::tempdir().expect("folder");
     let mut library = Library::open(home(folder.path()));
-    let start = Instant::now();
+    let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let after = |seconds| start + Duration::from_secs(seconds);
     assert!(library.look(start) && !library.look(after(60)));
     let (step, request) = library.next_request().expect("a request");
@@ -82,9 +82,12 @@ fn the_list_is_asked_for_once_a_day_and_sooner_after_a_failure() {
     assert_eq!(library.answered(step, &said(SIGNED)), News::Listed);
     assert!(!library.look(after(80_000)) && library.look(after(87_000)));
 
-    // It is there at the next start, and an older one never takes its place.
+    // It is there at the next start, which asks no sooner, and an older one never takes its place.
     let mut again = Library::open(home(folder.path()));
     assert_eq!(again.list.serial, 7);
+    assert!(!again.look(after(80_000)) && again.look(after(87_000)));
+    let mut clock_set_back = Library::open(home(folder.path()));
+    assert!(clock_set_back.look(start - Duration::from_secs(999_999)));
     again.list = Arc::new(List {
         serial: 8,
         themes: Vec::new(),
@@ -119,6 +122,7 @@ fn a_theme_is_taken_only_as_the_list_has_it() {
             format!("http://localhost:1/files/{}", entry.file)
         );
         assert!(library.next_request().is_none(), "asked for once");
+        assert_eq!(request.most, entry.bytes, "and no more of it is taken");
         let partial = request.into.expect("a file");
         std::fs::write(&partial, holds).expect("written");
         (library.answered(step, &said("")), partial)
@@ -147,6 +151,7 @@ fn previews_come_a_few_at_a_time_the_last_scrolled_to_first() {
     let (step, request) = sent.into_iter().next().expect("one");
     let last = digest_of(&pictures[79]);
     assert!(request.url.ends_with(&last));
+    assert_eq!(request.most, MOST_PREVIEW);
     std::fs::write(request.into.expect("a file"), &pictures[79]).expect("written");
     assert_eq!(library.answered(step, &said("")), News::Shown);
     assert_eq!(

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(not(test))]
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Where the library is: on `northroom.com`, since an installed app can't be told another
 /// (ADR-0006).
@@ -34,6 +34,9 @@ const ADDRESS: &str = "https://themes.northroom.com";
 const KEY: &str = "";
 /// The file that holds the list: the first line its signature, the rest JSON (`List`).
 const LIST: &str = "list";
+/// The file beside it that says when the list last came, in seconds since 1970, so an app started
+/// many times a day still asks once.
+const CAME: &str = "came";
 /// Files are never changed, so they can be kept for good wherever they pass.
 const FILES: &str = "files";
 /// The parts of a theme this version draws. A theme that needs more is not shown.
@@ -182,7 +185,7 @@ pub struct Library {
     home: Option<Home>,
     list: Arc<List>,
     /// When the list was last asked for, and whether it came.
-    asked: Option<(Instant, bool)>,
+    asked: Option<(SystemTime, bool)>,
     outgoing: VecDeque<Step>,
     /// The themes being fetched, by id.
     getting: HashSet<String>,
@@ -201,6 +204,8 @@ impl Library {
             .ok()
             .and_then(|text| read(&text, &home.key).ok())
             .unwrap_or_default();
+        let came = std::fs::read_to_string(home.kept.join(CAME)).ok();
+        let came = came.and_then(|seconds| seconds.trim().parse().ok());
         let here = std::fs::read_dir(&home.kept)
             .into_iter()
             .flatten()
@@ -211,15 +216,18 @@ impl Library {
         Self {
             home: Some(home),
             list: Arc::new(list),
+            asked: came.map(|seconds| (UNIX_EPOCH + Duration::from_secs(seconds), true)),
             here,
             ..Self::default()
         }
     }
 
     /// Asks for the list, unless it was asked for lately. Whether there is something to send.
-    fn look(&mut self, now: Instant) -> bool {
+    fn look(&mut self, now: SystemTime) -> bool {
+        // A clock set back since says nothing of how long ago it was.
         let lately = self.asked.is_some_and(|(at, came)| {
-            now.saturating_duration_since(at) < if came { ASKED_EACH } else { ASKED_AGAIN }
+            let wait = if came { ASKED_EACH } else { ASKED_AGAIN };
+            now.duration_since(at).is_ok_and(|ago| ago < wait)
         });
         if self.home.is_none() || lately {
             return false;
@@ -284,12 +292,15 @@ impl Library {
         let request = match &step {
             Step::List => home.get(LIST, None),
             Step::Theme { id, partial } => {
-                let file = self.entry(id).map_or("", |entry| entry.file.as_str());
+                let (file, bytes) = self
+                    .entry(id)
+                    .map_or(("", 0), |entry| (entry.file.as_str(), entry.bytes));
                 home.get(&format!("{FILES}/{file}"), Some(partial.clone()))
+                    .at_most(bytes)
             }
-            Step::Preview { digest, partial } => {
-                home.get(&format!("{FILES}/{digest}"), Some(partial.clone()))
-            }
+            Step::Preview { digest, partial } => home
+                .get(&format!("{FILES}/{digest}"), Some(partial.clone()))
+                .at_most(MOST_PREVIEW),
         };
         if let Err(error) = std::fs::create_dir_all(&home.kept) {
             eprintln!("the theme library has no place to keep: {error}");
@@ -349,6 +360,7 @@ impl Library {
             }
         };
         self.missing.clear();
+        self.keep_when_it_came();
         if list == *self.list {
             return News::Listed;
         }
@@ -358,6 +370,18 @@ impl Library {
         self.list = Arc::new(list);
         self.forget_previews();
         News::Listed
+    }
+
+    /// Keeps when the list that just came was asked for, for the next start.
+    fn keep_when_it_came(&self) {
+        let (Some(home), Some((at, _))) = (&self.home, self.asked) else {
+            return;
+        };
+        let seconds = at.duration_since(UNIX_EPOCH).map_or(0, |at| at.as_secs());
+        let kept = super::write_whole(&home.kept.join(CAME), seconds.to_string().as_bytes());
+        if let Err(error) = kept {
+            eprintln!("when the theme library's list came was not kept: {error}");
+        }
     }
 
     /// Lets go of the previews the list no longer names.
@@ -444,7 +468,7 @@ pub fn is_open() -> bool {
 /// Settings ▸ Appearance opened, or the window came forward while a theme of the library's is
 /// here: the list is asked for unless it was lately.
 pub fn look() {
-    if with(|library| library.look(Instant::now())) {
+    if with(|library| library.look(SystemTime::now())) {
         crate::transport::wake();
     }
 }

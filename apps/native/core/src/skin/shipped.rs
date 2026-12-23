@@ -328,8 +328,10 @@ mod tests {
         let entries = std::fs::read_dir(folder.path().join(FOLDER)).expect("gallery cache");
         assert_eq!(entries.count(), 1);
         // One that has not this theme takes in the whole of it.
-        let received = crate::skin::share::receive(other.path(), source, |_, _| Ok(()));
-        let received = received.expect("copy");
+        let received = crate::skin::share::unpack(other.path(), source, |_, _| Ok(()));
+        let received = received
+            .and_then(|arrived| arrived.install())
+            .expect("copy");
         let imported = super::super::read(&other.path().join(received)).expect("the copy");
         let bundle = find(&chosen.id).expect("the bundled data");
         assert_eq!(imported.name, bundle.name);

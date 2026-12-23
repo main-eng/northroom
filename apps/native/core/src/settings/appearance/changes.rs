@@ -97,6 +97,10 @@ pub struct ModeChanges {
     pub idle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<Vec<String>>,
+    /// These are every colour of a file from 1.15 or before (`Copied`), the theme's own among
+    /// them until the theme has its colours to tell them by.
+    #[serde(skip_serializing_if = "super::is_off")]
+    pub copied: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -205,18 +209,25 @@ impl ModeChanges {
         look
     }
 
-    /// Lets go of each change that changes nothing of `given`: what the person set back by hand,
-    /// or a copy of the theme's own colours an earlier version kept.
-    fn settle(&mut self, given: &ThemeChoice) {
-        for field in Field::ALL {
-            if self.has(field) {
-                let mut without = self.clone();
-                without.clear(field);
-                if without.over(given).same(&self.over(given)) {
-                    *self = without;
-                }
+    /// Lets go of the change to `field` when it changes nothing of `given`: the person set it back
+    /// by hand. One that only comes to be the same, as a new version of the theme takes the
+    /// person's colour, stays theirs for the version after it.
+    pub fn settle(&mut self, field: Field, given: &ThemeChoice) {
+        if self.has(field) {
+            let mut without = self.clone();
+            without.clear(field);
+            if without.over(given).same(&self.over(given)) {
+                *self = without;
             }
         }
+    }
+
+    /// Lets go of what a copy of every colour has of the theme's own.
+    fn settle_copy(&mut self, given: &ThemeChoice) {
+        for field in Field::ALL {
+            self.settle(field, given);
+        }
+        self.copied = false;
     }
 
     fn count(&self) -> usize {
@@ -246,6 +257,10 @@ pub struct Changes {
     /// How much of the theme's picture shows, 0 to 100.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub picture: Option<f64>,
+    /// The shipped skin whose style it wears in place of its own (`skin::Described::style`), or
+    /// empty for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     #[serde(flatten)]
     pub other: Map<String, Value>,
 }
@@ -279,7 +294,9 @@ impl Changes {
     }
 
     pub fn count(&self) -> usize {
-        self.light.count() + self.dark.count() + usize::from(self.picture.is_some())
+        let whole = [self.picture.is_some(), self.style.is_some()];
+        let whole = whole.into_iter().filter(|changed| *changed).count();
+        self.light.count() + self.dark.count() + whole
     }
 }
 
@@ -303,13 +320,13 @@ impl Given {
         }
     }
 
-    /// The look `changes` make of it, letting go of those that change nothing.
+    /// The look `changes` make of it.
     pub fn changed_by(&self, changes: &mut ByTheme, mode: Mode) -> ThemeChoice {
         let Some(mine) = changes.get_mut(&self.key) else {
             return self.look.clone();
         };
-        if self.settled {
-            mine.of_mut(mode).settle(&self.look);
+        if self.settled && mine.of(mode).copied {
+            mine.of_mut(mode).settle_copy(&self.look);
         }
         let look = mine.of(mode).over(&self.look);
         if mine.is_empty() {
@@ -320,8 +337,9 @@ impl Given {
 }
 
 /// One mode as the settings file kept it up to 1.15: a copy of every colour of the theme, which
-/// `preset` names, or `custom` once the person had changed any of them. Still read, for the
-/// files there are and for an agent that writes one.
+/// `preset` names, or `custom` once the person had changed any of them. Read once, as the app
+/// first opens such a file and writes it as this version does (`Settings::open`). Version 1.18
+/// reads it no more: what reads it goes then, with `ModeChanges::copied`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Copied {
@@ -362,6 +380,7 @@ impl Copied {
             // The file left xterm's out, so a whole copy without any means those.
             terminal: (!self.preset.is_empty() || !self.terminal.is_empty())
                 .then_some(self.terminal),
+            copied: true,
             other: Map::new(),
         }
     }

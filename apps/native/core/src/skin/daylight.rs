@@ -3,8 +3,10 @@
 //! of the day pass into that of the night as the sun goes down.
 //!
 //! Where the person is comes from the computer's time zone, whose largest city the system's own
-//! table places (`zone.tab`): near enough for a sunset, with nothing asked and nothing sent.
+//! table places (`zone.tab`), or one kept here for Windows, which has none: near enough for a
+//! sunset, with nothing asked and nothing sent.
 
+#[cfg(not(windows))]
 use std::path::Path;
 
 /// The sun's height in degrees where the day's light is whole, and where the night's is. Halfway
@@ -81,7 +83,7 @@ fn sun_height(seconds: f64, place: Place) -> f64 {
 
 /// The light where the person is, `seconds` after 1970.
 pub fn here(seconds: f64) -> Light {
-    Light::at(seconds, place(ahead(seconds as i64)))
+    Light::at(seconds, place(seconds as i64))
 }
 
 /// The light in a check's day, `share` of the way through it from midnight: that of an equinox,
@@ -112,34 +114,81 @@ fn ahead(seconds: i64) -> f64 {
     })
 }
 
-/// Where the person is, by their time zone. For a zone the system does not place, how far their
-/// clock is `ahead` of UTC says how far east they are, and most people live about as far north
-/// as this.
-fn place(ahead: f64) -> Place {
-    const NORTH: f64 = 35.0;
-    zone()
-        .and_then(|zone| {
-            TABLES.iter().find_map(|table| {
-                let table = std::fs::read_to_string(table).ok()?;
-                placed(&table, &zone)
-            })
-        })
-        .unwrap_or(Place {
-            north: NORTH,
-            east: (ahead / 240.0).clamp(-180.0, 180.0),
-        })
+/// Where the person is, by their time zone, or by their clock in one that no table places.
+fn place(seconds: i64) -> Place {
+    zone_s_place().unwrap_or_else(|| {
+        let year = crate::list::local(seconds).map_or(1970, |local| i64::from(local.year));
+        let begins = |month| crate::calendar::days_from_civil(year, month, 1) * 86_400;
+        by_the_clock(ahead(begins(1)), ahead(begins(7)))
+    })
 }
 
-const TABLES: [&str; 2] = [
-    "/usr/share/zoneinfo/zone.tab",
-    "/usr/share/zoneinfo/zone1970.tab",
-];
-
-/// The time zone's name, `America/Chicago`: the one the system's own link names.
-fn zone() -> Option<String> {
-    named_by(&std::fs::read_link("/etc/localtime").ok()?)
+/// Where a person is whose clock is so many seconds ahead of UTC in `january` and in `july`:
+/// how far east is what it says without summer time, which the half of the earth has whose summer
+/// it is, and most people live about as far from the equator as this.
+fn by_the_clock(january: f64, july: f64) -> Place {
+    const FROM_THE_EQUATOR: f64 = 35.0;
+    let south = january > july;
+    Place {
+        north: if south {
+            -FROM_THE_EQUATOR
+        } else {
+            FROM_THE_EQUATOR
+        },
+        east: (january.min(july) / 240.0).clamp(-180.0, 180.0),
+    }
 }
 
+/// Windows' names of the time zones, and where each is.
+#[cfg(any(windows, test))]
+const WINDOWS: &str = include_str!("daylight/windows.tab");
+
+/// The time zone's place, by the name Windows has for it in every language.
+#[cfg(windows)]
+fn zone_s_place() -> Option<Place> {
+    use windows::Win32::System::Time::{
+        GetDynamicTimeZoneInformation, DYNAMIC_TIME_ZONE_INFORMATION,
+    };
+    let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+    // SAFETY: the call fills the structure it is given.
+    unsafe { GetDynamicTimeZoneInformation(&mut zone) };
+    let name = &zone.TimeZoneKeyName;
+    let ends = name.iter().position(|unit| *unit == 0);
+    let name = String::from_utf16_lossy(&name[..ends.unwrap_or(name.len())]);
+    placed(WINDOWS, &name)
+}
+
+#[cfg(not(windows))]
+const ZONES: &str = "/usr/share/zoneinfo";
+
+/// The time zone's place, by the name in the system's own link to its rules, or else by the rules
+/// themselves: some systems keep a copy of them and no link, or link to an old name of the zone.
+#[cfg(not(windows))]
+fn zone_s_place() -> Option<Place> {
+    const CLOCK: &str = "/etc/localtime";
+    let zones = Path::new(ZONES);
+    let named = std::fs::read_link(CLOCK).ok();
+    let named = named.and_then(|link| named_by(&link));
+    ["zone.tab", "zone1970.tab"].iter().find_map(|table| {
+        let table = std::fs::read_to_string(zones.join(table)).ok()?;
+        let placed_by_name = named.as_ref().and_then(|zone| placed(&table, zone));
+        placed_by_name.or_else(|| placed(&table, ruled_by(&table, zones, Path::new(CLOCK))?))
+    })
+}
+
+/// The zone of `table` whose rules, in the folder `zones`, are those in the file `clock`.
+#[cfg(not(windows))]
+fn ruled_by<'a>(table: &'a str, zones: &Path, clock: &Path) -> Option<&'a str> {
+    let rules = std::fs::read(clock).ok()?;
+    zones_of(table).map(|(zone, _)| zone).find(|zone| {
+        let file = zones.join(zone);
+        let long = std::fs::metadata(&file).map_or(0, |found| found.len());
+        long == rules.len() as u64 && std::fs::read(file).is_ok_and(|its| its == rules)
+    })
+}
+
+/// The time zone's name, `America/Chicago`, that `link` leads to.
+#[cfg(not(windows))]
 fn named_by(link: &Path) -> Option<String> {
     let link = link.to_str()?;
     Some(link.split_once("/zoneinfo/")?.1.to_owned())
@@ -147,14 +196,18 @@ fn named_by(link: &Path) -> Option<String> {
 
 /// Where `table`, the system's list of time zones, puts `zone`.
 fn placed(table: &str, zone: &str) -> Option<Place> {
-    table
-        .lines()
-        .filter(|line| !line.starts_with('#'))
-        .find_map(|line| {
-            let mut fields = line.split('\t');
-            let at = fields.nth(1)?;
-            (fields.next()? == zone).then(|| degrees(at)).flatten()
-        })
+    let mut zones = zones_of(table);
+    degrees(zones.find(|(name, _)| *name == zone)?.1)
+}
+
+/// The time zones of `table`, each with where it is as written there.
+fn zones_of(table: &str) -> impl Iterator<Item = (&str, &str)> {
+    let lines = table.lines().filter(|line| !line.starts_with('#'));
+    lines.filter_map(|line| {
+        let mut fields = line.split('\t');
+        let at = fields.nth(1)?;
+        Some((fields.next()?, at))
+    })
 }
 
 /// `+415100-0873900`, degrees, minutes and perhaps seconds north and then east, as degrees.
@@ -259,9 +312,73 @@ mod tests {
         assert!((sydney.north + 33.867).abs() < 0.001 && (sydney.east - 151.217).abs() < 0.001);
         assert_eq!(placed(table, "Mars/Olympus"), None);
         assert_eq!(placed("X\tnonsense\tMars/Olympus", "Mars/Olympus"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_zone_s_name_comes_from_the_system_s_link() {
         let link = Path::new("/var/db/timezone/zoneinfo/America/Argentina/Ushuaia");
         assert_eq!(named_by(link).as_deref(), Some("America/Argentina/Ushuaia"));
         assert_eq!(named_by(Path::new("/etc/elsewhere")), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_zone_under_an_old_name_or_with_no_name_is_known_by_its_rules() {
+        let folder = tempfile::tempdir().expect("folder");
+        let zones = folder.path();
+        let write = |name: &str, rules: &str| {
+            let file = zones.join(name);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("folder");
+            std::fs::write(file, rules).expect("written");
+        };
+        write("America/New_York", "TZif east");
+        write("America/Chicago", "TZif cent");
+        let table = "US\t+404251-0740023\tAmerica/New_York\n\
+                     US\t+415100-0873900\tAmerica/Chicago\n\
+                     US\t+394421-1045903\tAmerica/Denver\n";
+        write("clock", "TZif cent");
+        let found = |clock: &str| ruled_by(table, zones, &zones.join(clock));
+        assert_eq!(found("clock"), Some("America/Chicago"));
+        write("clock", "TZif else");
+        assert_eq!(found("clock"), None);
+        assert_eq!(found("no clock"), None);
+    }
+
+    #[test]
+    fn windows_time_zones_are_placed_by_their_own_names() {
+        let near = |zone: &str, north: f64, east: f64| {
+            let place = placed(WINDOWS, zone).expect(zone);
+            assert!(
+                (place.north - north).abs() < 0.5 && (place.east - east).abs() < 0.5,
+                "{zone}: {place:?}"
+            );
+        };
+        near("AUS Eastern Standard Time", -33.87, 151.22);
+        near("Central Standard Time", 41.85, -87.65);
+        near("GMT Standard Time", 51.5, -0.13);
+        near("India Standard Time", 22.53, 88.37);
+        assert_eq!(placed(WINDOWS, "UTC+12"), None);
+        let zones: Vec<_> = zones_of(WINDOWS).collect();
+        assert_eq!(zones.len(), 131);
+        for (zone, at) in zones {
+            assert!(degrees(at).is_some(), "{zone} is at {at}");
+        }
+    }
+
+    #[test]
+    fn a_clock_alone_gives_the_season_and_the_hour_without_summer_time() {
+        const HOUR: f64 = 3600.0;
+        // Sydney is eleven hours ahead in January and ten in July.
+        let sydney = by_the_clock(11.0 * HOUR, 10.0 * HOUR);
+        assert_eq!((sydney.north, sydney.east), (-35.0, 150.0));
+        // Half past five on midsummer's day there, with the sun up until eight.
+        assert!(!Light::at(at(2026, 12, 21, 6.5), sydney).is_dark());
+        assert!(Light::at(at(2026, 12, 21, 9.5), sydney).is_dark());
+        let chicago = by_the_clock(-6.0 * HOUR, -5.0 * HOUR);
+        assert_eq!((chicago.north, chicago.east), (35.0, -90.0));
+        let kolkata = by_the_clock(5.5 * HOUR, 5.5 * HOUR);
+        assert_eq!((kolkata.north, kolkata.east), (35.0, 82.5));
     }
 
     #[test]

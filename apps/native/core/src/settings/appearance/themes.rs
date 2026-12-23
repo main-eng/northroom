@@ -74,7 +74,11 @@ impl Settings {
     /// Every theme in the tiles' order: the illustrated ones by collection, the colour
     /// presets, then the person's own.
     fn listed(&self, language: &str) -> Vec<Skin> {
-        let mut skins = skin::list(self.skins_folder().as_deref(), language);
+        let skins = skin::list(self.skins_folder().as_deref(), language);
+        let mut skins: Vec<Skin> = skins
+            .into_iter()
+            .map(|skin| self.in_their_style(skin))
+            .collect();
         skins.sort_by_key(|each| !skin::shipped::is_shipped(&each.id));
         skins
     }
@@ -231,7 +235,7 @@ impl Settings {
         if id.is_empty() {
             return self.put_back();
         }
-        if self.comes_from_the_library(id, false) {
+        if self.comes_from_the_library(id, online::Picked::ToTry) {
             return false;
         }
         let before = self.worn();
@@ -249,6 +253,7 @@ impl Settings {
         };
         self.skin = worn.skin;
         self.pair = worn.pair;
+        self.picks += 1;
         self.wear();
         true
     }
@@ -256,7 +261,7 @@ impl Settings {
     /// Puts the theme `id` on to stay, as its tile pressed does, and remembers it as one the
     /// person used. Whether it is a theme.
     pub(super) fn keep_skin(&mut self, id: &str) -> bool {
-        if self.comes_from_the_library(id, true) {
+        if self.comes_from_the_library(id, online::Picked::ToKeep) {
             return false;
         }
         // The theme this one takes over from was in use, so it too is one the person used:

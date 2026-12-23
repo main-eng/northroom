@@ -13,13 +13,15 @@
 use super::{file_at_most, gather, is_named_by_the_app, library, new_id, place, Skin};
 use super::{EXTENSION, FILE, FIRST_VERSION, INSTALL_MOST_BYTES, INSTALL_MOST_FILES};
 use crate::archive::Compress;
-use crate::package::ZipArchive;
+use crate::package::{Allowance, ZipArchive};
+use crate::Relock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Error, Result};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 /// The ending of a theme's file.
 pub const SENT_EXTENSION: &str = "nrtheme";
@@ -32,6 +34,15 @@ const HANDED_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 60 *
 /// A theme's id is a file name in places, so it is short and plain.
 const MOST_ID: usize = 64;
 const MOST_NAME: usize = 80;
+/// A name is at most 255 bytes on most systems, its ending, version and number among them.
+const MOST_NAME_BYTES: usize = 200;
+/// So much of a theme's file may be read for nothing (`Allowance::lost`). An honest one as large
+/// as they may be loses about 40 KB, to files too small or too dense to be made any smaller.
+const MOST_LOST: usize = 128 * 1024;
+
+/// One hand at a time changes what is kept of the themes sent and received, and moves the folders
+/// it names. Taken with the settings' own lock held or with none, never the other way round.
+static TURN: Mutex<()> = Mutex::new(());
 
 /// What the person sent and received.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -46,10 +57,13 @@ struct Ledger {
     received: BTreeMap<String, Received>,
     #[serde(flatten)]
     other: Map<String, Value>,
+    /// Held from when it was read to be changed until it is let go of.
+    #[serde(skip)]
+    turn: Option<MutexGuard<'static, ()>>,
 }
 
 /// The theme as it last went out.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Sent {
     id: String,
@@ -65,12 +79,26 @@ struct Received {
     /// The version the person went back from, which the library does not bring again.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<u64>,
+    /// What the version in each folder was made of as it came (`Parcel::content`): one with
+    /// other files now was changed by hand.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    came: BTreeMap<String, String>,
 }
 
 impl Ledger {
-    /// The ledger of `skins`. One that cannot be read starts again: a theme sent then goes out
-    /// under a new id.
+    /// The ledger of `skins`, to be changed: no one else reads it to change it until this one is
+    /// gone.
     fn read(skins: &Path) -> Self {
+        let turn = TURN.relock();
+        Self {
+            turn: Some(turn),
+            ..Self::look(skins)
+        }
+    }
+
+    /// The ledger of `skins` as it is now, not to be changed. One that cannot be read starts
+    /// again: a theme sent then goes out under a new id.
+    fn look(skins: &Path) -> Self {
         file_at_most(&skins.join(LEDGER), super::MOST_DESCRIBED)
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
@@ -79,7 +107,43 @@ impl Ledger {
     fn write(&self, skins: &Path) -> Result<()> {
         let written = serde_json::to_vec_pretty(self).map_err(Error::other)?;
         std::fs::create_dir_all(skins)?;
-        super::write_whole(&skins.join(LEDGER), &written)
+        super::write_whole(&skins.join(LEDGER), &written)?;
+        self.sweep(skins);
+        Ok(())
+    }
+
+    /// Takes away the versions that nothing goes back to any more. One that would not go, as
+    /// while a file of it is open on Windows, is tried again the next time.
+    fn sweep(&self, skins: &Path) {
+        let Ok(entries) = std::fs::read_dir(skins.join(PREVIOUS)) else {
+            return;
+        };
+        let kept = serde_json::to_value(self).unwrap_or_default();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(&format!(".{EXTENSION}")) || goes_back_to(&kept, &name) {
+                continue;
+            }
+            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                eprintln!("the theme {name} of before was left: {error}");
+            }
+        }
+    }
+
+    /// What the theme `had` was made of when it came, if someone else sent it.
+    fn came(&self, had: &Skin) -> Option<&String> {
+        self.received.get(&had.described.id)?.came.get(&had.id)
+    }
+}
+
+/// Whether anything in `kept`, a ledger, has `folder` as its version before: a part a later
+/// version added too.
+fn goes_back_to(kept: &Value, folder: &str) -> bool {
+    match kept {
+        Value::Object(kept) => kept.iter().any(|(key, value)| {
+            (key == "previous" && value.as_str() == Some(folder)) || goes_back_to(value, folder)
+        }),
+        _ => false,
     }
 }
 
@@ -101,6 +165,16 @@ impl Parcel {
         })
     }
 
+    /// The skin `had` where it is, to tell what it is made of.
+    fn of(had: &Skin) -> Result<Self> {
+        let mut kept = Self {
+            folder: had.folder.clone().unwrap_or_default(),
+            described: Map::new(),
+        };
+        kept.read_described()?;
+        Ok(kept)
+    }
+
     /// Fills it from the skin folder `from`: plain files alone, within the limits, and none of
     /// the system's hidden ones.
     pub fn take_folder(&mut self, from: &Path) -> Result<()> {
@@ -109,15 +183,19 @@ impl Parcel {
         files.retain(|(inner, _)| !is_hidden(inner));
         let bytes = files.iter().map(|(_, length)| length).sum::<u64>();
         within_limits(files.len(), bytes)?;
-        for (inner, _) in &files {
-            let to = self.place_for(inner)?;
+        let inner: Vec<PathBuf> = files.into_iter().map(|(inner, _)| inner).collect();
+        let held = held_as(&inner);
+        for (inner, held) in inner.iter().zip(&held) {
+            let to = self.place_for(held)?;
             std::fs::copy(from.join(inner), to)?;
         }
-        self.read_described()
+        self.read_described()?;
+        self.point_at(&inner, &held);
+        Ok(())
     }
 
     /// Fills it from a theme's file. Sizes a zip states are never trusted: each entry is given
-    /// only what is left of the whole.
+    /// only what is left of the whole, to give and to read.
     fn take_file(&mut self, file: &Path) -> Result<()> {
         let bytes = file_at_most(file, INSTALL_MOST_BYTES).ok_or_else(too_large)?;
         let zip = ZipArchive::open(&bytes).map_err(damaged)?;
@@ -136,22 +214,31 @@ impl Parcel {
                 .unwrap_or_default()
                 .to_owned(),
         };
-        let mut left = INSTALL_MOST_BYTES as usize;
-        for name in names {
-            let Some(inner) = name.strip_prefix(&top) else {
-                continue;
-            };
+        let (names, inner): (Vec<&str>, Vec<PathBuf>) = names
+            .into_iter()
+            .filter_map(|name| Some((name, PathBuf::from(name.strip_prefix(&top)?))))
+            .unzip();
+        // A folder's mark on Windows, and so a way out of the theme there.
+        if names.iter().any(|name| name.contains('\\')) {
+            return Err(outside());
+        }
+        let mut left = Allowance {
+            made: INSTALL_MOST_BYTES as usize,
+            lost: MOST_LOST,
+        };
+        let held = held_as(&inner);
+        for (name, held) in names.into_iter().zip(&held) {
             let read = zip
-                .read_entry(name, left)
+                .read_entry_within(name, &mut left)
                 .map_err(damaged)?
                 .unwrap_or_default();
-            left -= read.len();
-            let to = self.place_for(Path::new(inner))?;
+            let to = self.place_for(held)?;
             // Two entries of one name, or of names one disk holds as the same, are damage.
             use std::io::Write as _;
             std::fs::File::create_new(to)?.write_all(&read)?;
         }
         self.read_described()?;
+        self.point_at(&inner, &held);
         match self.described.is_empty() {
             true => Err(Error::other("the file holds no theme")),
             false => Ok(()),
@@ -160,13 +247,15 @@ impl Parcel {
 
     /// Where the file `inner` goes, its folder made. A name that leaves the theme is refused.
     fn place_for(&self, inner: &Path) -> Result<PathBuf> {
-        let stays = inner
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-            && !inner.to_string_lossy().contains('\\')
+        // On Windows the mark between folders is `\` too, and never in a part.
+        let plain = |part: Component| match part {
+            Component::Normal(name) => !name.to_string_lossy().contains('\\'),
+            _ => false,
+        };
+        let stays = inner.components().all(plain)
             && inner.components().count() <= super::INSTALL_MOST_DEPTH + 1;
         if !stays || inner.as_os_str().is_empty() {
-            return Err(Error::other("the theme names a file outside itself"));
+            return Err(outside());
         }
         let to = self.folder.join(inner);
         std::fs::create_dir_all(to.parent().unwrap_or(&self.folder))?;
@@ -181,6 +270,21 @@ impl Parcel {
         let bytes = file_at_most(&file, super::MOST_DESCRIBED).ok_or_else(too_large)?;
         self.described = serde_json::from_slice(&bytes)?;
         Ok(())
+    }
+
+    /// Names each file of `inner` in its description as it is `held` here.
+    fn point_at(&mut self, inner: &[PathBuf], held: &[PathBuf]) {
+        let moved: Vec<(&PathBuf, String)> = inner
+            .iter()
+            .zip(held)
+            .filter(|(inner, held)| inner != held)
+            .map(|(inner, held)| (inner, held.to_string_lossy().replace('\\', "/")))
+            .collect();
+        for (key, value) in &mut self.described {
+            if !moved.is_empty() && !matches!(key.as_str(), "id" | "name" | "keywords") {
+                point(value, &moved);
+            }
+        }
     }
 
     fn write_described(&self) -> Result<()> {
@@ -262,6 +366,20 @@ impl Parcel {
     }
 }
 
+fn point(value: &mut Value, moved: &[(&PathBuf, String)]) {
+    match value {
+        Value::String(named) => {
+            let found = moved.iter().find(|(was, _)| Path::new(named) == *was);
+            if let Some((_, now)) = found {
+                now.clone_into(named);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| point(item, moved)),
+        Value::Object(kept) => kept.values_mut().for_each(|value| point(value, moved)),
+        _ => {}
+    }
+}
+
 struct Hashing<'a>(&'a mut Sha256);
 
 impl std::io::Write for Hashing<'_> {
@@ -299,12 +417,25 @@ fn sorted(described: &Map<String, Value>) -> Value {
         .collect()
 }
 
+/// What a system keeps beside a person's files without showing it: a name that begins with a dot,
+/// and the ones Windows and a Mac write for a folder's own icon and small pictures.
 fn is_hidden(inner: &Path) -> bool {
+    const KNOWN: [&str; 5] = [
+        "__MACOSX",
+        "desktop.ini",
+        "Thumbs.db",
+        "ehthumbs.db",
+        "Icon\r",
+    ];
     inner.components().any(|part| {
         let name = part.as_os_str().to_string_lossy();
         name.starts_with('.') && !matches!(part, Component::ParentDir | Component::CurDir)
-            || name == "__MACOSX"
+            || KNOWN.iter().any(|known| name.eq_ignore_ascii_case(known))
     })
+}
+
+fn outside() -> Error {
+    Error::other("the theme names a file outside itself")
 }
 
 fn damaged(why: crate::package::PackageError) -> Error {
@@ -322,8 +453,28 @@ fn within_limits(files: usize, bytes: u64) -> Result<()> {
     Ok(())
 }
 
-/// `name` as a file may be called on any system.
+/// `name` as a theme's file or folder may be called on any system.
 fn file_name(name: &str) -> String {
+    let mut bytes = 0;
+    let short: String = name
+        .chars()
+        .take(MOST_NAME)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= MOST_NAME_BYTES
+        })
+        .collect();
+    let plain = plain_name(short.trim_matches(|c: char| c == '.' || c.is_whitespace()));
+    if plain.is_empty() {
+        "Theme".to_owned()
+    } else {
+        plain
+    }
+}
+
+/// `name` with nothing in it that Windows, the strictest of them, has another use for. Empty when
+/// that leaves nothing.
+fn plain_name(name: &str) -> String {
     let plain: String = name
         .chars()
         .map(|c| match c {
@@ -331,10 +482,67 @@ fn file_name(name: &str) -> String {
             c if c.is_control() => '-',
             c => c,
         })
-        .take(MOST_NAME)
         .collect();
-    let plain = plain.trim_matches(|c: char| c == '.' || c.is_whitespace());
-    if plain.is_empty() { "Theme" } else { plain }.to_owned()
+    let plain = plain.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let (stem, rest) = plain.split_at(plain.find('.').unwrap_or(plain.len()));
+    if is_a_device(stem.trim_end()) {
+        format!("{stem}-{rest}")
+    } else {
+        plain.to_owned()
+    }
+}
+
+/// Whether Windows has a device of this name, whatever ending follows it.
+fn is_a_device(stem: &str) -> bool {
+    let stem = stem.to_ascii_uppercase();
+    let numbered = |port: &str| {
+        let number = stem.strip_prefix(port).unwrap_or_default();
+        number.chars().count() == 1 && number.contains(|c| matches!(c, '1'..='9' | '¹' | '²' | '³'))
+    };
+    ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || numbered("COM")
+        || numbered("LPT")
+}
+
+/// What each of `files`, by its path in a theme, is held as here: by its own name, unless a system
+/// it may be sent to has another use for that.
+fn held_as(files: &[PathBuf]) -> Vec<PathBuf> {
+    let low = |path: &Path| path.to_string_lossy().to_lowercase();
+    let mut taken: BTreeSet<String> = files.iter().map(|inner| low(inner)).collect();
+    let held = |inner: &PathBuf| match plain_path(inner) {
+        plain if plain == *inner => plain,
+        plain => (1..)
+            .map(|count| numbered(&plain, count))
+            .find(|name| taken.insert(low(name)))
+            .expect("a free name"),
+    };
+    files.iter().map(held).collect()
+}
+
+/// `inner` with every folder's name and its own as `plain_name` has them.
+fn plain_path(inner: &Path) -> PathBuf {
+    let plain = |part: Component| match part {
+        Component::Normal(name) => match plain_name(&name.to_string_lossy()) {
+            name if name.is_empty() => "-".into(),
+            name => name.into(),
+        },
+        other => other.as_os_str().to_owned(),
+    };
+    inner.components().map(plain).collect()
+}
+
+/// `path` as the file of that name that is the `count`th.
+fn numbered(path: &Path, count: usize) -> PathBuf {
+    if count == 1 {
+        return path.to_owned();
+    }
+    let text =
+        |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
+    let numbered = format!("{} {count}", text(path.file_stem()));
+    path.with_file_name(match path.extension() {
+        Some(ending) => format!("{numbered}.{}", ending.to_string_lossy()),
+        None => numbered,
+    })
 }
 
 /// A folder that is gone when this is, unless it was moved to where it belongs.
@@ -372,30 +580,38 @@ impl Sending<'_> {
         clear(outbox);
         let handed = outbox.join(new_id());
         let mut parcel = Parcel::new(handed.join("theme"))?;
-        let staging = Staging(parcel.folder.clone());
-        let changed = fill(&mut parcel)?;
+        let _staging = Staging(parcel.folder.clone());
+        let changed = fill(&mut parcel)? || self.was_edited(&parcel)?;
         forget_places(&parcel.folder)?;
-        let kept = self.name(&mut parcel, changed)?;
+        self.name(&mut parcel, changed)?;
         parcel.write_described()?;
-        let sent = parcel.compress(handed)?;
-        drop(staging);
-        if let Some(ledger) = kept {
-            ledger.write(self.skins)?;
-        }
-        Ok(sent)
+        parcel.compress(handed)
+    }
+
+    /// Whether the theme in `parcel` is someone else's whose files are not those that came:
+    /// changed by hand, it is no longer theirs.
+    fn was_edited(&self, parcel: &Parcel) -> Result<bool> {
+        let ledger = Ledger::look(self.skins);
+        let had = here(self.skins, self.key);
+        Ok(match had.as_ref().and_then(|had| ledger.came(had)) {
+            Some(came) => parcel.content()? != *came,
+            None => false,
+        })
     }
 
     /// Gives the parcel its id and version. Someone else's theme sent on as it came keeps both.
     /// One made here keeps its id, and any other takes a new one the first time it is sent
-    /// changed; its version rises when it is not what went out last.
-    fn name(&self, parcel: &mut Parcel, changed: bool) -> Result<Option<Ledger>> {
-        let mut ledger = Ledger::read(self.skins);
+    /// changed; its version rises when it is not what went out last. That is kept before the file
+    /// is made, so of two made at once each has its own; one that then fails leaves a number
+    /// unused.
+    fn name(&self, parcel: &mut Parcel, changed: bool) -> Result<()> {
         let own = parcel.id().to_owned();
-        let theirs = is_named_by_the_app(self.key) || ledger.received.contains_key(self.key);
+        let theirs = is_named_by_the_app(self.key)
+            || Ledger::look(self.skins).received.contains_key(self.key);
         if theirs && !changed && !own.is_empty() {
             let version = parcel.version();
             parcel.is(&own, version);
-            return Ok(None);
+            return Ok(());
         }
         if theirs {
             let name = (self.renamed)(parcel.text("name"));
@@ -405,6 +621,7 @@ impl Sending<'_> {
             parcel.described.insert("name".to_owned(), name.into());
         }
         let content = parcel.content()?;
+        let mut ledger = Ledger::read(self.skins);
         let last = ledger.sent.get(self.key);
         let id = match last {
             _ if !theirs && !own.is_empty() && !is_named_by_the_app(&own) => own,
@@ -424,8 +641,11 @@ impl Sending<'_> {
             version,
             content,
         };
+        if last == Some(&sent) {
+            return Ok(());
+        }
         ledger.sent.insert(self.key.to_owned(), sent);
-        Ok(Some(ledger))
+        ledger.write(self.skins)
     }
 }
 
@@ -499,128 +719,227 @@ pub fn is_theme(path: &Path) -> bool {
     }
 }
 
-/// What a theme someone opened is known by.
-enum Known {
+/// A theme from outside once it is unpacked beside the skins and looked through, which takes as
+/// long as it is large. Nothing of the skins is changed before `install`.
+pub enum Arrived {
     /// It is here already, as the skin of this id.
     Here(String),
-    /// Its own id; or what it is made of, for one with no id or one that is not its to have, so
-    /// the same file opened again is the same theme.
-    By(String),
+    New(Box<Unpacked>),
 }
 
-fn known(
-    skins: &Path,
-    parcel: &Parcel,
-    content: &str,
-    ledger: &Ledger,
-    the_app_s: impl FnOnce(&str, &mut Parcel) -> Result<()>,
-) -> Result<Known> {
-    let id = parcel.id();
-    let by_content = Known::By(content[..32].to_owned());
-    if is_named_by_the_app(id) {
-        let mut ours = Parcel::new(skins.join(format!(".{}.installing", new_id())))?;
-        let _compared = Staging(ours.folder.clone());
-        the_app_s(id, &mut ours)?;
-        let same = ours.content()? == content;
-        return Ok(if same {
-            Known::Here(id.to_owned())
-        } else {
-            by_content
-        });
-    }
-    // Only the library says what its own themes are.
-    if id.is_empty() || library::entry(id).is_some_and(|entry| entry.content != content) {
-        return Ok(by_content);
-    }
-    let mine = here(skins, id).filter(|_| !ledger.received.contains_key(id));
-    let last = ledger
-        .sent
-        .get(id)
-        .map_or(FIRST_VERSION, |sent| sent.version);
-    Ok(match mine {
-        // A theme made on this computer, come back: only its maker's own hand changes it.
-        Some(mine) if parcel.version() <= last => Known::Here(mine.id),
-        Some(_) => by_content,
-        None => Known::By(id.to_owned()),
-    })
+pub struct Unpacked {
+    skins: PathBuf,
+    parcel: Parcel,
+    _staging: Staging,
+    /// What its folder is called.
+    stem: String,
+    content: String,
+    /// It is the library's own, checked against its list (`library`).
+    listed: bool,
 }
 
-/// Whether `content` at `version` is newer than the skin `had`, and another.
-fn is_newer(had: &Skin, version: u64, content: &str) -> Result<bool> {
-    let mut kept = Parcel {
-        folder: had.folder.clone().unwrap_or_default(),
-        described: Map::new(),
-    };
-    kept.read_described()?;
-    Ok(version >= kept.version() && kept.content()? != content)
-}
-
-/// Takes in the theme at `path` and returns the id it is put on by: the folder it now has in
-/// `skins`, or the one it is already here as. `the_app_s` puts together the theme of the app's
-/// that has an id, as it would be sent, to tell it from a copy someone changed by hand.
-pub fn receive(
+/// Unpacks the theme at `path`, a theme's file or a skin's folder. `the_app_s` puts together the
+/// theme of the app's that has an id, as it would be sent, to tell it from a copy someone changed
+/// by hand.
+pub fn unpack(
     skins: &Path,
     path: &Path,
     the_app_s: impl FnOnce(&str, &mut Parcel) -> Result<()>,
-) -> Result<String> {
+) -> Result<Arrived> {
     if !is_theme(path) {
         return Err(Error::other("not a theme"));
     }
-    std::fs::create_dir_all(skins)?;
-    let mut parcel = Parcel::new(skins.join(format!(".{}.installing", new_id())))?;
-    let _staging = Staging(parcel.folder.clone());
-    if path.is_dir() {
-        parcel.take_folder(path)?;
-    } else {
-        parcel.take_file(path)?;
+    // What a link to a folder leads to was not sent by whoever sent the link.
+    if path.is_dir() && std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(Error::other("the theme is a link to another folder"));
     }
-    let stem = match parcel.text("name") {
+    let mut new = Unpacked::begin(skins)?;
+    if path.is_dir() {
+        new.parcel.take_folder(path)?;
+    } else {
+        new.parcel.take_file(path)?;
+    }
+    new.stem = match new.parcel.text("name") {
         "" => path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned()),
         named => named.to_owned(),
     };
-    let content = parcel.content()?;
-    let mut ledger = Ledger::read(skins);
-    let id = match known(skins, &parcel, &content, &ledger, the_app_s)? {
-        Known::Here(id) => return Ok(id),
-        Known::By(id) => id,
-    };
-    let version = parcel.version();
-    let had = here(skins, &id);
-    if let Some(had) = &had {
-        if !is_newer(had, version, &content)? {
-            return Ok(had.id.clone());
+    new.content = new.parcel.content()?;
+    let id = new.parcel.id();
+    if is_named_by_the_app(id) {
+        let mut ours = Unpacked::begin(skins)?;
+        the_app_s(id, &mut ours.parcel)?;
+        if ours.parcel.content()? == new.content {
+            return Ok(Arrived::Here(id.to_owned()));
         }
     }
-    parcel.is(&id, version);
-    install(skins, &parcel, &stem, had, &mut ledger)
+    Ok(Arrived::New(Box::new(new)))
 }
 
-/// Takes in the theme `id` of the library's (`library`) from the file at `path`, which was
-/// checked against its list, in the place of any other version of it. Returns the id it is put
-/// on by. A theme made on this computer is never replaced, though the library has it too.
-pub fn bring(skins: &Path, path: &Path, id: &str, version: u64) -> Result<String> {
-    std::fs::create_dir_all(skins)?;
-    let mut ledger = Ledger::read(skins);
-    let had = here(skins, id);
-    if let Some(had) = &had {
-        if !ledger.received.contains_key(id) || had.version() == version {
-            return Ok(had.id.clone());
+/// Unpacks the theme `id` of the library's at `version` from the file at `path`, which was checked
+/// against its list.
+pub fn unpack_listed(skins: &Path, path: &Path, id: &str, version: u64) -> Result<Arrived> {
+    let mut new = Unpacked::begin(skins)?;
+    new.parcel.take_file(path)?;
+    new.stem = new.parcel.text("name").to_owned();
+    new.content = new.parcel.content()?;
+    new.parcel.is(id, version);
+    new.listed = true;
+    Ok(Arrived::New(Box::new(new)))
+}
+
+impl Arrived {
+    /// Puts the theme among the skins, unless it is there, and returns the id it is put on by. It
+    /// moves folders and reads none of their pictures, so it is quick.
+    pub fn install(self) -> Result<String> {
+        match self {
+            Self::Here(id) => Ok(id),
+            Self::New(new) if new.listed => new.install_listed(),
+            Self::New(new) => new.install(),
         }
     }
-    let mut parcel = Parcel::new(skins.join(format!(".{}.installing", new_id())))?;
-    let _staging = Staging(parcel.folder.clone());
-    parcel.take_file(path)?;
-    parcel.is(id, version);
-    let stem = parcel.text("name").to_owned();
-    install(skins, &parcel, &stem, had, &mut ledger)
+}
+
+impl Unpacked {
+    fn begin(skins: &Path) -> Result<Self> {
+        std::fs::create_dir_all(skins)?;
+        let parcel = Parcel::new(skins.join(format!(".{}.installing", new_id())))?;
+        Ok(Self {
+            skins: skins.to_owned(),
+            _staging: Staging(parcel.folder.clone()),
+            parcel,
+            stem: String::new(),
+            content: String::new(),
+            listed: false,
+        })
+    }
+
+    /// What it is known by: its own id; or what it is made of, for one with no id or one that is
+    /// not its to have, so the same file opened again is the same theme.
+    fn known_by(&self, ledger: &Ledger) -> Known {
+        let id = self.parcel.id();
+        let by_content = self.content[..32].to_owned();
+        // Only the app, and the library, say what their own themes are.
+        let not_its_own = is_named_by_the_app(id)
+            || library::entry(id).is_some_and(|entry| entry.content != self.content);
+        if id.is_empty() || not_its_own {
+            return Known::By(by_content);
+        }
+        let mine = here(&self.skins, id).filter(|_| !ledger.received.contains_key(id));
+        let last = ledger
+            .sent
+            .get(id)
+            .map_or(FIRST_VERSION, |sent| sent.version);
+        match mine {
+            // A theme made on this computer, come back: only its maker's own hand changes it.
+            Some(mine) if self.parcel.version() <= last => Known::Here(mine.id),
+            Some(_) => Known::By(by_content),
+            None => Known::By(id.to_owned()),
+        }
+    }
+
+    fn install(mut self) -> Result<String> {
+        let mut ledger = Ledger::read(&self.skins);
+        let id = match self.known_by(&ledger) {
+            Known::Here(id) => return Ok(id),
+            Known::By(id) => id,
+        };
+        let version = self.parcel.version();
+        let had = here(&self.skins, &id);
+        if let Some(had) = &had {
+            if version < had.version() {
+                return Ok(had.id.clone());
+            }
+            if is_made_of(had, &self.content, &ledger)? {
+                // The same under a later number, so that one between the two is older than it.
+                if version > had.version() {
+                    let mut kept = Parcel::of(had)?;
+                    kept.is(&id, version);
+                    kept.write_described()?;
+                }
+                return Ok(had.id.clone());
+            }
+        }
+        self.parcel.is(&id, version);
+        self.take_place(had, &mut ledger)
+    }
+
+    /// Takes the place of any other version of it. A theme made on this computer is never
+    /// replaced, though the library has it too.
+    fn install_listed(self) -> Result<String> {
+        let mut ledger = Ledger::read(&self.skins);
+        let id = self.parcel.id();
+        let had = here(&self.skins, id);
+        if let Some(had) = &had {
+            if !ledger.received.contains_key(id) || had.version() == self.parcel.version() {
+                return Ok(had.id.clone());
+            }
+        }
+        self.take_place(had, &mut ledger)
+    }
+
+    /// Moves the theme to where it belongs in the skins, in the place of `had`, which is kept to
+    /// go back to. A theme that can't be is not there at all, and `had` is as it was. Returns the
+    /// id it is put on by.
+    fn take_place(&self, had: Option<Skin>, ledger: &mut Ledger) -> Result<String> {
+        let (skins, parcel) = (&self.skins, &self.parcel);
+        parcel.write_described()?;
+        let stem = file_name(&self.stem);
+        // The new version has a folder of a name none had: what was read of the last one's
+        // pictures is kept by their paths.
+        let wanted = match had {
+            None => stem,
+            Some(_) => format!("{stem} v{}", parcel.version()),
+        };
+        let folder = free(&wanted, &names(skins));
+        let was = ledger.received.entry(parcel.id().to_owned()).or_default();
+        match &had {
+            Some(had) => replace(skins, &had.id, &parcel.folder, &folder, was)?,
+            None => std::fs::rename(&parcel.folder, skins.join(&folder))?,
+        }
+        was.left = None;
+        was.came.insert(folder.clone(), self.content.clone());
+        let previous = was.previous.clone();
+        was.came
+            .retain(|name, _| *name == folder || *name == previous);
+        if let Err(error) = ledger.write(skins) {
+            if let Some(had) = &had {
+                move_back(&skins.join(PREVIOUS).join(&had.id), &skins.join(&had.id));
+            }
+            move_back(&skins.join(&folder), &parcel.folder);
+            return Err(error);
+        }
+        Ok(folder)
+    }
+}
+
+/// What a theme someone opened is known by.
+enum Known {
+    /// It is here already, as the skin of this id.
+    Here(String),
+    By(String),
+}
+
+/// Whether the skin `had` is the one that is made of `content`, as it came or as it is.
+fn is_made_of(had: &Skin, content: &str, ledger: &Ledger) -> Result<bool> {
+    match ledger.came(had) {
+        Some(came) => Ok(came == content),
+        None => Ok(Parcel::of(had)?.content()? == content),
+    }
+}
+
+/// Puts a folder back where it was, since what was to follow its move failed.
+fn move_back(from: &Path, to: &Path) {
+    if let Err(error) = std::fs::rename(from, to) {
+        eprintln!("a theme's folder was left as {}: {error}", from.display());
+    }
 }
 
 /// The themes from the library that are not the version its list has (`versions`, by id), but
 /// for one the person went back from.
 pub fn behind(skins: &Path, versions: impl Fn(&str) -> Option<u64>) -> Vec<String> {
-    let ledger = Ledger::read(skins);
+    let ledger = Ledger::look(skins);
     if ledger.received.is_empty() {
         return Vec::new();
     }
@@ -639,7 +958,7 @@ pub fn behind(skins: &Path, versions: impl Fn(&str) -> Option<u64>) -> Vec<Strin
 
 /// Whether any theme in `skins` came from someone else.
 pub fn has_received(skins: &Path) -> bool {
-    !Ledger::read(skins).received.is_empty()
+    !Ledger::look(skins).received.is_empty()
 }
 
 /// The skin of the person's that is the theme `id`.
@@ -648,51 +967,26 @@ pub fn here(skins: &Path, id: &str) -> Option<Skin> {
     own.find(|skin| !id.is_empty() && skin.described.id == id)
 }
 
-/// Moves the theme in `parcel` to where it belongs in `skins`, in the place of `had`, which is
-/// kept to go back to. Returns the id it is put on by.
-fn install(
-    skins: &Path,
-    parcel: &Parcel,
-    stem: &str,
-    had: Option<Skin>,
-    ledger: &mut Ledger,
-) -> Result<String> {
-    parcel.write_described()?;
-    let (id, version) = (parcel.id().to_owned(), parcel.version());
-    let stem = file_name(stem);
-    let taken = names(skins);
-    // The new version has a folder of a name none had: what was read of the last one's pictures
-    // is kept by their paths.
-    let wanted = match had {
-        None => stem,
-        Some(_) => format!("{stem} v{version}"),
-    };
-    let folder = free(&wanted, &taken);
-    let was = ledger.received.entry(id).or_default();
-    match had {
-        Some(had) => replace(skins, &had.id, &parcel.folder, &folder, was)?,
-        None => std::fs::rename(&parcel.folder, skins.join(&folder))?,
-    }
-    was.left = None;
-    ledger.write(skins)?;
-    Ok(folder)
-}
-
 /// Puts the folder `new` in `skins` as `folder`, and what was there as `had` where the version
-/// before is kept, in the place of the one before that.
+/// before is kept. The new one is there before the last is gone, so a computer that stops between
+/// the two has both.
 fn replace(skins: &Path, had: &str, new: &Path, folder: &str, was: &mut Received) -> Result<()> {
     let previous = skins.join(PREVIOUS);
     std::fs::create_dir_all(&previous)?;
-    std::fs::rename(skins.join(had), previous.join(had))?;
-    if let Err(error) = std::fs::rename(new, skins.join(folder)) {
-        std::fs::rename(previous.join(had), skins.join(had))?;
+    std::fs::rename(new, skins.join(folder))?;
+    if let Err(error) = std::fs::rename(skins.join(had), previous.join(had)) {
+        move_back(&skins.join(folder), new);
         return Err(error);
     }
-    let before = std::mem::replace(&mut was.previous, had.to_owned());
-    if is_folder_name(&before) && before != had {
-        let _ = std::fs::remove_dir_all(previous.join(before));
-    }
+    had.clone_into(&mut was.previous);
     Ok(())
+}
+
+/// The folder of the theme that was in `folder` until a newer version took its place, for settings
+/// that were not kept then.
+pub fn now(skins: &Path, folder: &str) -> Option<String> {
+    let before = is_folder_name(folder).then(|| super::read(&skins.join(PREVIOUS).join(folder)));
+    here(skins, &before??.described.id).map(|skin| skin.id)
 }
 
 /// Every name a skin's folder has in `skins`, or had before a newer version took its place, in
@@ -726,7 +1020,7 @@ fn is_folder_name(name: &str) -> bool {
 
 /// The version of `skin` there was before the one in use, if a newer file replaced it.
 pub fn previous(skins: &Path, skin: &Skin) -> Option<u64> {
-    let kept = kept_previous(skins, &Ledger::read(skins), skin)?;
+    let kept = kept_previous(skins, &Ledger::look(skins), skin)?;
     Some(kept.version())
 }
 
@@ -740,14 +1034,21 @@ fn kept_previous(skins: &Path, ledger: &Ledger, skin: &Skin) -> Option<Skin> {
 /// Puts the version of `skin` before the one in use in its place, and that one where the other
 /// was, so it can be gone back to as well. Returns the id to put on.
 pub fn swap(skins: &Path, skin: &Skin) -> Result<String> {
-    let mut ledger = Ledger::read(skins);
+    swap_in(skins, skin, Ledger::read(skins))
+}
+
+fn swap_in(skins: &Path, skin: &Skin, mut ledger: Ledger) -> Result<String> {
     let kept = kept_previous(skins, &ledger, skin)
         .ok_or_else(|| Error::other("no other version of the theme is here"))?;
     let previous = skins.join(PREVIOUS);
+    let back = [
+        (previous.join(&kept.id), skins.join(&kept.id)),
+        (skins.join(&skin.id), previous.join(&skin.id)),
+    ];
     // No name is ever in both places (`names`).
-    std::fs::rename(skins.join(&skin.id), previous.join(&skin.id))?;
-    if let Err(error) = std::fs::rename(previous.join(&kept.id), skins.join(&kept.id)) {
-        std::fs::rename(previous.join(&skin.id), skins.join(&skin.id))?;
+    std::fs::rename(&back[0].0, &back[0].1)?;
+    if let Err(error) = std::fs::rename(&back[1].0, &back[1].1) {
+        move_back(&back[0].1, &back[0].0);
         return Err(error);
     }
     let was = ledger
@@ -756,7 +1057,12 @@ pub fn swap(skins: &Path, skin: &Skin) -> Result<String> {
         .or_default();
     was.previous.clone_from(&skin.id);
     was.left = (kept.version() < skin.version()).then(|| skin.version());
-    ledger.write(skins)?;
+    if let Err(error) = ledger.write(skins) {
+        for (from, to) in back.iter().rev() {
+            move_back(to, from);
+        }
+        return Err(error);
+    }
     Ok(kept.id)
 }
 

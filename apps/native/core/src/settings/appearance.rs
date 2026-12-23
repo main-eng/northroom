@@ -46,10 +46,12 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
 ];
 
 pub mod changes;
+pub mod hands;
 mod online;
 mod presets;
 pub mod sharing;
 use changes::{ByTheme, Changes, Copied, Field, Given};
+use hands::Rest;
 pub use presets::PRESETS;
 pub mod rotation;
 pub use rotation::Rotate;
@@ -411,6 +413,10 @@ pub struct Settings {
     /// The theme of the library's the person picked, until it is here (`online`).
     #[serde(skip)]
     coming: Option<online::Coming>,
+    /// How many themes were picked since the app started, so one that took a while to come is not
+    /// put on over one picked after it (`sharing`).
+    #[serde(skip)]
+    picks: u64,
 }
 
 impl Default for Settings {
@@ -442,34 +448,71 @@ impl Default for Settings {
             customizing: false,
             tried_from: None,
             coming: None,
+            picks: 0,
         }
     }
 }
 
 impl Settings {
     /// Loads the appearance section of `file` (`settings::file::APPEARANCE`), falling back to
-    /// defaults if it is missing or invalid.
+    /// defaults if it is missing or invalid. A file from 1.15 or before is written as this version
+    /// keeps it.
     pub fn open(file: &Path) -> Self {
-        Self::read(file).unwrap_or_else(|_| Self {
-            path: Some(file.to_path_buf()),
-            ..Self::default()
-        })
+        let Ok((settings, copied)) = Self::read_with_copy(file) else {
+            return Self {
+                path: Some(file.to_path_buf()),
+                ..Self::default()
+            };
+        };
+        if copied {
+            if let Err(error) = settings.save() {
+                eprintln!("the appearance was not written as this version keeps it: {error}");
+            }
+        }
+        settings
     }
 
     /// Like `open`, but fails if `file` is not a valid settings file at all (say, a bad hand
-    /// edit), so the caller can keep its current choices.
+    /// edit), so the caller can keep its current choices. Writes nothing.
     pub fn read(file: &Path) -> Result<Self, String> {
+        Self::read_with_copy(file).map(|(settings, _)| settings)
+    }
+
+    /// The settings in `file`, and whether they were those of 1.15 or before.
+    fn read_with_copy(file: &Path) -> Result<(Self, bool), String> {
         let mut kept = crate::settings::file::read(file)?.remove(crate::settings::file::APPEARANCE);
-        let copied = kept.as_mut().map(Copy::taken_from).unwrap_or_default();
+        let copy = kept.as_mut().map(Copy::taken_from).unwrap_or_default();
         let mut settings = Self {
             path: Some(file.to_path_buf()),
-            ..kept
-                .and_then(|kept| serde_json::from_value::<Self>(kept).ok())
-                .unwrap_or_default()
+            ..kept.map(Self::mended).unwrap_or_default()
         };
-        settings.take_copy(copied);
+        let copied = copy.holds_any();
+        settings.take_copy(copy);
+        settings.follow_the_folder();
         settings.wear();
-        Ok(settings)
+        Ok((settings, copied))
+    }
+
+    /// The settings in `kept`, the file's section, as far as it reads.
+    fn mended(kept: serde_json::Value) -> Self {
+        let read = |value| serde_json::from_value::<Self>(value);
+        sound("appearance", kept, &|value| read(value).is_ok())
+            .and_then(|kept| read(kept).ok())
+            .unwrap_or_default()
+    }
+
+    /// Goes on from the folder of a theme whose newer version took its place, when these settings
+    /// were not kept as it did.
+    fn follow_the_folder(&mut self) {
+        if skin::is_named_by_the_app(&self.skin) || self.folder_skin().is_some() {
+            return;
+        }
+        let now = self
+            .skins_folder()
+            .and_then(|skins| skin::share::now(&skins, &self.skin));
+        if let Some(now) = now {
+            self.skin = now;
+        }
     }
 
     /// Takes a file from 1.15 or before, which kept a copy of the theme's colours for each mode:
@@ -620,15 +663,15 @@ impl Settings {
     }
 
     /// Takes the sky as it is now, for a theme that follows the day. Its pictures go with the
-    /// `light` at once; what everything is written in turns light or dark only when it `may_turn`,
-    /// so it never does while the person types, or when the sky was not looked at before. Whether
-    /// anything looks different for it.
-    pub fn look_up(&mut self, light: Light, may_turn: bool) -> bool {
+    /// `light` at once; what everything is written in turns light or dark only while the person's
+    /// `hands` rest, or when the sky was not looked at before. Whether anything looks different for
+    /// it.
+    pub fn look_up(&mut self, light: Light, hands: Rest) -> bool {
         if !self.follows_the_day() {
             return self.sky.take().is_some();
         }
         let dark = match self.sky {
-            Some(sky) if !may_turn => sky.dark,
+            Some(sky) if hands == Rest::Typing => sky.dark,
             _ => light.is_dark(),
         };
         let now = Some(Sky { light, dark });
@@ -704,7 +747,16 @@ impl Settings {
         if Path::new(id).file_name()?.to_str()? != id {
             return None;
         }
-        skin::read(&folder.join(id))
+        Some(self.in_their_style(skin::read(&folder.join(id))?))
+    }
+
+    /// `skin`, one of the person's folders, in the style they chose for it.
+    fn in_their_style(&self, skin: Skin) -> Skin {
+        let mine = self.changes.get(skin.key());
+        match mine.and_then(|mine| mine.style.clone()) {
+            Some(style) if skin.folder.is_some() => skin.in_style(&style),
+            _ => skin,
+        }
     }
 
     /// Puts the skin `id` on: its colours for both themes, its picture behind the window.
@@ -716,6 +768,7 @@ impl Settings {
         id.clone_into(&mut self.skin);
         self.pair = None;
         self.coming = None;
+        self.picks += 1;
         self.wear();
         true
     }
@@ -780,8 +833,8 @@ pub const THEME_ACTION: &str = "appearance.theme";
 pub const SKIN_ACTION: &str = "appearance.skin";
 /// How much of the skin's picture shows, 0 to 100.
 pub const PICTURE_ACTION: &str = "appearance.picture";
-/// The style of the person's own skin (`skin::Described::style`): a shipped skin's id, or empty
-/// for none.
+/// The style of a skin that is not the app's (`Changes::style`): a shipped skin's id, or empty for
+/// none.
 pub const STYLE_ACTION: &str = "appearance.style";
 /// Whether a skin's sounds play: `SWITCH_ON` or `SWITCH_OFF`.
 pub const SOUNDS_ACTION: &str = "appearance.sounds";
@@ -789,9 +842,10 @@ const BORDER_ACTION: &str = "appearance.border";
 const LIGHT_ACTION: &str = "appearance.edgeLight";
 const MOTION_ACTION: &str = "appearance.playGif";
 /// Takes back something the person changed of the theme in use (`Settings::reset`):
-/// `<mode>.<field>`, `RESET_PICTURE` or `RESET_ALL`.
+/// `<mode>.<field>`, `RESET_PICTURE`, `RESET_STYLE` or `RESET_ALL`.
 pub const RESET_ACTION: &str = "appearance.reset";
 const RESET_PICTURE: &str = "picture";
+const RESET_STYLE: &str = "style";
 const RESET_ALL: &str = "all";
 const SWITCH_ON: &str = "on";
 const SWITCH_OFF: &str = "off";
@@ -901,9 +955,18 @@ impl Settings {
         }
         if let Some(chosen) = selected.filter(|chosen| !skin::shipped::is_shipped(&chosen.id)) {
             theme.rows.extend(self.version_row(chosen, language));
-            theme.rows.push(
-                Row::new(say(key::APPEARANCE_STYLE)).with(Self::style_control(chosen, language)),
-            );
+            let mut row = Row::new(say(key::APPEARANCE_STYLE));
+            let mine = self.changes.get(chosen.key());
+            if mine.is_some_and(|mine| mine.style.is_some()) {
+                row = row.with(reset(
+                    RESET_STYLE.to_owned(),
+                    key::APPEARANCE_RESET,
+                    language,
+                ));
+            }
+            theme
+                .rows
+                .push(row.with(Self::style_control(chosen, language)));
         }
         self.add_effects(&mut theme, selected, language);
         if selected.is_some_and(Skin::has_sounds) {
@@ -1080,23 +1143,24 @@ impl Settings {
         }
     }
 
-    /// Gives the person's own skin in use the style of the shipped skin `value`, or none for an
-    /// empty one, in its `skin.json`. Whether it did.
+    /// Gives the skin in use the style of the shipped skin `value`, or none for an empty one, when
+    /// it is not one the app ships. It is the person's change, as a colour is: the skin's own files
+    /// stay as they came. Whether it did.
     fn style_own_skin(&mut self, value: &str) -> bool {
-        let style = (!value.is_empty()).then_some(value);
-        if style.is_some_and(|style| !skin::shipped::is_shipped(style)) {
+        if !value.is_empty() && !skin::shipped::is_shipped(value) {
             return false;
         }
-        let Some(folder) = self.own_skin().and_then(|chosen| chosen.folder) else {
+        let made = self
+            .own_skin()
+            .and_then(|chosen| skin::read(&chosen.folder?));
+        let Some(made) = made else {
             return false;
         };
-        match skin::set_style(&folder, style) {
-            Ok(()) => true,
-            Err(error) => {
-                eprintln!("the skin's style was not kept: {error}");
-                false
-            }
-        }
+        let style = (made.described.style != value).then(|| value.to_owned());
+        self.changes.entry(made.key().to_owned()).or_default().style = style;
+        self.changes.retain(|_, mine| !mine.is_empty());
+        self.wear();
+        true
     }
 
     /// The skin in use when it is the person's own, not one the app ships.
@@ -1222,19 +1286,27 @@ impl Settings {
         if field == "preset" {
             return self.choose_preset(mode, value);
         }
-        let key = self.given(mode).key.clone();
-        let now = self.theme_of(mode).clone();
-        let mine = self.changes.entry(key).or_default().of_mut(mode);
-        let changed = if field == "accent" {
-            // An accent picked by name is kept by it.
-            let known = ACCENTS.iter().any(|(id, ..)| *id == value);
-            if known {
-                mine.accent = Some(value.to_owned());
-            }
-            known
+        // An accent picked by name is kept by it.
+        let by_name = field == "accent" && ACCENTS.iter().any(|(id, ..)| *id == value);
+        let Some(field) = (if by_name {
+            Some(Field::Accent)
         } else {
-            Field::named(field).is_some_and(|field| mine.set(field, value, &now))
+            Field::named(field)
+        }) else {
+            return false;
         };
+        let given = self.given(mode).clone();
+        let now = self.theme_of(mode).clone();
+        let mine = self.changes.entry(given.key).or_default().of_mut(mode);
+        let changed = if by_name {
+            mine.accent = Some(value.to_owned());
+            true
+        } else {
+            mine.set(field, value, &now)
+        };
+        if given.settled {
+            mine.settle(field, &given.look);
+        }
         self.dress();
         changed
     }
@@ -1255,12 +1327,14 @@ impl Settings {
         // The skin comes off: a picture goes with the colours of both its modes.
         self.skin.clear();
         self.pair = Some(Pair { light, dark });
+        self.picks += 1;
         self.wear();
         true
     }
 
     /// Takes back what the person changed of what is in use, so the theme's own shows: one field
-    /// of a mode, how much of the picture shows, or everything. Whether there was such a change.
+    /// of a mode, how much of the picture shows, its style, or everything. Whether there was such a
+    /// change.
     fn reset(&mut self, what: &str) -> bool {
         let before = self.changes.clone();
         let [light, dark] = self.given.clone().map(|given| given.key);
@@ -1273,6 +1347,7 @@ impl Settings {
                 self.take_back(&dark, |mine| mine.dark = Default::default());
             }
             RESET_PICTURE => self.take_back(&light, |mine| mine.picture = None),
+            RESET_STYLE => self.take_back(&light, |mine| mine.style = None),
             _ => {
                 let Some((mode, field)) = what
                     .split_once('.')
@@ -1285,7 +1360,8 @@ impl Settings {
             }
         }
         self.changes.retain(|_, mine| !mine.is_empty());
-        self.dress();
+        // A style may have lent the picture the theme's colours are taken from.
+        self.wear();
         self.changes != before
     }
 
@@ -1482,6 +1558,35 @@ impl Copy {
             picture: section.remove("picture").and_then(|kept| kept.as_f64()),
         }
     }
+
+    fn holds_any(&self) -> bool {
+        self.modes.iter().any(Option::is_some) || self.picture.is_some()
+    }
+}
+
+/// `value` without what does not read, as `reads` tells: a value of the wrong kind, as a hand may
+/// write one, is left out by itself and not with everything beside it. `None` when nothing of it
+/// reads. `name` is what the file calls it.
+fn sound(
+    name: &str,
+    value: serde_json::Value,
+    reads: &dyn Fn(serde_json::Value) -> bool,
+) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    if reads(value.clone()) {
+        return Some(value);
+    }
+    let Value::Object(kept) = value else {
+        eprintln!("\"{name}\" in the settings is not what it takes, and was left out");
+        return None;
+    };
+    let kept = kept.into_iter().filter_map(|(key, value)| {
+        let alone = |value| reads(Value::Object([(key.clone(), value)].into_iter().collect()));
+        let value = sound(&key, value, &alone)?;
+        Some((key, value))
+    });
+    let kept = Value::Object(kept.collect());
+    reads(kept.clone()).then_some(kept)
 }
 
 /// Contrast at `share` (0 to 1) along the slider: 0 to 100 in whole steps.
@@ -1791,6 +1896,9 @@ mod tests {
         );
         assert!(settings.act(STYLE_ACTION, ""));
         assert!(settings.folder_skin().expect("its folder").style.is_none());
+        assert!(settings.changes.is_empty());
+        let file = std::fs::read_to_string(skin.join(skin::FILE)).expect("skin.json");
+        assert!(!file.contains("style"), "the skin's own file is as it was");
         // A skin the app ships takes no style.
         assert!(settings.choose_skin("kingdom"));
         assert!(!settings.act(STYLE_ACTION, "matchday"));
@@ -2974,6 +3082,99 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_an_update_happens_to_bring_stays_the_person_s() {
+        let folder = tempfile::tempdir().expect("folder");
+        let mut settings = with_skins(folder.path(), &[]);
+        let made_in = |accent: &str| {
+            made(
+                folder.path(),
+                serde_json::json!({ "id": "ink", "dark": {
+                    "foreground": "#F0F0F0", "accent": accent, "cta": "#111111"
+                } }),
+            );
+        };
+        made_in("#3366FF");
+        assert!(settings.choose_skin("Ink.nrskin"));
+        assert!(settings.act("appearance.dark.accent-color", "#22AA66"));
+        for accent in ["#22AA66", "#FF8800"] {
+            made_in(accent);
+            assert!(settings.choose_skin("Ink.nrskin"));
+            // Another colour changed meanwhile says nothing of this one.
+            assert!(settings.act("appearance.dark.idle", "#777777"));
+            assert_eq!(settings.dark.accent_color, "#22AA66");
+        }
+    }
+
+    #[test]
+    fn one_value_of_the_wrong_kind_loses_only_itself() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        let written = serde_json::json!({ "appearance": {
+            "theme": "dark", "skin": "nord", "sounds": "loud", "later": 1,
+            "changes": {
+                "nord": {
+                    "dark": { "background": "#101010", "contrast": "60", "terminal": "theme" },
+                    "picture": "half"
+                },
+                "dracula": { "dark": { "background": "#202020" }, "light": 7 }
+            }
+        } });
+        std::fs::write(&file, written.to_string()).expect("written");
+        let mut settings = Settings::open(&file);
+        assert_eq!(
+            (settings.theme, settings.skin.as_str()),
+            (Choice::Dark, "nord")
+        );
+        assert_eq!(settings.dark.background, "#101010");
+        assert!(settings.sounds, "what the app gives where nothing reads");
+        settings.choose(Choice::Light);
+        settings.save().expect("saved");
+        let kept = crate::settings::file::read(&file).expect("settings");
+        assert_eq!(
+            kept["appearance"],
+            serde_json::json!({
+                "theme": "light", "skin": "nord", "later": 1,
+                "changes": {
+                    "nord": { "dark": { "background": "#101010" } },
+                    "dracula": { "dark": { "background": "#202020" } }
+                }
+            })
+        );
+        // A section that is nothing of the kind is as none.
+        std::fs::write(&file, r#"{ "appearance": [1] }"#).expect("written");
+        assert_eq!(Settings::open(&file).theme, Choice::System);
+    }
+
+    #[test]
+    fn a_file_of_an_earlier_version_is_read_once() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        let mut mine = ThemeChoice::shipped(Mode::Dark);
+        mine.background = "#0A0B0C".into();
+        let light = ThemeChoice::shipped(Mode::Light);
+        let written = serde_json::json!({ "appearance": {
+            "theme": "dark", "light": copied(&light, "northroom"), "dark": copied(&mine, CUSTOM)
+        } });
+        std::fs::write(&file, written.to_string()).expect("written");
+        assert!(Settings::read(&file).expect("read").dark.same(&mine));
+        let text = || std::fs::read_to_string(&file).expect("text");
+        assert_eq!(text(), written.to_string(), "reading alone writes nothing");
+        let settings = Settings::open(&file);
+        assert!(settings.dark.same(&mine));
+        let kept = crate::settings::file::read(&file).expect("settings");
+        assert_eq!(
+            kept["appearance"],
+            serde_json::json!({
+                "theme": "dark", "skin": "northroom",
+                "changes": { "northroom": { "dark": { "background": "#0A0B0C" } } }
+            })
+        );
+        let now = text();
+        Settings::open(&file);
+        assert_eq!(text(), now);
+    }
+
+    #[test]
     fn a_change_set_back_by_hand_to_the_theme_s_own_is_no_change() {
         let mut settings = Settings::default();
         assert!(settings.act("appearance.dark.contrast", "71"));
@@ -3049,7 +3250,10 @@ mod tests {
         let directory = tempfile::tempdir().expect("directory");
         let file = directory.path().join("settings.json");
         let mut settings = Settings::open(&file);
-        assert!(!settings.look_up(Light::by(1.0), true), "the system has it");
+        assert!(
+            !settings.look_up(Light::by(1.0), Rest::Resting),
+            "the system has it"
+        );
         assert!(settings.act(THEME_ACTION, "3"));
         assert_eq!(
             settings.mode(true),
@@ -3057,16 +3261,19 @@ mod tests {
             "the system's, until it is looked at"
         );
         // Its first look needs no pause.
-        assert!(settings.look_up(Light::by(0.2), false));
+        assert!(settings.look_up(Light::by(0.2), Rest::Typing));
         assert_eq!(settings.mode(true), Mode::Light);
-        assert!(!settings.look_up(Light::by(0.2), true), "nothing moved");
+        assert!(
+            !settings.look_up(Light::by(0.2), Rest::Resting),
+            "nothing moved"
+        );
         // The sun sets while the person types: the picture goes with it and the theme waits.
-        assert!(settings.look_up(Light::by(0.6), false));
+        assert!(settings.look_up(Light::by(0.6), Rest::Typing));
         assert_eq!(
             (settings.mode(true), settings.sky()),
             (Mode::Light, Some(Light::by(0.6)))
         );
-        assert!(settings.look_up(Light::by(0.6), true));
+        assert!(settings.look_up(Light::by(0.6), Rest::Resting));
         assert_eq!(settings.mode(false), Mode::Dark);
 
         settings.save().expect("save");
@@ -3090,7 +3297,7 @@ mod tests {
         // One a person wrote beside a fixed theme changes nothing.
         settings.theme = Choice::Dark;
         settings.follow_day = true;
-        assert!(!settings.look_up(Light::by(0.0), true));
+        assert!(!settings.look_up(Light::by(0.0), Rest::Resting));
         assert_eq!(settings.mode(false), Mode::Dark);
     }
 
@@ -3124,7 +3331,7 @@ mod tests {
         assert!(settings.choose_skin("Passing.nrskin"));
         assert!(settings.act(THEME_ACTION, "3"));
         let mut at = |night: f32, mode: Mode| {
-            settings.look_up(Light::by(night), true);
+            settings.look_up(Light::by(night), Rest::Resting);
             settings.backdrop(mode).expect("a backdrop").worst
         };
         assert_eq!(at(0.0, Mode::Light), [240; 3]);

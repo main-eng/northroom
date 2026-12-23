@@ -28,8 +28,10 @@ use northroom_core::preview::details::{Layout, Media};
 pub struct Details {
     focus: FocusHandle,
     frame: Bounds<Pixels>,
-    /// The file shown (`nr_details_load`), its glyph, and what the pane shows of it.
+    /// The file shown (`nr_details_load`), where it is now, its glyph, and what the pane shows of
+    /// it.
     id: String,
+    path: String,
     /// The file's size and when it was last written, as last loaded.
     written: Option<(u64, Option<std::time::SystemTime>)>,
     glyph: Option<Glyph>,
@@ -51,6 +53,7 @@ impl Details {
             focus: cx.focus_handle(),
             frame: Bounds::default(),
             id: String::new(),
+            path: String::new(),
             written: None,
             glyph: None,
             shows: NrDetailsShows::Glyph,
@@ -164,9 +167,9 @@ impl Details {
 const BUTTON_GAP: f32 = 16.0;
 
 impl Details {
-    /// The button that puts the theme in the file at `path` on, when it is one.
-    fn offer_theme(&mut self, path: String, cx: &mut Context<Self>) {
-        self.theme = theme_at(&path).map(|title| {
+    /// The button that puts the theme in the file shown on, when it is one.
+    fn offer_theme(&mut self, cx: &mut Context<Self>) {
+        self.theme = theme_at(&self.path).map(|title| {
             let title = title.to_owned();
             let words = Words::Title {
                 title,
@@ -174,8 +177,10 @@ impl Details {
                 inset: 10.0,
             };
             let button = cx.new(|_| Button::new(Look::Primary, words));
-            cx.subscribe(&button, move |_, _, _: &Pressed, _| use_theme(&path))
-                .detach();
+            cx.subscribe(&button, |details, _, _: &Pressed, _| {
+                use_theme(&details.path)
+            })
+            .detach();
             button
         });
     }
@@ -213,10 +218,10 @@ impl Screen for Details {
         if !unsafe { nr_details_load(&mut loaded) } {
             return;
         }
-        let id = text(&loaded.id);
+        let (id, path) = (text(&loaded.id), text(&loaded.path));
         // The same file written since it was last read (turned, or changed by an agent) is
         // read again, as a different file is.
-        let written = std::fs::metadata(text(&loaded.path))
+        let written = std::fs::metadata(&path)
             .ok()
             .map(|stat| (stat.len(), stat.modified().ok()));
         let rewritten = id == self.id && written != self.written;
@@ -226,8 +231,10 @@ impl Screen for Details {
         if id != self.id || rewritten {
             self.open_player(&loaded, id != self.id, window, cx);
         }
-        if id != self.id || rewritten {
-            self.offer_theme(text(&loaded.path), cx);
+        // A file that was renamed is the same one, but may be a theme's only by its new name.
+        if path != self.path || rewritten {
+            self.path = path;
+            self.offer_theme(cx);
         }
         self.written = written;
         self.id = id;

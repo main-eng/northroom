@@ -1,0 +1,134 @@
+# Windows' time zones by their own names, laid out as the system's zone.tab is elsewhere: each
+# where the largest city is that Unicode's windowsZones.xml (CLDR 46) gives it. Those that are
+# only so many hours from UTC have no place.
+US	+515248-1763929	Aleutian Standard Time	America/Adak
+US	+211825-1575130	Hawaiian Standard Time	Pacific/Honolulu
+PF	-0900-13930	Marquesas Standard Time	Pacific/Marquesas
+US	+611305-1495401	Alaskan Standard Time	America/Anchorage
+MX	+3232-11701	Pacific Standard Time (Mexico)	America/Tijuana
+US	+340308-1181434	Pacific Standard Time	America/Los_Angeles
+US	+332654-1120424	US Mountain Standard Time	America/Phoenix
+MX	+2313-10625	Mountain Standard Time (Mexico)	America/Mazatlan
+US	+394421-1045903	Mountain Standard Time	America/Denver
+CA	+6043-13503	Yukon Standard Time	America/Whitehorse
+GT	+1438-09031	Central America Standard Time	America/Guatemala
+US	+415100-0873900	Central Standard Time	America/Chicago
+CL	-2709-10926	Easter Island Standard Time	Pacific/Easter
+MX	+1924-09909	Central Standard Time (Mexico)	America/Mexico_City
+CA	+5024-10439	Canada Central Standard Time	America/Regina
+CO	+0436-07405	SA Pacific Standard Time	America/Bogota
+MX	+2105-08646	Eastern Standard Time (Mexico)	America/Cancun
+US	+404251-0740023	Eastern Standard Time	America/New_York
+HT	+1832-07220	Haiti Standard Time	America/Port-au-Prince
+CU	+2308-08222	Cuba Standard Time	America/Havana
+US	+394606-0860929	US Eastern Standard Time	America/Indiana/Indianapolis
+TC	+2128-07108	Turks And Caicos Standard Time	America/Grand_Turk
+PY	-2516-05740	Paraguay Standard Time	America/Asuncion
+CA	+4439-06336	Atlantic Standard Time	America/Halifax
+VE	+1030-06656	Venezuela Standard Time	America/Caracas
+BR	-1535-05605	Central Brazilian Standard Time	America/Cuiaba
+BO	-1630-06809	SA Western Standard Time	America/La_Paz
+CL	-3327-07040	Pacific SA Standard Time	America/Santiago
+CA	+4734-05243	Newfoundland Standard Time	America/St_Johns
+BR	-0712-04812	Tocantins Standard Time	America/Araguaina
+BR	-2332-04637	E. South America Standard Time	America/Sao_Paulo
+GF	+0456-05220	SA Eastern Standard Time	America/Cayenne
+AR	-3436-05827	Argentina Standard Time	America/Argentina/Buenos_Aires
+GL	+6411-05144	Greenland Standard Time	America/Nuuk
+UY	-345433-0561245	Montevideo Standard Time	America/Montevideo
+CL	-5309-07055	Magallanes Standard Time	America/Punta_Arenas
+PM	+4703-05620	Saint Pierre Standard Time	America/Miquelon
+BR	-1259-03831	Bahia Standard Time	America/Bahia
+PT	+3744-02540	Azores Standard Time	Atlantic/Azores
+CV	+1455-02331	Cape Verde Standard Time	Atlantic/Cape_Verde
+GB	+513030-0000731	GMT Standard Time	Europe/London
+IS	+6409-02151	Greenwich Standard Time	Atlantic/Reykjavik
+ST	+0020+00644	Sao Tome Standard Time	Africa/Sao_Tome
+MA	+3339-00735	Morocco Standard Time	Africa/Casablanca
+DE	+5230+01322	W. Europe Standard Time	Europe/Berlin
+HU	+4730+01905	Central Europe Standard Time	Europe/Budapest
+FR	+4852+00220	Romance Standard Time	Europe/Paris
+PL	+5215+02100	Central European Standard Time	Europe/Warsaw
+NG	+0627+00324	W. Central Africa Standard Time	Africa/Lagos
+JO	+3157+03556	Jordan Standard Time	Asia/Amman
+RO	+4426+02606	GTB Standard Time	Europe/Bucharest
+LB	+3353+03530	Middle East Standard Time	Asia/Beirut
+EG	+3003+03115	Egypt Standard Time	Africa/Cairo
+MD	+4700+02850	E. Europe Standard Time	Europe/Chisinau
+SY	+3330+03618	Syria Standard Time	Asia/Damascus
+PS	+313200+0350542	West Bank Standard Time	Asia/Hebron
+ZA	-2615+02800	South Africa Standard Time	Africa/Johannesburg
+UA	+5026+03031	FLE Standard Time	Europe/Kyiv
+IL	+314650+0351326	Israel Standard Time	Asia/Jerusalem
+SS	+0451+03137	South Sudan Standard Time	Africa/Juba
+RU	+5443+02030	Kaliningrad Standard Time	Europe/Kaliningrad
+SD	+1536+03232	Sudan Standard Time	Africa/Khartoum
+LY	+3254+01311	Libya Standard Time	Africa/Tripoli
+NA	-2234+01706	Namibia Standard Time	Africa/Windhoek
+IQ	+3321+04425	Arabic Standard Time	Asia/Baghdad
+TR	+4101+02858	Turkey Standard Time	Europe/Istanbul
+SA	+2438+04643	Arab Standard Time	Asia/Riyadh
+BY	+5354+02734	Belarus Standard Time	Europe/Minsk
+RU	+554521+0373704	Russian Standard Time	Europe/Moscow
+KE	-0117+03649	E. Africa Standard Time	Africa/Nairobi
+IR	+3540+05126	Iran Standard Time	Asia/Tehran
+AE	+2518+05518	Arabian Standard Time	Asia/Dubai
+RU	+4621+04803	Astrakhan Standard Time	Europe/Astrakhan
+AZ	+4023+04951	Azerbaijan Standard Time	Asia/Baku
+RU	+5312+05009	Russia Time Zone 3	Europe/Samara
+MU	-2010+05730	Mauritius Standard Time	Indian/Mauritius
+RU	+5134+04602	Saratov Standard Time	Europe/Saratov
+GE	+4143+04449	Georgian Standard Time	Asia/Tbilisi
+RU	+4844+04425	Volgograd Standard Time	Europe/Volgograd
+AM	+4011+04430	Caucasus Standard Time	Asia/Yerevan
+AF	+3431+06912	Afghanistan Standard Time	Asia/Kabul
+UZ	+4120+06918	West Asia Standard Time	Asia/Tashkent
+RU	+5651+06036	Ekaterinburg Standard Time	Asia/Yekaterinburg
+PK	+2452+06703	Pakistan Standard Time	Asia/Karachi
+KZ	+4448+06528	Qyzylorda Standard Time	Asia/Qyzylorda
+IN	+2232+08822	India Standard Time	Asia/Kolkata
+LK	+0656+07951	Sri Lanka Standard Time	Asia/Colombo
+NP	+2743+08519	Nepal Standard Time	Asia/Kathmandu
+KG	+4254+07436	Central Asia Standard Time	Asia/Bishkek
+BD	+2343+09025	Bangladesh Standard Time	Asia/Dhaka
+RU	+5500+07324	Omsk Standard Time	Asia/Omsk
+MM	+1647+09610	Myanmar Standard Time	Asia/Yangon
+TH	+1345+10031	SE Asia Standard Time	Asia/Bangkok
+RU	+5322+08345	Altai Standard Time	Asia/Barnaul
+MN	+4801+09139	W. Mongolia Standard Time	Asia/Hovd
+RU	+5601+09250	North Asia Standard Time	Asia/Krasnoyarsk
+RU	+5502+08255	N. Central Asia Standard Time	Asia/Novosibirsk
+RU	+5630+08458	Tomsk Standard Time	Asia/Tomsk
+CN	+3114+12128	China Standard Time	Asia/Shanghai
+RU	+5216+10420	North Asia East Standard Time	Asia/Irkutsk
+SG	+0117+10351	Singapore Standard Time	Asia/Singapore
+AU	-3157+11551	W. Australia Standard Time	Australia/Perth
+TW	+2503+12130	Taipei Standard Time	Asia/Taipei
+MN	+4755+10653	Ulaanbaatar Standard Time	Asia/Ulaanbaatar
+AU	-3143+12852	Aus Central W. Standard Time	Australia/Eucla
+RU	+5203+11328	Transbaikal Standard Time	Asia/Chita
+JP	+353916+1394441	Tokyo Standard Time	Asia/Tokyo
+KP	+3901+12545	North Korea Standard Time	Asia/Pyongyang
+KR	+3733+12658	Korea Standard Time	Asia/Seoul
+RU	+6200+12940	Yakutsk Standard Time	Asia/Yakutsk
+AU	-3455+13835	Cen. Australia Standard Time	Australia/Adelaide
+AU	-1228+13050	AUS Central Standard Time	Australia/Darwin
+AU	-2728+15302	E. Australia Standard Time	Australia/Brisbane
+AU	-3352+15113	AUS Eastern Standard Time	Australia/Sydney
+PG	-0930+14710	West Pacific Standard Time	Pacific/Port_Moresby
+AU	-4253+14719	Tasmania Standard Time	Australia/Hobart
+RU	+4310+13156	Vladivostok Standard Time	Asia/Vladivostok
+AU	-3133+15905	Lord Howe Standard Time	Australia/Lord_Howe
+PG	-0613+15534	Bougainville Standard Time	Pacific/Bougainville
+RU	+6728+15343	Russia Time Zone 10	Asia/Srednekolymsk
+RU	+5934+15048	Magadan Standard Time	Asia/Magadan
+NF	-2903+16758	Norfolk Standard Time	Pacific/Norfolk
+RU	+4658+14242	Sakhalin Standard Time	Asia/Sakhalin
+SB	-0932+16012	Central Pacific Standard Time	Pacific/Guadalcanal
+RU	+5301+15839	Russia Time Zone 11	Asia/Kamchatka
+NZ	-3652+17446	New Zealand Standard Time	Pacific/Auckland
+FJ	-1808+17825	Fiji Standard Time	Pacific/Fiji
+NZ	-4357-17633	Chatham Islands Standard Time	Pacific/Chatham
+TO	-210800-1751200	Tonga Standard Time	Pacific/Tongatapu
+WS	-1350-17144	Samoa Standard Time	Pacific/Apia
+KI	+0152-15720	Line Islands Standard Time	Pacific/Kiritimati

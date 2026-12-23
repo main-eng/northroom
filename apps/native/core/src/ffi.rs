@@ -7,6 +7,7 @@
 use crate::columns::{Arrivals, Columns, Opening};
 use crate::preview::Preview;
 use crate::sessions::open::Session;
+use crate::settings::appearance::hands::{Hands, Rest};
 use crate::terminal::launch::{build_launch, choose_shell, runs_first, HOST_SHELL};
 use crate::terminal::{Palette, Terminal};
 use crate::theme::{derive, oklch_to_srgb8, Appearance, Mode, Token};
@@ -4440,7 +4441,7 @@ pub(crate) fn apply_appearance() {
         let mut appearance = app().appearance.relock();
         if appearance.0.follows_the_day() && appearance.0.sky().is_none() {
             // It was left to the sun just now, or the app just opened.
-            appearance.0.look_up(sky_now(), true);
+            appearance.0.look_up(sky_now(), Rest::Resting);
         }
         let mode = appearance.0.mode(appearance.1);
         let settings = &mut appearance.0;
@@ -4601,63 +4602,60 @@ fn look_at_the_sky() -> bool {
         return false;
     }
     let light = sky_now();
-    let changed = with_appearance(|settings| settings.look_up(light, has_rested()));
+    let rest = hands_now();
+    let changed = with_appearance(|settings| settings.look_up(light, rest));
     if changed {
         apply_appearance();
     }
     changed
 }
 
-/// When the person last pressed a key: what they write in does not turn from light to dark under
-/// their hands (`Settings::look_up`).
-static TYPED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static HANDS: std::sync::Mutex<Hands> = std::sync::Mutex::new(Hands::new());
 
-/// Whether the person has pressed no key for a minute.
-fn has_rested() -> bool {
-    TYPED
-        .relock()
-        .is_none_or(|typed| typed.elapsed() >= day_look())
+/// Whether the person types, or has pressed no key for a minute.
+fn hands_now() -> Rest {
+    HANDS.relock().at(std::time::Instant::now(), day_look())
 }
 
 pub(crate) fn person_typed() {
-    *TYPED.relock() = Some(std::time::Instant::now());
+    HANDS.relock().press(std::time::Instant::now());
 }
-
-/// Whether the theme in use has another version in the library and waits for a pause.
-static THEME_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Fetches the versions the library has of the themes that are here (`skin::library`): of the one
 /// in use only while the person rests, since it changes what they look at.
 pub(crate) fn bring_themes_up_to_date() {
     let behind = with_appearance(|settings| settings.themes_behind());
-    let rested = has_rested();
+    let rest = hands_now();
     let mut waits = false;
     for (id, in_use) in behind {
-        if in_use && !rested {
+        if in_use && rest == Rest::Typing {
             waits = true;
         } else {
             crate::skin::library::get(&id);
         }
     }
-    let waited = THEME_WAITS.swap(waits, std::sync::atomic::Ordering::AcqRel);
-    if waits && !waited {
+    if HANDS.relock().let_theme_wait(waits) {
         look_at_the_day();
     }
 }
 
-/// The theme `id` of the library's came, in `file` (`Settings::theme_came`).
+/// The theme `id` of the library's came, in `file` (`Settings::theme_came`): unpacked with no lock
+/// held, since that takes as long as the theme is large.
 pub(crate) fn theme_came(id: &str, version: u64, file: &Path) {
-    let mut refused = None;
-    change_appearance(|settings| {
-        settings
-            .theme_came(id, version, file)
-            .unwrap_or_else(|error| {
-                refused = Some(error.to_string());
-                false
-            })
+    let Some(skins) = with_appearance(|settings| settings.wants(id)) else {
+        return;
+    };
+    let unpacked = crate::skin::share::unpack_listed(&skins, file, id, version);
+    let taken = unpacked.and_then(|theme| {
+        let mut taken = Ok(false);
+        change_appearance(|settings| {
+            taken = settings.theme_came(id, theme);
+            matches!(taken, Ok(true))
+        });
+        taken
     });
-    if let Some(why) = refused {
-        theme_did_not_come(id, why);
+    if let Err(error) = taken {
+        theme_did_not_come(id, error.to_string());
     }
 }
 
@@ -4705,7 +4703,7 @@ fn follow_days() {
 /// Waits for `look`, or for as long as there is nothing to follow, then brings the theme to where
 /// the day is.
 fn follow_until_the_next(look: std::time::Duration) {
-    let waits = THEME_WAITS.load(std::sync::atomic::Ordering::Acquire);
+    let waits = HANDS.relock().theme_waits();
     if waits || with_appearance(|settings| settings.rotates() || settings.follows_the_day()) {
         std::thread::park_timeout(look);
     } else {

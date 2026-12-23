@@ -81,8 +81,10 @@ under `appearance`.
 Choose **From a picture…**, beside the search field, to make a skin. Northroom copies the
 picture into a new folder, writes a `skin.json` naming it and takes the colours from the
 picture. Your own skins appear together under **Yours**. In **Customize**, under **Style**,
-choose a collection and a theme to borrow its heading face and sounds. Choose **None** to remove the borrowed style. **Picture** adjusts how much of the
-image shows. **Motion** stills it. **Sounds** turns the notifications on or off.
+choose a collection and a theme to borrow its heading face and sounds. Choose **None** to remove
+the borrowed style. The style is your change, so the theme's own files stay as they are.
+**Picture** adjusts how much of the image shows. **Motion** stills it. **Sounds** turns the
+notifications on or off.
 
 ## Where skins live
 
@@ -318,7 +320,7 @@ Settings ▸ Appearance ▸ Sounds. Only a Mac plays them yet.
 
 Choose **Share** beside the theme in use, or Control-click any tile. Northroom makes one file,
 `<name>.nrtheme`, and opens the system's share sheet: send it by AirDrop, Messages, Mail, Slack,
-Teams or a shared folder. On Linux and Windows it shows the file in its folder. Only the people
+Teams or a shared folder. On Linux it shows the file in its folder. Only the people
 you send it to have it. Nothing goes to Northroom, and there is no account and no public page.
 
 - The file holds the theme as you see it, with your changes in it: pictures, faces and their
@@ -326,7 +328,7 @@ you send it to have it. Nothing goes to Northroom, and there is no account and n
   taken is blanked in the copy that goes.
 - Colour themes can be shared too, and a different one for each mode goes as one theme.
 - A theme of someone else's, or one of Northroom's, that you changed goes out as a theme of your
-  own: "Ronin Remix".
+  own: "Ronin Remix". A borrowed style counts as a change.
 
 Whoever gets the file double-clicks it on a Mac. Or, on any system, they put it in their
 Northroom folder, open it there and choose **Use theme**. The theme is added under **Yours** and

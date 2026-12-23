@@ -129,8 +129,9 @@ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
 # Media Foundation, for the Windows media backend (`src/media/windows`), and the Windows Imaging
 # Component, which reads picture files there (`src/media/windows/picture.rs`).
 # And the environment Windows gives the signed-in person afresh, a terminal's
-# (`src/terminal/launch.rs`): their token and `CreateEnvironmentBlock`.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Environment", "Win32_System_Threading", "Win32_System_Variant"] }
+# (`src/terminal/launch.rs`): their token and `CreateEnvironmentBlock`. And the time zone's name
+# (`src/skin/daylight.rs`).
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Imaging", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Environment", "Win32_System_Threading", "Win32_System_Time", "Win32_System_Variant"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }

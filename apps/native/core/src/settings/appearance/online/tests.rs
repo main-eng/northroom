@@ -5,7 +5,7 @@ use crate::settings::appearance::SKIN_ACTION;
 use crate::settings::page::Control;
 use crate::skin::library::tests::{asked_for, serve};
 use crate::skin::FILE;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const TIDAL: &str = "tidal";
 
@@ -39,6 +39,14 @@ fn listed(home: &tempfile::TempDir, version: u64, accent: &str) -> PathBuf {
     };
     serve(&home.path().join("library"), vec![entry]);
     file
+}
+
+/// "tidal" has come in `file`, as `ffi::theme_came` takes it in.
+fn came(settings: &mut Settings, version: u64, file: &Path) -> std::io::Result<bool> {
+    let Some(skins) = settings.wants(TIDAL) else {
+        return Ok(false);
+    };
+    settings.theme_came(TIDAL, share::unpack_listed(&skins, file, TIDAL, version)?)
 }
 
 /// The themes shown: the tile of "tidal", its place, which one is selected and which are Yours.
@@ -77,7 +85,7 @@ fn a_theme_online_has_a_tile_and_is_put_on_once_it_is_here() {
     let (tile, at, selected, _) = shown(&settings);
     assert!(tile.expect("a tile").coming && at == selected);
 
-    assert!(settings.theme_came(TIDAL, 1, &file).expect("taken in"));
+    assert!(came(&mut settings, 1, &file).expect("taken in"));
     assert_eq!(settings.dark.accent_color, "#4DB6AC");
     let (tile, at, selected, yours) = shown(&settings);
     assert!(!tile.expect("one tile still").coming && at == selected);
@@ -91,7 +99,7 @@ fn a_theme_passed_by_or_that_does_not_come_changes_nothing() {
     let file = listed(&home, 1, "#4DB6AC");
     assert!(!settings.act(TRY_ACTION, TIDAL));
     assert!(settings.act(TRY_ACTION, "ronin"));
-    assert!(!settings.theme_came(TIDAL, 1, &file).expect("passed by"));
+    assert!(!came(&mut settings, 1, &file).expect("passed by"));
     assert_eq!(settings.skin, "ronin");
     assert!(!settings.has_received(), "one passed by is not kept");
     assert!(!settings.theme_did_not_come(TIDAL), "nobody waits for it");
@@ -107,13 +115,13 @@ fn a_new_version_keeps_what_the_person_changed_and_one_gone_back_from_stays_away
     let (home, mut settings) = person();
     let file = listed(&home, 1, "#4DB6AC");
     settings.act(SKIN_ACTION, TIDAL);
-    settings.theme_came(TIDAL, 1, &file).expect("taken in");
+    came(&mut settings, 1, &file).expect("taken in");
     assert!(settings.act("appearance.dark.background", "#0A0B0C"));
     assert!(settings.themes_behind().is_empty());
 
     let file = listed(&home, 2, "#E5C07B");
     assert_eq!(settings.themes_behind(), [(TIDAL.to_owned(), true)]);
-    assert!(settings.theme_came(TIDAL, 2, &file).expect("taken in"));
+    assert!(came(&mut settings, 2, &file).expect("taken in"));
     let dark = |settings: &Settings| {
         let dark = &settings.dark;
         (dark.accent_color.clone(), dark.background.clone())

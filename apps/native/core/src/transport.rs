@@ -28,6 +28,16 @@ pub struct Request {
     /// A new file that a 200's bytes stream into; nothing is written for other statuses. `None`
     /// returns the reply text instead.
     pub into: Option<PathBuf>,
+    /// The most bytes `into` takes: a reply that goes on past them is stopped, since whoever serves
+    /// it may never end it.
+    pub most: u64,
+}
+
+impl Request {
+    /// The request, for a file known to be of `most` bytes at most.
+    pub fn at_most(self, most: u64) -> Self {
+        Self { most, ..self }
+    }
 }
 
 /// A request to `url` with `headers`, writing into `into` or returning text.
@@ -37,6 +47,7 @@ pub fn get(url: String, headers: Vec<(&'static str, String)>, into: Option<PathB
         url,
         headers,
         into,
+        most: u64::MAX,
     }
 }
 
@@ -55,6 +66,8 @@ pub struct Reply {
 #[derive(Debug)]
 pub struct Receiving {
     into: Option<PathBuf>,
+    /// How many more bytes the file takes.
+    left: u64,
     status: u32,
     body: Vec<u8>,
     file: Option<std::fs::File>,
@@ -68,6 +81,7 @@ impl Receiving {
     pub fn new(request: &Request) -> Self {
         Self {
             into: request.into.clone(),
+            left: request.most,
             status: 0,
             body: Vec::new(),
             file: None,
@@ -111,6 +125,10 @@ impl Receiving {
             self.body.extend_from_slice(bytes);
             return true;
         };
+        let Some(left) = self.left.checked_sub(bytes.len() as u64) else {
+            return self.stop(std::io::Error::other("the file is longer than it may be"));
+        };
+        self.left = left;
         match file.write_all(bytes) {
             Ok(()) => true,
             Err(error) => self.stop(error),
@@ -335,6 +353,16 @@ mod tests {
         let reply = filled.finish("");
         assert_eq!((reply.status, reply.body.as_str()), (200, ""));
         assert_eq!(std::fs::read(&into).unwrap(), b"zip bytes");
+
+        // One that goes on past what it may hold is stopped there.
+        let endless = folder.path().join("endless");
+        let mut endless = Receiving::new(
+            &get("https://northroom.com/x".into(), Vec::new(), Some(endless)).at_most(6),
+        );
+        assert!(endless.respond(200) && endless.receive(b"six by"));
+        assert!(!endless.receive(b"t"), "one byte more is not taken");
+        let reply = endless.finish("cancelled");
+        assert!(reply.failure.contains("longer"), "{}", reply.failure);
 
         // An existing file is never overwritten.
         let mut again = receiving(Some(into.clone()));

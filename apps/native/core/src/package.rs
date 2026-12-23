@@ -10,9 +10,12 @@
 //! a browser reader made of the same files.
 
 use crate::archive::{CENTRAL_HEADER_SIGNATURE, END_SIGNATURE, LOCAL_HEADER_SIGNATURE};
-use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+use miniz_oxide::inflate::core::inflate_flags::{
+    TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+};
 use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
+use std::collections::HashMap;
 
 /// A package or document cannot be read: not a zip, damaged, or missing a part. Views only say
 /// the file could not be read; the message is for logs and tests.
@@ -40,30 +43,72 @@ fn too_large<T>() -> Result<T> {
     fail("The zip entry is larger than this reader opens.")
 }
 
+/// What reading a package from a stranger may still take. A stream can be made that goes on for
+/// long and gives next to nothing, and an index that names one such stream many times, so what
+/// is read for nothing is counted as well as what comes out.
+#[derive(Clone, Copy, Debug)]
+pub struct Allowance {
+    /// The bytes that may still come out.
+    pub made: usize,
+    /// How many more bytes may still be read than come out.
+    pub lost: usize,
+}
+
+impl Allowance {
+    /// Takes what was `read` and what it `made`. Fails when that is more than there is left.
+    pub(crate) fn spend(&mut self, read: usize, made: usize) -> Result<()> {
+        let lost = read.saturating_sub(made);
+        if made > self.made || lost > self.lost {
+            return too_large();
+        }
+        self.made -= made;
+        self.lost -= lost;
+        Ok(())
+    }
+}
+
 /// Inflates a raw deflate stream, failing when it is damaged, exceeds `max_bytes`, or has data
 /// after its last block. The output is not a wrapping window, so a match reaching before the
 /// first byte is damage, as in a browser.
 pub fn inflate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    let allowed = Allowance {
+        made: max_bytes,
+        lost: usize::MAX,
+    };
+    inflate_within(data, allowed)
+}
+
+/// `inflate`, given up as soon as it takes more than is `allowed`.
+pub(crate) fn inflate_within(data: &[u8], allowed: Allowance) -> Result<Vec<u8>> {
+    /// So much is read before what came of it is looked at.
+    const STEP: usize = 64 * 1024;
     // One byte past the limit is enough to detect an oversized part.
-    let room = max_bytes.saturating_add(1);
+    let room = allowed.made.saturating_add(1);
     let mut out = vec![0; data.len().saturating_mul(4).clamp(1, room)];
     let mut decompressor = Box::<DecompressorOxide>::default();
-    let (mut read, mut written) = (0, 0);
+    let (mut read, mut written) = (0_usize, 0_usize);
     loop {
+        let upto = data.len().min(read.saturating_add(STEP));
+        let more = if upto < data.len() {
+            TINFL_FLAG_HAS_MORE_INPUT
+        } else {
+            0
+        };
         let (status, consumed, made) = decompress(
             &mut decompressor,
-            &data[read..],
+            &data[read..upto],
             &mut out,
             written,
-            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | more,
         );
         read += consumed;
         written += made;
-        if written > max_bytes {
+        if written > allowed.made || read.saturating_sub(written) > allowed.lost {
             return too_large();
         }
         match status {
             TINFLStatus::Done => break,
+            TINFLStatus::NeedsMoreInput if more != 0 => {}
             TINFLStatus::HasMoreOutput => {
                 let grown = out.len().saturating_mul(2).min(room);
                 out.resize(grown, 0);
@@ -98,6 +143,8 @@ pub struct ZipArchive<'a> {
     bytes: &'a [u8],
     /// Entries by name in first-seen order; a later entry with the same name replaces it.
     entries: Vec<(String, ZipEntry)>,
+    /// Where each name is among them.
+    places: HashMap<String, usize>,
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> usize {
@@ -224,6 +271,7 @@ impl<'a> ZipArchive<'a> {
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         let (entry_count, directory) = Self::directory(bytes)?;
         let mut entries: Vec<(String, ZipEntry)> = Vec::new();
+        let mut places = HashMap::new();
         let mut at = directory;
         for index in 0..entry_count {
             if at + CENTRAL_HEADER_BYTES > bytes.len()
@@ -244,13 +292,21 @@ impl<'a> ZipArchive<'a> {
                 compressed_size: u32_at(bytes, at + 20),
                 local_header_offset: u32_at(bytes, at + 42),
             };
-            set_by_name(&mut entries, name, entry);
+            let place = *places.entry(name.clone()).or_insert(entries.len());
+            match entries.get_mut(place) {
+                Some((_, known)) => *known = entry,
+                None => entries.push((name, entry)),
+            }
             at += CENTRAL_HEADER_BYTES
                 + name_length
                 + u16_at(bytes, at + 30)
                 + u16_at(bytes, at + 32);
         }
-        Ok(ZipArchive { bytes, entries })
+        Ok(ZipArchive {
+            bytes,
+            entries,
+            places,
+        })
     }
 
     pub fn entry_names(&self) -> impl Iterator<Item = &str> {
@@ -259,7 +315,7 @@ impl<'a> ZipArchive<'a> {
 
     /// An entry's stored bytes and compression method; `None` when there is no such entry.
     pub fn raw_entry(&self, name: &str) -> Result<Option<(u16, &'a [u8])>> {
-        let Some(&(_, entry)) = self.entries.iter().find(|(known, _)| known == name) else {
+        let Some(&(_, entry)) = self.places.get(name).map(|place| &self.entries[*place]) else {
             return Ok(None);
         };
         let bytes = self.bytes;
@@ -287,21 +343,40 @@ impl<'a> ZipArchive<'a> {
     /// An entry's inflated bytes; `None` when there is no such entry. An entry past
     /// `max_bytes` is refused, since declared sizes are never trusted.
     pub fn read_entry(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>> {
+        let mut allowed = Allowance {
+            made: max_bytes,
+            lost: usize::MAX,
+        };
+        self.read_entry_within(name, &mut allowed)
+    }
+
+    /// `read_entry`, taking what it read and gave from what is `allowed`.
+    pub fn read_entry_within(
+        &self,
+        name: &str,
+        allowed: &mut Allowance,
+    ) -> Result<Option<Vec<u8>>> {
         let Some((method, data)) = self.raw_entry(name)? else {
             return Ok(None);
         };
+        let read = Self::unpacked(name, method, data, *allowed)?;
+        allowed.spend(data.len(), read.len())?;
+        Ok(Some(read))
+    }
+
+    fn unpacked(name: &str, method: u16, data: &[u8], allowed: Allowance) -> Result<Vec<u8>> {
         match method {
-            8 => inflate(data, max_bytes).map(Some).map_err(|failure| {
+            8 => inflate_within(data, allowed).map_err(|failure| {
                 PackageError(
                     failure
                         .0
                         .replace("The zip entry", &format!("The zip entry \"{name}\"")),
                 )
             }),
-            0 if data.len() > max_bytes => fail(format!(
+            0 if data.len() > allowed.made => fail(format!(
                 "The zip entry \"{name}\" is larger than this reader opens."
             )),
-            0 => Ok(Some(data.to_vec())),
+            0 => Ok(data.to_vec()),
             other => fail(format!(
                 "The zip entry \"{name}\" uses compression method {other}, which is not read."
             )),

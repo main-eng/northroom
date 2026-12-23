@@ -359,6 +359,17 @@ impl Skin {
         self.described.version.unwrap_or(FIRST_VERSION)
     }
 
+    /// The skin with the style of the shipped skin `style` in place of its own, or with none for
+    /// an empty one.
+    pub fn in_style(mut self, style: &str) -> Self {
+        style.clone_into(&mut self.described.style);
+        self.style = self
+            .folder
+            .as_deref()
+            .and_then(|folder| borrowed(style, folder));
+        self
+    }
+
     /// Whether `mode` leaves none of the colours a picture would give to its picture.
     pub fn names_its_colours(&self, mode: Mode) -> bool {
         let colors = self.colors(mode);
@@ -566,13 +577,7 @@ pub fn read(path: &Path) -> Option<Skin> {
         "" => path.file_stem()?.to_string_lossy().into_owned(),
         named => named.to_owned(),
     };
-    // A style is a skin the app ships, written out beside the person's: never one of theirs, so
-    // no skin takes its style from another that takes its own from it.
-    let style = Some(described.style.as_str())
-        .filter(|style| shipped::is_shipped(style))
-        .zip(path.parent())
-        .and_then(|(style, skins)| shipped::skin(skins, style))
-        .map(Box::new);
+    let style = borrowed(&described.style, path);
     Some(Skin {
         id: path.file_name()?.to_str()?.to_owned(),
         name,
@@ -580,6 +585,14 @@ pub fn read(path: &Path) -> Option<Skin> {
         described,
         style,
     })
+}
+
+/// The skin the app ships whose style the one in the folder `path` takes (`Described::style`),
+/// written out beside the person's: never one of theirs, so no skin takes its style from another
+/// that takes its own from it.
+fn borrowed(style: &str, path: &Path) -> Option<Box<Skin>> {
+    let skins = path.parent().filter(|_| shipped::is_shipped(style))?;
+    shipped::skin(skins, style).map(Box::new)
 }
 
 /// A skin sent to the person is copied in up to this many bytes, files and folders deep.
@@ -611,29 +624,6 @@ fn gather(
         }
     }
     Ok(())
-}
-
-/// Gives the person's skin in `folder` the style of the shipped skin `style` (`Described::style`),
-/// or none, by writing its `skin.json` again with every other key as it was.
-pub fn set_style(folder: &Path, style: Option<&str>) -> std::io::Result<()> {
-    let file = folder.join(FILE);
-    let mut kept: serde_json::Map<String, serde_json::Value> =
-        match std::fs::symlink_metadata(&file) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-            Err(error) => return Err(error),
-            Ok(info) if info.is_file() => {
-                let bytes = file_at_most(&file, MOST_DESCRIBED)
-                    .ok_or_else(|| std::io::Error::other("cannot read skin.json"))?;
-                serde_json::from_slice(&bytes)?
-            }
-            Ok(_) => return Err(std::io::Error::other("skin.json is not a plain file")),
-        };
-    match style {
-        Some(style) => kept.insert("style".to_owned(), style.into()),
-        None => kept.remove("style"),
-    };
-    let written = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
-    write_whole(&file, &written)
 }
 
 /// Writes `file` beside where it goes and moves it into place, so a reader never meets half of
@@ -1101,23 +1091,12 @@ mod tests {
             skin.colors(Mode::Dark).accent.is_empty(),
             "the colours stay its picture's"
         );
-        // A style that names no shipped skin, or the person's own, is none.
-        set_style(&path, Some("Beach.nrskin")).expect("written");
-        assert!(read(&path).expect("a skin").style.is_none());
-        set_style(&path, None).expect("written");
-        let kept = std::fs::read_to_string(path.join(FILE)).expect("written");
-        assert!(
-            !kept.contains("style") && kept.contains("shell.svg"),
-            "{kept}"
-        );
-    }
-
-    #[test]
-    fn changing_style_never_replaces_an_unreadable_description() {
-        let folder = tempfile::tempdir().unwrap();
-        let path = write_skin(folder.path(), "Castle.nrskin", "{");
-        assert!(set_style(&path, Some("kingdom")).is_err());
-        assert_eq!(std::fs::read_to_string(path.join(FILE)).unwrap(), "{");
+        // In another, for a person who chose it. One that names no shipped skin, or the person's
+        // own, is none.
+        let lent = |style: &str| skin.clone().in_style(style).style.map(|style| style.name);
+        assert_eq!(lent("matchday").as_deref(), Some("Matchday"));
+        assert_eq!(lent(""), None);
+        assert_eq!(lent("Beach.nrskin"), None);
     }
 
     #[test]
