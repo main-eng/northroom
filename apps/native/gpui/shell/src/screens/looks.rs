@@ -1,21 +1,17 @@
 //! Pictures of a widget for the agent that makes it (`northroom_core::sessions::tools`): its page
-//! is run in a web view of its own, never on screen, at the sizes the widget stack gives one,
+//! is run in a web view of its own, never on screen, at the sizes a widget has,
 //! with the skin's colours as a pin has them (`widgets::skin_script`).
 
 use futures::future::{Either, select};
 use gpui::{App, AsyncApp};
 use kit::theme::Token;
 use northroom_core::sessions::tools::{self, Look, Seen};
-use northroom_core::window::widgets::{LEAST_PAGE, WIDTH};
+use northroom_core::window::widgets::{CELL, Size};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use webhost::{HtmlPage, Picture};
 
-/// The heights a widget is drawn at besides its least: in a window of the usual height, alone in
-/// the stack and as one of two.
-const ALONE: f64 = 640.0;
-const SHARING: f64 = 300.0;
 /// The longest a page has to load, and to draw at one size.
 const LOADS: Duration = Duration::from_secs(10);
 const DRAWS: Duration = Duration::from_secs(2);
@@ -44,19 +40,16 @@ pub fn draw(cx: &mut App) {
 
 async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>), String> {
     let page = Rc::new(HtmlPage::unseen(&look.path));
-    let (width, least) = (WIDTH - 1.0, LEAST_PAGE);
     let glass = kit::scene::live();
     page.set_clear(glass);
-    page.resize(width, SHARING);
+    let (width, height) = Size::Medium.points(CELL);
+    page.resize(width, height);
     load(&page, cx).await?;
     page.evaluate(&super::widgets::skin_script()).await?;
     cx.background_executor().timer(READS).await;
     let mut seen = Vec::new();
-    for (when, width, height) in [
-        ("alone in the stack", width, ALONE),
-        ("sharing it with another", width, SHARING),
-        ("at the least it can be", least.0, least.1),
-    ] {
+    for (size, when) in Size::ALL.into_iter().zip(["small", "medium", "large"]) {
+        let (width, height) = size.points(CELL);
         page.resize(width, height);
         within(DRAWS, page.first_paint(0.0), cx).await;
         cx.background_executor().timer(SETTLES).await;

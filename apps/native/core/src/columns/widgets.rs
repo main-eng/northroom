@@ -1,8 +1,8 @@
-//! A widget is a second, narrow view of a live HTML file. Pinning does not open a tab,
+//! A widget is a second, small view of a live HTML file, on Home. Pinning does not open a tab,
 //! select the file or move it. Like tabs, the pins are kept by path.
 
 use super::{Columns, Workspace};
-use crate::window::widgets::{DockSize, Side, LIMIT};
+use crate::window::widgets::{Size, LIMIT};
 use crate::workspace::is_html;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
@@ -14,33 +14,26 @@ pub enum WidgetAction {
     Full,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resize {
-    Drag,
-    Release,
-}
-
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Widget {
     #[serde(skip)]
     pub id: String,
     pub path: PathBuf,
-    #[serde(default = "equal")]
-    pub weight: f64,
+    /// One kept before widgets had sizes stood in a tall stack, and is nearest to a large one.
+    #[serde(default = "tall")]
+    pub size: Size,
 }
 
-/// How the stack is to be arranged, each part as it is when `None`.
+/// How the widgets are to be arranged, each part as it is when `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Arrangement {
-    /// Every pin by its id, from the top down, with the weight of those that get another.
-    pub stack: Option<Vec<(String, Option<f64>)>>,
-    pub side: Option<Side>,
-    pub width: Option<f64>,
+    /// Every pin by its id, in order, with the size of those that get another.
+    pub widgets: Option<Vec<(String, Option<Size>)>>,
     pub hidden: Option<bool>,
 }
 
-fn equal() -> f64 {
-    1.0
+fn tall() -> Size {
+    Size::Large
 }
 
 /// Read entries independently. A bad pin cannot cost the person the other pins beside it
@@ -75,7 +68,7 @@ impl Widget {
         Some(Self {
             id: id.to_owned(),
             path,
-            weight: equal(),
+            size: Size::default(),
         })
     }
 
@@ -89,15 +82,12 @@ impl Widget {
 }
 
 pub(super) struct Dock {
-    size: DockSize,
     hidden: bool,
     pages: Vec<Widget>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct KeptDock {
-    #[serde(default)]
-    size: DockSize,
     #[serde(default)]
     hidden: bool,
     #[serde(deserialize_with = "read_entries")]
@@ -113,17 +103,12 @@ impl Columns {
         self.dock.as_mut()
     }
 
-    pub fn widget_size(&self) -> Option<DockSize> {
-        self.dock()
-            .filter(|dock| !dock.hidden)
-            .map(|dock| dock.size)
+    /// Whether Home shows widgets.
+    pub fn widgets_show(&self) -> bool {
+        self.dock().is_some_and(|dock| !dock.hidden)
     }
 
-    /// The stack's size and whether it is hidden; `None` with nothing pinned.
-    pub fn widget_dock(&self) -> Option<(DockSize, bool)> {
-        self.dock().map(|dock| (dock.size, dock.hidden))
-    }
-
+    /// Whether the widgets are hidden; `None` with nothing pinned.
     pub fn widgets_hidden(&self) -> Option<bool> {
         self.dock().map(|dock| dock.hidden)
     }
@@ -142,59 +127,42 @@ impl Columns {
         self.keep_choices();
     }
 
-    /// The window reads the current width every frame. Write only on release.
-    pub fn resize_widgets(&mut self, width: f64, resize: Resize) {
-        let Some(dock) = self.dock_mut() else { return };
-        if width.is_finite() {
-            dock.size.width = width;
-        }
-        if resize == Resize::Release {
-            self.keep_choices();
-        }
-    }
-
-    pub fn divide_widgets(&mut self, weights: &[f64]) {
-        let Some(dock) = self.dock_mut() else { return };
-        if weights.len() != dock.pages.len() || !weights.iter().all(|w| valid_weight(*w)) {
-            return;
-        }
-        for (page, weight) in dock.pages.iter_mut().zip(weights) {
-            page.weight = *weight;
-        }
-        self.widgets_changed();
-    }
-
-    pub fn move_widget(&mut self, id: &str, to: usize, side: Side) {
+    /// Puts a widget in the place `to` of the order, and those after it one on.
+    pub fn move_widget(&mut self, id: &str, to: usize) {
         let Some(dock) = self.dock_mut() else { return };
         let Some(from) = dock.pages.iter().position(|page| page.id == id) else {
             return;
         };
-        if to >= dock.pages.len() || (from == to && side == dock.size.side) {
+        if to >= dock.pages.len() || from == to {
             return;
         }
-        dock.size.side = side;
         let page = dock.pages.remove(from);
         dock.pages.insert(to, page);
         self.widgets_changed();
     }
 
-    /// Arranges the stack as `to` says, all of it or, when that is no arrangement of the pins
+    pub fn size_widget(&mut self, id: &str, size: Size) {
+        let Some(dock) = self.dock_mut() else { return };
+        let page = dock.pages.iter_mut().find(|page| page.id == id);
+        let Some(page) = page.filter(|page| page.size != size) else {
+            return;
+        };
+        page.size = size;
+        self.widgets_changed();
+    }
+
+    /// Arranges the widgets as `to` says, all of it or, when that is no arrangement of the pins
     /// there are, none of it.
     pub fn arrange_widgets(&mut self, to: Arrangement) -> bool {
         let Some(dock) = self.dock.as_mut() else {
             return false;
         };
-        if to.width.is_some_and(|width| !width.is_finite()) {
-            return false;
-        }
-        if let Some(stack) = to.stack {
-            let Some(pages) = restacked(&dock.pages, &stack) else {
+        if let Some(widgets) = to.widgets {
+            let Some(pages) = rearranged(&dock.pages, &widgets) else {
                 return false;
             };
             dock.pages = pages;
         }
-        dock.size.side = to.side.unwrap_or(dock.size.side);
-        dock.size.width = to.width.map_or(dock.size.width, DockSize::kept_width);
         let shows = dock.hidden && to.hidden == Some(false);
         dock.hidden = to.hidden.unwrap_or(dock.hidden);
         if shows {
@@ -297,17 +265,12 @@ impl Columns {
         self.widgets_changed();
     }
 
-    fn pin_widget(&mut self, mut page: Widget) {
+    fn pin_widget(&mut self, page: Widget) {
         if let Some(dock) = self.dock_mut() {
-            let total: f64 = dock.pages.iter().map(|page| page.weight).sum();
-            if total > 0.0 {
-                page.weight = total / dock.pages.len() as f64;
-            }
             dock.pages.push(page);
             dock.hidden = false;
         } else {
             self.dock = Some(Dock {
-                size: DockSize::default(),
                 hidden: false,
                 pages: vec![page],
             });
@@ -319,7 +282,6 @@ impl Columns {
         let pages = restore_pages(&mut self.workspace, saved.pages);
         if !pages.is_empty() {
             self.dock = Some(Dock {
-                size: saved.size,
                 hidden: saved.hidden,
                 pages,
             });
@@ -328,7 +290,6 @@ impl Columns {
 
     pub(super) fn kept_widgets(&self) -> Option<KeptDock> {
         self.dock.as_ref().map(|dock| KeptDock {
-            size: dock.size,
             hidden: dock.hidden,
             pages: dock.pages.clone(),
         })
@@ -346,23 +307,16 @@ fn temporarily_unavailable(path: &Path) -> bool {
     }
 }
 
-/// `pages` in the order and with the weights of `stack`; `None` unless it names each once.
-fn restacked(pages: &[Widget], stack: &[(String, Option<f64>)]) -> Option<Vec<Widget>> {
+/// `pages` in the order and with the sizes of `to`; `None` unless it names each once.
+fn rearranged(pages: &[Widget], to: &[(String, Option<Size>)]) -> Option<Vec<Widget>> {
     let mut left = pages.to_vec();
     let mut pages = Vec::with_capacity(left.len());
-    for (id, weight) in stack {
+    for (id, size) in to {
         let mut page = left.remove(left.iter().position(|page| page.id == *id)?);
-        page.weight = weight.unwrap_or(page.weight);
-        if !valid_weight(page.weight) {
-            return None;
-        }
+        page.size = size.unwrap_or(page.size);
         pages.push(page);
     }
     left.is_empty().then_some(pages)
-}
-
-fn valid_weight(weight: f64) -> bool {
-    (0.0..=f64::from(u32::MAX)).contains(&weight)
 }
 
 fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
@@ -374,9 +328,7 @@ fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
         let Some(mut page) = Widget::restore(workspace, &saved.path) else {
             continue;
         };
-        if valid_weight(saved.weight) {
-            page.weight = saved.weight;
-        }
+        page.size = saved.size;
         if !pages.iter().any(|other: &Widget| other.id == page.id) {
             pages.push(page);
         }

@@ -19,7 +19,7 @@ pub const INSTRUCTIONS: &str = "\
 You are working in Northroom, the app that shows the person this conversation beside their \
 files. When they ask for a widget, or for something to keep in sight while they work (a timer, \
 a list, a clock, a chart, a calculator), they mean a Northroom widget: one local HTML file, \
-pinned to the empty tab, the one with no file or conversation open. Do not build an app, a menu bar item, a browser page or a \
+pinned to Home, the tab with no file or conversation open. Do not build an app, a menu bar item, a browser page or a \
 panel for another program instead, unless they ask for one or are working on such code. Call \
 widget_guide first, write the file, look at it with see_widget until it looks right, then pin it \
 yourself with pin_widget. When they want one moved, resized or gone, use arrange_widgets or \
@@ -29,15 +29,18 @@ you changed. To show them any other file you made, call open_file; it opens in N
 /// How a widget is made, as `widget_guide` answers.
 pub const GUIDE: &str = r#"# Making a Northroom widget
 
-A widget is one HTML file in the person's folder, pinned in a stack on the empty tab. It is out
-of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
+A widget is one HTML file in the person's folder, pinned to Home, the tab with
+nothing open, where widgets stand on a grid as on a phone's home screen. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
 keep running. Give it a plain name, such as Timer.html.
 
 ## Size
-The stack starts 320 points wide and goes from 223 to 519. A widget alone has the window's whole
-height; up to four share it, down to 131 points each. Make it good at 320 × 300, let it use a tall
-pane well, and keep the one thing they look for in sight at 223 × 131: drop what matters less with
-`@media (max-height: 200px)`. Nothing scrolls sideways.
+There are three, in points: **small** 170 × 170, **medium** 356 × 170, **large** 356 × 356. Choose
+the smallest that holds it well: one number or button is small, a short row or list is medium, a
+long list, a month or a chart is large. All of them, up to eight, are always in sight, so they
+shrink together, to about two thirds of that, in a small window or beside many others: keep the
+one thing they look for in sight then, and drop what matters less with `@media (max-height:
+140px)`. The person can choose another size, so let the page use what room it has. Corners are
+rounded: keep 14 points clear around the edge. Nothing scrolls sideways.
 
 ## Look
 - The pane is already the card, often glass over a picture. Fill it. Draw no card, border or
@@ -81,6 +84,6 @@ left from `Date.now()`.
 ## Then
 Call see_widget, look at the pictures, and fix what is cut off, cramped, empty or hard to read.
 When it is right, pin it yourself with pin_widget. It loads again by itself when you change the
-file, so a pinned widget is changed by editing it. If the person wants it larger, elsewhere or on
-the other side, use arrange_widgets. Then say in a sentence what it does.
+file, so a pinned widget is changed by editing it. If the person wants it larger, or in another
+place, use arrange_widgets. Then say in a sentence what it does.
 "#;

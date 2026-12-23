@@ -4,11 +4,10 @@
 //! call here that returns the same kind.
 
 use crate::board::Frame;
-use crate::columns::{Resize, Widget};
+use crate::columns::Widget;
 use crate::ffi::{
     file_kind, text_of, watch_open_columns, with_columns, NrKey, NrKeyPress, NrRect, NrText,
 };
-use crate::window::widgets::Side;
 use crate::window::OpenedView;
 use crate::Relock;
 use std::ffi::c_char;
@@ -72,33 +71,19 @@ pub extern "C" fn nr_set_sidebar_width(width: f64, keep: bool) {
 
 pub fn drag_sidebar(asked: f64, window_width: f64, keep: bool) {
     with_columns(|columns| {
-        let width = super::fit_sidebar(asked, window_width, columns.widget_size());
+        let width = super::sidebar_width(asked, window_width);
         columns.set_sidebar_width(width, keep);
     });
 }
 
-/// The pinned pages. A hidden stack has no side on screen. Keep already running
-/// pages for it, without launching invisible pages on startup.
-pub fn pinned_widgets() -> (Option<Side>, Vec<Widget>) {
-    with_columns(|columns| {
-        (
-            columns.widget_size().map(|size| size.side),
-            columns.widgets().to_vec(),
-        )
-    })
-    .unwrap_or_default()
+/// Whether Home shows its widgets, and the pinned pages. Keep the pages already running while
+/// they are hidden, without launching invisible ones on startup.
+pub fn pinned_widgets() -> (bool, Vec<Widget>) {
+    with_columns(|columns| (columns.widgets_show(), columns.widgets().to_vec())).unwrap_or_default()
 }
 
-pub fn resize_widgets(width: f64, resize: Resize) {
-    with_columns(|columns| columns.resize_widgets(width, resize));
-}
-
-pub fn divide_widgets(weights: &[f64]) {
-    with_columns(|columns| columns.divide_widgets(weights));
-}
-
-pub fn move_widget(id: &str, to: usize, side: Side) {
-    with_columns(|columns| columns.move_widget(id, to, side));
+pub fn move_widget(id: &str, to: usize) {
+    with_columns(|columns| columns.move_widget(id, to));
 }
 
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another
@@ -267,6 +252,8 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
 #[repr(C)]
 pub struct NrWindowLayout {
     pub widgets: NrRect,
+    /// Where across the window the widgets' grid has its middle, if it fits there.
+    pub widgets_middle: f64,
     pub title_bar: NrRect,
     /// Under the title bar: what settings and onboarding fill.
     pub content: NrRect,
@@ -298,7 +285,7 @@ pub extern "C" fn nr_window_layout(
         width,
         height,
         crate::window::Holds {
-            widgets: with_columns(|columns| columns.widget_size()).flatten(),
+            widgets: with_columns(|columns| columns.widgets_show()).unwrap_or(false),
             sidebar_hidden,
             sidebar_width,
             opened: view_of(opened),
@@ -307,6 +294,7 @@ pub extern "C" fn nr_window_layout(
     );
     NrWindowLayout {
         widgets: rect(laid.widgets),
+        widgets_middle: laid.widgets_middle,
         title_bar: rect(Some(laid.title_bar)),
         content: rect(Some(laid.content)),
         sidebar: rect(Some(laid.sidebar)),

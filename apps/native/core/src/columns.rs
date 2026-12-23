@@ -16,7 +16,7 @@ mod web;
 mod widgets;
 pub use arrivals::Arrivals;
 pub use web::{WebAsk, WebShown};
-pub use widgets::{Arrangement, Resize, Widget, WidgetAction};
+pub use widgets::{Arrangement, Widget, WidgetAction};
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2291,8 +2291,8 @@ mod tests {
     }
 
     #[test]
-    fn a_widget_stack_keeps_its_side_width_order_heights_and_visibility() {
-        use crate::window::widgets::{Side, LIMIT};
+    fn widgets_keep_their_order_sizes_and_visibility() {
+        use crate::window::widgets::{Size, LIMIT};
         let (root, metadata, mut columns) = columns();
         for n in 0..=LIMIT {
             fs::write(root.path().join(format!("{n}.html")), b"hello").unwrap();
@@ -2304,20 +2304,19 @@ mod tests {
         }
         assert_eq!(columns.widgets().len(), LIMIT);
         let id = columns.widgets()[0].id.clone();
-        columns.resize_widgets(412.0, Resize::Release);
-        columns.divide_widgets(&[3.0, 2.0, 1.0, 1.0]);
-        columns.move_widget(&id, 2, Side::Left);
+        assert_eq!(columns.widgets()[0].size, Size::Medium);
+        columns.size_widget(&id, Size::Small);
+        columns.move_widget(&id, 2);
+        columns.move_widget(&id, LIMIT);
         columns.toggle_widgets();
         let mut again = reopened(&root, &metadata);
-        assert!(again.widget_size().is_none());
+        assert!(!again.widgets_show());
         assert_eq!(again.widgets_hidden(), Some(true));
         again.toggle_widgets();
-        let size = again.widget_size().unwrap();
-        assert_eq!(size.side, Side::Left);
-        assert_eq!(size.width, 412.0);
+        assert!(again.widgets_show());
         assert!(again.widgets()[2].path.ends_with("0.html"));
-        assert_eq!(again.widgets()[2].weight, 3.0);
-        assert_eq!(again.widgets()[0].weight, 2.0);
+        assert_eq!(again.widgets()[2].size, Size::Small);
+        assert_eq!(again.widgets()[0].size, Size::Medium);
     }
 
     #[test]
@@ -2340,7 +2339,7 @@ mod tests {
         kept["widgets"] = serde_json::json!({
             "pages": [{"path": page}, {"path": page, "weight": 1.0},
                 {"path": elsewhere, "weight": 1.0}, {"path": folder, "weight": -1},
-                {"path": last, "weight": 2.0}],
+                {"path": last, "weight": 2.0, "size": "enormous"}],
             "size": {"side": "unsupported", "width": 395}
         });
         fs::write(&path, kept.to_string()).unwrap();
@@ -2349,7 +2348,10 @@ mod tests {
         assert_eq!(again.widgets().len(), 2);
         assert_eq!(again.widgets()[0].path, page);
         assert_eq!(again.widgets()[1].path, last);
-        assert_eq!(again.widget_size().unwrap().width, 395.0);
+        // One from the tall stack there was before is large, and a size not known is as a new pin.
+        use crate::window::widgets::Size;
+        assert_eq!(again.widgets()[0].size, Size::Large);
+        assert_eq!(again.widgets()[1].size, Size::Medium);
         // Pins that cannot be read at all cost only the pins.
         for bad in [
             serde_json::json!({"pages": "invalid"}),

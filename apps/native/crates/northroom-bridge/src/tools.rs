@@ -234,6 +234,13 @@ fn listed() -> Value {
         let path = json!({ "type": "string", "description": about });
         takes(json!({ "path": path }), &["path"])
     };
+    let size = || {
+        json!({
+            "type": "string",
+            "enum": ["small", "medium", "large"],
+            "description": "Medium when not said for a new one.",
+        })
+    };
     let widget = || file("The widget's HTML file, in the person's folder.");
     json!([
         tool(
@@ -256,23 +263,32 @@ fn listed() -> Value {
             guide::SEE_WIDGET,
             "See a widget",
             "See a widget's HTML file as Northroom will show it, in the person's theme: pictures \
-             of it alone in the stack, sharing it, and at its smallest, with what is cut off and \
-             any script error.",
+             of it small, medium and large, with what is cut off and any script error. Only the \
+             size you pin it at has to be right.",
             widget(),
         ),
         tool(
             guide::PIN_WIDGET,
             "Pin a widget",
-            "Pin a widget's HTML file to the empty tab, under any pinned already. It shows there \
+            "Pin a widget's HTML file to Home, after any pinned already. It shows there \
              and not while a file or conversation is open, so tell the person where it is. Do it \
              when the person asked for a widget and see_widget shows that it looks right. Up to \
-             four fit. Answers with what is pinned now.",
-            widget(),
+             eight fit. Pinned already, it takes the size you give. Answers with what is pinned now.",
+            takes(
+                json!({
+                    "path": {
+                        "type": "string",
+                        "description": "The widget's HTML file, in the person's folder.",
+                    },
+                    "size": size(),
+                }),
+                &["path"],
+            ),
         ),
         tool(
             guide::UNPIN_WIDGET,
             "Take a widget out",
-            "Take a widget out of the stack, when the person asks for that. Its file and its data \
+            "Take a widget out of Home, when the person asks for that. Its file and its data \
              stay.",
             widget(),
         ),
@@ -280,32 +296,17 @@ fn listed() -> Value {
             guide::ARRANGE_WIDGETS,
             "Arrange the widgets",
             "See what is pinned, or change how it is arranged when the person asks for that: the \
-             order, each one's share of the height, the side of the window, the width, or whether \
-             they show. What you leave out stays as it is, and with nothing given nothing \
+             order, each one's size, or whether they show. What you leave out stays as it is, and with nothing given nothing \
              changes. Answers with how it is now.",
             takes(
                 json!({
-                    "stack": {
+                    "widgets": {
                         "type": "array",
-                        "description": "Every pinned widget, from the top down.",
+                        "description": "Every pinned widget, in order: along each row, then down.",
                         "items": takes(
-                            json!({
-                                "path": { "type": "string" },
-                                "share": {
-                                    "type": "number",
-                                    "minimum": 0,
-                                    "description": "Its part of the height left once each has \
-                                        its least (131 points), against the others' parts: 2 \
-                                        beside 1 takes two thirds.",
-                                },
-                            }),
+                            json!({ "path": { "type": "string" }, "size": size() }),
                             &["path"],
                         ),
-                    },
-                    "side": { "type": "string", "enum": ["left", "right"] },
-                    "width": {
-                        "type": "number",
-                        "description": "In points, from 224 to 520. It starts at 320.",
                     },
                     "hidden": { "type": "boolean" },
                 }),
@@ -494,21 +495,21 @@ mod tests {
             json!({})
         };
         assert!(!text(answer(&call(guide::OPEN_FILE, json!("a.html")), does)).1);
-        let full = |_: &str, _: &Value| wrong("Four are pinned.");
+        let full = |_: &str, _: &Value| wrong("Eight are pinned.");
         let told = text(answer(&call(guide::PIN_WIDGET, json!("a.html")), full));
-        assert_eq!(told, ("Four are pinned.".to_owned(), true));
+        assert_eq!(told, ("Eight are pinned.".to_owned(), true));
         // What is pinned is asked for with nothing given.
         let asks = json!({ "id": 4, "method": "tools/call",
             "params": { "name": guide::ARRANGE_WIDGETS } });
-        let stack = |_: &str, with: &Value| {
+        let none = |_: &str, with: &Value| {
             assert_eq!(with, &json!({}));
-            json!({ "stack": [] })
+            json!({ "widgets": [] })
         };
-        let told = text(answer(&asks, stack));
+        let told = text(answer(&asks, none));
         assert_eq!(
             told,
             (
-                r#"Done. The widgets are now: {"stack":[]}"#.to_owned(),
+                r#"Done. The widgets are now: {"widgets":[]}"#.to_owned(),
                 false
             )
         );

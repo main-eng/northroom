@@ -472,7 +472,14 @@ impl Workspace {
         match self.begin.read(cx).hinted(cx) {
             Hinted::Tab => {
                 let tab = &laid.opened;
-                let area = kit::controls::Rect::new(tab.x, tab.y, tab.width, tab.height);
+                // Widgets have the tab's middle: the hint is under them, where the box would be.
+                let widgets = laid.widgets.height;
+                let area = kit::controls::Rect::new(
+                    tab.x,
+                    tab.y + widgets,
+                    tab.width,
+                    tab.height - widgets,
+                );
                 Some((northroom_core::ffi::palette_hint(area), true))
             }
             Hinted::Box(frame) => {
@@ -700,9 +707,6 @@ impl Workspace {
         if !laid.opened_hidden {
             shown.extend(self.opened.as_ref().map(|opened| opened.screen.view()));
         }
-        if laid.widgets.width > 0.0 {
-            shown.push(self.widgets.view());
-        }
         shown
     }
 
@@ -756,9 +760,10 @@ impl Render for Workspace {
         // sits at the window origin.
         let filling = screens::preview::filling_screen(cx)
             .map(|player| div().absolute().top_0().left_0().size_full().child(player));
-        let (shown, above) = match filling {
-            Some(_) => (Vec::new(), Vec::new()),
-            None => (shown, above),
+        let widgets = (laid.widgets.width > 0.0).then(|| self.widgets.view());
+        let (shown, widgets, above) = match filling {
+            Some(_) => (Vec::new(), None, Vec::new()),
+            None => (shown, widgets, above),
         };
         let whole = self.picture_whole;
         let picture = self.empty_picture(&laid);
@@ -796,6 +801,7 @@ impl Render for Workspace {
             .child(glass)
             .children(shown)
             .children(picture)
+            .children(widgets)
             .children(begin)
             .children(hint)
             .children(above)

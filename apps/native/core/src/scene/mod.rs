@@ -12,7 +12,7 @@ use crate::skin::scene::{Moves, MOST_LIGHTS};
 use northroom_media::gpu::Gpu;
 use std::sync::Arc;
 
-/// The panes a window shows at most: its bar, its sidebar, what is open, the message box, four
+/// The panes a window shows at most: its bar, its sidebar, what is open, the message box, eight
 /// widgets and what is being tried on. More are not drawn as glass.
 pub const MOST_PANES: usize = 16;
 /// The frosted copy is this many times smaller than the window (`FROST_SHRINKS` in the shader).

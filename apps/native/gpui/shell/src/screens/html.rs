@@ -377,7 +377,7 @@ impl Html {
     }
 
     /// Places the web view. Over a skin's scene it stands as a pane does, and a pinned page is
-    /// clear where it paints nothing, so it is on glass.
+    /// clear where it paints nothing, so it is on glass. A pinned page has round corners either way.
     #[cfg(target_os = "macos")]
     fn place_host(&self, window: &Window) {
         let glass = kit::scene::live();
@@ -389,7 +389,11 @@ impl Html {
         }
         let ground = kit::theme::stated(kit::theme::Token::Panel);
         let ground = [ground.r, ground.g, ground.b].map(f64::from);
-        let radius = if glass { kit::scene::RADIUS } else { 0.0 };
+        let radius = if glass || pinned {
+            kit::scene::RADIUS
+        } else {
+            0.0
+        };
         let mut host = self.stack.host.borrow_mut();
         host.shape(f64::from(radius), clear, ground);
         host.place(frame, window);

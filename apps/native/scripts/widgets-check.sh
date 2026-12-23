@@ -24,16 +24,16 @@ document.querySelector('header').addEventListener('click', () => { document.body
 </script>
 HTML
 echo "Widget check files in $scratch"
-# Pin green and red from the second and third rows, with nothing open: pinning opens no tab. Widen the stack by 80 points and Option-drag to exchange the two pages.
-export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:move:1190:51,ev:shot:pinned,ev:down:960:210,ev:move:880:210,ev:up:880:210,ev:down:1080:150:alt,ev:move:970:650:alt,ev:up:970:650,ev:move:1190:431,ev:wait,ev:shot:swapped,ev:observe'
-# Click the page’s own header to turn it blue. Hide the widgets while that page has the keys.
-# Showing the stack again should preserve both the live state and the column width.
-NR_DO="$NR_DO,ev:click:1190:431,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:shot:shown"
-# A plain drag starting inside the red page must leave it in place. The divider
-# still resizes both pages. Open red from the widget menu: it has the whole tab, with no widget
-# beside it. Close it and the widgets are back as they were. Then remove red's pin.
-NR_DO="$NR_DO,ev:down:1020:168,ev:move:1020:540,ev:up:1020:540,ev:down:1020:421,ev:move:1020:360,ev:up:1020:360,ev:wait,ev:shot:divided"
-NR_DO="$NR_DO,ev:rclick:935:124,ev:observe,ev:click:1000:140,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:935:124,ev:click:1000:225,ev:wait,ev:shot:removed,ev:observe"
+# Home is 1040 points wide from x 240, and its grid's middle is at y 383. Pin green and red from
+# the second and third rows, with nothing open: pinning opens no tab, and they stand side by side.
+# Option-drag green over red to exchange them.
+export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:shot:pinned,ev:down:560:400:alt,ev:move:940:400:alt,ev:shot:held,ev:up:940:400,ev:wait,ev:shot:swapped,ev:observe'
+# Click the page's own header to turn it blue. Hide the widgets while that page has the keys.
+# Showing them again should preserve the live state. A plain drag moves nothing.
+NR_DO="$NR_DO,ev:click:940:310,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:down:560:400,ev:move:940:400,ev:up:940:400,ev:wait,ev:shot:shown"
+# Make red large: the other goes under it. Open it from its menu: it has the whole tab, with no
+# widget over it. Close it and the widgets are back as they were. Then remove red's pin.
+NR_DO="$NR_DO,ev:rclick:450:340,ev:observe,ev:shot:menu,ev:click:515:436,ev:wait,ev:shot:large,ev:rclick:620:200,ev:click:685:216,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:620:200,ev:click:685:356,ev:wait,ev:shot:removed,ev:observe"
 "$here/native-run.sh" 42 "$scratch/app.log"
 python3 - "$scratch" <<'PY'
 import json
@@ -46,16 +46,21 @@ log = (folder / "app.log").read_text()
 states = [json.loads(line.split("\t", 1)[1]) for line in log.splitlines() if line.startswith("observe\t")]
 if len(states) != 5 or "Pin as Widget" not in states[0]["menus"][0] or states[1]["opened"]:
     raise SystemExit(f"Pinning failed or disturbed the tab.\n{log}")
-commands = ["Open in New Tab", "-", "Move Down", "Move Widgets Left", "-", "Remove Widget"]
+commands = ["Open in New Tab", "-", "Small", "Medium", "Large", "-", "Move Later", "-", "Remove Widget"]
 if states[2]["menus"] != [commands]:
     raise SystemExit(f"Missing widget commands.\n{log}")
 if states[3]["opened"] != "red.html" or states[4]["opened"]:
     raise SystemExit(f"The widget's page did not open in a tab and close again.\n{log}")
 
-def colour(shot, x, y, page=True):
+def corner(shot):
+    """What shows at the very corner of the first tile, 2 points in, which a round page leaves clear."""
+    return colour(shot, 396, 298, page=False, size=2)
+
+
+def colour(shot, x, y, page=True, size=10):
     rgb = subprocess.check_output([
         "ffmpeg", "-loglevel", "error", "-i", str(folder / f"shots/{shot}.png"),
-        "-vf", f"scale=1280:800,crop=10:10:{x}:{y},scale=1:1", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
+        "-vf", f"scale=1280:800,crop={size}:{size}:{x}:{y},scale=1:1", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"
     ])
     # Look at the dominant colour only, so the check works on P3 and sRGB screens.
     channel = max(range(3), key=rgb.__getitem__)
@@ -65,19 +70,19 @@ def colour(shot, x, y, page=True):
         raise SystemExit(f"No live page at {x}, {y} in {shot}.png, got {list(rgb)}")
     return "RGB"[channel]
 
-# The first page draws its own blue heading. The second is red from the very top.
-for name, expected in [("pinned", "BR"), ("swapped", "RB")]:
-    seen = "".join(colour(name, 1190, y) for y in (47, 427))
-    if seen != expected:
-        raise SystemExit(f"Expected the pages' own top edges in {name}.png, saw {seen}")
 if "Show Widgets" not in log:
     raise SystemExit(f"The widget did not pass the hide shortcut to the View menu.\n{log}")
-if colour("shown", 1100, 390) != "R" or colour("divided", 1100, 390) != "B":
-    raise SystemExit("The divider did not move with the pointer")
-# "-" is the empty tab's own ground. An open file has every point: no widget is beside it.
-for name, expected in [("pinned", "--GR"), ("swapped", "-RRG"), ("hidden", "----"), ("shown", "-RRB"), ("opened", "RRRR"), ("back", "-RRB"), ("removed", "-BBB")]:
-    seen = "".join(colour(name, x, y, page=False) for x, y in [(550, 180), (920, 180), (1100, 180), (1100, 630)])
+# "-" is Home's own ground. The points are the left and right widget, their headings' line, the
+# large widget's top and the one under it; then the corner a round page leaves clear.
+points = [(560, 420), (960, 420), (560, 308), (960, 308), (760, 160), (760, 600)]
+for name, expected in [
+    ("pinned", "GRBR---"), ("swapped", "RGRB---"), ("hidden", "-------"), ("shown", "RBRB---"),
+    ("large", "--" + "--" + "RB-"), ("opened", "RRRRRRR"), ("back", "----RB-"), ("removed", "-------"),
+]:
+    seen = "".join(colour(name, x, y, page=False) for x, y in points[:6]) + corner(name)
     if seen != expected:
         raise SystemExit(f"{name}.png showed {seen}, expected {expected}")
-print("Page edges, authored headings, pinning, resizing, reordering, hiding, giving way to an open file and removal passed.")
+if colour("removed", 760, 380, page=False) != "B":
+    raise SystemExit("The widget left is not in Home's middle")
+print("Pinning, authored headings, round corners, reordering, hiding, sizes, giving way to an open file and removal passed.")
 PY

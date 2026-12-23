@@ -160,7 +160,8 @@ impl OpenedView {
 /// The window's current content.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Holds {
-    pub widgets: Option<widgets::DockSize>,
+    /// Widgets are pinned to Home, and not hidden.
+    pub widgets: bool,
     /// The sidebar is put away.
     pub sidebar_hidden: bool,
     /// How wide the person left the sidebar (`sidebar_width` keeps it in the window).
@@ -174,7 +175,11 @@ pub struct Holds {
 /// Frames in window points from the top-left.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
+    /// Where Home's widgets go: the empty tab over the message box.
     pub widgets: Option<Frame>,
+    /// The message box's middle, which the grid keeps to where it can: a skin may move the box
+    /// aside to leave its picture in sight.
+    pub widgets_middle: f64,
     pub title_bar: Frame,
     /// Under the title bar: what settings and onboarding fill.
     pub content: Frame,
@@ -203,14 +208,18 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
         height: below,
     };
     let beside = !holds.sidebar_hidden && holds.opened.is_some();
-    let pinned = holds.widgets.filter(|_| !holds.settings);
-    // The sidebar keeps its width as a file opens over the widgets and closes again.
-    let sidebar = fit_sidebar(holds.sidebar_width, width, pinned);
-    let stack = pinned.filter(|_| holds.opened.is_none());
+    let sidebar = sidebar_width(holds.sidebar_width, width);
     let start = if holds.sidebar_hidden { 0.0 } else { sidebar };
-    let (opened, widgets) = beside_widgets(content, start, holds, stack);
+    let opened = opened_frame(content, start, holds);
+    // One line tall. Its room is kept clear with no agent to start too, for the tab's hint.
+    let message_box = crate::sessions::begin::place(opened, 1).frame;
+    let home = holds.widgets && holds.opened.is_none() && !holds.settings;
     Layout {
-        widgets,
+        widgets: home.then_some(Frame {
+            height: (message_box.y - opened.y).max(0.0),
+            ..opened
+        }),
+        widgets_middle: message_box.x + message_box.width / 2.0,
         title_bar: Frame {
             x: 0.0,
             y: 0.0,
@@ -231,46 +240,19 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
     }
 }
 
-/// Use the same limits while dragging and laying out the window. A sidebar dragged to
-/// its limit must stay there when the person hides the widgets.
-fn fit_sidebar(asked: f64, width: f64, stack: Option<widgets::DockSize>) -> f64 {
-    sidebar_width(asked, width - stack.map_or(0.0, |_| widgets::MIN_WIDTH))
-}
-
-/// The file and widgets share the room after the sidebar. Only a full-tab terminal is inset.
-fn beside_widgets(
-    content: Frame,
-    start: f64,
-    holds: Holds,
-    stack: Option<widgets::DockSize>,
-) -> (Frame, Option<Frame>) {
-    let Frame {
-        width,
-        height: below,
-        y: top,
-        ..
-    } = content;
-    let room = (width - start).max(0.0);
-    let wide = stack.map_or(0.0, |size| size.in_room(room));
-    let left = stack.is_some_and(|size| size.side == widgets::Side::Left);
-    let widgets = (wide > 0.0).then_some(Frame {
-        x: if left { start } else { width - wide },
-        y: top,
-        width: wide,
-        height: below,
-    });
+/// The open file after the sidebar. Only a full-tab terminal is inset.
+fn opened_frame(content: Frame, start: f64, holds: Holds) -> Frame {
     let inset = if holds.sidebar_hidden && holds.opened == Some(OpenedView::Terminal) {
         INSET
     } else {
         0.0
     };
-    let opened = Frame {
-        x: start + if left { wide } else { 0.0 } + inset,
-        y: top + inset,
-        width: (room - wide - 2.0 * inset).max(0.0),
-        height: (below - 2.0 * inset).max(0.0),
-    };
-    (opened, widgets)
+    Frame {
+        x: start + inset,
+        y: content.y + inset,
+        width: (content.width - start - 2.0 * inset).max(0.0),
+        height: (content.height - 2.0 * inset).max(0.0),
+    }
 }
 
 #[cfg(test)]
@@ -326,7 +308,7 @@ mod tests {
     /// A window with the sidebar shown, holding `opened`.
     fn shown(opened: Option<OpenedView>) -> Holds {
         Holds {
-            widgets: None,
+            widgets: false,
             sidebar_hidden: false,
             sidebar_width: SIDEBAR_WIDTH,
             opened,
@@ -386,10 +368,9 @@ mod tests {
 
     #[test]
     fn widgets_show_only_on_an_empty_tab_and_an_open_file_has_all_the_room() {
-        use widgets::DockSize;
         for sidebar_hidden in [false, true] {
             let mut holds = Holds {
-                widgets: Some(DockSize::default()),
+                widgets: true,
                 sidebar_hidden,
                 ..shown(None)
             };
@@ -404,7 +385,7 @@ mod tests {
                 assert_eq!(laid.widgets, None, "{view:?}");
                 assert_eq!(laid.sidebar, empty.sidebar);
                 let unpinned = Holds {
-                    widgets: None,
+                    widgets: false,
                     ..holds
                 };
                 assert_eq!(laid.opened, layout(1280.0, 800.0, unpinned).opened);
@@ -413,35 +394,21 @@ mod tests {
     }
 
     #[test]
-    fn widgets_leave_the_empty_tab_room_on_either_side_and_stay_out_of_settings() {
-        use widgets::{DockSize, Side};
+    fn home_gives_widgets_the_tab_over_the_message_box_and_settings_give_them_none() {
         let mut holds = shown(None);
-        holds.widgets = Some(DockSize::default());
-        let laid = layout(1280.0, 800.0, holds);
-        assert_eq!((laid.opened.x, laid.opened.width), (240.0, 720.0));
-        let dock = laid.widgets.unwrap();
-        assert_eq!((dock.x, dock.width, dock.height), (960.0, 320.0, 758.0));
-        holds.sidebar_width = 520.0;
-        holds.widgets = Some(DockSize {
-            side: Side::Left,
-            width: 520.0,
-        });
-        let narrow = layout(WINDOW_MIN_SIZE.0, WINDOW_MIN_SIZE.1, holds);
-        let dock = narrow.widgets.unwrap();
-        assert_eq!(dock.x, narrow.sidebar.width);
-        assert_eq!(dock.x + dock.width, narrow.opened.x);
-        assert!(dock.width >= 224.0);
-        assert_eq!(narrow.opened.width, 480.0);
-        let dragged = fit_sidebar(520.0, WINDOW_MIN_SIZE.0, holds.widgets);
-        assert_eq!(dragged, narrow.sidebar.width);
-        assert_eq!(fit_sidebar(dragged, WINDOW_MIN_SIZE.0, None), dragged);
-        holds.sidebar_hidden = true;
-        let full = layout(1280.0, 800.0, holds);
-        assert_eq!((full.opened.x, full.opened.width), (520.0, 760.0));
+        assert_eq!(layout(1280.0, 800.0, holds).widgets, None);
+        holds.widgets = true;
+        for (width, height) in [WINDOW_SIZE, WINDOW_MIN_SIZE] {
+            let laid = layout(width, height, holds);
+            let home = laid.widgets.expect("widgets");
+            assert_eq!((home.x, home.width), (laid.opened.x, laid.opened.width));
+            assert_eq!(home.y, laid.opened.y);
+            let message_box = crate::sessions::begin::place(laid.opened, 1).frame;
+            assert_eq!(home.y + home.height, message_box.y);
+            assert!(home.height > 500.0);
+        }
         holds.settings = true;
-        let settings = layout(1280.0, 800.0, holds);
-        assert!(settings.widgets.is_none());
-        assert_eq!(settings.content.width, 1280.0);
+        assert!(layout(1280.0, 800.0, holds).widgets.is_none());
     }
 
     #[test]
