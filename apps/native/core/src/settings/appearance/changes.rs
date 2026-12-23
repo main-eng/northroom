@@ -319,7 +319,7 @@ impl Given {
     }
 }
 
-/// One mode as the settings file kept it up to 1.16: a copy of every colour of the theme, which
+/// One mode as the settings file kept it up to 1.15: a copy of every colour of the theme, which
 /// `preset` names, or `custom` once the person had changed any of them. Still read, for the
 /// files there are and for an agent that writes one.
 #[derive(Clone, Debug, Default, Deserialize)]

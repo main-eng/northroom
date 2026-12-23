@@ -23,7 +23,7 @@ pub enum Choice {
     System,
 }
 
-/// The choice an accent of no name shows as, and what files up to 1.16 called a mode whose
+/// The choice an accent of no name shows as, and what files up to 1.15 called a mode whose
 /// colours the person had changed.
 pub const CUSTOM: &str = "custom";
 /// Northroom's own look: the theme in use until one is chosen.
@@ -455,7 +455,7 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Takes a file from 1.16 or before, which kept a copy of the theme's colours for each mode:
+    /// Takes a file from 1.15 or before, which kept a copy of the theme's colours for each mode:
     /// what the person had changed becomes a change to the theme, once `wear` lets go of what is
     /// the theme's own.
     fn take_copy(&mut self, copied: Copy) {
@@ -482,7 +482,7 @@ impl Settings {
         }
     }
 
-    /// The colour theme each mode of a file from 1.16 or before was in, where it named no skin.
+    /// The colour theme each mode of a file from 1.15 or before was in, where it named no skin.
     fn take_themes_of(&mut self, copied: &Copy) {
         if copied.modes.iter().all(Option::is_none) {
             return;
@@ -1441,7 +1441,7 @@ fn accent_control(theme: &ThemeChoice, action: &str, language: &str) -> Control 
     )
 }
 
-/// What a settings file from 1.16 or before kept beside the theme's name (`Copied`), taken out
+/// What a settings file from 1.15 or before kept beside the theme's name (`Copied`), taken out
 /// of its section so the section reads as this version's.
 #[derive(Default)]
 struct Copy {
@@ -2519,7 +2519,7 @@ mod tests {
         assert_eq!(settings.dark.preset, "nord");
     }
 
-    /// One mode as versions up to 1.16 wrote it, every colour of `look` spelled out.
+    /// One mode as versions up to 1.15 wrote it, every colour of `look` spelled out.
     fn copied(look: &ThemeChoice, preset: &str) -> serde_json::Value {
         let mut written = serde_json::json!({
             "preset": preset,
