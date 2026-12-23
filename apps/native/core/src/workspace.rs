@@ -473,6 +473,15 @@ pub(crate) fn glyph_of_file(path: &Path) -> crate::glyph::Glyph {
     crate::list::file_glyph(kind, family)
 }
 
+/// The bytes of the file at `path`. Only a file has an end to read to: a pipe or a device, which
+/// a document that is a folder can hold in a file's place, would be waited on for ever.
+pub(crate) fn read_whole(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    fs::read(path)
+}
+
 /// The marker entry inside an application bundle.
 const APPLICATION_MARKER: &str = "Contents";
 

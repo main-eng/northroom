@@ -20,13 +20,12 @@ pub const DOWN: u16 = 32;
 pub const LEAST: (u16, u16) = (6, 5);
 /// What a new pin takes where there is room: a third of Home by a half.
 const NEW: (u16, u16) = (16, 16);
-/// The points between two widgets, as the person has it, from the least to the most.
-pub const SPACE: u16 = 16;
+/// The points between two widgets, as the person has it: at first what is between the window's
+/// panes, whose glass is drawn by this too (`kit::scene`), and never more than the most.
+pub const SPACE: u16 = 8;
 pub const MOST_SPACE: u16 = 48;
 /// What one press on the spacing's buttons changes it by.
 pub const SPACE_STEP: u16 = 4;
-/// The least between a widget and Home's edge, for the button over its corner.
-const EDGE: f64 = 10.0;
 
 /// The cells a widget has: its top left one, and how many across and down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,8 +84,8 @@ pub fn stand_apart(places: &[Cells]) -> bool {
     each.all(|(at, cells)| cells.can_be() && cells.apart_from(&places[..at]))
 }
 
-/// The grid as it is laid in a window: Home's room, and the points the person wants between two
-/// widgets.
+/// The grid as it is laid in a window: the room its widgets fill to the edge, and the points the
+/// person wants between two of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Grid {
     pub room: Rect,
@@ -94,31 +93,43 @@ pub struct Grid {
 }
 
 impl Grid {
-    /// The points there are between two widgets: what the person wants, as far as it leaves the
-    /// least widget half of its cells in a small window.
-    fn space(self) -> f64 {
+    /// The most there can be between two widgets here: a small window's leaves the least widget
+    /// half of its cells.
+    fn most_space(self) -> u16 {
         let half = |side: f64, cells: u16, least: u16| {
             side.max(0.0) / f64::from(cells) * f64::from(least) / 2.0
         };
-        f64::from(self.space)
-            .min(half(self.room.width, ACROSS, LEAST.0))
-            .min(half(self.room.height, DOWN, LEAST.1))
+        let across = half(self.room.width, ACROSS, LEAST.0);
+        let most = across.min(half(self.room.height, DOWN, LEAST.1));
+        ((most / f64::from(SPACE_STEP)) as u16 * SPACE_STEP).min(MOST_SPACE)
     }
 
-    /// The grid's top left corner and a cell's points across and down. Half the space is outside
-    /// the grid on each side of a widget, and at Home's edge the rest of it, or more.
-    fn laid(self) -> (f64, f64, f64, f64) {
+    /// The points there are between two widgets.
+    pub fn space(self) -> u16 {
+        self.space.min(self.most_space())
+    }
+
+    /// The space a press for less gives, and one for more.
+    pub fn spaces(self) -> [u16; 2] {
         let space = self.space();
-        let margin = space.max(EDGE) - space / 2.0;
-        let across = (self.room.width - 2.0 * margin).max(0.0) / f64::from(ACROSS);
-        let down = (self.room.height - 2.0 * margin).max(0.0) / f64::from(DOWN);
-        (self.room.x + margin, self.room.y + margin, across, down)
+        let more = (space + SPACE_STEP).min(self.most_space());
+        [space.saturating_sub(SPACE_STEP), more.max(space)]
+    }
+
+    /// The grid's top left corner and a cell's points across and down. Half the space is on each
+    /// side of a widget, and at the room's edge that half is outside it.
+    fn laid(self) -> (f64, f64, f64, f64) {
+        let space = f64::from(self.space());
+        let across = (self.room.width.max(0.0) + space) / f64::from(ACROSS);
+        let down = (self.room.height.max(0.0) + space) / f64::from(DOWN);
+        let half = space / 2.0;
+        (self.room.x - half, self.room.y - half, across, down)
     }
 
     /// Where a widget with `cells` is, in whole points.
     pub fn tile(self, cells: Cells) -> Rect {
         let (left, top, across, down) = self.laid();
-        let half = self.space() / 2.0;
+        let half = f64::from(self.space()) / 2.0;
         let x = (left + f64::from(cells.x) * across + half).round();
         let y = (top + f64::from(cells.y) * down + half).round();
         let right = (left + f64::from(cells.right()) * across - half).round();
@@ -129,7 +140,7 @@ impl Grid {
     /// `cells` where their widget's top left corner is nearest to `at`, all of it on the grid.
     pub fn moved(self, cells: Cells, at: (f64, f64)) -> Cells {
         let (left, top, across, down) = self.laid();
-        let half = self.space() / 2.0;
+        let half = f64::from(self.space()) / 2.0;
         Cells {
             x: nearest(at.0 - half - left, across, 0, ACROSS - cells.width),
             y: nearest(at.1 - half - top, down, 0, DOWN - cells.height),
@@ -140,7 +151,7 @@ impl Grid {
     /// `cells` as wide and as tall as brings their widget's bottom right corner nearest to `at`.
     pub fn sized(self, cells: Cells, at: (f64, f64)) -> Cells {
         let (left, top, across, down) = self.laid();
-        let half = self.space() / 2.0;
+        let half = f64::from(self.space()) / 2.0;
         let right = nearest(at.0 + half - left, across, cells.x + LEAST.0, ACROSS);
         let foot = nearest(at.1 + half - top, down, cells.y + LEAST.1, DOWN);
         Cells {
@@ -352,11 +363,7 @@ mod tests {
         for space in [0, 4, SPACE, MOST_SPACE] {
             let grid = Grid { room: ROOM, space };
             let whole = grid.tile(Cells::new(0, 0, ACROSS, DOWN));
-            let edge = f64::from(space).max(EDGE);
-            assert_eq!(whole.x - ROOM.x, edge);
-            assert_eq!(ROOM.max_x() - whole.max_x(), edge);
-            assert_eq!(whole.y - ROOM.y, edge);
-            assert_eq!(ROOM.max_y() - whole.max_y(), edge);
+            assert_eq!(whole, ROOM);
             let [left, right] = HALVES.map(|cells| grid.tile(cells));
             assert_eq!(right.x - left.max_x(), f64::from(space));
         }
@@ -370,17 +377,23 @@ mod tests {
                 assert!(least.width >= 40.0 && least.height >= 50.0, "{least:?}");
             }
             // The most space gives way before the least widget is too small to be picked up.
-            let space = MOST_SPACE;
-            let least = Grid { room, space }.tile(Cells::new(0, 0, LEAST.0, LEAST.1));
+            let grid = Grid {
+                room,
+                space: MOST_SPACE,
+            };
+            let least = grid.tile(Cells::new(0, 0, LEAST.0, LEAST.1));
             assert!(least.width >= 25.0 && least.height >= 35.0, "{least:?}");
+            // A press for more says so by giving no more, and one for less gives less.
+            let most = grid.space();
+            assert_eq!(grid.spaces(), [most - SPACE_STEP, most]);
         }
         // A window too small for anything draws nothing outside itself.
         let tiny = Grid {
             room: Rect::new(0.0, 0.0, 10.0, 10.0),
             space: SPACE,
         };
-        assert_eq!(tiny.tile(HALVES[0]).width, 0.0);
-        assert_eq!(tiny.moved(HALVES[0], (900.0, 900.0)).x, 0);
+        assert!(tiny.tile(HALVES[1]).max_x() <= 10.0);
+        assert_eq!(tiny.moved(HALVES[0], (900.0, 900.0)).x, ACROSS / 2);
     }
 
     #[test]
@@ -498,9 +511,11 @@ mod tests {
     #[test]
     fn four_that_no_one_arranged_fill_home() {
         let tiles: Vec<Rect> = evenly(4).into_iter().map(|at| GRID.tile(at)).collect();
-        assert_eq!(tiles[0].x - ROOM.x, 16.0);
-        assert_eq!(ROOM.max_x() - tiles[1].max_x(), 16.0);
-        assert_eq!(ROOM.max_y() - tiles[3].max_y(), 16.0);
-        assert_eq!(tiles[2].y - tiles[0].max_y(), 16.0);
+        assert_eq!((tiles[0].x, tiles[0].y), (ROOM.x, ROOM.y));
+        assert_eq!(
+            (tiles[3].max_x(), tiles[3].max_y()),
+            (ROOM.max_x(), ROOM.max_y())
+        );
+        assert_eq!(tiles[2].y - tiles[0].max_y(), f64::from(SPACE));
     }
 }

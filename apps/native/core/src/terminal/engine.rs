@@ -218,7 +218,8 @@ impl Engine {
         // The agent is found before its earlier reports are heard, as it would have been.
         pty.follow_agent();
         self.feed(&earlier);
-        // What an agent asked of the app then was done then, or its bridge no longer waits.
+        // What an agent asked of the app then was done then, and is not done again. Of what it
+        // asked while the app was away, its bridge says that nobody answered, and it can ask again.
         let _ = pty.hear(&earlier);
         self.read_from(shared, pty)?;
         Ok(grid)

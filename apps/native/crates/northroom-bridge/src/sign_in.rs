@@ -16,8 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How often the program is looked at for having ended, and how long what it said last is
-/// waited for once it has.
+/// How often the program is looked at for having ended.
 const LOOKS_EVERY: Duration = Duration::from_millis(100);
 /// How long its last words are waited for at the most, once it has ended.
 const LAST_WORDS: Duration = Duration::from_secs(2);

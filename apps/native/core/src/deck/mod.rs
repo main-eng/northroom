@@ -68,7 +68,7 @@ pub type Result<T> = std::result::Result<T, ReadError>;
 
 /// Reads a whole file, saying why when it cannot.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>> {
-    std::fs::read(path)
+    crate::workspace::read_whole(path)
         .map_err(|error| ReadError::Damaged(format!("The file could not be read ({error})")))
 }
 

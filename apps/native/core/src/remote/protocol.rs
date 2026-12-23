@@ -740,8 +740,8 @@ pub enum Tell {
     NoPages { file: String },
     /// `file` is shown as these sheets.
     Table { file: String, sheets: Vec<Head> },
-    /// Rows of sheet `sheet` of `file` from row `from`. Fewer than asked for means the sheet
-    /// ends there.
+    /// Rows of sheet `sheet` of `file` from row `from`. What was asked for comes in as many of
+    /// these as hold it, in order; `table` says where the sheet ends.
     Rows {
         file: String,
         sheet: usize,

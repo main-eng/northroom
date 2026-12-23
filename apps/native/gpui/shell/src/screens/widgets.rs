@@ -29,7 +29,7 @@ use kit::theme::{Face, Token, color};
 use northroom_core::board;
 use northroom_core::columns::Widget;
 use northroom_core::window::ffi::PinnedWidgets;
-use northroom_core::window::widgets::{Cells, Change, Grid, MOST_SPACE, SPACE_STEP, make_way};
+use northroom_core::window::widgets::{Cells, Change, Grid, make_way};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -281,14 +281,6 @@ fn space_buttons(bar: Rect) -> [Rect; 2] {
     [more - NUMBER - STEP, more].map(|x| Rect::new(x, done.y, STEP, STEP))
 }
 
-/// The space a press on each of those buttons gives.
-fn spaces(space: u16) -> [u16; 2] {
-    [
-        space.saturating_sub(SPACE_STEP),
-        (space + SPACE_STEP).min(MOST_SPACE),
-    ]
-}
-
 impl Widgets {
     pub fn visible_pages(&self) -> impl Iterator<Item = &Entity<Html>> {
         self.pins
@@ -487,7 +479,7 @@ impl Widgets {
             return Some(On::Done);
         }
         let buttons = space_buttons(self.bar).into_iter();
-        let mut spaces = buttons.zip(spaces(self.grid.space));
+        let mut spaces = buttons.zip(self.grid.spaces());
         let pressed = spaces.find(|(button, _)| within(*button, at));
         Some(pressed.map_or(On::Bar, |(_, space)| On::Space(space)))
     }
@@ -828,7 +820,7 @@ impl Widgets {
         }
         if self.edited {
             self.paint_buttons(&tiles, window);
-            paint_bar(self.bar, self.grid.space, window, cx);
+            paint_bar(self.bar, self.grid, window, cx);
         }
         if self.edited && sways() || self.moved.is_some() {
             window.request_animation_frame();
@@ -940,7 +932,7 @@ fn paint_remove(tile: Rect, stance: Stance, window: &mut Window) {
 }
 
 /// The bar: what the space is, less and more of it, and the tick that ends it.
-fn paint_bar(bar: Rect, space: u16, window: &mut Window, cx: &mut App) {
+fn paint_bar(bar: Rect, grid: Grid, window: &mut Window, cx: &mut App) {
     let radius = 14.0;
     if !kit::scene::pane(window, bar.bounds(), radius) {
         rounded(window, bar.bounds(), color(Token::Card), radius);
@@ -960,11 +952,12 @@ fn paint_bar(bar: Rect, space: u16, window: &mut Window, cx: &mut App) {
         let room = less.x - BAR_IN - x;
         words(widgets_space_words(), Token::MutedForeground, x, room);
     }
+    let space = grid.space();
     let number = space.to_string();
     let wide = f64::from(kit::text::width(&number, face));
     let middle = (less.max_x() + more.x) / 2.0;
     words(&number, Token::Foreground, middle - wide / 2.0, NUMBER);
-    for ((button, to), signs) in [less, more].into_iter().zip(spaces(space)).zip([1, 2]) {
+    for ((button, to), signs) in [less, more].into_iter().zip(grid.spaces()).zip([1, 2]) {
         // One that would change nothing is faint.
         let shows = if to == space { 0.35 } else { 1.0 };
         let ink = color(Token::Foreground);

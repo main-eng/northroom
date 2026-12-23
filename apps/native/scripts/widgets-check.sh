@@ -35,7 +35,7 @@ NR_DO="$NR_DO,ev:click:760:70,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:h
 # Edit them from red's menu and make it twice as wide: the other is pushed on. Open it from its
 # menu: it has the whole tab, with no widget over it. Close it and the widgets are back as they
 # were. Then remove red's pin.
-NR_DO="$NR_DO,ev:rclick:420:200,ev:observe,ev:shot:menu,ev:click:480:243,ev:wait,ev:down:577:371,ev:move:700:371,ev:move:918:371,ev:wait,ev:up:918:371,ev:key:escape,ev:wait,ev:wait,ev:shot:wide,ev:rclick:420:200,ev:click:480:217,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:420:200,ev:click:480:272,ev:wait,ev:shot:removed,ev:observe"
+NR_DO="$NR_DO,ev:rclick:420:200,ev:observe,ev:shot:menu,ev:click:480:243,ev:wait,ev:down:580:375,ev:move:700:375,ev:move:924:375,ev:wait,ev:up:924:375,ev:key:escape,ev:wait,ev:wait,ev:shot:wide,ev:rclick:420:200,ev:click:480:217,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:420:200,ev:click:480:272,ev:wait,ev:shot:removed,ev:observe"
 "$here/native-run.sh" 45 "$scratch/app.log"
 python3 - "$scratch" <<'PY'
 import json
@@ -56,7 +56,7 @@ if states[3]["opened"] != "red.html" or states[4]["opened"]:
 
 def corner(shot):
     """What shows at the very corner of the first tile, 2 points in, which a round page leaves clear."""
-    return colour(shot, 258, 60, page=False, size=2)
+    return colour(shot, 250, 52, page=False, size=2)
 
 
 def colour(shot, x, y, page=True, size=10):

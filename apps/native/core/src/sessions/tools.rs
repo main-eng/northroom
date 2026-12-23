@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How old a request may be: the bridge waits no longer than this for its answer
 /// (`northroom_bridge::tools`), so one done later would be done with nobody told.
@@ -117,11 +117,10 @@ pub struct Seen {
     pub png: Vec<u8>,
 }
 
-/// How long a picture's file is left there.
+/// The folder of the pictures' files, in the system's for what is passed on, and how long one is
+/// left there.
+const PICTURES: &str = "northroom-widgets";
 const LEFT: Duration = Duration::from_secs(120);
-
-/// The pictures' files, and when each was made.
-static PICTURES: Mutex<Vec<(Instant, PathBuf)>> = Mutex::new(Vec::new());
 
 static LOOKS: Mutex<Vec<Look>> = Mutex::new(Vec::new());
 
@@ -144,14 +143,15 @@ impl Look {
 /// `seen` as the bridge is told of it: each picture in a file of its own, which the program
 /// the agent asked removes as it reads it (`northroom_bridge::tools`).
 fn told(seen: &[Seen], errors: &[String], request: u64) -> Result<Value, String> {
-    let folder = std::env::temp_dir();
-    tidy(LEFT);
+    let folder = std::env::temp_dir().join(PICTURES);
+    let refused = |why: std::io::Error| format!("The picture could not be kept: {why}");
+    std::fs::create_dir_all(&folder).map_err(refused)?;
+    tidy(&folder, LEFT);
     let stamp = format!("{}-{request}", since_1970().as_micros());
     let mut pictures = Vec::with_capacity(seen.len());
     for (index, one) in seen.iter().enumerate() {
-        let file = folder.join(format!("northroom-widget-{stamp}-{index}.png"));
-        keep(&file, &one.png).map_err(|why| format!("The picture could not be kept: {why}"))?;
-        PICTURES.relock().push((Instant::now(), file.clone()));
+        let file = folder.join(format!("{stamp}-{index}.png"));
+        keep(&file, &one.png).map_err(refused)?;
         pictures.push(json!({
             "file": file.to_string_lossy(),
             "width": one.width,
@@ -177,15 +177,15 @@ fn keep(file: &Path, picture: &[u8]) -> std::io::Result<()> {
     std::io::Write::write_all(&mut made.open(file)?, picture)
 }
 
-/// Removes the pictures made longer than `left` ago, which a program that ended first never took.
-fn tidy(left: Duration) {
-    PICTURES.relock().retain(|(made, file)| {
-        let stays = made.elapsed() < left;
-        if !stays {
-            let _ = std::fs::remove_file(file);
+/// Removes the pictures in `folder` made longer than `left` ago: a program that ended first never
+/// took them, or the disk was full before one was whole.
+fn tidy(folder: &Path, left: Duration) {
+    for found in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let made = found.metadata().and_then(|about| about.modified()).ok();
+        if made.is_some_and(|made| made.elapsed().is_ok_and(|age| age >= left)) {
+            let _ = std::fs::remove_file(found.path());
         }
-        stays
-    });
+    }
 }
 
 fn since_1970() -> Duration {
@@ -260,11 +260,13 @@ fn reply(to: &Asker, request: u64, done: Result<Value, String>) {
 /// Opens the file at `path` in a tab beside the one in use, marked until the person goes to it.
 fn open(columns: &mut Columns, path: &Path) -> Result<Value, String> {
     let outside = |_| OUTSIDE.to_owned();
-    columns.workspace().id_at(path).map_err(outside)?;
+    let id = columns.workspace().id_at(path).map_err(outside)?;
+    // What was found is opened: a link to it can have a name that says less.
+    let path = columns.workspace().path_of(&id).map_err(outside)?;
     columns
-        .open_from_outside(path, Opening::Behind)
+        .open_from_outside(&path, Opening::Behind)
         .map_err(outside)?;
-    match columns.shows(path) {
+    match columns.shows(&path) {
         true => Ok(json!({})),
         false => Err(NOT_SHOWN.to_owned()),
     }
@@ -568,16 +570,13 @@ mod tests {
         let file = told["pictures"][0]["file"].as_str().expect("a file");
         assert_eq!(std::fs::read(file).expect("the picture"), b"png");
         assert_eq!(told["pictures"][0]["below"], 4);
-        // One no one took goes, and nothing else that is there does, whatever its name.
+        // One no one took goes, once it was left long enough.
         let folder = Path::new(file).parent().expect("a folder");
-        let theirs = tempfile::Builder::new()
-            .prefix("northroom-widget-")
-            .tempfile_in(folder)
-            .expect("a file");
-        tidy(LEFT);
+        assert!(folder.ends_with(PICTURES));
+        tidy(folder, LEFT);
         assert!(Path::new(file).exists());
-        tidy(Duration::ZERO);
-        assert!(!Path::new(file).exists() && theirs.path().exists());
+        tidy(folder, Duration::ZERO);
+        assert!(!Path::new(file).exists());
         assert_eq!(told["errors"][0], "x is not defined");
         let errors = told["errors"].as_array().expect("errors");
         assert_eq!(errors.len(), ERRORS_MOST);
@@ -638,5 +637,19 @@ mod tests {
             told += 1;
         }
         assert!(told > 10);
+    }
+
+    /// A link to a document that is a folder opens the document, whatever the link is called.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_agent_opens_a_document_that_is_a_folder_by_a_link_of_another_name() {
+        let (root, _metadata, mut columns) = drive(&["a.html"]);
+        let letter = root.path().join("Letter.rtfd");
+        std::fs::create_dir(&letter).expect("a folder");
+        std::fs::write(letter.join("TXT.rtf"), b"{\\rtf1 A}").expect("its text");
+        let link = root.path().join("Letter");
+        std::os::unix::fs::symlink(&letter, &link).expect("a link");
+        assert!(columns.workspace().id_at(&link).is_ok(), "it is found");
+        assert_eq!(open(&mut columns, &link), Ok(json!({})));
     }
 }

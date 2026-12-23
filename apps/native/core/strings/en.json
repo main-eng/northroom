@@ -101,7 +101,7 @@
   "table_formula_refused": "A formula that uses this cell can't be worked out here, so the cell can't change. Press Esc.",
   "table_one_cell": "Cells are changed one at a time. Choose one.",
   "table_refused": "The file can't hold this in the cell. Change it, or press Esc.",
-  "long_copy_refused": "This is too much to copy at once. Select less.",
+  "long_copy_refused": "This is too long to copy here.",
   "long_read_only": "This file is too large to change here.",
   "fields_no_room": "The file has room for a title only as long as the one it had. Type a shorter one, or press Esc.",
   "fields_refused": "The file can't hold this here. Change it, or press Esc.",

@@ -11,6 +11,7 @@ use crate::theme::{Token, color};
 use gpui::{Bounds, Pixels, Window, px};
 use northroom_core::Relock;
 use northroom_core::scene::{Art, Pane, Pixels as Read, Stage, View};
+use northroom_core::window::widgets::SPACE;
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 /// The space between two panes, half of it on each side of the line they share, and between a
 /// pane and the window's edge.
-const GAP: f32 = 8.0;
+const GAP: f32 = SPACE as f32;
 const EDGE: f32 = 6.0;
 /// A pane's corners, and the message box's (`controls::input`).
 pub const RADIUS: f32 = 12.0;
@@ -168,6 +169,19 @@ pub fn inset(window: &Window, area: Bounds<Pixels>) -> Bounds<Pixels> {
 /// `inset`, for a window `whole` large, where a screen is placed before it is drawn.
 pub fn inset_in(whole: gpui::Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     if live() { drawn_in(area, whole) } else { area }
+}
+
+/// `area` as what fills it with panes of its own is given it: drawn in as a pane over a scene,
+/// and without one by as much as is between panes. What is under its foot has a place of its own,
+/// so the foot has the whole of what is between panes.
+pub fn stood_in(whole: gpui::Size<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let mut stands = crate::core::inset(area, GAP, GAP);
+    if live() {
+        let foot = stands.bottom();
+        stands = drawn_in(area, whole);
+        stands.size.height = foot - stands.top();
+    }
+    stands
 }
 
 fn drawn_in(area: Bounds<Pixels>, whole: gpui::Size<Pixels>) -> Bounds<Pixels> {

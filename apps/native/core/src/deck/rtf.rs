@@ -449,7 +449,7 @@ impl Reader {
         let Some(path) = self.folder.as_ref().map(|folder| folder.join(name.trim())) else {
             return;
         };
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = read_bytes(&path) else {
             return;
         };
         let size = flow::picture_points(&bytes);
@@ -900,6 +900,24 @@ mod tests {
         );
         // A protected document takes no change.
         assert!(text_of(br"{\rtf1\enforceprot1 x}").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_place_of_an_attachment_is_not_waited_on() {
+        let folder = tempfile::tempdir().expect("folder");
+        let pipe =
+            std::ffi::CString::new(folder.path().join("a.png").as_os_str().as_encoded_bytes())
+                .expect("path");
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let text = b"{\\rtf1 Before {{\\NeXTGraphic a.png }}after}";
+            let _ = tell.send(parse(text, Some(folder.path())).map(|flow| flow.pictures.len()));
+        });
+        let read = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_eq!(read.expect("not waited on").ok(), Some(0));
     }
 
     #[test]

@@ -31,7 +31,7 @@ fn find_preview(path: &Path) -> Result<(Source, Vec<u8>)> {
     if path.is_dir() {
         for name in PREVIEWS {
             let file = path.join(name);
-            if let Ok(bytes) = std::fs::read(&file) {
+            if let Ok(bytes) = read_bytes(&file) {
                 return Ok((Source::File(file), bytes));
             }
         }

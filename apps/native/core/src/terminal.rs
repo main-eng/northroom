@@ -1885,6 +1885,54 @@ mod tests {
         }
     }
 
+    /// What an agent asked before the app went away was done then. The answer says that there is
+    /// no drive here, and that one came at all is what counts.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_agent_asked_is_not_done_again_as_its_session_is_joined() {
+        let folder = tempfile::tempdir().expect("folder");
+        std::os::unix::fs::symlink("/bin/bash", folder.path().join("northroom-bridge"))
+            .expect("a program");
+        let script = "echo is-ready; while [ ! -f ask ]; do sleep 0.05; done\n\
+            printf '\\033]6973;northroom;tool=%s\\007' \"$(cat ask)\"\n\
+            while IFS= read -r line; do printf '%s\\n' \"$line\" >> heard; done\n";
+        std::fs::write(folder.path().join("claude-acp"), script).expect("a script");
+        let answers = || {
+            let heard = std::fs::read_to_string(folder.path().join("heard"));
+            heard.map_or(0, |heard| heard.matches("\"request\":7").count())
+        };
+        let kept = KeptSession::new();
+        let terminal = kept.start();
+        let run = format!(
+            "cd '{}' && ./northroom-bridge claude-acp\r",
+            folder.path().display()
+        );
+        terminal.input(run.as_bytes());
+        wait_until(&terminal, |text| has_line(text, "is-ready"));
+        let until = Instant::now() + Duration::from_secs(10);
+        while !(terminal.bridged() && terminal.bridge().is_some()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let asks = serde_json::json!({
+            "request": 7,
+            "at": at.expect("a time").as_millis() as u64,
+            "tool": "unpin_widget",
+            "with": { "path": "/none.html" },
+        });
+        std::fs::write(folder.path().join("apart"), asks.to_string()).expect("written");
+        std::fs::rename(folder.path().join("apart"), folder.path().join("ask")).expect("asked");
+        while answers() == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(answers(), 1);
+        terminal.vanish();
+        let back = kept.rejoin().expect("its keeper still holds it");
+        std::thread::sleep(Duration::from_millis(1500));
+        back.stop();
+        assert_eq!(answers(), 1);
+    }
+
     /// Waits until what `terminal` shows passes `shows`, and returns it.
     #[cfg(unix)]
     fn wait_until(terminal: &Terminal, shows: impl Fn(&str) -> bool) -> String {

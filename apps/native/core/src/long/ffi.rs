@@ -132,7 +132,7 @@ impl LongTable {
         let field = |records: &Records, held: &[u8]| {
             let mut fields = records.fields(held);
             // The last field read of a row that goes on, and those after it, are not all there.
-            let whole = (held.len() as u64) < super::ROW_MOST || column + 1 < fields.len();
+            let whole = held.len() as u64 <= super::ROW_MOST || column + 1 < fields.len();
             whole.then(|| {
                 if column < fields.len() {
                     fields.swap_remove(column)
@@ -148,7 +148,7 @@ impl LongTable {
     pub fn fields(&self, row: usize, columns: RangeInclusive<usize>) -> Option<Vec<String>> {
         let said = |records: &Records, held: &[u8]| {
             let mut fields = records.fields(held);
-            let whole = (held.len() as u64) < super::ROW_MOST || columns.end() + 1 < fields.len();
+            let whole = held.len() as u64 <= super::ROW_MOST || columns.end() + 1 < fields.len();
             whole.then(|| {
                 fields.resize(fields.len().max(columns.end() + 1), String::new());
                 fields.drain(columns).collect()
@@ -232,7 +232,7 @@ pub fn read_only_note() -> &'static str {
 }
 
 /// What a view says when what the person would copy is more than a copy holds
-/// (`COPIED_MOST`).
+/// (`COPIED_MOST`), or a cell is one of a row too long to read whole.
 pub fn copy_refused_note() -> &'static str {
     crate::strings::text(crate::ffi::interface_language(), key::LONG_COPY_REFUSED)
 }
@@ -268,5 +268,19 @@ mod tests {
         assert_eq!(table.field(1, 2), None);
         assert_eq!(table.field(2, 1).as_deref(), Some("2"));
         assert_eq!(table.field(2, 2).as_deref(), Some(""));
+    }
+
+    /// A row of just as many bytes as are read of one is all there.
+    #[test]
+    fn a_field_of_a_row_as_long_as_is_read_whole_is_given() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("a.csv");
+        let most = super::super::ROW_MOST as usize;
+        let row = format!("{},Z\n", "x".repeat(most - 3));
+        assert_eq!(row.len(), most);
+        std::fs::write(&path, format!("A,B\n{row}1,2\n")).expect("a file");
+        let table = LongTable::open(&path).expect("open");
+        table.long().wait_whole(std::time::Duration::from_secs(10));
+        assert_eq!(table.field(1, 1).as_deref(), Some("Z"));
     }
 }

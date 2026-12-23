@@ -19,15 +19,15 @@ COLOURS = {"red": "#e02020", "green": "#20c020", "blue": "#2020e0", "yellow": "#
 PAGE = """<!doctype html><style>html,body{{margin:0;height:100%;background:{colour}}}</style>
 <script>addEventListener('click', () => {{ document.body.style.background = 'white' }})</script>"""
 # In the 1280 x 800 window, four pins kept before widgets had places are two by two and fill
-# Home, 496 by 317 each: their middles.
-PLACES = [(504, 216), (1016, 216), (504, 549), (1016, 549)]
+# Home, 508 by 329 each: their middles.
+PLACES = [(502, 214), (1018, 214), (502, 551), (1018, 551)]
 STEPS = [
     "wait", "wait", "shot:rest",
     # Held still, red is picked up. Dragged over the last one, they change places at once.
-    "down:504:216", "wait", "wait", "shot:held", "move:700:380", "move:1016:549", "wait",
-    "shot:dragged", "up:1016:549", "wait", "shot:dropped",
+    "down:502:214", "wait", "wait", "shot:held", "move:700:380", "move:1018:551", "wait",
+    "shot:dragged", "up:1018:551", "wait", "shot:dropped",
     # Yellow's corner, dragged down five rows, takes them from blue under it.
-    "down:748:371", "move:748:420", "move:748:475", "wait", "shot:sizing", "up:748:475",
+    "down:752:375", "move:752:424", "move:752:480", "wait", "shot:sizing", "up:752:480",
     "wait", "shot:sized",
     # Two presses on the bar's + give 8 points more between them, and its tick ends it.
     "click:1030:746", "click:1030:746", "wait", "shot:spaced", "click:1086:746", "wait",
@@ -87,13 +87,13 @@ def main():
     shows("done", ["yellow", "blue"], [(504, 440), (504, 600)])
     shows("pressed", ["white"], [(504, 440)])
     # Just inside green's left edge, which the wider space then has.
-    shows("sized", ["green"], [(771, 200)])
-    shows("spaced", ["-"], [(768, 200)])
+    shows("sized", ["green"], [(767, 200)])
+    shows("spaced", ["-"], [(764, 200)])
     widgets = json.loads((folder / "metadata/view.json").read_text())["widgets"]
     kept = {Path(page["path"]).stem: tuple(page["cells"].values()) for page in widgets["pages"]}
     places = {"red": (24, 16, 24, 16), "green": (24, 0, 24, 16)}
     places |= {"blue": (0, 21, 24, 11), "yellow": (0, 0, 24, 21)}
-    if kept != places or widgets["space"] != 24:
+    if kept != places or widgets["space"] != 16:
         raise SystemExit(f"The places and space kept are {kept}, {widgets['space']}")
     print("Holding, making way, dropping, sizing and spacing passed. See the pictures for the rest.")
 

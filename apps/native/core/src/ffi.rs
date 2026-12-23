@@ -1028,7 +1028,7 @@ pub(crate) unsafe fn text_of(text: *const c_char) -> String {
 }
 
 pub(crate) fn with_columns<T>(action: impl FnOnce(&mut Columns) -> T) -> Option<T> {
-    let mut columns = app().columns.relock();
+    let mut columns = crate::started()?.columns.relock();
     columns.as_mut().map(action)
 }
 

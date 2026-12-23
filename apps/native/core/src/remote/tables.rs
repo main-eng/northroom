@@ -100,10 +100,16 @@ pub fn row_of(row: &[Option<Cell>]) -> Row {
         .collect()
 }
 
-/// `rows` in pieces of a message each, at least one. A row with more than its share of the answer
-/// is cut there, and its last cell says so: a phone shows a few of its columns at a time.
+/// `rows` in pieces of a message each, at least one. A row larger than a message is cut there, and
+/// its last cell says so. So is each with more than its share, when all of them are more than an
+/// answer holds.
 pub fn pieces(rows: Vec<Row>) -> Vec<Vec<Row>> {
-    let share = (ANSWER_ROWS_BYTES / rows.len().max(1)).min(MESSAGE_ROWS_BYTES);
+    let row_bytes = |row: &Row| row.iter().map(bytes_of).sum::<usize>() + ROW_ENDS_BYTES;
+    let share = if rows.iter().map(row_bytes).sum::<usize>() <= ANSWER_ROWS_BYTES {
+        MESSAGE_ROWS_BYTES
+    } else {
+        (ANSWER_ROWS_BYTES / rows.len().max(1)).min(MESSAGE_ROWS_BYTES)
+    };
     let mut pieces = vec![Vec::new()];
     let mut filled = 0;
     for mut row in rows {
@@ -238,6 +244,11 @@ mod tests {
                 bold: false,
             })
         };
+        // One long cell among short rows is no reason to cut anything.
+        let long = vec![cell(&"x".repeat(200_000)), cell("after")];
+        let mut rows = vec![vec![cell("1")]; 99];
+        rows.push(long);
+        assert_eq!(super::pieces(rows.clone()), [rows]);
         let wide: Row = vec![cell("1"); 1_000_000];
         let rows = vec![wide.clone(), vec![cell("1"); 3], wide];
         let pieces = pieces(rows);

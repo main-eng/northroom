@@ -118,6 +118,14 @@ The Mac a review runs on never runs this code.
 
 ### Disk and processes
 
+- What a program is told again after a break (a session's kept output, on joining it) is not a
+  new request: doing it again undoes what the person did since (1.16.0: a removed widget came back).
+- A message to a device is limited by its bytes and not by how many rows it has: one too large
+  closes the connection (1.16.0: a wide table).
+- A database's size is not its file's: what its writer has yet to move is beside it, in `-wal`
+  (1.16.0).
+- A pipe or a device in a file's place, read to its end, holds the window for ever (1.16.0:
+  a document that is a folder).
 - A child's last message can come from either standard output or standard error. When their
   order matters, use one pipe. Separate readers can report an earlier progress line after the
   error that ended sign-in.

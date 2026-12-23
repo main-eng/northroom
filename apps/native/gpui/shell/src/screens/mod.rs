@@ -55,12 +55,21 @@ use kit::nr::{NrMenu, NrOpenedViewKind, NrWindowLayout};
 /// `frame` as a pane of glass stands in it over a skin's scene (`kit::scene::inset`), for a
 /// screen placed before it is drawn; `frame` itself without a scene.
 pub fn on_glass(frame: Bounds<Pixels>, laid: &NrWindowLayout) -> Bounds<Pixels> {
+    kit::scene::inset_in(whole(laid), frame)
+}
+
+/// Home's `room` as its widgets fill it, as far from what is around it as one pane is from
+/// another (`kit::scene::stood_in`).
+pub fn home_room(room: Bounds<Pixels>, laid: &NrWindowLayout) -> Bounds<Pixels> {
+    kit::scene::stood_in(whole(laid), room)
+}
+
+fn whole(laid: &NrWindowLayout) -> gpui::Size<Pixels> {
     let content = &laid.content;
-    let whole = size(
+    size(
         px((content.x + content.width) as f32),
         px((content.y + content.height) as f32),
-    );
-    kit::scene::inset_in(whole, frame)
+    )
 }
 
 /// What a screen asks of the window.
