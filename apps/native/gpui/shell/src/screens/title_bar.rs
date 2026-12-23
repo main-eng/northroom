@@ -92,8 +92,8 @@ impl Bar {
             unseen: (0..count).map(|index| nr_tab_unseen(index)).collect(),
             active: nr_tabs_active(),
             home: nr_home_shows(),
-            back: nr_history_can_go_back(),
-            forward: nr_history_can_go_forward(),
+            back: nr_tab_can_go_back(),
+            forward: nr_tab_can_go_forward(),
             update: text(&nr_update_button_label()),
             downloading: nr_update_button_downloading(),
         }
@@ -181,8 +181,8 @@ impl TitleBar {
         }
         let hit = nr_title_bar_hit(x, y);
         match hit.control {
-            NrBarControl::Back => nr_history_back(),
-            NrBarControl::Forward => nr_history_forward(),
+            NrBarControl::Back => nr_tab_back(),
+            NrBarControl::Forward => nr_tab_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
             NrBarControl::Home => nr_home_open(),
             NrBarControl::Tab => {

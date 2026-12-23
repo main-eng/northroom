@@ -12,7 +12,10 @@
 //!   and refuses `file:`, `nr:` and every other.
 //!
 //! What a page asks of the app arrives as `TabEvent`s, one main-thread turn after WebKit asks,
-//! so a handler is never run inside the shell's own update. A page that opens a window gets a
+//! so a handler is never run inside the shell's own update. So does every change of what it
+//! shows (`WATCHED`), as WebKit makes it: nothing asks the page on a timer. What a page asks the
+//! person (`alert`, `confirm`, `prompt`) waits with its tab until the shell answers it
+//! (`WebTab::question`), and is cancelled when the tab closes first. A page that opens a window gets a
 //! tab with a web view made from the configuration WebKit gives (`TabEvent::Opens`), so it keeps
 //! its opener, as a sign-in's window needs. A file the person picks for a page to upload comes
 //! from the system's open panel; a download goes to the Downloads folder (`web::download_path`)
@@ -22,9 +25,10 @@ use super::web::{self, Said, main_thread};
 use crate::run::{Once, Promise, promise};
 use block2::{DynBlock, RcBlock};
 use northroom_core::web::ffi as core;
+use northroom_core::web::question::{Question, Wants};
 use northroom_core::web::{Go, TAB_WEB};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSEventModifierFlags, NSModalResponseOK, NSOpenPanel};
 use objc2_foundation::{
@@ -37,8 +41,8 @@ use objc2_web_kit::{
     WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters,
     WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -69,8 +73,10 @@ pub const SEAL_PROBE: &str = r#"
 pub enum TabEvent {
     /// What it shows may have changed: its address, title, history or loading (`shown`).
     Changed,
-    /// The page asked for failed to load, with the system's words for why.
-    Failed(String),
+    /// The page asked for failed to load: its address, and the system's words for why.
+    Failed { address: String, why: String },
+    /// The page asks the person something, or no longer does (`WebTab::question`).
+    Asks,
     /// The page opens a page of its own (a link to a new window, `window.open` at a press): a
     /// tab for it, whose web view WebKit is already loading.
     Opens(WebTab),
@@ -109,10 +115,26 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
-/// Hands `event` to `handler` on the next main-thread turn.
+/// The properties of a web view that `Shown` is read from, each of which WebKit tells the
+/// changes of, whoever makes them: a load, a link, or the page's own script.
+const WATCHED: [&str; 6] = [
+    "URL",
+    "title",
+    "canGoBack",
+    "canGoForward",
+    "loading",
+    "estimatedProgress",
+];
+
+/// Hands `event` to `handler` on the next main-thread turn. A change told while the one before
+/// it still waits is one change.
 fn tell(handler: &Handler, event: TabEvent) {
     let first = WAITING.with(|waiting| {
         let mut waiting = waiting.borrow_mut();
+        let last = waiting.iter().rev().find(|(to, _)| Rc::ptr_eq(to, handler));
+        if matches!(event, TabEvent::Changed) && matches!(last, Some((_, TabEvent::Changed))) {
+            return false;
+        }
         waiting.push((handler.clone(), event));
         waiting.len() == 1
     });
@@ -130,8 +152,50 @@ fn deliver() {
     }
 }
 
+/// Where WebKit waits for the answer to something a page asked. It must be answered, once.
+enum Answer {
+    Read(RcBlock<dyn Fn()>),
+    YesOrNo(RcBlock<dyn Fn(Bool)>),
+    Words(RcBlock<dyn Fn(*mut NSString)>),
+}
+
+/// Something a page asked, until it is answered. Let go unanswered, as when its tab closes, it
+/// is cancelled.
+struct Waits {
+    question: Question,
+    answer: Option<Answer>,
+}
+
+impl Waits {
+    /// Answers with what was `said`: the words typed, or any for a yes; `None` cancels it.
+    fn answer(&mut self, said: Option<&str>) {
+        match self.answer.take() {
+            Some(Answer::Read(done)) => done.call(()),
+            Some(Answer::YesOrNo(done)) => done.call((Bool::new(said.is_some()),)),
+            Some(Answer::Words(done)) => {
+                let words = said.map(NSString::from_str);
+                let words = words.as_ref();
+                done.call((words.map_or(std::ptr::null_mut(), |words| {
+                    Retained::as_ptr(words).cast_mut()
+                }),));
+            }
+            None => {}
+        }
+    }
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.answer(None);
+    }
+}
+
 pub struct TabIvars {
     handler: Handler,
+    /// What the page asked and is not yet answered, in the order it asked, and how many it
+    /// has asked in all.
+    asks: RefCell<VecDeque<Waits>>,
+    asked: Cell<u64>,
     /// Where each download under way is written, by the download.
     writing: RefCell<HashMap<usize, (PathBuf, String)>>,
 }
@@ -189,21 +253,6 @@ define_class!(
             self.write(download);
         }
 
-        #[unsafe(method(webView:didStartProvisionalNavigation:))]
-        fn started(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.say(TabEvent::Changed);
-        }
-
-        #[unsafe(method(webView:didCommitNavigation:))]
-        fn committed(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.say(TabEvent::Changed);
-        }
-
-        #[unsafe(method(webView:didFinishNavigation:))]
-        fn finished(&self, _web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            self.say(TabEvent::Changed);
-        }
-
         #[unsafe(method(webView:didFailNavigation:withError:))]
         fn failed(
             &self,
@@ -226,13 +275,63 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn ended(&self, web_view: &WKWebView) {
+            self.cancel_asks();
             // SAFETY: plain WebKit calls on the main thread.
             unsafe { web_view.reload() };
         }
     }
 
+    // SAFETY: the signature is NSObject's (NSKeyValueObserving).
+    impl TabDelegate {
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn observed(
+            &self,
+            _path: Option<&NSString>,
+            _object: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSString, AnyObject>>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            self.say(TabEvent::Changed);
+        }
+    }
+
     // SAFETY: the signatures are WKUIDelegate's.
     unsafe impl WKUIDelegate for TabDelegate {
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn says(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            read: &DynBlock<dyn Fn()>,
+        ) {
+            self.ask(Wants::Nothing, message, None, frame, Answer::Read(read.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirms(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            answered: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            let answer = Answer::YesOrNo(answered.copy());
+            self.ask(Wants::YesOrNo, message, None, frame, answer);
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompts(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            given: Option<&NSString>,
+            frame: &WKFrameInfo,
+            answered: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            self.ask(Wants::Words, message, given, frame, Answer::Words(answered.copy()));
+        }
+
         #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create(
             &self,
@@ -332,6 +431,8 @@ impl TabDelegate {
     fn new() -> Retained<Self> {
         let this = Self::alloc(main_thread()).set_ivars(TabIvars {
             handler: Rc::new(RefCell::new(None)),
+            asks: RefCell::new(VecDeque::new()),
+            asked: Cell::new(0),
             writing: RefCell::new(HashMap::new()),
         });
         // SAFETY: NSObject's designated initialiser.
@@ -340,6 +441,41 @@ impl TabDelegate {
 
     fn say(&self, event: TabEvent) {
         tell(&self.ivars().handler, event);
+    }
+
+    /// The page's `frame` asks the person `message`, which waits for its `answer`.
+    fn ask(
+        &self,
+        wants: Wants,
+        message: &NSString,
+        given: Option<&NSString>,
+        frame: &WKFrameInfo,
+        answer: Answer,
+    ) {
+        let ivars = self.ivars();
+        ivars.asked.set(ivars.asked.get() + 1);
+        // SAFETY: a live frame, on the main thread.
+        let site = unsafe { frame.securityOrigin().host() }.to_string();
+        ivars.asks.borrow_mut().push_back(Waits {
+            question: Question {
+                number: ivars.asked.get(),
+                wants,
+                site,
+                words: message.to_string(),
+                given: given.map(|text| text.to_string()).unwrap_or_default(),
+            },
+            answer: Some(answer),
+        });
+        self.say(TabEvent::Asks);
+    }
+
+    /// Whatever the page asked is cancelled: the page is going, or has gone.
+    fn cancel_asks(&self) {
+        let gone = std::mem::take(&mut *self.ivars().asks.borrow_mut());
+        if !gone.is_empty() {
+            drop(gone);
+            self.say(TabEvent::Asks);
+        }
     }
 
     /// What the web view does with `action`, as the core decides (`web::go`). A link pressed
@@ -397,9 +533,22 @@ impl TabDelegate {
         self.say(if quiet(error) {
             TabEvent::Changed
         } else {
-            TabEvent::Failed(error.localizedDescription().to_string())
+            TabEvent::Failed {
+                address: failing_address(error).unwrap_or_default(),
+                why: error.localizedDescription().to_string(),
+            }
         });
     }
+}
+
+/// The address of the load that `error` ended: the web view shows its last page's again by then.
+fn failing_address(error: &NSError) -> Option<String> {
+    // `NSURLErrorFailingURLErrorKey`.
+    let address = error
+        .userInfo()
+        .objectForKey(ns_string!("NSErrorFailingURLKey"))?;
+    let address = address.downcast::<NSURL>().ok()?.absoluteString()?;
+    Some(address.to_string())
 }
 
 /// Whether `error` is no failure of the page: a load given up for another (a reload, a link
@@ -571,6 +720,41 @@ struct Inner {
     delegate: Retained<TabDelegate>,
 }
 
+impl Inner {
+    /// Has the delegate told every change of what the web view shows (`WATCHED`).
+    fn watch(&self) {
+        for path in WATCHED {
+            let path = NSString::from_str(path);
+            // SAFETY: a live web view and its observer, which `Drop` takes off again; no
+            // options (0) and no context.
+            let _: () = unsafe {
+                msg_send![
+                    &*self.web_view,
+                    addObserver: &*self.delegate,
+                    forKeyPath: &*path,
+                    options: 0_usize,
+                    context: std::ptr::null_mut::<std::ffi::c_void>()
+                ]
+            };
+        }
+    }
+}
+
+impl Drop for Inner {
+    /// WebKit may hold the web view longer than the tab: it tells nobody any more, and what its
+    /// page still asks is cancelled.
+    fn drop(&mut self) {
+        for path in WATCHED {
+            let path = NSString::from_str(path);
+            // SAFETY: the observer `watch` put on this web view for this path.
+            let _: () = unsafe {
+                msg_send![&*self.web_view, removeObserver: &*self.delegate, forKeyPath: &*path]
+            };
+        }
+        self.delegate.cancel_asks();
+    }
+}
+
 /// A web tab's sealed web view. Cloning shares it.
 #[derive(Clone)]
 pub struct WebTab {
@@ -602,8 +786,10 @@ impl WebTab {
             web::hold_at_ends(&web_view);
             web_view
         };
+        let inner = Inner { web_view, delegate };
+        inner.watch();
         Self {
-            inner: Rc::new(Inner { web_view, delegate }),
+            inner: Rc::new(inner),
         }
     }
 
@@ -613,8 +799,30 @@ impl WebTab {
         *self.inner.delegate.ivars().handler.borrow_mut() = Some(Box::new(handler));
     }
 
-    /// Loads `address`.
+    /// The first thing the page asked that is not answered yet, which holds the page still.
+    pub fn question(&self) -> Option<Question> {
+        let asks = self.inner.delegate.ivars().asks.borrow();
+        asks.front().map(|waits| waits.question.clone())
+    }
+
+    /// Answers the question with this `number` with what was `said`: the words typed, or any for
+    /// a yes. `None` cancels it. Nothing when it no longer waits.
+    pub fn answer(&self, number: u64, said: Option<&str>) {
+        let asks = &self.inner.delegate.ivars().asks;
+        let at = asks
+            .borrow()
+            .iter()
+            .position(|waits| waits.question.number == number);
+        // Taken off before it is answered: the page may ask again at once.
+        let waits = at.and_then(|at| asks.borrow_mut().remove(at));
+        if let Some(mut waits) = waits {
+            waits.answer(said);
+        }
+    }
+
+    /// Loads `address`, whatever the page still asks.
     pub fn load(&self, address: &str) {
+        self.inner.delegate.cancel_asks();
         if let Some(url) = NSURL::URLWithString(&NSString::from_str(address)) {
             web::load(&self.inner.web_view, &url);
         }
@@ -644,18 +852,27 @@ impl WebTab {
     }
 
     pub fn back(&self) {
+        self.inner.delegate.cancel_asks();
         // SAFETY: plain WebKit calls on the main thread.
         unsafe { self.inner.web_view.goBack() };
     }
 
     pub fn forward(&self) {
+        self.inner.delegate.cancel_asks();
         // SAFETY: plain WebKit calls on the main thread.
         unsafe { self.inner.web_view.goForward() };
     }
 
     pub fn reload(&self) {
+        self.inner.delegate.cancel_asks();
         // SAFETY: plain WebKit calls on the main thread.
         unsafe { self.inner.web_view.reload() };
+    }
+
+    /// Stops loading: the page stays as far as it came.
+    pub fn stop(&self) {
+        // SAFETY: plain WebKit calls on the main thread.
+        unsafe { self.inner.web_view.stopLoading() };
     }
 
     /// How close the page is drawn; 1 as it is.

@@ -40,6 +40,11 @@ ureq = { version = "3.5", default-features = false, features = ["native-tls-no-d
 name = "web_seal"
 harness = false
 
+# What a web tab tells the app and asks the person, proved the same way.
+[[test]]
+name = "web_tells"
+harness = false
+
 # Embeds the Windows icon and version (`build.rs`). Already in GPUI's tree.
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

@@ -388,35 +388,13 @@ pub fn prompt(
         y += SENTENCE_GAP;
         let top = y;
         y += lines.len() as f64 * TEXT_LINE;
-        lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
-                Line::new(
-                    line,
-                    left,
-                    top + index as f64 * TEXT_LINE,
-                    inner,
-                    TEXT_LINE,
-                    TEXT_FONT,
-                    Token::MutedForeground,
-                )
-            })
-            .collect()
+        sentences(&lines, left, top, inner)
     });
     let field = prompt.value.as_ref().map(|_| {
         y += SPACE;
-        let frame = Rect::new(left, y, inner, CONTROL);
+        let place = field_at(left, y, inner);
         y += CONTROL;
-        FieldPlace {
-            frame,
-            control: Rect::new(
-                left + FIELD_INSET,
-                frame.y + WORDS_DOWN,
-                inner - 2.0 * FIELD_INSET,
-                TEXT_LINE,
-            ),
-        }
+        place
     });
     let foot = prompt
         .buttons
@@ -429,6 +407,29 @@ pub fn prompt(
         code: None,
         field,
         foot,
+    }
+}
+
+/// The `lines` of a message from `top` down, `inner` wide from `left`.
+fn sentences(lines: &[String], left: f64, top: f64, inner: f64) -> Vec<Line> {
+    let sentence = |(index, line): (usize, &String)| {
+        let y = top + index as f64 * TEXT_LINE;
+        let ink = Token::MutedForeground;
+        Line::new(line, left, y, inner, TEXT_LINE, TEXT_FONT, ink)
+    };
+    lines.iter().enumerate().map(sentence).collect()
+}
+
+/// A dialog's field at `top`, `inner` wide from `left`.
+fn field_at(left: f64, top: f64, inner: f64) -> FieldPlace {
+    FieldPlace {
+        frame: Rect::new(left, top, inner, CONTROL),
+        control: Rect::new(
+            left + FIELD_INSET,
+            top + WORDS_DOWN,
+            inner - 2.0 * FIELD_INSET,
+            TEXT_LINE,
+        ),
     }
 }
 
@@ -470,6 +471,88 @@ fn foot(
     Foot {
         cancel: button(cancel, buttons.cancel, Token::Foreground),
         action: button(action, buttons.action, action_color),
+    }
+}
+
+// MARK: What a web page asks
+
+/// What a web page asks over itself (`web::question`).
+pub struct Asked<'a> {
+    /// Who asks.
+    pub title: &'a str,
+    /// What it says, in its own lines.
+    pub words: &'a str,
+    /// It asks for words, typed in a field.
+    pub typed: bool,
+    /// The words of its buttons; Cancel shows when `cancels`.
+    pub buttons: Buttons,
+    pub cancels: bool,
+}
+
+/// Where what a web page asks is drawn: as a warning dialog is, over the page alone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AskedLayout {
+    pub panel: Rect,
+    pub title: Line,
+    pub message: Vec<Line>,
+    pub field: Option<FieldPlace>,
+    pub cancel: Option<Button>,
+    pub action: Button,
+}
+
+/// The most of a page's words that are measured: a page can say any amount.
+const ASKED_MOST: usize = 4_000;
+
+/// Lays out what a page asks over a `width` × `height` page. The words that would not fit are
+/// left out, with an ellipsis for them, so its buttons are always in reach.
+pub fn asked(asked: &Asked, width: f64, height: f64, measure: &mut Measure) -> AskedLayout {
+    let panel_width = PROMPT_MAX.min(width - 2.0 * PANEL_MARGIN).max(2.0 * EDGE);
+    let inner = panel_width - 2.0 * EDGE;
+    let words: String = asked.words.trim().chars().take(ASKED_MOST).collect();
+    let mut lines = match words.is_empty() {
+        true => Vec::new(),
+        false => broken(&words, inner, Breaks::Typed, TEXT_FONT, measure),
+    };
+    let field = if asked.typed { SPACE + CONTROL } else { 0.0 };
+    let bare = EDGE + WARNING_TITLE_LINE + field + SPACE + button::HEIGHT + EDGE;
+    let room = height - 2.0 * PANEL_MARGIN - bare - SENTENCE_GAP;
+    let most = (room / TEXT_LINE).max(1.0) as usize;
+    if lines.len() > most {
+        lines.truncate(most);
+        lines[most - 1] = "\u{2026}".to_owned();
+    }
+    let said = match lines.len() {
+        0 => 0.0,
+        count => SENTENCE_GAP + count as f64 * TEXT_LINE,
+    };
+    let panel = centred(width, height, panel_width, bare + said);
+    let (left, top) = (panel.x + EDGE, panel.y + EDGE);
+    let title = Line::new(
+        asked.title,
+        left,
+        top,
+        inner,
+        WARNING_TITLE_LINE,
+        TITLE_FONT,
+        Token::Foreground,
+    );
+    let words_top = top + WARNING_TITLE_LINE;
+    let under = words_top + said;
+    let action_color = super::keys::action_text_color(false, false);
+    let foot = foot(
+        asked.buttons,
+        panel,
+        under + field + SPACE,
+        action_color,
+        measure,
+    );
+    AskedLayout {
+        panel,
+        title,
+        message: sentences(&lines, left, words_top + SENTENCE_GAP, inner),
+        field: asked.typed.then(|| field_at(left, under + SPACE, inner)),
+        cancel: asked.cancels.then_some(foot.cancel),
+        action: foot.action,
     }
 }
 
@@ -531,21 +614,7 @@ pub fn alert(
     if !lines.is_empty() {
         y += SENTENCE_GAP;
     }
-    let message = lines
-        .iter()
-        .enumerate()
-        .map(|(index, line)| {
-            Line::new(
-                line,
-                left,
-                y + index as f64 * TEXT_LINE,
-                inner,
-                TEXT_LINE,
-                TEXT_FONT,
-                Token::MutedForeground,
-            )
-        })
-        .collect();
+    let message = sentences(&lines, left, y, inner);
     y += lines.len() as f64 * TEXT_LINE + SPACE;
     // An outlined button's 1 px border sits outside its 16 px padding, as Cancel's does.
     let widths: Vec<f64> = buttons
@@ -753,6 +822,54 @@ mod tests {
         let half = code.line_left(0.5);
         assert!(near(half[0], 640.5, 596.0) && near(half[half.len() - 1], 640.5, 205.0));
         assert!(code.line_left(0.0).is_empty());
+    }
+
+    fn asks(words: &str, typed: bool, cancels: bool) -> Asked<'_> {
+        Asked {
+            title: "example.com says",
+            words,
+            typed,
+            buttons: Buttons {
+                action: "OK",
+                cancel: "Cancel",
+            },
+            cancels,
+        }
+    }
+
+    #[test]
+    fn what_a_page_asks_keeps_its_lines_with_its_field_over_the_buttons() {
+        let placed = asked(&asks("One\nTwo", true, true), 1040.0, 716.0, &mut sevens);
+        let lines: Vec<&str> = placed
+            .message
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect();
+        assert_eq!(lines, ["One", "Two"], "a page breaks its own lines");
+        let field = placed.field.expect("a field").frame;
+        let last = placed.message[1].frame;
+        assert_eq!(field.y, last.y + last.height + SPACE);
+        let cancel = placed.cancel.expect("Cancel").frame;
+        assert_eq!(placed.action.frame.y, field.y + field.height + SPACE);
+        assert!(cancel.max_x() < placed.action.frame.x);
+        let foot = placed.action.frame.y + placed.action.frame.height + EDGE;
+        assert_eq!(foot, placed.panel.y + placed.panel.height);
+        // One that only says something has one button, and no field.
+        let read = asked(&asks("", false, false), 1040.0, 716.0, &mut sevens);
+        assert!(read.message.is_empty() && read.field.is_none() && read.cancel.is_none());
+    }
+
+    #[test]
+    fn however_much_a_page_says_its_buttons_are_in_reach() {
+        let long = "word ".repeat(100_000);
+        for (width, height) in [(1040.0, 716.0), (320.0, 240.0)] {
+            let placed = asked(&asks(&long, true, true), width, height, &mut sevens);
+            assert!(placed.panel.y >= 0.0 && placed.panel.x >= 0.0);
+            assert!(placed.panel.y + placed.panel.height <= height);
+            assert_eq!(placed.message.last().expect("words").text, "\u{2026}");
+        }
+        // A tab with no room at all is still laid out.
+        asked(&asks(&long, true, true), 0.0, 0.0, &mut sevens);
     }
 
     #[test]

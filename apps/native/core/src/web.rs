@@ -12,6 +12,7 @@
 //! own that persists, so sign-ins last, and that no live page shares (`STORE`).
 
 pub mod ffi;
+pub mod question;
 #[cfg(test)]
 mod tests;
 
@@ -64,6 +65,14 @@ pub const ROW: f64 = 40.0;
 const FIELD_HEIGHT: f64 = 28.0;
 const FIELD_INSET: f64 = 8.0;
 const FIELD_MOST: f64 = 720.0;
+/// Back, Forward and Reload, at the row's left end: each a square as tall as the field, the
+/// room between two, and the arrow in one, as the title bar draws its own.
+const WAY: f64 = FIELD_HEIGHT;
+const WAY_GAP: f64 = 2.0;
+const WAY_GLYPH: f64 = 16.0;
+/// The magnifying glass at the field's left end, and how far in it stands.
+const GLASS: f64 = 14.0;
+const GLASS_INSET: f64 = 9.0;
 /// The find field (⌘F), at the row's right end while it is open, and the room between it and
 /// the address field.
 const FIND_WIDTH: f64 = 220.0;
@@ -91,19 +100,32 @@ pub enum Follow {
     Nothing,
 }
 
-/// The address row's parts, in window points: the address field, the find field while it is
-/// open, the line under the row that shows how far a page has loaded, and the page under it.
+/// A button of the address row: its square, and its glyph on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    pub square: Frame,
+    pub glyph: Frame,
+}
+
+/// The address row's parts, in window points: Back, Forward and Reload, the address field with
+/// the magnifying glass in it, the find field while it is open, the line under the row that
+/// shows how far a page has loaded, and the page under it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub row: Frame,
+    pub back: Way,
+    pub forward: Way,
+    pub reload: Way,
     pub field: Frame,
+    pub glass: Frame,
     pub find: Option<Frame>,
     pub line: Frame,
     pub page: Frame,
 }
 
 /// Lays the address row and the page out in `frame`, the tab's, with the find field at the
-/// row's right end while it is open (`finding`). The address field is centred in the room left.
+/// row's right end while it is open (`finding`). The address field is in the middle of the row,
+/// or of what the find field leaves of it, as far as the buttons let it.
 pub fn layout(frame: Frame, finding: bool) -> Layout {
     let row = Frame {
         height: ROW.min(frame.height),
@@ -117,14 +139,37 @@ pub fn layout(frame: Frame, finding: bool) -> Layout {
         width: FIND_WIDTH,
         height,
     });
+    let way = |place: f64| {
+        let square = Frame {
+            x: frame.x + FIELD_INSET + place * (WAY + WAY_GAP),
+            y: top,
+            width: WAY,
+            height,
+        };
+        let glyph = Frame {
+            x: square.x + (WAY - WAY_GLYPH) / 2.0,
+            y: top + (height - WAY_GLYPH) / 2.0,
+            width: WAY_GLYPH,
+            height: WAY_GLYPH,
+        };
+        Way { square, glyph }
+    };
     let taken = if finding { FIND_WIDTH + FIND_GAP } else { 0.0 };
-    let room = (frame.width - 2.0 * FIELD_INSET - taken).max(0.0);
-    let width = room.min(FIELD_MOST);
+    let left = way(3.0).square.x - WAY_GAP + FIELD_INSET;
+    let right = frame.x + frame.width - FIELD_INSET - taken;
+    let width = (right - left).clamp(0.0, FIELD_MOST);
+    let middle = frame.x + (frame.width - taken) / 2.0;
     let field = Frame {
-        x: frame.x + FIELD_INSET + (room - width) / 2.0,
+        x: (middle - width / 2.0).min(right - width).max(left),
         y: top,
         width,
         height,
+    };
+    let glass = Frame {
+        x: field.x + GLASS_INSET,
+        y: top + (height - GLASS) / 2.0,
+        width: GLASS,
+        height: GLASS,
     };
     let line = Frame {
         y: frame.y + row.height - 1.0,
@@ -138,7 +183,11 @@ pub fn layout(frame: Frame, finding: bool) -> Layout {
     };
     Layout {
         row,
+        back: way(0.0),
+        forward: way(1.0),
+        reload: way(2.0),
         field,
+        glass,
         find,
         line,
         page,

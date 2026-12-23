@@ -883,15 +883,28 @@ pub fn begin_options(begins: &Begins, placed: &crate::sessions::begin::Placed) -
 
 /// What the start box offers for what is `typed` in it: the commands, options and skills of the
 /// agent it starts, as a conversation's box does (`screen::OnScreen::offers`), with where in
-/// `typed` a skill's name begins.
+/// `typed` a skill's name begins; and for a web address alone, the page it opens
+/// (`begin::opens`).
 fn begin_offers(begins: &Begins, typed: &str) -> (Vec<super::commands::Listed>, Option<usize>) {
     if super::commands::being_typed(typed).is_some() {
         return (super::commands::listed_to_begin(&begins.takes, typed), None);
     }
     match super::skills::being_typed(typed) {
         Some((at, name)) => (super::skills::matching(&begins.takes, name), Some(at)),
-        None => (Vec::new(), None),
+        None => (page_to_open(typed).into_iter().collect(), None),
     }
+}
+
+/// The row that opens the page `typed` is the address of, called by what is typed.
+fn page_to_open(typed: &str) -> Option<super::commands::Listed> {
+    crate::sessions::begin::opens(typed)?;
+    let address = typed.trim().to_owned();
+    Some(super::commands::Listed {
+        name: address.clone(),
+        about: crate::sessions::begin::opens_words().to_owned(),
+        asks: false,
+        calls: Some(address),
+    })
 }
 
 /// The list over the start box while a command is being typed in it, lit and scrolled as
@@ -930,6 +943,14 @@ pub fn begin_commands(
 pub fn begin_command(begins: &Begins, typed: &str, index: usize) -> Option<Listed> {
     let (found, named_at) = begin_offers(begins, typed);
     let row = found.into_iter().nth(index)?;
+    if crate::sessions::begin::opens(typed).is_some() {
+        return Some(Listed {
+            typed: row.name,
+            goes_on: false,
+            command: true,
+            input: false,
+        });
+    }
     let takes =
         |command: &crate::sessions::history::Command| command.name == row.name && command.input;
     // An option of the same name is listed in its place, and takes a value, not words

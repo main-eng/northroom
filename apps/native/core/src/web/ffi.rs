@@ -24,6 +24,12 @@ pub struct WebWords {
     pub asks: &'static str,
     /// What the find field says before anything is typed in it.
     pub find: &'static str,
+    /// What the pointer resting on each of the row's buttons is told; the last loads the page
+    /// again, or while it loads stops it.
+    pub back: &'static str,
+    pub forward: &'static str,
+    pub reload: &'static str,
+    pub stop: &'static str,
     /// The notice when a download is written, and when one fails.
     pub downloaded: &'static str,
     pub download_failed: &'static str,
@@ -34,6 +40,10 @@ pub fn web_words() -> WebWords {
     WebWords {
         asks: strings::text(language, key::WEB_ADDRESS),
         find: strings::text(language, key::SESSIONS_FIND),
+        back: strings::text(language, key::WEB_BACK),
+        forward: strings::text(language, key::WEB_FORWARD),
+        reload: strings::text(language, key::WEB_RELOAD),
+        stop: strings::text(language, key::WEB_STOP),
         downloaded: strings::text(language, key::WEB_DOWNLOADED),
         download_failed: strings::text(language, key::WEB_DOWNLOAD_FAILED),
     }
@@ -89,9 +99,14 @@ pub fn web_ids() -> Vec<String> {
     with_columns(|columns| columns.web_ids()).unwrap_or_default()
 }
 
-/// The web view of page `id` shows `address`, titled `title`, and can go back or forward.
+/// The web view of page `id` shows `address`, titled `title`, and can go back or forward. The
+/// window draws its tab again when that changed, in use or not: a page in a tab behind that
+/// changes its title says so there.
 pub fn web_reported(id: &str, address: &str, title: &str, back: bool, forward: bool) {
-    with_columns(|columns| columns.web_reported(id, address, title, back, forward));
+    let changed = with_columns(|columns| columns.web_reported(id, address, title, back, forward));
+    if changed == Some(true) {
+        crate::notify_changed();
+    }
 }
 
 /// Page `id` is drawn at `zoom` now.

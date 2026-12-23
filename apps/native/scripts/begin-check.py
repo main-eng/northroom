@@ -24,7 +24,7 @@ SAID = "Tidy the notes"
 # Points of the 1280 x 800 window. The tab is 1040 x 758 at (240, 42), and its box is where a
 # conversation's is: 720 across from x 400, 44 tall, its middle at y 762. Points of the box
 # clear of its words and its buttons, and one of the tab over it.
-IN_BOX = [(x, 762) for x in range(760, 921, 20)]
+IN_BOX = [(x, 762) for x in range(820, 941, 20)]
 OVER_BOX = (800, 600)
 # The agent's name in the box, before its buttons at the right.
 AGENT = "1010:762"

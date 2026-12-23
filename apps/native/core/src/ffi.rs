@@ -2357,7 +2357,8 @@ pub extern "C" fn nr_history_can_go_forward() -> bool {
     with_columns(|columns| columns.can_go_forward()).unwrap_or(false)
 }
 
-/// Back: closes an open file, else the folder shown before, else the enclosing folder.
+/// Back by its keys: the page before in the web page the tab shows, else what the tab showed
+/// before.
 #[no_mangle]
 pub extern "C" fn nr_history_back() {
     with_columns(|columns| columns.go_back());
@@ -2367,6 +2368,31 @@ pub extern "C" fn nr_history_back() {
 #[no_mangle]
 pub extern "C" fn nr_history_forward() {
     with_columns(|columns| columns.go_forward());
+    watch_open_columns();
+}
+
+/// Whether the title bar's Back and Forward have anything to show: what the tab showed before
+/// and after. A web page's own history is its row's to walk.
+#[no_mangle]
+pub extern "C" fn nr_tab_can_go_back() -> bool {
+    with_columns(|columns| columns.tab_can_go_back()).unwrap_or(false)
+}
+
+#[no_mangle]
+pub extern "C" fn nr_tab_can_go_forward() -> bool {
+    with_columns(|columns| columns.tab_can_go_forward()).unwrap_or(false)
+}
+
+/// The title bar's Back and Forward.
+#[no_mangle]
+pub extern "C" fn nr_tab_back() {
+    with_columns(|columns| columns.tab_back());
+    watch_open_columns();
+}
+
+#[no_mangle]
+pub extern "C" fn nr_tab_forward() {
+    with_columns(|columns| columns.tab_forward());
     watch_open_columns();
 }
 

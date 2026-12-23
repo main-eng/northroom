@@ -1,44 +1,53 @@
 //! A page from the web in a tab (ADR-0028): a web tab, or the page a web location file holds.
-//! An address row sits over the page, one field in its middle: it shows the page's host while
-//! the page has the keys, and its whole address to type over once pressed or at ⌘L; Return
-//! opens what is typed (`web::typed`). The title bar's Back and Forward walk the page's history
-//! first (`columns::web`), and ⌘R, ⌘F, ⌘= and ⌘- reach the page from the menu bar, whose asks
-//! wait in the core for this view (`web_take_ask`). The row's empty ends move the window, as the
-//! title bar's middle does, and a line under it shows how far a page has loaded.
+//! An address row sits over the page: Back, Forward and Reload, which stops a page that is
+//! loading, and one field in its middle, which shows the page's host while the page has the
+//! keys, and its whole address to type over once pressed or at ⌘L; Return opens what is typed
+//! (`web::typed`). ⌘[ and ⌘] walk the page's history first (`columns::web`), and they, ⌘R, ⌘F,
+//! ⌘= and ⌘- reach the page from the menu bar, whose asks wait in the core for this view
+//! (`web_take_ask`). The row's empty ends move the window, as the title bar's middle does, and a
+//! line under it shows how far a page has loaded. What the page asks the person is drawn over
+//! the page alone (`question`).
+//!
+//! What the page shows is told by its web view as it changes (`webhost::TabEvent::Changed`), so
+//! nothing here runs while nothing changes.
 //!
 //! The page is a sealed web view (`webhost::WebTab`), kept while any tab shows it (`PAGES`),
 //! so another tab or another space and back finds it as it was left, signed in, played or
 //! typed into. It sits under the window's GPUI view (`kit::hosted`) as a live page's does, and
 //! presses, drags and scrolls over it are passed on (`kit::hosted_input`).
 
+mod question;
+
+use super::microphone::paint_quiet;
 use super::{Ask, Screen};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table, workspace};
 use gpui::{
     App, AppContext, AsyncApp, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Hitbox, HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window, canvas, prelude::FluentBuilder,
+    ParentElement, Pixels, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity,
+    Window, canvas,
 };
 use kit::controls::input::{
     Align, Changed, Command, Field, Ground, Keys, NewLine, Placeholder, Submitted,
 };
-use kit::controls::placed;
+use kit::controls::{at_window_frames, placed};
 use kit::hosted_input::Forward;
 use kit::lists::rename::Said;
 use kit::nr::*;
-use kit::theme::{Token, mixed};
+use kit::theme::{Token, color, faded, mixed};
 use northroom_core::board::Frame;
 use northroom_core::columns::{Opening, WebAsk};
+use northroom_core::glyph::Glyph;
+use northroom_core::web::Way;
 use northroom_core::web::ffi as core;
+use question::{Answered, Asking};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::Duration;
 use webhost::{Shown, TabEvent, WebTab};
 
-/// How often a shown page is asked what it shows: a page that changes its address or title by
-/// its own script tells no navigation.
-const READ_SHOWN: Duration = Duration::from_millis(250);
+/// The room between the magnifying glass and the address, in points.
+const PAST_GLASS: f32 = 6.0;
 /// How far in from its pane's edge the page stands over a skin's scene, in points.
 const IN_GLASS: f64 = 4.0;
 
@@ -69,6 +78,25 @@ fn page_of(opened: &core::WebOpened) -> WebTab {
     page
 }
 
+/// Why the page asked for last did not load, and its address, to load it again: its web view
+/// shows the page before by then, or none.
+struct Failed {
+    address: String,
+    why: String,
+}
+
+/// What a button of the address row does now.
+#[derive(Clone, Copy)]
+struct Does {
+    name: &'static str,
+    ask: WebAsk,
+    glyph: Glyph,
+    /// What it is called, and the pointer resting on it is told.
+    says: &'static str,
+    /// It has something to do: else it is faint and takes no press.
+    ready: bool,
+}
+
 pub struct Web {
     frame: Bounds<Pixels>,
     focus: FocusHandle,
@@ -78,13 +106,16 @@ pub struct Web {
     address: Entity<Field>,
     finder: Entity<Field>,
     finding: bool,
-    /// What the page showed when last asked.
+    /// What the page showed when it last said it changed.
     shown: Shown,
-    /// Why the page asked for last did not load, shown in its place until another loads.
-    failed: Option<String>,
+    /// The page asked for last did not load, which is said in its place until another loads.
+    failed: Option<Failed>,
+    /// The button of the row the pointer is on.
+    over: Option<WebAsk>,
+    /// What the page asks the person now, over it.
+    asking: Option<(Entity<Asking>, Subscription)>,
     host: kit::hosted::HostedView,
     forward: Forward,
-    _reading: Task<()>,
     _heard: Vec<Subscription>,
 }
 
@@ -140,9 +171,10 @@ impl Web {
             finding: false,
             shown: Shown::default(),
             failed: None,
+            over: None,
+            asking: None,
             host,
             forward: Forward::default(),
-            _reading: cx.spawn(async move |web, cx| read_shown(web, cx).await),
             _heard: heard,
         };
         web.read(cx);
@@ -154,30 +186,28 @@ impl Web {
         self.focus.is_focused(window)
     }
 
-    /// Reads what the page shows, tells the core when it changed, and shows its host in the
-    /// address field unless it is being typed in. Returns whether anything changed.
-    fn read(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Reads what the page shows, tells the core, which has the tab drawn again when its part of
+    /// it changed, and shows its host in the address field unless it is being typed in.
+    fn read(&mut self, cx: &mut Context<Self>) {
         let now = self.page.shown();
         if now == self.shown {
-            return false;
+            return;
         }
-        let told = now.address != self.shown.address
-            || now.title != self.shown.title
-            || now.back != self.shown.back
-            || now.forward != self.shown.forward;
-        if told {
-            core::web_reported(&self.id, &now.address, &now.title, now.back, now.forward);
-        }
+        report(&self.id, &now);
         if now.loading && !self.shown.loading {
             self.failed = None;
         }
         self.shown = now;
         self.show_address(cx);
-        if told {
-            cx.emit(Ask::Changed);
-        }
         cx.notify();
-        true
+    }
+
+    /// The address the person asked for: the page's, or of the one that did not load.
+    fn asked_for(&self) -> &str {
+        match &self.failed {
+            Some(failed) if !failed.address.is_empty() => &failed.address,
+            _ => &self.shown.address,
+        }
     }
 
     /// The address field shows the page's host, centred, while the page has the keys, and its
@@ -187,7 +217,7 @@ impl Web {
         if typing {
             return;
         }
-        let host = core::web_shows(&self.shown.address);
+        let host = core::web_shows(self.asked_for());
         self.address
             .update(cx, |field, cx| field.set_content(&host, cx));
     }
@@ -205,7 +235,7 @@ impl Web {
 
     /// The address field took the keys (`true`) or gave them up.
     fn typing(&mut self, typing: bool, cx: &mut Context<Self>) {
-        let address = self.shown.address.clone();
+        let address = self.asked_for().to_owned();
         self.address.update(cx, |field, cx| {
             if typing {
                 field.align = Align::Left;
@@ -234,7 +264,7 @@ impl Web {
             Command::Return => self.address.update(cx, |field, cx| {
                 field.pass_on(Command::Return, window, cx);
             }),
-            Command::Escape => window.focus(&self.focus, cx),
+            Command::Escape => self.give_page_keys(window, cx),
             Command::Tab | Command::BackTab => {}
         }
     }
@@ -249,10 +279,15 @@ impl Web {
         let Some(address) = core::web_typed(&sent.0) else {
             return;
         };
-        self.failed = None;
-        self.page.load(&address);
-        self.shown.address = address;
+        self.load(&address, cx);
         window.focus(&self.focus, cx);
+    }
+
+    /// Loads `address`, which the web view shows from now on.
+    fn load(&mut self, address: &str, cx: &mut Context<Self>) {
+        self.failed = None;
+        self.page.load(address);
+        self.read(cx);
         cx.notify();
     }
 
@@ -279,7 +314,7 @@ impl Web {
             Command::Return => self.find_next(false, cx),
             Command::Escape => {
                 self.finding = false;
-                window.focus(&self.focus, cx);
+                self.give_page_keys(window, cx);
                 cx.notify();
             }
             Command::Tab | Command::BackTab => {}
@@ -325,13 +360,12 @@ impl Web {
         match ask {
             WebAsk::Back => self.page.back(),
             WebAsk::Forward => self.page.forward(),
-            WebAsk::Reload => {
-                self.failed = None;
-                if self.shown.address.is_empty() {
-                    return;
-                }
-                self.page.reload();
-            }
+            WebAsk::Reload => match self.failed.take() {
+                Some(failed) if !failed.address.is_empty() => self.load(&failed.address, cx),
+                _ if self.shown.address.is_empty() => return,
+                _ => self.page.reload(),
+            },
+            WebAsk::Stop => self.page.stop(),
             WebAsk::Address => {
                 let keys = self.address.focus_handle(cx);
                 window.focus(&keys, cx);
@@ -358,14 +392,15 @@ impl Web {
     /// What the page said that the view carries out: a page that failed, or a download.
     fn heard(&mut self, event: TabEvent, cx: &mut Context<Self>) {
         match event {
-            TabEvent::Changed => {
+            TabEvent::Changed => self.read(cx),
+            TabEvent::Failed { address, why } => {
                 self.read(cx);
-            }
-            TabEvent::Failed(why) => {
-                self.failed = Some(why);
-                self.read(cx);
+                self.failed = Some(Failed { address, why });
+                self.show_address(cx);
                 cx.notify();
             }
+            // Read as the view draws, which has the window to give the keys by.
+            TabEvent::Asks => cx.notify(),
             TabEvent::Downloaded(path) => {
                 let name = path
                     .file_name()
@@ -412,6 +447,137 @@ impl Web {
         self.failed.is_none() && !self.shown.address.is_empty()
     }
 
+    /// Shows what the page asks now, over it, and gives it the keys; once nothing is asked, the
+    /// page has them again. Read as the view draws.
+    fn follow_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.page.question();
+        let shown = self
+            .asking
+            .as_ref()
+            .map(|(asking, _)| asking.read(cx).number());
+        if now.as_ref().map(|question| question.number) == shown {
+            return;
+        }
+        let Some(question) = now else {
+            self.asking = None;
+            window.focus(&self.focus, cx);
+            return;
+        };
+        let asking = cx.new(|cx| Asking::new(question, window, cx));
+        let answered = cx.subscribe_in(
+            &asking,
+            window,
+            |web, asking, answered: &Answered, _, cx| {
+                let number = asking.read(cx).number();
+                web.page.answer(number, answered.0.as_deref());
+                cx.notify();
+            },
+        );
+        self.asking = Some((asking, answered));
+        self.give_page_keys(window, cx);
+    }
+
+    /// Where the page's keys go: to what it asks the person, which holds it still, else to it.
+    fn page_keys(&self, cx: &App) -> FocusHandle {
+        match &self.asking {
+            Some((asking, _)) => asking.read(cx).keys(cx),
+            None => self.focus.clone(),
+        }
+    }
+
+    /// Gives the page the keys, from the row's fields or wherever they are.
+    fn give_page_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = self.page_keys(cx);
+        window.focus(&keys, cx);
+    }
+
+    /// What the row's buttons do now, in the order they stand.
+    fn ways(&self) -> [Does; 3] {
+        let words = core::web_words();
+        let last = if self.shown.loading {
+            Does {
+                name: "web-stop",
+                ask: WebAsk::Stop,
+                glyph: Glyph::Close,
+                says: words.stop,
+                ready: true,
+            }
+        } else {
+            Does {
+                name: "web-reload",
+                ask: WebAsk::Reload,
+                glyph: Glyph::Reload,
+                says: words.reload,
+                ready: !self.asked_for().is_empty(),
+            }
+        };
+        [
+            Does {
+                name: "web-back",
+                ask: WebAsk::Back,
+                glyph: Glyph::ArrowLeft,
+                says: words.back,
+                ready: self.shown.back,
+            },
+            Does {
+                name: "web-forward",
+                ask: WebAsk::Forward,
+                glyph: Glyph::ArrowRight,
+                says: words.forward,
+                ready: self.shown.forward,
+            },
+            last,
+        ]
+    }
+
+    /// The button of the row that `does` this, where the core placed it (`way`).
+    fn way(does: Does, way: Way, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (square, at) = (bounds(way.square), bounds(way.glyph));
+        let web = cx.entity();
+        let button = placed(does.name, cx.entity_id(), square)
+            .role(gpui::Role::Button)
+            .aria_label(does.says)
+            .occlude()
+            .on_hover(cx.listener(move |web, over: &bool, _, cx| {
+                web.over = match (*over, web.over) {
+                    (true, _) => Some(does.ask),
+                    (false, Some(ask)) if ask != does.ask => Some(ask),
+                    (false, _) => None,
+                };
+                let told = (*over && does.ready).then(|| (square, does.says.to_owned()));
+                cx.emit(Ask::Tooltip(told));
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |web, press: &MouseDownEvent, window, cx| {
+                    window.focus(&web.focus, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    cx.emit(Ask::Tooltip(None));
+                    // Reload and Stop take each other's place: the second press of two is not for
+                    // the one that has just come.
+                    let turns = matches!(does.ask, WebAsk::Reload | WebAsk::Stop);
+                    if does.ready && !(turns && press.click_count > 1) {
+                        web.carry_out(does.ask, window, cx);
+                    }
+                }),
+            );
+        let drawn = canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                if does.ready {
+                    let lit = (web.read(cx).over == Some(does.ask)).then_some(square);
+                    paint_quiet(does.glyph, at, lit, window, cx);
+                } else {
+                    let ink = faded(color(Token::MutedForeground), 0.4);
+                    kit::icons::draw(window, cx, does.glyph, at, ink);
+                }
+            },
+        );
+        button.child(drawn.size_full())
+    }
+
     /// The line under the address, none on glass, and how far the page has loaded along it.
     fn paint_line(&self, line: Bounds<Pixels>, window: &mut Window) {
         if !kit::scene::live() {
@@ -446,8 +612,8 @@ impl Web {
     ) {
         self.paint_line(bounds(laid.line), window);
         let page = bounds(laid.page);
-        if let Some(why) = &self.failed {
-            super::html::say_in_middle(why, page, window, cx);
+        if let Some(failed) = &self.failed {
+            super::html::say_in_middle(&failed.why, page, window, cx);
             return;
         }
         if !self.page_shows() {
@@ -469,7 +635,8 @@ impl Web {
         });
     }
 
-    /// A press on the row's empty ends moves the window, as on the title bar.
+    /// A press on the row's empty ends moves the window, as on the title bar. One on a field or
+    /// a button of the row is theirs.
     fn press_row(&mut self, event: &MouseDownEvent, window: &mut Window, _: &mut Context<Self>) {
         let laid = self.layout();
         let on_field = [Some(laid.field), laid.find]
@@ -500,7 +667,8 @@ fn bounds(frame: Frame) -> Bounds<Pixels> {
 /// Sends what `page` (the page `id`) says to `web`, its view while it lives. What concerns the
 /// tabs is carried out even with no view: a page that opens another gets a tab for it, a link
 /// ⌘-pressed waits in a tab behind, a page that closes itself closes its tab, and a mail link
-/// goes to the system's app.
+/// goes to the system's app. A page in a tab behind that changes its address or its title says so
+/// on its tab.
 fn hear(page: &WebTab, id: &str, web: WeakEntity<Web>, cx: AsyncApp) {
     let id = id.to_owned();
     page.on_event(move |event| match event {
@@ -516,20 +684,21 @@ fn hear(page: &WebTab, id: &str, web: WeakEntity<Web>, cx: AsyncApp) {
         TabEvent::System(address) => {
             cx.update(|cx| kit::platform::open_address(&address, cx));
         }
+        TabEvent::Changed if web.upgrade().is_none() => {
+            let page = PAGES.with(|pages| pages.borrow().get(&id).cloned());
+            if let Some(page) = page {
+                report(&id, &page.shown());
+            }
+        }
         event => {
             let _ = web.update(&mut cx.clone(), |web, cx| web.heard(event, cx));
         }
     });
 }
 
-/// Asks the page what it shows every `READ_SHOWN` while the view lives.
-async fn read_shown(web: WeakEntity<Web>, cx: &mut AsyncApp) {
-    loop {
-        cx.background_executor().timer(READ_SHOWN).await;
-        if web.update(cx, |web, cx| web.read(cx)).is_err() {
-            return;
-        }
-    }
+/// Tells the core what the page `id` shows.
+fn report(id: &str, now: &Shown) {
+    core::web_reported(id, &now.address, &now.title, now.back, now.forward);
 }
 
 impl Drop for Web {
@@ -556,8 +725,8 @@ impl Screen for Web {
         }
     }
 
-    fn keys(&self, _: &App) -> Option<FocusHandle> {
-        Some(self.focus.clone())
+    fn keys(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.page_keys(cx))
     }
 
     fn probe(&self, probe: &mut Probe, window: &Window, cx: &App) {
@@ -567,24 +736,37 @@ impl Screen for Web {
             probe.keys = "WebAddress".to_owned();
         } else if self.finder.read(cx).is_focused(window) {
             probe.keys = "WebFind".to_owned();
+        } else if self.asking.is_some() {
+            probe.keys = "WebQuestion".to_owned();
         }
     }
 }
 
 impl Render for Web {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_question(window, cx);
         self.follow_keys(window, cx);
         let laid = self.layout();
         let web = cx.entity();
         let shows = self.page_shows();
         let page_frame = bounds(laid.page);
         let address = self.address.clone();
-        let field = bounds(laid.field);
+        let (field, glass) = (bounds(laid.field), bounds(laid.glass));
         address.update(cx, |field_view, cx| {
             if field_view.frame != field {
-                field_view.place(field, Field::settings(field), cx);
+                // The room the glass takes is left at both ends, so the host stands in the middle.
+                let words = Field::settings(field);
+                let past = f32::from(glass.right() - words.left()) + PAST_GLASS;
+                field_view.place(field, kit::core::inset(words, past, 0.0), cx);
             }
         });
+        let glass = canvas(
+            |_, _, _| (),
+            move |_, (), window, cx| {
+                let ink = color(Token::MutedForeground);
+                kit::icons::draw(window, cx, Glyph::MagnifyingGlass, glass, ink);
+            },
+        );
         let finder = laid.find.map(bounds);
         if let Some(find) = finder {
             self.finder.update(cx, |field, cx| {
@@ -593,16 +775,30 @@ impl Render for Web {
                 }
             });
         }
-        let row = bounds(laid.row);
+        let asking = self.asking.as_ref().map(|(asking, _)| {
+            asking.update(cx, |asking, cx| asking.place(page_frame, cx));
+            asking.clone()
+        });
+        let [back, forward, reload] = self.ways();
+        let ways = [
+            Self::way(back, laid.back, cx),
+            Self::way(forward, laid.forward, cx),
+            Self::way(reload, laid.reload, cx),
+        ];
+        let row = placed("web-row", cx.entity_id(), bounds(laid.row))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_row));
+        // These are placed in window points.
+        let over = at_window_frames(self.frame)
+            .child(row)
+            .children(ways)
+            .child(address)
+            .children(finder.map(|_| self.finder.clone()))
+            .children(asking);
         placed("web", cx.entity_id(), self.frame)
             .track_focus(&self.focus)
             .role(gpui::Role::Group)
             .accessibility_id(self.host.read_in_place())
             .capture_action(cx.listener(Self::find_before))
-            .child(
-                placed("web-row", cx.entity_id(), row)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_row)),
-            )
             .child(
                 canvas(
                     move |_, window, _| {
@@ -618,10 +814,8 @@ impl Render for Web {
                 )
                 .size_full(),
             )
-            .child(address)
-            .when_some(finder.map(|_| self.finder.clone()), |view, finder| {
-                view.child(finder)
-            })
+            .child(over)
+            .child(glass.absolute().size_full())
     }
 }
 

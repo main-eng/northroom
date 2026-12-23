@@ -250,6 +250,12 @@ fn the_address_row_sits_over_the_page_with_its_field_centred() {
     assert_eq!(laid.field.y, 42.0 + (ROW - FIELD_HEIGHT) / 2.0);
     assert_eq!((laid.page.y, laid.page.height), (42.0 + ROW, 758.0 - ROW));
     assert_eq!(laid.line.y, 42.0 + ROW - 1.0);
+    // Back, Forward and Reload are at the row's left end, in the order a browser has them.
+    let ways = [laid.back, laid.forward, laid.reload].map(|way| way.square.x);
+    assert_eq!(ways, [248.0, 278.0, 308.0]);
+    assert!(laid.reload.square.x + WAY < laid.field.x);
+    assert_eq!(laid.back.glyph.x, 248.0 + 6.0);
+    assert!(laid.glass.x > laid.field.x && laid.glass.y > laid.field.y);
     let finding = layout(frame, true);
     let find = finding.find.expect("the find field");
     assert_eq!(
@@ -270,8 +276,25 @@ fn the_address_row_sits_over_the_page_with_its_field_centred() {
         },
         false,
     );
-    assert_eq!(narrow.field.width, 300.0 - 2.0 * FIELD_INSET);
+    let past = narrow.reload.square.x + WAY + FIELD_INSET;
+    assert_eq!(
+        (narrow.field.x, narrow.field.width),
+        (past, 300.0 - past - FIELD_INSET),
+        "a narrow tab's field takes what the buttons leave"
+    );
     assert_eq!(narrow.page.height, 0.0);
+    let slit = Frame {
+        width: 60.0,
+        ..frame
+    };
+    assert_eq!(layout(slit, true).field.width, 0.0, "never less than none");
+}
+
+#[test]
+fn what_a_page_asks_says_who_asks() {
+    use super::question::title;
+    assert_eq!(title("example.com", "en"), "example.com says");
+    assert_eq!(title("", "en"), "This page says");
 }
 
 #[test]

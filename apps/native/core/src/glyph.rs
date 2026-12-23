@@ -95,10 +95,12 @@ pub enum Glyph {
     Eye,
     /// A page from the web: a web tab's (ADR-0028).
     Globe,
+    /// Loads a web page again.
+    Reload,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 69] = [
+    pub const ALL: [Glyph; 70] = [
         Glyph::ArrowLeft,
         Glyph::ArrowRight,
         Glyph::House,
@@ -168,6 +170,7 @@ impl Glyph {
         Glyph::ArrowDown,
         Glyph::Eye,
         Glyph::Globe,
+        Glyph::Reload,
     ];
 
     /// The name a shell knows the glyph by.
@@ -205,6 +208,7 @@ impl Glyph {
             Glyph::ArrowDown => "arrowDown",
             Glyph::Eye => "eye",
             Glyph::Globe => "globe",
+            Glyph::Reload => "reload",
             Glyph::FolderOpen => "folderOpen",
             Glyph::PencilSimple => "pencilSimple",
             Glyph::Trash => "trash",
@@ -260,6 +264,9 @@ impl Glyph {
             Glyph::ArrowDown => r##"<path d="M12 5v14m7-7l-7 7l-7-7"/>"##,
             Glyph::Globe => {
                 r##"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20a14.5 14.5 0 0 0 0-20M2 12h20"/>"##
+            }
+            Glyph::Reload => {
+                r##"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"##
             }
             Glyph::Eye => {
                 r##"<path d="M2.062 12.348a1 1 0 0 1 0-.696a10.75 10.75 0 0 1 19.876 0a1 1 0 0 1 0 .696a10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"##

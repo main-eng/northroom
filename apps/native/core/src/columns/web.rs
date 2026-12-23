@@ -39,6 +39,8 @@ pub enum WebAsk {
     Back,
     Forward,
     Reload,
+    /// The page stops loading.
+    Stop,
     /// The address field takes the keys, with its address selected (Open Location…, ⌘L).
     Address,
     /// The find field opens over the page (⌘F).
@@ -172,8 +174,8 @@ impl Columns {
 
     /// The web view of the page whose id is `id` says it shows `address`, titled `title`, and
     /// whether it can go back and forward. A web tab takes the page's title for its name; a
-    /// web location file keeps its own. The window redraws only when the tab's name, its
-    /// address or Back and Forward change.
+    /// web location file keeps its own. Returns whether the tab's name, its address or Back
+    /// and Forward changed, which is all the window draws again for.
     pub fn web_reported(
         &mut self,
         id: &str,
@@ -181,7 +183,7 @@ impl Columns {
         title: &str,
         back: bool,
         forward: bool,
-    ) {
+    ) -> bool {
         let language = crate::ffi::interface_language();
         let untitled = crate::strings::text(language, crate::strings::key::WEB_UNTITLED);
         let mut changed = false;
@@ -205,6 +207,7 @@ impl Columns {
         if changed {
             self.revision += 1;
         }
+        changed
     }
 
     /// The page whose id is `id` is drawn at `zoom`, kept with its tab for when it shows again.
@@ -258,6 +261,12 @@ mod tests {
         assert_eq!(columns.tab_title(1), "serde - Rust");
         assert_eq!(columns.tab_glyph(1), crate::glyph::Glyph::Globe);
         assert!(columns.can_go_back() && !columns.can_go_forward());
+        assert!(
+            !columns.tab_can_go_back(),
+            "the title bar's Back is for what the tab showed before, not the page"
+        );
+        columns.tab_back();
+        assert_eq!(columns.take_web_ask(&second), None);
         columns.go_back();
         assert_eq!(
             columns.active_tab(),

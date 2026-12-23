@@ -15,6 +15,10 @@
 //! (`Columns::start_terminal`), and what was typed is the first thing said in it, once its
 //! conversation shows (`take_first`).
 //!
+//! A web address typed in it is a page to open and not something to say: the list over the box
+//! has a row for it, which Return picks and which opens it in a web tab (`opens`). Escape puts
+//! the row away, and the address is said to the agent.
+//!
 //! It offers only what starts a conversation (`offered`): a known agent the app's bridge runs
 //! (ADR-0021), by its plain command or by one from the settings file the person has let run.
 //! With none of those the tab has no box, and the sessions list's first row starts a terminal
@@ -273,7 +277,10 @@ pub fn begins(picked: Option<&str>) -> Option<Begins> {
             Source::Settings => choice.name.clone(),
             Source::Known | Source::Terminal => agent.label().to_owned(),
         },
-        asks: says(key::SESSIONS_BEGIN),
+        asks: says(match crate::web::TABS {
+            true => key::SESSIONS_BEGIN_WEB,
+            false => key::SESSIONS_BEGIN,
+        }),
         hint: String::new(),
         chooses,
         takes: takes(choice, agent),
@@ -323,6 +330,18 @@ pub fn does(takes: &Live, said: &str) -> Option<Does> {
     }
     let (setting, value) = commands::sets(takes, said)?;
     Some(Does::Sets(setting.id.clone(), value.to_owned()))
+}
+
+/// The address of the page that what is `typed` opens in a web tab, where there are web tabs
+/// (ADR-0028): an address alone, as in Search ⌘K (`commands::web_row`). Words are said to the
+/// agent, and never searched for on the web from here.
+pub fn opens(typed: &str) -> Option<String> {
+    crate::web::typed_address(typed).filter(|_| crate::web::TABS)
+}
+
+/// What the row that opens a page says after its address.
+pub(crate) fn opens_words() -> &'static str {
+    strings::text(language(), key::PALETTE_OPEN_WEB)
 }
 
 /// What the pointer resting on the button at the box's right is told: what a conversation's
@@ -466,6 +485,33 @@ mod tests {
         assert_eq!(does(&takes, "/model retired"), None);
         assert_eq!(does(&takes, "/review"), None);
         assert_eq!(does(&takes, "Tidy the notes"), None);
+    }
+
+    #[test]
+    fn a_web_address_alone_is_a_page_to_open_and_words_are_the_agents() {
+        use crate::sessions::conversation::ffi::begin_command;
+        let begins = begins_with_a_model();
+        for said in [
+            "Tidy the notes",
+            "Summarise example.com",
+            "/model",
+            "",
+            "a@b.com",
+        ] {
+            assert_eq!(opens(said), None, "{said}");
+        }
+        let row = begin_command(&begins, " example.com/news ", 0);
+        if !crate::web::TABS {
+            assert_eq!((opens("example.com"), row), (None, None));
+            return;
+        }
+        let page = "https://example.com/news".to_owned();
+        assert_eq!(opens(" example.com/news "), Some(page));
+        let row = row.expect("a row that opens it");
+        // Return picks the row as it is, and what it says is the address.
+        assert!(row.command && !row.goes_on && !row.input);
+        assert_eq!(opens(&row.typed), opens("example.com/news"));
+        assert_eq!(begin_command(&begins, "example.com", 1), None);
     }
 
     #[test]

@@ -725,8 +725,14 @@ impl Columns {
     /// before (ADR-0028). It is unavailable in a tab that has shown nothing else, and in
     /// Settings.
     pub fn can_go_back(&self) -> bool {
+        self.tab_can_go_back() || (!self.tab().settings && web::can_step(self.tab(), WebAsk::Back))
+    }
+
+    /// Whether the tab showed something before this, which the title bar's Back shows again. A
+    /// web page's own history is its row's to walk (`web::Ways`).
+    pub fn tab_can_go_back(&self) -> bool {
         let tab = self.tab();
-        !tab.settings && (!tab.past.is_empty() || web::can_step(tab, WebAsk::Back))
+        !tab.settings && !tab.past.is_empty()
     }
 
     /// Whether the tree is put away, so what a tab shows takes the whole window.
@@ -1047,16 +1053,27 @@ impl Columns {
     /// Forward returns to what Back went back from, in a web page first. It is unavailable in
     /// Settings.
     pub fn can_go_forward(&self) -> bool {
+        self.tab_can_go_forward()
+            || (!self.tab().settings && web::can_step(self.tab(), WebAsk::Forward))
+    }
+
+    /// Whether the tab showed something after this (`tab_can_go_back`).
+    pub fn tab_can_go_forward(&self) -> bool {
         let tab = self.tab();
-        !tab.settings && (!tab.future.is_empty() || web::can_step(tab, WebAsk::Forward))
+        !tab.settings && !tab.future.is_empty()
+    }
+
+    /// Back by its keys (⌘[), as a browser's: the page before in the web page the tab shows,
+    /// then what the tab showed before it.
+    pub fn go_back(&mut self) {
+        if !self.web_steps(WebAsk::Back) {
+            self.tab_back();
+        }
     }
 
     /// Shows what the tab showed before this. A file or session that has gone since is
     /// skipped.
-    pub fn go_back(&mut self) {
-        if self.web_steps(WebAsk::Back) {
-            return;
-        }
+    pub fn tab_back(&mut self) {
         while let Some(before) = self.tab_mut().past.pop() {
             if !self.still_there_of(&before) {
                 continue;
@@ -1073,9 +1090,13 @@ impl Columns {
 
     /// Shows what Back went back from. A file or session that has gone since is skipped.
     pub fn go_forward(&mut self) {
-        if self.web_steps(WebAsk::Forward) {
-            return;
+        if !self.web_steps(WebAsk::Forward) {
+            self.tab_forward();
         }
+    }
+
+    /// Shows what the tab showed after this (`tab_back`).
+    pub fn tab_forward(&mut self) {
         while !self.tab().settings && !self.tab().future.is_empty() {
             let after = self.tab_mut().future.remove(0);
             if !self.still_there_of(&after) {

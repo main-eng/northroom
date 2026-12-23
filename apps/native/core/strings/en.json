@@ -403,6 +403,7 @@
   "sessions_limit_resets": "{limit} · resets {when}",
   "sessions_limit_used": "{name} {percent}% used",
   "sessions_begin": "Tell {agent} what to do in this folder",
+  "sessions_begin_web": "Tell {agent} what to do, or type a web address",
   "sessions_begin_chooses": "Agent: {agent}. Press to choose another.",
   "sessions_message": "Message, / for commands, @ for files",
   "sessions_message_lists": "Files, options and commands",
@@ -472,7 +473,13 @@
   "update_up_to_date": "You're up to date",
   "update_up_to_date_detail": "Northroom {version} is the latest version available for this device.",
   "web_address": "Search or enter address",
+  "web_back": "Back",
   "web_download_failed": "The download failed",
   "web_downloaded": "Downloaded",
+  "web_forward": "Forward",
+  "web_reload": "Reload",
+  "web_says": "{site} says",
+  "web_says_page": "This page says",
+  "web_stop": "Stop loading",
   "web_untitled": "New Tab"
 }

@@ -29,6 +29,7 @@ use kit::menu::Run;
 use kit::nr::{NrWindowLayout, nr_script_run};
 use kit::theme::{CONTROL_RADIUS, Face, Token, color, mixed};
 use northroom_core::board::Frame;
+use northroom_core::columns::Opening;
 use northroom_core::dictation::Then;
 use northroom_core::dictation::ffi::{
     dictation_cancelled, dictation_ended, dictation_offered, dictation_pressed, dictation_released,
@@ -274,8 +275,8 @@ impl Begin {
     /// Starts a session with the agent the box names, saying what is typed with the files
     /// attached (`begin::begin`), and empties the box. Nothing while it holds nothing. While the
     /// list shows, its row lit is what is said, as in a conversation: one that goes on, or takes
-    /// words, is typed out instead, and one that is the box's own to do starts nothing
-    /// (`begin::does`).
+    /// words, is typed out instead, one that is the box's own to do starts nothing
+    /// (`begin::does`), and a web address opens its page (`begin::opens`).
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.lit_row(cx);
         if let Some(row) = row
@@ -289,7 +290,15 @@ impl Begin {
             return;
         };
         let typed = || self.listed_for(cx).to_owned();
+        let picked = row.is_some();
         let words = row.map_or_else(typed, |row| row.typed);
+        if let Some(address) = begin::opens(&words).filter(|_| picked) {
+            self.empty(cx);
+            northroom_core::web::ffi::web_open(&address, Opening::Front);
+            cx.emit(Ask::Tooltip(None));
+            cx.emit(Ask::Changed);
+            return;
+        }
         match begin::does(&begins.takes, &words) {
             Some(Does::PicksFiles) => {
                 self.empty(cx);

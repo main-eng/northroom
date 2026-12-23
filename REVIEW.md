@@ -101,6 +101,10 @@ The Mac a review runs on never runs this code.
 - Something an agent or another program does that moves the selection or focus, so a later ⌘⌫ or
   Return acts on what the person didn't choose (1.10.0: an agent's `open -g` moved the tree's
   selection).
+- A control placed in window points inside a view that is itself placed: it is drawn where it
+  should be, and takes its presses as far off as that view is from the window's corner. Put such
+  children in `kit::controls::at_window_frames`, and press them in the real window (2026-12-23: a
+  press on a web tab's address field did nothing; `scripts/web-tab-check.py`).
 - A drag that crosses a native view must release at the view that took the press. Scrolling a
   second view leaves the keyboard with the first. A hidden view must neither take keys nor show
   through another view, including a full-screen movie.

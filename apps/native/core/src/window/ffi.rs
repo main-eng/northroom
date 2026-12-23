@@ -814,8 +814,8 @@ pub unsafe extern "C" fn nr_title_bar_tooltip(
     // SAFETY: the caller passes a NUL-terminated string.
     let update = unsafe { text_of(update) };
     let (back, forward) = (
-        crate::ffi::nr_history_can_go_back(),
-        crate::ffi::nr_history_can_go_forward(),
+        crate::ffi::nr_tab_can_go_back(),
+        crate::ffi::nr_tab_can_go_forward(),
     );
     let tips = crate::window::title_bar::Tips {
         can_go_back: back,
