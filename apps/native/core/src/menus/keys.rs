@@ -2,6 +2,8 @@
 //! Radix's `DropdownMenu` and `ContextMenu`. A shell draws the menus, passes each key, hover
 //! and open request here, and does what comes back.
 
+use std::ops::RangeInclusive;
+
 /// A key while a menu is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -20,6 +22,8 @@ pub struct Row {
     /// It can be highlighted and chosen, so it is not a separator, a label or a disabled item.
     pub selectable: bool,
     pub has_submenu: bool,
+    /// It is on the line of the row before.
+    pub beside: bool,
 }
 
 /// What a key does. While a menu is open it takes every key; none reaches what is under it.
@@ -38,43 +42,76 @@ pub enum Intent {
     CloseSubmenu,
 }
 
-/// ↓ and ↑ light the next and the previous selectable row, going round; with nothing lit they
-/// start at the first or the last. → and Return open a lit row's submenu, and Return chooses a
-/// lit row without one. ← closes a submenu (`depth` is how many menus are open under the
-/// deepest). Escape closes them all.
+/// ↓ and ↑ light the first selectable row of the next and the previous line, going round; with
+/// nothing lit they start at the first or the last. → and ← light the row beside the lit one on
+/// its line. → and Return open a lit row's submenu, and Return chooses a lit row without one. ←
+/// closes a submenu (`depth` is how many menus are open under the deepest). Escape closes them
+/// all.
 pub fn key_intent(key: Key, rows: &[Row], lit: Option<usize>, depth: usize) -> Intent {
-    let selectable: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.selectable)
-        .map(|(index, _)| index)
-        .collect();
     match key {
         Key::Escape => Intent::CloseAll,
         Key::Down | Key::Up => {
-            if selectable.is_empty() {
-                return Intent::Nothing;
-            }
-            let count = selectable.len();
-            let current = lit.and_then(|lit| selectable.iter().position(|row| *row == lit));
-            let next = match (current, key) {
-                (Some(at), Key::Down) => (at + 1) % count,
-                (Some(at), _) => (at + count - 1) % count,
-                (None, Key::Down) => 0,
-                (None, _) => count - 1,
-            };
-            Intent::Light(selectable[next])
+            next_line(rows, lit, key == Key::Down).map_or(Intent::Nothing, Intent::Light)
         }
         Key::Right | Key::Return => match lit {
             Some(lit) if rows.get(lit).is_some_and(|row| row.has_submenu) => {
                 Intent::OpenSubmenu(lit)
             }
             Some(lit) if key == Key::Return => Intent::Choose(lit),
-            _ => Intent::Nothing,
+            Some(lit) => after_on_line(rows, lit).map_or(Intent::Nothing, Intent::Light),
+            None => Intent::Nothing,
         },
-        Key::Left if depth > 0 => Intent::CloseSubmenu,
-        Key::Left | Key::Other => Intent::Nothing,
+        Key::Left => match lit.filter(|lit| rows.get(*lit).is_some_and(|row| row.beside)) {
+            Some(lit) => before_on_line(rows, lit).map_or(Intent::Nothing, Intent::Light),
+            None if depth > 0 => Intent::CloseSubmenu,
+            None => Intent::Nothing,
+        },
+        Key::Other => Intent::Nothing,
     }
+}
+
+/// The first selectable row of each line that has one, with the line's last row.
+fn lines(rows: &[Row]) -> Vec<RangeInclusive<usize>> {
+    let mut lines: Vec<RangeInclusive<usize>> = Vec::with_capacity(rows.len());
+    let mut has_first = false;
+    for (index, row) in rows.iter().enumerate() {
+        match lines.last_mut() {
+            Some(line) if has_first && row.beside => *line = *line.start()..=index,
+            _ => {
+                has_first = row.selectable;
+                lines.extend(has_first.then_some(index..=index));
+            }
+        }
+    }
+    lines
+}
+
+/// The first selectable row of the line after the one `lit` is on, or before it unless `down`,
+/// going round.
+fn next_line(rows: &[Row], lit: Option<usize>, down: bool) -> Option<usize> {
+    let lines = lines(rows);
+    let last = lines.len().checked_sub(1)?;
+    let current = lit.and_then(|lit| lines.iter().position(|line| line.contains(&lit)));
+    let next = match (current, down) {
+        (Some(at), true) => (at + 1) % (last + 1),
+        (Some(at), false) => at.checked_sub(1).unwrap_or(last),
+        (None, true) => 0,
+        (None, false) => last,
+    };
+    Some(*lines[next].start())
+}
+
+/// The next selectable row after `lit` on its line.
+fn after_on_line(rows: &[Row], lit: usize) -> Option<usize> {
+    (lit + 1..rows.len())
+        .take_while(|index| rows[*index].beside)
+        .find(|index| rows[*index].selectable)
+}
+
+/// The selectable row before `lit` on its line, which is not the line's first.
+fn before_on_line(rows: &[Row], lit: usize) -> Option<usize> {
+    let first = rows[..lit].iter().rposition(|row| !row.beside)?;
+    (first..lit).rev().find(|index| rows[*index].selectable)
 }
 
 /// The row lit when a submenu opens from the keyboard.
@@ -286,15 +323,59 @@ mod tests {
     const ITEM: Row = Row {
         selectable: true,
         has_submenu: false,
+        beside: false,
     };
     const LINE: Row = Row {
         selectable: false,
         has_submenu: false,
+        beside: false,
     };
     const SUBMENU: Row = Row {
         selectable: true,
         has_submenu: true,
+        beside: false,
     };
+
+    #[test]
+    fn the_arrows_go_along_a_line_of_items_and_from_line_to_line() {
+        let beside = Row {
+            beside: true,
+            ..ITEM
+        };
+        let off = Row {
+            selectable: false,
+            ..beside
+        };
+        // An item, a line of four with the third disabled, and a row with a submenu.
+        let rows = [ITEM, ITEM, beside, off, beside, SUBMENU];
+        let key = |key, lit| key_intent(key, &rows, Some(lit), 1);
+        assert_eq!(key(Key::Down, 0), Intent::Light(1));
+        // Down and up leave the line from anywhere on it, and come to its first.
+        assert_eq!(key(Key::Down, 4), Intent::Light(5));
+        assert_eq!(key(Key::Up, 4), Intent::Light(0));
+        assert_eq!(key(Key::Up, 5), Intent::Light(1));
+        // Right and left go along it, past what is disabled, and stop at its ends.
+        assert_eq!(key(Key::Right, 1), Intent::Light(2));
+        assert_eq!(key(Key::Right, 2), Intent::Light(4));
+        assert_eq!(key(Key::Right, 4), Intent::Nothing);
+        assert_eq!(key(Key::Left, 4), Intent::Light(2));
+        assert_eq!(key(Key::Left, 2), Intent::Light(1));
+        // From the line's first, left is what it is on any row.
+        assert_eq!(key(Key::Left, 1), Intent::CloseSubmenu);
+        assert_eq!(key(Key::Right, 5), Intent::OpenSubmenu(5));
+        assert_eq!(key(Key::Return, 2), Intent::Choose(2));
+        // A line whose first is disabled is come to at the next.
+        let rows = [
+            ITEM,
+            Row {
+                selectable: false,
+                ..ITEM
+            },
+            beside,
+        ];
+        assert_eq!(key_intent(Key::Down, &rows, Some(0), 0), Intent::Light(2));
+        assert_eq!(key_intent(Key::Left, &rows, Some(2), 0), Intent::Nothing);
+    }
 
     #[test]
     fn the_arrows_go_round_the_selectable_rows() {

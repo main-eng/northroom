@@ -1,11 +1,13 @@
 //! Layout of a drawn menu's rows. The popover surface has a 1 px border and 4 pt padding; rows
 //! are 24 pt tall, 2 pt apart, in 12 pt type. The menu is as wide as its widest row (each capped
-//! at 256 pt) and at least 112 pt. A shell draws each row's text, glyph, tick, shortcut and
+//! at 256 pt) and at least 112 pt. Items may stand side by side on one line, which they share. A
+//! shell draws each row's text, glyph, tick, shortcut and
 //! submenu caret at these frames, in points from the menu's top-left; text is measured by the
 //! core's typesetter (`typeset`).
 
 use crate::board::card::Font;
 use crate::board::Frame;
+use std::ops::Range;
 
 /// What a row is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,8 @@ pub struct Row {
     pub enabled: bool,
     /// It follows the row above with no gap.
     pub tight: bool,
+    /// An item on the line of the item before (`menus::Menu::beside`).
+    pub beside: bool,
     /// Muted text on a second line under an item's own; empty for none.
     pub detail: String,
 }
@@ -81,6 +85,8 @@ pub struct Place {
     pub keys_font: Font,
     /// The line box of an item's second line, as wide as the row inside its padding.
     pub detail: Frame,
+    /// It shares its line with other items, and is ticked by a ground in place of a tick.
+    pub shares: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +129,8 @@ const CARET_GAP: f64 = 6.0;
 /// 12 pt when placed.
 const KEYS_GAP: f64 = 8.0;
 const KEYS_ROOM: f64 = 12.0;
+/// The least room either side of the text of an item that shares its line.
+const SHARED_PADDING: f64 = 7.0;
 
 fn rect(x: f64, y: f64, width: f64, height: f64) -> Frame {
     Frame {
@@ -135,14 +143,16 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Frame {
 
 /// Lays out `rows` in `style`, with `measure` giving the width of text in a font.
 pub fn layout(rows: &[Row], style: &Style, measure: &mut dyn FnMut(&str, Font) -> f64) -> Layout {
-    // If any row is ticked, every item reserves room for the tick.
-    let checkable = rows.iter().any(|row| row.ticked);
+    let lines = lines(rows);
+    // If any row is ticked, every item with a line of its own reserves room for the tick.
+    let checkable = lines
+        .iter()
+        .any(|line| line.len() == 1 && rows[line.start].ticked);
     let tick_room = if checkable { CHECK_SLOT } else { 0.0 };
     let keys_font = style.keys_font();
-    let content = rows
+    let content = lines
         .iter()
-        .filter(|row| row.kind != Kind::Separator)
-        .map(|row| content_width(row, tick_room, style, keys_font, measure).min(CONTENT_CAP))
+        .map(|line| line_width(&rows[line.clone()], tick_room, style, keys_font, measure))
         .fold(0.0, f64::max);
     // Round to the device pixel, as a browser paints a box of that width.
     let width = MIN_WIDTH
@@ -150,7 +160,8 @@ pub fn layout(rows: &[Row], style: &Style, measure: &mut dyn FnMut(&str, Font) -
         .max(((content + 2.0 * ROW_PADDING + 2.0 * (INSET - 1.0) + 2.0) * 2.0).round() / 2.0);
     let mut y = INSET;
     let mut places = Vec::with_capacity(rows.len());
-    for row in rows {
+    for line in lines {
+        let row = &rows[line.start];
         if row.tight {
             y -= GAP;
         }
@@ -160,7 +171,7 @@ pub fn layout(rows: &[Row], style: &Style, measure: &mut dyn FnMut(&str, Font) -
             Kind::Separator => rect(INSET - 2.0, y, width - 2.0 * (INSET - 2.0), 1.0),
             _ => rect(INSET, y, width - 2.0 * INSET, height),
         };
-        places.push(place(row, frame, checkable, style, keys_font, measure));
+        places.extend(place_line(&rows[line], frame, checkable, style, measure));
         y += height + GAP;
     }
     let content_height = y - GAP + INSET;
@@ -175,6 +186,106 @@ pub fn layout(rows: &[Row], style: &Style, measure: &mut dyn FnMut(&str, Font) -
         content_height,
         places,
     }
+}
+
+/// The rows on each line: one, or items side by side.
+fn lines(rows: &[Row]) -> Vec<Range<usize>> {
+    let mut lines: Vec<Range<usize>> = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let follows = row.beside && row.kind == Kind::Item;
+        match lines.last_mut() {
+            Some(line) if follows && rows[line.start].kind == Kind::Item => line.end = index + 1,
+            _ => lines.push(index..index + 1),
+        }
+    }
+    lines
+}
+
+/// The content width of the rows on one line.
+fn line_width(
+    line: &[Row],
+    tick_room: f64,
+    style: &Style,
+    keys_font: Font,
+    measure: &mut dyn FnMut(&str, Font) -> f64,
+) -> f64 {
+    match line {
+        [row] if row.kind == Kind::Separator => 0.0,
+        [row] => content_width(row, tick_room, style, keys_font, measure).min(CONTENT_CAP),
+        shared => shared_widths(shared, measure).iter().sum::<f64>() - 2.0 * ROW_PADDING,
+    }
+}
+
+/// Places the rows on one line, `frame`.
+fn place_line(
+    line: &[Row],
+    frame: Frame,
+    checkable: bool,
+    style: &Style,
+    measure: &mut dyn FnMut(&str, Font) -> f64,
+) -> Vec<Place> {
+    let keys_font = style.keys_font();
+    match line {
+        [row] => vec![place(row, frame, checkable, style, keys_font, measure)],
+        shared => share(shared, frame, keys_font, measure),
+    }
+}
+
+/// The font of an item that shares its line: heavier while it is the ticked one.
+fn shared_font(row: &Row) -> Font {
+    match row.ticked {
+        true => LABEL_FONT,
+        false => FONT,
+    }
+}
+
+/// The least width of each of the items `shared`, which are on one line: room for its text in the
+/// heavier font, so none moves as another is ticked.
+fn shared_widths(shared: &[Row], measure: &mut dyn FnMut(&str, Font) -> f64) -> Vec<f64> {
+    shared
+        .iter()
+        .map(|row| measure(&row.title, LABEL_FONT) + 2.0 * SHARED_PADDING)
+        .collect()
+}
+
+/// Places the items `shared` side by side in `line`, what is left of it divided evenly between
+/// them, each with its text in its middle.
+fn share(
+    shared: &[Row],
+    line: Frame,
+    keys_font: Font,
+    measure: &mut dyn FnMut(&str, Font) -> f64,
+) -> Vec<Place> {
+    let widths = shared_widths(shared, measure);
+    let spare = (line.width - widths.iter().sum::<f64>()) / shared.len() as f64;
+    let mut x = line.x;
+    let mut places = Vec::with_capacity(shared.len());
+    for (row, least) in shared.iter().zip(widths) {
+        let frame = rect(x, line.y, least + spare, line.height);
+        x += frame.width;
+        let corner = rect(frame.x, frame.y, 0.0, 0.0);
+        let font = shared_font(row);
+        let text = measure(&row.title, font);
+        places.push(Place {
+            frame,
+            selectable: row.enabled,
+            check: corner,
+            icon: corner,
+            caret: corner,
+            words: rect(
+                frame.x + (frame.width - text) / 2.0,
+                frame.y + 4.0,
+                text + 0.5,
+                16.0,
+            ),
+            words_font: font,
+            keys: corner,
+            keys_font,
+            detail: corner,
+            shares: true,
+        });
+    }
+    places
 }
 
 impl Style {
@@ -256,6 +367,7 @@ fn place(
         keys: corner,
         keys_font,
         detail: corner,
+        shares: false,
     };
     let line = |x: f64, top: f64, width: f64, height: f64| rect(x, frame.y + top, width, height);
     let mut x = frame.x + ROW_PADDING;
@@ -331,8 +443,72 @@ mod tests {
             submenu: false,
             enabled: true,
             tight: false,
+            beside: false,
             detail: String::new(),
         }
+    }
+
+    #[test]
+    fn items_side_by_side_share_a_line_and_none_moves_as_another_is_ticked() {
+        let beside = |title: &str| Row {
+            beside: true,
+            ..row(Kind::Item, title)
+        };
+        let tick = |mut row: Row| {
+            row.ticked = true;
+            row
+        };
+        let menu = |ticked: usize| {
+            let mut line = vec![row(Kind::Item, "Low"), beside("Medium"), beside("High")];
+            line[ticked].ticked = true;
+            let mut rows = vec![tick(row(Kind::Item, "Opus")), row(Kind::Label, "Effort")];
+            rows.append(&mut line);
+            rows.push(row(Kind::Item, "Codex"));
+            layout(&rows, &PLAIN, &mut sixes)
+        };
+        let laid = menu(0);
+        let [opus, label, low, medium, high, codex] = laid.places[..] else {
+            panic!("{:?}", laid.places);
+        };
+        // One line as tall as any row, from side to side, each with room for its words.
+        assert_eq!(
+            (low.frame.y, high.frame.y),
+            (medium.frame.y, medium.frame.y)
+        );
+        assert_eq!(low.frame.y, label.frame.y + ROW + GAP);
+        assert_eq!(codex.frame.y, low.frame.y + ROW + GAP);
+        assert_eq!(low.frame.x, opus.frame.x);
+        assert_eq!(low.frame.x + low.frame.width, medium.frame.x);
+        let end = high.frame.x + high.frame.width;
+        assert!((end - (opus.frame.x + opus.frame.width)).abs() < 1e-9);
+        for (place, letters) in [(low, 3.0), (medium, 6.0), (high, 4.0)] {
+            assert!(place.shares && place.selectable);
+            assert!(place.frame.width >= letters * 6.0 + 2.0 * SHARED_PADDING);
+            let middle = place.words.x + letters * 3.0;
+            assert!((middle - (place.frame.x + place.frame.width / 2.0)).abs() < 1e-9);
+            assert_eq!(place.check.width, 0.0, "ticked by its ground");
+        }
+        assert!(!opus.shares && opus.check.width > 0.0);
+        let frames =
+            |laid: &Layout| -> Vec<Frame> { laid.places.iter().map(|place| place.frame).collect() };
+        assert_eq!(frames(&menu(2)), frames(&laid));
+        // The menu is as wide as a long line needs.
+        let names = ["Minimal effort", "Medium effort", "Greatest effort"];
+        let wide = [
+            row(Kind::Item, names[0]),
+            beside(names[1]),
+            beside(names[2]),
+        ];
+        let wide = layout(&wide, &PLAIN, &mut sixes);
+        let least: f64 = names
+            .iter()
+            .map(|name| name.len() as f64 * 6.0 + 14.0)
+            .sum();
+        assert!(wide.width >= least + 2.0 * INSET - 0.5, "{}", wide.width);
+        // A row that is no item begins no line others share.
+        let apart = [row(Kind::Label, "Effort"), beside("Low")];
+        let apart = layout(&apart, &PLAIN, &mut sixes);
+        assert!(apart.places[1].frame.y > apart.places[0].frame.y);
     }
 
     #[test]

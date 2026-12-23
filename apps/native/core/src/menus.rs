@@ -258,6 +258,9 @@ pub struct Menu {
     pub min_width: f64,
     /// Row indices that follow the row above with no gap.
     pub tight: Vec<usize>,
+    /// Row indices of items on the line of the item before, which share its width: a few short
+    /// choices of one thing, the ticked one on a ground in place of a tick.
+    pub beside: Vec<usize>,
     /// Maximum height, beyond which rows scroll; 0 for no limit.
     pub max_height: f64,
     /// The size of glyphs before labels, and the gap from a glyph to its label.
@@ -288,6 +291,7 @@ impl Menu {
             entries,
             min_width: plain.min_width,
             tight: Vec::new(),
+            beside: Vec::new(),
             max_height: plain.max_height,
             icon_size: plain.icon_size,
             icon_gap: plain.icon_gap,

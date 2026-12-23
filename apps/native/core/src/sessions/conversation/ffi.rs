@@ -5,7 +5,7 @@
 
 use super::gap::Settled;
 use super::hit::Target;
-use super::layout::{self, message_box, message_box_over_footer, Judgement, OnTray};
+use super::layout::{self, message_box, message_box_over_footer, Holds, Judgement, OnTray};
 use super::questions::Picked;
 use super::screen::{self, Lent};
 use crate::board::ffi::{rect, NrCardMark};
@@ -22,9 +22,10 @@ use std::time::Instant;
 /// check's line gives way to (`gap::Over`).
 pub use super::commands::{Lead, Offers, Place};
 pub use super::gap::Over;
-/// What an option of the agent's chooses (`history::Role`), of what the line under a message
-/// box names.
-pub use crate::sessions::history::Role;
+/// How what is typed is set in a message box (`layout::Lines`), and which of the words in it that
+/// say what the agent is set to one is (`options::Which`).
+pub use super::layout::Lines;
+pub use super::options::Which;
 
 /// A film drawn in a conversation (`board::card::Mark::FilmAt`), played as pictures on a
 /// thread of the shell's own, as many at once as are drawn; on a Mac.
@@ -122,19 +123,23 @@ pub struct Message {
     /// Its type's size, and its line.
     pub size: f64,
     pub line: f64,
+    /// The top of the box, or of what is over it: a menu it opens ends above that
+    /// (`options::menu_top`).
+    pub top: f64,
     /// The height left over it, which the conversation is shown in (`conversation_shown`).
     pub over: f64,
 }
 
 /// The message box of terminal `number` in a view `width` × `height` that shows its
-/// conversation, when what is typed in it is set in `lines` lines at `Message::words`' width.
-pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usize) -> Message {
+/// conversation, when what is typed in it is set in `lines` at `Message::words`' width.
+pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: Lines) -> Message {
     let message = placed(number, width, height, lines);
     Message {
         frame: rect(message.frame),
         words: rect(message.words),
         size: message.face.0,
         line: message.face.1,
+        top: message.top(),
         over: message.over,
     }
 }
@@ -142,80 +147,120 @@ pub fn conversation_message(number: u64, (width, height): (f64, f64), lines: usi
 /// The message box of terminal `number` as it is laid out everywhere: with the gap check's
 /// line over it while that shows, as last settled (`conversation_gap`), the row of what is
 /// attached over that, the tray over those while agents its agent started work (ADR-0026),
-/// the microphone when the app dictates (ADR-0022), and the room of the line under it that says
-/// what the agent is set to (`footer`).
-fn placed(number: u64, width: f64, height: f64, lines: usize) -> super::layout::MessageBox {
+/// the microphone when the app dictates (ADR-0022), what the agent is set to (`options`), and
+/// the room of the line under it that tells of a limit nearly used up (`footer`).
+fn placed(number: u64, width: f64, height: f64, lines: Lines) -> super::layout::MessageBox {
     let dictates = crate::dictation::ffi::dictation_offered();
     let over = screen::shown(number, |shown| {
         let over = (shown.tiles(), shown.tray_lines(), shown.gap_shows());
-        (over, shown.footer_has_room())
+        let options = shown.options(layout::options_room(width, dictates)).width;
+        (over, options, shown.footer_has_room())
     });
-    let ((tiles, tray, gap), footed) = over.unwrap_or_default();
+    let ((tiles, tray, gap), options, footed) = over.unwrap_or_default();
+    let holds = Holds {
+        lines,
+        attached: &tiles,
+        dictates,
+        options,
+    };
     let message = match footed {
-        true => message_box_over_footer(width, height, lines, &tiles, dictates),
-        false => message_box(width, height, lines, &tiles, dictates),
+        true => message_box_over_footer(width, height, holds),
+        false => message_box(width, height, holds),
     };
     let message = if gap { message.with_gap() } else { message };
     message.with_tray(tray)
 }
 
-/// One word of the line under a message box that a press acts on (`footer::Word`).
-pub struct FooterWord {
-    /// Where it is, from the view's top left corner.
-    pub square: NrRect,
-    /// Which of the agent's options it is the value of.
-    pub role: Role,
-    /// What it says when the pointer rests on it: what the option is, and for the mode, the
-    /// keys that change it.
-    pub hint: String,
-    /// What the list over the box is opened with by a press on it, as if typed: the option's
-    /// name, so the list is its values.
-    pub lists: String,
-}
-
-/// The line under a message box (`footer`): what the agent is set to, and how a limit of the
-/// person's plan stands once it is nearly used up.
-pub struct Footer {
-    /// Own the marks across the call that draws them.
-    marks: Lent,
-    pub words: Vec<FooterWord>,
-}
+/// The line under a message box that tells how a limit of the person's plan stands once it is
+/// nearly used up (`footer`). Holds the marks across the call that draws them.
+pub struct Footer(Lent);
 
 impl Footer {
     /// Draw from the view's top left corner while this line is held.
     pub fn marks(&self) -> PartShown {
-        PartShown::of(0.0, &self.marks)
-    }
-}
-
-fn footer_word(word: super::footer::Word) -> FooterWord {
-    let hint = match word.role {
-        Role::Model => crate::strings::key::SESSIONS_FOOTER_MODEL,
-        Role::Effort => crate::strings::key::SESSIONS_FOOTER_EFFORT,
-        Role::Mode => crate::strings::key::SESSIONS_FOOTER_MODE,
-        Role::Other => crate::strings::key::SESSIONS_MESSAGE_LISTS,
-    };
-    FooterWord {
-        square: rect(word.square),
-        role: word.role,
-        hint: crate::strings::text(crate::ffi::interface_language(), hint).to_owned(),
-        lists: format!("{}{} ", super::commands::BEGINS, word.option),
+        PartShown::of(0.0, &self.0)
     }
 }
 
 /// The line under the message box of terminal `number` in a view `width` × `height` whose box
-/// holds `lines` lines. `None` while the agent says nothing the line shows.
+/// holds `lines`. `None` while no limit presses.
 pub fn conversation_footer(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
 ) -> Option<Footer> {
     let line = placed(number, width, height, lines).footer?;
     let shown = screen::shown(number, |shown| shown.footer(line)).flatten()?;
-    Some(Footer {
-        marks: shown.lent,
-        words: shown.words.into_iter().map(footer_word).collect(),
-    })
+    Some(Footer(shown))
+}
+
+/// One word in a message box that says what its agent is set to, which a press opens a menu on.
+pub struct OptionWord {
+    pub which: Which,
+    /// Where it is, as the words' marks are.
+    pub square: NrRect,
+    /// What it says when the pointer rests on it.
+    pub hint: String,
+}
+
+/// The words in a message box that say what its agent is set to (`options`).
+pub struct Options {
+    /// Own the marks across the call that draws them.
+    marks: Lent,
+    pub words: Vec<OptionWord>,
+}
+
+impl Options {
+    /// Draw while the words are held.
+    pub fn marks(&self) -> PartShown {
+        PartShown::of(0.0, &self.marks)
+    }
+
+    fn of(laid: super::options::Options, hint: impl Fn(Which) -> String) -> Self {
+        let word = |(which, square): (Which, crate::board::Frame)| OptionWord {
+            which,
+            square: rect(square),
+            hint: hint(which),
+        };
+        Self {
+            marks: Lent::of(&laid.marks),
+            words: laid.words.into_iter().map(word).collect(),
+        }
+    }
+}
+
+/// The words that say what the agent of terminal `number` is set to, in its message box in a view
+/// `width` × `height` whose box holds `lines`: from the view's top left corner. `None` when they
+/// say nothing.
+pub fn conversation_options(
+    number: u64,
+    (width, height): (f64, f64),
+    lines: Lines,
+) -> Option<Options> {
+    let row = placed(number, width, height, lines).options;
+    let laid = screen::shown(number, |shown| shown.options(row.width))?;
+    let hint = |which| {
+        let hint = match which {
+            Which::Model => crate::strings::key::SESSIONS_OPTIONS_HINT,
+            Which::Mode => crate::strings::key::SESSIONS_OPTIONS_MODE,
+        };
+        crate::strings::text(crate::ffi::interface_language(), hint).to_owned()
+    };
+    (!laid.marks.is_empty()).then(|| Options::of(laid.at(row), hint))
+}
+
+/// The menu a press on `which` of those words of terminal `number` opens.
+pub fn conversation_options_menu(number: u64, which: Which) -> Option<crate::menus::Menu> {
+    screen::shown(number, |shown| shown.options_menu(which)).flatten()
+}
+
+/// Sets the agent of terminal `number` as the entry `id` of that menu says. False when the agent
+/// does not list it any more, or the terminal shows no conversation.
+pub fn conversation_option_picked(number: u64, id: &str) -> bool {
+    let order = super::options::picked(id).and_then(|(option, value)| {
+        screen::shown(number, |shown| shown.sets(option, value)).flatten()
+    });
+    order.is_some_and(|order| gives(number, &order))
 }
 
 /// Sets the mode of the agent of terminal `number` to the next of its values, as Shift-Tab
@@ -223,10 +268,13 @@ pub fn conversation_footer(
 /// terminal shows no conversation.
 pub fn conversation_next_mode(number: u64) -> bool {
     let order = screen::shown(number, |shown| shown.next_mode()).flatten();
-    let Some(order) = order else {
-        return false;
-    };
-    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+    order.is_some_and(|order| gives(number, &order))
+}
+
+/// Gives the bridge of terminal `number` an `order` that sets an option. False when the terminal
+/// shows no conversation.
+fn gives(number: u64, order: &Order) -> bool {
+    if with_shown(number, |terminal| terminal.order(order)).is_none() {
         return false;
     }
     screen::shown(number, |shown| shown.set());
@@ -259,13 +307,13 @@ pub struct GapShown {
 }
 
 /// Settles the gap check's line over the message box of terminal `number` in a view `width` ×
-/// `height` whose box holds `lines` lines, while the shell shows `over` over the box, and
+/// `height` whose box holds `lines`, while the shell shows `over` over the box, and
 /// lays it out: the box and what is over it are laid out with it, or without it, until this
 /// is asked again. Asked once a draw, before the box is placed.
 pub fn conversation_gap(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
     over: Over,
 ) -> GapShown {
     let settled = screen::shown(number, |shown| shown.settle_gap(over, Instant::now()));
@@ -325,12 +373,12 @@ pub struct Dictating {
 }
 
 /// The microphone of terminal `number`'s message box in a view `width` × `height` whose box
-/// holds `lines` lines, while the person is as `loud` as the bars' five numbers say, each
+/// holds `lines`, while the person is as `loud` as the bars' five numbers say, each
 /// from 0 to 1. `None` when the app does not dictate, and the box has no microphone.
 pub fn conversation_dictation(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
     loud: [f32; BARS],
 ) -> Option<Dictating> {
     let message = placed(number, width, height, lines);
@@ -446,11 +494,11 @@ pub struct Buttons {
 }
 
 /// The buttons of terminal `number`'s message box in a view `width` × `height`, while the
-/// box holds `typed` in `lines` lines.
+/// box holds `typed` in `lines`.
 pub fn conversation_buttons(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
     typed: &str,
 ) -> Buttons {
     let message = placed(number, width, height, lines);
@@ -616,7 +664,7 @@ impl Commands {
 }
 
 /// The list over the message box of terminal `number`, in a view `width` × `height` whose
-/// box holds `typed` in `lines` lines, with what it `offers` for that, lit and scrolled as
+/// box holds `typed` in `lines`, with what it `offers` for that, lit and scrolled as
 /// `place` has it. `None` while no command or file's name is being typed or none is like it,
 /// and the agent asks nothing.
 pub fn conversation_commands(
@@ -624,7 +672,7 @@ pub fn conversation_commands(
     (typed, offers): (&str, Offers),
     place: Place,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
 ) -> Option<Commands> {
     let bottom = placed(number, width, height, lines).top();
     name_from(number, typed);
@@ -824,26 +872,13 @@ pub fn begin_dictation(
     dictating(crate::sessions::begin::NUMBER, at, loud, asks)
 }
 
-/// The line under the start box: the name of the agent it starts, and what the agent's next
-/// conversation starts with.
-pub struct BeginLine {
-    pub drawn: Drawn,
-    /// Where a press on the agent's name lands, in the window.
-    pub agent: crate::board::Frame,
-    /// The words of its options, in the window.
-    pub words: Vec<FooterWord>,
-}
-
-/// The line at `line` under the box that starts what `begins` says.
-pub fn begin_line(begins: &Begins, line: crate::board::Frame) -> BeginLine {
-    let mut measure = crate::text::typeset::measure;
-    let (laid, agent) =
-        super::footer::lay_to_begin(&begins.name, &begins.takes.settings, line, &mut measure);
-    BeginLine {
-        drawn: Drawn(Lent::of(&laid.marks)),
-        agent,
-        words: laid.words.into_iter().map(footer_word).collect(),
-    }
+/// The words in the start box as `placed`: what the next conversation of the agent it starts is
+/// set to, or for one that never had a conversation, its name while another can be chosen. In the
+/// window. `None` when they say nothing.
+pub fn begin_options(begins: &Begins, placed: &crate::sessions::begin::Placed) -> Option<Options> {
+    let laid = begins.options(placed.options.width);
+    let hint = |_| begins.hint.clone();
+    (!laid.marks.is_empty()).then(|| Options::of(laid.at(placed.options), hint))
 }
 
 /// What the start box offers for what is `typed` in it: the commands, options and skills of the
@@ -939,7 +974,7 @@ pub fn conversation_detach(number: u64, index: usize) -> bool {
 }
 
 /// The tiles over the message box of terminal `number` that show what is attached to the
-/// next thing said, in a view `width` × `height` whose box holds `lines` lines: their marks,
+/// next thing said, in a view `width` × `height` whose box holds `lines`: their marks,
 /// drawn as a part's are from the column's left edge and the view's top, lent until they are
 /// next asked for; and, from the view's top left corner, the square in each tile that a
 /// press takes its file off by (`conversation_detach`), in order. `None` with nothing
@@ -947,7 +982,7 @@ pub fn conversation_detach(number: u64, index: usize) -> bool {
 pub fn conversation_attached(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
 ) -> Option<(PartShown, Vec<NrRect>)> {
     let row = placed(number, width, height, lines).attached?;
     screen::shown(number, |shown| {
@@ -989,12 +1024,12 @@ pub struct TrayShown {
 }
 
 /// The tray over the message box of terminal `number` in a view `width` × `height` whose box
-/// holds `lines` lines, while agents its agent started work, wait on the person, or ended a
+/// holds `lines`, while agents its agent started work, wait on the person, or ended a
 /// moment ago (ADR-0026). `None` with none.
 pub fn conversation_tray(
     number: u64,
     (width, height): (f64, f64),
-    lines: usize,
+    lines: Lines,
 ) -> Option<TrayShown> {
     let frame = placed(number, width, height, lines).tray?;
     screen::shown(number, |shown| {

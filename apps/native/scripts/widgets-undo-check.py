@@ -48,7 +48,7 @@ RUNS = {
     ),
     # The message box takes its own typing back first.
     "typed": (
-        [*BY_MENU, "click:700:746", "text:hi", "wait", "shot:off", UNDO, "wait", "shot:typing"]
+        [*BY_MENU, "click:700:762", "text:hi", "wait", "shot:off", UNDO, "wait", "shot:typing"]
         + [UNDO, "wait", "shot:back"],
         {"off": False, "typing": False, "back": True},
     ),

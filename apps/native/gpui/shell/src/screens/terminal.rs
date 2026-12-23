@@ -18,7 +18,7 @@
 pub(super) mod conversation;
 mod find;
 
-use super::{Ask, Screen, microphone};
+use super::{Ask, Screen, microphone, options};
 use crate::script::probe::Probe;
 use crate::script::{Answer, Pointer, Route, Step, Table};
 use conversation::{Control, FADE_STEPS, Said, faded};
@@ -36,10 +36,13 @@ use kit::controls::input::{
     NewLine as FieldNewLine, Paste as FieldPaste, SelectAll as FieldSelectAll, Up as FieldUp,
 };
 use kit::lists::chip;
+use kit::menu::Run;
 use kit::nr::*;
 use kit::platform::{read_clipboard, write_clipboard};
+use northroom_core::sessions::conversation::ffi::{Which, conversation_option_picked};
 use northroom_core::terminal::ffi::{Opened, terminal_open_link, terminal_point};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -421,10 +424,25 @@ impl Terminal {
         self.pressed_control(window, cx);
     }
 
-    /// The word at `index` of the line under the message box was pressed: the values of its
-    /// option are listed over the box, where the keys go to step through them.
-    fn press_option(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.press_option(index);
+    /// The word in the message box at `word` that says `which` of what the agent is set to was
+    /// pressed: a menu over the box lists what else it could be.
+    fn press_options(
+        &mut self,
+        (which, word): (Which, Bounds<Pixels>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let number = self.shown;
+        let pressed = &mut self.conversation;
+        if let Some((menu, top)) = pressed.press_options(number, which, self.frame, cx) {
+            let screen = cx.entity();
+            let run: Run = Rc::new(move |entry, _, cx| {
+                if conversation_option_picked(number, &entry.id) {
+                    screen.update(cx, |_, cx| cx.notify());
+                }
+            });
+            cx.emit(options::opens(menu, word, top, run));
+        }
         self.pressed_control(window, cx);
     }
 
@@ -1595,23 +1613,35 @@ impl Render for Terminal {
                         .size_full(),
                     )
             });
-        // The words of the line under the box that a press acts on, drawn with the conversation.
+        // What the agent is set to, over the box: a press on a word opens its menu.
         let options = message.as_ref().map(|_| {
-            let words = self
-                .conversation
-                .footer_words(frame)
-                .into_iter()
-                .enumerate();
-            words.map(|(index, (name, square))| {
-                Self::control(name, Control::Option(index), square, cx).on_mouse_down(
+            let screen = terminal.clone();
+            let painted = canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    screen.update(cx, |screen, cx| {
+                        screen.conversation.paint_options(frame, window, cx);
+                    });
+                },
+            );
+            let words = self.conversation.option_words(frame).into_iter();
+            let words = words.map(|(which, word)| {
+                let name = match which {
+                    Which::Model => "model",
+                    Which::Mode => "mode",
+                };
+                Self::control(name, Control::Options(which), word, cx).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |screen, _: &MouseDownEvent, window, cx| {
-                        screen.press_option(index, window, cx);
+                        screen.press_options((which, word), window, cx);
                     }),
                 )
-            })
+            });
+            let words: Vec<_> = words.collect();
+            gpui::div()
+                .child(painted.absolute().size_full())
+                .children(words)
         });
-        let options: Vec<_> = options.into_iter().flatten().collect();
         // The buttons at the box's ends, found once what was heard is in the box.
         let buttons = message.as_ref().map(|_| {
             let (lists, sends) = self.conversation.buttons(self.shown, frame, cx);

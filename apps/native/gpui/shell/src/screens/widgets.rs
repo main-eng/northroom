@@ -136,6 +136,8 @@ const BAR_IN: f64 = 8.0;
 const SAYS_FROM: f64 = 340.0;
 /// How large a page's dot is, and the room each takes presses in across the line it is on.
 const DOT: f32 = 6.0;
+/// How far the dots' ground over a picture is in from where they take presses.
+const DOTS_IN: f32 = 2.0;
 const DOT_ROOM: f64 = 16.0;
 /// How near Home's side a widget is held, and for how long, for the next page to come.
 const EDGE: f64 = 24.0;
@@ -245,8 +247,6 @@ pub struct Widgets {
     beside: Option<(u16, Task<()>)>,
     /// Home is over a skin's picture, where the dots need a ground of their own.
     pictured: Rc<Cell<bool>>,
-    /// Where the words of the line under the message box end, in the window.
-    line_ends: f64,
     /// When the widgets were last moved on their way, while any is.
     moved: Option<f64>,
     keys: Option<FocusHandle>,
@@ -473,14 +473,6 @@ impl Widgets {
         }
     }
 
-    /// Keeps the pages' dots clear of the words under the message box, which end at `line_ends`.
-    pub fn keep_clear(&mut self, line_ends: f64, cx: &mut Context<Self>) {
-        if self.line_ends != line_ends {
-            self.line_ends = line_ends;
-            cx.notify();
-        }
-    }
-
     fn turning(&self) -> bool {
         self.stands != f64::from(self.page)
     }
@@ -653,15 +645,14 @@ impl Widgets {
         }
     }
 
-    /// Where the pages' dots take presses, the first page's first: in the middle of the line
-    /// under the message box, or after its words when those reach there. None with a single
-    /// page.
+    /// Where the pages' dots take presses, the first page's first: in the middle of what is left
+    /// under the message box. None with a single page.
     fn dots(&self) -> Vec<Rect> {
         if self.pages < 2 || !self.visible {
             return Vec::new();
         }
-        let line = northroom_core::sessions::begin::line_under(framed(self.tab));
-        let left = first_dot((line.x, line.width), f64::from(self.pages), self.line_ends);
+        let line = northroom_core::sessions::begin::under(framed(self.tab));
+        let left = line.x + (line.width - DOT_ROOM * f64::from(self.pages)) / 2.0;
         let dot = |page| {
             let x = left + DOT_ROOM * f64::from(page);
             Rect::new(x, line.y, DOT_ROOM, line.height)
@@ -1247,9 +1238,13 @@ impl Widgets {
             return;
         };
         if self.pictured.get() {
-            let ground = Bounds::from_corners(first.bounds().origin, last.bounds().bottom_right());
+            // Clear of the message box over it and the window's foot, and glass as the box is.
+            let whole = Bounds::from_corners(first.bounds().origin, last.bounds().bottom_right());
+            let ground = kit::core::inset(whole, DOTS_IN, DOTS_IN);
             let round = f32::from(ground.size.height) / 2.0;
-            rounded(window, ground, color(Token::Panel), round);
+            if !kit::scene::pane(window, ground, round) {
+                rounded(window, ground, color(Token::Panel), round);
+            }
         }
         for (dot, page) in dots.iter().zip(0..) {
             // Between two pages each has its share.
@@ -1337,15 +1332,6 @@ fn cut(tile: Rect, within: Option<Bounds<Pixels>>) -> Rect {
     let shows = tile.bounds().intersect(&within);
     let ((x, y), (right, foot)) = (xy(shows.origin), xy(shows.bottom_right()));
     Rect::new(x, y, right - x, foot - y)
-}
-
-/// Where the first of `pages` dots begins on the line that begins at `left` and is `width` wide:
-/// they are in its middle, or as far after the words that end at `line_ends` as it has room.
-fn first_dot((left, width): (f64, f64), pages: f64, line_ends: f64) -> f64 {
-    let spare = width - DOT_ROOM * pages;
-    (left + spare / 2.0)
-        .max(line_ends + DOT_ROOM / 2.0)
-        .min(left + spare)
 }
 
 /// The page a swipe leaves in sight that began on `page` and left Home standing at `stands`,
@@ -1602,17 +1588,6 @@ mod tests {
             assert_eq!(turns_to(1, stands, speed), to, "{stands} {speed}");
         }
         assert_eq!(turns_to(0, -0.5, -900.0), 0);
-    }
-
-    /// The dots of the pages stay in the middle until the words under the box reach there, and on
-    /// the line after that.
-    #[test]
-    fn the_dots_are_clear_of_the_words_under_the_box() {
-        let line = (100.0, 400.0);
-        assert_eq!(first_dot(line, 2.0, 0.0), 284.0);
-        assert_eq!(first_dot(line, 2.0, 270.0), 284.0);
-        assert_eq!(first_dot(line, 2.0, 350.0), 358.0);
-        assert_eq!(first_dot(line, 2.0, 490.0), 468.0);
     }
 
     /// However large a widget is, its edge moves a point or two, and two side by side are soon

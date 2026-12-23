@@ -83,7 +83,7 @@ impl Workspace {
         let pictured = Rc::<Cell<bool>>::default();
         let tree = sidebar.read(cx).keys(cx);
         let widgets = cx.new(|_| Widgets::new(pictured.clone(), tree));
-        let begin = cx.new(|cx| Begin::new(pictured.clone(), window, cx));
+        let begin = cx.new(|cx| Begin::new(window, cx));
         let mut workspace = Self {
             focus,
             bar: bar.clone(),
@@ -631,9 +631,6 @@ impl Workspace {
                 let grows = self.begin.read(cx).grows(rect(&laid.opened), cx);
                 room.size.height -= gpui::px(grows as f32);
             }
-            let ends = self.begin.read(cx).line_ends(rect(&laid.opened));
-            self.widgets
-                .update(cx, |widgets, cx| widgets.keep_clear(ends, cx));
             self.widgets.place(screens::home_room(room, laid), laid, cx);
         } else {
             let widgets = self.widgets.read(cx);

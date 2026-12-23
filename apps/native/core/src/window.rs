@@ -208,8 +208,8 @@ pub fn layout(width: f64, height: f64, holds: Holds) -> Layout {
     let sidebar = sidebar_width(holds.sidebar_width, width);
     let start = if holds.sidebar_hidden { 0.0 } else { sidebar };
     let opened = opened_frame(content, start, holds);
-    // One line tall. Its room is kept clear with no agent to start too: the dots of Home's
-    // pages and the bar the widgets are edited with are in it.
+    // One line tall. Its room is kept clear with no agent to start too: the bar the widgets are
+    // edited with is in it, and the dots of Home's pages are under it.
     let message_box = crate::sessions::begin::rests(opened);
     let home = holds.widgets && holds.opened.is_none() && !holds.settings;
     Layout {

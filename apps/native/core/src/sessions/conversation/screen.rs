@@ -24,6 +24,7 @@ use super::layout::{
 };
 use super::layout::{status_line, Attached, Judgement, OnTray, Opened, Verdict, TRAY_LINGERS};
 use super::mentions;
+use super::options;
 use super::questions::{Answering, Picked};
 use super::readings::Read;
 use super::select::{self, At};
@@ -199,13 +200,6 @@ pub(super) struct OnScreen {
     /// beside it until they send what the box holds or end it: what the bridge is ordered as
     /// they send it, before the words, so the conversation is as it was before them.
     editing: Option<Order>,
-}
-
-/// The line under a message box as it shows (`footer`): its marks, and the words of it a press
-/// acts on, both from the view's top left corner.
-pub(super) struct FooterShown {
-    pub lent: Lent,
-    pub words: Vec<footer::Word>,
 }
 
 /// The tray over a message box as it shows: its marks, drawn from the column's left edge and
@@ -585,6 +579,58 @@ impl OnScreen {
             .is_some_and(|(_, name)| !skills::matching(&self.live, name).is_empty())
     }
 
+    // MARK: What the agent is set to
+
+    /// The names the message box shows of what the agent is set to, and whether a press on them
+    /// acts on the agent's own: while it opens they are those the one before opened with, and
+    /// while it asks to be signed in to first there are none.
+    fn names(&self) -> (options::Names<'_>, bool) {
+        let opens = options::opens(&self.live);
+        let settings = match opens {
+            false => self.live.settings.as_slice(),
+            true if self.live.asks.is_empty() => self.before.as_deref().unwrap_or_default(),
+            true => &[],
+        };
+        (options::Names::of(settings), !opens)
+    }
+
+    /// What the agent is set to, laid out in at most `room` of the message box
+    /// (`options::lay_out`), with no words a press acts on while it opens.
+    pub fn options(&self, room: f64) -> options::Options {
+        let (names, its_own) = self.names();
+        let mut laid = options::lay_out(names, room, &mut typeset::measure);
+        if !its_own {
+            laid.words.clear();
+        }
+        laid
+    }
+
+    /// The menu a press on `which` of the message box's words opens.
+    pub fn options_menu(&self, which: options::Which) -> Option<crate::menus::Menu> {
+        if options::opens(&self.live) {
+            return None;
+        }
+        match which {
+            options::Which::Mode => options::mode(&self.live).map(options::mode_menu),
+            options::Which::Model => {
+                let settings = &self.live.settings;
+                Some(options::menu(settings, Vec::new(), interface_language()))
+            }
+        }
+    }
+
+    /// The order that sets the agent's `option` to `value`, both by its ids for them. `None` for
+    /// one it does not list.
+    pub fn sets(&self, option: &str, value: &str) -> Option<Order> {
+        let setting = self
+            .live
+            .settings
+            .iter()
+            .find(|setting| setting.id == option)?;
+        let lists = setting.values.iter().any(|one| one.id == value);
+        lists.then(|| set_to(setting, value))
+    }
+
     // MARK: The line under the box
 
     /// Whether the message box is laid out over the room of the line under it now
@@ -595,29 +641,18 @@ impl OnScreen {
 
     /// The line under the message box, laid out at `line` from the view's top left corner
     /// (`footer::lay_out`), in the person's own time zone.
-    pub fn footer(&self, line: Frame) -> Option<FooterShown> {
+    pub fn footer(&self, line: Frame) -> Option<Lent> {
         let at = (seconds_now(), &crate::list::local as footer::Zone);
         let language = interface_language();
-        let before = self.before.as_deref().unwrap_or_default();
-        let laid = footer::lay_out(
-            &self.live,
-            before,
-            line,
-            at,
-            language,
-            &mut typeset::measure,
-        )?;
-        Some(FooterShown {
-            lent: Lent::of(&laid.marks),
-            words: laid.words,
-        })
+        let laid = footer::lay_out(&self.live, line, at, language, &mut typeset::measure)?;
+        Some(Lent::of(&[laid]))
     }
 
-    /// The order that sets the agent's mode to the next of its values (`footer::next_value`),
+    /// The order that sets the agent's mode to the next of its values (`options::next_value`),
     /// when it has a mode with another value.
     pub fn next_mode(&self) -> Option<Order> {
-        let mode = footer::mode(&self.live)?;
-        Some(set_to(mode, footer::next_value(mode)?))
+        let mode = options::mode(&self.live)?;
+        Some(set_to(mode, options::next_value(mode)?))
     }
 
     /// An order that sets an option was just given to the bridge: the log is caught up for a
@@ -1566,7 +1601,7 @@ fn read_on() {
 /// is opening, for as long as that one is lively.
 fn beat<'a>(mut shown: impl Iterator<Item = &'a OnScreen>) -> Duration {
     let now = Instant::now();
-    match shown.any(|shown| footer::opens(&shown.live) && now < shown.lively_until) {
+    match shown.any(|shown| options::opens(&shown.live) && now < shown.lively_until) {
         true => OPENING_BEAT,
         false => BEAT,
     }
@@ -1598,7 +1633,7 @@ fn catch_all_up() -> bool {
                 revision: shown.live.revision,
                 changes_seen: shown.changes_seen,
                 replaced_seen: shown.replaced_seen,
-                opens: footer::opens(&shown.live),
+                opens: options::opens(&shown.live),
                 looked: shown.before.is_some(),
             };
             (*number, watched)
@@ -1651,7 +1686,7 @@ impl OnScreen {
         }
         if found.before.is_some() {
             self.before = found.before;
-        } else if !footer::opens(&self.live) {
+        } else if !options::opens(&self.live) {
             // A conversation begun in this one's place opens with what was picked since.
             self.before = None;
         }
@@ -1682,7 +1717,7 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     let (revised, told) = reading.as_ref().map_or((Vec::new(), 0), |reading| {
         revised(reading, watched.changes_seen)
     });
-    let opens = live.as_ref().map_or(watched.opens, footer::opens);
+    let opens = live.as_ref().map_or(watched.opens, options::opens);
     let before =
         (opens && !watched.looked).then(|| opens_with(&crate::paths::get().bridge(), held.0));
     changed |= replaced.is_some() || live.is_some() || !revised.is_empty() || before.is_some();

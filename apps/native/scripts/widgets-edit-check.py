@@ -19,18 +19,18 @@ COLOURS = {"red": "#e02020", "green": "#20c020", "blue": "#2020e0", "yellow": "#
 PAGE = """<!doctype html><style>html,body{{margin:0;height:100%;background:{colour}}}</style>
 <script>addEventListener('click', () => {{ document.body.style.background = 'white' }})</script>"""
 # In the 1280 x 800 window, four pins kept before widgets had places are two by two and fill
-# Home, 508 by 329 each: their middles.
-PLACES = [(502, 214), (1018, 214), (502, 551), (1018, 551)]
+# Home, 508 by 337 each: their middles.
+PLACES = [(502, 218), (1018, 218), (502, 559), (1018, 559)]
 STEPS = [
     "wait", "wait", "shot:rest",
     # Held still, red is picked up. Dragged over the last one, they change places at once.
-    "down:502:214", "wait", "wait", "shot:held", "move:700:380", "move:1018:551", "wait",
-    "shot:dragged", "up:1018:551", "wait", "shot:dropped",
+    "down:502:218", "wait", "wait", "shot:held", "move:700:380", "move:1018:559", "wait",
+    "shot:dragged", "up:1018:559", "wait", "shot:dropped",
     # Yellow's corner, dragged down five rows, takes them from blue under it.
-    "down:752:375", "move:752:424", "move:752:480", "wait", "shot:sizing", "up:752:480",
+    "down:752:383", "move:752:432", "move:752:491", "wait", "shot:sizing", "up:752:491",
     "wait", "shot:sized",
     # Two presses on the bar's + give 8 points more between them, and its tick ends it.
-    "click:1030:746", "click:1030:746", "wait", "shot:spaced", "click:1086:746", "wait",
+    "click:1030:762", "click:1030:762", "wait", "shot:spaced", "click:1086:762", "wait",
     "shot:done",
     # At rest again, the page has its presses.
     "click:504:300", "wait", "shot:pressed",

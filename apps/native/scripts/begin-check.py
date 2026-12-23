@@ -3,9 +3,9 @@
 Run after building the app and the bridge's stand-in-agent example. On a skin with a picture
 and on a plain one, the box must show at the tab's foot over whatever the tab draws, and what
 is typed in it must be the first thing said in the session Return starts, with the file pasted
-in it. A press on the agent's name under it must leave the menu open once it is let go, and the
+in it. A press on the agent's name in it must leave the menu open once it is let go, and the
 agent picked there must be the one that starts. With an agent that had a conversation before, a
-model picked on that line and a command picked in the list for "/" or the plus must reach the
+model picked in that menu and a command picked in the list for "/" or the plus must reach the
 session, with what was typed left alone. It needs FFmpeg and a desktop session, and keeps its
 pictures and logs under the printed scratch directory.
 """
@@ -22,19 +22,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SAID = "Tidy the notes"
 # Points of the 1280 x 800 window. The tab is 1040 x 758 at (240, 42), and its box is where a
-# conversation's is: 720 across from x 400, 44 tall, its middle at y 746. Points of the box
+# conversation's is: 720 across from x 400, 44 tall, its middle at y 762. Points of the box
 # clear of its words and its buttons, and one of the tab over it.
-IN_BOX = [(x, 746) for x in range(780, 941, 20)]
+IN_BOX = [(x, 762) for x in range(760, 921, 20)]
 OVER_BOX = (800, 600)
-# The agent's name on the line under the box.
-AGENT = "430:782"
-# The model after it, of an agent that had a conversation before.
-MODEL = "522:782"
+# The agent's name in the box, before its buttons at the right.
+AGENT = "1010:762"
+# The model there in its place, of an agent that had a conversation before.
+MODEL = "1030:762"
 # The second of four rows of the list over the box, and a point of the widget over the list.
-ROW = "600:639"
+ROW = "600:655"
 OVER_LIST = (800, 300)
 # The plus at the left end of the box.
-PLUS = "418:746"
+PLUS = "422:762"
 
 
 def providers():
@@ -146,7 +146,7 @@ def check_draft(folder, app):
     then says what is typed, and does not ask for files."""
     prepare_known(folder)
     steps = (
-        "ev:wait,ev:wait,ev:wait,ev:click:700:746,ev:wait,ev:text:later,ev:wait,"
+        "ev:wait,ev:wait,ev:wait,ev:click:700:762,ev:wait,ev:text:later,ev:wait,"
         f"ev:click:{PLUS},ev:wait,ev:shot:plus,ev:key:tab,ev:wait,ev:shot:away,"
         "ev:key:return,ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
     )
@@ -163,8 +163,8 @@ def check_known(folder, app):
     steps = (
         "ev:wait,ev:wait,ev:wait,ev:shot:known,"
         f"ev:click:{MODEL},ev:wait,ev:shot:models,"
-        "ev:key:return,ev:wait,ev:shot:set,"
-        "ev:click:700:746,ev:wait,ev:text:/,ev:wait,ev:shot:slash,"
+        "ev:key:down,ev:key:return,ev:wait,ev:shot:set,"
+        "ev:click:700:762,ev:wait,ev:text:/,ev:wait,ev:shot:slash,"
         # The first row is the box's own; the next is the model, which lists its values.
         f"ev:click:{ROW},ev:wait,ev:shot:values,"
         # The plus lists the same over what is typed, which is neither changed nor said: the
@@ -202,7 +202,7 @@ def check(folder, app, skin):
         f"ev:down:{AGENT},ev:wait,ev:up:{AGENT},ev:wait,ev:observe,ev:shot:menu,"
         "ev:key:down,ev:key:down,ev:key:return,ev:wait,ev:shot:picked,"
         "ev:click:100:61,ev:wait,ev:key:c:cmd,ev:key:t:cmd,ev:wait,"
-        "ev:click:700:746,ev:wait,ev:key:v:cmd,ev:wait,"
+        "ev:click:700:762,ev:wait,ev:key:v:cmd,ev:wait,"
         f"ev:text:{SAID.replace(' ', '_')},ev:wait,ev:shot:typed,ev:key:return,"
         "ev:wait,ev:wait,ev:wait,ev:wait,ev:shot:said,ev:state"
     )
@@ -215,11 +215,11 @@ def check(folder, app, skin):
         raise ValueError(f"the tab's foot has no box: {box}")
     if skin and apart(box[0], colour(empty, OVER_BOX)) <= 6:
         raise ValueError("the skin's picture is not over the box")
-    if '"menus":[["claude","codex"]]' not in (folder / "app.log").read_text():
+    if '"menus":[["Agent","claude","codex"]]' not in (folder / "app.log").read_text():
         raise ValueError("the agents' menu did not stay open once the press was let go")
     calls, lines = told(folder)
     if lines[0]["note"]["opened"]["agent"] != "codex-acp":
-        raise ValueError("the agent picked under the box is not the one that started")
+        raise ValueError("the agent picked in the box is not the one that started")
     prompts = [
         call["params"]["prompt"] for call in calls if call["method"] == "session/prompt"
     ]

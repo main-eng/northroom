@@ -6,16 +6,15 @@
 //!
 //! The core lays the box out and says what it starts (`begin::place`, `begin::begins`). This
 //! screen keeps the field and the files attached, draws the box's buttons as a conversation's
-//! are drawn and the agent's name on the line under it, and turns Return, a press on the button
-//! at the right and a row of the name's menu into the core's `begin`. While a command is being
-//! typed, the list of what the agent takes is over the box, as over a conversation's
+//! are drawn and what a session starts with among them (`options`), and turns Return and a press
+//! on the button at the right into the core's `begin`. While a command is being typed, the list of what the agent takes is over the box, as over a conversation's
 //! (`command_list`). The session started shows in the tab, and its conversation says what was
 //! typed here as it first shows (`conversation::Shown::take_draft`).
 
 use super::command_list::{CommandList, PressedOn};
 use super::microphone::{self, Microphone, paint_quiet, placed as in_frame};
 use super::terminal::conversation::paint_part;
-use super::{Ask, Screen, on_bubble};
+use super::{Ask, Screen, on_bubble, options};
 use gpui::{
     App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, ExternalPaths,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
@@ -26,7 +25,7 @@ use kit::controls::input::{
     Changed as FieldTyped, Command as FieldCommand, Down as FieldDown, Field, Ground, Keys,
     Paste as FieldPaste, Placeholder, Shape, Up as FieldUp,
 };
-use kit::menu::{Menus, Run};
+use kit::menu::Run;
 use kit::nr::{NrWindowLayout, nr_script_run};
 use kit::theme::{CONTROL_RADIUS, Face, Token, color, mixed};
 use northroom_core::board::Frame;
@@ -37,15 +36,15 @@ use northroom_core::dictation::ffi::{
 use northroom_core::glyph::Glyph;
 use northroom_core::sessions::begin::{self, Begins, Does, NUMBER, Placed};
 use northroom_core::sessions::conversation::ffi::{
-    BeginLine, Commands, Drawn, FooterWord, Listed, Role, begin_attached, begin_command,
-    begin_commands, begin_dictation, begin_line, begin_tiles, conversation_begins,
-    conversation_picks_files_with, keep_pasted,
+    Commands, Lines, Listed, Which, begin_attached, begin_command, begin_commands, begin_dictation,
+    begin_options, begin_tiles, conversation_begins, conversation_picks_files_with, keep_pasted,
 };
-use std::cell::Cell;
+use northroom_core::sessions::conversation::layout::Holds;
+use northroom_core::sessions::conversation::options::picked as picked_option;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// A button of the box, or a word under it.
+/// A button of the box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Control {
     /// The plus: lists what the box takes.
@@ -53,11 +52,8 @@ enum Control {
     Microphone,
     /// Starts the session, as Return does.
     Says,
-    /// The name of the agent a session starts with, which lists the others.
-    Agent,
-    /// A word of the line after it, by its place: an option a session starts with, whose
-    /// values a press lists.
-    Option(usize),
+    /// What a session starts with, which lists what else it could.
+    Options,
 }
 
 pub struct Begin {
@@ -69,11 +65,8 @@ pub struct Begin {
     /// The files that go with what is said.
     files: Vec<PathBuf>,
     microphone: Microphone,
-    /// Whether a skin's picture is behind the box, where the agent's name has a ground of its
-    /// own to be read on (`Workspace::empty_picture`).
-    pictured: Rc<Cell<bool>>,
-    /// The command of the row picked in the name's menu, which the box starts while it is
-    /// offered.
+    /// The command of the agent picked in the menu of what a session starts with, which the box
+    /// starts while it is offered.
     picked: Option<String>,
     /// The button the pointer is over.
     over: Option<Control>,
@@ -81,13 +74,10 @@ pub struct Begin {
     /// for what is typed now.
     list: CommandList,
     dismissed: bool,
-    /// What the list is for while a button opened it, the plus or a word of the line: what is
-    /// typed in the box stays as it is.
+    /// What the list is for while the plus opened it: what is typed in the box stays as it is.
     menu: Option<String>,
-    /// What the pointer resting on each option's word is told, in the line's order.
-    hints: Vec<String>,
-    /// How many lines the widgets were told the box has.
-    lines: usize,
+    /// How much higher than at rest the widgets were told the box is.
+    grown: f64,
     _events: [Subscription; 2],
 }
 
@@ -100,7 +90,7 @@ fn bounds(frame: Frame) -> Bounds<Pixels> {
 }
 
 impl Begin {
-    pub fn new(pictured: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| {
             let mut field = Field::new("", "", window, cx);
             field.keys = Keys::Dialog;
@@ -118,14 +108,12 @@ impl Begin {
             begins: None,
             files: Vec::new(),
             microphone: Microphone::default(),
-            pictured,
             picked: None,
             over: None,
             list: CommandList::default(),
             dismissed: false,
             menu: None,
-            hints: Vec::new(),
-            lines: 1,
+            grown: 0.0,
             _events: events,
         }
     }
@@ -147,14 +135,23 @@ impl Begin {
         self.area.is_some() && self.begins.is_some()
     }
 
-    /// Where the box is in the tab at `area`, laid out for the lines typed in it.
+    /// Where the box is in the tab at `area`, laid out for what is typed in it.
     fn placed(&self, area: Bounds<Pixels>, cx: &App) -> Placed {
-        begin::place(
-            framed(area),
-            self.field.read(cx).line_count(),
-            &begin_tiles(&self.files),
-            dictation_offered(),
-        )
+        let (area, dictates) = (framed(area), dictation_offered());
+        let room = begin::options_room(area, dictates);
+        let options = self.begins.as_ref().map(|begins| begins.options(room));
+        let holds = Holds {
+            attached: &begin_tiles(&self.files),
+            dictates,
+            options: options.map_or(0.0, |options| options.width),
+            ..Holds::default()
+        };
+        let place = |lines| begin::place(area, Holds { lines, ..holds });
+        let field = self.field.read(cx);
+        place(Lines::of(
+            |lines| place(lines).words.width,
+            |wide| field.lines_in(wide as f32),
+        ))
     }
 
     /// How much higher the box and what is attached over it reach than the box at rest, in a tab
@@ -165,18 +162,6 @@ impl Begin {
 
     pub fn has_keys(&self, window: &Window, cx: &App) -> bool {
         self.field.focus_handle(cx).is_focused(window)
-    }
-
-    /// Where the words of the line under the box in a tab at `area` end: Home's dots are on the
-    /// same line.
-    pub fn line_ends(&self, area: Bounds<Pixels>) -> f64 {
-        let Some(begins) = &self.begins else {
-            return 0.0;
-        };
-        let line = begin_line(begins, begin::line_under(framed(area)));
-        let ends = |word: &FooterWord| word.square.x + word.square.width;
-        let agent = line.agent.x + line.agent.width;
-        line.words.iter().map(ends).fold(agent, f64::max)
     }
 
     /// Gives the box the keys.
@@ -327,7 +312,7 @@ impl Begin {
         cx.emit(Ask::Changed);
     }
 
-    /// The next session starts with `option` set to `value`, which the line under the box says.
+    /// The next session starts with `option` set to `value`, which the box says.
     fn set(&mut self, option: &str, value: &str, cx: &mut Context<Self>) {
         if let Some(begins) = &self.begins {
             begin::set(begins, option, value);
@@ -424,7 +409,7 @@ impl Begin {
         }
     }
 
-    /// The row of the name's menu that starts `command` was picked: the box starts it.
+    /// The agent that `command` starts was picked: the box starts it.
     fn pick(&mut self, command: &str, cx: &mut Context<Self>) {
         self.picked = Some(command.to_owned());
         self.read_again(cx);
@@ -442,8 +427,6 @@ impl Begin {
             cx.notify();
         });
         self.begins = begins;
-        // Home's dots stand clear of the line.
-        cx.emit(Ask::Changed);
         cx.notify();
     }
 
@@ -454,11 +437,7 @@ impl Begin {
         }
         self.over = now;
         let hint = match (now, &self.begins) {
-            (Some(Control::Agent), Some(begins)) => Some((at, begins.hint.clone())),
-            (Some(Control::Option(index)), Some(_)) => {
-                let hint = self.hints.get(index);
-                hint.map(|hint| (at, hint.clone()))
-            }
+            (Some(Control::Options), Some(begins)) => Some((at, begins.hint.clone())),
             (Some(Control::Says), Some(_)) => Some((at, begin::says_hint().to_owned())),
             (Some(Control::Lists), Some(_)) => Some((at, begin::lists_hint().to_owned())),
             (Some(Control::Microphone), Some(_)) => {
@@ -481,32 +460,25 @@ impl Begin {
         cx.notify();
     }
 
-    /// A press on the agent's name, which begins at `left`, lists what else the box can start,
-    /// over the box as `placed`.
-    fn press_agent(
-        &mut self,
-        left: Pixels,
-        placed: &Placed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.begins.as_ref().is_some_and(|begins| begins.chooses) {
-            let menu = begin::begins_menu(self.picked.as_deref());
-            let top = placed.menu_top(f64::from(Menus::height_of(&menu)));
-            let screen = cx.entity();
-            let run: Run = Rc::new(move |entry, _, cx| {
+    /// What a session starts with, at `word` in the box as `placed`, was pressed: what else it
+    /// could is listed over the box.
+    fn press_options(&mut self, word: Bounds<Pixels>, placed: &Placed, cx: &mut Context<Self>) {
+        let Some(begins) = &self.begins else {
+            return;
+        };
+        let menu = begin::begins_menu(begins, self.picked.as_deref());
+        let screen = cx.entity();
+        let run: Run = Rc::new(move |entry, _, cx| {
+            screen.update(cx, |screen, cx| {
                 if let Some(command) = begin::picked(&entry.id) {
-                    screen.update(cx, |screen, cx| screen.pick(command, cx));
+                    screen.pick(command, cx);
+                } else if let Some((option, value)) = picked_option(&entry.id) {
+                    screen.set(option, value, cx);
                 }
             });
-            self.menu = None;
-            cx.emit(Ask::Choices {
-                menu,
-                at: point(left, px(top as f32)),
-                run,
-            });
-        }
-        self.pressed(window, cx);
+        });
+        self.menu = None;
+        cx.emit(options::opens(menu, word, px(placed.top() as f32), run));
     }
 
     /// The plus was pressed: the list of what the box takes opens over it, as typing the mark
@@ -515,17 +487,6 @@ impl Begin {
         self.menu = match self.menu {
             Some(_) => None,
             None => Some(conversation_begins()),
-        };
-        self.dismissed = false;
-        self.list.start_over();
-    }
-
-    /// The word of the line that `lists` an option's values was pressed: they are listed the
-    /// same way, or put away again.
-    fn press_option(&mut self, lists: &str) {
-        self.menu = match self.menu.as_deref() == Some(lists) {
-            true => None,
-            false => Some(lists.to_owned()),
         };
         self.dismissed = false;
         self.list.start_over();
@@ -576,35 +537,6 @@ impl Begin {
             )
     }
 
-    /// The ground of the line under the box over a skin's picture, one under all its words.
-    /// Nothing on a plain tab.
-    fn paint_line_ground(&self, whole: Bounds<Pixels>, window: &mut Window) {
-        if self.pictured.get() {
-            kit::draw::rounded(window, whole, color(Token::Panel), CONTROL_RADIUS);
-        }
-    }
-
-    /// Lights the word of the line at `square` while its list is `open`, or the pointer is over
-    /// it and it takes a press, as a conversation's line lights its words.
-    fn paint_word(
-        &self,
-        control: Control,
-        open: bool,
-        square: Bounds<Pixels>,
-        window: &mut Window,
-    ) {
-        let chooses = self.begins.as_ref().is_some_and(|begins| begins.chooses);
-        let pointed = self.over == Some(control) && (control != Control::Agent || chooses);
-        if !open && !pointed {
-            return;
-        }
-        let ground = match self.pictured.get() {
-            true => color(Token::Accent),
-            false => mixed(Token::Foreground, 0.08),
-        };
-        kit::draw::rounded(window, square, ground, CONTROL_RADIUS);
-    }
-
     /// Draws the button that starts the session, as a conversation's box draws the one that
     /// says what is in it: lit in the theme's call to action once something is typed or
     /// attached or the person is heard, faint until then.
@@ -642,16 +574,16 @@ impl Screen for Begin {
 
 impl Render for Begin {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The widgets over the box make room for its lines, which are known once it was drawn.
-        let lines = self.field.read(cx).line_count();
-        if std::mem::replace(&mut self.lines, lines) != lines {
-            cx.emit(Ask::Changed);
-        }
         let root = div().absolute().top_0().left_0().size_full();
         let Some(area) = self.area.filter(|_| self.begins.is_some()) else {
             return root;
         };
         let placed = self.placed(area, cx);
+        // The widgets over the box make room for its lines.
+        let grown = begin::rests(framed(area)).y - placed.top();
+        if std::mem::replace(&mut self.grown, grown) != grown {
+            cx.emit(Ask::Changed);
+        }
         self.listen(&placed, window, cx);
         let (at, words) = (bounds(placed.frame), bounds(placed.words));
         self.field.update(cx, |field, cx| {
@@ -721,86 +653,31 @@ impl Render for Begin {
             .child(lists)
             .children(microphone)
             .child(says)
-            .children(self.line(placed, cx))
+            .children(self.options(placed, cx))
             .children(self.tiles(&placed, cx))
             .children(self.commands(area, &placed, cx))
     }
 }
 
 impl Begin {
-    /// The line under the box as `placed`: the agent's name, a press on which lists the others,
-    /// then what a session starts with, each word a press on which lists its values.
-    fn line(&mut self, placed: Placed, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let Some(begins) = &self.begins else {
-            return Vec::new();
-        };
-        let BeginLine {
-            drawn,
-            agent,
-            words,
-        } = begin_line(begins, placed.line);
-        self.hints = words.iter().map(|word| word.hint.clone()).collect();
-        let agent = bounds(agent);
-        let squares: Vec<_> = words
-            .iter()
-            .map(|word| in_frame(&word.square, Bounds::default()))
-            .collect();
-        let whole = squares.iter().fold(agent, |all, one| all.union(one));
-        let screen = cx.entity();
-        let ground = canvas(
-            |_, _, _| (),
-            move |_, (), window, cx| screen.read(cx).paint_line_ground(whole, window),
-        );
-        // The words are drawn over the light under the one the pointer is on.
-        let said = canvas(
-            |_, _, _| (),
-            move |_, (), window, cx| paint_whole(&drawn, window, cx),
-        );
-        let mut line = vec![ground.absolute().size_full().into_any_element()];
-        let name = Self::button(
-            "begin-agent",
-            Control::Agent,
-            agent,
-            move |screen, _, window, cx| {
-                screen.press_agent(agent.left(), &placed, window, cx);
-            },
-            move |screen, window, _| screen.paint_word(Control::Agent, false, agent, window),
-            cx,
-        );
-        line.push(name.into_any_element());
-        for (index, (word, square)) in words.into_iter().zip(squares).enumerate() {
-            line.push(Self::option(index, word, square, cx).into_any_element());
-        }
-        line.push(said.absolute().size_full().into_any_element());
-        line
-    }
-
-    /// The `word` at `index` of the line, at `square`.
-    fn option(
-        index: usize,
-        word: FooterWord,
-        square: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<gpui::Div> {
-        let name = match word.role {
-            Role::Model => "begin-model",
-            Role::Effort => "begin-effort",
-            Role::Mode => "begin-mode",
-            Role::Other => "begin-option",
-        };
-        let control = Control::Option(index);
-        let lists = word.lists.clone();
-        Self::button(
-            name,
-            control,
-            square,
-            move |screen, _, _, _| screen.press_option(&word.lists),
-            move |screen, window, _| {
-                let open = screen.menu.as_ref() == Some(&lists);
-                screen.paint_word(control, open, square, window);
+    /// What a session starts with, in the box as `placed`. Nothing while the box has nothing to say
+    /// of it.
+    fn options(&self, placed: Placed, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let laid = begin_options(self.begins.as_ref()?, &placed)?;
+        let word = in_frame(&laid.words.first()?.square, Bounds::default());
+        let button = Self::button(
+            "begin-options",
+            Control::Options,
+            word,
+            move |screen, _, _, cx| screen.press_options(word, &placed, cx),
+            move |screen, window, cx| {
+                let over = (screen.over == Some(Control::Options)).then_some(Which::Model);
+                let whole = Bounds::from_corners(point(px(0.0), px(0.0)), word.bottom_right());
+                options::paint(&laid, whole, over, window, cx);
             },
             cx,
-        )
+        );
+        Some(button.into_any_element())
     }
 
     /// The list over the box as `placed` in the tab at `area`, of what the agent takes by name
@@ -872,7 +749,7 @@ impl Begin {
         });
     }
 
-    /// A press off the list puts away one a button opened, but for a press on the button, which
+    /// A press off the list puts away one the plus opened, but for a press on the plus, which
     /// puts it away itself.
     fn hear_presses_off(screen: Entity<Self>, window: &mut Window, cx: &App) {
         let within = screen.read(cx).list.frame();
@@ -885,8 +762,7 @@ impl Begin {
     }
 
     fn pressed_off(&mut self, cx: &mut Context<Self>) {
-        let on_button = matches!(self.over, Some(Control::Lists | Control::Option(_)));
-        if !on_button && self.menu.take().is_some() {
+        if self.over != Some(Control::Lists) && self.menu.take().is_some() {
             cx.notify();
         }
     }
@@ -949,12 +825,6 @@ impl Begin {
         drawn.extend(offs.into_iter().enumerate().map(off));
         drawn
     }
-}
-
-/// Draws `drawn`, which is laid out in the window.
-fn paint_whole(drawn: &Drawn, window: &mut Window, cx: &mut App) {
-    let height = f64::from(f32::from(window.viewport_size().height));
-    paint_part(&drawn.marks(), point(px(0.0), px(0.0)), height, window, cx);
 }
 
 fn framed(area: Bounds<Pixels>) -> Frame {

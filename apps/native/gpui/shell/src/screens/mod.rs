@@ -28,6 +28,7 @@ pub mod microphone;
 pub mod model;
 pub mod note;
 pub mod onboarding;
+pub mod options;
 pub mod page;
 pub mod page_players;
 pub mod preview;

@@ -662,10 +662,15 @@ impl Field {
         self.edit(None, "\n", Group::Typing, window, cx);
     }
 
-    /// How many lines the text is set in at the text area's width, so the owner can give a
-    /// wrapped field the height it likes.
-    pub fn line_count(&self) -> usize {
+    /// How many lines the text is set in at the text area's width.
+    fn line_count(&self) -> usize {
         self.lines().len()
+    }
+
+    /// How many lines a wrapped field sets its text in where they are `width` wide, so the owner
+    /// can give it the place and height it likes.
+    pub fn lines_in(&self, width: f32) -> usize {
+        self.set_in(width).len()
     }
 
     /// The wheel scrolls a wrapped field's lines when there are more than its text area
@@ -688,8 +693,11 @@ impl Field {
     /// text width, with a line after a trailing newline and one line when empty. Never cached,
     /// because an input method asks for positions right after an edit, before the next frame.
     fn lines(&self) -> Vec<FieldLine> {
+        self.set_in(f32::from(self.words.size.width))
+    }
+
+    fn set_in(&self, room: f32) -> Vec<FieldLine> {
         let content = &self.editing.content;
-        let room = f32::from(self.words.size.width);
         let (width, wraps) = match self.shape {
             Shape::Wrapped { .. } if room > 0.0 => (room, true),
             _ => (f32::INFINITY, false),

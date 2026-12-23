@@ -20,10 +20,10 @@ WHOLE = {"x": 0, "y": 0, "width": 48, "height": 32}
 LEFT = {**WHOLE, "width": 24}
 RIGHT = {**LEFT, "x": 24}
 # In the 1280 x 800 window Home is 1040 wide from x 240: the middles of its halves, the middle
-# of the sidebar, and the dots of two pages and of three on the line under the message box.
+# of the sidebar, and the dots of two pages under the message box.
 HALVES = [(500, 300), (1020, 300)]
 SIDEBAR = (120, 600)
-LINE = 781
+LINE = 792
 STEPS = [
     "wait", "wait", "shot:first",
     # Across, one swipe and its momentum turn one page. Up or down turns none.

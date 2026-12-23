@@ -1664,7 +1664,8 @@ impl Editor {
         let rows = vec![
             Row {
                 selectable: true,
-                has_submenu: false
+                has_submenu: false,
+                beside: false,
             };
             shown.len()
         ];

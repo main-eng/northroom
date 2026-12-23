@@ -54,6 +54,8 @@ struct Place {
     keys_face: Face,
     detail: Bounds<Pixels>,
     detail_face: Face,
+    /// It shares its line with other items, and is ticked by a ground in place of a tick.
+    shares: bool,
 }
 
 /// One drawn row: its entry's index in the menu, its row kind and where its parts go.
@@ -140,6 +142,7 @@ fn lay_out(menu: &Menu) -> Laid {
                     _ => entry.enabled,
                 },
                 tight: menu.tight.contains(&index),
+                beside: menu.beside.contains(&index),
             },
         )
         .collect();
@@ -177,6 +180,7 @@ fn lay_out(menu: &Menu) -> Laid {
                 keys_face: Face::of(&place.keys_font),
                 detail: rect(&place.detail),
                 detail_face: Face::of(&place.detail_font),
+                shares: place.shares,
             },
         })
         .collect();
@@ -305,6 +309,7 @@ impl Panel {
             .map(|row| NrMenuRow {
                 selectable: row.place.selectable,
                 has_submenu: self.menu.entries[row.entry].submenu.is_some(),
+                beside: self.menu.beside.contains(&row.entry),
             })
             .collect()
     }
@@ -522,6 +527,7 @@ impl Menus {
             NrMenuRow {
                 selectable: true,
                 has_submenu: wanted.is_some(),
+                beside: false,
             },
             enabled,
             deeper_open,
@@ -1063,9 +1069,13 @@ impl RowPainter<'_> {
         self.fill(window, frame, light, 6.0);
     }
 
-    /// A tick, or a dash when mixed, if the row has room for one.
+    /// A tick, or a dash when mixed, if the row has room for one. An item that shares its line is
+    /// on a ground in its place.
     fn draw_check(&self, window: &mut Window, cx: &mut App, drawn: &DrawnRow) {
         let check = drawn.place.check;
+        if drawn.place.shares && drawn.entry.check == Check::On {
+            self.draw_light(window, drawn.entry, drawn.place.frame);
+        }
         if crate::core::is_empty(&check) {
             return;
         }

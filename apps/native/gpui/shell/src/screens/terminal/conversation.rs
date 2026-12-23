@@ -39,9 +39,10 @@
 //! The box has a button at each end (`conversation_buttons`). The one at its left lists what
 //! the box takes, as typing the mark that begins a command does, without touching what is
 //! typed. The one at its right says what is in the box, as Return does, or stops the agent
-//! while it works and there is nothing to say.
+//! while it works and there is nothing to say. Left of that one are the words that say what the
+//! agent is set to, a press on which opens a menu (`conversation_options`).
 //!
-//! Left of that one is the microphone, where the app dictates (ADR-0022): a press or its key
+//! Between them is the microphone, where the app dictates (ADR-0022): a press or its key
 //! has the microphone heard, bars in its place show how loud the person is, and what they
 //! said is put in the box when they stop, and said at once when Return or the button at the
 //! right stopped them. The core says what each press does and what shows
@@ -49,6 +50,7 @@
 
 use crate::screens::command_list::{CommandList, PressedOn};
 use crate::screens::microphone::{self, Microphone, paint_quiet, placed};
+use crate::screens::options;
 use crate::screens::page::marks;
 use gpui::{
     App, AppContext, Bounds, ContentMask, CursorStyle, Entity, FocusHandle, Focusable, Hitbox,
@@ -64,12 +66,13 @@ use northroom_core::dictation::ffi::{
     dictation_cancelled, dictation_ended, dictation_pressed, dictation_released,
 };
 use northroom_core::glyph::Glyph;
+use northroom_core::menus::Menu;
 use northroom_core::page::layout::Diagram;
 use northroom_core::scroll::route::WHEEL_CLICK_POINTS;
 use northroom_core::sessions::conversation::ffi::{
-    Answered, Buttons, Commands, Conversation, CopyButton, EditButton, Footer, FooterWord, GapLine,
-    Latest, Listed, Message, Offers, Over, PartShown, Pressed, Role, Sends, SheetButton,
-    SourceButton, Speak, SpeakButton, conversation_answer, conversation_approve,
+    Answered, Buttons, Commands, Conversation, CopyButton, EditButton, Footer, GapLine, Latest,
+    Lines, Listed, Message, Offers, Options, Over, PartShown, Pressed, Sends, SheetButton,
+    SourceButton, Speak, SpeakButton, Which, conversation_answer, conversation_approve,
     conversation_attach, conversation_attach_picture, conversation_attached, conversation_awaits,
     conversation_begins, conversation_buttons, conversation_command, conversation_commands,
     conversation_copied, conversation_copy, conversation_copy_buttons, conversation_detach,
@@ -77,14 +80,15 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_edit, conversation_edit_button, conversation_end_edit, conversation_find,
     conversation_find_asks, conversation_find_end, conversation_find_next, conversation_footer,
     conversation_gap, conversation_gap_take, conversation_keep_draft, conversation_latest,
-    conversation_message, conversation_message_asks, conversation_next_mode,
-    conversation_picks_files, conversation_picks_files_with, conversation_pressed,
-    conversation_presses, conversation_put_away, conversation_read_out, conversation_recalled,
-    conversation_refer, conversation_released, conversation_say, conversation_scroll_code,
-    conversation_select_all, conversation_sends_back, conversation_sheet_button,
-    conversation_show_other, conversation_shown, conversation_source_button, conversation_speak,
-    conversation_speak_button, conversation_stop, conversation_to_latest, conversation_tray,
-    conversation_tray_point, conversation_tray_press, conversation_verdict_at, conversation_works,
+    conversation_message, conversation_message_asks, conversation_next_mode, conversation_options,
+    conversation_options_menu, conversation_picks_files, conversation_picks_files_with,
+    conversation_pressed, conversation_presses, conversation_put_away, conversation_read_out,
+    conversation_recalled, conversation_refer, conversation_released, conversation_say,
+    conversation_scroll_code, conversation_select_all, conversation_sends_back,
+    conversation_sheet_button, conversation_show_other, conversation_shown,
+    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
+    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
+    conversation_verdict_at, conversation_works,
 };
 
 /// Over the message box what was said fades out, over this many points and in this many steps,
@@ -116,9 +120,8 @@ pub enum Control {
     Latest,
     /// The gap check's line over the box, which adds its sentence to what is typed.
     Gap,
-    /// A word of the line under the box, by its place among the line's words: one of the
-    /// agent's options, whose values a press lists.
-    Option(usize),
+    /// A word in the box that says what the agent is set to, which lists what else it could be.
+    Options(Which),
 }
 
 /// What saying what is in the message box, or a press, did.
@@ -205,9 +208,11 @@ pub struct Shown {
     /// milliseconds it is to be settled again though nothing else changes (0 for none).
     gap: Option<GapLine>,
     gap_again_ms: u32,
-    /// The line under the box, as the core last laid it out: what the agent is set to, and a
-    /// limit of the person's plan once it is nearly used up.
+    /// The line under the box, as the core last laid it out: a limit of the person's plan once
+    /// it is nearly used up.
     footer: Option<Footer>,
+    /// The words in the box that say what the agent is set to, as the core last laid them out.
+    options: Option<Options>,
     /// The conversation as this draw laid it out, from `paint` until `paint_over`.
     laid: Option<Laid>,
 }
@@ -376,6 +381,7 @@ impl Shown {
             gap: None,
             gap_again_ms: 0,
             footer: None,
+            options: None,
             laid: None,
         }
     }
@@ -398,20 +404,26 @@ impl Shown {
     /// The message box of the screen at `frame`, as the core places it for the lines typed in
     /// it now.
     fn message_place(&self, number: u64, frame: Bounds<Pixels>, cx: &App) -> Message {
-        let lines = self.message.read(cx).line_count();
+        let lines = self.lines(number, frame, cx);
         conversation_message(number, extent(frame), lines)
     }
 
-    /// Puts the message box where the core places it in the screen at `frame`. Its lines are
-    /// counted at the width it is given, so it is as tall as what is typed in the same draw.
+    /// How what is typed in the message box of the screen at `frame` is set in it now, so the
+    /// box is as tall as what is typed in the same draw.
+    fn lines(&self, number: u64, frame: Bounds<Pixels>, cx: &App) -> Lines {
+        let field = self.message.read(cx);
+        let placed = |lines| conversation_message(number, extent(frame), lines);
+        Lines::of(
+            |lines| placed(lines).words.width,
+            |wide| field.lines_in(wide as f32),
+        )
+    }
+
+    /// Puts the message box where the core places it in the screen at `frame`.
     /// The gap check's line is settled first, once a draw, since the box and what is over it
     /// are placed with it or without it.
     pub fn place_message(&mut self, number: u64, frame: Bounds<Pixels>, cx: &mut App) {
-        let wide = conversation_message(number, extent(frame), 1).words.width as f32;
-        self.message.update(cx, |field, _| {
-            field.words.size.width = px(wide);
-        });
-        let lines = self.message.read(cx).line_count();
+        let lines = self.lines(number, frame, cx);
         let over = match self.menu {
             Some(_) => Over::List,
             None => Over::Nothing,
@@ -419,6 +431,7 @@ impl Shown {
         let gap = conversation_gap(number, extent(frame), lines, over);
         (self.gap, self.gap_again_ms) = (gap.line, gap.again_in_ms);
         self.footer = conversation_footer(number, extent(frame), lines);
+        self.options = conversation_options(number, extent(frame), lines);
         let placed = self.message_place(number, frame, cx);
         let works = conversation_works(number);
         let (at, words) = (
@@ -1200,8 +1213,8 @@ impl Shown {
         frame: Bounds<Pixels>,
         cx: &App,
     ) -> (Bounds<Pixels>, Bounds<Pixels>) {
-        let field = self.message.read(cx);
-        let (typed, lines) = (&field.editing.content, field.line_count());
+        let lines = self.lines(number, frame, cx);
+        let typed = &self.message.read(cx).editing.content;
         let buttons = conversation_buttons(number, extent(frame), lines, typed);
         let squares = (
             placed(&buttons.lists.square, frame),
@@ -1237,8 +1250,9 @@ impl Shown {
             }
             // Its words say what it does.
             Control::Gap => return None,
-            Control::Option(index) => {
-                let word = self.footer.as_ref()?.words.get(index)?;
+            Control::Options(which) => {
+                let words = &self.options.as_ref()?.words;
+                let word = words.iter().find(|word| word.which == which)?;
                 (&word.square, &word.hint)
             }
         };
@@ -1402,55 +1416,49 @@ impl Shown {
 
     // MARK: The line under the box
 
-    /// Each word of the line under the box that a press acts on, in the line's order: the
-    /// name of its element, which no two words share, and where it is in the screen at
-    /// `frame`, in the window.
-    pub fn footer_words(&self, frame: Bounds<Pixels>) -> Vec<(&'static str, Bounds<Pixels>)> {
-        let words = self.footer.iter().flat_map(|footer| &footer.words);
-        let named = |word: &FooterWord| {
-            let name = match word.role {
-                Role::Model => "model",
-                Role::Effort => "effort",
-                Role::Mode => "mode",
-                Role::Other => "option",
-            };
-            (name, placed(&word.square, frame))
-        };
-        words.map(named).collect()
-    }
-
-    /// Draws the line under the box in the screen at `frame`, the word the pointer is over or
-    /// whose values are listed on a ground, as the box's controls light.
+    /// Draws the line under the box in the screen at `frame`.
     fn paint_footer(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-        let Some(footer) = &self.footer else {
-            return;
-        };
-        let lit = footer.words.iter().enumerate().filter(|(index, word)| {
-            self.over == Some(Control::Option(*index)) || self.menu.as_ref() == Some(&word.lists)
-        });
-        for (_, word) in lit {
-            let ground = kit::theme::mixed(Token::Foreground, 0.08);
-            kit::draw::rounded(window, placed(&word.square, frame), ground, CONTROL_RADIUS);
+        if let Some(footer) = &self.footer {
+            paint_part(&footer.marks(), frame.origin, extent(frame).1, window, cx);
         }
-        paint_part(&footer.marks(), frame.origin, extent(frame).1, window, cx);
     }
 
-    /// The word at `index` of the line under the box was pressed: the values of its option
-    /// are listed over the box, as typing the option's command lists them, or put away again.
-    pub fn press_option(&mut self, index: usize) {
-        let Some(word) = self
-            .footer
-            .as_ref()
-            .and_then(|footer| footer.words.get(index))
-        else {
-            return;
+    // MARK: What the agent is set to
+
+    /// Each word in the box that says what the agent is set to, and where it is in the screen at
+    /// `frame`, in the window.
+    pub fn option_words(&self, frame: Bounds<Pixels>) -> Vec<(Which, Bounds<Pixels>)> {
+        let words = self.options.iter().flat_map(|options| &options.words);
+        words
+            .map(|word| (word.which, placed(&word.square, frame)))
+            .collect()
+    }
+
+    /// Draws those words in the screen at `frame`, the one the pointer is over on a ground.
+    pub fn paint_options(&self, frame: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let over = match self.over {
+            Some(Control::Options(which)) => Some(which),
+            _ => None,
         };
-        self.menu = match self.menu.as_ref() == Some(&word.lists) {
-            true => None,
-            false => Some(word.lists.clone()),
-        };
-        self.dismissed = false;
-        self.list.start_over();
+        if let Some(words) = &self.options {
+            options::paint(words, frame, over, window, cx);
+        }
+    }
+
+    /// The word `which` was pressed in the screen at `frame`: its menu, and the top of the box, or
+    /// of what is over it, which it opens over. A list the button at the box's left opened is put
+    /// away.
+    pub fn press_options(
+        &mut self,
+        number: u64,
+        which: Which,
+        frame: Bounds<Pixels>,
+        cx: &App,
+    ) -> Option<(Menu, Pixels)> {
+        self.menu = None;
+        let top = self.message_place(number, frame, cx).top;
+        let menu = conversation_options_menu(number, which)?;
+        Some((menu, frame.top() + px(top as f32)))
     }
 
     /// Shift-Tab in the message box: the agent of terminal `number` is set to the next of its
@@ -1708,7 +1716,7 @@ impl Shown {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
-        let lines = self.message.read(cx).line_count();
+        let lines = self.lines(number, frame, cx);
         let asked = |loud| conversation_dictation(number, extent(frame), lines, loud);
         if let Some(heard) = self.microphone.listen(number, asked, cx)? {
             self.put_in(number, &heard.words, heard.then, window, cx);
@@ -1839,7 +1847,7 @@ impl Shown {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let lines = self.message.read(cx).line_count();
+        let lines = self.lines(number, screen, cx);
         let tiles = conversation_attached(number, extent(screen), lines);
         self.attached = tiles.map_or_else(Vec::new, |(marks, offs)| {
             paint_part(&marks, corner, extent(screen).1, window, cx);
@@ -1858,7 +1866,7 @@ impl Shown {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let lines = self.message.read(cx).line_count();
+        let lines = self.lines(number, screen, cx);
         let Some(tray) = conversation_tray(number, extent(screen), lines) else {
             return;
         };
@@ -1887,9 +1895,9 @@ impl Shown {
     /// The list for what is typed in the message box now: its commands or the files it could
     /// name, unless Escape put those away, else what the agent asks.
     fn commands(&self, number: u64, screen: Bounds<Pixels>, cx: &App) -> Option<Commands> {
-        let field = self.message.read(cx);
-        let lines = field.line_count();
-        let typed = self.menu.as_ref().unwrap_or(&field.editing.content);
+        let lines = self.lines(number, screen, cx);
+        let typed = &self.message.read(cx).editing.content;
+        let typed = self.menu.as_ref().unwrap_or(typed);
         let offers = match self.dismissed {
             true => Offers::PutAway,
             false => Offers::Listed,

@@ -59,9 +59,11 @@ const HELD_UNDER: f64 = 8.0;
 const COLUMN_MOST: f64 = 720.0;
 const SIDE: f64 = 24.0;
 /// The message box: the most lines it grows to before they scroll, the room inside it above
-/// and below its words, and the room under it and over it.
+/// and below its words, between words across it and the buttons under them, and the room under
+/// it and over it.
 const MESSAGE_LINES_MOST: usize = 8;
 const MESSAGE_IN: f64 = 10.0;
+const LINES_UNDER: f64 = 4.0;
 const MESSAGE_UNDER: f64 = 16.0;
 const MESSAGE_OVER: f64 = 8.0;
 /// The buttons in the box, at its last line: the one at its left that lists what the box
@@ -69,10 +71,12 @@ const MESSAGE_OVER: f64 = 8.0;
 /// the microphone, where what is said is put in the box (ADR-0022). The square a press on is
 /// a button's own, how far the outer ones are from the box's edges and its bottom, the room
 /// between two, and the room between a button and the words.
-const BUTTON: f64 = 28.0;
+pub const BUTTON: f64 = 28.0;
 const BUTTON_IN: f64 = 8.0;
 const BUTTONS_APART: f64 = 4.0;
 const BUTTON_BESIDE: f64 = 6.0;
+/// The least room what is typed has beside the words that say what the agent is set to.
+const WORDS_LEAST: f64 = 200.0;
 /// The gap check's line over the message box (`gap`): how tall it is and the room between it
 /// and the box, its corners as a control's, its mark's side, the type of its words and of its
 /// key, the room inside the ground of its command and of its key, and the room between its
@@ -1288,19 +1292,21 @@ pub struct MessageBox {
     pub words: Frame,
     /// Its type's size and its line.
     pub face: (f64, f64),
-    /// The square at its left end, at the last line, of the button that lists what the box
-    /// takes; and at its right end, of the one that says what is in it or stops the agent.
+    /// The square at its left end, at its foot, of the button that lists what the box takes; and
+    /// at its right end, of the one that says what is in it or stops the agent.
     pub lists: Frame,
     pub says: Frame,
     /// The microphone's square left of that one, when the box has one.
     pub microphone: Option<Frame>,
+    /// Where the words that say what the agent is set to go, left of those buttons (`options`).
+    pub options: Frame,
     /// The rows of tiles over it that show what is attached, when something is.
     pub attached: Option<Frame>,
     /// The gap check's line between it and those, while the line shows (`gap`).
     pub gap: Option<Frame>,
     /// The tray over those, while agents the conversation's agent started work (ADR-0026).
     pub tray: Option<Frame>,
-    /// The line under it, while the agent says what the line shows (`footer`).
+    /// The line under it, while a limit of the person's plan is nearly used up (`footer`).
     pub footer: Option<Frame>,
     /// The height left over it and what is over it for the conversation.
     pub over: f64,
@@ -1351,23 +1357,69 @@ impl MessageBox {
     }
 }
 
-/// The message box of a view `width` × `height` when what is typed in it is set in `lines`
-/// lines: as wide as the column, at the bottom, as tall as its lines up to
-/// `MESSAGE_LINES_MOST`; with the tiles of what is `attached` over it, and its words between
-/// its buttons, the microphone among them when it has one (`dictates`).
-pub fn message_box(
-    width: f64,
-    height: f64,
-    lines: usize,
-    attached: &[Attached],
-    dictates: bool,
-) -> MessageBox {
+/// How what is typed in a message box is set in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lines {
+    /// On one line, between the box's buttons.
+    #[default]
+    Beside,
+    /// In this many lines across the box, its buttons in a row under them: it did not fit on one
+    /// line between them.
+    Over(usize),
+}
+
+impl Lines {
+    /// How a box sets words that go in so many lines at a width (`count`), where they are `wide`
+    /// when set so: whether they fit between the buttons says which, so a box does not go back
+    /// and forth between the two.
+    pub fn of(wide: impl Fn(Self) -> f64, count: impl Fn(f64) -> usize) -> Self {
+        if count(wide(Self::Beside)) <= 1 {
+            return Self::Beside;
+        }
+        Self::Over(count(wide(Self::Over(1))))
+    }
+}
+
+/// What a message box holds, which it is laid out for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Holds<'a> {
+    pub lines: Lines,
+    /// What is attached to what is typed.
+    pub attached: &'a [Attached],
+    /// It has a microphone.
+    pub dictates: bool,
+    /// How wide the words are that say what the agent is set to (`options`); 0 with none.
+    pub options: f64,
+}
+
+/// How wide the words that say what the agent is set to may be in the message box of a view
+/// `width` wide: what is typed keeps the room to be read in.
+pub fn options_room(width: f64, dictates: bool) -> f64 {
+    let bare = message_box(
+        width,
+        0.0,
+        Holds {
+            dictates,
+            ..Holds::default()
+        },
+    );
+    (bare.words.width - WORDS_LEAST).max(0.0)
+}
+
+/// The message box of a view `width` × `height` that holds `holds`: as wide as the column, at
+/// the bottom, as tall as its lines up to `MESSAGE_LINES_MOST`, with the tiles of what is
+/// attached over it. One line is between its buttons; more are across it, over them.
+pub fn message_box(width: f64, height: f64, holds: Holds) -> MessageBox {
     let (size, line) = BODY;
     let above = MESSAGE_IN;
     let (left, across) = column(width);
-    let tall = lines.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
-    let top = (height - MESSAGE_UNDER - tall - above * 2.0).max(0.0);
-    let rows = tiles(attached, across)
+    let (count, under) = match holds.lines {
+        Lines::Beside => (1, above),
+        Lines::Over(count) => (count, LINES_UNDER + BUTTON + BUTTON_IN),
+    };
+    let tall = count.clamp(1, MESSAGE_LINES_MOST) as f64 * line;
+    let top = (height - MESSAGE_UNDER - above - tall - under).max(0.0);
+    let rows = tiles(holds.attached, across)
         .last()
         .map(|tile| tile.y + tile.height);
     let attached = rows.map(|rows| {
@@ -1375,21 +1427,43 @@ pub fn message_box(
         frame(left, row, across, rows)
     });
     let over = attached.map_or(top, |row| row.y);
-    let bottom = top + tall + above * 2.0;
+    let bottom = top + above + tall + under;
     let button = |x: f64| frame(x, bottom - BUTTON_IN - BUTTON, BUTTON, BUTTON);
     let lists = button(left + BUTTON_IN);
     let says = button(left + across - BUTTON_IN - BUTTON);
-    let microphone = dictates.then(|| button(says.x - BUTTONS_APART - BUTTON));
-    // The words are between the buttons either side of them.
-    let from = lists.x + lists.width + BUTTON_BESIDE;
-    let to = microphone.map_or(says.x, |square| square.x) - BUTTON_BESIDE;
+    let microphone = holds
+        .dictates
+        .then(|| button(says.x - BUTTONS_APART - BUTTON));
+    let last = microphone.map_or(says.x, |square| square.x);
+    let options = match holds.options > 0.0 {
+        true => frame(
+            last - BUTTONS_APART - holds.options,
+            says.y,
+            holds.options,
+            BUTTON,
+        ),
+        false => frame(last, says.y, 0.0, BUTTON),
+    };
+    let (from, to) = match holds.lines {
+        // Between the buttons either side of them.
+        Lines::Beside => (
+            lists.x + lists.width + BUTTON_BESIDE,
+            options.x - BUTTON_BESIDE,
+        ),
+        // In line with the plus under them.
+        Lines::Over(_) => {
+            let within = BUTTON_IN + (BUTTON - LISTS_MARK) / 2.0;
+            (left + within, left + across - within)
+        }
+    };
     MessageBox {
-        frame: frame(left, top, across, tall + above * 2.0),
+        frame: frame(left, top, across, bottom - top),
         words: frame(from, top + above, (to - from).max(0.0), tall),
         face: (size, line),
         lists,
         says,
         microphone,
+        options,
         attached,
         gap: None,
         tray: None,
@@ -1398,19 +1472,13 @@ pub fn message_box(
     }
 }
 
-/// The message box (`message_box`) with the line under it that says what the agent is set to
+/// The message box (`message_box`) with the line under it that tells of a limit nearly used up
 /// (`footer`): the box and what is over it are higher by the room the line takes of what was
 /// under the box.
-pub fn message_box_over_footer(
-    width: f64,
-    height: f64,
-    lines: usize,
-    attached: &[Attached],
-    dictates: bool,
-) -> MessageBox {
+pub fn message_box_over_footer(width: f64, height: f64, holds: Holds) -> MessageBox {
     let room = super::footer::OVER + super::footer::LINE + super::footer::UNDER;
     let higher = (room - MESSAGE_UNDER).max(0.0);
-    let message = message_box(width, height - higher, lines, attached, dictates);
+    let message = message_box(width, height - higher, holds);
     let under = message.frame.y + message.frame.height + super::footer::OVER;
     let line = frame(
         message.frame.x,
@@ -1800,6 +1868,27 @@ mod tests {
         lay_out(part, &Opened::plainly(open), 600.0, "en", &mut measure)
     }
 
+    /// The message box with `lines` lines typed in it: one beside its buttons, more over them.
+    fn boxed(
+        width: f64,
+        height: f64,
+        lines: usize,
+        attached: &[Attached],
+        dictates: bool,
+    ) -> MessageBox {
+        let lines = match lines {
+            0 | 1 => Lines::Beside,
+            more => Lines::Over(more),
+        };
+        let holds = Holds {
+            lines,
+            attached,
+            dictates,
+            options: 0.0,
+        };
+        message_box(width, height, holds)
+    }
+
     fn words_of(laid: &Laid) -> Vec<&Words> {
         laid.marks
             .iter()
@@ -1857,7 +1946,7 @@ mod tests {
     #[test]
     fn the_tray_goes_over_what_is_attached_and_the_conversation_ends_over_it() {
         let attached = [Attached::File("notes.md".to_owned())];
-        let with = message_box(1000.0, 600.0, 1, &attached, false);
+        let with = boxed(1000.0, 600.0, 1, &attached, false);
         assert_eq!(with.with_tray(0), with);
         let trayed = with.with_tray(3);
         let tray = trayed.tray.expect("a tray");
@@ -1870,7 +1959,7 @@ mod tests {
         assert_eq!(trayed.top(), tray.y);
         assert_eq!(trayed.over, tray.y - MESSAGE_OVER);
         // With nothing attached, it is over the box itself.
-        let plain = message_box(1000.0, 600.0, 1, &[], false).with_tray(1);
+        let plain = boxed(1000.0, 600.0, 1, &[], false).with_tray(1);
         let tray = plain.tray.expect("a tray");
         assert_eq!(tray.y + tray.height + TILES_UNDER, plain.frame.y);
     }
@@ -1878,7 +1967,7 @@ mod tests {
     #[test]
     fn the_gap_line_hugs_the_box_under_what_is_attached_and_the_tray() {
         let attached = [Attached::File("notes.md".to_owned())];
-        let with = message_box(1000.0, 600.0, 1, &attached, true);
+        let with = boxed(1000.0, 600.0, 1, &attached, true);
         let lined = with.with_gap();
         let line = lined.gap.expect("the line");
         // Nothing in the box moves.
@@ -1901,7 +1990,7 @@ mod tests {
         assert_eq!(tray.y + tray.height + TILES_UNDER, row.y);
         assert_eq!((trayed.top(), trayed.gap), (tray.y, Some(line)));
         // With nothing attached, what lists over the box and the conversation end over it.
-        let bare = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let bare = boxed(1000.0, 600.0, 1, &[], true).with_gap();
         let line = bare.gap.expect("the line");
         assert_eq!((bare.top(), bare.over), (line.y, line.y - MESSAGE_OVER));
     }
@@ -1922,7 +2011,7 @@ mod tests {
         assert_eq!(edit_button(&narrow), None);
 
         // The line over the box: a pencil, the words where the box's begin, the key last.
-        let boxed = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let boxed = boxed(1000.0, 600.0, 1, &[], true).with_gap();
         let line = boxed.gap.expect("the line");
         let marks = edit_line("Editing an earlier message.", line, &mut measure);
         let texts: Vec<(&str, f64)> = marks
@@ -1955,7 +2044,7 @@ mod tests {
             tail: Some("+ tests".to_owned()),
             adds: String::new(),
         };
-        let boxed = message_box(1000.0, 600.0, 1, &[], true).with_gap();
+        let boxed = boxed(1000.0, 600.0, 1, &[], true).with_gap();
         let line = boxed.gap.expect("the line");
         let marks = gap_line(&offer, line, &mut measure);
         let texts: Vec<(&str, f64)> = marks
@@ -2014,14 +2103,14 @@ mod tests {
 
     #[test]
     fn each_file_attached_is_a_tile_over_the_message_box_with_its_own_mark_to_take_it_off() {
-        let plain = message_box(1000.0, 600.0, 1, &[], false);
+        let plain = boxed(1000.0, 600.0, 1, &[], false);
         assert_eq!(plain.attached, None);
         let attached = [
             Attached::Picture("/shots/a.png".to_owned()),
             Attached::Picture("/shots/b.png".to_owned()),
             Attached::File("notes.md".to_owned()),
         ];
-        let with = message_box(1000.0, 600.0, 1, &attached, false);
+        let with = boxed(1000.0, 600.0, 1, &attached, false);
         assert_eq!(with.frame, plain.frame);
         let row = with.attached.expect("a row");
         assert_eq!(row.y + TILE + TILES_UNDER, with.frame.y);
@@ -2068,7 +2157,7 @@ mod tests {
         assert_eq!(placed[2], frame(0.0, TILE + TILES_APART, TILE_FILE, TILE));
         // The box makes room for both rows.
         let width = across + SIDE * 2.0;
-        let with = message_box(width, 600.0, 1, &attached, false);
+        let with = boxed(width, 600.0, 1, &attached, false);
         let row = with.attached.expect("a row");
         assert_eq!(row.height, TILE * 2.0 + TILES_APART);
         assert_eq!(row.y + row.height + TILES_UNDER, with.frame.y);
@@ -2078,7 +2167,7 @@ mod tests {
 
     #[test]
     fn the_words_of_a_message_box_are_between_its_buttons() {
-        let plain = message_box(1000.0, 600.0, 1, &[], false);
+        let plain = boxed(1000.0, 600.0, 1, &[], false);
         let (right, bottom) = (
             plain.frame.x + plain.frame.width,
             plain.frame.y + plain.frame.height,
@@ -2091,15 +2180,16 @@ mod tests {
         assert_eq!(plain.words.x + plain.words.width, plain.says.x - 6.0);
         // The microphone is left of the right one, and the words end before it. Nothing
         // else moves.
-        let with = message_box(1000.0, 600.0, 1, &[], true);
+        let with = boxed(1000.0, 600.0, 1, &[], true);
         let square = with.microphone.expect("a microphone");
         assert_eq!((with.frame, with.over), (plain.frame, plain.over));
         assert_eq!((with.lists, with.says), (plain.lists, plain.says));
         assert_eq!(square, frame(with.says.x - 32.0, with.says.y, 28.0, 28.0));
         assert_eq!(with.words.x, plain.words.x);
         assert_eq!(with.words.x + with.words.width, square.x - 6.0);
-        // In a taller box they stay at the last line.
-        let tall = message_box(1000.0, 600.0, 3, &[], true);
+        // In a taller box they stay at its foot, under the words.
+        let tall = boxed(1000.0, 600.0, 3, &[], true);
+        assert!(tall.words.y + tall.words.height <= tall.says.y);
         let under = tall.frame.y + tall.frame.height - 8.0;
         for square in [tall.lists, tall.says, tall.microphone.expect("one")] {
             assert_eq!(square.y + square.height, under);
@@ -2112,25 +2202,87 @@ mod tests {
         assert_eq!(column(1000.0), (140.0, 720.0));
         // A narrow one: the room either side is kept.
         assert_eq!(column(400.0), (24.0, 352.0));
-        let one = message_box(1000.0, 600.0, 1, &[], false);
+        let one = boxed(1000.0, 600.0, 1, &[], false);
         assert_eq!(one.frame, frame(140.0, 540.0, 720.0, 44.0));
         assert_eq!(one.words, frame(182.0, 550.0, 636.0, 24.0));
         assert_eq!(one.over, 532.0);
         // Nothing typed is one line, as one line typed is.
-        assert_eq!(message_box(1000.0, 600.0, 0, &[], false), one);
-        // Each line more makes it a line taller, upwards.
-        let three = message_box(1000.0, 600.0, 3, &[], false);
-        assert_eq!(three.frame, frame(140.0, 492.0, 720.0, 92.0));
+        assert_eq!(boxed(1000.0, 600.0, 0, &[], false), one);
+        // More than one goes across the box, the buttons in a row under them, and each line
+        // more makes it a line taller, upwards.
+        let two = boxed(1000.0, 600.0, 2, &[], false);
+        assert_eq!(two.frame, frame(140.0, 486.0, 720.0, 98.0));
+        assert_eq!(two.words, frame(154.0, 496.0, 692.0, 48.0));
+        let three = boxed(1000.0, 600.0, 3, &[], false);
+        assert_eq!(three.frame, frame(140.0, 462.0, 720.0, 122.0));
         assert_eq!(three.words.height, 72.0);
+        // What did not fit beside the buttons may fit on one line across the box.
+        let over = Holds {
+            lines: Lines::Over(1),
+            ..Holds::default()
+        };
+        let over = message_box(1000.0, 600.0, over);
+        assert_eq!((over.words.width, over.words.height), (692.0, 24.0));
+        assert_eq!((over.says, over.lists), (one.says, one.lists));
         // Past the most, it stays as tall and its lines scroll.
         assert_eq!(
-            message_box(1000.0, 600.0, 40, &[], false),
-            message_box(1000.0, 600.0, 8, &[], false)
+            boxed(1000.0, 600.0, 40, &[], false),
+            boxed(1000.0, 600.0, 8, &[], false)
         );
+        assert_eq!(boxed(1000.0, 600.0, 8, &[], false).words.height, 192.0);
+    }
+
+    #[test]
+    fn words_are_on_one_line_between_the_buttons_or_across_the_box_over_them() {
+        let holds = |lines| Holds {
+            lines,
+            options: 120.0,
+            ..Holds::default()
+        };
+        let wide = |lines| message_box(1000.0, 600.0, holds(lines)).words.width;
+        let (beside, across) = (wide(Lines::Beside), wide(Lines::Over(1)));
+        assert!(across > beside + 150.0);
+        // Words so long, set in lines as wide as there is room.
+        let set = |long: f64| Lines::of(wide, |room| (long / room).ceil().max(1.0) as usize);
+        assert_eq!(set(0.0), Lines::Beside);
+        assert_eq!(set(beside), Lines::Beside);
+        // Too long for between the buttons, they stay across the box though one line does there.
+        assert_eq!(set(beside + 1.0), Lines::Over(1));
+        assert_eq!(set(across + 1.0), Lines::Over(2));
+        assert_eq!(set(across * 4.5), Lines::Over(5));
+    }
+
+    #[test]
+    fn what_the_agent_is_set_to_is_in_the_box_between_the_words_and_the_buttons() {
+        let holds = |lines| Holds {
+            lines,
+            dictates: true,
+            options: 150.0,
+            ..Holds::default()
+        };
+        let one = message_box(1000.0, 600.0, holds(Lines::Beside));
+        let microphone = one.microphone.expect("one");
+        assert_eq!(one.options.width, 150.0);
         assert_eq!(
-            message_box(1000.0, 600.0, 8, &[], false).words.height,
-            192.0
+            one.options.x + one.options.width,
+            microphone.x - BUTTONS_APART
         );
+        assert_eq!(one.words.x + one.words.width, one.options.x - BUTTON_BESIDE);
+        assert_eq!((one.options.y, one.options.height), (one.says.y, BUTTON));
+        // The box is no taller for them, and they stay where they are as lines are added.
+        assert_eq!(one.frame, boxed(1000.0, 600.0, 1, &[], true).frame);
+        let more = message_box(1000.0, 600.0, holds(Lines::Over(3)));
+        assert_eq!(more.options, one.options);
+        assert_eq!(more.words, boxed(1000.0, 600.0, 3, &[], true).words);
+        // What is typed keeps its room, and a narrow view leaves them none.
+        let room = options_room(1000.0, true);
+        let full = Holds {
+            options: room,
+            ..holds(Lines::Beside)
+        };
+        let words = message_box(1000.0, 600.0, full).words.width;
+        assert!((words - WORDS_LEAST).abs() <= BUTTON_BESIDE, "{words}");
+        assert_eq!(options_room(300.0, true), 0.0);
     }
 
     #[test]

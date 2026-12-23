@@ -1,8 +1,9 @@
 //! A session shown as a conversation (ADR-0021): what was said in it, read from the log the
 //! app's bridge keeps of it (`sessions::history`) and kept read for everything that shows it
 //! (`readings`), laid out as marks a shell draws (`layout`), only the parts in view (`view`),
-//! with the places in them a press acts on (`hit`) and the words found in them (`find`). `screen` holds the ones on screen and
-//! keeps them read; `commands` is the list over the message box, of what the agent takes by
+//! with the places in them a press acts on (`hit`) and the words found in them (`find`).
+//! `screen` holds the ones on screen and keeps them read; `options` says in the message box
+//! what the agent is set to, and `footer` under it when a limit is nearly used up; `commands` is the list over the message box, of what the agent takes by
 //! name and of the choices it gives with what it asks, `questions` is how the questions it
 //! asks are answered there, `mentions` how a file is named there, and `gap` the line over it
 //! that offers a way to check a change; `export` saves a conversation as a Markdown file, and
@@ -24,6 +25,7 @@ pub mod hit;
 pub mod layout;
 mod mentions;
 mod new_file;
+pub mod options;
 pub mod questions;
 pub mod readings;
 mod screen;
