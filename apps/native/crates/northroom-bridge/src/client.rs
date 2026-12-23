@@ -28,6 +28,7 @@
 //! there, and going back to it has the agent forget what was said from there on. Every file
 //! stays as it is. An agent that names no such place is asked to go back to none.
 
+use crate::attach;
 use crate::next::{self, Change, Picked};
 use crate::order::Order;
 use crate::wire::{self, Heard};
@@ -493,6 +494,12 @@ impl Client {
         self.ways = ways_of_signing_in(can);
         self.signs_out = has(SIGNS_OUT_AT);
         self.pictures = has("/agentCapabilities/promptCapabilities/image");
+        if self.pictures {
+            // What was said before the agent told of it had its pictures as links.
+            for (_, message) in &mut self.queued {
+                attach::with_pictures(&mut message["params"]["prompt"]);
+            }
+        }
         self.lists = has("/agentCapabilities/sessionCapabilities/list");
         self.closes = has("/agentCapabilities/sessionCapabilities/close");
         self.steers = has(STEERS_AT);

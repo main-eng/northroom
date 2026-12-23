@@ -136,8 +136,12 @@ fn cached<T>(
 static TEXT: Mutex<Option<PageCache<Glyph>>> = Mutex::new(None);
 static LINKS: Mutex<Option<PageCache<crate::pdf::Link>>> = Mutex::new(None);
 
-/// The letters of each slide of the deck last asked, laid out at its own size.
-type Letters = (Arc<Deck>, std::collections::HashMap<usize, Arc<Vec<Glyph>>>);
+/// The letters of each slide of the deck last asked, laid out at its own size. It does not keep
+/// that deck, which goes when no tab shows it.
+type Letters = (
+    std::sync::Weak<Deck>,
+    std::collections::HashMap<usize, Arc<Vec<Glyph>>>,
+);
 static LETTERS: Mutex<Option<Letters>> = Mutex::new(None);
 
 /// The text of slide `slide` of the open deck, in the slide's own points: a PDF's as the file
@@ -152,8 +156,11 @@ fn page_glyphs(slide: usize) -> Arc<Vec<Glyph>> {
         return Arc::default();
     };
     let mut known = LETTERS.relock();
-    if known.as_ref().is_none_or(|(of, _)| !Arc::ptr_eq(of, &deck)) {
-        *known = Some((deck.clone(), std::collections::HashMap::new()));
+    if known
+        .as_ref()
+        .is_none_or(|(of, _)| !std::ptr::eq(of.as_ptr(), Arc::as_ptr(&deck)))
+    {
+        *known = Some((Arc::downgrade(&deck), std::collections::HashMap::new()));
     }
     let slides = &mut known.as_mut().expect("just set").1;
     let own = Rect::new(0.0, 0.0, deck.width, deck.height);

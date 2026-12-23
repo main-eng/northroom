@@ -35,7 +35,7 @@ enum Held {
     Workbook(PathBuf),
     /// An Excel workbook with a formula that is not worked out here (`workbook_takes_changes`):
     /// its cells are chosen and copied, and take no change.
-    Seen(PathBuf),
+    Seen,
     /// An OpenDocument spreadsheet, whose text cells are typed over.
     OpenSheet(PathBuf),
     /// An Excel 97–2003 workbook, whose numbers are written over in place.
@@ -115,7 +115,7 @@ fn held_workbook(path: PathBuf) -> Option<Held> {
     Some(if workbook_takes_changes(&path) {
         Held::Workbook(path)
     } else {
-        Held::Seen(path)
+        Held::Seen
     })
 }
 
@@ -436,7 +436,7 @@ fn with_sheet<T>(sheet: usize, action: impl FnOnce(&Sheet) -> Option<T>) -> Opti
         Held::Delimited
         | Held::Long(_)
         | Held::Workbook(_)
-        | Held::Seen(_)
+        | Held::Seen
         | Held::OpenSheet(_)
         | Held::Directory(_)
         | Held::Legacy(_)
@@ -469,11 +469,12 @@ pub fn table_locked_note(sheet: usize, row: usize, column: usize) -> Option<&'st
             .is_ok_and(|file| workbook_edit::holds_formula(&file, sheet, row, column))
     };
     match held()? {
-        Held::Workbook(path) | Held::Seen(path) if formula(&path) => Some(crate::strings::text(
+        Held::Workbook(path) if formula(&path) => Some(crate::strings::text(
             crate::ffi::interface_language(),
             crate::strings::key::TABLE_FORMULA_CELL,
         )),
-        Held::Seen(_) => Some(table_refused_note(Refused::Formula)),
+        // Of the whole file, so it is not read again for the one cell.
+        Held::Seen => Some(table_refused_note(Refused::Formula)),
         Held::Long(_) => Some(table_refused_note(Refused::Long)),
         Held::Delimited
         | Held::Workbook(_)
@@ -501,7 +502,7 @@ pub fn table_copied(sheet: usize, row: usize, column: usize) -> Option<Copied> {
             table_chosen(sheet, row, column)?;
             Some(Copied::Read(table.clone()))
         }
-        Held::Seen(_) => shown_text(sheet, row, column).map(Copied::Said),
+        Held::Seen => shown_text(sheet, row, column).map(Copied::Said),
         Held::Delimited
         | Held::Workbook(_)
         | Held::OpenSheet(_)
@@ -521,7 +522,7 @@ pub fn table_block_copied(sheet: usize, block: Block) -> Option<block::Copied> {
         }
         Held::Delimited
         | Held::Workbook(_)
-        | Held::Seen(_)
+        | Held::Seen
         | Held::OpenSheet(_)
         | Held::Legacy(_)
         | Held::Archive(_)
@@ -651,7 +652,7 @@ pub fn table_cell_text(sheet: usize, row: usize, column: usize) -> Option<String
             let (extension, text) = directory_text(&path)?;
             super::directory::takes_change(&extension, &text, row, column).then_some(shown)
         }
-        Held::Database(_) | Held::Long(_) | Held::Seen(_) => None,
+        Held::Database(_) | Held::Long(_) | Held::Seen => None,
     }
 }
 
@@ -677,7 +678,7 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
     }
     match held() {
         Some(Held::Long(_)) => return Err(Refused::Long),
-        Some(Held::Seen(_)) => return Err(Refused::Formula),
+        Some(Held::Seen) => return Err(Refused::Formula),
         Some(
             Held::Delimited
             | Held::Workbook(_)
@@ -760,7 +761,7 @@ pub fn table_set_cell(sheet: usize, row: usize, column: usize, value: &str) -> R
             history.record(splice, at);
             Some((after.into_bytes(), ()))
         }),
-        Some(Held::Database(_) | Held::Long(_) | Held::Seen(_)) | None => None,
+        Some(Held::Database(_) | Held::Long(_) | Held::Seen) | None => None,
     }
     .ok_or(why)
 }
@@ -779,7 +780,7 @@ pub fn table_undo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, false),
         Held::Archive(path) => step_archive(&path, false),
         Held::Database(path) => step_database(&path, false),
-        Held::Long(_) | Held::Seen(_) => None,
+        Held::Long(_) | Held::Seen => None,
     }
 }
 
@@ -797,6 +798,6 @@ pub fn table_redo() -> Option<(usize, usize, usize)> {
         Held::Legacy(path) => step_legacy(&path, true),
         Held::Archive(path) => step_archive(&path, true),
         Held::Database(path) => step_database(&path, true),
-        Held::Long(_) | Held::Seen(_) => None,
+        Held::Long(_) | Held::Seen => None,
     }
 }

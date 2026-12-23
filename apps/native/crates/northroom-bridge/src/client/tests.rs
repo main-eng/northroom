@@ -114,6 +114,25 @@ fn what_is_said_is_given_to_the_agent_and_its_turn_reported() {
 }
 
 #[test]
+fn a_picture_said_before_the_agent_tells_it_takes_them_is_given_as_one() {
+    let folder = tempfile::tempdir().expect("folder");
+    let picture = folder.path().join("a shot.png");
+    std::fs::write(&picture, b"foo").expect("picture");
+    let files = [picture.to_string_lossy().into_owned()];
+    for (takes, kind) in [(true, "image"), (false, "resource_link")] {
+        let (mut client, first) = Client::begin("/work", None, StartsWith::default());
+        client.say(attach::blocks("", &files, client.takes_pictures()));
+        let can = json!({ "agentCapabilities": { "promptCapabilities": { "image": takes } } });
+        let new = client.heard(&answer(sent(&first), can));
+        let outs = client.heard(&answer(sent(&new), json!({ "sessionId": "theirs" })));
+        let [Out::Report(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice() else {
+            panic!("{outs:?}");
+        };
+        assert_eq!(prompt["params"]["prompt"][0]["type"], kind);
+    }
+}
+
+#[test]
 fn what_is_said_before_the_agent_can_take_it_waits_its_turn() {
     let (mut client, first) = Client::begin("/work", None, StartsWith::default());
     // Said while the agent still starts: kept in the log now, given once it is open.

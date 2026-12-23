@@ -1196,6 +1196,10 @@ impl Widgets {
         let Some(held) = self.held.as_ref().filter(moves) else {
             return;
         };
+        if held.places[held.at].page != self.page {
+            // This page has no room for it: let go, it is on the one it came from.
+            return;
+        }
         let pin = &self.pins[held.at];
         let hand = pin.shown.unwrap_or(pin.rest).bounds();
         let grown = f32::from(hand.size.width.max(hand.size.height)) * (LIFTED as f32 - 1.0) / 2.0;

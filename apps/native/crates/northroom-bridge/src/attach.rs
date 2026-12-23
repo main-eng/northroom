@@ -31,6 +31,33 @@ pub fn blocks(text: &str, files: &[String], pictures: bool) -> Vec<Value> {
     blocks
 }
 
+/// Has the links to pictures among `blocks` be the pictures themselves.
+pub fn with_pictures(blocks: &mut Value) {
+    for block in blocks.as_array_mut().into_iter().flatten() {
+        let address = (block["type"] == "resource_link").then(|| block["uri"].as_str());
+        let path = address.flatten().and_then(path_at);
+        if let Some(picture) = path.and_then(|path| picture(Path::new(&path))) {
+            *block = picture;
+        }
+    }
+}
+
+/// The path the `file://` `address` was made of (`address`).
+fn path_at(address: &str) -> Option<String> {
+    let mut left = address.strip_prefix("file://")?.bytes();
+    let mut path = Vec::new();
+    while let Some(byte) = left.next() {
+        path.push(match byte {
+            b'%' => {
+                let mut digit = || char::from(left.next()?).to_digit(16);
+                u8::try_from(digit()? * 16 + digit()?).ok()?
+            }
+            _ => byte,
+        });
+    }
+    String::from_utf8(path).ok()
+}
+
 /// The picture at `path` as a block. `None` when it is no picture agents take, is too large,
 /// or can't be read.
 fn picture(path: &Path) -> Option<Value> {
@@ -130,6 +157,11 @@ mod tests {
             .ends_with("/a%20shot.PNG"));
         assert_eq!(given[2]["type"], "resource_link");
         assert_eq!(given[2]["name"], "notes.md");
+
+        // A link to a picture becomes the picture, once the agent says it takes them.
+        let mut linked = Value::from(blocks("Look at these", &files, false));
+        with_pictures(&mut linked);
+        assert_eq!(linked, Value::from(given));
 
         // An agent that takes no pictures is given the picture as a link, and so is one given
         // a picture that is not there to read.
