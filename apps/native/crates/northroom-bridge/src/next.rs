@@ -74,12 +74,20 @@ fn option_of<'a>(said: &'a Value, category: &str) -> Option<(&'a str, &'a Value)
     Some((text(option, "id")?, option))
 }
 
+/// Whether `option` lists `value`: plainly, or in one of the groups it lists.
+fn lists(option: &Value, value: &str) -> bool {
+    let listed = option.get("options").and_then(Value::as_array);
+    listed
+        .into_iter()
+        .flatten()
+        .any(|one| text(one, "value") == Some(value) || lists(one, value))
+}
+
 /// The id of the option of `category` in what the agent `said`, when it is to be set to
 /// `value`: it lists that value and has another.
 pub fn to_set(said: &Value, category: &str, value: &str) -> Option<String> {
     let (id, option) = option_of(said, category)?;
-    let listed = option.get("options").and_then(Value::as_array)?;
-    let lists = listed.iter().any(|one| text(one, "value") == Some(value));
+    let lists = lists(option, value);
     (lists && text(option, "currentValue") != Some(value)).then(|| id.to_owned())
 }
 
@@ -324,5 +332,19 @@ mod tests {
         let file = file(folder.path(), "gemini").expect("a file");
         fs::write(file, "{").expect("written");
         assert_eq!(read(folder.path(), "gemini"), Next::default());
+    }
+
+    #[test]
+    fn a_value_listed_in_a_group_is_set_as_one_listed_plainly_is() {
+        let grouped = json!({ "configOptions": [{
+            "id": "model", "category": MODEL, "currentValue": "opus",
+            "options": [
+                { "group": "new", "name": "New", "options": [{ "value": "opus" }] },
+                { "group": "old", "name": "Old", "options": [{ "value": "fable" }] },
+            ],
+        }] });
+        assert_eq!(to_set(&grouped, MODEL, "fable").as_deref(), Some("model"));
+        assert_eq!(to_set(&grouped, MODEL, "gone"), None);
+        assert_eq!(to_set(&grouped, MODEL, "old"), None);
     }
 }
