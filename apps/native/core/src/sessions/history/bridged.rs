@@ -230,7 +230,7 @@ fn limit(pool: &Value, meter: &Value, told: &[Limit]) -> Option<Limit> {
 
 /// An answer of the agent's: the options and modes it has when it gives them, as it does
 /// when a conversation opens and when one of them is set, and the end of its turn.
-fn answered(result: &Value, held: &mut Held) {
+pub(super) fn answered(result: &Value, held: &mut Held) {
     if result.get("agentCapabilities").is_some() {
         account::begun(result, held);
     }
@@ -596,6 +596,11 @@ fn noted(note: &Value, held: &mut Held) {
     if let Some(place) = note.get("back") {
         return back::noted(place, &mut held.log);
     }
+    if let Some(settles) = note.get("settles").and_then(Value::as_bool) {
+        held.live.settles = settles;
+        held.live.revision += 1;
+        return;
+    }
     let step = signing_noted(note, held).or_else(|| conversation_noted(note, held));
     if let Some(step) = step {
         did(&mut held.log.parts, step_of(&step));
@@ -645,8 +650,9 @@ fn conversation_noted(note: &Value, held: &mut Held) -> Option<String> {
 /// another request the next agent gave the same number. A conversation the person went to
 /// that its agent never said it opened was not: the next bridge opens the one left.
 fn begun(held: &mut Held) {
-    if !held.live.asks.is_empty() {
+    if !held.live.asks.is_empty() || held.live.settles {
         held.live.asks.clear();
+        held.live.settles = false;
         held.live.revision += 1;
     }
     stay(held);

@@ -14,6 +14,11 @@
 //!   for this reason. The conversation goes on with the version it began with.
 //! - `{"no-tools":"…"}`: the agent has none of the app's own tools (`tools`) in this run, for
 //!   this reason.
+//! - `{"settles":true}`: a conversation just opened is being set to the model and effort the
+//!   person last picked (`next`), so what the agent says it is set to is about to change;
+//!   `false` once it is.
+//! - `{"not-carried":"…"}`: what the next conversation opens with could not be kept, for
+//!   this reason.
 //! - `{"anew":true}`: the agent could not take its conversation up again and began another.
 //! - `{"error":{"text":"…","code":-32000}}`: something failed, in the agent's or the system's
 //!   words, with the agent's code when it gave one.

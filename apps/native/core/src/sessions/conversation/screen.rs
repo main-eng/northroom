@@ -33,7 +33,7 @@ use crate::app;
 use crate::board::ffi::{lent_card, rect, LentCard, NrCardMark};
 use crate::board::Frame;
 use crate::ffi::{interface_language, with_shown, NrRect};
-use crate::sessions::history::SWITCHED_ON;
+use crate::sessions::history::{opens_with, SWITCHED_ON};
 use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wants};
 use crate::strings;
 use crate::terminal::activity::Activity;
@@ -126,6 +126,9 @@ pub(super) struct OnScreen {
     reading: Option<Read>,
     /// What its agent offers and asks (`Reading::live`), as the reading thread last saw.
     live: Live,
+    /// What its agent is taken to open with (`history::opens_with`), which the line under the
+    /// box names until it is open; `None` until that is looked for.
+    before: Option<Vec<Setting>>,
     /// The questions it asks, as far as the person has answered them.
     answering: Answering,
     /// How many changes to parts already read (`Reading::changed_since`) the view has taken
@@ -160,12 +163,12 @@ pub(super) struct OnScreen {
     /// The marks of the parts in view, lent until those parts are laid out again.
     lent: BTreeMap<usize, Lent>,
     working: Option<Lent>,
-    /// The column's left edge and width, and the height the parts scroll in, as last shown.
-    left: f64,
-    across: f64,
     /// What the agent left running in the background, in words, which the line under the
     /// conversation says while the agent rests (`sessions::jobs_words`).
     pub left_running: Option<String>,
+    /// The column's left edge and width, and the height the parts scroll in, as last shown.
+    left: f64,
+    across: f64,
     scrolls_in: f64,
     /// The word a press was last asked about, and whether it names a file.
     pub named: Option<(String, bool)>,
@@ -223,6 +226,7 @@ impl OnScreen {
             held,
             reading: None,
             live: Live::default(),
+            before: None,
             answering: Answering::default(),
             changes_seen: 0,
             replaced_seen: 0,
@@ -238,11 +242,11 @@ impl OnScreen {
             view: View::led(LEAD),
             lent: BTreeMap::new(),
             working: None,
+            left_running: None,
             left: 0.0,
             across: 0.0,
             scrolls_in: 0.0,
             named: None,
-            left_running: None,
             lively_until: Instant::now() + LINGER,
             tray: Vec::new(),
             tray_open: false,
@@ -594,7 +598,15 @@ impl OnScreen {
     pub fn footer(&self, line: Frame) -> Option<FooterShown> {
         let at = (seconds_now(), &crate::list::local as footer::Zone);
         let language = interface_language();
-        let laid = footer::lay_out(&self.live, line, at, language, &mut typeset::measure)?;
+        let before = self.before.as_deref().unwrap_or_default();
+        let laid = footer::lay_out(
+            &self.live,
+            before,
+            line,
+            at,
+            language,
+            &mut typeset::measure,
+        )?;
         Some(FooterShown {
             lent: Lent::of(&laid.marks),
             words: laid.words,
@@ -1372,6 +1384,13 @@ pub(super) fn wanted(number: u64) -> Option<(Held, bool)> {
     Some((held, works(number)))
 }
 
+/// What the agent of the terminal on screen as `number` left running in the background, in
+/// words; `None` for nothing, and while it works.
+pub(super) fn left_running(number: u64) -> Option<String> {
+    let jobs = with_shown(number, crate::terminal::Terminal::jobs)?;
+    crate::sessions::jobs_words(&jobs, interface_language())
+}
+
 /// Whether the agent of the terminal on screen as `number` is working.
 pub(super) fn works(number: u64) -> bool {
     let activity = with_shown(number, crate::terminal::Terminal::activity);
@@ -1384,13 +1403,6 @@ static ON_SCREEN: Mutex<BTreeMap<u64, OnScreen>> = Mutex::new(BTreeMap::new());
 
 fn on_screen() -> MutexGuard<'static, BTreeMap<u64, OnScreen>> {
     ON_SCREEN.relock()
-/// What the agent of the terminal on screen as `number` left running in the background, in
-/// words; `None` for nothing, and while it works.
-pub(super) fn left_running(number: u64) -> Option<String> {
-    let jobs = with_shown(number, crate::terminal::Terminal::jobs)?;
-    crate::sessions::jobs_words(&jobs, interface_language())
-}
-
 }
 
 /// Runs `action` on the conversation `held` that terminal `number` shows, put on screen when
@@ -1586,6 +1598,8 @@ fn catch_all_up() -> bool {
                 revision: shown.live.revision,
                 changes_seen: shown.changes_seen,
                 replaced_seen: shown.replaced_seen,
+                opens: footer::opens(&shown.live),
+                looked: shown.before.is_some(),
             };
             (*number, watched)
         })
@@ -1599,24 +1613,27 @@ fn catch_all_up() -> bool {
 
 /// One conversation on screen, as the reading thread found it: which it is, its log as far
 /// as it is found, which state of what the agent offers and asks it keeps, how many changes
-/// to parts already read it has taken in, and how many times it took in that the log was
-/// replaced.
+/// to parts already read it has taken in, how many times it took in that the log was replaced,
+/// whether its agent `opens`, and whether what it is taken to open with was `looked` for.
 struct Watched {
     held: Held,
     reading: Option<Read>,
     revision: u64,
     changes_seen: u64,
     replaced_seen: u64,
+    opens: bool,
+    looked: bool,
 }
 
 /// What the reading thread found of a conversation on screen: its log, how many times the log
 /// was replaced when that is more than the view took in, what its agent offers and asks when
-/// that changed, the parts changed (with how many changes there have been), and whether its
-/// agent works.
+/// that changed, what that agent is taken to open with when that was looked for, the parts
+/// changed (with how many changes there have been), and whether its agent works.
 struct Found {
     reading: Option<Read>,
     replaced: Option<u64>,
     live: Option<Live>,
+    before: Option<Vec<Setting>>,
     revised: (Vec<usize>, u64),
     working: bool,
 }
@@ -1631,6 +1648,12 @@ impl OnScreen {
         }
         if let Some(live) = found.live {
             self.offered(live);
+        }
+        if found.before.is_some() {
+            self.before = found.before;
+        } else if !footer::opens(&self.live) {
+            // A conversation begun in this one's place opens with what was picked since.
+            self.before = None;
         }
         let (revised, told) = found.revised;
         self.revised(&revised, told);
@@ -1659,11 +1682,15 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     let (revised, told) = reading.as_ref().map_or((Vec::new(), 0), |reading| {
         revised(reading, watched.changes_seen)
     });
-    changed |= replaced.is_some() || live.is_some() || !revised.is_empty();
+    let opens = live.as_ref().map_or(watched.opens, footer::opens);
+    let before =
+        (opens && !watched.looked).then(|| opens_with(&crate::paths::get().bridge(), held.0));
+    changed |= replaced.is_some() || live.is_some() || !revised.is_empty() || before.is_some();
     let found = Found {
         reading,
         replaced,
         live,
+        before,
         revised: (revised, told),
         working: works(number),
     };
@@ -2319,6 +2346,7 @@ mod tests {
             reading: Some(Arc::clone(&reading)),
             replaced: replaced(&reading, shown.replaced_seen),
             live: None,
+            before: None,
             revised: (Vec::new(), 0),
             working: false,
         };
@@ -2498,6 +2526,7 @@ mod tests {
                 other => panic!("a line: {other:?}"),
             })
         };
+        let said = |working: bool, full: Option<u64>| line(working, None, full);
         assert_eq!(said(false, None), None);
         assert_eq!(said(true, None).as_deref(), Some("Working"));
         assert_eq!(said(false, Some(86)).as_deref(), Some("Context 86% full"));
@@ -2505,6 +2534,14 @@ mod tests {
             said(true, Some(91)).as_deref(),
             Some("Working · Context 91% full")
         );
+        // At rest it says what the agent left running; at work, that it works.
+        let left = Some("Running: Build");
+        assert_eq!(line(false, left, None).as_deref(), left);
+        assert_eq!(
+            line(false, left, Some(86)).as_deref(),
+            Some("Running: Build · Context 86% full")
+        );
+        assert_eq!(line(true, left, None).as_deref(), Some("Working"));
     }
 
     #[test]
@@ -2526,7 +2563,6 @@ mod tests {
         let menu = shown
             .menu(
                 ("", Offers::Listed),
-        let said = |working: bool, full: Option<u64>| line(working, None, full);
                 Place {
                     lit: 1,
                     ..Place::TOP
@@ -2534,14 +2570,6 @@ mod tests {
                 400.0,
             )
             .unwrap();
-        // At rest it says what the agent left running; at work, that it works.
-        let left = Some("Running: Build");
-        assert_eq!(line(false, left, None).as_deref(), left);
-        assert_eq!(
-            line(false, left, Some(86)).as_deref(),
-            Some("Running: Build · Context 86% full")
-        );
-        assert_eq!(line(true, left, None).as_deref(), Some("Working"));
         assert_eq!((menu.lit, menu.rows.len()), (0, 2));
         assert_eq!(
             shown.answer(0, "").1,

@@ -7,7 +7,9 @@
 //! mode to the next of its values. At its right, from `history::LIMIT_NEAR_PERCENT` of a
 //! limit used: which limit, how much of it is used, and when it starts over. The box keeps the
 //! line's room from when a session begins, so it does not move as its agent opens; an agent
-//! that then says none of this has no line.
+//! that then says none of this has no line. Until it is open, and set to
+//! what the person last picked, the line names what the agent's next conversation opens with
+//! (`history::opens_with`), which no press acts on yet.
 
 use super::commands;
 use crate::board::card::{plain, Font, Mark, Measure, Words};
@@ -65,19 +67,22 @@ pub struct Footer {
 /// Whether the box makes room for the line at `now`, seconds since 1970: the agent of `live`
 /// says something the line shows, or has not opened yet and may.
 pub fn has_room(live: &Live, now: i64) -> bool {
-    opens(live) || !named(live).is_empty() || pressing(&live.limits, now).is_some()
+    opens(live) || !named(&live.settings).is_empty() || pressing(&live.limits, now).is_some()
 }
 
 /// Whether the agent of `live` is still opening: an open one says what it is set to, what it
-/// takes or which conversations it had. Which account it is signed in to it says before.
+/// takes or which conversations it had. Which account it is signed in to it says before. One
+/// open is still being set to what the person last picked for a moment (`Live::settles`).
 pub fn opens(live: &Live) -> bool {
-    live.settings.is_empty() && live.commands.is_empty() && live.earlier.is_empty()
+    let says_nothing =
+        live.settings.is_empty() && live.commands.is_empty() && live.earlier.is_empty();
+    says_nothing || live.settles
 }
 
-/// The options the line names, each with the name of the value it has now: the first of each
+/// The options of `settings` the line names, each with the name of the value it has now: the first of each
 /// role, in the line's order. One whose value the agent does not list is left out.
-fn named(live: &Live) -> Vec<(&Setting, &str)> {
-    let of = |role: Role| live.settings.iter().find(|setting| setting.role == role);
+fn named(settings: &[Setting]) -> Vec<(&Setting, &str)> {
+    let of = |role: Role| settings.iter().find(|setting| setting.role == role);
     NAMED
         .into_iter()
         .filter_map(of)
@@ -254,14 +259,20 @@ fn lay_limit(
     Some((mark, right - wide - BETWEEN))
 }
 
-/// Adds to `footer` the options' values of `live` from the left of the line at `line`, each a
-/// word a press acts on, with a dot between two. A word that would pass `end` is left out
-/// with those after it.
-fn lay_options(footer: &mut Footer, live: &Live, line: Frame, end: f64, measure: &mut Measure) {
+/// Adds to `footer` the values of the options `settings` from the left of the line at `line`,
+/// each a word a press acts on, with a dot between two. A word that would pass `end` is left
+/// out with those after it.
+fn lay_options(
+    footer: &mut Footer,
+    settings: &[Setting],
+    line: Frame,
+    end: f64,
+    measure: &mut Measure,
+) {
     let (top, font) = set_at(line);
     let dot = width_of(DOT, font, measure);
     let mut x = line.x + IN;
-    for (setting, name) in named(live) {
+    for (setting, name) in named(settings) {
         let parted = match footer.words.is_empty() {
             true => 0.0,
             false => APART * 2.0 + dot,
@@ -312,9 +323,11 @@ pub fn lay_name(name: &str, line: Frame, measure: &mut Measure) -> ((Mark, Frame
 /// the left, each a word a press acts on, and the limit it tells of at the right, in the
 /// colour of how it stands. Where the line is narrow the limit keeps its room, and a word
 /// with no room left before it is left out with those after it. `None` when the agent says
-/// nothing of either.
+/// nothing of either. While it opens, and asks nothing first (to be signed in to), the line
+/// names the options `before` it, which are not its own yet: no press acts on them.
 pub fn lay_out(
     live: &Live,
+    before: &[Setting],
     line: Frame,
     at: (i64, Zone),
     language: &str,
@@ -326,7 +339,12 @@ pub fn lay_out(
         footer.marks.push(mark);
         end = before;
     }
-    lay_options(&mut footer, live, line, end, measure);
+    if !opens(live) {
+        lay_options(&mut footer, &live.settings, line, end, measure);
+    } else if live.asks.is_empty() {
+        lay_options(&mut footer, before, line, end, measure);
+        footer.words.clear();
+    }
     (!footer.marks.is_empty()).then_some(footer)
 }
 
@@ -440,7 +458,44 @@ mod tests {
     }
 
     fn laid(live: &Live, line: Frame) -> Option<Footer> {
-        lay_out(live, line, (NOON, &zone), "en", &mut measure)
+        lay_out(live, &[], line, (NOON, &zone), "en", &mut measure)
+    }
+
+    #[test]
+    fn while_the_agent_opens_the_line_names_what_the_one_before_opened_with() {
+        let before = live().settings;
+        let laid = |live: &Live| {
+            let at = (NOON, &zone as Zone);
+            lay_out(live, &before, LINE_AT, at, "en", &mut measure)
+        };
+        let mut opening = Live::default();
+        let expected = laid(&opening).expect("a line");
+        assert_eq!(texts(&expected), ["Fable 5.2", "·", "High", "·", "Auto"]);
+        // They are not this agent's yet: a press on one sets nothing.
+        assert!(expected.words.is_empty());
+
+        // Open with the same, nothing moves and each takes a press; with others, those show.
+        let open = laid(&live()).expect("a line");
+        assert_eq!(open.marks, expected.marks);
+        assert_eq!(open.words.len(), 3);
+        let mut other = live();
+        other.settings[1].current = "low".to_owned();
+        // Nor does what it says first show while it is being set to what was picked.
+        let settling = Live {
+            settles: true,
+            ..other.clone()
+        };
+        assert_eq!(laid(&settling), Some(expected));
+        let other = laid(&other).expect("a line");
+        assert_eq!(texts(&other), ["Fable 5.2", "·", "Low", "·", "Auto"]);
+
+        // An open agent that has no options is not said to have the other's.
+        opening.commands.push(crate::sessions::history::Command {
+            name: "review".to_owned(),
+            input: false,
+            about: String::new(),
+        });
+        assert_eq!(laid(&opening), None);
     }
 
     #[test]

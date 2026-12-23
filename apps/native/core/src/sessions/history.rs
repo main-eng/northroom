@@ -12,6 +12,9 @@
 //! reads into the same parts, and besides them into what the agent offers and asks (`Live`).
 
 mod bridged;
+mod opened;
+
+pub use opened::opens_with;
 
 use crate::terminal::agent::Agent;
 use serde::Serialize;
@@ -397,6 +400,9 @@ pub struct Live {
     pub account: Option<Account>,
     /// The agent signs the person out when asked.
     pub signs_out: bool,
+    /// The conversation just opened is being set to what the person last picked
+    /// (`northroom_bridge::next`): what the agent says it is set to is about to change.
+    pub settles: bool,
     /// Counts each change to these, so who keeps a copy knows when it is another.
     pub revision: u64,
 }

@@ -1543,6 +1543,113 @@ fn an_agent_said_again_as_a_conversation_is_taken_up_is_not_at_work() {
     assert!(client.told(&Order::Stop).is_empty());
 }
 
+/// An agent's answer that says the model and the effort it is set to.
+fn set_as(model: &str, effort: &str) -> Value {
+    let option = |id: &str, category: &str, current: &str, values: Value| {
+        json!({ "id": id, "category": category, "type": "select",
+            "currentValue": current, "options": values })
+    };
+    json!({ "sessionId": "theirs", "configOptions": [
+        option("model", "model", model, json!([{ "value": "opus" }, { "value": "fable" }])),
+        option("effort", "thought_level", effort,
+            json!([{ "value": "medium" }, { "value": "high" }, { "value": "max" }])),
+    ] })
+}
+
+/// What is done as a conversation opens for a person who last picked fable, thinking hard, and
+/// has said something already; `sets` is asked for it.
+fn opens_after_a_pick(sets: &[(&str, &str)]) -> (Client, Vec<Out>) {
+    let sets = sets
+        .iter()
+        .map(|(one, other)| ((*one).to_owned(), (*other).to_owned()));
+    let starts_with = StartsWith {
+        sets: sets.collect(),
+        adds: Vec::new(),
+    };
+    let (mut client, first) = Client::begin("/work", None, starts_with);
+    let picked = [("model", "fable"), ("thought_level", "high")];
+    client.carry(
+        picked
+            .map(|(one, other)| (one.to_owned(), other.to_owned()))
+            .into(),
+    );
+    let new = client.heard(&answer(sent(&first), json!({})));
+    client.say(words("Hello"));
+    let outs = client.heard(&answer(sent(&new), set_as("opus", "medium")));
+    (client, outs)
+}
+
+#[test]
+fn a_new_conversation_is_set_to_the_model_and_effort_last_picked_before_anything_is_said() {
+    let (mut client, outs) = opens_after_a_pick(&[]);
+    let [Out::Report(_), Out::Note(settles), Out::Send(model)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(settles, &json!({ "settles": true }));
+    assert_eq!(model["params"]["configId"], "model");
+    assert_eq!(model["params"]["value"], "fable");
+    // The effort only once the model is set: which there are depends on it.
+    let outs = client.heard(&answer(model, set_as("fable", "medium")));
+    let effort = sent(&outs).clone();
+    assert_eq!(effort["params"]["configId"], "effort");
+    assert_eq!(effort["params"]["value"], "high");
+    let outs = client.heard(&answer(&effort, set_as("fable", "high")));
+    let [Out::Note(settled), Out::Next(_), Out::Deliver(prompt), Out::Report(_)] = outs.as_slice()
+    else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(settled, &json!({ "settles": false }));
+    assert_eq!(prompt["params"]["prompt"][0]["text"], "Hello");
+}
+
+#[test]
+fn a_carried_option_the_agent_refuses_or_the_command_names_is_left_as_it_is() {
+    // Refused, the conversation goes on with what the agent has.
+    let (mut client, outs) = opens_after_a_pick(&[("effort", "medium")]);
+    let [_, Out::Send(asked)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(asked["params"]["configId"], "effort");
+    let outs = client.heard(&answer(asked, set_as("opus", "medium")));
+    let [Out::Note(_), Out::Send(model)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(model["params"]["configId"], "model");
+    let outs = client.heard(&refuse(model, -32602, "No such model"));
+    // The effort is the command's, so nothing more is set, and what was said is said.
+    let [Out::Note(_), Out::Next(_), Out::Deliver(_), Out::Report(_)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert!(!client.failed());
+}
+
+#[test]
+fn what_the_person_picks_is_what_the_next_conversation_starts_with() {
+    let mut client = open();
+    let pick = |client: &mut Client, value: &str, now: Value| {
+        let set = Order::Set {
+            option: "effort".to_owned(),
+            value: json!(value),
+        };
+        let outs = client.told(&set);
+        client.heard(&answer(sent(&outs), now))
+    };
+    let outs = pick(&mut client, "high", set_as("opus", "high"));
+    assert!(matches!(outs.as_slice(), [Out::Next(_)]), "{outs:?}");
+    // The hardest is for this conversation alone.
+    assert_eq!(pick(&mut client, "max", set_as("opus", "max")), []);
+    // Cleared, the new one is set to what was picked last.
+    let outs = client.told(&Order::Fresh);
+    let [Out::Note(_), Out::Send(new)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    let outs = client.heard(&answer(new, set_as("opus", "medium")));
+    let [Out::Note(_), Out::Send(effort)] = outs.as_slice() else {
+        panic!("{outs:?}");
+    };
+    assert_eq!(effort["params"]["value"], "high");
+}
+
 /// A conversation that starts in plan mode with the careful model, as far as its opening.
 fn begin_with_options() -> (Client, Vec<Out>) {
     let set = |option: &str, value: &str| (option.to_owned(), value.to_owned());

@@ -24,6 +24,7 @@
 //! - **The app says what the conversation starts with** in the bridge's arguments: options of
 //!   the agent's (`SETS`), set before anything is said in a conversation the bridge opens, and
 //!   folders besides the session's that the agent works in too (`ADDS`), named as it opens.
+//!   A new conversation also starts with the model and effort the person last picked (`next`).
 //!
 //! - **The bridge asks the app** to do what the agent calls one of the app's own tools for
 //!   (`tools`, `desk`), through the terminal as it reports; the app answers with an order.
@@ -32,6 +33,7 @@
 
 pub mod guide;
 pub mod log;
+pub mod next;
 pub mod order;
 pub mod registry;
 pub mod wire;

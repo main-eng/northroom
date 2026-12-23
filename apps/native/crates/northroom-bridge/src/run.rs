@@ -7,7 +7,7 @@ use crate::log::{self, Log};
 use crate::order::Order;
 use crate::sign_in::Program;
 use crate::tools::{Call, Tools};
-use crate::{attach, ready, start, tty};
+use crate::{attach, next, ready, start, tty};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -251,8 +251,10 @@ fn converse(conversation: &mut Conversation, asked: &Asked) -> Result<i32, Strin
             None
         }
     };
+    client.carry(next::read(keeps_in, &conversation.agent).picked);
     let mut passing = Passing {
         client,
+        next: (keeps_in, &conversation.agent),
         desk: Desk::new(&conversation.folder),
         log: &mut conversation.log,
         to_agent,
@@ -309,6 +311,8 @@ fn listen<R: Read + Send + 'static>(
 /// The two sides, and what passes between them.
 struct Passing<'a> {
     client: Client,
+    /// Where what the agent's next conversation opens with is kept, and the agent.
+    next: (&'a Path, &'a str),
     /// What the agent calls the app's own tools for.
     desk: Desk,
     log: &'a mut Log,
@@ -392,6 +396,13 @@ impl Passing<'_> {
                     });
                 }
                 Out::EndSignIn => self.signs_in.end(),
+                Out::Next(change) => {
+                    let (keeps_in, agent) = self.next;
+                    // The conversation is none the worse for it: the next starts as this did.
+                    if let Err(why) = next::keep(keeps_in, agent, &change) {
+                        self.log.note(&json!({ "not-carried": why.to_string() }));
+                    }
+                }
             }
         }
     }

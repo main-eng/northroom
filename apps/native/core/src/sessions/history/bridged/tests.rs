@@ -193,6 +193,21 @@ fn what_the_agent_offers_is_what_it_said_last() {
 }
 
 #[test]
+fn a_conversation_being_set_to_what_was_picked_says_so_until_it_is_or_its_bridge_goes() {
+    let (folder, mut log) = kept();
+    let settles = || reading(&folder).live().settles;
+    log.note(&json!({ "settles": true }));
+    assert!(settles());
+    log.note(&json!({ "settles": false }));
+    assert!(!settles());
+    log.note(&json!({ "settles": true }));
+    log.note(&json!({ "ended": 0 }));
+    assert!(!settles());
+    // None of it is anything said or done.
+    assert!(reading(&folder).parts().is_empty());
+}
+
+#[test]
 fn modes_and_config_options_can_be_offered_together() {
     let (folder, mut log) = kept();
     let options = json!([

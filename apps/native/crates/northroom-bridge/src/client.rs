@@ -28,6 +28,7 @@
 //! there, and going back to it has the agent forget what was said from there on. Every file
 //! stays as it is. An agent that names no such place is asked to go back to none.
 
+use crate::next::{self, Change, Picked};
 use crate::order::Order;
 use crate::wire::{self, Heard};
 use serde_json::{json, Value};
@@ -83,6 +84,8 @@ pub enum Out {
     SignIn(Runs),
     /// End the program that is signing the person in.
     EndSignIn,
+    /// Keep this of what the agent's next conversation opens with.
+    Next(Change),
 }
 
 /// How a way of signing in that is the agent's own program is taken: the program is run with
@@ -138,6 +141,10 @@ enum Asked {
     Steer,
     /// An option the conversation starts with, to be set.
     Start,
+    /// An option carried from the person's last pick, to be set.
+    Carry,
+    /// An option the person picked a value of.
+    Set,
     /// To go back to a place it named.
     Back,
     Other,
@@ -192,6 +199,16 @@ pub struct Client {
     /// Those of them asked for and not yet answered, by the request's number. Nothing is said
     /// to the agent until all are: a turn must not begin in another mode than the one asked.
     starting: BTreeMap<u64, (String, String)>,
+    /// The model and effort the person last picked, which each new conversation is set to
+    /// (`next`); those still to be set in the one just opened, and what its agent last said
+    /// it is set to, until they all are.
+    picked: Picked,
+    carrying: VecDeque<(String, String)>,
+    opens: Option<Value>,
+    /// The log says the conversation is being set to them.
+    settles: bool,
+    /// The options the person picked a value of, by the request that sets each.
+    picking: BTreeMap<u64, String>,
     next: u64,
     /// The bridge's requests the agent has not answered, by their number.
     waiting: BTreeMap<u64, Asked>,
@@ -266,6 +283,11 @@ impl Client {
             starts_with,
             servers: Vec::new(),
             starting: BTreeMap::new(),
+            picked: Picked::new(),
+            carrying: VecDeque::new(),
+            opens: None,
+            settles: false,
+            picking: BTreeMap::new(),
             next: 1,
             waiting: BTreeMap::new(),
             ways: Vec::new(),
@@ -325,6 +347,11 @@ impl Client {
     /// Gives the agent `server` of tools with each conversation opened from now on.
     pub fn serve(&mut self, server: Value) {
         self.servers.push(server);
+    }
+
+    /// Has each new conversation set to what the person last `picked`.
+    pub fn carry(&mut self, picked: Picked) {
+        self.picked = picked;
     }
 
     /// Whether the agent takes pictures as pictures.
@@ -402,10 +429,10 @@ impl Client {
             Order::Reply { request, content } => {
                 self.answer(request, Wants::Answers, filled(content.as_ref()))
             }
-            Order::Set { option, value } => {
-                self.set("session/set_config_option", set_to(option, value))
+            Order::Set { option, value } => self.pick(option, value),
+            Order::Mode(mode) => {
+                self.set(Asked::Other, "session/set_mode", json!({ "modeId": mode }))
             }
-            Order::Mode(mode) => self.set("session/set_mode", json!({ "modeId": mode })),
             Order::Stop => self.stop(),
             Order::StopAgent(session) => self.stop_agent(session),
             Order::Earlier(session) => self.earlier(session),
@@ -445,6 +472,8 @@ impl Client {
             Some(Asked::SignedIn) => self.opened_signed_in(answer),
             Some(Asked::Steer) => self.steered(number, answer),
             Some(Asked::Start) => self.started_with(number, answer),
+            Some(Asked::Carry) => self.carried(number, answer),
+            Some(Asked::Set) => self.set_as_picked(number, answer),
             Some(Asked::Back) => self.gone_back(answer),
             Some(Asked::Other) => answer.err().map(failure).into_iter().collect(),
             // A list that did not come is a list not offered, and a conversation that was
@@ -531,7 +560,10 @@ impl Client {
         }
         self.holds = way != Asked::New;
         let mut outs = vec![Out::Report("activity=idle".to_owned())];
-        outs.extend(self.start_with());
+        outs.extend(match way {
+            Asked::New => self.start_new(opened),
+            _ => self.start_with(),
+        });
         outs.extend(self.next_turn());
         outs.extend(self.list());
         outs
@@ -563,9 +595,118 @@ impl Client {
     fn started_with(&mut self, number: Option<u64>, answer: Result<&Value, &Value>) -> Vec<Out> {
         let set = number.and_then(|number| self.starting.remove(&number));
         match answer {
-            Ok(_) => self.next_turn(),
+            Ok(said) => {
+                self.says_it_is_set(said);
+                let mut outs = self.carry_on();
+                outs.extend(self.next_turn());
+                outs
+            }
             Err(error) => self.fail(&not_started_with(set, error)),
         }
+    }
+
+    // MARK: What is carried from one conversation to the next (`next`)
+
+    /// Sets what a new conversation starts with, in the one the agent `opened`: the options
+    /// asked for it, then the model and effort the person last picked, but for one asked.
+    fn start_new(&mut self, opened: &Value) -> Vec<Out> {
+        let mut outs = self.start_with();
+        self.opens = Some(opened.clone());
+        let carried = next::CARRIED.into_iter().filter_map(|category| {
+            let value = self.picked.get(category)?;
+            Some((category.to_owned(), value.clone()))
+        });
+        self.carrying = carried.collect();
+        outs.extend(self.carry_on());
+        outs
+    }
+
+    /// The options asked for this conversation alone, by their ids.
+    fn asked_for(&self) -> Vec<String> {
+        let sets = self.starts_with.sets.iter();
+        sets.map(|(option, _)| option.clone()).collect()
+    }
+
+    /// The agent `said` what its options are set to, while the conversation is being set to
+    /// what it starts with.
+    fn says_it_is_set(&mut self, said: &Value) {
+        if let (Some(opens), Some(options)) = (&mut self.opens, said.get("configOptions")) {
+            opens["configOptions"] = options.clone();
+        }
+    }
+
+    /// Sets the next option that is carried, once those before it are set: one at a time,
+    /// since the efforts there are depend on the model. One the agent has not, or that is so
+    /// already, is passed over. After the last, what the conversation opened with is kept.
+    fn carry_on(&mut self) -> Vec<Out> {
+        if !self.starting.is_empty() {
+            return Vec::new();
+        }
+        let asked = self.asked_for();
+        while let (Some(opens), Some((category, value))) = (&self.opens, self.carrying.pop_front())
+        {
+            let option = next::to_set(opens, &category, &value);
+            let Some(option) = option.filter(|option| !asked.contains(option)) else {
+                continue;
+            };
+            let params = json!({
+                "sessionId": self.session,
+                "configId": option,
+                "value": value,
+            });
+            let set = self.request(Asked::Carry, "session/set_config_option", params);
+            if let Some(number) = wire::number(&set["id"]) {
+                self.starting.insert(number, (option, value));
+            }
+            let begins = !std::mem::replace(&mut self.settles, true);
+            let note = begins.then(|| Out::Note(json!({ "settles": true })));
+            return note.into_iter().chain([Out::Send(set)]).collect();
+        }
+        let ended = std::mem::take(&mut self.settles);
+        let note = ended.then(|| Out::Note(json!({ "settles": false })));
+        let opens = self.opens.take();
+        let change = opens.and_then(|opens| next::opened(&opens, &asked));
+        note.into_iter().chain(change.map(Out::Next)).collect()
+    }
+
+    /// The agent answered an option that was carried. One it refuses is left as the agent has
+    /// it: nobody asked for it in this conversation, so it is no reason to have none.
+    fn carried(&mut self, number: Option<u64>, answer: Result<&Value, &Value>) -> Vec<Out> {
+        number.and_then(|number| self.starting.remove(&number));
+        if let Ok(said) = answer {
+            self.says_it_is_set(said);
+        }
+        let mut outs = self.carry_on();
+        outs.extend(self.next_turn());
+        outs
+    }
+
+    /// The person picked `value` for `option`: what was still to be carried gives way to it.
+    fn pick(&mut self, option: &str, value: &Value) -> Vec<Out> {
+        self.carrying.clear();
+        let params = set_to(option, value);
+        let outs = self.set(Asked::Set, "session/set_config_option", params);
+        if let [Out::Send(set)] = outs.as_slice() {
+            if let Some(number) = wire::number(&set["id"]) {
+                self.picking.insert(number, option.to_owned());
+            }
+        }
+        outs
+    }
+
+    /// The agent answered what the person picked: refused, they are told why; set, the
+    /// conversations begun after start with it, when it is one that is carried.
+    fn set_as_picked(&mut self, number: Option<u64>, answer: Result<&Value, &Value>) -> Vec<Out> {
+        let option = number.and_then(|number| self.picking.remove(&number));
+        let said = match answer {
+            Ok(said) => said,
+            Err(error) => return vec![failure(error)],
+        };
+        let change = option.and_then(|option| next::picked(said, &option, &self.asked_for()));
+        if let Some(change) = &change {
+            self.picked.extend(change.picks().clone());
+        }
+        change.map(Out::Next).into_iter().collect()
     }
 
     /// The conversation did not open `way`. An agent that wants the person signed in first
@@ -689,7 +830,7 @@ impl Client {
         let mut outs = Vec::new();
         if let Some(session) = answer.ok().and_then(session_id) {
             let left = self.session.replace(session.to_owned());
-            outs.extend(self.start_with());
+            outs.extend(self.start_new(answer.unwrap_or(&Value::Null)));
             if let Some(left) = left.filter(|_| self.closes) {
                 let params = json!({ "sessionId": left });
                 outs.push(Out::Send(self.request(
@@ -1141,7 +1282,7 @@ impl Client {
         match named {
             Ok(Some(session)) => {
                 self.session = Some(session.to_owned());
-                outs.extend(self.start_with());
+                outs.extend(self.start_new(answer.unwrap_or(&Value::Null)));
                 if let Some(left) = before.filter(|_| self.closes) {
                     let params = json!({ "sessionId": left });
                     outs.push(Out::Send(self.request(
@@ -1194,12 +1335,12 @@ impl Client {
         outs
     }
 
-    fn set(&mut self, method: &str, mut params: Value) -> Vec<Out> {
+    fn set(&mut self, asked: Asked, method: &str, mut params: Value) -> Vec<Out> {
         let Some(session) = &self.session else {
             return Vec::new();
         };
         params["sessionId"] = json!(session);
-        vec![Out::Send(self.request(Asked::Other, method, params))]
+        vec![Out::Send(self.request(asked, method, params))]
     }
 
     /// Stops the turn, and every agent it started that is at work and can be stopped: each is

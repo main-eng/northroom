@@ -28,7 +28,7 @@
 use super::skills;
 use crate::board::card::{plain, Font, Ink, Mark, Measure, Words};
 use crate::board::Frame;
-use crate::sessions::history::{Account, Choice, Earlier, Live, Setting, Way};
+use crate::sessions::history::{Account, Choice, Earlier, Live, Role, Setting, Value, Way};
 use crate::strings;
 use crate::theme::Token;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -275,13 +275,21 @@ pub(super) fn days(year: u64, month: u64, day: u64) -> u64 {
 fn givable(live: &Live, name: &str) -> Vec<Listed> {
     let setting = live.settings.iter().find(|setting| setting.id == name);
     let values = setting.map_or(&[][..], |setting| &setting.values);
+    let language = crate::ffi::interface_language();
+    let this_only = crate::strings::text(language, crate::strings::key::SESSIONS_THIS_ONLY);
+    // The one effort that new sessions do not start with once it is picked.
+    let ends_with_it = |value: &Value| {
+        setting.is_some_and(|setting| setting.role == Role::Effort)
+            && value.id == northroom_bridge::next::MOST
+    };
     values
         .iter()
         .map(|value| Listed {
             name: format!("{name} {}", value.id),
-            about: match value.about.as_str() {
-                "" => value.name.clone(),
-                about => format!("{} · {about}", value.name),
+            about: match (value.about.as_str(), ends_with_it(value)) {
+                (_, true) => format!("{} · {this_only}", value.name),
+                ("", _) => value.name.clone(),
+                (about, _) => format!("{} · {about}", value.name),
             },
             asks: false,
             calls: None,
@@ -774,8 +782,32 @@ fn command_row(command: &Listed, row: Frame, across: f64) -> [(Mark, Frame); 2] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::history::{Command, Kind, Role, Value};
+    use crate::sessions::history::{Command, Kind};
     use crate::text::typeset::measure;
+
+    #[test]
+    fn the_effort_new_sessions_do_not_start_with_says_so() {
+        let effort = |role: Role| Live {
+            settings: vec![Setting {
+                id: "effort".to_owned(),
+                name: String::new(),
+                current: "high".to_owned(),
+                values: vec![value("high", "High", ""), value("max", "Max", "Slowest")],
+                kind: Kind::Choice,
+                role,
+            }],
+            ..Live::default()
+        };
+        let abouts = |live: &Live| -> Vec<String> {
+            let listed = matching(live, "/effort ");
+            listed.into_iter().map(|one| one.about).collect()
+        };
+        assert_eq!(
+            abouts(&effort(Role::Effort)),
+            ["High", "Max · This session only"]
+        );
+        assert_eq!(abouts(&effort(Role::Other)), ["High", "Max · Slowest"]);
+    }
 
     fn value(id: &str, name: &str, about: &str) -> Value {
         Value {
@@ -825,6 +857,7 @@ mod tests {
             limits: Vec::new(),
             account: None,
             signs_out: false,
+            settles: false,
             revision: 1,
         }
     }
