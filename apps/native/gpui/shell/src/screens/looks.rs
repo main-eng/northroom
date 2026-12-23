@@ -1,12 +1,11 @@
 //! Pictures of a widget for the agent that makes it (`northroom_core::sessions::tools`): its page
-//! is run in a web view of its own, never on screen, at the sizes a widget has,
+//! is run in a web view of its own, never on screen, at some of the sizes a widget can have,
 //! with the skin's colours as a pin has them (`widgets::skin_script`).
 
 use futures::future::{Either, select};
 use gpui::{App, AsyncApp};
 use kit::theme::Token;
-use northroom_core::sessions::tools::{self, Look, Seen};
-use northroom_core::window::widgets::{CELL, Size};
+use northroom_core::sessions::tools::{self, Look, SEEN_AT, Seen};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -42,15 +41,14 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
     let page = Rc::new(HtmlPage::unseen(&look.path));
     let glass = kit::scene::live();
     page.set_clear(glass);
-    let (width, height) = Size::Medium.points(CELL);
-    page.resize(width, height);
+    let [_, (width, height, _), _] = SEEN_AT;
+    page.resize(f64::from(width), f64::from(height));
     load(&page, cx).await?;
     page.evaluate(&super::widgets::skin_script()).await?;
     cx.background_executor().timer(READS).await;
     let mut seen = Vec::new();
-    for (size, when) in Size::ALL.into_iter().zip(["small", "medium", "large"]) {
-        let (width, height) = size.points(CELL);
-        page.resize(width, height);
+    for (width, height, when) in SEEN_AT {
+        page.resize(f64::from(width), f64::from(height));
         within(DRAWS, page.first_paint(0.0), cx).await;
         cx.background_executor().timer(SETTLES).await;
         let measured = page.evaluate(MEASURE).await?.unwrap_or_default();
@@ -59,8 +57,8 @@ async fn drawn(look: &Look, cx: &mut AsyncApp) -> Result<(Vec<Seen>, Vec<String>
         let picture = picture.ok_or("The page did not draw in time.")?;
         let png = webhost::host::png(&grounded(picture));
         seen.push(Seen {
-            width: width as u32,
-            height: height as u32,
+            width,
+            height,
             when,
             below,
             beside,

@@ -2,7 +2,7 @@
 //! select the file or move it. Like tabs, the pins are kept by path.
 
 use super::{Columns, Workspace};
-use crate::window::widgets::{Size, LIMIT};
+use crate::window::widgets::{self, Cells, LIMIT};
 use crate::workspace::is_html;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
@@ -19,21 +19,29 @@ pub struct Widget {
     #[serde(skip)]
     pub id: String,
     pub path: PathBuf,
-    /// One kept before widgets had sizes stood in a tall stack, and is nearest to a large one.
-    #[serde(default = "tall")]
-    pub size: Size,
+    /// Where it is on Home's grid. One kept before there were places, or whose place can't be
+    /// read, has none, and is given one (`restore_pages`).
+    #[serde(default, deserialize_with = "read_cells")]
+    pub cells: Cells,
 }
 
 /// How the widgets are to be arranged, each part as it is when `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Arrangement {
-    /// Every pin by its id, in order, with the size of those that get another.
-    pub widgets: Option<Vec<(String, Option<Size>)>>,
+    /// Pins by their ids, each with the cells it is to have.
+    pub widgets: Vec<(String, Cells)>,
+    pub space: Option<u16>,
     pub hidden: Option<bool>,
 }
 
-fn tall() -> Size {
-    Size::Large
+fn read_cells<'de, D: Deserializer<'de>>(source: D) -> Result<Cells, D::Error> {
+    let kept = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value(kept).unwrap_or_default())
+}
+
+fn read_space<'de, D: Deserializer<'de>>(source: D) -> Result<Option<u16>, D::Error> {
+    let kept = serde_json::Value::deserialize(source)?;
+    Ok(serde_json::from_value(kept).ok())
 }
 
 /// Read entries independently. A bad pin cannot cost the person the other pins beside it
@@ -68,7 +76,7 @@ impl Widget {
         Some(Self {
             id: id.to_owned(),
             path,
-            size: Size::default(),
+            cells: Cells::default(),
         })
     }
 
@@ -85,6 +93,8 @@ pub(super) struct Dock {
     hidden: bool,
     /// The person is moving and sizing them by hand. Not kept: the app opens with them at rest.
     editing: bool,
+    /// The points between two of them.
+    space: u16,
     pages: Vec<Widget>,
 }
 
@@ -92,8 +102,23 @@ pub(super) struct Dock {
 pub(super) struct KeptDock {
     #[serde(default)]
     hidden: bool,
+    #[serde(default, deserialize_with = "read_space")]
+    space: Option<u16>,
     #[serde(deserialize_with = "read_entries")]
     pages: Vec<Widget>,
+}
+
+impl Dock {
+    fn places(&self) -> Vec<Cells> {
+        self.pages.iter().map(|page| page.cells).collect()
+    }
+
+    /// Gives each page its cells of `places`, which has one for each.
+    fn put(&mut self, places: &[Cells]) {
+        for (page, cells) in self.pages.iter_mut().zip(places) {
+            page.cells = *cells;
+        }
+    }
 }
 
 impl Columns {
@@ -152,28 +177,33 @@ impl Columns {
         self.keep_choices();
     }
 
-    /// Puts a widget in the place `to` of the order, and those after it one on.
-    pub fn move_widget(&mut self, id: &str, to: usize) {
-        let Some(dock) = self.dock_mut() else { return };
-        let Some(from) = dock.pages.iter().position(|page| page.id == id) else {
-            return;
-        };
-        if to >= dock.pages.len() || from == to {
-            return;
-        }
-        let page = dock.pages.remove(from);
-        dock.pages.insert(to, page);
-        self.widgets_changed();
+    /// Gives the widgets that are named the cells they come with. Nothing is changed when two
+    /// would overlap.
+    pub fn place_widgets(&mut self, places: &[(String, Cells)]) -> bool {
+        self.arrange_widgets(Arrangement {
+            widgets: places.to_vec(),
+            ..Arrangement::default()
+        })
     }
 
-    pub fn size_widget(&mut self, id: &str, size: Size) {
-        let Some(dock) = self.dock_mut() else { return };
-        let page = dock.pages.iter_mut().find(|page| page.id == id);
-        let Some(page) = page.filter(|page| page.size != size) else {
-            return;
+    /// The points between two widgets.
+    pub fn widget_space(&self) -> u16 {
+        self.dock().map_or(widgets::SPACE, |dock| dock.space)
+    }
+
+    /// Puts a widget at `cells`, the others making way. Whether there was room.
+    pub fn put_widget(&mut self, id: &str, cells: Cells) -> bool {
+        let Some(dock) = self.dock_mut() else {
+            return false;
         };
-        page.size = size;
+        let Some(at) = dock.pages.iter().position(|page| page.id == id) else {
+            return false;
+        };
+        let now = widgets::make_way(&dock.places(), at, cells, widgets::Change::Moved);
+        let Some(now) = now else { return false };
+        dock.put(&now);
         self.widgets_changed();
+        true
     }
 
     /// Arranges the widgets as `to` says, all of it or, when that is no arrangement of the pins
@@ -182,12 +212,11 @@ impl Columns {
         let Some(dock) = self.dock.as_mut() else {
             return false;
         };
-        if let Some(widgets) = to.widgets {
-            let Some(pages) = rearranged(&dock.pages, &widgets) else {
-                return false;
-            };
-            dock.pages = pages;
-        }
+        let Some(places) = rearranged(&dock.pages, &to.widgets) else {
+            return false;
+        };
+        dock.put(&places);
+        dock.space = to.space.unwrap_or(dock.space).min(widgets::MOST_SPACE);
         let shows = dock.hidden && to.hidden == Some(false);
         dock.hidden = to.hidden.unwrap_or(dock.hidden);
         if shows {
@@ -291,16 +320,16 @@ impl Columns {
     }
 
     fn pin_widget(&mut self, page: Widget) {
-        if let Some(dock) = self.dock_mut() {
-            dock.pages.push(page);
-            dock.hidden = false;
-        } else {
-            self.dock = Some(Dock {
-                hidden: false,
-                editing: false,
-                pages: vec![page],
-            });
-        }
+        let dock = self.dock.get_or_insert(Dock {
+            hidden: false,
+            editing: false,
+            space: widgets::SPACE,
+            pages: Vec::new(),
+        });
+        dock.hidden = false;
+        let now = widgets::with_one_more(&dock.places());
+        dock.pages.push(page);
+        dock.put(&now);
     }
 
     pub(super) fn restore_widgets(&mut self, kept: Option<KeptDock>) {
@@ -310,6 +339,10 @@ impl Columns {
             self.dock = Some(Dock {
                 hidden: saved.hidden,
                 editing: false,
+                space: saved
+                    .space
+                    .unwrap_or(widgets::SPACE)
+                    .min(widgets::MOST_SPACE),
                 pages,
             });
         }
@@ -318,6 +351,7 @@ impl Columns {
     pub(super) fn kept_widgets(&self) -> Option<KeptDock> {
         self.dock.as_ref().map(|dock| KeptDock {
             hidden: dock.hidden,
+            space: Some(dock.space),
             pages: dock.pages.clone(),
         })
     }
@@ -334,16 +368,14 @@ fn temporarily_unavailable(path: &Path) -> bool {
     }
 }
 
-/// `pages` in the order and with the sizes of `to`; `None` unless it names each once.
-fn rearranged(pages: &[Widget], to: &[(String, Option<Size>)]) -> Option<Vec<Widget>> {
-    let mut left = pages.to_vec();
-    let mut pages = Vec::with_capacity(left.len());
-    for (id, size) in to {
-        let mut page = left.remove(left.iter().position(|page| page.id == *id)?);
-        page.size = size.unwrap_or(page.size);
-        pages.push(page);
+/// The cells of `pages` once those named in `to` have the ones they come with; `None` unless
+/// each names a pin and no two overlap.
+fn rearranged(pages: &[Widget], to: &[(String, Cells)]) -> Option<Vec<Cells>> {
+    let mut places: Vec<Cells> = pages.iter().map(|page| page.cells).collect();
+    for (id, cells) in to {
+        places[pages.iter().position(|page| page.id == *id)?] = *cells;
     }
-    left.is_empty().then_some(pages)
+    widgets::stand_apart(&places).then_some(places)
 }
 
 fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
@@ -355,10 +387,40 @@ fn restore_pages(workspace: &mut Workspace, kept: Vec<Widget>) -> Vec<Widget> {
         let Some(mut page) = Widget::restore(workspace, &saved.path) else {
             continue;
         };
-        page.size = saved.size;
+        page.cells = saved.cells;
         if !pages.iter().any(|other: &Widget| other.id == page.id) {
             pages.push(page);
         }
     }
+    give_places(&mut pages);
     pages
+}
+
+/// Gives those of `pages` a place that have none they can keep. With none that has one, they
+/// share Home evenly.
+fn give_places(pages: &mut [Widget]) {
+    if pages.iter().all(|page| !page.cells.can_be()) {
+        let places = widgets::evenly(pages.len());
+        for (page, cells) in pages.iter_mut().zip(places) {
+            page.cells = cells;
+        }
+        return;
+    }
+    let (mut order, mut without) = (Vec::new(), Vec::new());
+    let mut had: Vec<Cells> = Vec::new();
+    for (at, page) in pages.iter().enumerate() {
+        if page.cells.can_be() && page.cells.apart_from(&had) {
+            had.push(page.cells);
+            order.push(at);
+        } else {
+            without.push(at);
+        }
+    }
+    for at in without {
+        had = widgets::with_one_more(&had);
+        order.push(at);
+    }
+    for (at, cells) in order.into_iter().zip(had) {
+        pages[at].cells = cells;
+    }
 }

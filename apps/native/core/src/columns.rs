@@ -2291,8 +2291,8 @@ mod tests {
     }
 
     #[test]
-    fn widgets_keep_their_order_sizes_and_visibility() {
-        use crate::window::widgets::{Size, LIMIT};
+    fn widgets_keep_their_places_space_and_visibility() {
+        use crate::window::widgets::{Cells, LIMIT, MOST_SPACE};
         let (root, metadata, mut columns) = columns();
         for n in 0..=LIMIT {
             fs::write(root.path().join(format!("{n}.html")), b"hello").unwrap();
@@ -2304,19 +2304,24 @@ mod tests {
         }
         assert_eq!(columns.widgets().len(), LIMIT);
         let id = columns.widgets()[0].id.clone();
-        assert_eq!(columns.widgets()[0].size, Size::Medium);
-        columns.size_widget(&id, Size::Small);
-        columns.move_widget(&id, 2);
-        columns.move_widget(&id, LIMIT);
+        let next = columns.widgets()[1].cells;
+        assert!(columns.put_widget(&id, next));
+        let moved: Vec<Cells> = columns.widgets().iter().map(|page| page.cells).collect();
+        assert_eq!(moved[0], next);
+        assert!(!columns.place_widgets(&[(id, moved[1])]), "over another");
+        columns.arrange_widgets(Arrangement {
+            space: Some(900),
+            ..Arrangement::default()
+        });
         columns.toggle_widgets();
         let mut again = reopened(&root, &metadata);
         assert!(!again.widgets_show());
         assert_eq!(again.widgets_hidden(), Some(true));
         again.toggle_widgets();
         assert!(again.widgets_show());
-        assert!(again.widgets()[2].path.ends_with("0.html"));
-        assert_eq!(again.widgets()[2].size, Size::Small);
-        assert_eq!(again.widgets()[0].size, Size::Medium);
+        let kept: Vec<Cells> = again.widgets().iter().map(|page| page.cells).collect();
+        assert_eq!(kept, moved);
+        assert_eq!(again.widget_space(), MOST_SPACE);
     }
 
     #[test]
@@ -2337,9 +2342,10 @@ mod tests {
         let mut kept: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         kept["widgets"] = serde_json::json!({
+            "space": "wide",
             "pages": [{"path": page}, {"path": page, "weight": 1.0},
                 {"path": elsewhere, "weight": 1.0}, {"path": folder, "weight": -1},
-                {"path": last, "weight": 2.0, "size": "enormous"}],
+                {"path": last, "weight": 2.0, "size": "large", "cells": {"x": -4}}],
             "size": {"side": "unsupported", "width": 395}
         });
         fs::write(&path, kept.to_string()).unwrap();
@@ -2348,10 +2354,21 @@ mod tests {
         assert_eq!(again.widgets().len(), 2);
         assert_eq!(again.widgets()[0].path, page);
         assert_eq!(again.widgets()[1].path, last);
-        // One from the tall stack there was before is large, and a size not known is as a new pin.
-        use crate::window::widgets::Size;
-        assert_eq!(again.widgets()[0].size, Size::Large);
-        assert_eq!(again.widgets()[1].size, Size::Medium);
+        // Those from before there were places share Home, and one whose place can't be is given
+        // one that leaves the other where it is.
+        use crate::window::widgets::{evenly, Cells, SPACE};
+        let places = |columns: &Columns| -> Vec<Cells> {
+            columns.widgets().iter().map(|page| page.cells).collect()
+        };
+        assert_eq!(places(&again), evenly(2));
+        assert_eq!(again.widget_space(), SPACE);
+        let first = Cells::new(0, 0, 40, 20);
+        kept["widgets"]["pages"][0]["cells"] = serde_json::json!(first);
+        kept["widgets"]["pages"][4]["cells"] = serde_json::json!(first);
+        fs::write(&path, kept.to_string()).unwrap();
+        let now = places(&reopened(&root, &metadata));
+        assert_eq!(now[0], first);
+        assert!(crate::window::widgets::stand_apart(&now));
         // Pins that cannot be read at all cost only the pins.
         for bad in [
             serde_json::json!({"pages": "invalid"}),

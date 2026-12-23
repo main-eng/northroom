@@ -429,13 +429,22 @@ impl Html {
         self.listen(hitbox, window, cx);
     }
 
-    /// Places the web view. Over a skin's scene it stands as a pane does, and a pinned page is
-    /// clear where it paints nothing, so it is on glass. A pinned page has round corners either way.
+    /// Where the page is: over a skin's scene it stands as a pane does, but a pinned one is given
+    /// a place that is already clear of the others.
+    fn stands(&self, window: &Window) -> Bounds<Pixels> {
+        match self.showing {
+            Showing::Widget { .. } => self.frame,
+            Showing::Tab { .. } => kit::scene::inset(window, self.frame),
+        }
+    }
+
+    /// Places the web view. Over a skin's scene a pinned page is clear where it paints nothing, so
+    /// it is on glass. A pinned page has round corners either way.
     #[cfg(target_os = "macos")]
     fn place_host(&self, window: &Window) {
         let glass = kit::scene::live();
         let pinned = matches!(self.showing, Showing::Widget { .. });
-        let frame = kit::scene::inset(window, self.frame);
+        let frame = self.stands(window);
         let Carried { stance, lifted } = self.carried;
         if glass && pinned {
             let grown = gpui::size(
@@ -669,7 +678,7 @@ fn viewport(
     cx: &App,
 ) -> Option<(Rc<HtmlPage>, Bounds<Pixels>)> {
     let page = html.read(cx);
-    let frame = kit::scene::inset(window, page.frame);
+    let frame = page.stands(window);
     page.failed
         .is_none()
         .then(|| (page.stack.visible(&page.page).clone(), frame))

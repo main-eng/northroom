@@ -262,6 +262,12 @@ impl Workspace {
             && !laid.opened_hidden
     }
 
+    /// Whether the box where a session begins is in the tab: on an empty one, but while the
+    /// widgets are edited their bar has its place.
+    fn begins(&self, laid: &NrWindowLayout, cx: &App) -> bool {
+        self.tab_is_empty(laid) && !self.widgets.read(cx).edited()
+    }
+
     /// Gives the keys to the empty tab's box the first time it shows after a folder was
     /// chosen on the first screen. A file or session opened before then has them instead.
     fn begin_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -494,7 +500,7 @@ impl Workspace {
     /// first screen or settings is over it (`hint_laid`). A press on it opens the palette, as
     /// ⌘K does. Over a skin's picture, outside the box, it has a ground of its own.
     fn search_hint(&self, laid: &NrWindowLayout, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.tab_is_empty(laid) {
+        if !self.begins(laid, cx) {
             return None;
         }
         let (hint, on_tab) = self.hint_laid(laid, cx)?;
@@ -661,8 +667,12 @@ impl Workspace {
                 .screen
                 .place(opened_frame(opened.kind, laid), laid, cx);
         }
-        let empty = self.tab_is_empty(laid).then(|| rect(&laid.opened));
+        self.place_widgets(laid, window, cx);
+        let empty = self.begins(laid, cx).then(|| rect(&laid.opened));
         self.begin.update(cx, |begin, cx| begin.show(empty, cx));
+    }
+
+    fn place_widgets(&self, laid: &NrWindowLayout, window: &mut Window, cx: &mut Context<Self>) {
         if laid.widgets.width > 0.0
             && self.onboarding.is_none()
             && screens::preview::filling_screen(cx).is_none()

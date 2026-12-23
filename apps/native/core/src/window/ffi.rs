@@ -76,13 +76,25 @@ pub fn drag_sidebar(asked: f64, window_width: f64, keep: bool) {
     });
 }
 
-/// Whether Home shows its widgets, whether the person is moving them by hand, and the pinned
-/// pages. Keep the pages already running while they are hidden, without launching invisible ones
-/// on startup.
-pub fn pinned_widgets() -> (bool, bool, Vec<Widget>) {
-    with_columns(|columns| {
-        let (shows, edited) = (columns.widgets_show(), columns.widgets_edited());
-        (shows, edited, columns.widgets().to_vec())
+/// Home's widgets as the shell shows them.
+#[derive(Clone, Debug, Default)]
+pub struct PinnedWidgets {
+    pub show: bool,
+    /// The person is moving them by hand.
+    pub edited: bool,
+    /// The points between two of them.
+    pub space: u16,
+    pub pages: Vec<Widget>,
+}
+
+/// The widgets, hidden or not: the shell keeps the pages already running while they are hidden,
+/// without launching invisible ones on startup.
+pub fn pinned_widgets() -> PinnedWidgets {
+    with_columns(|columns| PinnedWidgets {
+        show: columns.widgets_show(),
+        edited: columns.widgets_edited(),
+        space: columns.widget_space(),
+        pages: columns.widgets().to_vec(),
     })
     .unwrap_or_default()
 }
@@ -91,16 +103,23 @@ pub fn edit_widgets(on: bool) {
     with_columns(|columns| columns.edit_widgets(on));
 }
 
-pub fn size_widget(id: &str, size: super::widgets::Size) {
-    with_columns(|columns| columns.size_widget(id, size));
+/// Gives each widget named the cells it comes with.
+pub fn place_widgets(places: &[(String, super::widgets::Cells)]) {
+    with_columns(|columns| columns.place_widgets(places));
+}
+
+/// Sets the points between two widgets.
+pub fn space_widgets(space: u16) {
+    with_columns(|columns| {
+        columns.arrange_widgets(crate::columns::Arrangement {
+            space: Some(space),
+            ..Default::default()
+        })
+    });
 }
 
 pub fn remove_widget(id: &str) {
     with_columns(|columns| columns.change_widget(id, crate::columns::WidgetAction::Remove));
-}
-
-pub fn move_widget(id: &str, to: usize) {
-    with_columns(|columns| columns.move_widget(id, to));
 }
 
 /// A key for the open file as shown. When it changes, the shell rebuilds the view (another

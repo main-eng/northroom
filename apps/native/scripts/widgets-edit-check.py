@@ -1,4 +1,4 @@
-"""Check moving Home's widgets by hand, on macOS: hold, drag, size and end.
+"""Check moving Home's widgets by hand, on macOS: hold, drag, size, space and end.
 
 Run after building the app. It needs FFmpeg and a desktop session. Every step is a real press in
 a scratch copy of the app. Its pictures and logs stay under the printed scratch folder.
@@ -18,19 +18,22 @@ COLOURS = {"red": "#e02020", "green": "#20c020", "blue": "#2020e0", "yellow": "#
 # A press the page hears turns it white. One that picked the widget up must not.
 PAGE = """<!doctype html><style>html,body{{margin:0;height:100%;background:{colour}}}</style>
 <script>addEventListener('click', () => {{ document.body.style.background = 'white' }})</script>"""
-# In the 1280 x 800 window, four medium widgets are two by two, 356 by 170 each: their middles.
-PLACES = [(574, 290), (946, 290), (574, 476), (946, 476)]
+# In the 1280 x 800 window, four pins kept before widgets had places are two by two and fill
+# Home, 496 by 317 each: their middles.
+PLACES = [(504, 216), (1016, 216), (504, 549), (1016, 549)]
 STEPS = [
     "wait", "wait", "shot:rest",
-    # Held still, red is picked up. Dragged to the last place, the others make way at once.
-    "down:574:290", "wait", "wait", "shot:held", "move:700:380", "move:946:476", "wait",
-    "shot:dragged", "up:946:476", "wait", "shot:dropped",
-    # Green's corner, dragged down, makes it large.
-    "down:748:371", "move:748:450", "move:748:560", "wait", "shot:sizing", "up:748:560",
-    "wait", "shot:sized", "observe",
-    "key:escape", "wait", "shot:done",
+    # Held still, red is picked up. Dragged over the last one, they change places at once.
+    "down:504:216", "wait", "wait", "shot:held", "move:700:380", "move:1016:549", "wait",
+    "shot:dragged", "up:1016:549", "wait", "shot:dropped",
+    # Yellow's corner, dragged down five rows, takes them from blue under it.
+    "down:748:371", "move:748:420", "move:748:475", "wait", "shot:sizing", "up:748:475",
+    "wait", "shot:sized",
+    # Two presses on the bar's + give 8 points more between them, and its tick ends it.
+    "click:1030:746", "click:1030:746", "wait", "shot:spaced", "click:1086:746", "wait",
+    "shot:done",
     # At rest again, the page has its presses.
-    "click:574:380", "wait", "shot:pressed",
+    "click:504:300", "wait", "shot:pressed",
 ]
 
 
@@ -77,18 +80,22 @@ def main():
 
     shows("rest", ["red", "green", "blue", "yellow"])
     shows("held", ["red", "green", "blue", "yellow"])
-    moved = ["green", "blue", "yellow", "red"]
+    moved = ["yellow", "green", "blue", "red"]
     shows("dragged", moved)
     shows("dropped", moved)
-    # Green heard none of the presses that moved and sized it, and hears the one after.
-    shows("done", ["green"], [(574, 380)])
-    shows("pressed", ["white"], [(574, 380)])
-    # Large, green is two rows tall, with blue and yellow beside it and red in the next row.
-    kept = json.loads((folder / "metadata/view.json").read_text())["widgets"]["pages"]
-    kept = [(Path(page["path"]).stem, page["size"]) for page in kept]
-    if kept != [("green", "large"), ("blue", "medium"), ("yellow", "medium"), ("red", "medium")]:
-        raise SystemExit(f"The order and sizes kept are {kept}")
-    print("Holding, making way, dropping and sizing passed. See the pictures for the rest.")
+    # Yellow heard none of the presses that moved and sized it, and hears the one after.
+    shows("done", ["yellow", "blue"], [(504, 440), (504, 600)])
+    shows("pressed", ["white"], [(504, 440)])
+    # Just inside green's left edge, which the wider space then has.
+    shows("sized", ["green"], [(771, 200)])
+    shows("spaced", ["-"], [(768, 200)])
+    widgets = json.loads((folder / "metadata/view.json").read_text())["widgets"]
+    kept = {Path(page["path"]).stem: tuple(page["cells"].values()) for page in widgets["pages"]}
+    places = {"red": (24, 16, 24, 16), "green": (24, 0, 24, 16)}
+    places |= {"blue": (0, 21, 24, 11), "yellow": (0, 0, 24, 21)}
+    if kept != places or widgets["space"] != 24:
+        raise SystemExit(f"The places and space kept are {kept}, {widgets['space']}")
+    print("Holding, making way, dropping, sizing and spacing passed. See the pictures for the rest.")
 
 
 if __name__ == "__main__":

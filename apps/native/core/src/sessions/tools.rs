@@ -12,7 +12,7 @@
 use crate::columns::{Arrangement, Columns, Opening, WidgetAction};
 use crate::ffi::with_columns;
 use crate::terminal::Terminal;
-use crate::window::widgets::Size;
+use crate::window::widgets::{Cells, ACROSS, DOWN, LEAST};
 use crate::Relock;
 use northroom_bridge::order::Order;
 use serde::Deserialize;
@@ -35,8 +35,10 @@ const FULL: &str =
     to take out, then use unpin_widget. Pinned now: ";
 const NOT_PINNED: &str = "That is not pinned.";
 const NONE_PINNED: &str = "No widget is pinned.";
-const NOT_ALL: &str =
-    "`widgets` has to name every pinned widget once. Nothing was changed. Pinned now: ";
+const NOT_SO: &str =
+    "They can't be arranged so: each has to be pinned, all of it on the grid, no smaller than the \
+    least, and over no other. Nothing was changed. Pinned now: ";
+const NO_ROOM: &str = "It is pinned, but there is no room for it there. Pinned now: ";
 
 /// What the bridge asks, as it writes it (`northroom_bridge::desk`).
 #[derive(Deserialize)]
@@ -52,21 +54,23 @@ struct Asked {
 enum Does {
     OpenFile { path: PathBuf },
     SeeWidget { path: PathBuf },
-    PinWidget { path: PathBuf, size: Option<Size> },
+    PinWidget { path: PathBuf, place: Option<Cells> },
     UnpinWidget { path: PathBuf },
     ArrangeWidgets(Arrange),
 }
 
 #[derive(Debug, Default, Deserialize, PartialEq)]
 struct Arrange {
-    widgets: Option<Vec<Placed>>,
+    #[serde(default)]
+    widgets: Vec<Placed>,
+    space: Option<u16>,
     hidden: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Placed {
     path: PathBuf,
-    size: Option<Size>,
+    place: Cells,
 }
 
 /// A widget an agent asks to see, for the shell to draw and `answer`.
@@ -75,6 +79,11 @@ pub struct Look {
     request: u64,
     terminal: Terminal,
 }
+
+/// The sizes a widget is drawn at for an agent to see, across and down in points, and what each
+/// is of those the person can give it.
+pub const SEEN_AT: [(u32, u32, &str); 3] =
+    [(180, 140, "small"), (340, 300, "usual"), (700, 300, "wide")];
 
 /// How a widget looks at one size.
 pub struct Seen {
@@ -152,7 +161,7 @@ fn does(terminal: &Terminal, tool: &str) {
     };
     let done = match does {
         Does::OpenFile { path } => in_drive(|columns| open(columns, &path)),
-        Does::PinWidget { path, size } => in_drive(|columns| pin(columns, &path, size)),
+        Does::PinWidget { path, place } => in_drive(|columns| pin(columns, &path, place)),
         Does::UnpinWidget { path } => in_drive(|columns| unpin(columns, &path)),
         Does::ArrangeWidgets(to) => in_drive(|columns| arrange(columns, to)),
         Does::SeeWidget { path } => match in_drive(|columns| page(columns, &path)) {
@@ -208,19 +217,24 @@ fn page(columns: &mut Columns, path: &Path) -> Result<(String, WidgetAction), St
         .ok_or_else(|| NOT_A_PAGE.to_owned())
 }
 
-/// Pins the page at `path` after the others, at `size` when one is asked for. One pinned already
-/// keeps its place.
-fn pin(columns: &mut Columns, path: &Path, size: Option<Size>) -> Result<Value, String> {
+/// Pins the page at `path`, at `place` when one is asked for, the others making way. One pinned
+/// already is moved there.
+fn pin(columns: &mut Columns, path: &Path, place: Option<Cells>) -> Result<Value, String> {
     let (id, action) = page(columns, path)?;
+    if place.is_some_and(|place| !place.can_be()) {
+        return Err(format!("{NOT_SO}{}", pinned(columns)));
+    }
     match action {
         WidgetAction::Pin => columns.change_widget(&id, WidgetAction::Pin),
         WidgetAction::Remove => {}
         WidgetAction::Full => return Err(format!("{FULL}{}", pinned(columns))),
     }
-    if let Some(size) = size {
-        columns.size_widget(&id, size);
+    match place {
+        Some(place) if !columns.put_widget(&id, place) => {
+            Err(format!("{NO_ROOM}{}", pinned(columns)))
+        }
+        _ => Ok(pinned(columns)),
     }
-    Ok(pinned(columns))
 }
 
 fn unpin(columns: &mut Columns, path: &Path) -> Result<Value, String> {
@@ -241,17 +255,16 @@ fn arrange(columns: &mut Columns, to: Arrange) -> Result<Value, String> {
     }
     let mut id = |placed: Placed| {
         let id = columns.workspace().id_at(&placed.path).unwrap_or_default();
-        (id, placed.size)
+        (id, placed.place)
     };
     let arrangement = Arrangement {
-        widgets: to
-            .widgets
-            .map(|widgets| widgets.into_iter().map(&mut id).collect()),
+        widgets: to.widgets.into_iter().map(&mut id).collect(),
+        space: to.space,
         hidden: to.hidden,
     };
     match columns.arrange_widgets(arrangement) {
         true => Ok(pinned(columns)),
-        false => Err(format!("{NOT_ALL}{}", pinned(columns))),
+        false => Err(format!("{NOT_SO}{}", pinned(columns))),
     }
 }
 
@@ -259,11 +272,17 @@ fn arrange(columns: &mut Columns, to: Arrange) -> Result<Value, String> {
 fn pinned(columns: &Columns) -> Value {
     let pages = columns.widgets().iter();
     let widgets: Vec<Value> = pages
-        .map(|page| json!({ "path": page.path, "size": page.size }))
+        .map(|page| json!({ "path": page.path, "place": page.cells }))
         .collect();
+    let grid = json!({ "across": ACROSS, "down": DOWN, "least": [LEAST.0, LEAST.1] });
     match columns.widgets_hidden() {
-        Some(hidden) => json!({ "widgets": widgets, "hidden": hidden }),
-        None => json!({ "widgets": widgets }),
+        Some(hidden) => json!({
+            "widgets": widgets,
+            "space": columns.widget_space(),
+            "hidden": hidden,
+            "grid": grid,
+        }),
+        None => json!({ "widgets": widgets, "grid": grid }),
     }
 }
 
@@ -338,37 +357,46 @@ mod tests {
         let pages = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|n| format!("{n}.html"));
         let (root, metadata, mut columns) = drive(&pages.each_ref().map(String::as_str));
         let at = |n: usize| root.path().join(format!("{n}.html"));
-        let told = |pins: &[(usize, &str)], hidden: bool| {
+        let place = |x, y, width, height| Cells::new(x, y, width, height);
+        let is = |now: &Value, pins: &[(usize, Cells)]| {
             let root = root.path().canonicalize().expect("root");
-            let widget = |(n, size): &(usize, &str)| json!({ "path": root.join(format!("{n}.html")), "size": size });
-            json!({ "widgets": pins.iter().map(widget).collect::<Vec<_>>(), "hidden": hidden })
+            let widget = |(n, cells): &(usize, Cells)| json!({ "path": root.join(format!("{n}.html")), "place": cells });
+            assert_eq!(now["widgets"], pins.iter().map(widget).collect::<Value>());
         };
         let asks = |with: Value| serde_json::from_value::<Arrange>(with).expect("asks");
         let hide = || asks(json!({ "hidden": true }));
-        assert_eq!(
-            arrange(&mut columns, asks(json!({}))),
-            Ok(json!({ "widgets": [] }))
-        );
+        let none = arrange(&mut columns, asks(json!({}))).expect("told");
+        is(&none, &[]);
+        assert_eq!(none["grid"]["across"], 48);
         assert_eq!(arrange(&mut columns, hide()), Err(NONE_PINNED.into()));
 
-        let now = pin(&mut columns, &at(1), None);
-        assert_eq!(now, Ok(told(&[(1, "medium")], false)));
-        // Pinned again, it takes the size asked for and stays where it is.
-        let now = pin(&mut columns, &at(2), Some(Size::Small));
-        assert_eq!(now, Ok(told(&[(1, "medium"), (2, "small")], false)));
-        let now = pin(&mut columns, &at(1), Some(Size::Large));
-        assert_eq!(now, Ok(told(&[(1, "large"), (2, "small")], false)));
+        let (first, next) = (place(0, 0, 16, 16), place(16, 0, 16, 16));
+        is(
+            &pin(&mut columns, &at(1), None).expect("pinned"),
+            &[(1, first)],
+        );
+        // One pinned where another is has it make way; pinned again, it is moved.
+        let now = pin(&mut columns, &at(2), Some(first)).expect("pinned");
+        is(&now, &[(1, next), (2, first)]);
+        let tall = place(40, 0, 8, 32);
+        let now = pin(&mut columns, &at(1), Some(tall)).expect("moved");
+        is(&now, &[(1, tall), (2, first)]);
+        let off = place(40, 0, 16, 16);
+        assert!(pin(&mut columns, &at(3), Some(off)).is_err());
+        assert_eq!(columns.widgets().len(), 2);
 
-        let to = asks(json!({ "widgets": [
-            { "path": at(2), "size": "medium" }, { "path": at(1) }] }));
-        let now = arrange(&mut columns, to);
-        assert_eq!(now, Ok(told(&[(2, "medium"), (1, "large")], false)));
-        // What is not said stays, and nothing is done by half.
+        // Only what is named is changed, and nothing is done by half.
+        let to = asks(json!({ "space": 24, "widgets": [{ "path": at(2), "place": next }] }));
+        let now = arrange(&mut columns, to).expect("arranged");
+        is(&now, &[(1, tall), (2, next)]);
+        assert_eq!((&now["space"], &now["hidden"]), (&json!(24), &json!(false)));
         let hidden = arrange(&mut columns, hide()).expect("hidden");
-        assert_eq!(hidden, told(&[(2, "medium"), (1, "large")], true));
+        is(&hidden, &[(1, tall), (2, next)]);
+        assert_eq!(hidden["hidden"], true);
         for not in [
-            json!([{ "path": at(1) }]),
-            json!([{ "path": at(1) }, { "path": at(1) }]),
+            json!([{ "path": at(1), "place": next }]),
+            json!([{ "path": at(1), "place": off }]),
+            json!([{ "path": at(3), "place": first }]),
         ] {
             let to = asks(json!({ "hidden": false, "widgets": not }));
             assert!(arrange(&mut columns, to).is_err());
@@ -415,14 +443,12 @@ mod tests {
     #[test]
     fn the_guide_says_the_sizes_and_colours_widgets_have() {
         let guide = guide::GUIDE;
-        for (size, name) in widgets::Size::ALL
-            .into_iter()
-            .zip(["small", "medium", "large"])
-        {
-            let (width, height) = size.points(widgets::CELL);
+        for (width, height, name) in SEEN_AT {
             let said = format!("**{name}** {width} × {height}");
             assert!(guide.contains(&said), "{said}");
         }
+        assert!(guide.contains(&format!("{ACROSS} cells across and {DOWN} down")));
+        assert!(guide.contains(&format!("{} by {}", LEAST.0, LEAST.1)));
         assert_eq!(widgets::LIMIT, 8);
         assert!(guide.contains("up to eight"));
         let names: Vec<&str> = crate::theme::Token::ALL

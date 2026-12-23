@@ -2,30 +2,34 @@
 //! Moving a pin keeps that screen, including the page's input, scroll and JavaScript state.
 //!
 //! They are moved as on a phone's home screen: one held down for a moment is in the hand, and
-//! all of them shake until that is ended. While one is dragged the others make way, so what shows is what
-//! letting go would leave. Its corner sizes it. The core has the order, the sizes and the grid
-//! (`window::widgets`); here is only what is on its way to its place.
+//! all of them shake until that is ended. While one is dragged the others make way, so what shows
+//! is what letting go would leave. Its corner gives it any size, and a bar in the message box's
+//! place has the space between them and ends it. The core has the grid, each one's cells and how
+//! they make way (`window::widgets`); here is only what is on its way to its place.
 
 use super::html::{Carried, Html, Place};
 use super::{Ask, Screen, on_bubble};
 use crate::script::probe::Probe;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Hitbox,
-    HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, LineCap, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, PathStyle, Pixels,
-    Point, Render, ScrollEvent, StrokeOptions, Styled, Task, Window, canvas, div, point, px, size,
+    App, AppContext, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle,
+    Hitbox, HitboxBehavior, Hsla, InteractiveElement, IntoElement, KeyDownEvent, LineCap,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder,
+    PathStyle, Pixels, Point, Render, ScrollEvent, StrokeOptions, Styled, Task, Window, canvas,
+    div, point, px, size,
 };
 use kit::controls::{Frame, Rect};
 use kit::draw::{oval, rounded, stroke};
 use kit::hosted::Stance;
 use kit::nr::{
-    NrMenu, NrWindowLayout, edit_widgets, menu_widget, move_widget, nr_motion_spins,
-    pinned_widgets, remove_widget, size_widget,
+    NrMenu, NrWindowLayout, edit_widgets, menu_widget, nr_motion_spins, pinned_widgets,
+    place_widgets, remove_widget, space_widgets, widgets_space_words,
 };
-use kit::theme::{Token, color};
+use kit::theme::{Face, Token, color};
+use northroom_core::board;
 use northroom_core::columns::Widget;
-use northroom_core::window::widgets::{self, Size};
+use northroom_core::window::ffi::PinnedWidgets;
+use northroom_core::window::widgets::{Cells, Change, Grid, MOST_SPACE, SPACE_STEP, make_way};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -88,9 +92,14 @@ const CORNER: f64 = 40.0;
 /// How thick the handle on that corner is, and how far outside the widget's edge it is.
 const GRIP: f32 = 7.0;
 const GRIP_OUT: f64 = 2.0;
-/// The size of the button that ends moving them, and the space around it.
+/// What is on the bar: the button that ends moving them, the two that change the space with its
+/// number between them, and the room at the bar's ends.
 const DONE: (f64, f64) = (52.0, 28.0);
-const DONE_IN: f64 = 14.0;
+const STEP: f64 = 28.0;
+const NUMBER: f64 = 36.0;
+const BAR_IN: f64 = 8.0;
+/// The narrowest bar that says what its buttons change.
+const SAYS_FROM: f64 = 340.0;
 
 struct Pin {
     file: Widget,
@@ -103,14 +112,10 @@ struct Pin {
 /// What the person does with the widget they hold.
 #[derive(Clone, Copy)]
 enum Act {
-    /// Moves it: the place it would have in the order, and where in it they took hold.
-    Move { to: usize, hold: (f64, f64) },
-    /// Sizes it by its corner: the size it would have, from its top left corner on cells so wide.
-    Size {
-        to: Size,
-        from: (f64, f64),
-        cell: f64,
-    },
+    /// Moves it, held so far across and down it, as shares of its size.
+    Move { hold: (f64, f64) },
+    /// Sizes it by its corner, held so far past that corner.
+    Size { past: (f64, f64) },
 }
 
 /// A widget held by the pointer, by its place.
@@ -121,12 +126,17 @@ struct Held {
     /// The pointer has gone far enough for it to be a drag.
     drags: bool,
     act: Act,
+    /// The cells each widget would have if it were let go now.
+    places: Vec<Cells>,
 }
 
 /// What a press is on.
 #[derive(Clone, Copy, PartialEq)]
 enum On {
     Done,
+    /// The bar's buttons that change the space, to so much, and the bar between them.
+    Space(u16),
+    Bar,
     Remove(usize),
     Corner(usize),
     Widget(usize),
@@ -146,8 +156,11 @@ pub struct Widgets {
     visible: bool,
     /// The widgets are being moved and sized by hand (`Columns::edit_widgets`).
     edited: bool,
-    /// Where the grid is laid.
-    home: Rect,
+    /// The grid as it is laid on Home.
+    grid: Grid,
+    /// The whole tab, and the bar the widgets are edited with in it, where the message box is.
+    tab: Rect,
+    bar: Rect,
     held: Option<Held>,
     holding: Option<Holding>,
     /// When the widgets were last moved on their way, while any is.
@@ -161,6 +174,10 @@ fn xy(at: Point<Pixels>) -> (f64, f64) {
 
 fn strayed(from: (f64, f64), to: (f64, f64)) -> bool {
     (to.0 - from.0).abs().max((to.1 - from.1).abs()) >= STRAY
+}
+
+fn within(rect: Rect, at: (f64, f64)) -> bool {
+    (rect.x..rect.max_x()).contains(&at.0) && (rect.y..rect.max_y()).contains(&at.1)
 }
 
 /// `from` on its way to `to`, `share` of what is left nearer.
@@ -218,10 +235,26 @@ fn corner(tile: Rect) -> Rect {
     Rect::new(x - CORNER, y - CORNER, CORNER, CORNER)
 }
 
-fn done_button(home: Rect) -> Rect {
+/// The buttons on `bar`: the one that ends it at its right end, and beside it the two that
+/// change the space, the one for less first.
+fn done_button(bar: Rect) -> Rect {
     let (width, height) = DONE;
-    let x = home.max_x() - DONE_IN - width;
-    Rect::new(x, home.y + DONE_IN, width, height)
+    let y = bar.y + (bar.height - height) / 2.0;
+    Rect::new(bar.max_x() - BAR_IN - width, y, width, height)
+}
+
+fn space_buttons(bar: Rect) -> [Rect; 2] {
+    let done = done_button(bar);
+    let more = done.x - 2.0 * BAR_IN - STEP;
+    [more - NUMBER - STEP, more].map(|x| Rect::new(x, done.y, STEP, STEP))
+}
+
+/// The space a press on each of those buttons gives.
+fn spaces(space: u16) -> [u16; 2] {
+    [
+        space.saturating_sub(SPACE_STEP),
+        (space + SPACE_STEP).min(MOST_SPACE),
+    ]
 }
 
 impl Widgets {
@@ -230,6 +263,11 @@ impl Widgets {
             .iter()
             .filter(|_| self.visible)
             .map(|pin| &pin.html)
+    }
+
+    /// Whether the person is moving and sizing them, with the bar where the message box is.
+    pub fn edited(&self) -> bool {
+        self.visible && self.edited
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
@@ -291,25 +329,24 @@ impl Widgets {
 
     // MARK: Where they are
 
-    /// The pins in the order they would have if the held one were let go now, and their sizes.
-    fn order(&self) -> (Vec<usize>, Vec<Size>) {
-        let mut sizes: Vec<Size> = self.pins.iter().map(|pin| pin.file.size).collect();
-        let mut order: Vec<usize> = (0..sizes.len()).collect();
-        if let Some(held) = &self.held {
-            match held.act {
-                Act::Move { to, .. } => order = widgets::moved(sizes.len(), held.at, to),
-                Act::Size { to, .. } => sizes[held.at] = to,
-            }
+    /// The cells each pin has, or would have if the held one were let go now.
+    fn places(&self) -> Vec<Cells> {
+        match &self.held {
+            Some(held) => held.places.clone(),
+            None => self.cells(),
         }
-        let sizes = order.iter().map(|&at| sizes[at]).collect();
-        (order, sizes)
+    }
+
+    /// The cells each pin has.
+    fn cells(&self) -> Vec<Cells> {
+        self.pins.iter().map(|pin| pin.file.cells).collect()
     }
 
     /// Gives each pin its place on the grid, and takes each a frame nearer to it.
     fn lay(&mut self) {
-        let (order, sizes) = self.order();
-        for (at, tile) in order.into_iter().zip(widgets::tiles(self.home, &sizes)) {
-            self.pins[at].rest = tile;
+        let places = self.places();
+        for (pin, cells) in self.pins.iter_mut().zip(places) {
+            pin.rest = self.grid.tile(cells);
         }
         let now = kit::motion::now();
         let since = (now - self.moved.unwrap_or(now)).clamp(0.0, 0.05);
@@ -340,7 +377,7 @@ impl Widgets {
         let rest = self.pins[at].rest;
         match &self.held {
             Some(held) if held.at == at && held.drags => match held.act {
-                Act::Move { hold, .. } => Rect::new(
+                Act::Move { hold } => Rect::new(
                     held.pointer.0 - hold.0 * rest.width,
                     held.pointer.1 - hold.1 * rest.height,
                     rest.width,
@@ -376,9 +413,7 @@ impl Widgets {
 
     /// What is at `at`: the buttons over the widgets first, and of two widgets the later one.
     fn on(&self, at: (f64, f64)) -> Option<On> {
-        let within = |rect: Rect| {
-            (rect.x..rect.max_x()).contains(&at.0) && (rect.y..rect.max_y()).contains(&at.1)
-        };
+        let within = |rect: Rect| within(rect, at);
         let tiles = || self.pins.iter().enumerate().rev();
         let over = |button: fn(Rect) -> Rect| {
             let mut tiles = tiles().filter_map(|(at, pin)| Some((at, pin.shown?)));
@@ -387,8 +422,8 @@ impl Widgets {
                 .map(|(at, _)| at)
         };
         if self.edited {
-            if within(done_button(self.home)) {
-                return Some(On::Done);
+            if let Some(on) = self.on_bar(at) {
+                return Some(on);
             }
             if let Some(at) = over(remove_button) {
                 return Some(On::Remove(at));
@@ -399,7 +434,30 @@ impl Widgets {
         }
         over(|tile| tile)
             .map(On::Widget)
-            .or_else(|| within(self.home).then_some(On::Home))
+            .or_else(|| within(self.reach()).then_some(On::Home))
+    }
+
+    /// Where presses are heard: Home, and the whole tab while the widgets are edited.
+    fn reach(&self) -> Rect {
+        if self.edited {
+            self.tab
+        } else {
+            self.grid.room
+        }
+    }
+
+    /// What is at `at` on the bar.
+    fn on_bar(&self, at: (f64, f64)) -> Option<On> {
+        if !within(self.bar, at) {
+            return None;
+        }
+        if within(done_button(self.bar), at) {
+            return Some(On::Done);
+        }
+        let buttons = space_buttons(self.bar).into_iter();
+        let mut spaces = buttons.zip(spaces(self.grid.space));
+        let pressed = spaces.find(|(button, _)| within(*button, at));
+        Some(pressed.map_or(On::Bar, |(_, space)| On::Space(space)))
     }
 
     fn menu(&self, index: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -463,6 +521,11 @@ impl Widgets {
     fn press_edited(&mut self, on: On, at: (f64, f64), cx: &mut Context<Self>) {
         match on {
             On::Done | On::Home => self.edit(false, cx),
+            On::Bar => {}
+            On::Space(space) => {
+                space_widgets(space);
+                cx.emit(Ask::Changed);
+            }
             On::Remove(index) => {
                 self.cancel();
                 remove_widget(&self.pins[index].file.id);
@@ -471,16 +534,8 @@ impl Widgets {
             On::Corner(index) => {
                 let pin = &self.pins[index];
                 let tile = pin.shown.unwrap_or(pin.rest);
-                let size = pin.file.size;
-                self.hold(
-                    index,
-                    at,
-                    Act::Size {
-                        to: size,
-                        from: (tile.x, tile.y),
-                        cell: widgets::cell_of(size, pin.rest.width),
-                    },
-                );
+                let past = (at.0 - tile.max_x(), at.1 - tile.max_y());
+                self.hold(index, at, Act::Size { past });
                 cx.notify();
             }
             On::Widget(index) => self.take(index, at, cx),
@@ -495,6 +550,7 @@ impl Widgets {
             pointer: start,
             drags: false,
             act,
+            places: self.cells(),
         });
     }
 
@@ -507,7 +563,7 @@ impl Widgets {
             (start.0 - tile.x) / tile.width.max(1.0),
             (start.1 - tile.y) / tile.height.max(1.0),
         );
-        self.hold(at, start, Act::Move { to: at, hold });
+        self.hold(at, start, Act::Move { hold });
         cx.notify();
     }
 
@@ -547,33 +603,34 @@ impl Widgets {
             return;
         }
         let (from, act) = (held.at, held.act);
-        let act = match act {
-            Act::Move { to, hold } => {
-                let sizes: Vec<Size> = self.pins.iter().map(|pin| pin.file.size).collect();
+        let cells = held.places[from];
+        let (to, change) = match act {
+            Act::Move { .. } => {
                 let tile = self.goes(from);
-                let middle = (tile.x + tile.width / 2.0, tile.y + tile.height / 2.0);
-                let to = widgets::place_at(self.home, &sizes, (from, to), middle);
-                Act::Move { to, hold }
+                (self.grid.moved(cells, (tile.x, tile.y)), Change::Moved)
             }
-            Act::Size { from, cell, .. } => Act::Size {
-                to: widgets::size_at(cell, at.0 - from.0, at.1 - from.1),
-                from,
-                cell,
-            },
+            Act::Size { past } => {
+                let corner = (at.0 - past.0, at.1 - past.1);
+                (self.grid.sized(cells, corner), Change::Sized)
+            }
         };
-        if let Some(held) = &mut self.held {
-            held.act = act;
+        if to == cells {
+            return;
+        }
+        // Where there is no room for all of them, they stay as they last could be.
+        let places = make_way(&self.cells(), from, to, change);
+        if let (Some(held), Some(places)) = (&mut self.held, places) {
+            held.places = places;
         }
     }
 
     fn release(&mut self, at: (f64, f64), cx: &mut Context<Self>) {
         self.drag(at);
         let Some(held) = self.held.take() else { return };
-        if let Some(pin) = self.pins.get(held.at).filter(|_| held.drags) {
-            match held.act {
-                Act::Move { to, .. } => move_widget(&pin.file.id, to),
-                Act::Size { to, .. } => size_widget(&pin.file.id, to),
-            }
+        if held.drags {
+            let ids = self.pins.iter().map(|pin| pin.file.id.clone());
+            let places: Vec<(String, Cells)> = ids.zip(held.places).collect();
+            place_widgets(&places);
             cx.emit(Ask::Changed);
         }
         cx.notify();
@@ -606,7 +663,13 @@ impl EventEmitter<Ask> for Widgets {}
 
 impl Screen for Widgets {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (shows, edited, pages) = pinned_widgets();
+        let PinnedWidgets {
+            show,
+            edited,
+            space,
+            pages,
+        } = pinned_widgets();
+        self.grid.space = space;
         if self.edited != edited {
             self.edited = edited;
             if edited {
@@ -619,7 +682,7 @@ impl Screen for Widgets {
                 }
             }
         }
-        if !shows {
+        if !show {
             self.pins.retain(|pin| {
                 pages
                     .iter()
@@ -640,9 +703,12 @@ impl Screen for Widgets {
     fn place(&mut self, _: Bounds<Pixels>, laid: &NrWindowLayout, cx: &mut Context<Self>) {
         let home = &laid.widgets;
         let home = Rect::new(home.x, home.y, home.width, home.height);
-        if !self.visible || self.home != home {
+        let tab = &laid.opened;
+        self.tab = Rect::new(tab.x, tab.y, tab.width, tab.height);
+        self.bar = bar(self.tab);
+        if !self.visible || self.grid.room != home {
             // They are carried along with the window, and are in place when Home opens.
-            self.home = home;
+            self.grid.room = home;
             self.visible = true;
             for pin in &mut self.pins {
                 pin.shown = None;
@@ -675,7 +741,7 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
         (Some(Act::Move { .. }), _) => Some(CursorStyle::ClosedHand),
         (Some(Act::Size { .. }), _) => Some(CursorStyle::ResizeUpLeftDownRight),
         (None, Some(On::Corner(_))) => Some(CursorStyle::ResizeUpLeftDownRight),
-        (None, Some(On::Done | On::Remove(_))) => Some(CursorStyle::PointingHand),
+        (None, Some(On::Done | On::Space(_) | On::Remove(_))) => Some(CursorStyle::PointingHand),
         (None, Some(On::Widget(_))) if widgets.edited || window.modifiers().alt => {
             Some(CursorStyle::OpenHand)
         }
@@ -713,22 +779,43 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
 }
 
 impl Widgets {
-    fn paint(&self, window: &mut Window) {
+    fn paint(&self, window: &mut Window, cx: &mut App) {
         let tiles: Vec<(usize, Rect)> = self
             .pins
             .iter()
             .enumerate()
-            .filter_map(|(at, pin)| Some((at, seen(pin.shown?, window))))
+            .filter_map(|(at, pin)| Some((at, pin.shown?)))
             .collect();
+        self.paint_landing(window);
         for &(at, tile) in &tiles {
             paint_edge(tile, self.carried(at, tile).stance, window);
         }
         if self.edited {
             self.paint_buttons(&tiles, window);
-            paint_done(self.home, window);
+            paint_bar(self.bar, self.grid.space, window, cx);
         }
         if self.edited && sways() || self.moved.is_some() {
             window.request_animation_frame();
+        }
+    }
+
+    /// The outline of where the one being moved would land, which nothing draws over the one in
+    /// the hand: its page is under all that is drawn here.
+    fn paint_landing(&self, window: &mut Window) {
+        let moves = |held: &&Held| held.drags && matches!(held.act, Act::Move { .. });
+        let Some(held) = self.held.as_ref().filter(moves) else {
+            return;
+        };
+        let pin = &self.pins[held.at];
+        let hand = pin.shown.unwrap_or(pin.rest).bounds();
+        let grown = f32::from(hand.size.width.max(hand.size.height)) * (LIFTED as f32 - 1.0) / 2.0;
+        let hand = kit::core::inset(hand, -grown.ceil(), -grown.ceil());
+        let edge = kit::core::inset(pin.rest.bounds(), 1.0, 1.0);
+        for bounds in around(self.tab.bounds(), hand) {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                let line = color(Token::Foreground).alpha(0.45);
+                stroke(window, edge, line, kit::scene::RADIUS - 1.0, 2.0);
+            });
         }
     }
 
@@ -749,13 +836,31 @@ impl Widgets {
     }
 }
 
-/// Where a widget is seen in its tile: on glass it stands a little in, and what is drawn on it
-/// with it.
-fn seen(tile: Rect, window: &Window) -> Rect {
-    let pane = kit::scene::inset(window, tile.bounds());
-    let (origin, size) = (pane.origin, pane.size);
-    let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
-    Rect::new(x, y, width, height)
+/// The parts of `whole` over, under, left and right of `but`.
+fn around(whole: Bounds<Pixels>, but: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
+    let part = |left, top, right, foot| {
+        Bounds::from_corners(point(left, top), point(right, foot)).intersect(&whole)
+    };
+    let (left, right) = (whole.left(), whole.right());
+    [
+        part(left, whole.top(), right, but.top()),
+        part(left, but.bottom(), right, whole.bottom()),
+        part(left, but.top(), but.left(), but.bottom()),
+        part(but.right(), but.top(), right, but.bottom()),
+    ]
+}
+
+/// The bar the widgets are edited with in `tab`: the message box's place, which has no use
+/// while they are.
+fn bar(tab: Rect) -> Rect {
+    let area = board::Frame {
+        x: tab.x,
+        y: tab.y,
+        width: tab.width,
+        height: tab.height,
+    };
+    let laid = northroom_core::sessions::begin::place(area, 1).frame;
+    Rect::new(laid.x, laid.y, laid.width, laid.height)
 }
 
 /// A widget's edge, which glass has of its own.
@@ -798,23 +903,49 @@ fn paint_remove(tile: Rect, stance: Stance, window: &mut Window) {
     rounded(window, around(11.0, 2.0), dash, 1.0);
 }
 
-/// The button that ends it, as on an iPhone: a tick on glass, over the top right of Home.
-fn paint_done(home: Rect, window: &mut Window) {
-    let button = done_button(home);
-    let bounds = button.bounds();
-    let radius = (DONE.1 / 2.0) as f32;
-    if !kit::scene::pane(window, bounds, radius) {
-        rounded(window, bounds, color(Token::Card), radius);
-        let edge = kit::core::inset(bounds, 0.5, 0.5);
+/// The bar: what the space is, less and more of it, and the tick that ends it.
+fn paint_bar(bar: Rect, space: u16, window: &mut Window, cx: &mut App) {
+    let radius = 14.0;
+    if !kit::scene::pane(window, bar.bounds(), radius) {
+        rounded(window, bar.bounds(), color(Token::Card), radius);
+        let edge = kit::core::inset(bar.bounds(), 0.5, 0.5);
         stroke(window, edge, color(Token::Border), radius - 0.5, 1.0);
     }
-    let (x, y) = (
-        button.x + button.width / 2.0,
-        button.y + button.height / 2.0,
-    );
+    let [less, more] = space_buttons(bar);
+    let face = Face::sans(13.0, 500.0);
+    let mut words = |words: &str, token, x: f64, width: f64| {
+        let line = bar.y + (bar.height - 20.0) / 2.0;
+        let (x, line, width) = (x as f32, line as f32, width as f32);
+        let ink = color(token);
+        kit::text::draw_line(window, cx, words, face, ink, x, line, 20.0, width, None);
+    };
+    if bar.width >= SAYS_FROM {
+        let x = bar.x + 2.0 * BAR_IN;
+        let room = less.x - BAR_IN - x;
+        words(widgets_space_words(), Token::MutedForeground, x, room);
+    }
+    let number = space.to_string();
+    let wide = f64::from(kit::text::width(&number, face));
+    let middle = (less.max_x() + more.x) / 2.0;
+    words(&number, Token::Foreground, middle - wide / 2.0, NUMBER);
+    for ((button, to), signs) in [less, more].into_iter().zip(spaces(space)).zip([1, 2]) {
+        // One that would change nothing is faint.
+        let shows = if to == space { 0.35 } else { 1.0 };
+        let ink = color(Token::Foreground);
+        oval(window, button.bounds(), ink.alpha(0.1 * shows));
+        let middle = button.bounds().center();
+        for (wide, tall) in [(11.0, 1.5), (1.5, 11.0)].into_iter().take(signs) {
+            let line = Bounds::centered_at(middle, size(px(wide), px(tall)));
+            rounded(window, line, ink.alpha(shows), 0.75);
+        }
+    }
+    let done = done_button(bar);
+    let round = (DONE.1 / 2.0) as f32;
+    rounded(window, done.bounds(), color(Token::Primary), round);
+    let middle = done.bounds().center();
     let tick = [(-5.0, 0.5), (-1.5, 4.5), (5.5, -5.0)]
-        .map(|(across, down)| point(px((x + across) as f32), px((y + down) as f32)));
-    trace(window, &tick, color(Token::Foreground), 2.0);
+        .map(|(across, down)| middle + point(px(across), px(down)));
+    trace(window, &tick, color(Token::PrimaryForeground), 2.0);
 }
 
 /// Where `at` goes when `tile` stands as `stance` says.
@@ -923,12 +1054,12 @@ impl Render for Widgets {
             .child(
                 canvas(
                     move |_, window, cx| {
-                        let home = placing.read(cx).home.bounds();
+                        let home = placing.read(cx).reach().bounds();
                         window.insert_hitbox(home, HitboxBehavior::Normal)
                     },
                     move |_, home, window, cx| {
                         let widgets = painting.clone();
-                        painting.read(cx).paint(window);
+                        painting.update(cx, |widgets, cx| widgets.paint(window, cx));
                         listen(widgets, home, window, cx);
                     },
                 )

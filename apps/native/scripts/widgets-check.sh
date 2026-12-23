@@ -24,17 +24,18 @@ document.querySelector('header').addEventListener('click', () => { document.body
 </script>
 HTML
 echo "Widget check files in $scratch"
-# Home is 1040 points wide from x 240, and its grid's middle is at y 383. Pin green and red from
-# the second and third rows, with nothing open: pinning opens no tab, and they stand side by side.
+# Home is 1040 points wide from x 240. Pin green and red from the second and third rows, with
+# nothing open: pinning opens no tab, and they have the first two thirds of Home's upper half.
 # Option-drag green over red to exchange them.
-export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:shot:pinned,ev:down:560:400:alt,ev:move:940:400:alt,ev:shot:held,ev:up:940:400,ev:wait,ev:wait,ev:wait,ev:shot:swapped,ev:observe'
+export NR_DO='ev:wait,ev:wait,ev:rclick:80:91,ev:observe,ev:click:146:159,ev:rclick:80:121,ev:click:146:189,ev:wait,ev:wait,ev:shot:pinned,ev:down:420:200:alt,ev:move:760:200:alt,ev:shot:held,ev:up:760:200,ev:wait,ev:wait,ev:wait,ev:shot:swapped,ev:observe'
 # Click the page's own header to turn it blue. Hide the widgets while that page has the keys.
-# Showing them again should preserve the live state. Moving them by hand after a hold is
+# Showing them again should preserve the live state. The rest of moving them by hand is
 # widgets-edit-check.py's.
-NR_DO="$NR_DO,ev:click:940:310,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:shot:shown"
-# Make red large: the other goes under it. Open it from its menu: it has the whole tab, with no
-# widget over it. Close it and the widgets are back as they were. Then remove red's pin.
-NR_DO="$NR_DO,ev:rclick:450:340,ev:observe,ev:shot:menu,ev:click:515:436,ev:wait,ev:wait,ev:wait,ev:shot:large,ev:rclick:620:200,ev:click:685:216,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:620:200,ev:click:685:356,ev:wait,ev:shot:removed,ev:observe"
+NR_DO="$NR_DO,ev:click:760:70,ev:wait,ev:key:b:cmd+alt,ev:wait,menubar,ev:shot:hidden,ev:key:b:cmd+alt,ev:wait,ev:shot:shown"
+# Edit them from red's menu and make it twice as wide: the other is pushed on. Open it from its
+# menu: it has the whole tab, with no widget over it. Close it and the widgets are back as they
+# were. Then remove red's pin.
+NR_DO="$NR_DO,ev:rclick:420:200,ev:observe,ev:shot:menu,ev:click:480:243,ev:wait,ev:down:577:371,ev:move:700:371,ev:move:918:371,ev:wait,ev:up:918:371,ev:key:escape,ev:wait,ev:wait,ev:shot:wide,ev:rclick:420:200,ev:click:480:217,ev:wait,ev:wait,ev:shot:opened,ev:observe,ev:key:w:cmd,ev:wait,ev:wait,ev:shot:back,ev:rclick:420:200,ev:click:480:272,ev:wait,ev:shot:removed,ev:observe"
 "$here/native-run.sh" 45 "$scratch/app.log"
 python3 - "$scratch" <<'PY'
 import json
@@ -47,7 +48,7 @@ log = (folder / "app.log").read_text()
 states = [json.loads(line.split("\t", 1)[1]) for line in log.splitlines() if line.startswith("observe\t")]
 if len(states) != 5 or "Pin as Widget" not in states[0]["menus"][0] or states[1]["opened"]:
     raise SystemExit(f"Pinning failed or disturbed the tab.\n{log}")
-commands = ["Open in New Tab", "-", "Small", "Medium", "Large", "-", "Move Later", "-", "Remove Widget", "Edit Widgets"]
+commands = ["Open in New Tab", "Edit Widgets", "-", "Remove Widget"]
 if states[2]["menus"] != [commands]:
     raise SystemExit(f"Missing widget commands.\n{log}")
 if states[3]["opened"] != "red.html" or states[4]["opened"]:
@@ -55,7 +56,7 @@ if states[3]["opened"] != "red.html" or states[4]["opened"]:
 
 def corner(shot):
     """What shows at the very corner of the first tile, 2 points in, which a round page leaves clear."""
-    return colour(shot, 396, 298, page=False, size=2)
+    return colour(shot, 258, 60, page=False, size=2)
 
 
 def colour(shot, x, y, page=True, size=10):
@@ -73,17 +74,15 @@ def colour(shot, x, y, page=True, size=10):
 
 if "Show Widgets" not in log:
     raise SystemExit(f"The widget did not pass the hide shortcut to the View menu.\n{log}")
-# "-" is Home's own ground. The points are the left and right widget, their headings' line, the
-# large widget's top and the one under it; then the corner a round page leaves clear.
-points = [(560, 420), (960, 420), (560, 308), (960, 308), (760, 160), (760, 600)]
+# "-" is Home's own ground. The points are in the left, middle and right third of Home, then on
+# the first two's headings; then the corner a round page leaves clear.
+points = [(420, 300), (760, 300), (1100, 300), (420, 66), (760, 66)]
 for name, expected in [
-    ("pinned", "GRBR---"), ("swapped", "RGRB---"), ("hidden", "-------"), ("shown", "RBRB---"),
-    ("large", "--" + "--" + "RB-"), ("opened", "RRRRRRR"), ("back", "----RB-"), ("removed", "-------"),
+    ("pinned", "GR-BR-"), ("swapped", "RG-RB-"), ("hidden", "------"), ("shown", "RB-RB-"),
+    ("wide", "RRBRR-"), ("opened", "RRRRRR"), ("back", "RRBRR-"), ("removed", "--B---"),
 ]:
-    seen = "".join(colour(name, x, y, page=False) for x, y in points[:6]) + corner(name)
+    seen = "".join(colour(name, x, y, page=False) for x, y in points) + corner(name)
     if seen != expected:
         raise SystemExit(f"{name}.png showed {seen}, expected {expected}")
-if colour("removed", 760, 380, page=False) != "B":
-    raise SystemExit("The widget left is not in Home's middle")
-print("Pinning, authored headings, round corners, reordering, hiding, sizes, giving way to an open file and removal passed.")
+print("Pinning, authored headings, round corners, changing places, hiding, sizing, giving way to an open file and removal passed.")
 PY

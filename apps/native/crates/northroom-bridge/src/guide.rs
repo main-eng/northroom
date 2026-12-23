@@ -30,16 +30,17 @@ you changed. To show them any other file you made, call open_file; it opens in N
 pub const GUIDE: &str = r#"# Making a Northroom widget
 
 A widget is one HTML file in the person's folder, pinned to Home, the tab with
-nothing open, where widgets stand on a grid as on a phone's home screen. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
+nothing open, where widgets stand on a grid as the person arranged them. It is out of sight while a file or conversation is open, this one too, so say where to find it. Its scripts
 keep running. Give it a plain name, such as Timer.html.
 
 ## Size
-There are three, in points: **small** 170 × 170, **medium** 356 × 170, **large** 356 × 356. Choose
-the smallest that holds it well: one number or button is small, a short row or list is medium, a
-long list, a month or a chart is large. All of them, up to eight, are always in sight, so they
-shrink together, to about two thirds of that, in a small window or beside many others: keep the
-one thing they look for in sight then, and drop what matters less with `@media (max-height:
-140px)`. The person can choose another size, so let the page use what room it has. Corners are
+The person gives it any size, on a grid of 48 cells across and 32 down that fills Home, 6 by 5 at
+the least. A cell is about 20 points in a usual window. See_widget shows it at three sizes, in
+points: **small** 180 × 140, **usual** 340 × 300, **wide** 700 × 300. Choose the place that holds it
+well: one number or button is 8 by 7, a short list 16 by 12, a month or a chart 16 by 16. All of
+them, up to eight, are always in sight, so they grow and shrink with the window: let the page fill
+what room it has, and keep the one thing they look for in sight in little of it, dropping what
+matters less with `@media (max-height: 140px)`. Nothing overlaps: the others make way. Corners are
 rounded: keep 14 points clear around the edge. Nothing scrolls sideways.
 
 ## Look

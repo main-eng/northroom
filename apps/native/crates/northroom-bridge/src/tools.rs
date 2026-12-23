@@ -234,12 +234,19 @@ fn listed() -> Value {
         let path = json!({ "type": "string", "description": about });
         takes(json!({ "path": path }), &["path"])
     };
-    let size = || {
-        json!({
-            "type": "string",
-            "enum": ["small", "medium", "large"],
-            "description": "Medium when not said for a new one.",
-        })
+    let place = || {
+        let cells = |about: &str| json!({ "type": "integer", "minimum": 0, "description": about });
+        let mut place = takes(
+            json!({
+                "x": cells("Cells from the left."),
+                "y": cells("Cells from the top."),
+                "width": cells("Cells across, 6 or more."),
+                "height": cells("Cells down, 5 or more."),
+            }),
+            &["x", "y", "width", "height"],
+        );
+        place["description"] = json!("On Home's grid of 48 cells across and 32 down.");
+        place
     };
     let widget = || file("The widget's HTML file, in the person's folder.");
     json!([
@@ -263,24 +270,24 @@ fn listed() -> Value {
             guide::SEE_WIDGET,
             "See a widget",
             "See a widget's HTML file as Northroom will show it, in the person's theme: pictures \
-             of it small, medium and large, with what is cut off and any script error. Only the \
-             size you pin it at has to be right.",
+             of it small, at a usual size and wide, with what is cut off and any script error. \
+             Only what is near the size you pin it at has to be right.",
             widget(),
         ),
         tool(
             guide::PIN_WIDGET,
             "Pin a widget",
-            "Pin a widget's HTML file to Home, after any pinned already. It shows there \
+            "Pin a widget's HTML file to Home, in a free place or in the one you give. It shows there \
              and not while a file or conversation is open, so tell the person where it is. Do it \
              when the person asked for a widget and see_widget shows that it looks right. Up to \
-             eight fit. Pinned already, it takes the size you give. Answers with what is pinned now.",
+             eight fit. Pinned already, it goes to the place you give. Answers with what is pinned now.",
             takes(
                 json!({
                     "path": {
                         "type": "string",
                         "description": "The widget's HTML file, in the person's folder.",
                     },
-                    "size": size(),
+                    "place": place(),
                 }),
                 &["path"],
             ),
@@ -296,17 +303,23 @@ fn listed() -> Value {
             guide::ARRANGE_WIDGETS,
             "Arrange the widgets",
             "See what is pinned, or change how it is arranged when the person asks for that: the \
-             order, each one's size, or whether they show. What you leave out stays as it is, and with nothing given nothing \
-             changes. Answers with how it is now.",
+             place and size of each, the space between them, or whether they show. What you leave \
+             out stays as it is, and with nothing given nothing changes. Answers with how it is now.",
             takes(
                 json!({
                     "widgets": {
                         "type": "array",
-                        "description": "Every pinned widget, in order: along each row, then down.",
+                        "description": "Those to move or size, each with its place. No two may overlap.",
                         "items": takes(
-                            json!({ "path": { "type": "string" }, "size": size() }),
-                            &["path"],
+                            json!({ "path": { "type": "string" }, "place": place() }),
+                            &["path", "place"],
                         ),
+                    },
+                    "space": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 48,
+                        "description": "Points between two widgets.",
                     },
                     "hidden": { "type": "boolean" },
                 }),

@@ -960,6 +960,11 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
     hand_over(effect)
 }
 
+/// The words beside the buttons that change the space between Home's widgets.
+pub fn widgets_space_words() -> &'static str {
+    crate::strings::text(language(), crate::strings::key::WIDGETS_SPACE)
+}
+
 /// The commands available on this pin.
 pub fn menu_widget(file: &str) -> menus::Menu {
     with_columns(|columns| menus::widgets::menu(columns, file, language()))

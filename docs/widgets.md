@@ -1,7 +1,7 @@
 # Widgets
 
-Keep small pages on Home, the tab with no file or session open. They stand on a grid, as on a
-phone's home screen. A widget can be a timer,
+Keep small pages on Home, the tab with no file or session open. You put them where you
+like, at any size, and they can fill it. A widget can be a timer,
 a list of tasks, a chart or any other local HTML page that works in Northroom.
 
 ## Pin a page
@@ -32,17 +32,21 @@ Hold a widget down for a moment, as on a phone's home screen. You can also choos
 | To do this        | Do this                                                                             |
 | ----------------- | ----------------------------------------------------------------------------------- |
 | Move one          | Drag it. The others make way as you go.                                             |
-| Change its size   | Drag its bottom right corner. It becomes small, medium or large.                    |
+| Change its size   | Drag its bottom right corner, to any shape. The others give it room.                |
+| Space them        | Press **−** or **+** at the bottom, from 0 to 48 points between them.               |
 | Take one off      | Press the **−** at its top left. Its file stays.                                    |
 | Finish            | Press the **✓** at the top right, press Escape, or click beside them.               |
 | Hide or show them | Choose **View → Hide Widgets** or **View → Show Widgets**. On a Mac, press **⌥⌘B**. |
 
-Right-click a widget to open its file in a tab, or to choose its size and place from a menu. Hold
+Right-click a widget to open its file in a tab, to edit the widgets or to take it off. Hold
 Option (Alt on a PC) when you right-click to use the page’s own menu. Hold Option and drag to move
 one straight away.
 
-Widgets fill each row in order, and a small one fills a gap a larger one left. All of them are
-always in sight: in a small window, or beside many others, they get smaller together.
+Home is a fine grid, 48 cells across and 32 down, and a widget takes any of them. That is fine
+enough for any shape, and two side by side still line up. The grid is the same in every window,
+so your layout keeps its shape: in a small window everything gets smaller together, and all of it
+stays in sight. Widgets never overlap. One you drop on another changes places with it, or takes
+some of its room, and empty places stay empty.
 
 ## Make a page work in a small space
 
@@ -50,13 +54,16 @@ Start with a normal HTML file. A widget uses the same local page host, folder ac
 and database changes as its tab. Its network access stays closed. A website in a web
 tab cannot be pinned.
 
-| Size   | Points    | Good for                       |
-| ------ | --------- | ------------------------------ |
-| Small  | 170 × 170 | One number, a clock, a button  |
-| Medium | 356 × 170 | A short row or list; a new pin |
-| Large  | 356 × 356 | A long list, a month, a chart  |
+A widget can have any size, so let the page use what room it has, wide or tall. A new pin takes a
+third of Home by a half, about 325 × 317 points in the first window. Try it at three sizes:
 
-Let the page use what room it has, down to about two thirds of its size. Northroom adds no header
+| Points    | As                             |
+| --------- | ------------------------------ |
+| 180 × 140 | A small one beside many others |
+| 340 × 300 | A new pin                      |
+| 700 × 300 | One across most of Home        |
+
+Northroom adds no header
 or filename. If your widget needs a title, put it in the HTML. Corners are rounded, so keep a
 little room around the edge.
 
