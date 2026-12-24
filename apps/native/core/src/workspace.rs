@@ -1004,7 +1004,7 @@ fn copy_tree(source: &Path, destination: &Path) -> DriveResult<()> {
             fs::create_dir(&to).map_err(copy)?;
             copy_tree(&from, &to)?;
         } else if kind.is_file() {
-            fs::copy(&from, &to).map_err(copy)?;
+            copy_file(&from, &to).map_err(copy)?;
         } else {
             return Err(refusal_naming(
                 key::DRIVE_NOT_A_FILE,
@@ -1015,6 +1015,15 @@ fn copy_tree(source: &Path, destination: &Path) -> DriveResult<()> {
     let permissions = fs::metadata(source).map_err(read)?.permissions();
     fs::set_permissions(destination, permissions)
         .map_err(|cause| io_error("copy", destination, &cause))
+}
+
+/// Copies the file `from` to `to`, its date too, which Linux alone leaves out: what was changed in
+/// a copy on another computer is known to be of this one by it (`remote::reach::drive`).
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    fs::copy(from, to)?;
+    #[cfg(target_os = "linux")]
+    fs::File::open(to)?.set_modified(fs::metadata(from)?.modified()?)?;
+    Ok(())
 }
 
 /// How many "Name N" variants a new file tries before giving up.

@@ -523,7 +523,7 @@ fn ends_no_name(c: char) -> bool {
 
 /// `name` with nothing in it that Windows, the strictest of them, has another use for. Empty when
 /// that leaves nothing.
-fn plain_name(name: &str) -> String {
+pub(crate) fn plain_name(name: &str) -> String {
     let plain: String = name
         .chars()
         .map(|c| match c {

@@ -5,6 +5,7 @@ use crate::remote::protocol::{Arrange, Piece, Wrote};
 use crate::remote::run::{arrange_in, read_piece, write_piece, Taken};
 use crate::remote::service::Ends;
 use crate::workspace::{trash_into, Workspace};
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR};
 
 /// The other computer: a folder, read, written and arranged as the app there does it, and a
 /// link that carries what each side asks and is told, or that is down.
@@ -17,6 +18,16 @@ struct Both {
     state: State,
     asked: Vec<Ask>,
     taken: Taken,
+}
+
+/// `path` as that computer says it: with `/` between its names, also where it is written otherwise.
+fn said(path: &Path) -> String {
+    path.to_str().unwrap().replace(MAIN_SEPARATOR, "/")
+}
+
+/// The path that is `said`, as that computer reads it.
+fn meant(said: &str) -> PathBuf {
+    PathBuf::from(said.replace('/', MAIN_SEPARATOR_STR))
 }
 
 impl Both {
@@ -53,7 +64,7 @@ impl Both {
     }
 
     fn path(&self, name: &str) -> String {
-        self.there.join(name).to_str().unwrap().to_owned()
+        said(&self.there.join(name))
     }
 
     fn view(&mut self, folders: &[&str], files: &[&str]) {
@@ -92,7 +103,7 @@ impl Both {
             Ask::Folders { folders } => self.in_view = folders,
             Ask::Read {
                 file, from, length, ..
-            } => match read_piece(Path::new(&file), from, length) {
+            } => match read_piece(&meant(&file), from, length) {
                 Ok(Piece {
                     size,
                     changed,
@@ -116,10 +127,10 @@ impl Both {
                 let bytes = crate::remote::bytes::read(&data).unwrap();
                 let ends = last.then_some(Ends { was, new });
                 self.arranged += u64::from(last);
-                if !Path::new(&file).starts_with(&self.there) {
+                if !meant(&file).starts_with(&self.there) {
                     return self.state.no_file(&file);
                 }
-                match write_piece(Path::new(&file), 1, from, &bytes, ends) {
+                match write_piece(&meant(&file), 1, from, &bytes, ends) {
                     Ok(Wrote::More) => {}
                     Ok(Wrote::Done(now)) => self.state.written(&file, now),
                     Ok(Wrote::Kept(now)) => self.state.kept(&file, now),
@@ -133,7 +144,7 @@ impl Both {
                 self.arranged += 1;
                 self.state.answered(&token, made);
             }
-            Ask::Find { path } => match std::fs::metadata(&path) {
+            Ask::Find { path } => match std::fs::metadata(meant(&path)) {
                 Ok(details) => self.state.found(&path, Stamp::of_details(&details)),
                 Err(_) => self.state.not_found(path),
             },
@@ -145,13 +156,12 @@ impl Both {
         for folder in self.in_view.clone() {
             let path = match folder.is_empty() {
                 true => self.there.clone(),
-                false => PathBuf::from(&folder),
+                false => meant(&folder),
             };
             match listed(&path) {
                 Some(holds) => {
                     let data = packed(&serde_json::to_vec(&holds).unwrap());
-                    let at = path.to_str().unwrap();
-                    self.state.listing(folder, at, &data);
+                    self.state.listing(folder, &said(&path), &data);
                 }
                 None => self.state.no_listing(&folder),
             }
@@ -209,11 +219,19 @@ fn a_file_stands_in_until_it_is_wanted_and_is_then_the_same_file_whole() {
     assert_eq!(both.names("site"), Vec::<String>::new(), "not in view");
     let here = both.here("Notes.md");
     let before = std::fs::metadata(&here).unwrap();
-    assert_eq!(before.len(), 8);
-    assert!(std::fs::read(&here).is_err(), "it says nothing false");
+    assert!(is_stand_in(&before));
+    // One on Windows has no size, and is emptied and marked, not closed to its owner.
+    #[cfg(unix)]
+    {
+        assert_eq!(before.len(), 8);
+        assert!(std::fs::read(&here).is_err(), "it says nothing false");
+    }
 
     assert_eq!(both.take("Notes.md"), "# Hello\n");
     let after = std::fs::metadata(&here).unwrap();
+    assert!(!is_stand_in(&after));
+    // On Windows the copy takes its place.
+    #[cfg(unix)]
     assert_eq!(
         crate::drive::file_stat::identity(&here, &before),
         crate::drive::file_stat::identity(&here, &after)
@@ -423,6 +441,8 @@ fn a_long_file_that_changes_is_copied_again_only_while_it_is_open() {
     assert_eq!(both.take("log.txt").len(), 3_000_008);
 }
 
+// A path outside the drive on Windows holds a `:`, which no name kept there may.
+#[cfg(unix)]
 #[test]
 fn a_file_from_outside_the_drive_is_kept_apart_and_looked_at_again_on_each_link() {
     let mut both = Both::new(&[]);
@@ -764,7 +784,7 @@ fn two_names_there_that_are_one_here_are_one_file_and_change_nothing() {
     }
     both.take("a.md");
     let (first, second) = (both.path("A.md"), both.path("a.md"));
-    let stamp = Stamp::of(Path::new(&second)).unwrap();
+    let stamp = Stamp::of(&meant(&second)).unwrap();
     let one = |name: &str, size| Listed {
         name: name.to_owned(),
         folder: false,
@@ -773,7 +793,7 @@ fn two_names_there_that_are_one_here_are_one_file_and_change_nothing() {
     // As another system lists them, which can hold both.
     let holds = [one("A.md", 7), one("a.md", stamp.size)];
     let data = packed(&serde_json::to_vec(&holds).unwrap());
-    let at = both.there.to_str().unwrap().to_owned();
+    let at = said(&both.there);
     both.state.listing(String::new(), &at, &data);
     both.state.look_again();
     assert_eq!(
@@ -973,4 +993,232 @@ fn what_was_made_with_no_link_gets_there_from_a_folder_no_longer_in_view() {
     restart(&mut both);
     both.connect();
     assert_eq!(words_there(&both, "sub/new.md"), "made on the train");
+}
+
+/// Duplicates what is at `from` here, as the app does.
+fn duplicates(both: &mut Both, from: &str, to: &str) {
+    let (from, to) = (both.here(from), both.here(to));
+    place_stand_in(&from, &to).unwrap();
+    both.state.copied_here(&from, &to);
+}
+
+#[test]
+fn a_file_moved_into_a_folder_made_here_stays_until_that_computer_moved_it() {
+    let mut both = Both::new(&[("x.md", "x"), ("gone.md", "words")]);
+    both.take("x.md");
+    both.take("gone.md");
+    both.state.link_went();
+    std::fs::create_dir(both.here("New")).unwrap();
+    both.moves("x.md", "New/x.md");
+    both.moves("gone.md", "New/gone.md");
+    // Its move will be refused: the copy here is all there is.
+    std::fs::remove_file(both.there.join("gone.md")).unwrap();
+    both.state.link_came();
+    let asks = std::mem::take(&mut both.state.asks);
+    let (made, rest): (Vec<_>, Vec<_>) = asks.into_iter().partition(|ask| {
+        let change = match ask {
+            Ask::Arrange { change, .. } => change,
+            _ => return false,
+        };
+        matches!(change, Arrange::MakeFolder { .. })
+    });
+    for ask in made {
+        both.do_there(ask);
+    }
+    assert_eq!(both.names("New"), ["gone.md", "x.md"]);
+    for ask in rest {
+        both.do_there(ask);
+    }
+    both.settle();
+    assert_eq!(both.names("New"), ["gone.md", "x.md"]);
+    assert_eq!(words(&both, "New/gone.md"), "words");
+    both.view(&["New"], &[]);
+    assert_eq!(words_there(&both, "New/x.md"), "x");
+    assert_eq!(words_there(&both, "New/gone.md"), "words");
+}
+
+#[test]
+fn a_copy_of_a_folder_has_what_was_not_sent_of_it_yet() {
+    let mut both = Both::new(&[("F/a.md", "old"), ("F/b.md", "b"), ("F/deep/c.md", "c")]);
+    both.view(&["F"], &[]);
+    both.take("F/a.md");
+    both.state.link_went();
+    later();
+    std::fs::write(both.here("F/a.md"), "new words").unwrap();
+    std::fs::write(both.here("F/new.md"), "made").unwrap();
+    std::fs::create_dir(both.here("F/Mine")).unwrap();
+    std::fs::write(both.here("F/Mine/d.md"), "d").unwrap();
+    both.state.look_again();
+    duplicates(&mut both, "F", "F 2");
+    restart(&mut both);
+    both.connect();
+    for folder in ["F", "F 2"] {
+        let read = |name: &str| words_there(&both, &format!("{folder}/{name}"));
+        assert_eq!(read("a.md"), "new words", "{folder}");
+        assert_eq!(read("new.md"), "made", "{folder}");
+        assert_eq!(read("b.md"), "b", "{folder}");
+        assert_eq!(read("deep/c.md"), "c", "{folder}");
+        let holds = names_in(&both.there.join(folder));
+        assert_eq!(holds, names(&["Mine", "a.md", "b.md", "deep", "new.md"]));
+    }
+    assert_eq!(words_there(&both, "F 2/Mine/d.md"), "d");
+}
+
+#[test]
+fn a_copy_of_a_folder_writes_over_nothing_that_has_its_name_there() {
+    let mut both = Both::new(&[("F/a.md", "old")]);
+    both.view(&["F"], &[]);
+    both.take("F/a.md");
+    both.state.link_went();
+    later();
+    std::fs::write(both.here("F/a.md"), "new words").unwrap();
+    duplicates(&mut both, "F", "F 2");
+    std::fs::create_dir(both.there.join("F 2")).unwrap();
+    std::fs::write(both.there.join("F 2/a.md"), "theirs").unwrap();
+    both.connect();
+    assert_eq!(words_there(&both, "F 2/a.md"), "theirs");
+    assert_eq!(words_there(&both, "F 2/a (Laptop).md"), "new words");
+}
+
+#[test]
+fn a_database_opened_there_while_the_link_was_down_is_not_written() {
+    let mut both = Both::new(&[("shop.db", "rows")]);
+    both.take("shop.db");
+    both.state.link_went();
+    later();
+    std::fs::write(both.here("shop.db"), "changed").unwrap();
+    std::fs::write(both.there.join("shop.db-wal"), "log").unwrap();
+    both.connect();
+    assert_eq!(words_there(&both, "shop.db"), "rows");
+    assert_eq!(words(&both, "shop.db"), "changed");
+    assert_eq!(both.state.names_not_sent(), ["shop.db"]);
+}
+
+#[test]
+fn a_file_that_is_a_folder_there_now_is_one_here() {
+    let mut both = Both::new(&[("away", "never opened"), ("copied", "opened")]);
+    both.take("copied");
+    for name in ["away", "copied"] {
+        std::fs::remove_file(both.there.join(name)).unwrap();
+        std::fs::create_dir(both.there.join(name)).unwrap();
+    }
+    both.settle();
+    assert_eq!(both.names(""), ["away/", "copied/"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_gone_there_that_cannot_be_removed_here_is_not_sent_back() {
+    let mut both = Both::new(&[("sub/a.md", "a"), ("sub/b.md", "b"), ("sub/in/c.md", "c")]);
+    both.view(&["sub", "sub/in"], &[]);
+    both.take("sub/a.md");
+    both.take("sub/in/c.md");
+    allow(&both.here("sub/in"), 0o500).unwrap();
+    allow(&both.here("sub"), 0o500).unwrap();
+    std::fs::remove_file(both.there.join("sub/a.md")).unwrap();
+    std::fs::remove_dir_all(both.there.join("sub/in")).unwrap();
+    both.settle();
+    both.settle();
+    allow(&both.here("sub"), 0o700).unwrap();
+    allow(&both.here("sub/in"), 0o700).unwrap();
+    assert_eq!(names_in(&both.there.join("sub")), names(&["b.md"]));
+    both.settle();
+    assert_eq!(both.names("sub"), ["[b.md]"]);
+}
+
+#[test]
+fn what_a_list_too_long_leaves_out_is_not_taken_for_gone() {
+    let mut both = Both::new(&[("a.md", "one")]);
+    both.take("a.md");
+    std::fs::write(both.here("new.md"), "new").unwrap();
+    // As long as one may be, of names that have no place here.
+    let one = Listed {
+        name: "a/b".to_owned(),
+        folder: false,
+        stamp: Stamp::default(),
+    };
+    let data = packed(&serde_json::to_vec(&vec![one; LISTED_MOST]).unwrap());
+    let at = said(&both.there);
+    both.state.listing(String::new(), &at, &data);
+    both.state.look_again();
+    assert_eq!(both.names(""), ["a.md", "new.md"]);
+    both.answer();
+    assert_eq!(words_there(&both, "new.md"), "new");
+    later();
+    std::fs::write(both.here("a.md"), "mine").unwrap();
+    both.state.all_listed(both.arranged);
+    both.answer();
+    assert_eq!(words_there(&both, "a.md"), "mine");
+}
+
+#[test]
+fn a_file_too_large_to_be_copied_is_not_asked_for_again() {
+    let mut both = Both::new(&[("Film.mov", "film")]);
+    let path = both.path("Film.mov");
+    both.state.want(&path);
+    both.state.asks.clear();
+    let now = Stamp {
+        size: TAKEN_MOST_BYTES + 1,
+        changed: 1,
+    };
+    let data = crate::remote::bytes::written(b"film");
+    both.state.bytes(&path, 0, now, &data);
+    both.state.want(&path);
+    assert!(both.state.could_not_read(&path) && both.state.asks.is_empty());
+}
+
+#[test]
+fn a_stand_in_put_in_the_place_of_a_file_is_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("log.txt");
+    std::fs::write(&path, "copied").unwrap();
+    let stamp = Stamp {
+        size: 9,
+        changed: 1_000,
+    };
+    stand_in(&path, stamp).unwrap();
+    assert!(is_stand_in(&std::fs::metadata(&path).unwrap()));
+}
+
+#[test]
+fn a_name_windows_cannot_have_is_no_place_there() {
+    let not_held = ["notes 10:30.md", "a:b.md", "What now?.md", "aux.md", "end."];
+    for name in not_held {
+        assert!(!is_held_by_windows(name), "{name}");
+        assert_eq!(plain(name), cfg!(not(windows)), "{name}");
+    }
+    for name in ["notes.md", ".gitignore", "Über uns (2).txt"] {
+        assert!(is_held_by_windows(name) && plain(name), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_is_kept_of_a_computer_is_the_person_s_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let folder = tempfile::tempdir().unwrap();
+    let keeps_in = folder.path().join("elsewhere/desk");
+    // Also one made before by anything else.
+    std::fs::create_dir_all(&keeps_in).unwrap();
+    allow(&keeps_in, 0o755).unwrap();
+    State::open(keeps_in.clone(), "Laptop".to_owned());
+    assert_eq!(mode(&keeps_in), 0o700);
+    let (part, to) = (keeps_in.join("coming/1"), keeps_in.join("drive/.env"));
+    add(&part, 0, b"KEY=1").unwrap();
+    assert_eq!(mode(&part), 0o600);
+    fill(&part, &to, Stamp::default()).unwrap();
+    assert_eq!(mode(&to), 0o600);
+}
+
+/// Windows keeps nobody from writing to a stand-in, and leaves it its mark.
+#[cfg(windows)]
+#[test]
+fn what_a_program_writes_over_a_stand_in_is_not_lost() {
+    let mut both = Both::new(&[("a.md", "theirs")]);
+    std::fs::write(both.here("a.md"), "mine, longer").unwrap();
+    assert!(!is_stand_in(&std::fs::metadata(both.here("a.md")).unwrap()));
+    both.settle();
+    assert_eq!(words_there(&both, "a.md"), "theirs");
+    assert_eq!(words_there(&both, "a (Laptop).md"), "mine, longer");
 }
