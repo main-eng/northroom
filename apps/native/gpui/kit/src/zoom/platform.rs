@@ -175,29 +175,37 @@ mod tests {
             .collect()
     }
 
-    /// Where the GPUI this is built with has its source. Cargo is asked of this system alone:
-    /// what only another needs may not be on this computer, and `--offline` then says nothing.
+    /// Where Cargo keeps the source of the GPUI this is built with: a checkout of the commit
+    /// `Cargo.lock` names, by the start of its hash. Cargo itself is not asked, since it answers
+    /// only with every package of the workspace on the computer.
     fn gpui() -> std::path::PathBuf {
-        let system = match std::env::consts::OS {
-            "macos" => "apple-darwin",
-            "windows" => "pc-windows-msvc",
-            _ => "unknown-linux-gnu",
+        let locked = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("Cargo.lock");
+        let locked = std::fs::read_to_string(locked).expect("Cargo.lock");
+        let package = locked
+            .split("[[package]]")
+            .find(|package| package.lines().any(|line| line == "name = \"gpui\""))
+            .expect("GPUI is locked");
+        let source = package.lines().find(|line| line.starts_with("source = "));
+        let commit = source.and_then(|source| source.trim_end_matches('"').rsplit('#').next());
+        let commit = commit.expect("GPUI comes from a commit");
+        let home = std::env::var_os("CARGO_HOME").map(std::path::PathBuf::from);
+        let home = home.or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+        let checkouts = home.expect("Cargo's folder").join("git/checkouts");
+        let folders = |folder: &Path| -> Vec<std::path::PathBuf> {
+            let inside = std::fs::read_dir(folder).into_iter().flatten().flatten();
+            inside.map(|entry| entry.path()).collect()
         };
-        let system = format!("{}-{system}", std::env::consts::ARCH);
-        let told = std::process::Command::new(env!("CARGO"))
-            .args(["metadata", "--offline", "--locked", "--format-version", "1"])
-            .args(["--filter-platform", &system])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .expect("cargo runs");
-        let told: serde_json::Value = serde_json::from_slice(&told.stdout).expect("its answer");
-        let packages = told["packages"].as_array().expect("the packages");
-        let gpui = packages
+        let is_it = |folder: &std::path::PathBuf| {
+            let name = folder.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.len() > 6 && commit.starts_with(name))
+        };
+        folders(&checkouts)
             .iter()
-            .find(|package| package["name"] == "gpui")
-            .expect("GPUI is one of them");
-        let manifest = gpui["manifest_path"].as_str().expect("where it is");
-        Path::new(manifest).with_file_name("src/platform.rs")
+            .flat_map(|repository| folders(repository))
+            .filter(is_it)
+            .map(|checkout| checkout.join("crates/gpui/src/platform.rs"))
+            .find(|source| source.is_file())
+            .unwrap_or_else(|| panic!("no checkout of {commit} in {}", checkouts.display()))
     }
 
     /// One that GPUI gives a body and this leaves out would do nothing in the app.
