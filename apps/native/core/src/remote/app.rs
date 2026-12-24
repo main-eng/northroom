@@ -3,15 +3,56 @@
 //! Device asks, so a computer nobody paired listens to no network. With it, the app's links out
 //! to the computers this one paired with (`reach`).
 
+use crate::columns::DriveLook;
+use crate::commands::files::Walk;
+use crate::remote::alike::{Kept, Wearer};
 use crate::remote::devices::{parse_key_hex, Devices, Key, FILE};
-use crate::remote::reach::{Events, Reach, Seen};
+use crate::remote::reach::{Awaited, Events, FarSession, Reach, Seen, Standing};
 use crate::remote::run::Link;
+use crate::sessions::starts::Starts;
+use crate::settings::appearance::Settings;
+use crate::terminal::launch::Elsewhere;
 use crate::terminal::{Palette, Terminal, ViewSize};
 use crate::Relock;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 static LINK: Mutex<Option<Link>> = Mutex::new(None);
 static REACH: Mutex<Option<Arc<Reach>>> = Mutex::new(None);
+
+/// How the app looks, for the computers it is linked with either way.
+pub struct Look;
+
+impl Wearer for Look {
+    fn since(&self) -> u64 {
+        crate::ffi::with_appearance(|settings| settings.since)
+    }
+
+    fn settings(&self) -> Settings {
+        crate::ffi::with_appearance(|settings| settings.clone())
+    }
+
+    fn follow(&self, changed: u64, appearance: Kept) {
+        crate::ffi::follow_appearance(changed, appearance);
+    }
+}
+
+/// The person changed how the app looks, here or on another computer: the ones this one is linked
+/// to hear of it. The ones linked to this one are told as they are of any change there
+/// (`Service::changes`). Told on a thread of its own: a theme of the person's is read whole for it,
+/// and they may be pressing through several.
+pub fn look_changed() {
+    let Some(reach) = reach_if_open() else {
+        return;
+    };
+    let told = std::thread::Builder::new()
+        .name("look".to_owned())
+        .spawn(move || reach.look_changed());
+    if let Err(failed) = told {
+        eprintln!("computers\tno computer was told of the look: {failed}");
+    }
+}
 
 /// The links to the computers this one paired with, opened when first needed.
 fn reach() -> Arc<Reach> {
@@ -19,8 +60,16 @@ fn reach() -> Arc<Reach> {
     Arc::clone(reach.get_or_insert_with(|| {
         let events = Events {
             changed: Box::new(crate::notify_changed),
-            started: Box::new(crate::ffi::show_far_session),
-            fetched: Box::new(crate::ffi::open_fetched),
+            started: Box::new(|key, token, session| {
+                crate::places::started(key, session);
+                crate::sessions::begin::started(token, key, session);
+            }),
+            ended: Box::new(crate::places::ended),
+            opened: Box::new(crate::places::opened_there),
+            let_go: Box::new(|left| {
+                crate::ffi::to_trash(left);
+            }),
+            look: Box::new(Look),
         };
         let folder = crate::paths::get().support;
         Arc::new(Reach::open(
@@ -41,6 +90,11 @@ pub fn computers() -> Vec<Seen> {
     reach_if_open().map_or_else(Vec::new, |reach| reach.computers())
 }
 
+/// What `far`'s computer says of it.
+pub fn session(far: &Elsewhere) -> Option<FarSession> {
+    reach_if_open()?.session(&far.computer, &far.session)
+}
+
 /// Pairs with the computer that showed the pairing `link`. False when the text is not one.
 pub fn pair_with(link: &str) -> bool {
     reach().pair(link)
@@ -51,67 +105,164 @@ pub fn add_machine(typed: &str) -> bool {
     reach().add_machine(typed)
 }
 
-/// Ends `session` on the computer with `key`.
-pub fn end_far(key: &str, session: &str) {
+/// Ends `far` on its computer.
+pub fn end(far: &Elsewhere) {
     if let Some(reach) = reach_if_open() {
-        reach.end(key, session);
+        reach.end(&far.computer, &far.session);
     }
 }
 
-/// Asks the computer with `key` to start a session, in `folder` of its drive or at the top,
-/// which then opens here.
-pub fn start_far(key: &str, folder: Option<&str>) {
+/// The person has `far` before them: that computer need not say that it waits for them.
+pub fn see(far: &Elsewhere) {
     if let Some(reach) = reach_if_open() {
-        reach.start(key, folder);
+        reach.see(&far.computer, &far.session);
     }
 }
 
-/// Opens `folder` of the computer with `key` in the sidebar's rows, or closes it.
-pub fn toggle_far_folder(key: &str, folder: &str) {
-    if let Some(reach) = reach_if_open() {
-        reach.toggle_folder(key, folder);
-    }
+/// Asks the computer with `key` to start a session in the folder that is `here`, running
+/// `command` first when it is given one. It opens here once that computer says which it is.
+/// Returns what the asking goes by, or `None` when that computer can't be asked now.
+pub fn start(key: &str, here: &Path, command: Option<&str>) -> Option<String> {
+    reach_if_open()?.start(key, here, command)
 }
 
-/// Copies `file` of the computer with `key` into the drive, in a folder named after that
-/// computer at the drive's top, and opens the copy once it is here. The copy replaces the one
-/// made before: it is that computer's file as it is now, and changes made to it here stay
+/// A terminal here that shows `far`.
+pub fn show(far: &Elsewhere, view: ViewSize, palette: Palette) -> Option<Terminal> {
+    reach_if_open()?.show(&far.computer, &far.session, view, palette)
+}
+
+/// The folder here that is the drive of the computer with `key`, and what it is called.
+pub fn drive(key: &str) -> Option<(PathBuf, String)> {
+    reach_if_open()?.drive(key)
+}
+
+/// The window has these folders and files of the computer with `key` in view, by their paths
 /// here.
-pub fn fetch_far(key: &str, file: &str) {
-    let Some(reach) = reach_if_open() else {
-        return;
+pub fn view(key: &str, folders: Vec<PathBuf>, files: Vec<PathBuf>) {
+    if let Some(reach) = reach_if_open() {
+        reach.view(key, folders, files);
+    }
+}
+
+/// How the drive of the computer with `key` looks, its files by their paths here, once that
+/// computer said and unless another look is on its way to it.
+pub fn look(key: &str) -> Option<DriveLook> {
+    reach_if_open()?.look(key)
+}
+
+/// The drive of the computer with `key` was made to look so here: it is to look so there.
+pub fn set_look(key: &str, look: &DriveLook) {
+    if let Some(reach) = reach_if_open() {
+        reach.set_look(key, look);
+    }
+}
+
+/// What was at `from` in another computer's drive here was moved to `to`: it is moved there.
+pub fn move_there(from: &Path, to: &Path) {
+    if let Some(reach) = reach_if_open() {
+        reach.moved(from, to);
+    }
+}
+
+/// What is at `from` in another computer's drive is copied to `to` by that computer. Something
+/// stands for it there until it is.
+pub fn copy_there(from: &Path, to: &Path) -> std::io::Result<()> {
+    let reach = reach_if_open().ok_or_else(|| std::io::Error::other("no computer is paired"))?;
+    reach.copy(from, to)
+}
+
+/// These files of another computer's drive are put in one archive by that computer.
+pub fn compress_there(files: Vec<PathBuf>) {
+    if let Some(reach) = reach_if_open() {
+        reach.compress(files);
+    }
+}
+
+/// What a new session of the computer with `key` can start with, as it last said.
+pub fn starts(key: &str) -> Option<Starts> {
+    reach_if_open()?.starts(key)
+}
+
+/// The next conversation of `agent` on the computer with `key` starts with `option` at `value`.
+pub fn starts_with(key: &str, agent: &str, option: &str, value: &str) {
+    if let Some(reach) = reach_if_open() {
+        reach.start_with(key, agent, option, value);
+    }
+}
+
+/// Walks the drive of the computer with `key` there, for what is searched in it (`Reach::search`).
+pub fn search(key: &str, hidden: bool) -> Option<Walk> {
+    reach_if_open()?.search(key, hidden)
+}
+
+/// Makes what a search found at `path` in another computer's drive known here (`Reach::place`).
+pub fn place(path: &Path) {
+    if let Some(reach) = reach_if_open() {
+        reach.place(path);
+    }
+}
+
+/// Whether what is at `path` is another computer's, here or not.
+pub fn is_elsewhere(path: &Path) -> bool {
+    reach_if_open().is_some_and(|reach| reach.is_elsewhere(path))
+}
+
+/// Whether what is in the folder at `path`, another computer's, is not known (`Reach::unlisted`).
+pub fn unlisted(path: &Path) -> Option<Standing> {
+    reach_if_open()?.unlisted(path)
+}
+
+/// Whether the file at `path` is another computer's and is not here yet. It is not asked for.
+pub fn stands_in(path: &Path) -> bool {
+    reach_if_open().is_some_and(|reach| reach.stands_in(path))
+}
+
+/// Puts what is at `path` in another computer's drive in that computer's trash. Returns where
+/// what was here of it waits, to be put back from.
+pub fn trash_there(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    let reach = reach_if_open().ok_or_else(|| std::io::Error::other("no computer is paired"))?;
+    reach.trash(path)
+}
+
+/// Copies the file at `path` here from the computer whose it is, if it is one's and not here
+/// yet: `notify_changed` tells when it is.
+pub fn want(path: &Path) {
+    if let Some(reach) = reach_if_open() {
+        reach.want(path);
+    }
+}
+
+/// How the file at `path` stands while it is another computer's and is not here yet: it is asked
+/// for, and `notify_changed` tells when it is. Quick enough for the window's thread.
+pub fn awaited(path: &Path) -> Option<Awaited> {
+    reach_if_open()?.awaited(path)
+}
+
+/// Whether the file at `path` is another computer's and is not here yet, for its picture on a
+/// row. It is asked for unless it is long: a row's picture is not worth a film's copy.
+pub fn row_picture_awaited(path: &Path) -> bool {
+    /// About what a phone's photo takes.
+    const COPIED_FOR_A_ROW_MOST_BYTES: u64 = 4 * 1024 * 1024;
+    let Some(reach) = reach_if_open().filter(|reach| reach.stands_in(path)) else {
+        return false;
     };
-    let named = reach
-        .computers()
-        .into_iter()
-        .find(|seen| seen.key == key)
-        .map(|seen| copies_folder(&seen.name));
-    let root = crate::ffi::with_columns(|columns| columns.workspace().root().to_owned());
-    if let Some((name, root)) = named.zip(root) {
-        reach.fetch(key, file, &root.join(name));
+    let length = std::fs::metadata(path).map_or(0, |details| details.len());
+    if length <= COPIED_FOR_A_ROW_MOST_BYTES {
+        reach.want(path);
     }
+    true
 }
 
-/// The name of the folder a computer's copies go in: its name, as one folder's name.
-fn copies_folder(computer: &str) -> String {
-    let name: String = computer
-        .chars()
-        .map(|character| match character {
-            '/' | '\\' | ':' | '\0' => '-',
-            other => other,
-        })
-        .collect();
-    let name = name.trim_matches(|character: char| character == '.' || character.is_whitespace());
-    if name.is_empty() {
-        "Computer".to_owned()
-    } else {
-        name.to_owned()
-    }
+/// As `want`, and waits until it is here, or can't be. True for a file of this computer's own.
+/// Not for the window's thread.
+pub fn whole(path: &Path) -> bool {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    reach_if_open().is_none_or(|reach| reach.whole(path, PATIENCE))
 }
 
-/// A terminal here that shows `session` of the paired computer with `key`.
-pub fn show_far(key: &str, session: &str, view: ViewSize, palette: Palette) -> Option<Terminal> {
-    reach_if_open()?.show(key, session, view, palette)
+/// Where the file at `there` on the computer with `key` is here.
+pub fn here(key: &str, there: &str) -> Option<PathBuf> {
+    reach_if_open()?.here(key, there)
 }
 
 /// Opens the link unless it is open. Its error is in words for a notice.
@@ -135,29 +286,59 @@ fn has_devices() -> bool {
     !Devices::open(&file, || [0; 32]).list().is_empty()
 }
 
-/// Everything paired with this computer, each its key and name: the phones and computers that
-/// connect to it, then the computers it connects to. The link for the first runs whenever one
-/// is paired.
-pub fn devices() -> Vec<(Key, String)> {
+/// Something paired with this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paired {
+    pub key: Key,
+    pub name: String,
+    pub connected: bool,
+    /// It is a computer this one connects to, whose drive is shown here.
+    pub shown: bool,
+    /// When it was last connected to this computer, in seconds since 1970, if that is known.
+    pub seen: Option<u64>,
+}
+
+/// Everything paired with this computer: the phones and computers that connect to it, then the
+/// computers it connects to. The link for the first runs whenever one is paired.
+pub fn devices() -> Vec<Paired> {
     let connecting = LINK
         .relock()
         .as_ref()
-        .map_or_else(Vec::new, Link::devices)
-        .into_iter();
-    let connected_to = computers()
-        .into_iter()
-        .map(|computer| (computer.key, computer.name));
-    connecting
-        .chain(connected_to)
-        .filter_map(|(key, name)| Some((parse_key_hex(&key)?, name)))
-        .collect()
+        .map_or_else(Vec::new, Link::devices_seen);
+    let connecting = connecting.into_iter().filter_map(|(device, connected)| {
+        Some(Paired {
+            key: parse_key_hex(&device.key)?,
+            name: device.name,
+            connected,
+            shown: false,
+            seen: device.seen,
+        })
+    });
+    let connected_to = computers().into_iter().filter_map(|computer| {
+        Some(Paired {
+            key: parse_key_hex(&computer.key)?,
+            name: computer.name,
+            connected: computer.standing == Standing::Connected,
+            shown: true,
+            seen: None,
+        })
+    });
+    connecting.chain(connected_to).collect()
+}
+
+/// Whether anything connects to this computer by its key.
+pub fn is_connected_to() -> bool {
+    let link = LINK.relock();
+    link.as_ref().is_some_and(|link| !link.devices().is_empty())
 }
 
 /// Forgets what is paired under `key`, a device of this computer or a computer it connects
 /// to, and ends its links. Its error is in words.
 pub fn forget(key: &Key) -> Result<(), String> {
     if let Some(reach) = reach_if_open() {
-        reach.forget(&crate::remote::devices::key_hex(key));
+        let key = crate::remote::devices::key_hex(key);
+        crate::places::forget(&key);
+        reach.forget(&key);
     }
     let link = LINK.relock();
     let Some(link) = link.as_ref() else {

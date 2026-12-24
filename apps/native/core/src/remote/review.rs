@@ -364,8 +364,7 @@ pub(super) fn submit(session: &str, bridge: &str, order: &Order) -> bool {
     if !terminal.bridged() || terminal.logged().as_deref() != Some(bridge) {
         return false;
     }
-    terminal.order(order);
-    true
+    terminal.order(order)
 }
 
 #[cfg(test)]

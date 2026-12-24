@@ -107,11 +107,23 @@ pub enum ImageShows {
     Missing(String),
 }
 
+/// Whether the file a page names at `path` is another computer's and on its way here: it is
+/// asked for, and the page is drawn again once it came.
+fn is_coming(path: &Path) -> bool {
+    use crate::remote::reach::Awaited;
+    let awaited = crate::remote::app::awaited(path);
+    matches!(awaited, Some(Awaited::ComingFrom(_) | Awaited::Beyond(_)))
+}
+
 /// What `image` shows in the page at `page_path`.
 pub fn image_shows(workspace: &mut Workspace, page_path: &Path, image: &Image) -> ImageShows {
-    let found = image_file_name(&image.src)
-        .zip(page_path.parent())
-        .and_then(|(name, folder)| workspace.media_named(folder, &name));
+    let named = image_file_name(&image.src).zip(page_path.parent());
+    if let Some((name, folder)) = &named {
+        if is_coming(&folder.join(name)) {
+            return ImageShows::Words(image.alt.clone());
+        }
+    }
+    let found = named.and_then(|(name, folder)| workspace.media_named(folder, &name));
     match found {
         Some((id, EntryKind::Image)) => {
             let size = workspace
@@ -473,6 +485,9 @@ pub fn drive_media(
 ) -> Option<(String, EntryKind)> {
     let (parts, name) = relative_address(address)?;
     let folder = walk_folders(page_path.parent()?.to_path_buf(), &parts)?;
+    if is_coming(&folder.join(&name)) {
+        return None;
+    }
     // Compare canonical paths, so neither `..` nor a symlink can lead out.
     let real_root = std::fs::canonicalize(workspace.root()).ok()?;
     let inside =

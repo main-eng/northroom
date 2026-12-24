@@ -10,7 +10,6 @@
 //! What is said here is for the agent to read, and it is not the interface's: it is English.
 
 use crate::columns::{Arrangement, Columns, Opening, WidgetAction};
-use crate::ffi::with_columns;
 use crate::terminal::Terminal;
 use crate::window::widgets::{Background, Cells, ACROSS, DOWN, LEAST, PAGES};
 use crate::Relock;
@@ -285,9 +284,11 @@ fn does(by: &Asker, tool: &str) {
     reply(by, request, done);
 }
 
-/// Runs `action` on the drive the window shows, or says that it shows none.
+/// Runs `action` on this computer's drive, which its agents work in, whichever computer's the
+/// window shows; or says that none is open.
 fn in_drive<T>(action: impl FnOnce(&mut Columns) -> Result<T, String>) -> Result<T, String> {
-    with_columns(action).unwrap_or_else(|| Err("No folder is open in Northroom.".to_owned()))
+    crate::places::with_own(action)
+        .unwrap_or_else(|| Err("No folder is open in Northroom.".to_owned()))
 }
 
 /// What `tool` asks at `now`. `None` for one that does not read as a request, or is old.
@@ -322,7 +323,10 @@ fn open(columns: &mut Columns, path: &Path) -> Result<Value, String> {
         .open_from_outside(&path, Opening::Behind)
         .map_err(outside)?;
     match columns.shows(&path) {
-        true => Ok(json!({})),
+        true => {
+            crate::places::note_opened(&path);
+            Ok(json!({}))
+        }
         false => Err(NOT_SHOWN.to_owned()),
     }
 }

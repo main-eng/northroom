@@ -57,14 +57,14 @@ pub fn address_in(word: &str) -> Option<Range<usize>> {
     (!host.is_empty()).then_some(start..end)
 }
 
-/// What a link its program wrote around its text opens: a file that exists (`exists`), named
-/// by a `file://` address, or a web or mail address. `None` for any other scheme, and for a
+/// What a link its program wrote around its text opens: a file that exists, named by a `file://`
+/// address and found here by `find`, or a web or mail address. `None` for any other scheme, and for a
 /// file that is not there.
-pub fn of_hyperlink(uri: &str, exists: impl Fn(&Path) -> bool) -> Option<Target> {
+pub fn of_hyperlink(uri: &str, find: impl Fn(&Path) -> Option<PathBuf>) -> Option<Target> {
     if let Some(rest) = strip_scheme(uri, "file://") {
         // `file://host/path`: the host is this computer's name, or nothing.
         let path = path_of(&decoded(&rest[rest.find('/')?..]));
-        return exists(&path).then_some(Target::File(path));
+        return find(&path).map(Target::File);
     }
     crate::page::inline::is_safe_link(uri).then(|| Target::Address(uri.to_owned()))
 }
@@ -139,7 +139,10 @@ mod tests {
 
     #[test]
     fn a_written_link_opens_a_file_that_is_there_or_an_address_on_the_web() {
-        let there = |path: &Path| path == Path::new("/tmp/a b/notes.md");
+        let there = |path: &Path| {
+            let known = path == Path::new("/tmp/a b/notes.md");
+            known.then(|| path.to_owned())
+        };
         assert_eq!(
             of_hyperlink("file://my-mac.local/tmp/a%20b/notes.md", there),
             Some(Target::File(PathBuf::from("/tmp/a b/notes.md")))

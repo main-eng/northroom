@@ -45,7 +45,7 @@ fn kind(path: &Path, folder: bool) -> String {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub(crate) struct Icons {
+pub struct Icons {
     items: BTreeMap<PathBuf, String>,
     defaults: BTreeMap<String, String>,
     #[serde(flatten)]
@@ -136,6 +136,11 @@ impl Icons {
             Change::Item(icon) => assign(&mut next.items, path.to_owned(), icon),
             Change::Default(icon) => assign(&mut next.defaults, kind(path, folder), icon),
         })
+    }
+
+    /// Replaces this drive's choices with `next`.
+    pub fn replace(&mut self, settings: &Path, root: &Path, next: Self) -> Result<(), String> {
+        self.edit(settings, root, |now| *now = next)
     }
 
     /// Move the folder's choices too. A rename and its undo both pass through here.

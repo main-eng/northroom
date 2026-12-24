@@ -480,13 +480,18 @@ impl Gap {
 
 /// The commands that check a folder's work: what runs its tests, and its benchmark. A look
 /// finds one of them at least.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Checks {
     pub tests: Option<String>,
     pub bench: Option<String>,
 }
 
 impl Checks {
+    /// These, unless there are none.
+    pub fn any(self) -> Option<Self> {
+        (self.tests.is_some() || self.bench.is_some()).then_some(self)
+    }
+
     /// These, with what `other` has where these have nothing.
     fn or(self, other: Checks) -> Checks {
         Checks {
@@ -644,8 +649,7 @@ pub fn find(folder: &Path, ceiling: &Path) -> Option<Checks> {
         tests: guided.other,
         bench: None,
     };
-    let checks = own.or(marked(&root, &names, &mut reads)).or(others);
-    (checks.tests.is_some() || checks.bench.is_some()).then_some(checks)
+    own.or(marked(&root, &names, &mut reads)).or(others).any()
 }
 
 /// What looks at a project's files for its checks.

@@ -1,15 +1,19 @@
 //! The dialling end: what a phone does, and what one computer does to reach another. A client
 //! holds one link to one host.
 
+use crate::lanes::Lane;
+use crate::line::Line;
 use crate::{dialled, endpoint, error, runtime, wire, Address, Error, Relays, Secret, PROTOCOL};
-use iroh::endpoint::{RecvStream, SendStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::Endpoint;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 /// How long dialling a host may take before it counts as out of reach.
 const DIAL_MOST: Duration = Duration::from_secs(15);
+/// How often one that is dialling is asked whether it does so in vain (`Client::connect_unless`).
+const ASKED_EVERY: Duration = Duration::from_millis(100);
 
 /// What a wait for the host's next message ended with.
 #[derive(Debug, PartialEq, Eq)]
@@ -23,41 +27,68 @@ pub enum Heard {
 
 /// Sends messages over a client's link from any thread, for as long as the link is open.
 #[derive(Clone)]
-pub struct Sending(UnboundedSender<Vec<u8>>);
+pub struct Sending(Arc<Line>);
 
 impl Sending {
-    /// Sends `bytes` as one message. Nothing happens once the link has closed.
-    pub fn send(&self, bytes: Vec<u8>) {
-        let _ = self.0.send(bytes);
+    /// Sends `bytes` as one message, in `lane` when the link has it (`Client::open_lanes`).
+    /// Nothing happens once the link has closed.
+    pub fn send(&self, lane: Lane, bytes: Vec<u8>) {
+        self.0.put(lane, bytes);
     }
 }
 
 /// An open link to a host. Dropping it closes the link.
 pub struct Client {
-    pub(crate) outgoing: Option<UnboundedSender<Vec<u8>>>,
+    pub(crate) line: Arc<Line>,
     pub(crate) incoming: Receiver<Vec<u8>>,
     pub(crate) thread: Option<std::thread::JoinHandle<()>>,
     /// What the program a link runs through wrote to its error output (`Client::through`).
-    pub(crate) said: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    pub(crate) said: Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl Client {
     /// Dials the host at `address` as the device with `secret`.
     pub fn connect(secret: Secret, relays: Relays, address: Address) -> Result<Self, Error> {
-        let (outgoing, queued) = unbounded_channel();
+        Self::connect_unless(secret, relays, address, || false)
+    }
+
+    /// As `connect`, but gives up as soon as the try is `in_vain`, which it asks now and then.
+    pub fn connect_unless(
+        secret: Secret,
+        relays: Relays,
+        address: Address,
+        in_vain: impl Fn() -> bool,
+    ) -> Result<Self, Error> {
+        let line = Arc::<Line>::default();
+        let sent = Arc::clone(&line);
         let (received, incoming) = std::sync::mpsc::channel();
         let (started, start) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("northroom-link-client".to_owned())
-            .spawn(move || run(secret, relays, address, queued, received, started))
+            .spawn(move || run(&secret, &relays, &address, &sent, received, &started))
             .map_err(error)?;
-        start.recv().map_err(error)??;
+        loop {
+            match start.recv_timeout(ASKED_EVERY) {
+                Ok(opened) => break opened?,
+                Err(RecvTimeoutError::Timeout) if !in_vain() => {}
+                Err(_) => {
+                    line.end();
+                    return Err(Error("the host was not reached".to_owned()));
+                }
+            }
+        }
         Ok(Self {
-            outgoing: Some(outgoing),
+            line,
             incoming,
             thread: Some(thread),
             said: Default::default(),
         })
+    }
+
+    /// Gives conversations' logs and files' contents lanes of their own. Only for a host that
+    /// said it takes them: an older one ends the link.
+    pub fn open_lanes(&self) {
+        self.line.open_lanes();
     }
 
     /// What the program this link runs through has written to its error output, the last of
@@ -68,11 +99,9 @@ impl Client {
         String::from_utf8_lossy(&said).trim().to_owned()
     }
 
-    /// Sends `bytes` as one message.
-    pub fn send(&self, bytes: Vec<u8>) {
-        if let Some(outgoing) = &self.outgoing {
-            let _ = outgoing.send(bytes);
-        }
+    /// Sends `bytes` as one message, in `lane` when the link has it.
+    pub fn send(&self, lane: Lane, bytes: Vec<u8>) {
+        self.line.put(lane, bytes);
     }
 
     /// The host's next message, waiting up to `most`. `None` when none came in time or the
@@ -91,14 +120,14 @@ impl Client {
     }
 
     /// A way to send over this link from other threads.
-    pub fn sending(&self) -> Option<Sending> {
-        self.outgoing.clone().map(Sending)
+    pub fn sending(&self) -> Sending {
+        Sending(Arc::clone(&self.line))
     }
 }
 
 impl Drop for Client {
     fn drop(&mut self) {
-        self.outgoing = None;
+        self.line.end();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -106,12 +135,12 @@ impl Drop for Client {
 }
 
 fn run(
-    secret: Secret,
-    relays: Relays,
-    address: Address,
-    queued: UnboundedReceiver<Vec<u8>>,
+    secret: &Secret,
+    relays: &Relays,
+    address: &Address,
+    line: &Arc<Line>,
     received: Sender<Vec<u8>>,
-    started: Sender<Result<(), Error>>,
+    started: &Sender<Result<(), Error>>,
 ) {
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -121,10 +150,14 @@ fn run(
         }
     };
     runtime.block_on(async {
-        match open(&secret, &relays, &address).await {
-            Ok((endpoint, send, receive)) => {
+        let opened = tokio::select! {
+            opened = open(secret, relays, address) => opened,
+            () = line.ended() => return,
+        };
+        match opened {
+            Ok((endpoint, connection, streams)) => {
                 let _ = started.send(Ok(()));
-                carry(send, receive, queued, received).await;
+                carry(&connection, streams, line, received).await;
                 endpoint.close().await;
             }
             Err(failed) => {
@@ -134,47 +167,58 @@ fn run(
     });
 }
 
+type Streams = (SendStream, RecvStream);
+
 async fn open(
     secret: &Secret,
     relays: &Relays,
     address: &Address,
-) -> Result<(Endpoint, SendStream, RecvStream), Error> {
+) -> Result<(Endpoint, Connection, Streams), Error> {
     let endpoint = endpoint(secret, relays, false).await?;
     let dial = async {
         let connection = endpoint
             .connect(dialled(address)?, PROTOCOL)
             .await
             .map_err(error)?;
-        connection.open_bi().await.map_err(error)
+        let streams = connection.open_bi().await.map_err(error)?;
+        Ok::<_, Error>((connection, streams))
     };
-    let (send, receive) = tokio::time::timeout(DIAL_MOST, dial)
+    let (connection, streams) = tokio::time::timeout(DIAL_MOST, dial)
         .await
         .map_err(|_| Error("the host did not answer".to_owned()))??;
-    Ok((endpoint, send, receive))
+    Ok((endpoint, connection, streams))
 }
 
-/// Sends what is queued and reports what arrives until either side ends the link.
+/// Sends what `line` has and reports what arrives until either side ends the link.
 async fn carry(
-    mut send: SendStream,
-    mut receive: RecvStream,
-    mut queued: UnboundedReceiver<Vec<u8>>,
+    connection: &Connection,
+    (mut send, mut receive): Streams,
+    line: &Arc<Line>,
     received: Sender<Vec<u8>>,
 ) {
-    loop {
-        tokio::select! {
-            bytes = queued.recv() => {
-                let Some(bytes) = bytes else { break };
-                if !wire::write(&mut send, &bytes).await {
-                    break;
-                }
-            }
-            bytes = wire::read(&mut receive) => {
-                let Some(bytes) = bytes else { break };
-                if received.send(bytes).is_err() {
-                    break;
-                }
-            }
-        }
+    let told = move |bytes| received.send(bytes).is_ok();
+    tokio::select! {
+        () = wire::hear(&mut receive, None, line, told.clone()) => {}
+        () = wire::say(&mut send, line) => {}
+        () = open_lanes(connection, line, told) => {}
+        () = line.over() => {}
     }
-    let _ = send.finish();
+    line.end();
+}
+
+/// Opens a stream for each lane once this end is to have them. Ends only with the link.
+async fn open_lanes(
+    connection: &Connection,
+    line: &Arc<Line>,
+    told: impl Fn(Vec<u8>) -> bool + Clone + Send + 'static,
+) {
+    line.lanes_open().await;
+    for lane in 0..Lane::PACED.len() {
+        let Ok(streams) = connection.open_bi().await else {
+            return;
+        };
+        let carried = wire::carry_lane(lane, streams, None, Arc::clone(line), told.clone());
+        tokio::spawn(carried);
+    }
+    connection.closed().await;
 }

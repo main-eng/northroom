@@ -186,32 +186,39 @@ pub fn settle(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) -> bool
     let mut changed = false;
     for slot in [Slot::Interface, Slot::Code] {
         while named::wanted(slot) != typeface::in_place(slot) || replaced(slot) {
-            let loaded = match named::wanted(slot) {
-                None => None,
-                Some(Source::Installed(family)) if !installed::at_hand(&family) => break,
-                Some(source) => match loaded(slot, &source, &mut register) {
-                    Some(faces) => Some((source, faces)),
-                    None => {
-                        eprintln!("the face {source:?} could not be drawn");
-                        named::refused(source);
-                        continue;
-                    }
-                },
-            };
-            let faces = loaded.as_ref().map(|(_, loaded)| loaded.clone());
-            IN_USE.relock()[slot as usize] = faces;
-            typeface::put(
-                slot,
-                loaded.map(|(source, loaded)| Put {
-                    source,
-                    faces: loaded.faces.clone(),
-                    stem: loaded.stem,
-                }),
-            );
-            changed = true;
+            let wanted = named::wanted(slot);
+            if matches!(&wanted, Some(Source::Installed(family)) if !installed::at_hand(family)) {
+                break;
+            }
+            let faces = wanted
+                .as_ref()
+                .and_then(|source| loaded(slot, source, &mut register));
+            match (wanted, faces) {
+                (Some(source), None) => {
+                    eprintln!("the face {source:?} could not be drawn");
+                    named::refused(source);
+                }
+                (wanted, faces) => {
+                    put(slot, wanted.zip(faces));
+                    changed = true;
+                }
+            }
         }
     }
     changed
+}
+
+/// Puts `loaded` in place for `slot`, or the app's own face with none.
+fn put(slot: Slot, loaded: Option<(Source, Arc<Loaded>)>) {
+    IN_USE.relock()[slot as usize] = loaded.as_ref().map(|(_, loaded)| loaded.clone());
+    typeface::put(
+        slot,
+        loaded.map(|(source, loaded)| Put {
+            source,
+            faces: loaded.faces.clone(),
+            stem: loaded.stem,
+        }),
+    );
 }
 
 /// Whether the family in `slot` was taken off the computer, or its files replaced, since it was

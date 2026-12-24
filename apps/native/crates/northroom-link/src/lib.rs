@@ -5,7 +5,8 @@
 //! This crate is the one place that knows the networking library, as `terminal::engine` is for
 //! the emulator: it carries bytes and decides nothing. Who may connect and what a message means
 //! are the core's rules (`northroom_core::remote`). A link is one connection carrying messages
-//! both ways, each sent as its length (four bytes, big-endian) and then its bytes.
+//! both ways, each sent as its length (four bytes, big-endian) and then its bytes. Between two
+//! computers it also has lanes, so a large message holds up nothing else (`lanes`).
 //!
 //! A link may also run over a connection the person made themselves, such as SSH: the dialling
 //! end talks through a program it starts (`Client::through`), and the accepting end listens at
@@ -14,14 +15,19 @@
 
 mod client;
 mod host;
+mod lanes;
+mod line;
 #[cfg(unix)]
 pub mod local;
+mod network;
 pub mod notice;
 mod pipe;
 mod wire;
 
 pub use client::{Client, Heard, Sending};
 pub use host::{Event, Host};
+pub use lanes::Lane;
+pub use network::Networks;
 
 use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
@@ -114,6 +120,14 @@ async fn endpoint(secret: &Secret, relays: &Relays, accepts: bool) -> Result<End
         .relay_mode(relay_mode(relays)?);
     if accepts {
         builder = builder.alpns(vec![PROTOCOL.to_vec()]);
+    }
+    #[cfg(test)]
+    if tests::far::apart() {
+        let only = if accepts { "[::1]:0" } else { "127.0.0.1:0" };
+        builder = builder
+            .clear_ip_transports()
+            .bind_addr(only)
+            .map_err(error)?;
     }
     builder.bind().await.map_err(error)
 }

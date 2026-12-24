@@ -7,7 +7,7 @@
 //! Labels come from the message catalogs (`strings`) in the interface language (English,
 //! ADR-0001).
 
-pub mod far;
+pub mod computers;
 pub mod ffi;
 mod icons;
 pub mod keys;
@@ -347,8 +347,11 @@ pub struct BarState<'a> {
     pub web: Option<bool>,
     /// Open Location… can run: web tabs are shown here and a drive is open.
     pub locates: bool,
-    /// The paired phones, each its key and the name it gave, for the item that forgets one.
-    pub phones: &'a [(crate::remote::devices::Key, String)],
+    /// What is paired with this computer, for the item that forgets one.
+    pub phones: &'a [crate::remote::app::Paired],
+    /// Whether this computer stays reachable while the app is closed; `None` with nothing paired
+    /// that would reach it, or no way to.
+    pub stays: Option<bool>,
     /// What the tree has selected, which the File menu's items act on.
     pub files: BarFiles<'a>,
     /// The desktop the File menu's labels are for (`Desktop::this`).
@@ -384,6 +387,8 @@ pub enum BarCommand {
     ConnectMachine,
     /// Forget the paired phone with this key, once confirmed.
     ForgetPhone(crate::remote::devices::Key),
+    /// Stay reachable while the app is closed, or no longer.
+    ToggleStay,
     ToggleSidebar,
     ToggleWidgets,
     /// Starts moving and sizing the widgets by hand, or ends it.
@@ -539,6 +544,11 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                 Entry::item("connect-machine", say(key::MENU_CONNECT_MACHINE)),
             ]
             .into_iter()
+            .chain(
+                state
+                    .stays
+                    .map(|stays| Entry::item(STAY, say(key::MENU_STAY_REACHABLE)).ticked(stays)),
+            )
             .chain(forget_phone_entry(
                 state.phones,
                 say(key::MENU_FORGET_PHONE),
@@ -655,6 +665,7 @@ pub fn menu_bar(state: BarState) -> Vec<Menu> {
                     .keys(ZOOM_IN_PLAIN_KEYS)
                     .hidden(),
             ])
+            .chain(computers::keys())
             .collect(),
         ),
         window,
@@ -773,23 +784,40 @@ pub fn tray(
 /// The tooltip on the menu bar's Northroom icon.
 pub const TRAY_TOOLTIP: &str = "Northroom";
 
-/// The item that forgets a paired phone: a menu of the phones by name. No item when none is
-/// paired.
-fn forget_phone_entry(
-    phones: &[(crate::remote::devices::Key, String)],
-    title: &str,
-) -> Option<Entry> {
+/// The id of the item that keeps this computer reachable while the app is closed.
+const STAY: &str = "stay-reachable";
+
+/// The item that forgets a paired phone or computer: a menu of them by name, each with when it was
+/// last connected, so one the person does not know stands out. No item when none is paired.
+fn forget_phone_entry(phones: &[crate::remote::app::Paired], title: &str) -> Option<Entry> {
     if phones.is_empty() {
         return None;
     }
     let entries = phones
         .iter()
-        .map(|(key, name)| {
-            let id = format!("{FORGET_PHONE_ID}{}", crate::remote::devices::key_hex(key));
-            Entry::item(id, name.as_str())
+        .map(|phone| {
+            let key = crate::remote::devices::key_hex(&phone.key);
+            let title = match last_connected(phone) {
+                Some(when) => format!("{} ({when})", phone.name),
+                None => phone.name.clone(),
+            };
+            Entry::item(format!("{FORGET_PHONE_ID}{key}"), title)
         })
         .collect();
     Some(Entry::submenu(title, Menu::new(title, entries)))
+}
+
+/// When `phone` was last connected, in words; `None` when that is not known.
+fn last_connected(phone: &crate::remote::app::Paired) -> Option<String> {
+    if phone.connected {
+        let language = crate::ffi::interface_language();
+        return Some(strings::text(language, key::DEVICE_CONNECTED).to_owned());
+    }
+    let seen = std::time::UNIX_EPOCH + std::time::Duration::from_secs(phone.seen?);
+    let since = seen.elapsed().unwrap_or_default().as_secs();
+    Some(crate::sessions::conversation::commands::minutes_ago(
+        since / 60,
+    ))
 }
 
 /// The action for a menu bar or tray item id.
@@ -806,6 +834,7 @@ pub fn bar_command(id: &str) -> Option<BarCommand> {
         "change-drive" => BarCommand::ChooseDrive,
         "connect-phone" => BarCommand::ConnectPhone,
         "connect-machine" => BarCommand::ConnectMachine,
+        STAY => BarCommand::ToggleStay,
         "sidebar" => BarCommand::ToggleSidebar,
         "widgets" => BarCommand::ToggleWidgets,
         "edit-widgets" => BarCommand::EditWidgets,
@@ -1166,11 +1195,17 @@ pub fn pair_prompt(code: Vec<Vec<bool>>, language: &str) -> Prompt {
     }
 }
 
-/// The confirmation before forgetting the paired phone called `name`.
-pub fn forget_phone_prompt(name: &str, language: &str) -> Prompt {
+/// The confirmation before forgetting the paired phone called `name`, or the computer whose drive
+/// is `shown` here.
+pub fn forget_phone_prompt(name: &str, shown: bool, language: &str) -> Prompt {
+    let message = if shown {
+        key::DIALOG_FORGET_COMPUTER_MESSAGE
+    } else {
+        key::DIALOG_FORGET_PHONE_MESSAGE
+    };
     Prompt {
         title: strings::text(language, key::DIALOG_FORGET_PHONE_TITLE).replace("{name}", name),
-        message: Some(strings::text(language, key::DIALOG_FORGET_PHONE_MESSAGE).to_owned()),
+        message: Some(strings::text(language, message).to_owned()),
         value: None,
         buttons: Some(Buttons {
             action: strings::text(language, key::DIALOG_FORGET_PHONE_ACTION),
@@ -1344,10 +1379,11 @@ pub const ADD_AGENT_ENTRY: &str = "add-agent";
 /// The new-session menu, of the sessions list's first row: what a session can start with
 /// (`sessions::start::choices`), each by its command as typed, the one a plain press starts ticked
 /// (`default`), then the plain terminal and Add Agent after a line. Each agent's row has an X
-/// that takes it off the menu.
+/// that takes it off the menu. A list that is not to be changed (`changes`) has neither.
 pub fn start_menu(
     choices: &[crate::sessions::start::Choice],
     default: Option<usize>,
+    changes: bool,
     language: &str,
 ) -> Menu {
     use crate::sessions::start::Source;
@@ -1358,16 +1394,18 @@ pub fn start_menu(
         }
         let row = Entry::item(format!("{START_ENTRY}{at}"), choice.name.clone())
             .ticked(default == Some(at));
-        entries.push(if choice.source == Source::Terminal {
+        entries.push(if choice.source == Source::Terminal || !changes {
             row
         } else {
             row.ending(format!("{REMOVE_START_ENTRY}{at}"))
         });
     }
-    entries.push(Entry::item(
-        ADD_AGENT_ENTRY,
-        strings::text(language, key::MENU_ADD_AGENT),
-    ));
+    if changes {
+        entries.push(Entry::item(
+            ADD_AGENT_ENTRY,
+            strings::text(language, key::MENU_ADD_AGENT),
+        ));
+    }
     Menu::new("", entries).wide(200.0)
 }
 
@@ -1799,6 +1837,7 @@ mod tests {
         web: None,
         locates: true,
         phones: &[],
+        stays: None,
         files: NO_FILES,
         desktop: Desktop::Mac,
         language: "en",
@@ -1942,7 +1981,13 @@ mod tests {
         };
         assert!(!has_forget(&northroom(STATE)));
 
-        let phones = [([7u8; 32], "Kitchen iPhone".to_owned())];
+        let phones = [crate::remote::app::Paired {
+            key: [7; 32],
+            name: "Kitchen iPhone".to_owned(),
+            connected: false,
+            shown: false,
+            seen: None,
+        }];
         let menu = northroom(BarState {
             phones: &phones,
             ..STATE
@@ -2247,6 +2292,15 @@ mod tests {
                 "Next Session That Needs You u 9",
                 "Find… f 1",
                 "Zoom In = 1",
+                "Computer 1 1 1",
+                "Computer 2 2 1",
+                "Computer 3 3 1",
+                "Computer 4 4 1",
+                "Computer 5 5 1",
+                "Computer 6 6 1",
+                "Computer 7 7 1",
+                "Computer 8 8 1",
+                "Computer 9 9 1",
                 "Minimize m 1",
             ]
         );
@@ -2783,7 +2837,14 @@ mod tests {
             hidden: Vec::new(),
         };
         let listed = choices(&[Agent::Claude], &own, "Terminal");
-        let menu = start_menu(&listed, Some(1), "en");
+        // Another computer's list is not changed from here.
+        let theirs = start_menu(&listed, Some(1), false, "en");
+        assert_eq!(
+            titles(&theirs),
+            ["claude", "aider --model local", "-", "Terminal"]
+        );
+        assert_eq!(theirs.find("start:1").expect("a row").ends, "");
+        let menu = start_menu(&listed, Some(1), true, "en");
         assert_eq!(
             titles(&menu),
             [
@@ -2985,6 +3046,7 @@ mod tests {
         let english = |key: Key| strings::text("en", key);
         let bar = menu_bar(BarState {
             phones: &[],
+            stays: None,
             language: "en",
             ..STATE
         });

@@ -268,6 +268,25 @@ impl Settings {
         self.place_controls(cx);
     }
 
+    /// Leaves the page where it was left, once it shows the themes and `had_themes` not, or the
+    /// other way round: the settings at their top, the themes as far down as they were `scrolled`.
+    fn scroll_back(&mut self, had_themes: bool, scrolled: f64, cx: &mut Context<Self>) {
+        let has_themes = self.tiles().is_some();
+        if had_themes == has_themes {
+            return;
+        }
+        if had_themes {
+            self.themes_scrolled = scrolled;
+        }
+        let to = if has_themes {
+            self.themes_scrolled
+        } else {
+            0.0
+        };
+        self.scroller.scroll_to_long(to);
+        self.place_controls(cx);
+    }
+
     /// Gives the keys to the themes' search field, when the page shows the themes.
     fn focus_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(keys) = self.keys(cx) {
@@ -690,21 +709,7 @@ impl Screen for Settings {
             });
         }
         self.lay_out(cx);
-        // The themes and the settings behind Customize each open where they were left: the
-        // settings at their top, the themes as far down as the person had scrolled.
-        let has_themes = self.tiles().is_some();
-        if had_themes != has_themes {
-            if had_themes {
-                self.themes_scrolled = scrolled;
-            }
-            let to = if has_themes {
-                self.themes_scrolled
-            } else {
-                0.0
-            };
-            self.scroller.scroll_to_long(to);
-            self.place_controls(cx);
-        }
+        self.scroll_back(had_themes, scrolled, cx);
         // Settings just opened: what is typed finds a theme, without a press on the field.
         if first {
             self.focus_themes(window, cx);

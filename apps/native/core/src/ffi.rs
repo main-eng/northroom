@@ -5,10 +5,11 @@
 //! documents otherwise.
 
 use crate::columns::{Arrivals, Columns, Opening};
+use crate::places;
 use crate::preview::Preview;
 use crate::sessions::open::Session;
 use crate::settings::appearance::hands::{Hands, Rest};
-use crate::terminal::launch::{build_launch, choose_shell, runs_first, HOST_SHELL};
+use crate::terminal::launch::{build_launch, choose_shell, runs_first, Elsewhere, HOST_SHELL};
 use crate::terminal::{Palette, Terminal};
 use crate::theme::{derive, oklch_to_srgb8, Appearance, Mode, Token};
 use crate::workspace::{EntryKind, Workspace};
@@ -553,6 +554,9 @@ fn terminal_palette() -> Palette {
 fn show_session(session: &Session, view: crate::terminal::ViewSize) -> u64 {
     let id = session.id.as_str();
     let app = app();
+    if let Some(far) = &session.far {
+        crate::remote::app::see(far);
+    }
     // Already running: show it as it was left.
     let running = {
         let sessions = app.sessions.relock();
@@ -581,41 +585,7 @@ fn fit_unfitted(view: crate::terminal::ViewSize) {
 /// (`launch::Elsewhere`). `None` for a session of this computer's own, and for a computer the
 /// person has not paired with.
 fn far_session(session: &Session, view: crate::terminal::ViewSize) -> Option<Terminal> {
-    let far = session.far.as_ref()?;
-    crate::remote::app::show_far(&far.computer, &far.session, view, terminal_palette())
-}
-
-/// Opens `session` of the paired computer with key `computer` in a tab: the session here that
-/// shows it, opened when there is none, named after the session and the computer.
-pub(crate) fn show_far_session(computer: &str, session: &str) {
-    let seen = crate::remote::app::computers()
-        .into_iter()
-        .find(|seen| seen.key == computer);
-    let Some(seen) = seen else {
-        return;
-    };
-    let language = interface_language();
-    let name = seen
-        .sessions
-        .iter()
-        .find(|listed| listed.id == session)
-        .map_or_else(
-            || crate::strings::text(language, crate::strings::key::TERMINAL_SHELL_LABEL).to_owned(),
-            |listed| listed.name.clone(),
-        );
-    let title = crate::strings::text(language, crate::strings::key::TERMINAL_ON_COMPUTER)
-        .replace("{name}", &name)
-        .replace("{computer}", &seen.name);
-    let far = crate::terminal::launch::Elsewhere {
-        computer: computer.to_owned(),
-        session: session.to_owned(),
-    };
-    let shown = with_columns(|columns| columns.show_far_terminal(&far, &title));
-    if let Some(Err(error)) = shown {
-        eprintln!("computers\ta session's terminal was not opened: {error}");
-    }
-    // The drive's lists and tabs changed, perhaps off the shell's thread.
-    crate::notify_changed();
+    crate::remote::app::show(session.far.as_ref()?, view, terminal_palette())
 }
 
 /// The size a session starts at when no view shows it. The phone that asked for it fits it
@@ -632,17 +602,21 @@ const UNSHOWN_VIEW: crate::terminal::ViewSize = crate::terminal::ViewSize {
 };
 
 /// Opens a session in `folder`, or at the top of the drive, and starts it with no view here
-/// showing it, for a paired device. Returns its id, or `None` when no drive is open or the
-/// folder is not in it.
-pub(crate) fn start_unshown_session(folder: Option<&str>) -> Option<String> {
-    start_unshown_for(folder, None)
-}
-
+/// showing it, for a paired device: the person's shell, or `program` first. `folder` is by its
+/// id, or by its path; one that is not there is the top. Returns its id, or `None` when no drive
+/// is open.
 pub(crate) fn start_unshown_for(folder: Option<&str>, program: Option<&str>) -> Option<String> {
-    let location = crate::workspace::Location {
-        folder_id: folder.map(str::to_owned),
-    };
-    let opened = with_columns(|columns| {
+    let opened = places::with_own(|columns| {
+        let by_path = folder.filter(|folder| Path::new(folder).is_absolute());
+        let location = match by_path {
+            Some(path) => {
+                let there = columns.workspace().location_at(Path::new(path));
+                there.unwrap_or(crate::workspace::Location::ROOT)
+            }
+            None => crate::workspace::Location {
+                folder_id: folder.map(str::to_owned),
+            },
+        };
         let id = columns.start_unshown_terminal(&location, interface_language())?;
         Ok::<_, crate::workspace::DriveError>(columns.session(&id).cloned())
     })?;
@@ -674,18 +648,17 @@ fn start_unshown(session: &Session) {
     app().sessions.relock().insert(session.id.clone(), started);
 }
 
-/// Starts every session that was open at the last quit and runs on this computer, so each
-/// agent opens its conversation again (`transcript::take_resume`) without the person going to
-/// it first. A session of another computer starts when it is shown, once that computer is
-/// reached. Then what the bridge kept that no session reads, and the agents' programs nothing
+/// Starts every session that was open at the last quit, so each agent opens its conversation
+/// again (`transcript::take_resume`) without the person going to it first. Then what the bridge kept that no session reads, and the agents' programs nothing
 /// runs, are taken out (`sessions::bridge::tidy`).
 pub(crate) fn start_kept_sessions() {
     // Read before the sessions start, as each takes the command it resumes with.
-    let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
+    let metadata =
+        places::with_own(|columns| columns.workspace().metadata_directory().to_path_buf());
     let paths = crate::paths::get();
     let mut named = crate::sessions::bridge::resumed(&paths.support, metadata.as_deref());
-    let kept = with_columns(|columns| columns.sessions().to_vec()).unwrap_or_default();
-    for session in kept.iter().filter(|session| session.far.is_none()) {
+    let kept = places::with_own(|columns| columns.sessions().to_vec()).unwrap_or_default();
+    for session in &kept {
         start_unshown(session);
     }
     if !kept.is_empty() {
@@ -710,7 +683,8 @@ fn start_session(session: &Session, view: crate::terminal::ViewSize) -> Terminal
     let environment: Vec<(String, String)> = std::env::vars().collect();
     let palette = terminal_palette();
     // Read before the sessions' lock, which the columns' lock never waits under.
-    let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
+    let metadata =
+        places::with_own(|columns| columns.workspace().metadata_directory().to_path_buf());
     // The session has its folder; the person decides what runs (ADR-0005).
     let shell = choose_shell(std::env::var("SHELL").ok().as_deref());
     let directory = session.folder.clone();
@@ -936,6 +910,14 @@ pub(crate) fn running_sessions() -> Vec<RunningSession> {
 /// The session running in the terminal file `id`, if any. It takes one look under the lock and
 /// copies nothing when none runs, because rows call it every frame.
 pub(crate) fn running_session(id: &str) -> Option<RunningSession> {
+    if let Some(far) = Elsewhere::of(id) {
+        return crate::remote::app::session(&far).map(|far| RunningSession {
+            id: id.to_owned(),
+            activity: far.doing_what().number(),
+            agent: far.agent(),
+            jobs: Vec::new(),
+        });
+    }
     app()
         .sessions
         .relock()
@@ -1103,15 +1085,28 @@ pub extern "C" fn nr_opened_path() -> NrText {
     )
 }
 
-/// Keeps the watched folders in step with the folders the tree lists and the live HTML pages.
+/// Keeps the watched folders in step with the folders the tree lists and the live HTML pages. In
+/// another computer's drive they, and the open files, are what that computer keeps in step here.
 pub(crate) fn watch_open_columns() {
-    let Some(mut folders) = with_columns(Columns::directories) else {
+    let looked = with_columns(|columns| {
+        let key = columns.computer().map(str::to_owned);
+        (columns.directories(), key, columns.open_files())
+    });
+    let Some((mut folders, key, files)) = looked else {
         return;
     };
     for folder in crate::page::watch::folders() {
         if !folders.contains(&folder) {
             folders.push(folder);
         }
+    }
+    if let Some(key) = key {
+        // A page shows pictures beside it, whether the tree lists its folder or not.
+        let beside = files
+            .iter()
+            .filter_map(|file| Some(file.parent()?.to_owned()));
+        let looked = folders.iter().cloned().chain(beside).collect();
+        crate::remote::app::view(&key, looked, files);
     }
     if let Some(watch) = app().watcher.relock().as_mut() {
         watch.watch(&folders);
@@ -1231,6 +1226,19 @@ fn run_trash(system: Option<NrTrash>) -> Option<crate::workspace::Trash> {
     system.map(system_trash)
 }
 
+/// Puts what is at `path`, which is in no drive, in the trash this run deletes into. Whether it is
+/// there now.
+pub(crate) fn to_trash(path: &Path) -> bool {
+    let trash = run_trash(app().files.relock().trash);
+    trash.is_some_and(|trash| match trash(path) {
+        Ok(_) => true,
+        Err(refused) => {
+            eprintln!("{} did not go to the trash: {refused}", path.display());
+            false
+        }
+    })
+}
+
 /// The system's trash, moved into through `trash`, which says where it put the file when the
 /// platform can.
 fn system_trash(trash: NrTrash) -> crate::workspace::Trash {
@@ -1256,6 +1264,46 @@ fn open_drive(directory: &Path, metadata: &Path) -> crate::workspace::DriveResul
     equip(&mut workspace);
     workspace.load_icons(&crate::paths::get().settings_file);
     Columns::open(workspace)
+}
+
+/// The drive of the computer with `key`, as it is kept here (`remote::reach`). `None` when that
+/// computer is not paired with, or shows none.
+pub(crate) fn open_drive_there(key: &str) -> Option<Columns> {
+    let (folder, name) = crate::remote::app::drive(key)?;
+    let support = crate::paths::get().support;
+    let metadata = crate::drive::selection::metadata_directory(&support, &folder);
+    let opened = Workspace::open(&folder, &metadata).and_then(|mut workspace| {
+        equip(&mut workspace);
+        // What is deleted goes to that computer's trash, and what is moved is moved there.
+        workspace.set_trash(Box::new(crate::remote::app::trash_there));
+        workspace.set_moved(Box::new(crate::remote::app::move_there));
+        workspace.set_copies(Box::new(crate::remote::app::copy_there));
+        workspace.set_root_label(name);
+        // Its icons are chosen on that computer, and not this person's settings here.
+        workspace.load_icons(&metadata.join(crate::settings::file::NAME));
+        Columns::open(workspace)
+    });
+    match opened {
+        Ok(mut columns) => {
+            columns.is_of(key);
+            Some(columns)
+        }
+        Err(error) => {
+            eprintln!("a computer's drive did not open: {error}");
+            None
+        }
+    }
+}
+
+/// The window shows another drive than before (`places::show`): the page of the one before is let
+/// go, and the tree is listed and watched.
+pub(crate) fn another_drive_shows() {
+    *app().page.relock() = None;
+    *app().page_file.relock() = None;
+    // Its revision could equal the one's before.
+    *app().redraws.relock() += 1_000_000;
+    nr_columns_refresh();
+    crate::notify_changed();
 }
 
 /// Opens the drive at `directory`, keeping what the app keeps for it under `support`.
@@ -1341,6 +1389,17 @@ fn open_fixed(paths: &crate::paths::Paths) -> NrDriveStart {
 /// words, when none opens.
 #[cfg(unix)]
 pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
+    open_named_for_host(named)?;
+    // There is no shell whose trash it could be (`NrFileSystem`).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if crate::remote::host::serves_the_person_s_own_folder() {
+        let trash = Box::new(crate::drive::trash::trash);
+        with_columns(|columns| columns.workspace().set_trash(trash));
+    }
+    Ok(())
+}
+
+fn open_named_for_host(named: Option<&Path>) -> Result<(), String> {
     use crate::drive::selection::Selection;
     let paths = crate::paths::get();
     if paths.fixed_drive.is_some() {
@@ -1454,7 +1513,7 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
         return lend(String::new());
     }
     let opening = ARRIVALS.relock().opening(&path, std::time::Instant::now());
-    let refusal = file_operation(|columns| columns.open_from_outside(&path, opening));
+    let refusal = refusal_of(places::open_here(&path, opening));
     crate::notify_changed();
     refusal
 }
@@ -1470,31 +1529,13 @@ pub extern "C" fn nr_window_came_forward() {
     let Some(path) = ARRIVALS.relock().came_forward(std::time::Instant::now()) else {
         return;
     };
-    let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
+    let _ = refusal_of(places::open_here(&path, Opening::Front));
 }
 
 /// The window went back: another app, or none, is in use.
 #[no_mangle]
 pub extern "C" fn nr_window_went_back() {
     ARRIVALS.relock().went_back();
-}
-
-/// Opens the copy of another computer's file at `path` in the drive, now that it is whole
-/// (`remote::app::fetch_far`). In front, since the person asked for it with a press on its
-/// row, unless they have since begun saying something to a session: by voice, or in the
-/// message box of the one that has the keys, holding words not yet said. The fetch ends in its
-/// own time, and showing the file then would take the box from them, and stop the microphone,
-/// mid-sentence; it waits beside, marked.
-pub(crate) fn open_fetched(path: &std::path::Path) {
-    let speaking = crate::dictation::ffi::is_busy();
-    let draft = crate::sessions::conversation::ffi::conversation_draft(front_terminal());
-    let opening = if speaking || !draft.trim().is_empty() {
-        Opening::Behind
-    } else {
-        Opening::Front
-    };
-    let _ = file_operation(|columns| columns.open_from_outside(path, opening));
-    crate::notify_changed();
 }
 
 /// Puts on the themes that waited for the settings, now that they are read. Any other path waits
@@ -1512,7 +1553,7 @@ fn open_waiting_themes() {
 /// was being said before there was a window to say it in. The last asked for stays there.
 fn open_waiting_paths() {
     for path in std::mem::take(&mut *WAITING_PATHS.relock()) {
-        let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
+        let _ = refusal_of(places::open_here(&path, Opening::Front));
     }
 }
 
@@ -1521,14 +1562,16 @@ fn open_waiting_paths() {
 pub(crate) fn file_operation(
     run: impl FnOnce(&mut Columns) -> crate::workspace::DriveResult<()>,
 ) -> NrText {
+    let outcome = with_columns(run).unwrap_or(Ok(()));
+    refusal_of(outcome)
+}
+
+/// The words of the refusal a file operation came to, as `file_operation` returns them.
+fn refusal_of(outcome: crate::workspace::DriveResult<()>) -> NrText {
     static REFUSAL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-    let outcome = with_columns(run);
     watch_open_columns();
-    let refusal = match outcome {
-        Some(Err(error)) => error.say(interface_language()),
-        _ => String::new(),
-    };
-    NrText::lend_into(&REFUSAL, refusal)
+    let refusal = outcome.err().map(|error| error.say(interface_language()));
+    NrText::lend_into(&REFUSAL, refusal.unwrap_or_default())
 }
 
 /// Whether a running terminal's row takes files dropped on it, by its session.
@@ -1667,14 +1710,45 @@ struct OpenedDetails {
     media_pixel_size: Option<(u32, u32)>,
 }
 
+/// How the open file stands while it is another computer's and is not here yet: it is asked for,
+/// and the window hears when it is.
+pub(crate) fn opened_awaited() -> Option<crate::remote::reach::Awaited> {
+    let path = with_columns(|columns| {
+        columns.computer()?;
+        let opened = columns.opened()?;
+        if matches!(opened.kind, EntryKind::Terminal | EntryKind::Web) {
+            return None;
+        }
+        let id = opened.id.clone();
+        columns.workspace().path_of(&id).ok()
+    })
+    .flatten()?;
+    crate::remote::app::awaited(&path)
+}
+
+/// What the details pane says of a file that is not here yet, in place of its kind and size.
+fn awaited_words(awaited: &crate::remote::reach::Awaited) -> String {
+    use crate::remote::reach::Awaited;
+    let (key, computer) = match awaited {
+        Awaited::ComingFrom(computer) => (crate::strings::key::FILE_COMING, computer),
+        Awaited::Beyond(computer) => (crate::strings::key::FILE_BEYOND, computer),
+        Awaited::NotReadBy(computer) => (crate::strings::key::FILE_NOT_READ, computer),
+    };
+    crate::strings::format(interface_language(), key, &[("name", computer)])
+}
+
 fn opened_details() -> Option<OpenedDetails> {
+    let awaited = opened_awaited();
     with_columns(|columns| {
         let opened = columns.opened()?.clone();
         let path = columns.workspace().path_of(&opened.id).ok()?;
         let stat = std::fs::metadata(&path).ok()?;
         // Only a plain file is read: what it is read as says whether the system draws it.
         let read = (opened.kind == EntryKind::File).then(|| crate::workspace::read_file(&path));
-        let shows = crate::preview::details::shows(opened.kind, read.as_ref());
+        let shows = match awaited {
+            Some(_) => crate::preview::details::Shows::Glyph,
+            None => crate::preview::details::shows(opened.kind, read.as_ref()),
+        };
         let details = crate::preview::player::Details {
             // The platform's own words for a file's kind.
             kind: (opened.kind != EntryKind::Folder)
@@ -1694,7 +1768,10 @@ fn opened_details() -> Option<OpenedDetails> {
             kind: opened.kind,
             shows,
             bytes: stat.len(),
-            summary: crate::preview::player::summary_line(&details),
+            summary: awaited.as_ref().map_or_else(
+                || crate::preview::player::summary_line(&details),
+                awaited_words,
+            ),
             media_pixel_size: media_pixel_size(shows, &path),
         })
     })
@@ -2110,13 +2187,18 @@ fn palette_files() -> Option<crate::commands::Files> {
         return None;
     }
     with_columns(|columns| {
+        let key = columns.computer().map(str::to_owned);
         let workspace = columns.workspace();
         let drive = workspace.root().to_owned();
-        let walk = crate::commands::files::Walk::start(
-            drive.clone(),
-            crate::commands::files::DotNames::as_tree(workspace.hidden_shown()),
-            crate::notify_changed,
-        );
+        let hidden = workspace.hidden_shown();
+        let there = key.and_then(|key| crate::remote::app::search(&key, hidden));
+        let walk = there.unwrap_or_else(|| {
+            crate::commands::files::Walk::start(
+                drive.clone(),
+                crate::commands::files::DotNames::as_tree(hidden),
+                crate::notify_changed,
+            )
+        });
         let group = crate::strings::text(
             interface_language(),
             crate::strings::key::PALETTE_GROUP_FILES,
@@ -4485,9 +4567,39 @@ pub(crate) fn with_appearance<T>(
     action(&mut appearance.0)
 }
 
+/// The person changes the appearance choices, as `action` says (`keep_appearance`): from now on
+/// this is the look their other computers follow.
+pub(crate) fn change_appearance(
+    action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
+) -> bool {
+    let changed = keep_appearance(|settings| {
+        let changed = action(settings);
+        if changed {
+            settings.touch();
+        }
+        changed
+    });
+    if changed {
+        crate::remote::app::look_changed();
+    }
+    changed
+}
+
+/// The person changed the look at `changed` on another of their computers, to `appearance`
+/// (`Settings::follow`).
+pub(crate) fn follow_appearance(
+    changed: u64,
+    appearance: serde_json::Map<String, serde_json::Value>,
+) {
+    if keep_appearance(|settings| settings.follow(changed, appearance)) {
+        crate::remote::app::look_changed();
+        crate::notify_changed();
+    }
+}
+
 /// Changes the appearance choices; when `action` says they changed, keeps them and applies
 /// the theme they give. Returns whether they changed.
-pub(crate) fn change_appearance(
+fn keep_appearance(
     action: impl FnOnce(&mut crate::settings::appearance::Settings) -> bool,
 ) -> bool {
     let (changed, follows_anew, used) = with_appearance(|settings| {
@@ -4501,6 +4613,7 @@ pub(crate) fn change_appearance(
             if let Err(error) = settings.save() {
                 eprintln!("the appearance was not kept: {error}");
             }
+            remember_look(settings.since);
         }
         let used = (settings.used != used).then(|| settings.used.join("\n"));
         (changed, follows(settings) != before, used)
@@ -4520,6 +4633,22 @@ pub(crate) fn change_appearance(
         look_at_the_day();
     }
     changed
+}
+
+/// The file in the app's folder (`paths::Paths::support`) that keeps when the person last changed
+/// the look (`appearance::following`).
+const LOOK_CHANGED: &str = "look-changed";
+
+/// Keeps that the look in the settings file is of `since`.
+fn remember_look(since: u64) {
+    let paths = crate::paths::get();
+    let record = paths.support.join(LOOK_CHANGED);
+    let kept = std::fs::create_dir_all(&paths.support).and_then(|()| {
+        crate::settings::appearance::following::remember(&paths.settings_file, &record, since)
+    });
+    if let Err(error) = kept {
+        eprintln!("when the look was changed was not kept: {error}");
+    }
 }
 
 /// The file in the app's folder (`paths::Paths::support`) that keeps the day the theme last
@@ -4548,7 +4677,8 @@ fn turn_appearance() -> bool {
         return false;
     };
     let mut seen = None;
-    let changed = change_appearance(|settings| {
+    // Not a change of the person's: each of their computers takes the same turn by the day.
+    let changed = keep_appearance(|settings| {
         let before = settings.rotated;
         let changed = settings.turn(today);
         if settings.rotated != before {
@@ -4735,6 +4865,33 @@ fn mode_of(dark: bool) -> Mode {
     }
 }
 
+/// Reads the look the person chose from the settings `file`, and what the app remembers of it.
+fn open_look(file: &Path, system_is_dark: bool) {
+    let support = crate::paths::get().support;
+    let mut settings = crate::settings::appearance::Settings::open(file);
+    settings.rotated = std::fs::read_to_string(support.join(THEME_DAY))
+        .ok()
+        .and_then(|day| day.trim().parse().ok());
+    settings.used = std::fs::read_to_string(support.join(THEMES_USED))
+        .map(|used| used.lines().map(str::to_owned).collect())
+        .unwrap_or_default();
+    let record = support.join(LOOK_CHANGED);
+    settings.since = crate::settings::appearance::following::changed_at(file, &record);
+    *app().appearance.relock() = (settings, system_is_dark);
+}
+
+/// Reads the look for the host, which has no window (`remote::host`): what the person changes
+/// meanwhile on another computer of theirs is how the app looks when it next opens here. A machine
+/// the app was never used on has no settings, and keeps none.
+#[cfg(unix)]
+pub(crate) fn open_look_for_host() {
+    let file = crate::paths::get().settings_file;
+    if crate::launch::get().theme.is_none() && file.exists() {
+        open_look(&file, false);
+        watch_settings_file(file);
+    }
+}
+
 /// Applies the appearance at launch: the choices kept in the app's settings folder
 /// (`paths::Paths::settings`), or a check's own look (`NR_THEME`), for which nothing kept is
 /// read: its colours when it names them, and the look it names shown as chosen in Settings.
@@ -4743,14 +4900,7 @@ fn mode_of(dark: bool) -> Mode {
 pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
     let Some(check) = &crate::launch::get().theme else {
         let file = crate::paths::get().settings_file;
-        let mut settings = crate::settings::appearance::Settings::open(&file);
-        settings.rotated = std::fs::read_to_string(crate::paths::get().support.join(THEME_DAY))
-            .ok()
-            .and_then(|day| day.trim().parse().ok());
-        settings.used = std::fs::read_to_string(crate::paths::get().support.join(THEMES_USED))
-            .map(|used| used.lines().map(str::to_owned).collect())
-            .unwrap_or_default();
-        *app().appearance.relock() = (settings, system_is_dark);
+        open_look(&file, system_is_dark);
         // A new day since the app last ran: it opens in the theme whose turn it is.
         if !turn_appearance() {
             apply_appearance();
@@ -4818,13 +4968,21 @@ fn settings_file_changed(file: &Path) {
             return;
         }
     };
-    let changed = with_appearance(|current| current.adopt(read));
+    let changed = with_appearance(|current| {
+        let changed = current.adopt(read);
+        if changed {
+            current.touch();
+            remember_look(current.since);
+        }
+        changed
+    });
     let icons_changed =
-        with_columns(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
+        places::with_own(|columns| columns.workspace().load_icons(file)).unwrap_or(false);
     if changed {
         apply_appearance();
         // The file may have turned the daily theme on or off, or left the theme to the sun.
         look_at_the_day();
+        crate::remote::app::look_changed();
     }
     if changed || icons_changed {
         crate::notify_changed();
@@ -5013,7 +5171,7 @@ pub(crate) fn hand_references(terminal: &Terminal, paths: &[PathBuf]) -> bool {
     if paths.is_empty() || !terminal.activity().takes_references() {
         return false;
     }
-    terminal.paste(&crate::terminal::input::reference_text(paths));
+    terminal.refer(paths);
     true
 }
 
@@ -5281,6 +5439,9 @@ pub(crate) fn sessions_at_work() -> usize {
 /// What the session of the terminal file `id` is doing, as the sessions list says it (a shell
 /// running a program is at work); `None` when none runs.
 pub(crate) fn session_activity(id: &str) -> Option<crate::terminal::activity::Activity> {
+    if let Some(far) = Elsewhere::of(id) {
+        return crate::remote::app::session(&far).map(|far| far.doing_what());
+    }
     let sessions = app().sessions.relock();
     sessions.get(id).map(|session| {
         crate::sessions::listed_activity(
@@ -5297,9 +5458,9 @@ pub(crate) fn session_activity(id: &str) -> Option<crate::terminal::activity::Ac
 pub(crate) fn end_session(id: &str) {
     // A session of another computer ends there too, where that computer takes the message:
     // the row here is the session, not a view of it.
-    let far = with_columns(|columns| columns.session(id).and_then(|session| session.far.clone()));
-    if let Some(far) = far.flatten() {
-        crate::remote::app::end_far(&far.computer, &far.session);
+    if let Some(far) = Elsewhere::of(id) {
+        crate::remote::app::end(&far);
+        return places::ended(&far.computer, std::slice::from_ref(&far.session));
     }
     let session = app().sessions.relock().remove(id);
     if let Some(session) = session {
@@ -5311,7 +5472,7 @@ pub(crate) fn end_session(id: &str) {
         session.stop();
     }
     // Nothing of it comes back at the next launch.
-    let metadata = with_columns(|columns| {
+    let metadata = places::with_own(|columns| {
         columns.end_session(id);
         columns.workspace().metadata_directory().to_path_buf()
     });
@@ -5326,7 +5487,7 @@ pub(crate) fn end_session(id: &str) {
 /// before `nr_terminals_quit` moves throwaway terminals to the Trash.
 #[no_mangle]
 pub extern "C" fn nr_tabs_keep() {
-    with_columns(Columns::keep_tabs);
+    places::keep_tabs();
 }
 
 /// Leaves every terminal session as the app quits. One a keeper holds runs on and comes back
@@ -5339,9 +5500,17 @@ pub extern "C" fn nr_terminals_quit() {
     // The last agent's command is kept for the next launch's new terminals.
     agent_started_last();
     // Read before the sessions' lock, which the columns' lock never waits under.
-    let metadata = with_columns(|columns| columns.workspace().metadata_directory().to_path_buf());
+    let metadata =
+        places::with_own(|columns| columns.workspace().metadata_directory().to_path_buf());
     app.shown_terminals.relock().clear();
     let sessions: Vec<(String, Terminal)> = app.sessions.relock().drain().collect();
+    // Those of other computers run on there.
+    let (far, sessions): (Vec<_>, Vec<_>) = sessions
+        .into_iter()
+        .partition(|(id, _)| Elsewhere::of(id).is_some());
+    for (_, session) in far {
+        session.leave();
+    }
     // Two of an agent in one folder can't each resume its latest conversation (`unclaimed`).
     let resumes = crate::terminal::resume::unclaimed(
         sessions

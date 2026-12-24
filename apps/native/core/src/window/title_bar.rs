@@ -1,5 +1,5 @@
-//! The strip across the top of the window: Back, Forward and Home, the open tabs and the
-//! update button.
+//! The strip across the top of the window: the computer it shows, Back, Forward and Home, the
+//! open tabs and the update button.
 //!
 //! The shell measures text and passes the widths in. Everything else is decided here: layout,
 //! hit testing, tooltips, tab scrolling and the fades over the row's ends that hide tabs, tab
@@ -9,6 +9,17 @@ use crate::board::Frame;
 use crate::columns::TabId;
 use crate::window::text_size;
 
+/// The computer switcher, which is here only while another computer is paired: 8 pt padding, a
+/// 14 pt glyph, 6 pt to the name, 4 pt to a 10 pt caret and 8 pt padding. It takes the place
+/// of Back, which follows 6 pt after it. A name wider than the most is cut
+/// at its end.
+const SWITCHER_GLYPH: f64 = 14.0;
+const SWITCHER_LABEL: f64 = 8.0 + SWITCHER_GLYPH + 6.0;
+const SWITCHER_LABEL_MOST: f64 = 200.0;
+const SWITCHER_CARET: f64 = 10.0;
+const SWITCHER_CARET_GAP: f64 = 4.0;
+const SWITCHER_END: f64 = 8.0;
+const PAST_SWITCHER: f64 = 6.0;
 /// Forward and Home follow Back, and the tabs start 4 pt after Home.
 const TABS_PAST_BACK: f64 = 3.0 * BUTTON + 4.0;
 /// The gap between tabs.
@@ -52,6 +63,8 @@ pub const HOME: &str = "Home";
 /// The bar's current content, as measured by the shell.
 pub struct Shown<'a> {
     pub width: f64,
+    /// How wide the shown computer's name is; `None` with no other computer to switch to.
+    pub computer: Option<f64>,
     /// Each tab's name width in the tab font.
     pub titles: &'a [f64],
     /// How wide, in the tab font, the start is that each tab's name shares with another's, up
@@ -70,7 +83,7 @@ pub struct Shown<'a> {
 }
 
 /// Whether the window buttons (close, minimise, zoom) sit at the bar's left end. Full screen
-/// hides them, and Back, Forward, Home and the tabs take their room.
+/// hides them, and what follows takes their room.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowButtons {
@@ -79,8 +92,8 @@ pub enum WindowButtons {
 }
 
 impl WindowButtons {
-    /// Where Back starts.
-    fn back_x(self) -> f64 {
+    /// Where the bar's first control starts.
+    fn first_x(self) -> f64 {
         match self {
             Self::Shown => text_size::past_window_buttons(text_size::shown()),
             Self::Hidden => EDGE,
@@ -140,9 +153,46 @@ pub struct Close {
     pub shown: bool,
 }
 
+/// The switcher between computers: a press opens their menu (`menus::computers`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Switcher {
+    pub frame: Frame,
+    pub glyph: Frame,
+    /// Where the computer's name starts, and the room it has.
+    pub label_x: f64,
+    pub label_width: f64,
+    pub caret: Frame,
+}
+
+/// The switcher at `x`, for a computer's name `label` wide.
+fn switcher(x: f64, label: f64) -> Switcher {
+    let label_width = label.min(SWITCHER_LABEL_MOST);
+    let caret_x = x + SWITCHER_LABEL + label_width + SWITCHER_CARET_GAP;
+    let square = |x: f64, side: f64| Frame {
+        x,
+        y: BUTTON_TOP + (BUTTON - side) / 2.0,
+        width: side,
+        height: side,
+    };
+    Switcher {
+        frame: Frame {
+            x,
+            y: BUTTON_TOP,
+            width: caret_x + SWITCHER_CARET + SWITCHER_END - x,
+            height: BUTTON,
+        },
+        glyph: square(x + 8.0, SWITCHER_GLYPH),
+        label_x: x + SWITCHER_LABEL,
+        label_width,
+        caret: square(caret_x, SWITCHER_CARET),
+    }
+}
+
 /// Positions of everything on the bar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Layout {
+    /// The computer switcher, while there is another computer.
+    pub computer: Option<Switcher>,
     pub back: Option<Frame>,
     pub forward: Option<Frame>,
     pub home: Option<Frame>,
@@ -187,6 +237,8 @@ impl Layout {
 /// What a point on the bar is on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
+    /// The computer switcher.
+    Computer,
     Back,
     Forward,
     Home,
@@ -255,9 +307,14 @@ impl TitleBar {
     pub fn lay_out(&mut self, shown: &Shown) -> &Layout {
         let right = shown.width - EDGE;
         let update = shown.update.then(|| button(right - BUTTON));
-        let back = shown.window_buttons.back_x();
+        let first = shown.window_buttons.first_x();
+        let computer = shown.computer.map(|label| switcher(first, label));
+        let back = computer.map_or(first, |computer| {
+            computer.frame.x + computer.frame.width + PAST_SWITCHER
+        });
         let origin = back + TABS_PAST_BACK;
         let mut layout = Layout {
+            computer,
             back: Some(button(back)),
             forward: Some(button(back + BUTTON)),
             home: Some(button(back + 2.0 * BUTTON)),
@@ -437,7 +494,9 @@ impl TitleBar {
                 .position(|tab| contains(Some(tab.frame), x, y))
                 .filter(|_| in_tabs)
         };
-        if contains(layout.back, x, y) {
+        if contains(layout.computer.map(|computer| computer.frame), x, y) {
+            Control::Computer
+        } else if contains(layout.back, x, y) {
             Control::Back
         } else if contains(layout.forward, x, y) {
             Control::Forward
@@ -468,6 +527,10 @@ impl TitleBar {
     pub fn tooltip(&self, x: f64, y: f64, tips: &Tips) -> Option<(Frame, String)> {
         let layout = &self.layout;
         let (frame, words) = match self.hit(x, y) {
+            Control::Computer => (
+                layout.computer.map(|computer| computer.frame),
+                crate::menus::computers::COMPUTER,
+            ),
             Control::Home => (layout.home, HOME),
             Control::Update => (layout.update, tips.update),
             Control::Back if tips.can_go_back => (layout.back, BACK),
@@ -775,6 +838,7 @@ mod tests {
 
     fn shown<'a>(titles: &'a [f64], closes: &'a [bool], active: usize) -> Shown<'a> {
         Shown {
+            computer: None,
             width: WIDTH,
             titles,
             shared: &NONE_SHARED[..titles.len()],
@@ -1408,6 +1472,43 @@ mod tests {
         assert_eq!(nearest_place(&[100.0, 60.0], 0.0, 2.0, 52.0), 1);
         assert_eq!(nearest_place(&[100.0, 60.0], 0.0, 2.0, 140.0), 2);
         assert_eq!(nearest_place(&[], 0.0, 2.0, 140.0), 0);
+    }
+
+    #[test]
+    fn the_computer_switcher_comes_first_and_moves_the_rest_along() {
+        let mut bar = TitleBar::default();
+        let alone = bar.lay_out(&shown(&[40.0], &[false], 0)).clone();
+        assert_eq!(alone.computer, None, "no other computer, no switcher");
+        let two = Shown {
+            computer: Some(50.0),
+            ..shown(&[40.0], &[false], 0)
+        };
+        let laid = bar.lay_out(&two).clone();
+        let switcher = laid.computer.unwrap();
+        assert_eq!(switcher.frame.x, alone.back.unwrap().x, "in Back's place");
+        // 8, a 14 pt glyph, 6, the name, 4, a 10 pt caret and 8.
+        assert_eq!(switcher.frame.width, 100.0);
+        assert_eq!((switcher.label_x, switcher.label_width), (114.0, 50.0));
+        assert_eq!(switcher.caret.x, 168.0);
+        let along = |laid: &Layout| {
+            [
+                laid.back.unwrap().x,
+                laid.home.unwrap().x,
+                laid.tabs[0].frame.x,
+            ]
+        };
+        assert_eq!(along(&laid), along(&alone).map(|x| x + 106.0));
+        assert_eq!(bar.hit(90.0, 20.0), Control::Computer);
+        assert_eq!(bar.hit(187.0, 20.0), Control::Bar, "the gap after it");
+        assert_eq!(bar.hit(194.0, 20.0), Control::Back);
+        let tip = bar.tooltip(90.0, 20.0, &Tips::default());
+        assert_eq!(tip.unwrap().1, "Computer");
+        // A long name is held to its room.
+        let long = bar.lay_out(&Shown {
+            computer: Some(400.0),
+            ..shown(&[40.0], &[false], 0)
+        });
+        assert_eq!(long.computer.unwrap().label_width, 200.0);
     }
 
     #[test]

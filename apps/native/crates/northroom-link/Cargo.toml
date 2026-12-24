@@ -20,6 +20,8 @@ rustls = { version = "0.23.46", default-features = false, features = ["prefer-po
 # and posted with iroh's own HTTPS client, so both are named here and neither is new to the tree.
 aws-lc-rs = "1.19"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
+# What iroh hears network changes with, named here to dial again when there is one (`network`).
+netwatch = "0.20"
 # iroh's runtime (already in the GPUI shell's tree). One thread of it runs a link; the rest of
 # the app stays on ordinary threads and channels.
 tokio = { version = "1.44", features = ["rt", "sync", "time", "macros"] }

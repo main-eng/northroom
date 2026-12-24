@@ -40,6 +40,9 @@ pub struct Device {
     /// Where it takes notices while it is not connected, once it has said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<Notify>,
+    /// When it was last connected, in seconds since 1970, once it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u64>,
 }
 
 /// Where a device takes notices while it is not connected (`northroom_link::notice`).
@@ -140,12 +143,32 @@ impl Devices {
     /// Pairs the device with `key`, or renames it when it is already paired.
     pub fn pair(&mut self, key: &Key, name: &str) -> std::io::Result<()> {
         let key = key_hex(key);
-        let notify = self.take(&key).and_then(|device| device.notify);
+        let before = self.take(&key);
         self.devices.push(Device {
             key,
             name: normalize_name(name),
-            notify,
+            seen: before.as_ref().and_then(|device| device.seen),
+            notify: before.and_then(|device| device.notify),
         });
+        self.save()
+    }
+
+    /// The device with `key` is connected `now`, in seconds since 1970, or was until now.
+    pub fn saw(&mut self, key: &Key, now: u64) -> std::io::Result<()> {
+        /// A link that comes and goes is not written down each time.
+        const WRITTEN_EVERY: u64 = 60;
+        let key = key_hex(key);
+        let device = self.devices.iter_mut().find(|device| device.key == key);
+        let Some(device) = device else {
+            return Ok(());
+        };
+        if device
+            .seen
+            .is_some_and(|seen| now.abs_diff(seen) < WRITTEN_EVERY)
+        {
+            return Ok(());
+        }
+        device.seen = Some(now);
         self.save()
     }
 

@@ -26,8 +26,12 @@ pub fn starts_with(keeps_in: &Path, agent: Agent) -> Live {
     let Some(name) = agent.bridged() else {
         return Live::default();
     };
+    offers(&next::read(keeps_in, name))
+}
+
+/// What the box offers of an agent whose next conversation opens with `next`.
+pub fn offers(next: &next::Next) -> Live {
     let mut held = Held::default();
-    let next = next::read(keeps_in, name);
     bridged::answered(&next.opens, &mut held);
     bridged::lists(&json!({ "availableCommands": next.commands }), &mut held);
     let mut live = held.live;

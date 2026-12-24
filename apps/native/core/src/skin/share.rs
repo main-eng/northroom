@@ -23,6 +23,8 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+pub mod carried;
+
 /// The ending of a theme's file.
 pub const SENT_EXTENSION: &str = "nrtheme";
 /// The version a file replaced, in the skins folder.
@@ -61,6 +63,10 @@ struct Ledger {
     /// holds the version before.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     received: BTreeMap<String, Received>,
+    /// The person's own that came from another of their computers changed (`carried`), by the
+    /// name their changes are kept under, each with the one it took the place of.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    carried: BTreeMap<String, Received>,
     #[serde(flatten)]
     other: Map<String, Value>,
     /// Held from when it was read to be changed until it is let go of.

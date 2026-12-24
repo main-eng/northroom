@@ -19,7 +19,7 @@ use harfrust::font::{BuiltinFontFuncs, FontFuncs};
 use harfrust::{
     Feature, GlyphBuffer, ShapeOptions, ShapePlan, ShaperData, ShaperInstance, UnicodeBuffer,
 };
-use read_fonts::tables::cmap::CmapIterLimits;
+use read_fonts::tables::cmap::{Cmap, CmapIterLimits};
 use read_fonts::tables::variations::{DeltaSetIndex, ItemVariationStore};
 use read_fonts::types::{F2Dot14, GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
@@ -64,36 +64,35 @@ struct Covered {
 /// The most subtables a face's `cmap` may have. Those of a Mac's fonts have 10 at most.
 const MOST_CMAPS: usize = 64;
 
+/// Every character a subtable of `cmap` lists, a bit each, and the first 256 for a table that
+/// lists none. A few bytes may list every number there is: only characters are read.
+fn listed(cmap: &Cmap) -> Vec<u64> {
+    let records = cmap.encoding_records();
+    assert!(records.len() <= MOST_CMAPS, "a face maps its letters once");
+    let mut listed = vec![0_u64; (char::MAX as usize + 1) / 64];
+    listed[..4].fill(u64::MAX);
+    let subtables = records
+        .iter()
+        .filter_map(|record| record.subtable(cmap.offset_data()).ok());
+    for subtable in subtables {
+        for (character, _) in subtable.iter_with_limits(CmapIterLimits::default()) {
+            if let Some(bits) = listed.get_mut(character as usize / 64) {
+                *bits |= 1 << (character % 64);
+            }
+        }
+    }
+    listed
+}
+
 impl Covered {
     fn of(font: &FontRef) -> Self {
         let cmap = font.cmap().expect("a face's cmap");
-        let records = cmap.encoding_records();
-        assert!(records.len() <= MOST_CMAPS, "a face maps its letters once");
-        // Every character a subtable lists, a bit each, and the first 256 for a table that lists
-        // none. A few bytes may list every number there is: only characters are read.
-        let mut listed = vec![0_u64; (char::MAX as usize + 1) / 64];
-        listed[..4].fill(u64::MAX);
-        for record in records {
-            if let Ok(subtable) = record.subtable(cmap.offset_data()) {
-                for (character, _) in subtable.iter_with_limits(CmapIterLimits::default()) {
-                    if let Some(bits) = listed.get_mut(character as usize / 64) {
-                        *bits |= 1 << (character % 64);
-                    }
-                }
-            }
-        }
         let mut plane = vec![0_u64; 0x10000 / 64];
         let mut beyond = Vec::new();
-        for (word, bits) in listed
-            .into_iter()
-            .enumerate()
-            .filter(|(_, bits)| *bits != 0)
-        {
-            for character in (0..64).filter(|bit| bits >> bit & 1 == 1) {
-                let character = word as u32 * 64 + character;
-                if cmap.map_codepoint(character).is_none() {
-                    continue;
-                }
+        for (word, bits) in listed(&cmap).into_iter().enumerate() {
+            let characters = (0..64).filter(|bit| bits >> bit & 1 == 1);
+            let characters = characters.map(|bit| word as u32 * 64 + bit);
+            for character in characters.filter(|one| cmap.map_codepoint(*one).is_some()) {
                 match plane.get_mut(word) {
                     Some(bits) => *bits |= 1 << (character % 64),
                     None => beyond.push(character),

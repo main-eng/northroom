@@ -229,14 +229,18 @@ pub enum NrMenu {
     StartSession,
     /// A pinned page's menu (`menu_widget`).
     Widget,
+    /// The menu of the title bar's computer switcher (`menu_computers`).
+    Computers,
 }
 
 fn bar_state<'a>(
     update_label: &'a str,
-    phones: &'a [(crate::remote::devices::Key, String)],
+    phones: &'a [crate::remote::app::Paired],
 ) -> menus::BarState<'a> {
+    let reached = crate::remote::app::is_connected_to() && crate::remote::stay::can();
     menus::BarState {
         phones,
+        stays: reached.then(crate::remote::stay::is_on),
         update_label,
         update_enabled: crate::update::ffi::menu_enabled(),
         folder_shows: with_columns(|_| ()).is_some() && crate::ffi::nr_settings_tab() < 0,
@@ -324,6 +328,15 @@ fn run_bar(command: BarCommand) -> Effect {
             ask(Ask::AddMachine, menus::connect_machine_prompt(language()))
         }
         BarCommand::ForgetPhone(key) => ask_to_forget_phone(key),
+        BarCommand::ToggleStay => {
+            match crate::remote::stay::switch(!crate::remote::stay::is_on()) {
+                Ok(()) => Effect::Changed,
+                Err(why) => {
+                    let title = crate::strings::text(language(), crate::strings::key::STAY_FAILED);
+                    Effect::Toast(title, why)
+                }
+            }
+        }
         BarCommand::ToggleSidebar => {
             with_columns(Columns::toggle_sidebar);
             Effect::Changed
@@ -438,28 +451,59 @@ fn web_effect(ask: WebAsk) -> Effect {
 
 // MARK: The sessions' menu
 
-/// Starts a session in the folder on screen (`Columns::start_terminal`) with what was started
-/// last. Nothing happens before a drive is open.
+/// Starts a session in the folder on screen (`Columns::worked_in`) with what was started last.
+/// Nothing happens before a drive is open.
 fn start_terminal() -> Effect {
-    started(with_columns(|columns| {
-        columns.start_terminal(language()).map(Some)
-    }))
+    start_in(|columns| columns.worked_in(), last_started().as_deref())
 }
 
-/// The effect of starting the session whose id `outcome` holds with what the person started
-/// last (`agent_started_last`; ADR-0005), or the drive's refusal. A person who has started
-/// nothing gets their shell.
-fn started(outcome: Option<DriveResult<Option<String>>>) -> Effect {
-    started_running(outcome, crate::ffi::agent_started_last().as_deref())
+/// The command the person started last (ADR-0005). One who has started nothing gets their shell.
+fn last_started() -> Option<String> {
+    crate::ffi::agent_started_last()
 }
 
-/// The effect of starting the session whose id `outcome` holds, running `command` in it
-/// (`ffi::run_at_start`; `None` for the person's shell alone), or the drive's refusal.
-fn started_running(outcome: Option<DriveResult<Option<String>>>, command: Option<&str>) -> Effect {
-    if let (Some(Ok(Some(id))), Some(command)) = (&outcome, command) {
-        crate::ffi::run_at_start(id, command);
+/// Starts a session that runs `command` (`ffi::run_at_start`; `None` for the person's shell alone)
+/// in the `folder` it is given of the drive shown, on the computer whose drive that is.
+fn start_in(
+    folder: impl FnOnce(&mut Columns) -> crate::workspace::Location,
+    command: Option<&str>,
+) -> Effect {
+    let started = with_columns(|columns| {
+        let folder = folder(columns);
+        match columns.starts_there(&folder) {
+            Some(there) => Ok(Err(there)),
+            None => columns.start_terminal_in(&folder, language()).map(Ok),
+        }
+    });
+    match started {
+        Some(Ok(Err((key, folder)))) => {
+            let there = command.zip(crate::remote::app::starts(&key));
+            let runs = there.map(|(command, there)| there.runs(command));
+            let command = runs.unwrap_or_else(|| command.map(str::to_owned));
+            // It opens here once that computer says which it is.
+            match crate::remote::app::start(&key, &folder, command.as_deref()) {
+                Some(_) => changed(None),
+                None => changed(Some(Err(DriveError::Failed(away(&key))))),
+            }
+        }
+        Some(Ok(Ok(id))) => {
+            if let Some(command) = command {
+                crate::ffi::run_at_start(&id, command);
+            }
+            changed(None)
+        }
+        Some(Err(refused)) => changed(Some(Err(refused))),
+        None => changed(None),
     }
-    changed(outcome.map(|made| made.map(|_| ())))
+}
+
+/// That the computer with `key` can't be asked anything now.
+fn away(key: &str) -> String {
+    let computers = crate::remote::app::computers().into_iter();
+    let name = computers.filter(|computer| computer.key == key);
+    let name = name.map(|computer| computer.name).next();
+    crate::strings::text(language(), crate::strings::key::COMPUTER_AWAY)
+        .replace("{name}", &name.unwrap_or_default())
 }
 
 // MARK: What a new session starts with
@@ -470,8 +514,15 @@ static START_MENU: Mutex<Vec<Choice>> = Mutex::new(Vec::new());
 
 /// What a new session can start with now (`start::choices`): the known agents installed and
 /// not taken off the menu, the person's own commands from the settings file as it stands, and
-/// a plain terminal. A settings file that does not read lists none of the person's own.
+/// a plain terminal. A settings file that does not read lists none of the person's own. While the
+/// window shows another computer's drive, it is what that one can start (`starts`).
 pub(crate) fn start_choices() -> Vec<Choice> {
+    let there = crate::sessions::starts::shown();
+    there.map_or_else(own_choices, |there| there.choices(language()))
+}
+
+/// As `start_choices`, of this computer whatever the window shows.
+pub(crate) fn own_choices() -> Vec<Choice> {
     let settings =
         crate::settings::file::read(&crate::paths::get().settings_file).unwrap_or_default();
     let installed = crate::app().installed_agents.relock().clone();
@@ -483,7 +534,9 @@ pub(crate) fn start_choices() -> Vec<Choice> {
 pub fn menu_start_session() -> menus::Menu {
     let choices = start_choices();
     let default = start::default_of(&choices, crate::ffi::agent_started_last().as_deref());
-    let menu = menus::start_menu(&choices, default, language());
+    // The list is that computer's to change: its settings file holds it.
+    let changes = crate::places::shown().is_none();
+    let menu = menus::start_menu(&choices, default, changes, language());
     *START_MENU.relock() = choices;
     menu
 }
@@ -565,8 +618,7 @@ fn start_with(choice: &Choice) -> Effect {
     if let Some(command) = command {
         crate::terminal::resume::chose(command);
     }
-    let outcome = with_columns(|columns| columns.start_terminal(language()).map(Some));
-    started_running(outcome, command)
+    start_in(|columns| columns.worked_in(), command)
 }
 
 /// Approves `choice`'s command, once the person said to start it, and starts it.
@@ -622,30 +674,69 @@ fn end_sessions_or_ask(ids: &[&str]) -> Effect {
     }
 }
 
-/// Runs sessions menu entry `id` when it is of a paired computer (`menus::far`): starts a
-/// terminal there, which opens here once that computer says which it is, opens one of its
-/// sessions here, opens or closes a folder of its drive, or copies one of its files here and
-/// opens the copy. `None` for any other entry.
-fn run_far(id: &str) -> Option<Effect> {
-    match menus::far::chosen(id)? {
-        menus::far::Chosen::Start(computer) => crate::remote::app::start_far(computer, None),
-        menus::far::Chosen::StartIn(computer, folder) => {
-            crate::remote::app::start_far(computer, Some(folder));
-        }
-        menus::far::Chosen::Folder(computer, folder) => {
-            crate::remote::app::toggle_far_folder(computer, folder);
-        }
-        menus::far::Chosen::File(computer, file) => crate::remote::app::fetch_far(computer, file),
-        menus::far::Chosen::Session(computer, session) => {
-            crate::ffi::show_far_session(computer, session);
-        }
+// MARK: The computer switcher
+
+/// Whether a session of this computer needs the person.
+fn this_needs() -> bool {
+    use crate::terminal::activity::Activity;
+    let running = crate::sessions::ffi::running_for_devices();
+    running.iter().any(|one| one.activity == Activity::NeedsYou)
+}
+
+/// The menu of the title bar's computer switcher (`menus::computers`); `None` with no other
+/// computer to switch to.
+pub fn menu_computers() -> menus::Menu {
+    let this = crate::remote::run::computer_name();
+    let shown = crate::places::shown();
+    let computers = crate::remote::app::computers();
+    menus::computers::menu(
+        (&this, this_needs()),
+        &computers,
+        shown.as_deref(),
+        language(),
+    )
+}
+
+/// What the switcher says: the name of the computer whose drive the window shows, and whether a
+/// session needs the person on one that it does not. `None` with no other computer.
+pub fn computer_shown() -> Option<(String, bool)> {
+    let computers = crate::remote::app::computers();
+    if computers.is_empty() {
+        return None;
     }
-    Some(Effect::Changed)
+    let shown = crate::places::shown();
+    let is_shown = |computer: &&crate::remote::reach::Seen| Some(&computer.key) == shown.as_ref();
+    let name = computers.iter().find(is_shown);
+    let title = |one| menus::computers::title(one, language());
+    let name = name.map_or_else(crate::remote::run::computer_name, title);
+    let mut others = computers.iter().filter(|computer| !is_shown(computer));
+    let needs = others.any(menus::computers::needs) || (shown.is_some() && this_needs());
+    Some((name, needs))
+}
+
+/// Shows the drive of the computer with `key`, or this one's.
+fn show_computer(key: Option<&str>) -> Effect {
+    if crate::places::show(key) {
+        return Effect::Changed;
+    }
+    let words = away(key.unwrap_or_default());
+    changed(Some(Err(DriveError::Failed(words))))
+}
+
+/// Shows the computer at `place` in the switcher's menu; a key past the last does nothing.
+fn show_computer_at(place: usize) -> Effect {
+    let computers = crate::remote::app::computers();
+    match place.checked_sub(1) {
+        None => show_computer(None),
+        Some(at) => computers.get(at).map_or(Effect::Nothing, |computer| {
+            show_computer(Some(&computer.key))
+        }),
+    }
 }
 
 /// Shows terminal file `id`'s session (`Columns::show_session`).
 fn show_session(id: &str) -> Effect {
-    with_columns(|columns| columns.show_session(id));
+    crate::places::go_to(id);
     changed(None)
 }
 
@@ -703,6 +794,7 @@ pub unsafe extern "C" fn nr_palette_run(id: *const c_char) -> NrMenuEffect {
 /// for (`Columns::open_from_outside`): a file in its tab, or a new one, and a folder open and
 /// selected in the tree. A file gone since the drive was walked says why it did not open.
 fn open_found(path: &std::path::Path) -> Effect {
+    crate::remote::app::place(path);
     let opened =
         with_columns(|columns| columns.open_from_outside(path, crate::columns::Opening::Front));
     changed(opened)
@@ -826,7 +918,7 @@ pub fn menu_folder(which: NrMenu, clicked: &str, selected: &[String]) -> menus::
 }
 
 fn change_icon(id: &str, change: crate::settings::icons::Change) -> Effect {
-    match with_columns(|columns| columns.workspace().set_icon(id, change, language())) {
+    match with_columns(|columns| columns.set_icon(id, change, language())) {
         Some(Ok(())) => {
             crate::notify_changed();
             Effect::Changed
@@ -853,9 +945,9 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         FolderCommand::Rename => Effect::Rename(menu.clicked.clone()),
         FolderCommand::Duplicate => changed(with_columns(|columns| columns.duplicate(group))),
         FolderCommand::Compress => start_compress(group),
-        FolderCommand::Copy => with_paths(group, Effect::CopyFiles),
-        FolderCommand::Share => with_paths(group, Effect::Share),
-        FolderCommand::Reveal => with_paths(group, Effect::Reveal),
+        FolderCommand::Copy => copy_files(group),
+        FolderCommand::Share => with_paths(group, |files| once_here(files, Effect::Share)),
+        FolderCommand::Reveal => with_paths(group, |files| once_here(files, Effect::Reveal)),
         FolderCommand::Trash => changed(with_columns(|columns| columns.trash(group))),
         FolderCommand::Paste => Effect::Paste,
         FolderCommand::NewPage => made(with_columns(|columns| {
@@ -864,15 +956,16 @@ fn run_folder(menu: &FolderMenu, command: FolderCommand) -> Effect {
         FolderCommand::NewFolder => made(with_columns(|columns| {
             columns.create_folder(language()).map(Some)
         })),
-        FolderCommand::NewTerminal => started(with_columns(|columns| {
-            let folder = columns.command_folder();
-            columns.start_terminal_in(&folder, language()).map(Some)
-        })),
-        FolderCommand::NewTerminalInside => started(with_columns(|columns| {
-            columns
-                .start_terminal_inside(&menu.clicked, language())
-                .map(Some)
-        })),
+        FolderCommand::NewTerminal => start_in(
+            |columns| columns.command_folder(),
+            last_started().as_deref(),
+        ),
+        FolderCommand::NewTerminalInside => {
+            let inside = crate::workspace::Location {
+                folder_id: Some(menu.clicked.clone()),
+            };
+            start_in(|_| inside, last_started().as_deref())
+        }
         FolderCommand::Import => Effect::Import(menus::import_button(language())),
     }
 }
@@ -922,6 +1015,14 @@ fn run_file(command: FolderCommand) -> Effect {
     run_folder(&menu, command)
 }
 
+/// Runs entry `id` of the menu bar.
+fn run_bar_entry(id: &str) -> Effect {
+    match menus::computers::chosen_by_keys(id) {
+        Some(place) => show_computer_at(place),
+        None => menus::bar_command(id).map_or(Effect::Nothing, run_bar),
+    }
+}
+
 /// Runs entry `id` of menu `which`. The core does its part; the effect says what the shell
 /// must do.
 ///
@@ -932,7 +1033,8 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
     // SAFETY: the caller passes a NUL-terminated string.
     let id = unsafe { text_of(id) };
     let effect = match which {
-        NrMenu::Bar => menus::bar_command(&id).map_or(Effect::Nothing, run_bar),
+        NrMenu::Bar => run_bar_entry(&id),
+        NrMenu::Computers => menus::computers::chosen(&id).map_or(Effect::Nothing, show_computer),
         // Tray entries are also what a session notification runs when clicked.
         NrMenu::Tray => match menus::session_entry(&id) {
             Some(file) => show_session_in_front(file),
@@ -942,7 +1044,6 @@ pub unsafe extern "C" fn nr_menu_run(which: NrMenu, id: *const c_char) -> NrMenu
             (Some(file), _) => show_session(file),
             (_, Some(file)) => end_session_or_ask(file),
             _ => run_listed(&id)
-                .or_else(|| run_far(&id))
                 .unwrap_or_else(|| menus::bar_command(&id).map_or(Effect::Nothing, run_bar)),
         },
         NrMenu::StartSession => run_start_menu(&id),
@@ -1465,10 +1566,10 @@ fn add_machine(typed: &str) -> Effect {
 /// when no such phone is paired now.
 fn ask_to_forget_phone(key: crate::remote::devices::Key) -> Effect {
     let phones = crate::remote::app::devices();
-    match phones.iter().find(|(paired, _)| *paired == key) {
-        Some((_, name)) => ask(
+    match phones.iter().find(|paired| paired.key == key) {
+        Some(paired) => ask(
             Ask::ForgetPhone(key),
-            menus::forget_phone_prompt(name, language()),
+            menus::forget_phone_prompt(&paired.name, paired.shown, language()),
         ),
         None => Effect::Nothing,
     }
@@ -1512,9 +1613,9 @@ fn end_session_or_ask(id: &str) -> Effect {
     let Some(activity) = crate::ffi::session_activity(id) else {
         return Effect::Nothing;
     };
-    let name = with_columns(|columns| columns.session(id).map(|session| session.title.clone()))
-        .flatten()
-        .unwrap_or_default();
+    let titled = |columns: &mut Columns| columns.session(id).map(|open| open.title.clone());
+    let name = crate::places::with_drive_of(id, titled).flatten();
+    let name = name.unwrap_or_default();
     match menus::end_session_prompt(&name, activity, language()) {
         Some(prompt) => ask(Ask::EndSession(id.to_owned()), prompt),
         None => {
@@ -1573,7 +1674,7 @@ fn change_selected(change: fn(&mut Columns, &[String]) -> DriveResult<()>) -> Ef
 #[no_mangle]
 pub extern "C" fn nr_drive_edit(edit: NrDriveEdit) -> NrMenuEffect {
     hand_over(match edit {
-        NrDriveEdit::Copy => with_paths(&selected_ids(), Effect::CopyFiles),
+        NrDriveEdit::Copy => copy_files(&selected_ids()),
         NrDriveEdit::Duplicate => change_selected(Columns::duplicate),
         NrDriveEdit::Trash => change_selected(Columns::trash),
         NrDriveEdit::Undo => history_changed(with_columns(Columns::undo).flatten()),
@@ -1597,7 +1698,66 @@ pub unsafe extern "C" fn nr_drive_paste(paths: *const c_char) -> NrMenuEffect {
     if sources.is_empty() {
         return hand_over(Effect::Nothing);
     }
-    hand_over(changed(with_columns(|columns| columns.paste(&sources))))
+    let into = with_columns(|columns| {
+        let key = columns.computer().map(str::to_owned);
+        let within = sources
+            .iter()
+            .all(|source| source.starts_with(columns.workspace().root()));
+        (key, columns.paste_folder(), within)
+    });
+    hand_over(match into {
+        Some((key, folder, false)) => once_here(sources, move |sources| {
+            let pasted = |columns: &mut Columns| columns.copy_in(&folder, &sources);
+            changed(crate::places::with_drive(key.as_deref(), pasted))
+        }),
+        _ => changed(with_columns(|columns| columns.paste(&sources))),
+    })
+}
+
+/// Puts files `ids` on the clipboard. Those that are another computer's are asked for, so they
+/// are here by the time they are pasted, wherever that is.
+fn copy_files(ids: &[String]) -> Effect {
+    with_paths(ids, |files| {
+        let away = files
+            .iter()
+            .filter(|file| crate::remote::app::stands_in(file));
+        away.for_each(|file| crate::remote::app::want(file));
+        Effect::CopyFiles(files)
+    })
+}
+
+/// Does `then` with `files`, which another program or drive is to have, once those that are
+/// another computer's have come from it: at once when they are all here, else on a thread of its
+/// own, whose effect the shell takes as it takes a failed Compress's. A folder of another
+/// computer's has only what was looked at of it here, so its archive is to be taken instead.
+fn once_here(
+    files: Vec<PathBuf>,
+    then: impl FnOnce(Vec<PathBuf>) -> Effect + Send + 'static,
+) -> Effect {
+    use crate::strings::{key, text};
+    let failed = |why: &str| Effect::Toast(menus::update_failed(language()), why.to_owned());
+    let is_far_folder = |file: &PathBuf| file.is_dir() && crate::remote::app::is_elsewhere(file);
+    if files.iter().any(is_far_folder) {
+        return failed(text(language(), key::FILE_FOLDER_ELSEWHERE));
+    }
+    if !files.iter().any(|file| crate::remote::app::stands_in(file)) {
+        return then(files);
+    }
+    let started = std::thread::Builder::new()
+        .name("files from another computer".to_owned())
+        .spawn(move || {
+            let all = files.iter().all(|file| crate::remote::app::whole(file));
+            let effect = match all {
+                true => then(files),
+                false => failed(text(language(), key::FILE_NOT_BROUGHT)),
+            };
+            WORK_LEFT.relock().push_back(effect);
+            crate::transport::wake();
+        });
+    match started {
+        Ok(_) => Effect::Nothing,
+        Err(why) => Effect::Toast(menus::update_failed(language()), why.to_string()),
+    }
 }
 
 // MARK: Compress
@@ -1611,6 +1771,10 @@ static WORK_LEFT: Mutex<VecDeque<Effect>> = Mutex::new(VecDeque::new());
 /// files. When complete, the drive lists the archive and records it as an undoable change; a
 /// failure leaves nothing and queues a notice for the shell (`nr_drive_work_take`).
 fn start_compress(ids: &[String]) -> Effect {
+    if with_columns(|columns| columns.computer().is_some()) == Some(true) {
+        crate::remote::app::compress_there(paths_of(ids));
+        return Effect::Nothing;
+    }
     let plan = match with_columns(|columns| columns.plan_compress(ids, language())) {
         Some(Ok(Some(plan))) => plan,
         Some(Err(error)) => return changed(Some(Err(error))),

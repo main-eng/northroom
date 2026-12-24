@@ -6,6 +6,9 @@
 //! in `events`; a screen registers its own steps in its module's `register` and is listed in
 //! `table`. A step with no handler ends the run at once with `gpui\tnot supported yet`, so an
 //! unsupported check neither hangs nor reads as a failure.
+//!
+//! With `NR_STEPS_TIMED` set, each step also says how many milliseconds passed until the window
+//! was drawn after it.
 
 pub mod events;
 pub mod probe;
@@ -206,6 +209,7 @@ async fn perform(
     cx: &mut AsyncApp,
 ) -> bool {
     let sync = step.sync;
+    let (began, asked) = (Instant::now(), Route::of(&step));
     let mut due = Some(step);
     while let Some(step) = due.take() {
         if step.kind == NrScriptKind::Nothing {
@@ -229,6 +233,11 @@ async fn perform(
     }
     if sync {
         let _ = handle.update(cx, |workspace, window, cx| workspace.changed(window, cx));
+    }
+    if std::env::var_os("NR_STEPS_TIMED").is_some() {
+        let _ = cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx));
+        let took = began.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("gpui\ttook\t{took:.1}\t{asked:?}");
     }
     true
 }

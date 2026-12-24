@@ -132,10 +132,10 @@ pub fn carry_out(at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
             let id = c(id);
             // SAFETY: a NUL-terminated id.
             let path = text(&unsafe { nr_entry_path(id.as_ptr()) });
-            (!path.is_empty()).then(|| Carried {
-                path: PathBuf::from(path),
-                picture,
-            })
+            let path = (!path.is_empty()).then(|| PathBuf::from(path))?;
+            // Another computer's is asked for, to be here by the time it is dropped.
+            northroom_core::remote::app::want(&path);
+            Some(Carried { path, picture })
         })
         .collect();
     if files.is_empty() || !drag_out(&files, window, cx) {

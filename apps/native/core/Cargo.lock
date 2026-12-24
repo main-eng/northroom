@@ -3398,6 +3398,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "iroh",
+ "netwatch",
  "reqwest",
  "rustls",
  "tokio",

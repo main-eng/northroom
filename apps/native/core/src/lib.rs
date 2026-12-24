@@ -39,6 +39,7 @@ pub mod package;
 pub mod page;
 pub mod paths;
 pub mod pdf;
+pub(crate) mod places;
 pub mod preview;
 pub mod remote;
 pub mod scene;
@@ -97,6 +98,9 @@ pub(crate) struct App {
     pub run_at_start: Mutex<std::collections::HashMap<String, String>>,
     /// The open drive: its tree, tabs and sessions, once a workspace folder is open.
     pub columns: Mutex<Option<columns::Columns>>,
+    /// The drives of the other computers, and this one's while another's is shown. Locked before
+    /// `columns`, never after.
+    pub aside: Mutex<places::Aside>,
     /// Watches the folders the tree lists.
     pub watcher: Mutex<Option<drive::watch::FolderWatch>>,
     pub theme: Mutex<theme::Theme>,
@@ -186,6 +190,7 @@ pub(crate) fn start() {
         run_at_start: Mutex::new(std::collections::HashMap::new()),
         shown_terminals: Mutex::new(crate::terminal::screen::Shown::default()),
         columns: Mutex::new(None),
+        aside: Mutex::default(),
         page: Mutex::new(None),
         page_players: Mutex::new(crate::page::players::PagePlayers::default()),
         page_history: Mutex::new(crate::page::edit::History::default()),

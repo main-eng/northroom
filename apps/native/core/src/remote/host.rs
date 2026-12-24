@@ -30,6 +30,10 @@ use std::time::{Duration, Instant};
 /// The lock's file, in the app's folder.
 #[cfg(unix)]
 const LOCK: &str = "serving.lock";
+/// The lock an app that is open shares with any other, in the same folder: a host that is to serve
+/// whenever the app does not waits for it (`stay`).
+#[cfg(unix)]
+const OPEN: &str = "app-open.lock";
 /// Where the host says what went wrong, in the app's logs folder.
 #[cfg(unix)]
 const LOG: &str = "host.log";
@@ -164,6 +168,27 @@ impl Serving {
     }
 }
 
+/// Locks the file at `path` as `how` says (`flock(2)`). Dropping it lets it go.
+#[cfg(unix)]
+fn locked(path: &Path, how: libc::c_int) -> std::io::Result<File> {
+    use std::os::fd::AsRawFd;
+    let mut options = File::options();
+    let file = options
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    // SAFETY: the descriptor is this open file's, and `flock` only takes, waits or refuses.
+    while unsafe { libc::flock(file.as_raw_fd(), how) } != 0 {
+        let failed = std::io::Error::last_os_error();
+        if failed.kind() != std::io::ErrorKind::Interrupted {
+            return Err(failed);
+        }
+    }
+    Ok(file)
+}
+
 /// Tells the host that serves `support`'s sessions to stop, and waits for it to go. True when
 /// no host serves any more; the app is never told to stop.
 #[cfg(unix)]
@@ -190,6 +215,25 @@ pub fn stop_host(support: &Path) -> bool {
 #[cfg(unix)]
 static APP_SERVES: std::sync::Mutex<Option<Serving>> = std::sync::Mutex::new(None);
 
+/// Says the app is open, for as long as it runs. A host that waits for it to quit holds the lock
+/// for a moment as it looks, and no longer.
+#[cfg(unix)]
+fn app_is_open(support: &Path) {
+    use crate::Relock;
+    static APP_OPEN: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
+    const LOOKS_MOST: usize = 20;
+    let mut open = APP_OPEN.relock();
+    for _ in 0..LOOKS_MOST {
+        if open.is_some() {
+            return;
+        }
+        *open = locked(&support.join(OPEN), libc::LOCK_SH | libc::LOCK_NB).ok();
+        if open.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 /// The app starts: a host that serves this computer's sessions stops, and the app serves them
 /// from here on. Call before the drive opens, so the sessions the host left are joined once it
 /// has let them go.
@@ -203,6 +247,10 @@ pub fn app_takes_over() {
     let mut serves = APP_SERVES.relock();
     if serves.is_some() {
         return;
+    }
+    app_is_open(&support);
+    if crate::remote::stay::is_on() {
+        crate::remote::stay::awake(true);
     }
     *serves = Serving::take(&support, Who::App);
     if serves.is_none() && stop_host(&support) {
@@ -218,6 +266,7 @@ pub fn app_takes_over() {}
 enum Asked {
     Serve { drive: Option<PathBuf> },
     Connect { wants: Option<String> },
+    Stay,
     Stop,
     Version,
 }
@@ -236,6 +285,7 @@ fn asked(arguments: &[String]) -> Option<Asked> {
         "connect" => Some(Asked::Connect {
             wants: named("--wants")?,
         }),
+        "stay" if rest.is_empty() => Some(Asked::Stay),
         "stop" if rest.is_empty() => Some(Asked::Stop),
         "version" if rest.is_empty() => Some(Asked::Version),
         _ => None,
@@ -247,6 +297,9 @@ const USAGE: &str = "northroom-host connect [--wants <version>]
     sessions, starting it when none runs. Another computer runs this over SSH.
 northroom-host serve [--drive <folder>]
     serves this computer's sessions with no window until told to stop.
+northroom-host stay
+    serves this computer's sessions whenever the app is not open. The system runs this for a
+    computer that is to stay reachable.
 northroom-host stop
     stops the host. Its sessions run on, and the next one joins them.
 northroom-host version";
@@ -258,6 +311,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         match asked(arguments) {
             Some(Asked::Serve { drive }) => serve(drive.as_deref()),
             Some(Asked::Connect { wants }) => connect(wants.as_deref()),
+            Some(Asked::Stay) => stay(),
             Some(Asked::Stop) => {
                 open_folders();
                 if stop_host(&crate::paths::get().support) {
@@ -299,6 +353,29 @@ extern "C" fn stopping(_signal: libc::c_int) {
     STOPPING.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Becomes the host (`serve`) once the app is not open and no other host serves. It waits for
+/// their locks, which the system lets go as they end. The program that serves then is the one
+/// there is by then: the app may have been updated meanwhile.
+#[cfg(unix)]
+fn stay() -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    open_folders();
+    let support = crate::paths::get().support;
+    let waited = std::fs::create_dir_all(&support).and_then(|()| {
+        for lock in [OPEN, LOCK] {
+            // Let go at once: only the wait is wanted.
+            drop(locked(&support.join(lock), libc::LOCK_EX)?);
+        }
+        std::env::current_exe()
+    });
+    let failed = match waited {
+        Ok(program) => std::process::Command::new(program).arg("serve").exec(),
+        Err(failed) => failed,
+    };
+    eprintln!("this computer is not reachable: {failed}");
+    ExitCode::FAILURE
+}
+
 /// Serves this computer's sessions until told to stop.
 #[cfg(unix)]
 fn serve(drive: Option<&Path>) -> ExitCode {
@@ -333,9 +410,13 @@ fn serve(drive: Option<&Path>) -> ExitCode {
         eprintln!("the drive did not open: {why}");
         return ExitCode::FAILURE;
     }
+    crate::ffi::open_look_for_host();
     if !crate::remote::app::start_for_host() {
         eprintln!("this computer's own socket could not be listened at");
         return ExitCode::FAILURE;
+    }
+    if crate::remote::stay::is_on() {
+        crate::remote::stay::awake(true);
     }
     while !STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
@@ -350,8 +431,7 @@ fn serve(drive: Option<&Path>) -> ExitCode {
 }
 
 /// Whether the folder served is the person's own and not a check's, whose app is its own.
-#[cfg(unix)]
-fn serves_the_person_s_own_folder() -> bool {
+pub(crate) fn serves_the_person_s_own_folder() -> bool {
     std::env::var_os("NR_SUPPORT").is_none_or(|named| named.is_empty())
 }
 
@@ -523,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn the_program_does_one_of_four_things_and_nothing_it_was_not_asked() {
+    fn the_program_does_one_of_five_things_and_nothing_it_was_not_asked() {
         assert_eq!(
             asked(&words(&["connect"])),
             Some(Asked::Connect { wants: None })
@@ -540,6 +620,7 @@ mod tests {
                 drive: Some(PathBuf::from("/srv/app"))
             })
         );
+        assert_eq!(asked(&words(&["stay"])), Some(Asked::Stay));
         assert_eq!(asked(&words(&["stop"])), Some(Asked::Stop));
         assert_eq!(asked(&words(&["version"])), Some(Asked::Version));
         assert_eq!(asked(&words(&[])), None);
@@ -587,6 +668,33 @@ mod tests {
                          /Users/ada/.local/share/northroom/host/northroom-keeper\n-zsh\n";
         assert!(!older_app_is_open(host_only));
         assert!(!older_app_is_open(""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_that_stays_waits_until_the_app_and_every_other_host_are_gone() {
+        let folder = tempfile::tempdir().unwrap();
+        let (open, lock) = (folder.path().join(OPEN), folder.path().join(LOCK));
+        // Two windows of the app, each a program.
+        let apps = [(); 2].map(|()| locked(&open, libc::LOCK_SH | libc::LOCK_NB).unwrap());
+        let host = Serving::take(folder.path(), Who::Host).unwrap();
+        let (says, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for path in [open, lock] {
+                drop(locked(&path, libc::LOCK_EX).unwrap());
+                says.send(()).unwrap();
+            }
+        });
+        let waits = || said.recv_timeout(Duration::from_millis(50)).is_err();
+        let [one, other] = apps;
+        assert!(waits());
+        drop(one);
+        assert!(waits(), "the other window is still open");
+        drop(other);
+        assert!(!waits());
+        assert!(waits(), "a host serves");
+        drop(host);
+        assert!(!waits());
     }
 
     #[cfg(unix)]

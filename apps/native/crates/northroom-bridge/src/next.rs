@@ -165,6 +165,31 @@ impl Change {
 }
 
 impl Next {
+    /// As it was `kept`, in the agent's file or on the computer that has it.
+    pub fn of(kept: &Value) -> Self {
+        let picked = kept.get("picked").and_then(Value::as_object);
+        let picked = picked
+            .into_iter()
+            .flatten()
+            .filter_map(|(category, value)| {
+                let carried = CARRIED.contains(&category.as_str());
+                carried.then_some((category.clone(), value.as_str()?.to_owned()))
+            });
+        Self {
+            picked: picked.collect(),
+            opens: kept.get("opens").cloned().unwrap_or_default(),
+            commands: kept.get("commands").cloned().unwrap_or(json!([])),
+        }
+    }
+
+    pub fn kept(&self) -> Value {
+        json!({
+            "opens": self.opens,
+            "picked": self.picked,
+            "commands": self.commands,
+        })
+    }
+
     fn take(&mut self, change: &Change) {
         let is_of = |option: &Value| {
             let category = text(option, "category");
@@ -185,7 +210,8 @@ impl Next {
         self.picked.extend(change.picked.clone());
     }
 
-    fn pick(&mut self, id: &str, value: &str) {
+    /// As the function of this name.
+    pub fn pick(&mut self, id: &str, value: &str) {
         let options = self.opens.get_mut("configOptions");
         let options = options.and_then(Value::as_array_mut);
         let option = options
@@ -207,11 +233,16 @@ impl Next {
     }
 }
 
+/// The folder the files are kept in.
+pub fn folder(keeps_in: &Path) -> PathBuf {
+    keeps_in.join(FOLDER)
+}
+
 /// The file kept for `agent`, by its id in the registry; `None` for a name that is no id.
 fn file(keeps_in: &Path, agent: &str) -> Option<PathBuf> {
     let plain = |letter: char| letter.is_ascii_alphanumeric() || "-_".contains(letter);
     let named = !agent.is_empty() && agent.chars().all(plain);
-    named.then(|| keeps_in.join(FOLDER).join(format!("{agent}.json")))
+    named.then(|| folder(keeps_in).join(format!("{agent}.json")))
 }
 
 /// What `agent`'s next conversation opens with, as far as is known: nothing before its first,
@@ -227,7 +258,7 @@ pub fn read(keeps_in: &Path, agent: &str) -> Next {
     for _ in 0..TRIES {
         let noted: Vec<News> = notes.iter().filter_map(|note| News::noted(note)).collect();
         let kept = held(&file).ok().flatten();
-        next = kept.as_ref().map(understood).unwrap_or_default();
+        next = kept.as_ref().map(Next::of).unwrap_or_default();
         noted.iter().for_each(|news| news.change(&mut next));
         let now = self::notes(&file);
         if now == notes {
@@ -252,23 +283,6 @@ fn held(file: &Path) -> io::Result<Option<Value>> {
     let kept = serde_json::from_slice(&fs::read(file)?);
     kept.map(Some)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-}
-
-/// What a kept file says.
-fn understood(kept: &Value) -> Next {
-    let picked = kept.get("picked").and_then(Value::as_object);
-    let picked = picked
-        .into_iter()
-        .flatten()
-        .filter_map(|(category, value)| {
-            let carried = CARRIED.contains(&category.as_str());
-            carried.then_some((category.clone(), value.as_str()?.to_owned()))
-        });
-    Next {
-        picked: picked.collect(),
-        opens: kept.get("opens").cloned().unwrap_or_default(),
-        commands: kept.get("commands").cloned().unwrap_or(json!([])),
-    }
 }
 
 /// Keeps `change` for `agent`, over what other conversations kept since.
@@ -335,7 +349,7 @@ impl News {
                 categories: categories
                     .filter(|category| named.iter().any(|name| name == category))
                     .collect(),
-                picked: understood(&written).picked,
+                picked: Next::of(&written).picked,
             }));
         }
         let word = |name| text(&written, name).map(str::to_owned);
@@ -405,7 +419,7 @@ fn keep_with(file: &Path, patience: Duration, news: &News) -> io::Result<()> {
     let turn = fs::File::create(turn)?;
     lock_soon(&turn, patience)?;
     let before = match held(file) {
-        Ok(kept) => kept.as_ref().map(understood).unwrap_or_default(),
+        Ok(kept) => kept.as_ref().map(Next::of).unwrap_or_default(),
         // Words that say nothing would never be read again: they are set aside, for a person to
         // look at, and what is kept begins anew.
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
@@ -422,11 +436,7 @@ fn keep_with(file: &Path, patience: Duration, news: &News) -> io::Result<()> {
     }
     news.change(&mut next);
     if next != before {
-        let kept = json!({
-            "opens": next.opens,
-            "picked": next.picked,
-            "commands": next.commands,
-        });
+        let kept = next.kept();
         write_whole(file, &kept)?;
     }
     // The first first: one left by a program that ended here is then followed by all that came
@@ -705,7 +715,7 @@ mod tests {
         keep_commands(folder, "claude", &commands).expect("kept");
         assert_eq!(notes(&file), [] as [PathBuf; 0]);
         let written = super::held(&file).expect("read").expect("there");
-        is_kept(&understood(&written), &commands);
+        is_kept(&Next::of(&written), &commands);
     }
 
     /// Notes put in the file as it is read are not taken for newer than what it has.

@@ -28,6 +28,27 @@ a message type or a field does not.
 - No address is published or looked up anywhere. A device dials the address its pairing link
   gave it.
 
+### Lanes
+
+A device may give large messages lanes of their own, so that none holds up what a person types.
+Only for a computer whose `can` lists `lanes`; a device that opens none gets every message on
+the one stream, as above. Northroom on a computer opens them, its phone does not.
+
+- Lane 0 carries conversations' logs (`log`), lane 1 files' contents (`write`, `upload`,
+  `bytes`, `scene`, `fetched`). Every other message stays where it was, whole. Order is kept
+  within a lane and not between two.
+- Over QUIC the device opens one more bidirectional stream for each lane. Through SSH the lanes
+  share the one connection.
+- What goes in a lane goes in pieces. Before each are four bytes, big-endian: the highest bit
+  set (a whole message's length never sets it), then three bits for the lane, four for what it
+  is, and 24 for a length. `0` is a piece with more to come, `1` a message's last piece, each
+  with that many bytes after it, at most 16 KiB. `2` has nothing after it and says that many
+  more bytes of the other side's pieces in that lane were taken.
+- A side says what it took as it takes it. The first thing a device says in a lane, which opens
+  it, is that it took 0 bytes.
+- A sender keeps no more on its way than the road holds: it sees from how long pieces take to be
+  taken when a line forms, and sends less. How it does is its own affair (`lanes::Room`).
+
 ## Pairing
 
 The computer shows a link as a QR code:
@@ -71,6 +92,9 @@ northroom://pair?key=<64 hex>&code=<code>&name=<computer's name>&relay=<relay UR
 | `{"type":"fit","session":"<id>","columns":100,"lines":30}` | Fit a followed session to a new grid, as the terminal showing it now is. |
 | `{"type":"unfollow","session":"<id>"}` | Stop following a session. It keeps running. |
 | `{"type":"input","session":"<id>","data":"<base64>"}` | Send a session bytes as if typed at its terminal: keys, pastes and mouse reports as a terminal encodes them. |
+| `{"type":"log","session":"<id>","conversation":"<bridge>","from":0}` | Follow the log of the conversation a session is (its row's `bridge`), from byte `from` (see A conversation's log). Answered with `log` messages, or `no-log`. This and the next are only for a computer whose `can` lists `log`. |
+| `{"type":"log-taken","session":"<id>","upto":262144}` | The device has the log up to this byte: more may come. |
+| `{"type":"order","token":"…","session":"<id>","conversation":"<bridge>","line":"…"}` | Give the app's bridge that runs a session an order, as the line it reads from its terminal (`northroom_bridge::order`). Answered with a `receipt` under `token`. An order said again under a `token` already done is answered and not done again, on any link, so a device that lost the answer says it again. Only for a computer whose `can` lists `order`. |
 | `{"type":"end","session":"<id>"}` | End a session: its shell ends, as when the person ends it at the computer. Answered with `sessions`. Only for a computer whose `welcome` lists `end` in `can`. |
 | `{"type":"cell","file":"<id>","sheet":0,"row":4,"column":1}` | Ask what a cell of a table is typed over. Answered with `cell`. This and the five below are only for a computer whose `can` lists `change` (see Changing a file). |
 | `{"type":"set-cell","file":"<id>","sheet":0,"row":4,"column":1,"text":"…"}` | Make that cell say `text`. Answered with `changed` or `unchanged`, as every message that changes a file is. |
@@ -111,6 +135,8 @@ read, is answered with `refused` and the link closes.
 | `{"type":"notifying","on":true}`                                                                                                            | Whether this device is sent notices from now on, after its `notify`.                                                                                                                                                                                                                                                                                                                                           |
 | `{"type":"history","session":"<id>","conversation":"…","from":12,"total":52,"parts":[…]}`                                                   | Parts of what was said in a session, oldest first, from part `from` of the `total` its history holds now.                                                                                                                                                                                                                                                                                                      |
 | `{"type":"no-history","session":"<id>"}`                                                                                                    | The session has no history that can be read. Its terminal is what there is to show.                                                                                                                                                                                                                                                                                                                            |
+| `{"type":"log","session":"<id>","conversation":"<bridge>","from":0,"size":5120,"data":"…"}`                                                 | What a followed log holds from byte `from`, of the `size` it has now (see A conversation's log).                                                                                                                                                                                                                                                                                                               |
+| `{"type":"no-log","session":"<id>","conversation":"<bridge>"}`                                                                              | The session is not that conversation, or no longer.                                                                                                                                                                                                                                                                                                                                                            |
 | `{"type":"started","session":"<id>"}`                                                                                                       | The session a `start` made. It is in the `sessions` sent just before.                                                                                                                                                                                                                                                                                                                                          |
 | `{"type":"written","file":"<id>","size":<bytes>,"changed":<ms>}`                                                                            | The file took every piece of a `write`, and is this size, written at this time (milliseconds since 1970).                                                                                                                                                                                                                                                                                                      |
 | `{"type":"kept","file":"<id>","size":<bytes>,"changed":<ms>}`                                                                               | The file was not as a `write` said it `was`: it is left as it is, which is this.                                                                                                                                                                                                                                                                                                                               |
@@ -171,6 +197,25 @@ An item in a folder:
 longer: a session is not a file, and is listed with the sessions. `size` is in bytes and
 absent for a folder. `name` is as the drive shows it: a page is without its `.md`. `extension` is absent for a folder or a bare name. An id lasts while the computer's Northroom runs; list again after
 reconnecting.
+
+## A conversation's log
+
+What Northroom on a computer draws of a conversation it reads from one file: the log the app's
+bridge keeps of it (`northroom_bridge::log`), JSON lines, which only grows. Another computer
+keeps a copy of that file and draws the conversation from it as if its agent ran there. A phone
+asks for `history` instead, which is far less to read and to draw.
+
+- After `log`, the computer sends what the log holds from `from` on, then what is added to it as
+  it is added, until `unfollow`, another `log` for the session, or the link's end. `data` is the
+  bytes packed as raw deflate and written as base64: at most 256 KiB of them a message, cut
+  anywhere, in the middle of a line too.
+- It sends at most 1 MiB past what the device last said it has, with `log` or `log-taken`.
+- A link that comes back follows on from the length of its copy, so nothing is sent twice. A
+  `log` message whose `from` is 0 begins the copy again.
+- To say something with a file of the device's own, it sends the file with `upload` and
+  `"beside":true`, which keeps it beside the conversations and not in the drive (up to 64 MB).
+  The `receipt` of its last piece has the file's path there as `value`; the ones before are not
+  answered. The `say` order names that path.
 
 ## Pages
 
@@ -625,9 +670,87 @@ them to its terminal, which then scrolls, selects and resizes as for a session o
 
 Northroom itself does this between two computers. Northroom > Connect Device… shows the code;
 a press on the code copies the pairing link, and pasting it into the same dialog on the other
-computer pairs that computer as a device of this one. Its sidebar's sessions list then lists this
-computer's sessions, and one opens there as a terminal file that names this computer and the
-session.
+computer pairs that computer as a device of this one. Its window then has a switcher, which shows
+this computer's drive in place of its own (below), and a session opens there as it does here.
+
+## A computer's drive on another
+
+Northroom on another computer shows this one's drive as this one's window does: its tree, tabs,
+Home and sessions (ADR-0032). These messages are for a computer whose `can` lists `folders`. A
+file or folder is named by its path from the root (`/`), here and in the `file` of a `read` or a
+`write`, and a `stamp` is its `size` in bytes and when it was `changed`, in milliseconds since 1970. Northroom's phone uses none of these: it lists a folder at a time by its id (`list`).
+
+What the device asks:
+
+- `{"type":"folders","folders":["","/Users/ada/Work/Films"]}`: these folders are in view, in place
+  of those named before; the empty name is the drive itself. Each is answered with a `listing`, and
+  again whenever what it holds changes, for as long as it is in view.
+- `{"type":"find","path":"…"}`: is there anything at this path? Answered with `found` or
+  `not-found`.
+- `{"type":"arrange","token":"…","change":"move","path":"…","to":"…"}`: change the drive. `change`
+  is `make-folder` (`path`), `move` (`path`, `to`), `copy` (`path`, `to`, which gets a number when
+  it is taken), `compress` (`paths`; the archive is listed once it is whole), `trash` (`path`, into
+  that computer's trash) or `restore` (`path`, `to`: puts back what a `trash` last took from
+  `path`). Answered with a `receipt` whose `value` is why not when it was not made. The same
+  `token` again is answered and changes nothing twice, so a device that lost its link asks again.
+  A `trash` with `was`, a file's stamp, is refused when the file was written since.
+- `write` with `"new":true` on its last piece makes a file: one that is there by now is left as it
+  is and the answer is `kept`.
+- `{"type":"search","words":"plan","hidden":false}`: the files and folders that match best by name.
+  The drive is walked from the first `search` until `{"type":"search-over"}`. Answered with
+  `matches`, and again as the walk finds more.
+- `{"type":"drive-look","token":"…","widgets":{…},"icons":{…}}`: the drive is to look so, all of it:
+  how Home is laid out and the icons chosen for files. Answered with `drive-look`, then a `receipt`.
+- `{"type":"alike","about":"look",…}`: how the person's Northroom looks on the asking computer
+  (_Both computers look alike_, below).
+- `{"type":"starts-with","agent":"claude-acp","option":"model","value":"…"}`: that agent's next
+  conversation starts with this option so. Answered with `starts`.
+- `{"type":"checks","session":"<id>"}`: how is the work in that session's folder checked? Answered
+  with `checks`.
+- `{"type":"seen","session":"<id>"}`: the person has the session before them, so one that finished
+  waits for them no longer.
+- `start` may name its `folder` by its path, the `command` the session runs, and a `token`: said
+  again it starts no second session, and one that could not start is answered with a `receipt`.
+
+What the computer sends:
+
+- `{"type":"listing","folder":"…","at":"<path>","data":"…"}`: all that is in the folder: a JSON list
+  of `{"name","folder","size","changed"}`, deflated, as base64. `{"type":"no-listing","folder":"…"}`
+  when it is not there.
+- `{"type":"listed","arranged":3}`: the listings sent so far were made after that many of this
+  link's changes (`arrange`, and a `write`'s last piece), so a device tells what it has just made
+  from what is gone there.
+- `{"type":"found","path":"…","folder":false,"size":1204,"changed":…}`, `{"type":"not-found","path":"…"}`.
+- `{"type":"matches","words":"plan","matches":[{"path":"Films/Plan.md","kind":"file","size":…,"changed":…}]}`:
+  best first, each `path` from the drive down.
+- `{"type":"drive-look",…}` after `folders` and whenever how the drive looks changes there.
+- `{"type":"starts","commands":["claude"],"converses":["claude"],"next":{…}}` after `folders` and
+  whenever it changes: what a new session can start with, which of those are conversations, and
+  what each agent's next one opens with.
+- `{"type":"opened","path":"…","size":…,"changed":…}`: a program or an agent there opened this file.
+- `{"type":"checks","session":"<id>","tests":"bun test","bench":null}`.
+- `started` has the `token` of the `start` it answers. `welcome` has `home`, the person's own folder,
+  and a session's row has `works_in`, the folders its programs work in, so that a file its text
+  names can be found.
+
+### Both computers look alike
+
+Two of a person's computers show the look the person changed last, on whichever that was. `alike` is
+an ask and a tell alike, and either side sends it: once they are linked, and again when the look
+changes there.
+
+- `{"type":"alike","about":"look","changed":1766500000000,"appearance":{…},"theme":{…}}`: how it
+  looks there since `changed`, in milliseconds since 1970: the `appearance` of the settings file.
+  The other computer puts it on when that is later than its own. `theme` is there for a theme that
+  is a folder of the person's: the `key` its changes are kept under, the folder's `name`, what tells
+  its `content` from any other's, whether it was `received` from someone else, and what it was made of as it `came` from them, which tells
+  whether it was changed by hand since.
+- `{"type":"alike","about":"wants","key":"…","at":{"file":0,"from":0}}`: that theme is not here as
+  it is there, so send what it holds from this byte of this one of its files, in the order of their
+  names.
+- `{"type":"alike","about":"part","key":"…","at":{…},"file":"art/sea.png","data":"…","next":{…}}`:
+  those bytes, at most 512 KiB, as base64, and where the theme goes on. The one without `next` ends
+  it, and the look is put on once the theme is what its `content` says.
 
 ## Through SSH
 
@@ -755,15 +878,18 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 
 ## Limits
 
-- A followed session's output is queued for the device as fast as it is written; a device on
-  a slow link falls behind a session that writes without pause, and the queue is not bounded.
+- A followed session that writes faster than the link carries is not queued without end: with
+  about 1 MiB waiting, its output is held back, and once that has gone the device gets the
+  session's state afresh, as after `follow`. What was held back is in that state as far as the
+  session's own scrollback has it.
 - One session is watched at a time per device. Two devices watching one session share the grid
   of whichever asked last.
 - The whole screen is sent on each change, at most about seven times a second.
 - Scrolling moves the terminal's one view: the computer's window scrolls with the device, and
   typing shows the newest output again. A full-screen program gets the scroll as its own wheel
   or arrow keys.
-- A folder is listed when asked; the computer does not say when it changes.
+- A folder asked for by its id (`list`) is listed once; the computer does not say when it changes.
+  One in view by its path (`folders`) is listed again each time it does.
 - A session's history has only words: a picture the person pasted and what a tool answered
   are left out. An agent started by another agent is not in it.
 - Claude Code's history is looked for under `~/.claude`; one kept elsewhere

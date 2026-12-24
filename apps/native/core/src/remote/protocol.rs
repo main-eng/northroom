@@ -3,6 +3,8 @@
 //! change an older device can't read takes the link's next protocol number
 //! (`northroom_link::PROTOCOL`).
 
+use crate::columns::DriveLook;
+use crate::remote::alike::Alike;
 use crate::remote::blocks::{Landed, Shown, Step};
 use crate::remote::change::{Field, Why};
 use crate::remote::colours::{Colours, Grounds};
@@ -10,10 +12,12 @@ use crate::remote::pages::Drawn;
 use crate::remote::screen::Screen;
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::Part;
+use crate::sessions::starts::Starts;
 use crate::sessions::Running;
 use crate::terminal::activity::{Activity, Asked};
 use crate::terminal::input::Key;
 use crate::workspace::{Entry, EntryKind};
+use northroom_link::Lane;
 use serde::{Deserialize, Serialize};
 
 /// What a device asks.
@@ -22,7 +26,10 @@ use serde::{Deserialize, Serialize};
 pub enum Ask {
     /// Pair this device, proving it read the code this computer showed. `name` is what the
     /// person will see the device listed as.
-    Pair { code: String, name: String },
+    Pair {
+        code: String,
+        name: String,
+    },
     /// A paired device has connected and wants the sessions.
     Hello,
     Resolve {
@@ -48,6 +55,11 @@ pub enum Ask {
         from: usize,
         data: String,
         last: bool,
+        /// Keep the file beside the conversations and not in the drive: the receipt's `value`
+        /// is then its path, for an `order` to name. Only for a computer whose `can` lists
+        /// `order`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        beside: bool,
     },
     Decide {
         session: String,
@@ -82,9 +94,30 @@ pub enum Ask {
         from: u64,
         length: usize,
     },
+    /// Whether there is a file or folder at `path`. Answered with `found`, or `not-found`. Only of
+    /// a computer whose `can` lists `folders`.
+    Find {
+        path: String,
+    },
+    /// The files and folders of the drive that match `words` best, by their names: the drive is
+    /// walked for the first, and again after `search-over`. `hidden` is whether those whose names
+    /// start with a dot are looked at. Answered with `matches`, and again as more is found, until
+    /// the next. Only of a computer whose `can` lists `folders`.
+    Search {
+        words: String,
+        hidden: bool,
+    },
+    SearchOver,
+    /// How the work in the folder `session` started in is checked (`gap::find`). Answered with
+    /// `checks`. Only of a computer whose `can` lists `folders`.
+    Checks {
+        session: String,
+    },
     /// The sheets `file` is shown as. Answered with `table`, or `no-table` when it is not a
     /// kind shown as a table or can't be read as one.
-    Table { file: String },
+    Table {
+        file: String,
+    },
     /// Up to `count` rows of sheet `sheet` of `file` from row `from` (the first is 0). Answered
     /// with `rows`, or `no-table`.
     Rows {
@@ -95,7 +128,9 @@ pub enum Ask {
     },
     /// How many pages `file` has and their size. Answered with `pages`, or `no-pages` when it
     /// is not a kind shown as pages or can't be read as one.
-    Pages { file: String },
+    Pages {
+        file: String,
+    },
     /// What page `page` of `file` (the first is 0) draws when laid out `width` points wide.
     /// Answered with `marks`, or `no-pages`.
     Page {
@@ -105,15 +140,33 @@ pub enum Ask {
     },
     /// Make a terminal and start its session, in `folder` or at the top of the drive when it
     /// names none. Answered with `started`. A folder is named only to a computer that says it
-    /// takes one (`welcome`'s `can` lists `start-in`).
+    /// takes one (`welcome`'s `can` lists `start-in`). By its path, with a `command` the session
+    /// starts with, and with a `token`, only to one whose `can` lists `folders`: said again under
+    /// the same one it is answered and none is started again, and one that could not be started
+    /// is answered with a `receipt`.
     Start {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
+    /// The device shows `session` to its person: one that finished no longer waits to be seen.
+    /// Only for a computer whose `can` lists `folders`.
+    Seen {
+        session: String,
     },
     /// Type `text` into `session`, as a paste.
-    Type { session: String, text: String },
+    Type {
+        session: String,
+        text: String,
+    },
     /// Type `text` into `session` as keys pressed one after another, not as a paste.
-    Keys { session: String, text: String },
+    Keys {
+        session: String,
+        text: String,
+    },
     /// List what is in `folder`, or at the top of the drive when it names none. Answered with
     /// `folder`, or `no-folder` when it is not there.
     List {
@@ -122,10 +175,16 @@ pub enum Ask {
     },
     /// Press one key in `session`: `enter`, `escape`, `tab`, `backspace`, `up`, `down`, `left`,
     /// `right` or `interrupt` (Control-C).
-    Press { session: String, key: String },
+    Press {
+        session: String,
+        key: String,
+    },
     /// Move through `session`'s earlier output by `lines`, towards older output when positive,
     /// as the wheel does on this computer.
-    Scroll { session: String, lines: i32 },
+    Scroll {
+        session: String,
+        lines: i32,
+    },
     /// Follow `session` as another computer's own terminal shows it: fit it to `columns` by
     /// `lines`, then send its output as `output`, first what brings a fresh terminal of that
     /// size to its state now and from then on each piece as the session writes it. A device
@@ -142,9 +201,40 @@ pub enum Ask {
         lines: usize,
     },
     /// Stop following `session`. It keeps running.
-    Unfollow { session: String },
+    Unfollow {
+        session: String,
+    },
     /// Send `session` the bytes `data` carries as base64, as if typed at its terminal.
-    Input { session: String, data: String },
+    Input {
+        session: String,
+        data: String,
+    },
+    /// Follow the log of `conversation`, the one `session` is (its row's `bridge`), from byte
+    /// `from`: answered with `log` messages for what it holds from there on and, from then on,
+    /// for what is added to it, or with `no-log` when the session is not that conversation. One
+    /// at a time for a session. This and `log-taken` are only for a computer whose `can` lists
+    /// `log`.
+    Log {
+        session: String,
+        conversation: String,
+        #[serde(default)]
+        from: u64,
+    },
+    /// This device has `session`'s log up to byte `upto`: more of it may come.
+    LogTaken {
+        session: String,
+        upto: u64,
+    },
+    /// Order the bridge that runs `session`, when it is still `conversation`, by the `line` it
+    /// reads from its terminal (`northroom_bridge::order`). Answered with a `receipt`. Said
+    /// again under the same `token`, on this link or a later one, it is answered and not done
+    /// again. Only for a computer whose `can` lists `order`.
+    Order {
+        token: String,
+        session: String,
+        conversation: String,
+        line: String,
+    },
     /// Write `data` (base64) into `file`, a file a `list` gave, from byte `from`; the pieces
     /// come in order from byte 0, and the file takes them all at once after the piece marked
     /// `last`, which is answered with `written`. With `was` on that piece, the file takes them
@@ -161,10 +251,50 @@ pub enum Ask {
         last: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         was: Option<Stamp>,
+        /// The file is a new one, by its path: one that is there by now is left as it is, and the
+        /// answer is `kept`. Only for a computer whose `can` lists `folders`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        new: bool,
+    },
+    /// The folders of this computer the device has in view, each by its path, or by an empty name
+    /// for the drive itself; they replace the ones named before. Answered with a `listing` for
+    /// each, or `no-listing` when it is not there, and again whenever what it holds changes. This
+    /// and `arrange` are only for a computer whose `can` lists `folders`; so is a `read` or a
+    /// `write` that names its `file` by its path, from the root (`/`).
+    Folders {
+        folders: Vec<String>,
+    },
+    /// Make this change to the drive. Answered with a `receipt`, whose `value` is why not when it
+    /// was not made. Said again under the same `token`, it is answered and not made again.
+    Arrange {
+        token: String,
+        #[serde(flatten)]
+        change: Arrange,
+    },
+    /// Make the drive look so, all of it: how its Home is laid out, the files named by their
+    /// paths, and the icons chosen for its files, named from the drive down. Answered with
+    /// `drive-look` and then a `receipt`. Only for a computer whose `can` lists `folders`.
+    DriveLook {
+        token: String,
+        #[serde(flatten)]
+        look: DriveLook,
+    },
+    /// How the person's Northroom looks on the computer that asks, or part of the theme it has on
+    /// (`remote::alike`): both computers show the look that was changed last. Answered with an
+    /// `alike` while a theme is on its way. Only for a computer whose `can` lists `folders`.
+    Alike(Alike),
+    /// The next conversation of `agent`, by its id in the registry, starts with `option` set to
+    /// `value`. Answered with `starts`. Only for a computer whose `can` lists `folders`.
+    StartsWith {
+        agent: String,
+        option: String,
+        value: String,
     },
     /// End `session`: its shell ends, as when the person ends it at this computer. Only for a
     /// computer that says it can (`welcome`'s `can` lists `end`).
-    End { session: String },
+    End {
+        session: String,
+    },
     /// What the cell at `row`, `column` of sheet `sheet` of `file` is typed over. Answered
     /// with `cell`. This and the asks below are only for a computer whose `can` lists
     /// `change`.
@@ -185,7 +315,10 @@ pub enum Ask {
     },
     /// What the run `run` of `file` says, a run a `marks` named on its words. Answered with
     /// `run`.
-    Run { file: String, run: String },
+    Run {
+        file: String,
+        run: String,
+    },
     /// Make that run say `text`.
     SetRun {
         file: String,
@@ -205,9 +338,14 @@ pub enum Ask {
     },
     /// The text `file` holds though it is not text: what a sound, a font or a film says of
     /// itself, a model's notes, an Apple document's words. Answered with `held`.
-    Held { file: String },
+    Held {
+        file: String,
+    },
     /// Make `file` hold `text` in that text's place, the rest of the file as it was.
-    SetHeld { file: String, text: String },
+    SetHeld {
+        file: String,
+        text: String,
+    },
     /// Turn the picture or film `file` a quarter turn, clockwise or not.
     Turn {
         file: String,
@@ -248,7 +386,9 @@ pub enum Ask {
     /// Run the HTML file `file`, a file a `list` gave, as a live page whose web view is on the
     /// device (`remote::live`). Answered with `live`, or `no-live` when it is no HTML file of
     /// the drive. Only for a computer whose `can` lists `live`.
-    Live { file: String },
+    Live {
+        file: String,
+    },
     /// A request the web view of live page `live` made, numbered by the device: its `url` and
     /// its `Range` header, if any. Answered with `fetched`.
     Fetch {
@@ -265,7 +405,9 @@ pub enum Ask {
         from: u64,
     },
     /// The device closed live page `live`.
-    CloseLive { live: String },
+    CloseLive {
+        live: String,
+    },
     /// The page (Markdown) `file` as blocks to type in where they are laid out
     /// (`remote::blocks`). With `revision`, the revision the device has: the blocks are left
     /// out when the page is as it was then. Answered with `blocks`, or `no-blocks` when it is no
@@ -288,17 +430,24 @@ pub enum Ask {
         steps: Vec<Step>,
     },
     /// The device left the page `file`.
-    CloseBlocks { file: String },
+    CloseBlocks {
+        file: String,
+    },
     /// Whether `file` is text with a view of its own (an HTML page, an SVG, delimited text, a
     /// 3D model written as text, contacts and events), which the device may show as its source,
     /// read with `read` and written with `write`, as View ▸ Show Source does on the computer.
     /// Answered with `source` or `no-source`. Only for a computer whose `can` lists `source`.
-    Source { file: String },
+    Source {
+        file: String,
+    },
     /// `file`, a source file the device shows as its text, in its colours on `grounds`, what the
     /// device draws it on in its light and dark looks (`remote::colours`). Answered with
     /// `colours`, or `no-colours` for a kind the computer colours no text of. Only for a
     /// computer whose `can` lists `colours`.
-    Colours { file: String, grounds: Grounds },
+    Colours {
+        file: String,
+        grounds: Grounds,
+    },
     /// Chart `chart` of sheet `sheet` of `file`, a chart its `table` placed, laid out `width` ×
     /// `height` points (`remote::charts`), its data in their colours on `grounds`, what the
     /// device draws the sheet on. Answered with `chart`, or `no-chart`. Only for a computer
@@ -313,7 +462,9 @@ pub enum Ask {
     },
     /// Whether `file` is a 3D model, and its still (`model_still`). Answered with `model`, or
     /// `no-model`. Only for a computer whose `can` lists `models`.
-    Model { file: String },
+    Model {
+        file: String,
+    },
     /// Up to `length` bytes from byte `from` of the 3D model `file` made ready for the device to
     /// draw itself (`model::sent`). Answered with `scene`, or `no-scene` when it is no model or
     /// cannot be drawn. Only for a computer whose `can` lists `models`.
@@ -322,6 +473,41 @@ pub enum Ask {
         #[serde(default)]
         from: u64,
         length: usize,
+    },
+}
+
+/// A change to the drive that says nothing of what a file holds, by paths from the root.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "change", rename_all = "kebab-case")]
+pub enum Arrange {
+    MakeFolder {
+        path: String,
+    },
+    /// Move or rename; nothing that is at `to` is replaced.
+    Move {
+        path: String,
+        to: String,
+    },
+    /// Copy what is at `path`, a folder with all in it; one that finds `to` taken gets a number.
+    Copy {
+        path: String,
+        to: String,
+    },
+    /// Write these into one archive beside the first. The answer does not wait for it: it is
+    /// listed once it is whole.
+    Compress {
+        paths: Vec<String>,
+    },
+    /// To that computer's trash: the file only while it is as it `was`, when that is said.
+    Trash {
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        was: Option<Stamp>,
+    },
+    /// Puts what a `trash` last took from `path` back, at `to`.
+    Restore {
+        path: String,
+        to: String,
     },
 }
 
@@ -396,8 +582,16 @@ impl From<Given> for GivenFields {
 /// `compose` is last: a computer with no bridge takes all but it.
 pub const CAN: &[&str] = &[
     "end", "start-in", "write", "change", "notify", "history", "decide", "message", "upload",
-    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "compose",
+    "live", "resolve", "answer", "blocks", "source", "colours", "charts", "models", "log", "order",
+    LANES, FOLDERS, "compose",
 ];
+
+/// That a computer takes a link's lanes (`northroom_link::Client::open_lanes`).
+pub const LANES: &str = "lanes";
+
+/// That a computer shows its drive to another: the folders in view are listed as they change,
+/// files are read and written by their paths, and the drive is arranged (`folders`, `arrange`).
+pub const FOLDERS: &str = "folders";
 
 /// The block list a device's web view compiles for a live page (WebKit content rule format),
 /// and the name its compiled copy is kept under.
@@ -504,6 +698,10 @@ pub struct Session {
     /// What its agent asks, with every way to answer it there is here (`answer`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked: Option<super::review::Asked>,
+    /// The folders its programs work in, the foreground one's first, and the one it started in:
+    /// what a file its text names is looked for in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub works_in: Vec<String>,
 }
 
 impl Session {
@@ -520,6 +718,7 @@ impl Session {
             bridge: None,
             review: None,
             asked: None,
+            works_in: Vec::new(),
         }
     }
 }
@@ -590,9 +789,13 @@ pub enum Wrote {
 impl Stamp {
     /// The stamp of the file at `path`; `None` when it is no file.
     pub fn of(path: &std::path::Path) -> Option<Self> {
-        let details = std::fs::metadata(path)
-            .ok()
-            .filter(|details| details.is_file())?;
+        Self::of_details(&std::fs::metadata(path).ok()?)
+    }
+
+    pub fn of_details(details: &std::fs::Metadata) -> Option<Self> {
+        if !details.is_file() {
+            return None;
+        }
         let written = details.modified().ok()?;
         let since = written.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some(Self {
@@ -630,10 +833,21 @@ fn kind_word(kind: EntryKind) -> &'static str {
     }
 }
 
-/// Part of a file's bytes, and how long the whole file is.
+/// A file or folder a `search` found, by its path from the drive.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Match {
+    pub path: String,
+    pub kind: crate::commands::files::Kind,
+    #[serde(flatten)]
+    pub stamp: Stamp,
+}
+
+/// Part of a file's bytes, how long the whole file is, and when it was written, where that is
+/// known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Piece {
     pub size: u64,
+    pub changed: Option<u64>,
     pub bytes: Vec<u8>,
 }
 
@@ -655,26 +869,125 @@ pub enum Tell {
         host: String,
         version: &'static str,
         can: &'static [&'static str],
+        /// The person's own folder, which `~` stands for in what a session says.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        home: Option<String>,
     },
     /// The device may not; the link closes after this.
-    Refused { why: Refusal },
+    Refused {
+        why: Refusal,
+    },
+    /// There is a file of this stamp at `path`, or a `folder`.
+    Found {
+        path: String,
+        folder: bool,
+        #[serde(flatten)]
+        stamp: Stamp,
+    },
+    NotFound {
+        path: String,
+    },
+    /// The best matches for the `words` of the last `search`, best first.
+    Matches {
+        words: String,
+        matches: Vec<Match>,
+    },
+    /// How the drive looks (the ask of this name). Sent after `folders`, again whenever it
+    /// changes, and for each the device asks.
+    DriveLook {
+        #[serde(flatten)]
+        look: DriveLook,
+    },
+    /// The other side of the ask of this name. A computer says how it looks after `folders`, and
+    /// again whenever that changes.
+    Alike(Alike),
+    /// What a new session can start with. Sent after `folders`, and again whenever it changes.
+    Starts {
+        #[serde(flatten)]
+        starts: Starts,
+    },
+    /// A program or an agent there opened the file at `path`, for a device that has asked for
+    /// `folders`.
+    Opened {
+        path: String,
+        #[serde(flatten)]
+        stamp: Stamp,
+    },
+    /// The commands that check the work of `session`; neither when nothing does.
+    Checks {
+        session: String,
+        #[serde(flatten)]
+        checks: crate::sessions::conversation::gap::Checks,
+    },
     /// Every running session, in the order the sessions list shows them. Sent after `hello` and
     /// again whenever it changes.
-    Sessions { sessions: Vec<Session> },
+    Sessions {
+        sessions: Vec<Session>,
+    },
     /// The skin's colours for the device's light and dark looks. Sent before the first
     /// `sessions` and again whenever the skin changes. A device that does not know it passes it
     /// by.
-    Look { light: Box<Look>, dark: Box<Look> },
+    Look {
+        light: Box<Look>,
+        dark: Box<Look>,
+    },
     /// The watched session's screen. Sent after `watch` and again whenever it changes.
-    Screen { session: String, screen: Screen },
+    Screen {
+        session: String,
+        screen: Screen,
+    },
     /// The watched session has ended or its terminal is gone.
-    Gone { session: String },
+    Gone {
+        session: String,
+    },
     /// Whether this device is sent notices from now on, after its `notify`.
-    Notifying { on: bool },
+    Notifying {
+        on: bool,
+    },
     /// Output of a followed session, as base64: the bytes its terminal reads, in order.
-    Output { session: String, data: String },
+    Output {
+        session: String,
+        data: String,
+    },
+    /// What the log of `conversation`, which `session` is, holds from byte `from`, of the
+    /// `size` it has now: `data` is the bytes packed (raw deflate), at most 256 KiB of them,
+    /// as base64. One whose `from` is 0 begins the log again.
+    Log {
+        session: String,
+        conversation: String,
+        from: u64,
+        size: u64,
+        data: String,
+    },
+    /// What `folder`, one the device has in view, holds: `data` is a JSON list of its files and
+    /// folders (`remote::folders::Listed`), packed as a `log`'s bytes are. `at` is the folder's
+    /// path.
+    Listing {
+        folder: String,
+        at: String,
+        data: String,
+    },
+    /// `folder` is not there, or can't be read.
+    NoListing {
+        folder: String,
+    },
+    /// All the device has in view was as last said when `arranged` of its `arrange` asks and
+    /// whole `write`s on this link had been answered. Said after each. Until a device was told
+    /// of as many as it sent, what it was told a folder holds is of before.
+    Listed {
+        arranged: u64,
+    },
+    /// `session` is not the conversation a `log` named.
+    NoLog {
+        session: String,
+        conversation: String,
+    },
     /// The session a `start` made, already in the `sessions` sent just before.
-    Started { session: String },
+    Started {
+        session: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
     Receipt {
         token: String,
         ok: bool,
@@ -697,6 +1010,9 @@ pub enum Tell {
         picture: Option<usize>,
         from: u64,
         size: u64,
+        /// When the file was last written, for one read by its path.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        changed: Option<u64>,
         data: String,
     },
     /// `file` took every piece a `write` sent: it is `size` bytes now, written at `changed`.
@@ -737,9 +1053,14 @@ pub enum Tell {
         fields: Vec<Field>,
     },
     /// `file` is not shown as pages, or could not be read as them.
-    NoPages { file: String },
+    NoPages {
+        file: String,
+    },
     /// `file` is shown as these sheets.
-    Table { file: String, sheets: Vec<Head> },
+    Table {
+        file: String,
+        sheets: Vec<Head>,
+    },
     /// Rows of sheet `sheet` of `file` from row `from`. What was asked for comes in as many of
     /// these as hold it, in order; `table` says where the sheet ends.
     Rows {
@@ -749,7 +1070,9 @@ pub enum Tell {
         rows: Vec<Row>,
     },
     /// `file` is not shown as a table, or could not be read as one.
-    NoTable { file: String },
+    NoTable {
+        file: String,
+    },
     /// The folder a `list` named is not in the drive.
     NoFolder {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -782,7 +1105,9 @@ pub enum Tell {
         labelled: bool,
     },
     /// `file` took the change a device asked for, and was written.
-    Changed { file: String },
+    Changed {
+        file: String,
+    },
     /// Parts of what was said in `session`, oldest first, from part `from` of the `total` its
     /// history holds now. `conversation` names the conversation they are of: after a session
     /// starts another, the parts count from 0 again.
@@ -805,7 +1130,10 @@ pub enum Tell {
     /// hold that there, or says it already), `formula` (a formula that reads the cell cannot
     /// be worked out here), `formula-cell` (a formula works the cell out), `same-length` (the
     /// file keeps text the length it had) or `no-room` (a title has only the room it had).
-    Unchanged { file: String, why: Why },
+    Unchanged {
+        file: String,
+        why: Why,
+    },
     /// `file` runs as live page `live`. The device's web view loads `entry`, runs `scripts`
     /// first in every frame, compiles `rules` and refuses every request they block, navigates
     /// only to `schemes`, follows `web`, and passes every request for this computer's scheme
@@ -822,7 +1150,9 @@ pub enum Tell {
         told: &'static str,
     },
     /// `file` is no HTML file of the drive, and runs as no live page.
-    NoLive { file: String },
+    NoLive {
+        file: String,
+    },
     /// The answer to request `request` of live page `live`: its `status` and `headers` in the
     /// first piece only, then bytes of its body from `from`, as base64, and the whole body's
     /// `size`. A device asks with `fetch-more` from where these end until it has `size`. A
@@ -840,7 +1170,10 @@ pub enum Tell {
     },
     /// Something live page `live` read changed: with `reload` a file of its folder, so the
     /// page loads again; otherwise a database it asked, so the device runs `live`'s `told`.
-    LiveChanged { live: String, reload: bool },
+    LiveChanged {
+        live: String,
+        reload: bool,
+    },
     /// The page (Markdown) `file` as blocks, at `revision`: its title, typed in when the file
     /// states it (`titled`), and its blocks, left out when the page is as it was at the revision
     /// the device said it has. After an `edit-blocks`, `batch` is the batch it answers and
@@ -861,7 +1194,9 @@ pub enum Tell {
         redo: bool,
     },
     /// `file` is no page of the drive that may be typed in.
-    NoBlocks { file: String },
+    NoBlocks {
+        file: String,
+    },
     /// `file` is text with a view of its own, shown as its source on the device as on the
     /// computer: it is this size, written at this time, for the `was` of the device's `write`.
     Source {
@@ -871,7 +1206,9 @@ pub enum Tell {
     },
     /// `file` has no source to show apart from its view: it is shown as its text anyway, or is
     /// not text.
-    NoSource { file: String },
+    NoSource {
+        file: String,
+    },
     /// `file`'s text in its colours, as it was `units` UTF-16 units long when it was read: a
     /// device whose copy is another length lets them go.
     Colours {
@@ -881,7 +1218,9 @@ pub enum Tell {
         colours: Box<Colours>,
     },
     /// `file` is no text the computer colours: a kind with no grammar, too long, or not text.
-    NoColours { file: String },
+    NoColours {
+        file: String,
+    },
     /// What chart `chart` of sheet `sheet` of `file` draws laid out `width` × `height` points,
     /// back to front.
     Chart {
@@ -908,7 +1247,9 @@ pub enum Tell {
         drawing: bool,
     },
     /// `file` is no 3D model.
-    NoModel { file: String },
+    NoModel {
+        file: String,
+    },
     /// Bytes of the 3D model `file` made ready to draw, from `from`, as base64, at most 1 MiB a
     /// message, and the whole's `size`.
     Scene {
@@ -918,7 +1259,9 @@ pub enum Tell {
         data: String,
     },
     /// `file` is no 3D model, or cannot be drawn.
-    NoScene { file: String },
+    NoScene {
+        file: String,
+    },
 }
 
 /// A part of what was said as a device is sent it, with its code blocks in their colours when
@@ -944,6 +1287,33 @@ impl Tell {
     pub fn encoded(&self) -> Vec<u8> {
         // Every field is a string, a number, a flag or a list of them, which always encode.
         serde_json::to_vec(self).unwrap_or_default()
+    }
+
+    /// The lane it goes down, on a link that has them.
+    pub fn lane(&self) -> Lane {
+        match self {
+            Self::Log { .. }
+            | Self::Listing { .. }
+            | Self::NoListing { .. }
+            | Self::Listed { .. } => Lane::Logs,
+            Self::Bytes { .. }
+            | Self::Scene { .. }
+            | Self::Fetched { .. }
+            | Self::Alike(Alike::Part { .. }) => Lane::Files,
+            _ => Lane::Live,
+        }
+    }
+}
+
+impl Ask {
+    /// The lane it goes down, on a link that has them.
+    pub fn lane(&self) -> Lane {
+        match self {
+            Self::Write { .. } | Self::Upload { .. } | Self::Alike(Alike::Part { .. }) => {
+                Lane::Files
+            }
+            _ => Lane::Live,
+        }
     }
 }
 

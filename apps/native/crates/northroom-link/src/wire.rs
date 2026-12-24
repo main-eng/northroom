@@ -1,56 +1,127 @@
-//! Messages on a link's stream: a length of four bytes, big-endian, then that many bytes.
+//! What crosses a link's connection: a head of four bytes, then the bytes it says come after
+//! (`lanes::Head`).
 
-use crate::MOST_MESSAGE_BYTES;
+use crate::lanes::{Head, Pieces};
+use crate::line::Line;
 use iroh::endpoint::{RecvStream, SendStream};
+use std::io::{Read, Write};
+use std::sync::Arc;
 
-/// The next message, or `None` when the stream ended or sent a message longer than
-/// `MOST_MESSAGE_BYTES`.
-pub async fn read(stream: &mut RecvStream) -> Option<Vec<u8>> {
-    let mut length = [0u8; 4];
-    stream.read_exact(&mut length).await.ok()?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MOST_MESSAGE_BYTES {
-        return None;
+/// Reports each message that comes down `stream`, until it ends, sends what no end sends, or
+/// `told` takes no more. The end that sends is told through `line` what was taken. `first` is
+/// a head already read.
+pub async fn hear(
+    stream: &mut RecvStream,
+    first: Option<Head>,
+    line: &Line,
+    told: impl Fn(Vec<u8>) -> bool,
+) {
+    let mut pieces = Pieces::default();
+    let mut next = first;
+    loop {
+        let read = match next.take() {
+            Some(first) => Some(first),
+            None => head(stream).await,
+        };
+        let Some(head) = read else { return };
+        let mut bytes = vec![0; head.length()];
+        if stream.read_exact(&mut bytes).await.is_err() {
+            return;
+        }
+        if !take_in(line, &mut pieces, (head, bytes), &told) {
+            return;
+        }
     }
-    let mut bytes = vec![0; length];
-    stream.read_exact(&mut bytes).await.ok()?;
-    Some(bytes)
 }
 
-/// Sends `bytes` as one message. False when the stream has ended or the message is too long to
-/// be read.
-pub async fn write(stream: &mut SendStream, bytes: &[u8]) -> bool {
-    let Ok(length) = u32::try_from(bytes.len()) else {
-        return false;
+/// Takes in what came down a link, reporting the message it makes whole. False when no more is
+/// to be read.
+fn take_in(
+    line: &Line,
+    pieces: &mut Pieces,
+    (head, bytes): (Head, Vec<u8>),
+    told: &impl Fn(Vec<u8>) -> bool,
+) -> bool {
+    match line.came(pieces, head, bytes) {
+        Ok(Some(message)) => told(message),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
+/// The next head on `stream`. `None` when it ended, or sent what no end sends.
+pub async fn head(stream: &mut RecvStream) -> Option<Head> {
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head).await.ok()?;
+    Head::read(head)
+}
+
+/// Sends the live lane down `stream` until the link is to end, and what was said last arrived.
+pub async fn say(stream: &mut SendStream, line: &Line) {
+    let _ = stream.set_priority(1);
+    while let Some(bytes) = line.next_live().await {
+        if stream.write_all(&bytes).await.is_err() {
+            return;
+        }
+    }
+    let _ = stream.finish();
+    let _ = stream.stopped().await;
+}
+
+/// Carries the lane at this place over a stream of its own, both ways, for as long as the link
+/// is open. A link that lost one of its lanes is over: what was put in it would be lost.
+pub async fn carry_lane(
+    lane: usize,
+    (mut send, mut receive): (SendStream, RecvStream),
+    first: Option<Head>,
+    line: Arc<Line>,
+    told: impl Fn(Vec<u8>) -> bool,
+) {
+    let _ = send.set_priority(-(lane as i32));
+    let says = async {
+        while let Some(bytes) = line.next_paced(lane).await {
+            if send.write_all(&bytes).await.is_err() {
+                return;
+            }
+        }
     };
-    if bytes.len() > MOST_MESSAGE_BYTES {
-        return false;
+    tokio::select! {
+        () = says => {}
+        () = hear(&mut receive, first, &line, told) => {}
     }
-    stream.write_all(&length.to_be_bytes()).await.is_ok() && stream.write_all(bytes).await.is_ok()
+    line.end();
 }
 
-/// The next message from a pipe or a socket, as `read` takes one from a link's stream.
-pub fn read_from(stream: &mut impl std::io::Read) -> Option<Vec<u8>> {
-    let mut length = [0u8; 4];
-    stream.read_exact(&mut length).ok()?;
-    let length = u32::from_be_bytes(length) as usize;
-    if length > MOST_MESSAGE_BYTES {
-        return None;
-    }
-    let mut bytes = vec![0; length];
+/// The next head from a pipe or a socket and the bytes after it.
+fn read_from(stream: &mut impl Read) -> Option<(Head, Vec<u8>)> {
+    let mut head = [0u8; 4];
+    stream.read_exact(&mut head).ok()?;
+    let head = Head::read(head)?;
+    let mut bytes = vec![0; head.length()];
     stream.read_exact(&mut bytes).ok()?;
-    Some(bytes)
+    Some((head, bytes))
 }
 
-/// Sends `bytes` as one message down a pipe or a socket, as `write` does on a link's stream.
-pub fn write_to(stream: &mut impl std::io::Write, bytes: &[u8]) -> bool {
-    let Ok(length) = u32::try_from(bytes.len()) else {
-        return false;
-    };
-    if bytes.len() > MOST_MESSAGE_BYTES {
-        return false;
+/// Reports each message a pipe or a socket brings, as `hear` does. All the lanes share it: the
+/// first thing that comes in one says the other end takes it.
+pub fn hear_from(stream: &mut impl Read, line: &Line, told: impl Fn(Vec<u8>) -> bool) {
+    let mut pieces = Pieces::default();
+    while let Some((head, bytes)) = read_from(stream) {
+        if let Head::Taken { lane, .. } | Head::Piece { lane, .. } = head {
+            line.open(lane);
+        }
+        if !take_in(line, &mut pieces, (head, bytes), &told) {
+            return;
+        }
     }
-    stream.write_all(&length.to_be_bytes()).is_ok()
-        && stream.write_all(bytes).is_ok()
-        && stream.flush().is_ok()
+}
+
+/// Writes what `line` has to send down a pipe or a socket, until the link is to end or a write
+/// fails.
+pub fn write_to(stream: &mut impl Write, line: &Line) {
+    while let Some(bytes) = line.next() {
+        if stream.write_all(&bytes).is_err() || stream.flush().is_err() {
+            return;
+        }
+    }
 }

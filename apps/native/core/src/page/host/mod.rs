@@ -1267,6 +1267,8 @@ impl Host {
         let Some(file) = self.confined(path) else {
             return Found::Refused;
         };
+        // One of another computer's drive is waited for, as a page's own server would be.
+        crate::remote::app::whole(&file);
         match std::fs::metadata(&file) {
             // A plain file only: a pipe, socket or device would hang or feed the reader.
             Ok(metadata) if metadata.is_file() => {

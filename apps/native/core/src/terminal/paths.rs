@@ -76,12 +76,18 @@ fn places(reading: &str, folders: &[PathBuf], home: Option<&Path>) -> Vec<PathBu
 }
 
 /// The file or folder `word` names, looked for in `folders` in order when it does not say
-/// where it starts. `None` when nothing by any of its readings exists.
-pub fn named(word: &str, folders: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
+/// where it starts, as `find` finds it (`Files::find`). `None` when nothing by any of its
+/// readings exists.
+pub fn named(
+    word: &str,
+    folders: &[PathBuf],
+    home: Option<&Path>,
+    find: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     readings(word)
         .into_iter()
         .flat_map(|reading| places(reading, folders, home))
-        .find(|path| path.exists())
+        .find_map(|path| find(&path))
 }
 
 #[cfg(test)]
@@ -138,7 +144,8 @@ mod tests {
         std::fs::write(first.join("src/a.rs"), "").expect("file");
         std::fs::write(second.join("notes.md"), "").expect("file");
         let folders = [first.clone(), second.clone()];
-        let named = |word: &str| named(word, &folders, Some(&second));
+        let find = |path: &Path| path.exists().then(|| path.to_owned());
+        let named = |word: &str| named(word, &folders, Some(&second), find);
         assert_eq!(named("src/a.rs:12:5"), Some(first.join("src/a.rs")));
         assert_eq!(named("b/src/a.rs"), Some(first.join("src/a.rs")));
         assert_eq!(named("notes.md."), Some(second.join("notes.md")));

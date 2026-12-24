@@ -229,6 +229,11 @@ fn ago(written: &str, now: SystemTime) -> String {
     else {
         return String::new();
     };
+    minutes_ago(minutes)
+}
+
+/// That something was so many `minutes` ago, in words.
+pub(crate) fn minutes_ago(minutes: u64) -> String {
     let (key, count) = match minutes {
         0 => return words(strings::key::SESSIONS_AGENT_EARLIER_NOW),
         1..=59 => (strings::key::SESSIONS_AGENT_EARLIER_MINUTES, minutes),

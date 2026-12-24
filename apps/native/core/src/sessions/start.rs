@@ -179,6 +179,32 @@ fn agent_of(command: &str) -> Option<Agent> {
         .find(|agent| agent.programs().contains(&program))
 }
 
+/// The row that runs `command`: a known agent's own when it is no more than its name.
+pub fn choice_of(command: &str) -> Choice {
+    let agent = agent_of(command);
+    let known = agent.is_some_and(|agent| plain(agent) == command);
+    Choice {
+        name: command.to_owned(),
+        command: command.to_owned(),
+        agent,
+        source: if known {
+            Source::Known
+        } else {
+            Source::Settings
+        },
+    }
+}
+
+/// The row of a plain terminal, called `name`.
+pub fn terminal(name: &str) -> Choice {
+    Choice {
+        name: name.to_owned(),
+        command: String::new(),
+        agent: None,
+        source: Source::Terminal,
+    }
+}
+
 /// The program `command` starts, which names it in the question before it first runs.
 pub fn program_of(command: &str) -> &str {
     let program = command.split_whitespace().next().unwrap_or(command);
@@ -276,6 +302,11 @@ pub struct Approved {
 }
 
 impl Approved {
+    /// The file the list is kept in.
+    pub fn file(support: &Path) -> PathBuf {
+        support.join(APPROVED_FILE)
+    }
+
     /// The list kept in `support`; empty when nothing was kept or what was kept does not
     /// parse, so every command asks again.
     pub fn read(support: &Path) -> Self {

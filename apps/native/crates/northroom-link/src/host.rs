@@ -1,15 +1,16 @@
 //! The accepting end: a host takes links from any device that dials it and reports them. It
 //! refuses nobody itself; the core closes the link of a device it has not paired.
 
+use crate::lanes::{Head, Lane};
+use crate::line::{Line, Lines};
 use crate::{address_of, endpoint, error, runtime, wire, Address, Error, Key, Relays, Secret};
-use iroh::endpoint::{Connection, Incoming, SendStream};
+use iroh::endpoint::{Connection, Incoming};
 use iroh::Endpoint;
-use std::collections::HashMap;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use std::sync::Arc;
+use tokio::sync::Notify;
 
-/// What happened on a host's links, in order for each link.
+/// What happened on a host's links, in order for each lane of a link.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     /// The device with key `peer` connected. Its identity is proven by the connection.
@@ -32,35 +33,29 @@ pub enum Event {
     },
 }
 
-enum Command {
-    Send { link: u64, bytes: Vec<u8> },
-    Close { link: u64 },
-    Stop,
-}
-
-/// Each open link's outgoing messages.
-type Links = Arc<Mutex<HashMap<u64, UnboundedSender<Vec<u8>>>>>;
-
 /// A running host. Dropping it ends every link.
 pub struct Host {
-    endpoint: Endpoint,
-    commands: UnboundedSender<Command>,
+    pub(crate) endpoint: Endpoint,
+    lines: Lines,
+    stop: Arc<Notify>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Host {
     /// Starts accepting links as the device with `secret`, reporting them to `events`.
     pub fn start(secret: Secret, relays: Relays, events: Sender<Event>) -> Result<Self, Error> {
-        let (commands, received) = unbounded_channel();
+        let (lines, stop) = (Lines::default(), Arc::new(Notify::new()));
+        let (serving, stopped) = (lines.clone(), Arc::clone(&stop));
         let (started, start) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("northroom-link-host".to_owned())
-            .spawn(move || run(secret, relays, events, received, started))
+            .spawn(move || run(&secret, &relays, &events, &serving, &stopped, &started))
             .map_err(error)?;
         let endpoint = start.recv().map_err(error)??;
         Ok(Self {
             endpoint,
-            commands,
+            lines,
+            stop,
             thread: Some(thread),
         })
     }
@@ -71,20 +66,26 @@ impl Host {
         address_of(&self.endpoint)
     }
 
-    /// Sends `bytes` as one message on `link`. Nothing happens when the link has closed.
-    pub fn send(&self, link: u64, bytes: Vec<u8>) {
-        let _ = self.commands.send(Command::Send { link, bytes });
+    /// Sends `bytes` as one message on `link`, in `lane` when the device opened it. Nothing
+    /// happens when the link has closed.
+    pub fn send(&self, link: u64, lane: Lane, bytes: Vec<u8>) {
+        self.lines.send(link, lane, bytes);
     }
 
-    /// Ends `link`. Its `Closed` event follows.
+    /// How many bytes wait to be sent in `link`'s live lane.
+    pub fn waiting(&self, link: u64) -> usize {
+        self.lines.waiting(link)
+    }
+
+    /// Ends `link`, once what was said in its live lane is sent. Its `Closed` event follows.
     pub fn close(&self, link: u64) {
-        let _ = self.commands.send(Command::Close { link });
+        self.lines.end(link);
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Stop);
+        self.stop.notify_one();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -94,11 +95,12 @@ impl Drop for Host {
 /// The host's thread: binds, hands the endpoint back through `started`, then serves until told
 /// to stop.
 fn run(
-    secret: Secret,
-    relays: Relays,
-    events: Sender<Event>,
-    commands: UnboundedReceiver<Command>,
-    started: Sender<Result<Endpoint, Error>>,
+    secret: &Secret,
+    relays: &Relays,
+    events: &Sender<Event>,
+    lines: &Lines,
+    stop: &Notify,
+    started: &Sender<Result<Endpoint, Error>>,
 ) {
     let runtime = match runtime() {
         Ok(runtime) => runtime,
@@ -108,10 +110,13 @@ fn run(
         }
     };
     runtime.block_on(async {
-        match endpoint(&secret, &relays, true).await {
+        match endpoint(secret, relays, true).await {
             Ok(endpoint) => {
                 let _ = started.send(Ok(endpoint.clone()));
-                serve(&endpoint, events, commands).await;
+                tokio::select! {
+                    () = serve(&endpoint, events, lines) => {}
+                    () = stop.notified() => {}
+                }
                 endpoint.close().await;
             }
             Err(failed) => {
@@ -121,88 +126,56 @@ fn run(
     });
 }
 
-async fn serve(
-    endpoint: &Endpoint,
-    events: Sender<Event>,
-    mut commands: UnboundedReceiver<Command>,
-) {
-    let links = Links::default();
+async fn serve(endpoint: &Endpoint, events: &Sender<Event>, lines: &Lines) {
     let mut next_link = 0u64;
-    loop {
-        tokio::select! {
-            incoming = endpoint.accept() => {
-                let Some(incoming) = incoming else { return };
-                next_link += 1;
-                tokio::spawn(carry(incoming, next_link, links.clone(), events.clone()));
-            }
-            command = commands.recv() => {
-                if !carry_out(command, &links) {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// Does what `command` asks. False when the host should stop.
-fn carry_out(command: Option<Command>, links: &Links) -> bool {
-    let mut links = links.lock().unwrap_or_else(PoisonError::into_inner);
-    match command {
-        Some(Command::Send { link, bytes }) => {
-            if let Some(outgoing) = links.get(&link) {
-                let _ = outgoing.send(bytes);
-            }
-            true
-        }
-        // Dropping the link's sender ends its writer, which closes the connection.
-        Some(Command::Close { link }) => {
-            links.remove(&link);
-            true
-        }
-        Some(Command::Stop) | None => false,
+    while let Some(incoming) = endpoint.accept().await {
+        next_link += 1;
+        tokio::spawn(carry(incoming, next_link, lines.clone(), events.clone()));
     }
 }
 
 /// One link from its handshake to its end.
-async fn carry(incoming: Incoming, link: u64, links: Links, events: Sender<Event>) {
+async fn carry(incoming: Incoming, link: u64, lines: Lines, events: Sender<Event>) {
     let Ok(connection) = incoming.await else {
         return;
     };
-    let Ok((send, mut receive)) = connection.accept_bi().await else {
+    let Ok((mut send, mut receive)) = connection.accept_bi().await else {
         return;
     };
-    let (outgoing, queued) = unbounded_channel();
-    links
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(link, outgoing);
+    let line = lines.add(link);
     let peer = *connection.remote_id().as_bytes();
     let _ = events.send(Event::Opened { link, peer });
-    let writer = tokio::spawn(write_queued(send, queued, connection.clone()));
-    while let Some(bytes) = wire::read(&mut receive).await {
-        let _ = events.send(Event::Message { link, bytes });
+    let told = {
+        let events = events.clone();
+        move |bytes| events.send(Event::Message { link, bytes }).is_ok()
+    };
+    tokio::select! {
+        () = wire::hear(&mut receive, None, &line, told.clone()) => {}
+        () = wire::say(&mut send, &line) => {}
+        () = take_lanes(&connection, &line, told) => {}
+        () = line.over() => {}
     }
-    links
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(&link);
-    let _ = writer.await;
+    lines.end(link);
+    connection.close(0u32.into(), b"closed");
     let _ = events.send(Event::Closed { link });
 }
 
-/// Sends each queued message, then closes the connection once the queue's sender is dropped
-/// (the link was closed) or a send fails.
-async fn write_queued(
-    mut send: SendStream,
-    mut queued: UnboundedReceiver<Vec<u8>>,
-    connection: Connection,
+/// Takes the lanes the device opens, each a stream that says first which it is. Ends when the
+/// device sends what no device does, or the link has ended.
+async fn take_lanes(
+    connection: &Connection,
+    line: &Arc<Line>,
+    told: impl Fn(Vec<u8>) -> bool + Clone + Send + 'static,
 ) {
-    while let Some(bytes) = queued.recv().await {
-        if !wire::write(&mut send, &bytes).await {
-            break;
+    while let Ok((send, mut receive)) = connection.accept_bi().await {
+        let Some(first @ Head::Taken { lane, .. }) = wire::head(&mut receive).await else {
+            return;
+        };
+        if !line.open(lane) {
+            return;
         }
+        let streams = (send, receive);
+        let carried = wire::carry_lane(lane, streams, Some(first), Arc::clone(line), told.clone());
+        tokio::spawn(carried);
     }
-    let _ = send.finish();
-    let _ = send.stopped().await;
-    connection.close(0u32.into(), b"closed");
 }

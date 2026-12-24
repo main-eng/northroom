@@ -5,30 +5,38 @@
 //! by key (`northroom_link::Host`), and through this computer's own socket
 //! (`northroom_link::local`), which is how another computer reaches it over SSH.
 
+use crate::columns::DriveLook;
+use crate::commands::files::{DotNames, Walk};
 use crate::deck::{Deck, Kind};
 use crate::long::ffi::LongTable;
+use crate::places::with_own;
+use crate::remote::alike::Wearer;
 use crate::remote::change::{CellAt, Change, Made, Why};
 use crate::remote::devices::{Devices, Key, FILE};
+use crate::remote::folders::{ViewSink, Views};
 use crate::remote::live::Fetch;
+use crate::remote::logs::{Follows, LogSink};
 use crate::remote::notice::Notice;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
+use crate::remote::protocol::{Arrange, Item, Listing, Piece, Pressed, Stamp, Tell, Wrote};
 use crate::remote::screen::Screen;
 use crate::remote::service::{Desk, Ends, Out, Said, Service, Sink};
 use crate::remote::tables::{Head, Row};
 use crate::sessions::history::{Part, Which};
+use crate::sessions::starts::Starts;
 use crate::sessions::Running;
 use crate::sheets::layout::Table;
 use crate::terminal::cells::GridSize;
 use crate::terminal::input::Modifiers;
 use crate::terminal::Terminal;
+use crate::workspace::{DriveResult, Trashed, Workspace};
 use crate::Relock;
 use northroom_link::{Event, Host, Relays, Secret};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 /// How often connected devices are sent what changed.
@@ -130,6 +138,26 @@ struct AppDesk {
     table: Mutex<Option<TableRead>>,
 }
 
+/// The conversations' logs other computers follow: one for the app, since a link ends through
+/// another desk than the one it began on (`Link::forget_for_app`).
+static LOGS: LazyLock<Follows> = LazyLock::new(Follows::default);
+/// The folders other computers have in view, for the same reason one for the app.
+static VIEWS: LazyLock<Views> = LazyLock::new(Views::default);
+
+/// The folder in the bridge's that holds the files said with messages from other computers, each
+/// in a folder of its own, so it keeps its name and never takes another's place.
+const BROUGHT: &str = "brought";
+
+fn bring_into(brought: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = since.map_or(0, |since| since.as_nanos());
+    let folder = brought.join(now.to_string());
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join(name);
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// The most bytes of a model's still sent to a device: a still is 640 pixels square.
 const STILL_MOST_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -142,9 +170,101 @@ fn read_still(path: &Path) -> Option<Vec<u8>> {
     std::fs::read(path).ok()
 }
 
-/// The path of the drive's file `file`.
+/// The path `file` is, when it is one from the root that goes nowhere but down.
+fn path_from_root(file: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(file);
+    let mut parts = path.components();
+    let down = parts.all(|part| !matches!(part, std::path::Component::ParentDir));
+    (path.is_absolute() && down).then_some(path)
+}
+
+/// What devices put in the trash lately, by where it was, the last last.
+pub(crate) type Taken = Vec<(PathBuf, Trashed)>;
+static TAKEN: Mutex<Taken> = Mutex::new(Vec::new());
+const TAKEN_KEPT: usize = 100;
+
+/// Makes `change` to the drive `workspace`. What was `taken` to the trash can be put back.
+pub(crate) fn arrange_in(
+    workspace: &mut Workspace,
+    taken: &mut Taken,
+    change: &Arrange,
+) -> DriveResult<()> {
+    let from_root = |path: &str| {
+        path_from_root(path).ok_or_else(|| {
+            crate::workspace::DriveError::Failed(format!("{path} is no path from the root"))
+        })
+    };
+    match change {
+        Arrange::MakeFolder { path } => {
+            let path = from_root(path)?;
+            // Asked for again after the link went with the answer, or made there meanwhile.
+            if path.is_dir() {
+                return workspace.location_at(&path).map(drop);
+            }
+            let parent = path.parent().unwrap_or(&path);
+            let location = workspace.location_at(parent)?;
+            let title = path.file_name().unwrap_or_default().to_string_lossy();
+            workspace.create_folder(&location, &title).map(drop)
+        }
+        Arrange::Move { path, to } => workspace.move_path(&from_root(path)?, &from_root(to)?),
+        Arrange::Copy { path, to } => workspace.copy_path(&from_root(path)?, &from_root(to)?),
+        // It is written on a thread of its own (`compress`).
+        Arrange::Compress { .. } => Ok(()),
+        Arrange::Trash { path, was } => {
+            let path = from_root(path)?;
+            if was.is_some() && Stamp::of(&path) != *was {
+                let changed = format!("{} is another file by now", path.display());
+                return Err(crate::workspace::DriveError::Failed(changed));
+            }
+            let trashed = workspace.trash_path(&path)?;
+            taken.push((path, trashed));
+            taken.drain(..taken.len().saturating_sub(TAKEN_KEPT));
+            Ok(())
+        }
+        Arrange::Restore { path, to } => {
+            let (path, to) = (from_root(path)?, from_root(to)?);
+            let gone = || crate::workspace::DriveError::Failed("it was not taken".to_owned());
+            let at = taken.iter().rposition(|(from, _)| *from == path);
+            let (_, trashed) = taken.remove(at.ok_or_else(gone)?);
+            let landed = trashed.landed.ok_or_else(gone)?;
+            workspace.restore(&landed, &trashed.kept, &to)
+        }
+    }
+}
+
+/// Writes the archive of the files at `paths`, as Compress does here.
+fn compress(paths: &[String]) -> DriveResult<()> {
+    let sources = paths
+        .iter()
+        .filter_map(|path| path_from_root(path))
+        .collect();
+    let language = crate::ffi::interface_language();
+    let plan = with_own(|columns| columns.plan_archive(sources, language)).transpose()?;
+    let Some(plan) = plan.flatten() else {
+        return Ok(());
+    };
+    let started = std::thread::Builder::new()
+        .name("compress".to_owned())
+        .spawn(move || {
+            let written = plan.run().map(|archive| {
+                with_own(|columns| columns.record_made(archive));
+            });
+            if let Err(failed) = written {
+                eprintln!("{} was not written: {failed}", plan.name);
+            }
+            crate::notify_changed();
+        });
+    let refused = |failed| crate::workspace::DriveError::Failed(format!("compress: {failed}"));
+    started.map(drop).map_err(refused)
+}
+
+/// The path of the drive's file `file`, or of any file named by its path: a device that asks
+/// for one may type in this computer's terminals, and so can read it anyway.
 fn path_of(file: &str) -> Option<PathBuf> {
-    crate::ffi::with_columns(|columns| columns.workspace().path_of(file))?.ok()
+    if let Some(path) = path_from_root(file) {
+        return Some(path);
+    }
+    with_own(|columns| columns.workspace().path_of(file))?.ok()
 }
 
 /// Resolve an agent's reference relative to its folder, then the drive.
@@ -175,7 +295,7 @@ fn resolve_in(root: &Path, folder: Option<&Path>, path: &Path) -> Option<String>
 /// Resolve only listed files inside the current drive, never an arbitrary
 /// absolute path supplied by the device.
 fn attachment(id: &str) -> Option<String> {
-    let root = crate::ffi::with_columns(|columns| columns.workspace().root().to_owned())?;
+    let root = with_own(|columns| columns.workspace().root().to_owned())?;
     let path = path_of(id)?.canonicalize().ok()?;
     if !path.starts_with(root.canonicalize().ok()?) || !path.is_file() {
         return None;
@@ -304,8 +424,18 @@ fn piece_of(bytes: &[u8], from: u64, length: usize) -> Piece {
     let end = start.saturating_add(length).min(bytes.len());
     Piece {
         size: bytes.len() as u64,
+        changed: None,
         bytes: bytes[start..end].to_vec(),
     }
+}
+
+/// Whether what is at `path` is a folder, and its stamp; `None` when there is nothing.
+fn found_at(path: &str) -> Option<(bool, super::protocol::Stamp)> {
+    let details = std::fs::metadata(path_from_root(path)?).ok()?;
+    if details.is_dir() {
+        return Some((true, super::protocol::Stamp::default()));
+    }
+    Some((false, super::protocol::Stamp::of_details(&details)?))
 }
 
 impl Desk for AppDesk {
@@ -314,7 +444,7 @@ impl Desk for AppDesk {
     }
 
     fn resolve(&self, session: Option<&str>, path: &str) -> Option<String> {
-        let (root, folder) = crate::ffi::with_columns(|columns| {
+        let (root, folder) = with_own(|columns| {
             let folder = session
                 .and_then(|id| columns.session(id))
                 .map(|s| s.folder.clone());
@@ -334,7 +464,7 @@ impl Desk for AppDesk {
     }
 
     fn import(&self, name: &str, bytes: &[u8]) -> Option<String> {
-        let id = crate::ffi::with_columns(|columns| {
+        let id = with_own(|columns| {
             columns
                 .workspace()
                 .create_file(&crate::workspace::Location::ROOT, name, bytes)
@@ -362,12 +492,81 @@ impl Desk for AppDesk {
         )
     }
 
-    fn describe(&self, row: &mut super::protocol::Session) {
-        let asked = crate::app()
+    fn bring(&self, name: &str, bytes: &[u8]) -> Option<String> {
+        let brought = crate::paths::get().bridge().join(BROUGHT);
+        match bring_into(&brought, name, bytes) {
+            Ok(path) => path.to_str().map(str::to_owned),
+            Err(failed) => {
+                eprintln!("a file said with a message was not kept: {failed}");
+                None
+            }
+        }
+    }
+
+    fn order(&self, session: &str, conversation: &str, line: &str) -> bool {
+        // Read and written again: only an order reaches the terminal, whatever was sent.
+        northroom_bridge::order::Order::read(line)
+            .is_some_and(|order| super::review::submit(session, conversation, &order))
+    }
+
+    fn log(
+        &self,
+        (session, conversation): (&str, &str),
+        from: u64,
+        follower: u64,
+        sink: LogSink,
+    ) -> bool {
+        let logged = crate::app()
             .sessions
             .relock()
-            .get(&row.id)
-            .and_then(Terminal::asked);
+            .get(session)
+            .and_then(Terminal::logged);
+        let is_it = logged.as_deref() == Some(conversation)
+            && crate::terminal::resume::is_conversation_id(conversation);
+        if is_it {
+            let keeps_in = crate::paths::get().bridge();
+            let path = northroom_bridge::log::file(&keeps_in, conversation);
+            LOGS.follow(path, session, follower, from, sink);
+        }
+        is_it
+    }
+
+    fn log_taken(&self, session: &str, follower: u64, upto: u64) {
+        LOGS.taken(session, follower, upto);
+    }
+
+    fn leave_log(&self, session: &str, follower: u64) {
+        LOGS.leave(session, follower);
+    }
+
+    fn find(&self, path: &str) -> Option<(bool, super::protocol::Stamp)> {
+        found_at(path)
+    }
+
+    fn checks(&self, session: &str) -> Option<crate::sessions::conversation::gap::Checks> {
+        let sessions = crate::app().sessions.relock();
+        let folder = sessions.get(session)?.started_in()?;
+        drop(sessions);
+        let drive = with_own(|columns| columns.workspace().root().to_owned());
+        let ceiling = drive.unwrap_or_else(|| folder.clone());
+        crate::sessions::conversation::gap::find(&folder, &ceiling)
+    }
+
+    fn home(&self) -> Option<String> {
+        std::env::var("HOME").ok()
+    }
+
+    fn describe(&self, row: &mut super::protocol::Session) {
+        let (asked, folders) = {
+            let sessions = crate::app().sessions.relock();
+            let terminal = sessions.get(&row.id);
+            let folders = terminal.map(Terminal::works_in);
+            (terminal.and_then(Terminal::asked), folders)
+        };
+        let folders = folders.unwrap_or_default().into_iter();
+        row.works_in = folders
+            .filter_map(|folder| folder.into_os_string().into_string().ok())
+            .collect();
         row.asks = asked.as_ref().map(super::protocol::asks_word);
         super::review::describe(row);
     }
@@ -384,8 +583,14 @@ impl Desk for AppDesk {
         crate::sessions::ffi::running_for_devices()
     }
 
-    fn start(&self, folder: Option<&str>) -> Option<String> {
-        crate::ffi::start_unshown_session(folder)
+    fn start(&self, folder: Option<&str>, command: Option<&str>) -> Option<String> {
+        crate::ffi::start_unshown_for(folder, command)
+    }
+
+    fn seen(&self, session: &str) {
+        if let Some(terminal) = crate::app().sessions.relock().get(session) {
+            terminal.seen();
+        }
     }
 
     fn screen(&self, session: &str) -> Option<Screen> {
@@ -440,6 +645,74 @@ impl Desk for AppDesk {
         }
     }
 
+    fn show_folders(&self, link: u64, folders: Vec<String>, sink: ViewSink) -> bool {
+        let root = with_own(|columns| columns.workspace().root().to_owned());
+        let Some(root) = root else {
+            return false;
+        };
+        let place = |folder: String| match folder.is_empty() {
+            true => Some((folder, root.clone())),
+            false => path_from_root(&folder).map(|path| (folder, path)),
+        };
+        VIEWS.show(link, folders.into_iter().filter_map(place).collect(), sink);
+        true
+    }
+
+    fn arranged(&self, link: u64) {
+        VIEWS.arranged(link);
+    }
+
+    fn leave_folders(&self, link: u64) {
+        VIEWS.leave(link);
+    }
+
+    fn walk(&self, dot_names: DotNames) -> Option<(PathBuf, Walk)> {
+        let drive = with_own(|columns| columns.workspace().root().to_owned())?;
+        // What was found is looked at a few times a second (`Service::changes`).
+        let walk = Walk::start(drive.clone(), dot_names, || ());
+        Some((drive, walk))
+    }
+
+    fn arrange(&self, change: &Arrange) -> Result<(), String> {
+        if let Arrange::Compress { paths } = change {
+            return compress(paths).map_err(|why| why.say(crate::ffi::interface_language()));
+        }
+        let mut taken = TAKEN.relock();
+        let made = with_own(|columns| arrange_in(columns.workspace(), &mut taken, change));
+        crate::notify_changed();
+        made.unwrap_or(Ok(()))
+            .map_err(|refused| refused.say(crate::ffi::interface_language()))
+    }
+
+    fn wearer(&self) -> Option<&dyn Wearer> {
+        Some(&crate::remote::app::Look)
+    }
+
+    fn drive_look(&self) -> Option<DriveLook> {
+        with_own(|columns| columns.look())
+    }
+
+    fn starts(&self) -> Option<Arc<Starts>> {
+        Some(crate::sessions::starts::here())
+    }
+
+    fn start_with(&self, agent: &str, option: &str, value: &str) {
+        let keeps_in = crate::paths::get().bridge();
+        if let Err(error) = northroom_bridge::next::pick(&keeps_in, agent, option, value) {
+            eprintln!("what a new session starts with was not kept: {error}");
+        }
+    }
+
+    fn opened_since(&self, count: usize) -> (Vec<PathBuf>, usize) {
+        crate::places::opened_since(count)
+    }
+
+    fn set_drive_look(&self, look: DriveLook) -> bool {
+        let taken = with_own(|columns| columns.take_look(look)).is_some();
+        crate::notify_changed();
+        taken
+    }
+
     fn input(&self, session: &str, bytes: &[u8]) {
         if let Some(terminal) = crate::app().sessions.relock().get(session) {
             terminal.input(bytes);
@@ -450,7 +723,7 @@ impl Desk for AppDesk {
         let location = crate::workspace::Location {
             folder_id: folder.map(str::to_owned),
         };
-        crate::ffi::with_columns(|columns| {
+        with_own(|columns| {
             let workspace = columns.workspace();
             let name = workspace.folder_title(&location).ok()?;
             let entries = workspace.all_contents(&location).ok()?;
@@ -646,7 +919,11 @@ impl Desk for AppDesk {
             return Some(piece_of(&bytes, from, length));
         }
         let path = path_of(file)?;
-        match read_piece(&path, from, length) {
+        let read = read_piece(&path, from, length).map(|piece| Piece {
+            changed: piece.changed.filter(|_| path_from_root(file).is_some()),
+            ..piece
+        });
+        match read {
             Ok(piece) => Some(piece),
             Err(error) => {
                 eprintln!("a phone's read of {} failed: {error}", path.display());
@@ -738,9 +1015,27 @@ impl Desk for AppDesk {
         crate::notify_changed();
     }
 
-    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
-        let path = writable_path(file)?;
-        match write_piece(&path, from, bytes, ends) {
+    fn leave_writes(&self, link: u64) {
+        WAITING.relock().retain(|(one, waiting)| {
+            if *one == link {
+                let _ = std::fs::remove_file(waiting);
+            }
+            *one != link
+        });
+    }
+
+    fn write(
+        &self,
+        link: u64,
+        file: &str,
+        from: u64,
+        bytes: &[u8],
+        ends: Option<Ends>,
+    ) -> Option<Wrote> {
+        let path = writable_path(file).or_else(|| writable_place(file))?;
+        let wrote = write_piece(&path, link, from, bytes, ends);
+        note_waiting(&path, link, ends.is_some() || wrote.is_err());
+        match wrote {
             Ok(wrote) => Some(wrote),
             Err(error) => {
                 eprintln!("a device's write of {} failed: {error}", path.display());
@@ -753,7 +1048,7 @@ impl Desk for AppDesk {
 /// The path of the drive's file `file` when a change may be made to it: one the system does
 /// not protect. A rich text package is a folder.
 fn changeable_path(file: &str) -> Option<PathBuf> {
-    crate::ffi::with_columns(|columns| {
+    with_own(|columns| {
         let path = columns.workspace().path_of(file).ok()?;
         columns
             .workspace()
@@ -769,17 +1064,57 @@ const WRITE_MOST_BYTES: u64 = 64 * 1024 * 1024;
 /// The path of the drive's file `file` when it is a file that may be changed: one in the
 /// drive that the system does not protect.
 fn writable_path(file: &str) -> Option<PathBuf> {
-    crate::ffi::with_columns(|columns| {
-        let path = columns.workspace().path_of(file).ok()?;
+    with_own(|columns| {
+        let named = path_from_root(file);
+        let path = named.or_else(|| columns.workspace().path_of(file).ok())?;
         let free = path.is_file() && columns.workspace().protection_of(&path).is_none();
         free.then_some(path)
     })?
 }
 
-/// Where the pieces of a file being written wait, beside it and hidden, until the last.
-fn waiting_path(path: &Path) -> PathBuf {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!(".{name}.nrwrite"))
+/// The path from the root `file` when a new file may be made there: nothing is there yet, and
+/// its folder is one of the drive's that may be changed.
+fn writable_place(file: &str) -> Option<PathBuf> {
+    let path = path_from_root(file).filter(|path| !path.exists())?;
+    with_own(|columns| {
+        let workspace = columns.workspace();
+        let folder = path.parent().filter(|folder| folder.is_dir())?;
+        workspace
+            .refusal_in(folder)
+            .is_none()
+            .then_some(path.clone())
+    })?
+}
+
+/// Where the pieces of a file that `link`'s device writes wait, beside it and hidden, until the
+/// last: two devices may write one file at once.
+fn waiting_path(path: &Path, link: u64) -> PathBuf {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut named = DefaultHasher::new();
+    path.file_name().hash(&mut named);
+    path.with_file_name(format!(".{link}-{:x}.nrwrite", named.finish()))
+}
+
+/// The files whose pieces wait, each with the link they came on.
+static WAITING: Mutex<Vec<(u64, PathBuf)>> = Mutex::new(Vec::new());
+
+/// Notes that pieces of the file at `path` wait, or, when it is `over`, that none do.
+fn note_waiting(path: &Path, link: u64, over: bool) {
+    let waits = (link, waiting_path(path, link));
+    let mut waiting = WAITING.relock();
+    if over {
+        waiting.retain(|one| *one != waits);
+    } else if !waiting.contains(&waits) {
+        waiting.push(waits);
+    }
+}
+
+/// Whether the files at `one` and `other` hold the same.
+fn hold_the_same(one: &Path, other: &Path) -> std::io::Result<bool> {
+    if std::fs::metadata(one)?.len() != std::fs::metadata(other)?.len() {
+        return Ok(false);
+    }
+    Ok(std::fs::read(one)? == std::fs::read(other)?)
 }
 
 /// Takes the piece of the file at `path` that starts at byte `from`. The pieces wait beside
@@ -787,11 +1122,12 @@ fn waiting_path(path: &Path) -> PathBuf {
 /// written, unless the file is no longer as `ends` says it was, which leaves it as it is.
 pub(crate) fn write_piece(
     path: &Path,
+    link: u64,
     from: u64,
     bytes: &[u8],
     ends: Option<Ends>,
 ) -> std::io::Result<Wrote> {
-    let waiting = waiting_path(path);
+    let waiting = waiting_path(path, link);
     let taken = take_piece(path, &waiting, from, bytes, ends);
     if taken.is_err() {
         let _ = std::fs::remove_file(&waiting);
@@ -808,6 +1144,15 @@ fn take_piece(
     bytes: &[u8],
     ends: Option<Ends>,
 ) -> std::io::Result<Wrote> {
+    let out = add_piece(waiting, from, bytes)?;
+    match ends {
+        Some(ends) => put_in_place(path, waiting, out, &ends),
+        None => Ok(Wrote::More),
+    }
+}
+
+/// Adds `bytes` to the waiting file at `waiting`, which holds the `from` bytes before them.
+fn add_piece(waiting: &Path, from: u64, bytes: &[u8]) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     if from == 0 {
@@ -823,28 +1168,51 @@ fn take_piece(
         ));
     }
     out.write_all(bytes)?;
-    let Some(ends) = ends else {
-        return Ok(Wrote::More);
-    };
+    Ok(out)
+}
+
+/// Puts the whole file `out`, which waits at `waiting`, in the place of the one at `path`, unless
+/// that is no longer as `ends` says.
+fn put_in_place(
+    path: &Path,
+    waiting: &Path,
+    out: std::fs::File,
+    ends: &Ends,
+) -> std::io::Result<Wrote> {
     let gone = || std::io::Error::other("the file is gone");
-    let now = Stamp::of(path).ok_or_else(gone)?;
-    if ends.was.is_some_and(|was| was != now) {
-        drop(out);
-        std::fs::remove_file(waiting)?;
-        return Ok(Wrote::Kept(now));
-    }
+    // What takes long comes before the look at the file, so next to nothing can be written to it
+    // between that and its being replaced.
     out.sync_all()?;
+    // Said of what was written, not of what is at `path` after: a program there may have written
+    // to the file by then, and that change would pass for one the device knows.
+    let stamp = Stamp::of_details(&out.metadata()?).ok_or_else(gone)?;
+    let now = Stamp::of(path);
+    if now.is_none() && !ends.new {
+        return Err(gone());
+    }
+    let stays = |now: &Stamp| ends.new || ends.was.is_some_and(|was| was != *now);
+    if let Some(now) = now.filter(stays) {
+        drop(out);
+        // Written already, when the link went with the answer: it is what the device has.
+        let same = hold_the_same(waiting, path)?;
+        std::fs::remove_file(waiting)?;
+        return Ok(if same {
+            Wrote::Done(now)
+        } else {
+            Wrote::Kept(now)
+        });
+    }
     // The file keeps who may read and run it.
     if let Ok(details) = std::fs::metadata(path) {
         std::fs::set_permissions(waiting, details.permissions())?;
     }
     std::fs::rename(waiting, path)?;
-    Stamp::of(path).map(Wrote::Done).ok_or_else(gone)
+    Ok(Wrote::Done(stamp))
 }
 
 /// Up to `length` bytes of the file at `path` from byte `from`, and the file's size. A folder
 /// is not a file to read.
-fn read_piece(path: &Path, from: u64, length: usize) -> std::io::Result<Piece> {
+pub(crate) fn read_piece(path: &Path, from: u64, length: usize) -> std::io::Result<Piece> {
     use std::io::{Read, Seek, SeekFrom};
     let mut file = std::fs::File::open(path)?;
     let details = file.metadata()?;
@@ -856,6 +1224,7 @@ fn read_piece(path: &Path, from: u64, length: usize) -> std::io::Result<Piece> {
     file.take(length as u64).read_to_end(&mut bytes)?;
     Ok(Piece {
         size: details.len(),
+        changed: Stamp::of_details(&details).map(|stamp| stamp.changed),
         bytes,
     })
 }
@@ -889,17 +1258,28 @@ struct Carriers {
 }
 
 impl Carriers {
-    fn send(&self, link: u64, bytes: Vec<u8>) {
+    fn tell(&self, link: u64, tell: &Tell) {
+        let (lane, bytes) = (tell.lane(), tell.encoded());
         #[cfg(unix)]
         if northroom_link::local::is_local(link) {
             if let Some(local) = &self.local {
-                local.send(link, bytes);
+                local.send(link, lane, bytes);
             }
             return;
         }
         if let Some(host) = self.host.get() {
-            host.send(link, bytes);
+            host.send(link, lane, bytes);
         }
+    }
+
+    /// How many bytes of what `link`'s device was told have not gone yet, but for what has a lane
+    /// of its own.
+    fn waiting(&self, link: u64) -> usize {
+        #[cfg(unix)]
+        if northroom_link::local::is_local(link) {
+            return self.local.as_ref().map_or(0, |local| local.waiting(link));
+        }
+        self.host.get().map_or(0, |host| host.waiting(link))
     }
 
     fn close(&self, link: u64) {
@@ -955,7 +1335,7 @@ impl Fetchers {
             None => Some(fetch),
         };
         if let Some(fetch) = unsent {
-            carriers.send(link, fetch.answer().encoded());
+            carriers.tell(link, &fetch.answer());
         }
     }
 }
@@ -973,7 +1353,7 @@ fn answer_fetches(waiting: &Mutex<Receiver<(u64, Fetch)>>, carriers: &Weak<Carri
         let Some(carriers) = carriers.upgrade() else {
             return;
         };
-        carriers.send(link, told.encoded());
+        carriers.tell(link, &told);
     }
 }
 
@@ -1034,11 +1414,19 @@ impl Link {
         // A followed session's output goes out as it is written, not with the answers. The
         // hold on the carriers is weak, so it does not keep the link alive.
         let carrying = Arc::downgrade(&carriers);
-        service.carried_by(Arc::new(move |link, tell: Tell| {
-            if let Some(carriers) = carrying.upgrade() {
-                carriers.send(link, tell.encoded());
-            }
-        }));
+        let waiting = Weak::clone(&carrying);
+        service.carried_by(
+            Arc::new(move |link, tell: Tell| {
+                if let Some(carriers) = carrying.upgrade() {
+                    carriers.tell(link, &tell);
+                }
+            }),
+            Arc::new(move |link| {
+                waiting
+                    .upgrade()
+                    .map_or(0, |carriers| carriers.waiting(link))
+            }),
+        );
         let service = Arc::new(Mutex::new(service));
         let fetchers = Fetchers::start(&carriers);
         let (serving, served) = (Arc::clone(&carriers), Arc::clone(&service));
@@ -1156,6 +1544,15 @@ impl Link {
             .collect()
     }
 
+    /// Every paired device, and whether it is connected.
+    pub fn devices_seen(&self) -> Vec<(crate::remote::devices::Device, bool)> {
+        let service = self.service.relock();
+        let devices = service.devices().list().iter();
+        devices
+            .map(|device| (device.clone(), service.is_connected(&device.key)))
+            .collect()
+    }
+
     /// Forgets the device with `key` among the app's own, giving a terminal it watched its size
     /// back.
     pub fn forget_for_app(&self, key: &Key) -> std::io::Result<()> {
@@ -1186,7 +1583,7 @@ fn listen_here(socket: &Path, events: &Sender<Event>) -> Option<northroom_link::
 fn send(carriers: &Carriers, fetchers: &Fetchers, out: Vec<Out>) {
     for out in out {
         match out {
-            Out::Tell(link, tell) => carriers.send(link, tell.encoded()),
+            Out::Tell(link, tell) => carriers.tell(link, &tell),
             Out::Fetch(link, fetch) => fetchers.hand(carriers, link, fetch),
             Out::Close(link) => carriers.close(link),
         }

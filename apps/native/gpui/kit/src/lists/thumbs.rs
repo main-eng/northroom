@@ -144,6 +144,12 @@ impl Queue {
                 kept(|kept| kept.slots.remove(&job.key));
                 continue;
             }
+            // Still on its way from another computer: the window draws again once it is here,
+            // and asks for it again then.
+            if job.is_awaited() {
+                kept(|kept| kept.slots.remove(&job.key));
+                continue;
+            }
             // Already in the window's colour space (`platform::Pixels`).
             let image = read(&job).and_then(|(width, height, bgra)| {
                 image::ImageBuffer::from_raw(width, height, bgra)
@@ -157,6 +163,18 @@ impl Queue {
                 }
             });
             crate::wake::wake();
+        }
+    }
+}
+
+impl Job {
+    /// Whether its file is another computer's and is not here yet.
+    fn is_awaited(&self) -> bool {
+        match self.source {
+            Source::Image | Source::VideoFrame { .. } | Source::System => {
+                northroom_core::remote::app::row_picture_awaited(Path::new(&self.path))
+            }
+            Source::Skin(_) | Source::Diagram => false,
         }
     }
 }

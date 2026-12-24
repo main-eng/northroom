@@ -37,7 +37,7 @@ fn messages_cross_both_ways_and_the_host_learns_who_dialled() {
     let phone_key = phone.public();
     let client = Client::connect(phone, Relays::None, address).expect("the phone connects");
 
-    client.send(b"hello".to_vec());
+    client.send(Lane::Live, b"hello".to_vec());
     let Event::Opened { link, peer } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
     };
@@ -50,7 +50,7 @@ fn messages_cross_both_ways_and_the_host_learns_who_dialled() {
         })
     );
 
-    host.send(link, b"welcome".to_vec());
+    host.send(link, Lane::Live, b"welcome".to_vec());
     assert_eq!(client.receive(WAIT), Some(b"welcome".to_vec()));
 
     drop(client);
@@ -62,11 +62,11 @@ fn a_closed_link_ends_for_the_device() {
     let (host, happened, address, _) = local_host();
     let client =
         Client::connect(Secret::generate(), Relays::None, address).expect("the phone connects");
-    client.send(b"let me in".to_vec());
+    client.send(Lane::Live, b"let me in".to_vec());
     let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
     };
-    host.send(link, b"no".to_vec());
+    host.send(link, Lane::Live, b"no".to_vec());
     host.close(link);
     assert_eq!(client.receive(WAIT), Some(b"no".to_vec()));
     assert_eq!(client.receive(WAIT), None);
@@ -78,7 +78,7 @@ fn a_large_message_arrives_whole() {
     let client =
         Client::connect(Secret::generate(), Relays::None, address).expect("the phone connects");
     let large: Vec<u8> = (0..1_000_000u32).map(|n| n as u8).collect();
-    client.send(large.clone());
+    client.send(Lane::Live, large.clone());
     let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
     };
@@ -114,7 +114,7 @@ fn a_link_through_a_program_reaches_this_computer_s_own_socket() {
     joined.arg("-U").arg(&socket);
     let client = Client::through(joined).expect("the program starts");
 
-    client.send(b"hello".to_vec());
+    client.send(Lane::Live, b"hello".to_vec());
     let Event::OpenedHere { link } = happened.recv_timeout(WAIT).expect("opened") else {
         panic!("the first event is the link opening");
     };
@@ -126,7 +126,7 @@ fn a_link_through_a_program_reaches_this_computer_s_own_socket() {
             bytes: b"hello".to_vec()
         })
     );
-    local.send(link, b"welcome".to_vec());
+    local.send(link, Lane::Live, b"welcome".to_vec());
     assert_eq!(client.receive(WAIT), Some(b"welcome".to_vec()));
 
     // The host ends the link: the client hears it closed.
@@ -156,12 +156,12 @@ fn dropping_a_link_through_a_program_ends_the_program() {
     let mut waiting = std::process::Command::new("cat");
     waiting.stdin(std::process::Stdio::piped());
     let client = Client::through(waiting).expect("the program starts");
-    let sending = client.sending().expect("the link is open");
-    sending.send(b"echoed".to_vec());
+    let sending = client.sending();
+    sending.send(Lane::Live, b"echoed".to_vec());
     assert_eq!(client.receive(WAIT), Some(b"echoed".to_vec()));
-    drop(sending);
-    // Returns only once the program has ended.
+    // Returns only once the program has ended, whoever still holds a way to send.
     drop(client);
+    sending.send(Lane::Live, b"late".to_vec());
 }
 
 /// The key exchange a device with `groups` agrees on with a host as this crate makes one.
@@ -212,3 +212,122 @@ fn a_device_from_before_post_quantum_still_connects() {
     let old = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
     assert_eq!(agreed_with(Some(old)), Some(rustls::NamedGroup::X25519));
 }
+
+/// A device and a host's end of its link, with what the host heard.
+fn linked() -> (Client, Host, Receiver<Event>, u64) {
+    let (host, happened, address, _) = local_host();
+    let client = Client::connect(Secret::generate(), Relays::None, address).expect("connects");
+    client.send(Lane::Live, b"hello".to_vec());
+    let Event::Opened { link, .. } = happened.recv_timeout(WAIT).expect("opened") else {
+        panic!("the first event is the link opening");
+    };
+    assert!(happened.recv_timeout(WAIT).is_ok());
+    (client, host, happened, link)
+}
+
+#[test]
+fn a_large_message_still_comes_whole_while_the_device_keeps_sending() {
+    let (client, host, _happened, link) = linked();
+    let large: Vec<u8> = (0..MOST_MESSAGE_BYTES).map(|n| (n / 7) as u8).collect();
+    for _ in 0..4 {
+        host.send(link, Lane::Live, large.clone());
+    }
+    for _ in 0..4 {
+        let started = std::time::Instant::now();
+        loop {
+            client.send(Lane::Live, b"key".to_vec());
+            match client.hear(Duration::from_micros(200)) {
+                Heard::Message(bytes) => break assert!(bytes == large),
+                Heard::Quiet => assert!(started.elapsed() < WAIT, "it never came"),
+                Heard::Closed => panic!("the link broke"),
+            }
+        }
+    }
+}
+
+/// Sends down every lane both ways and hears each lane's messages whole and in order.
+fn lanes_keep_their_order(
+    client: &Client,
+    happened: &Receiver<Event>,
+    send: impl Fn(Lane, Vec<u8>),
+) {
+    client.open_lanes();
+    let lanes = [Lane::Files, Lane::Logs, Lane::Live];
+    // The host hears of the lanes before it has something for them.
+    let said = |lane: usize, n: usize| {
+        let length = [300_000, 40_000, 9][lane];
+        let mut bytes = vec![lane as u8; length];
+        bytes[1] = n as u8;
+        bytes
+    };
+    let check = |next: &dyn Fn() -> Vec<u8>| {
+        let mut came = [0usize; 3];
+        while came != [20; 3] {
+            let bytes = next();
+            let lane = usize::from(bytes[0]);
+            assert!(
+                bytes == said(lane, came[lane]),
+                "lane {lane}, message {}",
+                came[lane]
+            );
+            came[lane] += 1;
+        }
+    };
+    for n in 0..20 {
+        for (at, lane) in lanes.into_iter().enumerate() {
+            client.send(lane, said(at, n));
+        }
+    }
+    check(&|| match happened.recv_timeout(WAIT).expect("in time") {
+        Event::Message { bytes, .. } => bytes,
+        other => panic!("{other:?}"),
+    });
+    for n in 0..20 {
+        for (at, lane) in lanes.into_iter().enumerate() {
+            send(lane, said(at, n));
+        }
+    }
+    check(&|| client.receive(WAIT).expect("in time"));
+}
+
+#[test]
+fn each_lane_keeps_its_order_on_a_link_by_key() {
+    let (client, host, happened, link) = linked();
+    lanes_keep_their_order(&client, &happened, |lane, bytes| {
+        host.send(link, lane, bytes)
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn each_lane_keeps_its_order_through_a_program() {
+    let socket = std::env::temp_dir().join(format!("nr-lanes-{}.sock", std::process::id()));
+    let (events, happened) = channel();
+    let local = local::Local::start(&socket, events).expect("the socket listens");
+    let mut joined = std::process::Command::new("nc");
+    joined.arg("-U").arg(&socket);
+    let client = Client::through(joined).expect("the program starts");
+    let Ok(Event::OpenedHere { link }) = happened.recv_timeout(WAIT) else {
+        panic!("the first event is the link opening");
+    };
+    lanes_keep_their_order(&client, &happened, |lane, bytes| {
+        local.send(link, lane, bytes)
+    });
+}
+
+#[test]
+fn what_was_said_last_arrives_before_a_device_goes() {
+    let (client, _host, happened, link) = linked();
+    client.send(Lane::Live, vec![1; 2_000_000]);
+    client.send(Lane::Live, b"bye".to_vec());
+    drop(client);
+    let last: Vec<Event> = happened.iter().take(3).collect();
+    let bye = b"bye".to_vec();
+    assert_eq!(
+        last[1..],
+        [Event::Message { link, bytes: bye }, Event::Closed { link }]
+    );
+}
+
+#[cfg(unix)]
+pub(crate) mod far;

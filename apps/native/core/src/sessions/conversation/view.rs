@@ -675,15 +675,15 @@ impl View {
     }
 
     /// Takes in how code shows now: in other `looks` every part with a code block is laid out
-    /// again, and once more blocks are coloured or diagrams drawn (`done`), each part with a
-    /// block that waited on its colours or its diagram.
+    /// again, and once more blocks are coloured, diagrams drawn or files here (`done`), each part
+    /// that waited on its colours, its diagram or its picture.
     pub fn colour(&mut self, looks: Option<Looks>, done: u64) {
         let (was, seen) = self.coloured;
         let again: Vec<usize> = self
             .laid
             .iter()
             .filter(|(_, laid)| match was == looks {
-                true => seen != done && laid.codes.iter().any(|code| code.waiting),
+                true => seen != done && (laid.waits || laid.codes.iter().any(|code| code.waiting)),
                 false => !laid.codes.is_empty(),
             })
             .map(|(part, _)| *part)
@@ -1018,6 +1018,7 @@ mod tests {
             answer: None,
             files: Vec::new(),
             verdict: None,
+            waits: false,
             height,
         }
     }

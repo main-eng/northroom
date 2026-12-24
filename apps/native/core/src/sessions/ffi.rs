@@ -3,9 +3,11 @@
 
 use crate::columns::Columns;
 use crate::ffi::with_columns;
+use crate::remote::reach::{FarSession, Seen, Standing};
 use crate::sessions::list::Row;
 use crate::sessions::{self, Running};
 use crate::terminal::activity::Activity;
+use crate::terminal::launch::Elsewhere;
 use crate::Relock;
 
 /// What a session is listed as doing, from its activity, whether an agent runs in it and
@@ -41,13 +43,15 @@ impl State {
     }
 }
 
-/// Every session `listed` keeps.
+/// Every session of this computer `listed` keeps.
 fn session_states(listed: Listed) -> Vec<State> {
     let language = crate::ffi::interface_language();
     crate::app()
         .sessions
         .relock()
         .iter()
+        // What another computer's is doing, that computer says (`there`).
+        .filter(|(id, _)| Elsewhere::of(id).is_none())
         .filter_map(|(id, session)| {
             let activity = listed(
                 session.activity(),
@@ -111,9 +115,44 @@ fn placed_session(columns: &mut Columns, state: State) -> Option<Running> {
     })
 }
 
-/// Every session running now. Empty before a drive is open.
+/// The sessions running on `computer`, as it lists them; none while it is not connected, when what
+/// it said last may be old.
+fn there(computer: &Seen) -> Vec<Running> {
+    if computer.standing != Standing::Connected {
+        return Vec::new();
+    }
+    let running = |session: &FarSession| Running {
+        id: Elsewhere {
+            computer: computer.key.clone(),
+            session: session.id.clone(),
+        }
+        .id(),
+        name: session.name.clone(),
+        folder: session.folder.clone(),
+        doing: session.doing.clone(),
+        agent: session.agent.clone(),
+        question: session.question.clone(),
+        activity: session.doing_what(),
+    };
+    computer.sessions.iter().map(running).collect()
+}
+
+/// Every session running now, here and on the computers this one paired with, whose are in a
+/// folder that names their computer first. Empty before a drive is open.
 pub fn running_now() -> Vec<Running> {
-    running_listed(sessions::listed_activity)
+    let mut running = running_listed(sessions::listed_activity);
+    for computer in crate::remote::app::computers() {
+        running.extend(there(&computer).into_iter().map(|session| Running {
+            folder: format!(
+                "{}{}{}",
+                computer.name,
+                sessions::FOLDER_JOINT,
+                session.folder
+            ),
+            ..session
+        }));
+    }
+    running
 }
 
 /// Every open terminal's session, as a paired device lists them: shells waiting at their prompt
@@ -125,7 +164,7 @@ pub fn running_for_devices() -> Vec<Running> {
 fn running_listed(listed: Listed) -> Vec<Running> {
     // Read and release the sessions before asking the drive where their files are.
     let states = session_states(listed);
-    with_columns(|columns| {
+    crate::places::with_own(|columns| {
         states
             .into_iter()
             .filter_map(|state| placed_session(columns, state))
@@ -134,67 +173,79 @@ fn running_listed(listed: Listed) -> Vec<Running> {
     .unwrap_or_default()
 }
 
-/// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session,
-/// the open sessions under a heading for what each is doing
-/// (`sessions::grouped`), each with what its agent left running (`Row::left`; shells waiting at their prompt too, since no folder lists a terminal
-/// file and its row is the way back to one), and the paired computers.
+/// The rows of the sidebar's sessions list (`sessions::list`): the row that starts a session, the
+/// sessions of the computer whose drive the window shows under a heading for what each is doing
+/// (`sessions::grouped`), each with what its agent left running (`Row::left`; shells waiting at
+/// their prompt too, since no folder lists a terminal file and its row is the way back to one),
+/// and those of every other computer that need the person, under its name.
 pub fn listed_rows() -> Vec<Row> {
-    use crate::menus;
     let language = crate::ffi::interface_language();
-    let mut running = running_for_devices();
+    let place = crate::places::shown();
+    let computers = crate::remote::app::computers();
+    let is_shown = |computer: &&Seen| Some(&computer.key) == place.as_ref();
+    let mut own = running_for_devices();
     // One that has ended has no row.
-    with_columns(|columns| running.retain(|session| columns.session(&session.id).is_some()));
+    crate::places::with_own(|columns| own.retain(|one| columns.session(&one.id).is_some()));
+    let running = match &place {
+        Some(_) => computers.iter().find(is_shown).map_or_else(Vec::new, there),
+        None => std::mem::take(&mut own),
+    };
     let shown = with_columns(|columns| {
         let active = columns.active_tab()?;
         Some(columns.tab_terminal_ids(active))
     })
     .flatten()
     .unwrap_or_default();
-    let rows_of = |session: &Running| {
-        let state = crate::ffi::running_session(&session.id);
-        let jobs = state.as_ref().map_or(&[][..], |state| &state.jobs);
-        Row {
-            left: sessions::jobs_words(jobs, language).unwrap_or_default(),
-            logo: state.as_ref().map_or("", |state| state.logo()),
-            // What it is listed as doing, so its mark agrees with the heading over it: a shell
-            // running a program is working, though the program says nothing of itself.
-            activity: session.activity.number(),
-            shown: shown.contains(&session.id),
-            ..Row::session(
-                &session.id,
-                sessions::heading_of(session),
-                menus::end_session_entry_of(&session.id),
-            )
-        }
-    };
     let sessions = sessions::list::headed(
         sessions::grouped(&running)
             .into_iter()
             .map(|(doing, sessions)| {
-                let rows = sessions.into_iter().map(rows_of).collect();
-                (Row::heading(doing.label(language), doing.number()), rows)
+                let rows = sessions.into_iter().map(|one| row_of(one, &shown));
+                (
+                    Row::heading(doing.label(language), doing.number()),
+                    rows.collect(),
+                )
             })
             .collect(),
     );
-    let computers = menus::far::entries(&crate::remote::app::computers(), language);
-    let others = computers
-        .iter()
-        .map(|placed| {
-            let row = Row::of(&placed.entry, placed.logo);
-            Row {
-                depth: placed.depth,
-                activity: placed.activity,
-                // A session there is marked as one here is: by its agent and what it does.
-                glyph: row.glyph.filter(|_| placed.activity == 0),
-                ..row
-            }
-        })
-        .collect();
+    let this = place.is_some().then(crate::remote::run::computer_name);
+    let mut elsewhere: Vec<(String, Vec<Running>)> =
+        this.map(|name| (name, own)).into_iter().collect();
+    let others = computers.iter().filter(|computer| !is_shown(computer));
+    elsewhere.extend(others.map(|computer| (computer.name.clone(), there(computer))));
+    let others = elsewhere.into_iter().filter_map(|(name, running)| {
+        let needs = running
+            .iter()
+            .filter(|one| one.activity == Activity::NeedsYou);
+        let rows: Vec<Row> = needs.map(|one| row_of(one, &[])).collect();
+        (!rows.is_empty()).then(|| (Row::heading(&name, 0), rows))
+    });
+    let others = sessions::list::headed(others.collect());
     let start = Row::start(crate::strings::text(
         language,
         crate::strings::key::MENU_NEW_TERMINAL,
     ));
     sessions::list::rows(start, sessions, others)
+}
+
+/// The row of the open `session`, one of which the active tab shows.
+fn row_of(session: &Running, shown: &[String]) -> Row {
+    let state = crate::ffi::running_session(&session.id);
+    let jobs = state.as_ref().map_or(&[][..], |state| &state.jobs);
+    let language = crate::ffi::interface_language();
+    Row {
+        left: sessions::jobs_words(jobs, language).unwrap_or_default(),
+        logo: state.as_ref().map_or("", |state| state.logo()),
+        // What it is listed as doing, so its mark agrees with the heading over it: a shell
+        // running a program is working, though the program says nothing of itself.
+        activity: session.activity.number(),
+        shown: shown.contains(&session.id),
+        ..Row::session(
+            &session.id,
+            sessions::heading_of(session),
+            crate::menus::end_session_entry_of(&session.id),
+        )
+    }
 }
 
 /// The share of the sidebar its sessions list takes, once the person dragged the line above
@@ -212,8 +263,7 @@ pub fn set_sessions_share(share: Option<f64>, keep: bool) {
 /// Shows the session `id`, as a press on its row in the sessions list does
 /// (`Columns::show_session`). A session that has ended is not shown.
 pub fn show_listed_session(id: &str) {
-    with_columns(|columns| columns.show_session(id));
-    crate::ffi::watch_open_columns();
+    crate::places::go_to(id);
 }
 
 /// Shows, for each agent that has just opened a conversation another open session is already
@@ -295,6 +345,12 @@ const TAB_TASK_CHARACTERS: usize = 32;
 /// What the session of terminal file `id` is called (`sessions::heading_of`), shortened for a
 /// tab, or `None` when nothing runs there. `title` is the terminal file's own name.
 pub fn tab_name(id: &str, title: &str) -> Option<String> {
+    if let Some(far) = Elsewhere::of(id) {
+        let session = crate::remote::app::session(&far)?;
+        let task = sessions::task_said(&session.doing, &session.name, &session.agent);
+        let name = task.unwrap_or(&session.name);
+        return Some(sessions::shortened(name, TAB_TASK_CHARACTERS));
+    }
     let (doing, agent, program, folder) = {
         let running = crate::app().sessions.relock();
         let session = running.get(id)?;
@@ -324,11 +380,21 @@ pub fn tab_name(id: &str, title: &str) -> Option<String> {
     ))
 }
 
+/// What every session is doing, here and on the computers this one paired with, by its id.
+fn activities() -> Vec<(String, Activity)> {
+    let own = session_states(sessions::listed_activity).into_iter();
+    let own = own.map(|state| (state.id, state.activity));
+    let computers = crate::remote::app::computers();
+    let there = computers.iter().flat_map(there);
+    own.chain(there.map(|session| (session.id, session.activity)))
+        .collect()
+}
+
 /// How many sessions wait for the person (`sessions::waiting`), for the Dock's icon.
 pub fn sessions_waiting() -> usize {
-    session_states(sessions::listed_activity)
+    activities()
         .iter()
-        .filter(|state| matches!(state.activity, Activity::NeedsYou | Activity::Finished))
+        .filter(|(_, activity)| matches!(activity, Activity::NeedsYou | Activity::Finished))
         .count()
 }
 
@@ -362,10 +428,7 @@ pub struct SessionNews {
 /// and its notice is seen.
 pub fn session_news(at_window: bool) -> SessionNews {
     let app = crate::app();
-    let states: Vec<(String, Activity)> = session_states(sessions::listed_activity)
-        .into_iter()
-        .map(|state| (state.id, state.activity))
-        .collect();
+    let states = activities();
     let on_screen = app
         .shown_terminals
         .relock()

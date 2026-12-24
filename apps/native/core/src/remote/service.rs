@@ -2,27 +2,35 @@
 //! sessions. It works on a `Desk` (the running terminals) and returns what to send, so the rules
 //! are checked without a network or a terminal.
 
+use crate::columns::DriveLook;
+use crate::commands::files::{DotNames, Walk};
 use crate::deck::Origin;
+use crate::remote::alike::{Alike, Exchange, Wearer};
 use crate::remote::blocks::{PageFiles, Sent, Unread};
 use crate::remote::change::{run_named, CellAt, Change, Field, Why};
 use crate::remote::charts::Drawn as ChartDrawn;
 use crate::remote::colours::{self, Budget, Colours, Grounds};
 use crate::remote::devices::{key_hex, Devices, Key, Notify};
+use crate::remote::folders::{Found, ViewSink};
 use crate::remote::live::{Fetch, Live};
+use crate::remote::logs::{packed, LogSink};
 use crate::remote::notice::{Notice, Taker, Told};
 use crate::remote::pages::{normalize_width, Drawn, Pages};
 use crate::remote::pairing::Offer;
 use crate::remote::protocol::{
-    parse_ask, parse_key, Ask, Given, Listing, Piece, Pressed, Refusal, SentPart, Session, Stamp,
-    Tell, Wrote,
+    parse_ask, parse_key, Arrange, Ask, Given, Listing, Match, Piece, Pressed, Refusal, SentPart,
+    Session, Stamp, Tell, Wrote,
 };
 use crate::remote::screen::Screen;
 use crate::remote::tables::{self, Head, Row, ROWS_MOST};
+use crate::sessions::conversation::gap::Checks;
 use crate::sessions::history::{Part, Which};
+use crate::sessions::starts::Starts;
 use crate::sessions::{self, Running};
 use crate::terminal::cells::GridSize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -45,6 +53,45 @@ const SCROLL_MOST_LINES: i32 = 500;
 pub trait Desk {
     /// Every open terminal's session, a shell waiting at its prompt included.
     fn sessions(&self) -> Vec<Running>;
+    /// The device `link` has `folders` in view, and no others, from now on: what each holds goes
+    /// to `sink`, now and as it changes (`remote::folders`). False when no drive is open.
+    fn show_folders(&self, _link: u64, _folders: Vec<String>, _sink: ViewSink) -> bool {
+        false
+    }
+    /// The device `link` asked for an `arrange`, or for a whole file to be written, and it was
+    /// done or refused.
+    fn arranged(&self, _link: u64) {}
+    fn leave_folders(&self, _link: u64) {}
+    /// Makes `change` to the drive; why not, in words, when it was not made.
+    fn arrange(&self, _change: &Arrange) -> Result<(), String> {
+        Err(String::new())
+    }
+    /// The drive's folder, and a walk of it for what is searched; `None` when none is open.
+    fn walk(&self, _dot_names: DotNames) -> Option<(PathBuf, Walk)> {
+        None
+    }
+    /// How the drive looks; `None` when none is open.
+    fn drive_look(&self) -> Option<DriveLook> {
+        None
+    }
+    /// How this computer's Northroom looks, when it is one a person uses.
+    fn wearer(&self) -> Option<&dyn Wearer> {
+        None
+    }
+    /// Makes the drive look so. False when none is open.
+    fn set_drive_look(&self, _look: DriveLook) -> bool {
+        false
+    }
+    /// What a new session can start with; `None` when none can be started.
+    fn starts(&self) -> Option<Arc<Starts>> {
+        None
+    }
+    /// The next conversation of `agent` starts with `option` set to `value`.
+    fn start_with(&self, _agent: &str, _option: &str, _value: &str) {}
+    /// The files programs and agents opened since there had been `count`, and how many there are.
+    fn opened_since(&self, _count: usize) -> (Vec<PathBuf>, usize) {
+        (Vec::new(), 0)
+    }
     fn resolve(&self, _session: Option<&str>, _path: &str) -> Option<String> {
         None
     }
@@ -57,6 +104,23 @@ pub trait Desk {
     fn message(&self, _session: &str, _bridge: &str, _text: String, _files: &[String]) -> bool {
         false
     }
+    /// Keeps a file a device sent beside the conversations, and says its path.
+    fn bring(&self, _name: &str, _bytes: &[u8]) -> Option<String> {
+        None
+    }
+    /// Orders the bridge that runs `session` by `line`, when it is still `conversation`. False
+    /// when it is not, or the line is no order.
+    fn order(&self, _session: &str, _conversation: &str, _line: &str) -> bool {
+        false
+    }
+    /// Hands `sink` the log of `conversation` from byte `from`, then what is added to it, until
+    /// `follower` leaves it. False when `session` is not that conversation.
+    fn log(&self, _of: (&str, &str), _from: u64, _follower: u64, _sink: LogSink) -> bool {
+        false
+    }
+    /// `follower` has `session`'s log up to byte `upto`.
+    fn log_taken(&self, _session: &str, _follower: u64, _upto: u64) {}
+    fn leave_log(&self, _session: &str, _follower: u64) {}
 
     fn describe(&self, _session: &mut Session) {}
     /// The skin's look for a device's light and dark looks (`Tell::Look`); `None` sends none.
@@ -74,7 +138,9 @@ pub trait Desk {
 
     /// Makes a terminal in `folder`, or at the top of the drive, and starts its session,
     /// returning its id; `None` when it can't be made.
-    fn start(&self, folder: Option<&str>) -> Option<String>;
+    fn start(&self, folder: Option<&str>, command: Option<&str>) -> Option<String>;
+    /// A device shows `session` to its person.
+    fn seen(&self, _session: &str) {}
     /// What `session`'s terminal shows; `None` when it is not running.
     fn screen(&self, session: &str) -> Option<Screen>;
     /// Holds `session`'s terminal at `grid` while a device watches it, or with `None` gives it
@@ -88,6 +154,18 @@ pub trait Desk {
     /// Up to `length` bytes from byte `from` of `file`, or of the picture numbered `picture` on
     /// its pages; `None` when it can't be read.
     fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece>;
+    /// Whether what is at `path` is a folder, and its stamp; `None` when there is nothing.
+    fn find(&self, _path: &str) -> Option<(bool, Stamp)> {
+        None
+    }
+    /// How the work in the folder `session` started in is checked.
+    fn checks(&self, _session: &str) -> Option<Checks> {
+        None
+    }
+    /// The person's own folder.
+    fn home(&self) -> Option<String> {
+        None
+    }
     /// The sheets `file` is shown as; `None` when it is not shown as a table or can't be read.
     fn table(&self, file: &str) -> Option<Vec<Head>>;
     /// Up to `count` rows of sheet `sheet` of `file` from row `from`; `None` as for `table`.
@@ -111,7 +189,16 @@ pub trait Desk {
     /// Takes a piece of `file` that starts at byte `from`. After the last one (`ends`) the
     /// file is all the pieces, unless it is no longer as `ends` says it was. `None` when the
     /// piece can't be taken, which leaves the file as it was.
-    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote>;
+    fn write(
+        &self,
+        link: u64,
+        file: &str,
+        from: u64,
+        bytes: &[u8],
+        ends: Option<Ends>,
+    ) -> Option<Wrote>;
+    /// `link` ended: what it wrote and did not end goes.
+    fn leave_writes(&self, _link: u64) {}
     /// The fields of a PDF's form on page `page` of `file`, placed for the page laid out
     /// `width` points wide; empty for a page with none.
     fn fields(&self, _file: &str, _page: usize, _width: f64) -> Vec<Field> {
@@ -245,10 +332,12 @@ pub struct Said {
     pub parts: Vec<Part>,
 }
 
-/// The last piece of a write: what the file was when the device last saw it, if it says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The last piece of a write: what the file was when the device last saw it, if it says, and
+/// whether the file is one that is not to be there yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ends {
     pub was: Option<Stamp>,
+    pub new: bool,
 }
 
 /// Something to send or do on a link.
@@ -268,8 +357,24 @@ pub type Sink = Box<dyn Fn(&[u8]) + Send>;
 /// which comes when the session writes it.
 pub type Carry = Arc<dyn Fn(u64, Tell) + Send + Sync>;
 
+/// How many bytes of what a device is told have not gone yet.
+pub type Waits = Arc<dyn Fn(u64) -> usize + Send + Sync>;
+
+/// A followed session's output is held back once this much waits for the device beyond the state
+/// it was given first, and the device is given its state afresh once less than the second does: a
+/// program that writes faster than the link carries is shown as it is now, not as it was a while
+/// ago, and what is typed is not behind all of that.
+const BACKLOG_MOST_BYTES: usize = 1024 * 1024;
+const BACKLOG_LEFT_BYTES: usize = 64 * 1024;
+
 /// The most bytes of a session's output one `output` message carries.
 const OUTPUT_MOST_BYTES: usize = 256 * 1024;
+
+/// The largest file a device may send with what is said, and how many orders already done are
+/// remembered, by their tokens: more than wait on a link that went.
+const UPLOAD_MOST_BYTES: usize = 20 * 1024 * 1024;
+const BESIDE_MOST_BYTES: usize = 64 * 1024 * 1024;
+const DONE_KEPT: usize = 1024;
 
 /// A file in transit belongs to a single paired link. It enters the drive
 /// as one new, numbered file only after the last contiguous chunk arrives.
@@ -277,19 +382,24 @@ const OUTPUT_MOST_BYTES: usize = 256 * 1024;
 struct Upload {
     name: String,
     bytes: Vec<u8>,
+    /// It is kept beside the conversations and not in the drive.
+    beside: bool,
 }
 
 impl Upload {
     fn append(
         &mut self,
-        name: String,
+        (name, beside): (String, bool),
         from: usize,
         data: &str,
         last: bool,
         desk: &dyn Desk,
     ) -> Option<String> {
         if from == 0 {
-            *self = Self::default();
+            *self = Self {
+                beside,
+                ..Self::default()
+            };
             if !valid_filename(&name) {
                 return None;
             }
@@ -299,7 +409,11 @@ impl Upload {
             return None;
         }
         let chunk = crate::remote::bytes::read(data)?;
-        if chunk.len() > 1024 * 1024 || from + chunk.len() > 20 * 1024 * 1024 {
+        let most = match self.beside {
+            true => BESIDE_MOST_BYTES,
+            false => UPLOAD_MOST_BYTES,
+        };
+        if chunk.len() > 1024 * 1024 || from + chunk.len() > most {
             return None;
         }
         self.bytes.extend(chunk);
@@ -307,7 +421,10 @@ impl Upload {
             return Some(String::new());
         }
         let done = std::mem::take(self);
-        desk.import(&done.name, &done.bytes)
+        match done.beside {
+            true => desk.bring(&done.name, &done.bytes),
+            false => desk.import(&done.name, &done.bytes),
+        }
     }
 }
 
@@ -330,6 +447,34 @@ fn receipt(link: u64, token: String, value: Option<String>) -> Out {
     )
 }
 
+/// The drive as it is walked for what a device searches.
+struct Searching {
+    drive: PathBuf,
+    walk: Walk,
+    words: String,
+    /// How many files had been found when it was last answered.
+    ranked: usize,
+}
+
+impl Searching {
+    fn answer(&mut self) -> Tell {
+        self.ranked = self.walk.count();
+        let needle = self.words.trim().to_lowercase();
+        let best = self.walk.best(&needle, crate::commands::MOST_FILES);
+        let matches = best.into_iter().filter_map(|(_, found)| {
+            Some(Match {
+                path: found.relative().to_str()?.to_owned(),
+                kind: found.kind,
+                stamp: Stamp::of(&self.drive.join(found.relative())).unwrap_or_default(),
+            })
+        });
+        Tell::Matches {
+            words: self.words.clone(),
+            matches: matches.collect(),
+        }
+    }
+}
+
 /// One connected device.
 struct Linked {
     peer: Key,
@@ -338,10 +483,23 @@ struct Linked {
     watching: Option<String>,
     /// The sessions it follows as another computer's terminals.
     following: BTreeSet<String>,
+    /// Of each, whether its output is held back (`BACKLOG_MOST_BYTES`).
+    behind: HashMap<String, Arc<AtomicBool>>,
+    /// The sessions whose conversation's log it follows.
+    logs: BTreeSet<String>,
     /// What it was last told, so only changes are sent.
     sessions_told: Option<Vec<Session>>,
     /// The skin's look the device was last told (`Tell::Look`).
     look_told: Option<super::protocol::Looks>,
+    /// It shows the drive, which it was last told looks so.
+    sees_drive: bool,
+    drive_look_told: Option<DriveLook>,
+    /// How its Northroom and this one look, for a computer.
+    alike: Exchange,
+    starts_told: Option<Arc<Starts>>,
+    /// How many files had been opened there when it was last told of them.
+    opened_told: usize,
+    search: Option<Searching>,
     upload: Upload,
     screen_told: Option<Screen>,
     /// The HTML files it runs as live pages.
@@ -357,11 +515,16 @@ pub struct Service {
     offer: Option<Offer>,
     links: HashMap<u64, Linked>,
     carry: Carry,
+    waits: Waits,
     /// What each session was doing when notices were last looked for (`notices`); `None`
     /// until the first look, which tells of nothing.
     told: Told,
     /// The pages each device types in, by its key, so a link that comes back finds them.
     pages: crate::remote::blocks::Pages,
+    /// The orders done, by their tokens, the last `DONE_KEPT` of them.
+    done: VecDeque<String>,
+    /// The sessions started for a token, as many, by it.
+    started: VecDeque<(String, String)>,
 }
 
 /// `running` as devices are told it, in the order the sessions list shows.
@@ -393,6 +556,39 @@ fn listing(folder: Option<String>, desk: &dyn Desk) -> Tell {
     }
 }
 
+/// What is at `path`, for a device that looked for it.
+fn found(path: String, desk: &dyn Desk) -> Tell {
+    match desk.find(&path) {
+        Some((folder, stamp)) => Tell::Found {
+            path,
+            folder,
+            stamp,
+        },
+        None => Tell::NotFound { path },
+    }
+}
+
+/// What became of the piece of `file` a device wrote. Nothing is said before the last.
+fn wrote(file: String, taken: Option<Wrote>) -> Option<Tell> {
+    match taken {
+        Some(Wrote::More) => None,
+        Some(Wrote::Done(Stamp { size, changed })) => Some(Tell::Written {
+            file,
+            size,
+            changed,
+        }),
+        Some(Wrote::Kept(Stamp { size, changed })) => Some(Tell::Kept {
+            file,
+            size,
+            changed,
+        }),
+        None => Some(Tell::NoFile {
+            file,
+            picture: None,
+        }),
+    }
+}
+
 /// Where a `read` starts: in a file, or in a picture on its pages.
 struct Wanted {
     file: String,
@@ -408,11 +604,16 @@ fn piece(wanted: Wanted, length: usize, desk: &dyn Desk) -> Tell {
         from,
     } = wanted;
     match desk.read(&file, picture, from, length.min(READ_MOST_BYTES)) {
-        Some(Piece { size, bytes }) => Tell::Bytes {
+        Some(Piece {
+            size,
+            changed,
+            bytes,
+        }) => Tell::Bytes {
             file,
             picture,
             from,
             size,
+            changed,
             data: crate::update::sha512::base64(&bytes),
         },
         None => Tell::NoFile { file, picture },
@@ -594,7 +795,7 @@ fn coloured(file: String, grounds: &Grounds, desk: &dyn Desk) -> Tell {
 /// A piece of the 3D model `file` made ready for a device to draw, or that it has none.
 fn scene_piece(file: String, from: u64, length: usize, desk: &dyn Desk) -> Tell {
     match desk.scene(&file, from, length.min(READ_MOST_BYTES)) {
-        Some(Piece { size, bytes }) => Tell::Scene {
+        Some(Piece { size, bytes, .. }) => Tell::Scene {
             file,
             from,
             size,
@@ -716,14 +917,18 @@ impl Service {
             offer: None,
             links: HashMap::new(),
             carry: Arc::new(|_, _| {}),
+            waits: Arc::new(|_| 0),
             told: Told::default(),
             pages: crate::remote::blocks::Pages::default(),
+            done: VecDeque::new(),
+            started: VecDeque::new(),
         }
     }
 
-    /// Sends followed sessions' output through `carry` from now on.
-    pub fn carried_by(&mut self, carry: Carry) {
-        self.carry = carry;
+    /// Sends followed sessions' output through `carry` from now on, where `waits` says how much
+    /// has not gone yet.
+    pub fn carried_by(&mut self, carry: Carry, waits: Waits) {
+        (self.carry, self.waits) = (carry, waits);
     }
 
     pub fn devices(&self) -> &Devices {
@@ -777,8 +982,16 @@ impl Service {
                 paired,
                 watching: None,
                 following: BTreeSet::new(),
+                behind: HashMap::new(),
+                logs: BTreeSet::new(),
                 sessions_told: None,
                 look_told: None,
+                drive_look_told: None,
+                alike: Exchange::default(),
+                starts_told: None,
+                opened_told: 0,
+                sees_drive: false,
+                search: None,
                 upload: Upload::default(),
                 screen_told: None,
                 live: Live::default(),
@@ -796,8 +1009,16 @@ impl Service {
                 paired: true,
                 watching: None,
                 following: BTreeSet::new(),
+                behind: HashMap::new(),
+                logs: BTreeSet::new(),
                 sessions_told: None,
                 look_told: None,
+                drive_look_told: None,
+                alike: Exchange::default(),
+                starts_told: None,
+                opened_told: 0,
+                sees_drive: false,
+                search: None,
                 upload: Upload::default(),
                 screen_told: None,
                 live: Live::default(),
@@ -810,12 +1031,33 @@ impl Service {
         let Some(linked) = self.links.remove(&link) else {
             return;
         };
+        self.saw(&linked.peer);
         for session in &linked.following {
             desk.unfollow(session, link);
         }
+        for session in &linked.logs {
+            desk.leave_log(session, link);
+        }
+        desk.leave_folders(link);
+        desk.leave_writes(link);
         for session in linked.watching.iter().chain(&linked.following) {
             self.release(session, desk);
         }
+    }
+
+    /// The device with `key` is connected, or was until now.
+    fn saw(&mut self, key: &Key) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let saved = self.devices.saw(key, now.map_or(0, |now| now.as_secs()));
+        if let Err(failed) = saved {
+            eprintln!("phone link\twhen a device was connected was not kept: {failed}");
+        }
+    }
+
+    /// Whether the device with `key` is connected.
+    pub fn is_connected(&self, key: &str) -> bool {
+        let mut links = self.links.values();
+        links.any(|linked| linked.paired && crate::remote::devices::key_hex(&linked.peer) == key)
     }
 
     /// Gives `session`'s terminal its own size back unless another device still watches it.
@@ -855,10 +1097,11 @@ impl Service {
         }
         linked.paired = true;
         self.offer = None;
-        vec![Out::Tell(link, self.welcome())]
+        // It says hello next, and is told the rest then.
+        vec![Out::Tell(link, self.welcome(None))]
     }
 
-    fn welcome(&self) -> Tell {
+    fn welcome(&self, home: Option<String>) -> Tell {
         let can = crate::remote::protocol::CAN;
         let can = if self.has_bridge {
             can
@@ -869,6 +1112,7 @@ impl Service {
             host: self.host.clone(),
             version: env!("CARGO_PKG_VERSION"),
             can,
+            home,
         }
     }
 
@@ -893,12 +1137,35 @@ impl Service {
                 from,
                 data,
                 last,
+                beside,
             } => {
+                let named = (name, beside);
                 let value = self
                     .links
                     .get_mut(&link)
-                    .and_then(|linked| linked.upload.append(name, from, &data, last, desk));
-                vec![receipt(link, token, value)]
+                    .and_then(|linked| linked.upload.append(named, from, &data, last, desk));
+                // Only the last piece of a file for an order says anything of use.
+                let says = !beside || last || value.is_none();
+                let said = says.then(|| receipt(link, token, value));
+                said.into_iter().collect()
+            }
+            Ask::Order {
+                token,
+                session,
+                conversation,
+                line,
+            } => {
+                let done = self.order(&token, || desk.order(&session, &conversation, &line));
+                vec![receipt(link, token, done.then(String::new))]
+            }
+            Ask::Log {
+                session,
+                conversation,
+                from,
+            } => self.follow_log(link, session, conversation, from, desk),
+            Ask::LogTaken { session, upto } => {
+                desk.log_taken(&session, link, upto);
+                Vec::new()
             }
             Ask::Compose {
                 token,
@@ -950,11 +1217,7 @@ impl Service {
                     },
                 )]
             }
-            Ask::Hello => {
-                let mut out = vec![Out::Tell(link, self.welcome())];
-                out.extend(self.tell_sessions(link, desk));
-                out
-            }
+            Ask::Hello => self.hello(link, desk),
             Ask::Watch {
                 session,
                 columns,
@@ -992,6 +1255,21 @@ impl Service {
                 };
                 vec![Out::Tell(link, piece(wanted, length, desk))]
             }
+            Ask::Find { path } => vec![Out::Tell(link, found(path, desk))],
+            Ask::Search { words, hidden } => {
+                let told = self.search(link, words, hidden, desk);
+                told.map(|told| Out::Tell(link, told)).into_iter().collect()
+            }
+            Ask::SearchOver => {
+                if let Some(linked) = self.links.get_mut(&link) {
+                    linked.search = None;
+                }
+                Vec::new()
+            }
+            Ask::Checks { session } => {
+                let checks = desk.checks(&session).unwrap_or_default();
+                vec![Out::Tell(link, Tell::Checks { session, checks })]
+            }
             Ask::Table { file } => vec![Out::Tell(link, table(file, desk))],
             Ask::Rows {
                 file,
@@ -1009,7 +1287,15 @@ impl Service {
             Ask::Page { file, page, width } => {
                 vec![Out::Tell(link, page_marks(file, page, width, desk))]
             }
-            Ask::Start { folder } => self.start(link, folder.as_deref(), desk),
+            Ask::Start {
+                folder,
+                command,
+                token,
+            } => self.start(link, (folder.as_deref(), command.as_deref()), token, desk),
+            Ask::Seen { session } => {
+                desk.seen(&session);
+                Vec::new()
+            }
             Ask::Scroll { session, lines } => {
                 desk.scroll(&session, lines.clamp(-SCROLL_MOST_LINES, SCROLL_MOST_LINES));
                 // What scrolled into view is sent now, not at the next look for changes.
@@ -1025,9 +1311,7 @@ impl Service {
                 columns,
                 lines,
             } => {
-                if self.follows(link, &session) {
-                    desk.fit(&session, Some(normalize_grid(columns, lines)));
-                }
+                self.fit(link, &session, normalize_grid(columns, lines), desk);
                 Vec::new()
             }
             Ask::Unfollow { session } => {
@@ -1046,28 +1330,28 @@ impl Service {
                 data,
                 last,
                 was,
+                new,
             } => {
-                let ends = last.then_some(Ends { was });
+                let ends = last.then_some(Ends { was, new });
                 let taken = crate::remote::bytes::read(&data)
-                    .and_then(|bytes| desk.write(&file, from, &bytes, ends));
-                let told = match taken {
-                    Some(Wrote::More) => return Vec::new(),
-                    Some(Wrote::Done(Stamp { size, changed })) => Tell::Written {
-                        file,
-                        size,
-                        changed,
-                    },
-                    Some(Wrote::Kept(Stamp { size, changed })) => Tell::Kept {
-                        file,
-                        size,
-                        changed,
-                    },
-                    None => Tell::NoFile {
-                        file,
-                        picture: None,
-                    },
-                };
-                vec![Out::Tell(link, told)]
+                    .and_then(|bytes| desk.write(link, &file, from, &bytes, ends));
+                if last {
+                    desk.arranged(link);
+                }
+                let told = wrote(file, taken);
+                told.map(|told| Out::Tell(link, told)).into_iter().collect()
+            }
+            Ask::Folders { folders } => self.show_folders(link, folders, desk),
+            Ask::Arrange { token, change } => self.arrange(link, token, &change, desk),
+            Ask::DriveLook { token, look } => self.set_drive_look(link, token, look, desk),
+            Ask::Alike(said) => self.alike(link, said, desk),
+            Ask::StartsWith {
+                agent,
+                option,
+                value,
+            } => {
+                desk.start_with(&agent, &option, &value);
+                self.tell_starts_again(link, desk)
             }
             Ask::Notify {
                 token,
@@ -1127,6 +1411,67 @@ impl Service {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    /// `link`'s device is there: what this computer can do, and its sessions.
+    fn hello(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        if let Some(peer) = self.links.get(&link).map(|linked| linked.peer) {
+            self.saw(&peer);
+        }
+        let mut out = vec![Out::Tell(link, self.welcome(desk.home()))];
+        out.extend(self.tell_sessions(link, desk));
+        out
+    }
+
+    /// What `words` find in the drive for `link`'s device, which walks it once.
+    fn search(&mut self, link: u64, words: String, hidden: bool, desk: &dyn Desk) -> Option<Tell> {
+        let linked = self.links.get_mut(&link)?;
+        if linked.search.is_none() {
+            let walk = desk.walk(DotNames::as_tree(hidden));
+            linked.search = walk.map(|(drive, walk)| Searching {
+                drive,
+                walk,
+                words: String::new(),
+                ranked: 0,
+            });
+        }
+        let search = linked.search.as_mut()?;
+        search.words = words;
+        Some(search.answer())
+    }
+
+    /// Tells `link`'s device what sessions start with, though it is what it was told before: it
+    /// asked for a change, and what it is told now holds.
+    fn tell_starts_again(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        if let Some(linked) = self.links.get_mut(&link) {
+            linked.starts_told = None;
+        }
+        self.tell_starts(link, desk)
+    }
+
+    /// Fits `session` to the `grid` of `link`'s device, if that follows it.
+    fn fit(&self, link: u64, session: &str, grid: GridSize, desk: &dyn Desk) {
+        if self.follows(link, session) {
+            desk.fit(session, Some(grid));
+        }
+    }
+
+    /// Sets how the drive is shown, as `link`'s device asked by `token`.
+    fn set_drive_look(
+        &mut self,
+        link: u64,
+        token: String,
+        look: DriveLook,
+        desk: &dyn Desk,
+    ) -> Vec<Out> {
+        let ok = self.order(&token, || desk.set_drive_look(look));
+        if let Some(linked) = self.links.get_mut(&link) {
+            linked.drive_look_told = None;
+        }
+        // First how it is now: the receipt says that holds.
+        let mut out = self.tell_drive_look(link, desk);
+        out.push(receipt(link, token, ok.then(String::new)));
+        out
     }
 
     /// Does what `link`'s device asked of the live pages it runs. A request is answered later,
@@ -1201,26 +1546,170 @@ impl Service {
     /// Fits `session` to `grid` and starts sending `link`'s device its output, or says it is
     /// gone.
     fn follow(&mut self, link: u64, session: String, grid: GridSize, desk: &dyn Desk) -> Vec<Out> {
-        let Some(linked) = self.links.get_mut(&link) else {
+        if !self.links.contains_key(&link) {
             return Vec::new();
-        };
+        }
         desk.fit(&session, Some(grid));
-        let (carry, named) = (Arc::clone(&self.carry), session.clone());
-        let sink: Sink = Box::new(move |bytes| {
-            for piece in bytes.chunks(OUTPUT_MOST_BYTES) {
-                let output = Tell::Output {
-                    session: named.clone(),
-                    data: crate::remote::bytes::written(piece),
-                };
-                carry(link, output);
-            }
-        });
-        if desk.follow(&session, link, sink) {
-            linked.following.insert(session);
+        if self.hand_output(link, &session, desk) {
             return Vec::new();
         }
         self.release(&session, desk);
         vec![Out::Tell(link, Tell::Gone { session })]
+    }
+
+    /// Gives `link`'s device `session`'s state, then its output as it is written, until it falls
+    /// behind. False when the session is not running.
+    fn hand_output(&mut self, link: u64, session: &str, desk: &dyn Desk) -> bool {
+        let behind = Arc::new(AtomicBool::new(false));
+        let sink = self.output_sink(link, session.to_owned(), Arc::clone(&behind));
+        let running = desk.follow(session, link, sink);
+        if let Some(linked) = self.links.get_mut(&link).filter(|_| running) {
+            linked.following.insert(session.to_owned());
+            linked.behind.insert(session.to_owned(), behind);
+        }
+        running
+    }
+
+    fn output_sink(&self, link: u64, session: String, behind: Arc<AtomicBool>) -> Sink {
+        let (carry, waits) = (Arc::clone(&self.carry), Arc::clone(&self.waits));
+        // What may wait: nothing is known of it until the state has been given.
+        let most = AtomicUsize::new(0);
+        Box::new(move |bytes| {
+            if behind.load(Ordering::Relaxed) {
+                return;
+            }
+            for piece in bytes.chunks(OUTPUT_MOST_BYTES) {
+                let output = Tell::Output {
+                    session: session.clone(),
+                    data: crate::remote::bytes::written(piece),
+                };
+                carry(link, output);
+            }
+            let waiting = waits(link);
+            match most.load(Ordering::Relaxed) {
+                0 => most.store(waiting + BACKLOG_MOST_BYTES, Ordering::Relaxed),
+                most => behind.store(waiting > most, Ordering::Relaxed),
+            }
+        })
+    }
+
+    /// Gives `link`'s device the state of each session whose output was held back, once what
+    /// waited has gone.
+    fn catch_up(&mut self, link: u64, desk: &dyn Desk) {
+        let Some(linked) = self.links.get_mut(&link) else {
+            return;
+        };
+        let following = &linked.following;
+        linked
+            .behind
+            .retain(|session, _| following.contains(session));
+        let behind = linked.behind.iter();
+        let behind: Vec<String> = behind
+            .filter(|(_, behind)| behind.load(Ordering::Relaxed))
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in behind {
+            if (self.waits)(link) <= BACKLOG_LEFT_BYTES {
+                self.hand_output(link, &session, desk);
+            }
+        }
+    }
+
+    /// Does the order that goes by `token`, once: said again, because its answer was lost with
+    /// a link, it was done.
+    fn order(&mut self, token: &str, order: impl FnOnce() -> bool) -> bool {
+        if self.done.iter().any(|done| done == token) {
+            return true;
+        }
+        let done = order();
+        if done {
+            self.done.push_back(token.to_owned());
+            let over = self.done.len().saturating_sub(DONE_KEPT);
+            self.done.drain(..over);
+        }
+        done
+    }
+
+    /// Makes the change `link`'s device asked for by `token`, once.
+    fn arrange(&mut self, link: u64, token: String, change: &Arrange, desk: &dyn Desk) -> Vec<Out> {
+        let mut why = None;
+        let ok = self.order(&token, || match desk.arrange(change) {
+            Ok(()) => true,
+            Err(refused) => {
+                why = Some(refused);
+                false
+            }
+        });
+        desk.arranged(link);
+        let value = why;
+        vec![Out::Tell(link, Tell::Receipt { token, ok, value })]
+    }
+
+    /// Starts telling `link`'s device what each of `folders` holds.
+    fn show_folders(&mut self, link: u64, folders: Vec<String>, desk: &dyn Desk) -> Vec<Out> {
+        let carry = Arc::clone(&self.carry);
+        let sink: ViewSink = Box::new(move |found| {
+            let told = match found {
+                Found::Folder(folder, at, Some(holds)) => Tell::Listing {
+                    folder: folder.to_owned(),
+                    at: at.to_string_lossy().into_owned(),
+                    data: packed(&serde_json::to_vec(holds).unwrap_or_default()),
+                },
+                Found::Folder(folder, _, None) => Tell::NoListing {
+                    folder: folder.to_owned(),
+                },
+                Found::All(arranged) => Tell::Listed { arranged },
+            };
+            carry(link, told);
+        });
+        if desk.show_folders(link, folders.clone(), sink) {
+            if let Some(linked) = self.links.get_mut(&link) {
+                if !linked.sees_drive {
+                    // Those of before are none of its.
+                    linked.opened_told = desk.opened_since(usize::MAX).1;
+                }
+                linked.sees_drive = true;
+            }
+            return self.tell_drive(link, desk);
+        }
+        let gone = folders.into_iter().map(|folder| Tell::NoListing { folder });
+        gone.map(|gone| Out::Tell(link, gone)).collect()
+    }
+
+    /// Starts sending `link`'s device the log of `conversation`, or says `session` is not that
+    /// one.
+    fn follow_log(
+        &mut self,
+        link: u64,
+        session: String,
+        conversation: String,
+        from: u64,
+        desk: &dyn Desk,
+    ) -> Vec<Out> {
+        let Some(linked) = self.links.get_mut(&link) else {
+            return Vec::new();
+        };
+        let carry = Arc::clone(&self.carry);
+        let named = (session.clone(), conversation.clone());
+        let sink: LogSink = Box::new(move |from, size, bytes| {
+            let log = Tell::Log {
+                session: named.0.clone(),
+                conversation: named.1.clone(),
+                from,
+                size,
+                data: packed(bytes),
+            };
+            carry(link, log);
+        });
+        if desk.log((&session, &conversation), from, link, sink) {
+            linked.logs.insert(session);
+            return Vec::new();
+        }
+        let gone = Tell::NoLog {
+            session,
+            conversation,
+        };
+        vec![Out::Tell(link, gone)]
     }
 
     fn unfollow(&mut self, link: u64, session: &str, desk: &dyn Desk) {
@@ -1231,6 +1720,13 @@ impl Service {
         if followed {
             desk.unfollow(session, link);
             self.release(session, desk);
+        }
+        let logged = self
+            .links
+            .get_mut(&link)
+            .is_some_and(|linked| linked.logs.remove(session));
+        if logged {
+            desk.leave_log(session, link);
         }
     }
 
@@ -1245,6 +1741,9 @@ impl Service {
         for session in &gone {
             linked.following.remove(session);
             desk.unfollow(session, link);
+            if linked.logs.remove(session) {
+                desk.leave_log(session, link);
+            }
         }
         gone.into_iter()
             .map(|session| Out::Tell(link, Tell::Gone { session }))
@@ -1252,12 +1751,30 @@ impl Service {
     }
 
     /// Starts a session and tells `link`'s device which it is, after the list that holds it.
-    fn start(&mut self, link: u64, folder: Option<&str>, desk: &dyn Desk) -> Vec<Out> {
-        let Some(session) = desk.start(folder) else {
-            return Vec::new();
+    /// Starts a session, in its folder and with its command, where it says them; once for a
+    /// `token`.
+    fn start(
+        &mut self,
+        link: u64,
+        (folder, command): (Option<&str>, Option<&str>),
+        token: Option<String>,
+        desk: &dyn Desk,
+    ) -> Vec<Out> {
+        let before = token.as_ref().and_then(|token| {
+            let mut started = self.started.iter();
+            started.find_map(|(of, session)| (of == token).then(|| session.clone()))
+        });
+        let Some(session) = before.or_else(|| desk.start(folder, command)) else {
+            let refused = token.map(|token| receipt(link, token, None));
+            return refused.into_iter().collect();
         };
+        if let Some(token) = &token {
+            self.started.push_back((token.clone(), session.clone()));
+            let over = self.started.len().saturating_sub(DONE_KEPT);
+            self.started.drain(..over);
+        }
         let mut out = self.tell_sessions(link, desk);
-        out.push(Out::Tell(link, Tell::Started { session }));
+        out.push(Out::Tell(link, Tell::Started { session, token }));
         out
     }
 
@@ -1316,6 +1833,78 @@ impl Service {
         )]
     }
 
+    /// What changed of the drive for `link`'s device, which shows it: how it looks, what a new
+    /// session can start with, and the files that were opened.
+    fn tell_drive(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let mut out = self.tell_drive_look(link, desk);
+        out.extend(self.tell_alike(link, desk));
+        out.extend(self.tell_starts(link, desk));
+        out.extend(self.tell_opened(link, desk));
+        out
+    }
+
+    /// How this computer's Northroom looks, once it was changed later than `link`'s knows.
+    fn tell_alike(&mut self, link: u64, desk: &dyn Desk) -> Option<Out> {
+        let linked = self.links.get_mut(&link).filter(|linked| linked.sees_drive);
+        let look = linked?.alike.says(desk.wearer()?)?;
+        Some(Out::Tell(link, Tell::Alike(look)))
+    }
+
+    /// `link`'s computer said how its Northroom looks, or part of its theme.
+    fn alike(&mut self, link: u64, said: Alike, desk: &dyn Desk) -> Vec<Out> {
+        let Some((linked, wearer)) = self.links.get_mut(&link).zip(desk.wearer()) else {
+            return Vec::new();
+        };
+        let heard = linked.alike.hears(said, wearer);
+        if let Some((changed, appearance)) = heard.follow {
+            wearer.follow(changed, appearance);
+        }
+        let say = heard.say.map(|say| Out::Tell(link, Tell::Alike(say)));
+        say.into_iter().collect()
+    }
+
+    fn tell_starts(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let linked = self.links.get_mut(&link).filter(|linked| linked.sees_drive);
+        let Some((linked, starts)) = linked.zip(desk.starts()) else {
+            return Vec::new();
+        };
+        let told = linked.starts_told.as_ref();
+        if told.is_some_and(|told| Arc::ptr_eq(told, &starts) || *told == starts) {
+            return Vec::new();
+        }
+        linked.starts_told = Some(Arc::clone(&starts));
+        let starts = Starts::clone(&starts);
+        vec![Out::Tell(link, Tell::Starts { starts })]
+    }
+
+    fn tell_opened(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let Some(linked) = self.links.get_mut(&link).filter(|linked| linked.sees_drive) else {
+            return Vec::new();
+        };
+        let (opened, count) = desk.opened_since(linked.opened_told);
+        linked.opened_told = count;
+        let told = |path: PathBuf| {
+            let stamp = Stamp::of(&path)?;
+            let path = path.to_str()?.to_owned();
+            Some(Out::Tell(link, Tell::Opened { path, stamp }))
+        };
+        opened.into_iter().filter_map(told).collect()
+    }
+
+    /// How the drive looks, when it differs from what `link`'s device, which shows it, was last
+    /// told.
+    fn tell_drive_look(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
+        let linked = self.links.get_mut(&link).filter(|linked| linked.sees_drive);
+        let Some((linked, look)) = linked.zip(desk.drive_look()) else {
+            return Vec::new();
+        };
+        if linked.drive_look_told.as_ref() == Some(&look) {
+            return Vec::new();
+        }
+        linked.drive_look_told = Some(look.clone());
+        vec![Out::Tell(link, Tell::DriveLook { look })]
+    }
+
     /// The watched screen, when it differs from what `link`'s device was last told, or that the
     /// session is gone.
     fn tell_screen(&mut self, link: u64, desk: &dyn Desk) -> Vec<Out> {
@@ -1350,9 +1939,15 @@ impl Service {
         let mut out = Vec::new();
         for link in paired {
             out.extend(self.tell_sessions(link, desk));
+            out.extend(self.tell_drive(link, desk));
             out.extend(self.tell_screen(link, desk));
             out.extend(self.tell_gone(link, desk));
+            self.catch_up(link, desk);
             out.extend(self.tell_live(link));
+            let linked = self.links.get_mut(&link);
+            let search = linked.and_then(|linked| linked.search.as_mut());
+            let grew = search.filter(|search| search.walk.grew_since(search.ranked));
+            out.extend(grew.map(|search| Out::Tell(link, search.answer())));
         }
         out
     }

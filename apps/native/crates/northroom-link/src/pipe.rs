@@ -4,13 +4,13 @@
 //! the link closed.
 
 use crate::client::Client;
+use crate::line::{Line, LAST_WORDS};
 use crate::{error, wire, Error};
-use std::io::{BufReader, BufWriter, Read};
+use std::io::{BufReader, Read};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, WeakUnboundedSender};
+use std::time::{Duration, Instant};
 
 /// The most of a program's error output that is kept: its last words.
 const SAID_MOST_BYTES: usize = 4096;
@@ -31,10 +31,10 @@ impl Client {
             let _ = child.wait();
             return Err(Error("the program's pipes did not open".to_owned()));
         };
-        let (outgoing, queued) = unbounded_channel();
+        let line = Arc::<Line>::default();
         let (received, incoming) = std::sync::mpsc::channel();
         let said = Arc::new(Mutex::new(Vec::new()));
-        let (saying, waking) = (Arc::clone(&said), outgoing.downgrade());
+        let (sent, saying) = (Arc::clone(&line), Arc::clone(&said));
         let thread = std::thread::Builder::new()
             .name("northroom-link-pipe".to_owned())
             .spawn(move || {
@@ -43,11 +43,11 @@ impl Client {
                     output,
                     errors,
                 };
-                carry(child, pipes, queued, &received, &saying, waking);
+                carry(child, pipes, &sent, received, &saying);
             })
             .map_err(error)?;
         Ok(Self {
-            outgoing: Some(outgoing),
+            line,
             incoming,
             thread: Some(thread),
             said,
@@ -62,57 +62,41 @@ struct Pipes {
     errors: ChildStderr,
 }
 
-/// Sends what is queued and reports what arrives until either side ends the link, then ends
+/// Sends what `line` has and reports what arrives until either side ends the link, then ends
 /// the program.
 fn carry(
     mut child: Child,
     pipes: Pipes,
-    mut queued: UnboundedReceiver<Vec<u8>>,
-    received: &Sender<Vec<u8>>,
+    line: &Arc<Line>,
+    received: Sender<Vec<u8>>,
     said: &Arc<Mutex<Vec<u8>>>,
-    waking: WeakUnboundedSender<Vec<u8>>,
 ) {
     let Pipes {
-        input,
+        mut input,
         output,
         errors,
     } = pipes;
     let saying = Arc::clone(said);
     let listener = std::thread::spawn(move || keep_said(errors, &saying));
-    let received = received.clone();
-    let over = Arc::new(AtomicBool::new(false));
-    let ending = Arc::clone(&over);
+    let heard = Arc::clone(line);
     let reader = std::thread::spawn(move || {
-        report(output, &received);
-        // Nothing more will come: the writer is woken to end the link. Its hold on the queue
-        // is weak, so a link nobody sends on any more still ends.
-        ending.store(true, Ordering::Relaxed);
-        if let Some(waking) = waking.upgrade() {
-            let _ = waking.send(Vec::new());
-        }
+        let mut output = BufReader::new(output);
+        wire::hear_from(&mut output, &heard, |bytes| received.send(bytes).is_ok());
+        // Nothing more will come: this wakes the writer to end the link.
+        heard.end();
     });
-    let mut input = BufWriter::new(input);
-    while let Some(bytes) = queued.blocking_recv() {
-        if over.load(Ordering::Relaxed) || !wire::write_to(&mut input, &bytes) {
-            break;
-        }
-    }
+    wire::write_to(&mut input, line);
+    line.end();
+    // The program ends itself when its input does, with what was said last on its way.
     drop(input);
+    let most = Instant::now() + LAST_WORDS;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < most {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let _ = child.kill();
     let _ = child.wait();
     let _ = reader.join();
     let _ = listener.join();
-}
-
-/// Reports each message the program writes to its output, until it writes no more or nobody
-/// takes them.
-fn report(output: ChildStdout, received: &Sender<Vec<u8>>) {
-    let mut output = BufReader::new(output);
-    while let Some(bytes) = wire::read_from(&mut output) {
-        if received.send(bytes).is_err() {
-            break;
-        }
-    }
 }
 
 /// Keeps the last of what the program writes to its error output.

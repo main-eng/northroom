@@ -228,7 +228,8 @@ impl Screen for Details {
         if rewritten {
             thumbs::forget(&id);
         }
-        if id != self.id || rewritten {
+        // A film that has come from another computer is the same file, and plays from now on.
+        if id != self.id || rewritten || loaded.shows != self.shows {
             self.open_player(&loaded, id != self.id, window, cx);
         }
         // A file that was renamed is the same one, but may be a theme's only by its new name.

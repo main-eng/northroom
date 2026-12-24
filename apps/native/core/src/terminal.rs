@@ -12,6 +12,7 @@ pub mod cells;
 mod engine;
 pub mod exit;
 pub mod ffi;
+pub mod files;
 pub mod frame;
 pub mod harness;
 pub mod input;
@@ -33,6 +34,7 @@ use crate::terminal::input::{
 use crate::terminal::launch::Launch;
 use crate::Relock;
 pub use palette::{Palette, Queried};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -195,6 +197,18 @@ pub struct Keep {
     pub socket: std::path::PathBuf,
 }
 
+/// A conversation the app draws in its terminal's place, and the folder on this computer its log
+/// is kept in, as the bridge keeps it (`northroom_bridge::log::file`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Logged {
+    pub agent: crate::terminal::agent::Agent,
+    pub conversation: String,
+    pub keeps_in: std::path::PathBuf,
+}
+
+/// What is told how a folder's work is checked, or that nothing checks it.
+pub type Checked = Box<dyn FnOnce(Option<crate::sessions::conversation::gap::Checks>) + Send>;
+
 /// A session on another computer, as the terminal showing it here uses it. Its output comes
 /// back through `Terminal::heard_far`.
 pub trait Far: Send + Sync {
@@ -202,6 +216,51 @@ pub trait Far: Send + Sync {
     fn input(&self, bytes: Vec<u8>);
     /// Asks for the session's grid to be `grid`, as the view here is.
     fn fit(&self, grid: GridSize);
+    /// Orders the bridge that runs the session's agent there, however many links that takes.
+    /// False when the session is no conversation, or that computer is not reached now.
+    fn order(&self, _order: &northroom_bridge::order::Order) -> bool {
+        false
+    }
+    /// The conversation the session is, with its log as it is copied here. `None` when it is
+    /// none.
+    fn logged(&self) -> Option<Logged> {
+        None
+    }
+    /// Where the file or folder at `path` on that computer is here, when it is known that there
+    /// is one: that computer is asked, and `notify_changed` tells once it has answered.
+    fn find(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+    /// Where the file at `path` on that computer is here to be read. One that is not copied yet
+    /// is asked for, and `notify_changed` tells once it is here.
+    fn read(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+    /// The person's own folder there.
+    fn home(&self) -> Option<PathBuf> {
+        None
+    }
+    /// The folders its programs work in there, as `Shared::folders`, and the one it started in
+    /// last.
+    fn works_in(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    /// Where the folder it started in is here, or will be.
+    fn started_in(&self) -> Option<PathBuf> {
+        None
+    }
+    /// What is in `folder`, which is here, is to be as it is there from now on.
+    fn look_in(&self, _folder: &Path) {}
+    /// How many times anything kept here of that computer's files changed.
+    fn changes(&self) -> u64 {
+        0
+    }
+    /// Tells `then` how the work in the folder the session started in is checked there, once
+    /// that computer says. Nothing is told when the link goes before.
+    fn checks(&self, _then: Checked) {}
+    /// Has the program there read `files`, which are here, as files dropped on its terminal
+    /// (`input::reference_text`): each is sent there first unless it is there.
+    fn refer(&self, _files: &[PathBuf]) {}
     /// Stops following the session. It keeps running where it is.
     fn leave(&self);
 }
@@ -614,6 +673,14 @@ impl Terminal {
         self.shared.changed();
     }
 
+    /// The person saw where its agent stopped, on another device.
+    pub fn seen(&self) {
+        let changed = self.shared.state.relock().session.seen();
+        if changed {
+            self.shared.changed();
+        }
+    }
+
     /// Switches to `palette` from the next frame, when the app theme changes.
     pub fn set_palette(&self, palette: Palette) {
         self.shared.state.relock().palette = palette;
@@ -893,7 +960,8 @@ impl Terminal {
         let at = cell_at(x, y, (cell.width, cell.height), grid.columns);
         let line = usize::try_from(at.line).ok()?;
         if let Some((uri, span)) = engine.hyperlink_at(line, at.column) {
-            let target = links::of_hyperlink(&uri, std::path::Path::exists)?;
+            let files = self.files();
+            let target = links::of_hyperlink(&uri, |path| files.find(path))?;
             return Some(links::Link { target, span });
         }
         let word = engine.word_at(line, at.column)?;
@@ -919,7 +987,10 @@ impl Terminal {
             }
         }
         let named = self.named(word);
-        *self.shared.named_last.relock() = Some((word.to_owned(), named.clone()));
+        // Another computer that was asked for it may answer that there is one.
+        if named.is_some() || self.runs_here() {
+            *self.shared.named_last.relock() = Some((word.to_owned(), named.clone()));
+        }
         named
     }
 
@@ -969,22 +1040,51 @@ impl Terminal {
         self.shared.changed();
     }
 
-    /// The folder the session was started in, when it runs on this computer.
-    pub fn started_in(&self) -> Option<std::path::PathBuf> {
+    /// The folder the session was started in: for one on another computer, where it is here.
+    pub fn started_in(&self) -> Option<PathBuf> {
         match &self.shared.runs {
             Runs::Here(launch, _) => Some(launch.cwd.clone()),
-            Runs::There(_) => None,
+            Runs::There(far) => far.started_in(),
+        }
+    }
+
+    /// Whose files its text names.
+    pub fn files(&self) -> files::Files {
+        match &self.shared.runs {
+            Runs::Here(..) => files::Files::default(),
+            Runs::There(far) => files::Files::of(Arc::clone(far)),
+        }
+    }
+
+    /// The folders the session's programs work in now, the foreground one's first, and the one
+    /// it started in: paths on its own computer.
+    pub fn works_in(&self) -> Vec<PathBuf> {
+        match &self.shared.runs {
+            Runs::Here(launch, _) => {
+                let mut folders = self.shared.folders.relock().clone();
+                folders.push(launch.cwd.clone());
+                folders
+            }
+            Runs::There(far) => far.works_in(),
+        }
+    }
+
+    /// Pastes `paths` as a terminal takes files dropped on it (`input::reference_text`), so its
+    /// program reads them as references.
+    pub fn refer(&self, paths: &[PathBuf]) {
+        match &self.shared.runs {
+            Runs::Here(..) => self.paste(&input::reference_text(paths)),
+            Runs::There(far) => far.refer(paths),
         }
     }
 
     /// The file or folder `word` names, if it names one that exists (`link_at`).
     pub fn named(&self, word: &str) -> Option<std::path::PathBuf> {
-        let mut folders = self.shared.folders.relock().clone();
-        if let Runs::Here(launch, _) = &self.shared.runs {
-            folders.push(launch.cwd.clone());
-        }
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        paths::named(word, &folders, home.as_deref())
+        let files = self.files();
+        let home = files.home();
+        paths::named(word, &self.works_in(), home.as_deref(), |path| {
+            files.find(path)
+        })
     }
 
     /// A mouse event at `x`, `y` in view pixels from the top-left. `button`: 0 left, 1 middle,
@@ -1151,9 +1251,40 @@ impl Terminal {
     }
 
     /// Orders the bridge that runs this session's agent, by the line it reads from the
-    /// session's terminal (`northroom_bridge::order`).
-    pub fn order(&self, order: &northroom_bridge::order::Order) {
-        self.input(order.line().as_bytes());
+    /// session's terminal (`northroom_bridge::order`). False when the session is on another
+    /// computer that can't be told now.
+    pub fn order(&self, order: &northroom_bridge::order::Order) -> bool {
+        match &self.shared.runs {
+            Runs::Here(..) => {
+                self.input(order.line().as_bytes());
+                true
+            }
+            Runs::There(far) => {
+                self.shared.state.relock().session.seen();
+                far.order(order)
+            }
+        }
+    }
+
+    /// The conversation the app draws in this terminal's place, when the app's bridge runs its
+    /// agent, on this computer or on another.
+    pub fn drawn(&self) -> Option<Logged> {
+        match &self.shared.runs {
+            Runs::Here(..) => {
+                let state = self.shared.state.relock();
+                let held = state
+                    .session
+                    .bridged()
+                    .then(|| state.session.conversation());
+                let (agent, conversation) = held.flatten()?;
+                Some(Logged {
+                    agent,
+                    conversation: conversation.to_owned(),
+                    keeps_in: crate::paths::get().bridge(),
+                })
+            }
+            Runs::There(far) => far.logged(),
+        }
     }
 
     /// The agent running here and the conversation it is in (`Session::conversation`).

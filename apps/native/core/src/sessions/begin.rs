@@ -183,6 +183,23 @@ pub struct First {
 #[derive(Debug, Default)]
 struct Waiting(BTreeMap<String, First>);
 
+/// What was said to start a session on another computer, by what the asking goes by, until that
+/// computer says which session it is.
+static ASKED: Mutex<BTreeMap<String, First>> = Mutex::new(BTreeMap::new());
+
+/// The computer with `key` started `session` for what was asked by `token`: what was said to
+/// start it is the first thing said in it.
+pub(crate) fn started(token: &str, key: &str, session: &str) {
+    let Some(first) = ASKED.relock().remove(token) else {
+        return;
+    };
+    let far = crate::terminal::launch::Elsewhere {
+        computer: key.to_owned(),
+        session: session.to_owned(),
+    };
+    WAITING.relock().0.insert(far.id(), first);
+}
+
 impl Waiting {
     /// Keeps `first` for session `id`, and lets go of those kept for a session that is not
     /// among `open` any more: it ended before its conversation showed.
@@ -254,11 +271,16 @@ fn offered_now() -> Vec<Choice> {
         return Vec::new();
     };
     let approved = start::Approved::read(&crate::paths::get().support);
-    offered(
-        crate::menus::ffi::start_choices(),
-        |choice| approved.lets_run(choice),
-        |command| super::bridge::through(command, &folder) != command,
-    )
+    let runs = |choice: &Choice| approved.lets_run(choice);
+    let choices = crate::menus::ffi::start_choices();
+    match super::starts::shown() {
+        Some(there) => offered(choices, runs, |command| {
+            there.converses.iter().any(|converses| converses == command)
+        }),
+        None => offered(choices, runs, |command| {
+            super::bridge::through(command, &folder) != command
+        }),
+    }
 }
 
 /// The box a tab that shows nothing has, starting the row `picked` in its menu while that is
@@ -294,7 +316,10 @@ pub fn begins(picked: Option<&str>) -> Option<Begins> {
 }
 
 fn takes(choice: &Choice, agent: Agent) -> Live {
-    let mut takes = history::starts_with(&crate::paths::get().bridge(), agent);
+    let mut takes = match super::starts::shown() {
+        Some(there) => history::offers(&there.next_of(agent)),
+        None => history::starts_with(&crate::paths::get().bridge(), agent),
+    };
     if choice.source != Source::Known {
         takes.settings.clear();
     }
@@ -307,6 +332,9 @@ pub fn set(begins: &Begins, option: &str, value: &str) {
     let Some(agent) = begins.agent.bridged() else {
         return;
     };
+    if let Some(there) = crate::places::shown() {
+        return crate::remote::app::starts_with(&there, agent, option, value);
+    }
     let kept = northroom_bridge::next::pick(&crate::paths::get().bridge(), agent, option, value);
     if let Err(error) = kept {
         eprintln!("what a new session starts with was not kept: {error}");
@@ -377,6 +405,20 @@ pub fn begin(command: &str, words: &str, files: &[PathBuf]) -> bool {
         words: words.to_owned(),
         files: files.to_vec(),
     };
+    let there = crate::ffi::with_columns(|columns| {
+        let folder = columns.worked_in();
+        columns.starts_there(&folder)
+    });
+    if let Some((key, folder)) = there.flatten() {
+        // Held while it is asked: the answer waits for what was said.
+        let mut asked = ASKED.relock();
+        let token = crate::remote::app::start(&key, &folder, Some(command));
+        if let Some(token) = &token {
+            crate::terminal::resume::chose(command);
+            asked.insert(token.clone(), first);
+        }
+        return token.is_some();
+    }
     let started = crate::ffi::with_columns(|columns| {
         let id = columns.start_terminal(language())?;
         let open = columns.sessions().iter().map(|open| open.id.clone());

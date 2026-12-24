@@ -1,14 +1,18 @@
 use super::*;
+use crate::remote::alike::tests::Worn;
 use crate::remote::pages::{Drawn, Pages};
 use crate::remote::protocol::{Item, Listing, Piece, Stamp, Wrote};
 use crate::remote::screen::Run;
 use crate::remote::service::Ends;
 use crate::remote::tables::{Head, Row};
 use crate::terminal::activity::Activity;
-use northroom_link::{Address, Client};
+use northroom_link::{Address, Client, Lane};
 use std::net::SocketAddr;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+/// A file said with an order: its name and what it holds.
+type Brought = (String, Vec<u8>);
 
 /// One terminal whose screen shows whatever was last typed into it.
 #[derive(Clone, Default)]
@@ -25,9 +29,37 @@ pub(crate) struct OneTerminal {
     /// The HTML file its "index.html" (`h1`) runs as a live page, when it has one.
     pub(crate) live_page: Arc<Mutex<Option<PathBuf>>>,
     following: Arc<Mutex<Vec<Sink>>>,
+    /// The folder its session's log is in, as the bridge keeps it, when the session is the
+    /// conversation `c1`; what the bridge was ordered; and the files said with that.
+    pub(crate) logged: Arc<Mutex<Option<PathBuf>>>,
+    pub(crate) ordered: Arc<Mutex<Vec<northroom_bridge::order::Order>>>,
+    pub(crate) brought: Arc<Mutex<Vec<Brought>>>,
+    logs: Arc<Follows>,
+    /// The folder it shows to other computers as its drive, when it has one.
+    pub(crate) drive: Arc<Mutex<Option<PathBuf>>>,
+    /// No listing of the drive leaves while a test holds this.
+    pub(crate) lists_slowly: Arc<Mutex<()>>,
+    views: Arc<Views>,
+    /// How its drive looks.
+    pub(crate) look: Arc<Mutex<DriveLook>>,
+    /// How its Northroom looks.
+    pub(crate) worn: Worn,
+    /// What a new session of its can start with, and the files that were opened there.
+    pub(crate) offers: Arc<Mutex<Starts>>,
+    pub(crate) opened: Arc<Mutex<Vec<PathBuf>>>,
+    /// The session it starts when it is asked for one; none when `None`.
+    pub(crate) starts: Arc<Mutex<Option<String>>>,
 }
 
 impl OneTerminal {
+    /// One whose Northroom looks as `worn` does.
+    pub(crate) fn wearing(worn: Worn) -> Self {
+        Self {
+            worn,
+            ..Self::default()
+        }
+    }
+
     /// What its page holds.
     pub(crate) fn page(&self) -> Vec<u8> {
         let held = self.page.relock().0.clone();
@@ -83,6 +115,93 @@ impl Desk for OneTerminal {
         }
     }
 
+    fn describe(&self, row: &mut crate::remote::protocol::Session) {
+        row.bridge = self.logged.relock().is_some().then(|| "c1".to_owned());
+        let drive = self.drive.relock().clone();
+        row.works_in = drive
+            .iter()
+            .map(|drive| drive.join("src").to_str().unwrap().to_owned())
+            .collect();
+    }
+
+    fn find(&self, path: &str) -> Option<(bool, Stamp)> {
+        found_at(path)
+    }
+
+    fn home(&self) -> Option<String> {
+        let drive = self.drive.relock();
+        Some(drive.as_ref()?.to_str()?.to_owned())
+    }
+
+    fn checks(&self, _session: &str) -> Option<crate::sessions::conversation::gap::Checks> {
+        let drive = self.drive.relock().clone()?;
+        crate::sessions::conversation::gap::find(&drive.join("src"), &drive)
+    }
+
+    fn wearer(&self) -> Option<&dyn Wearer> {
+        Some(&self.worn)
+    }
+
+    fn drive_look(&self) -> Option<DriveLook> {
+        Some(self.look.relock().clone())
+    }
+
+    fn walk(&self, dot_names: DotNames) -> Option<(PathBuf, Walk)> {
+        let drive = self.drive.relock().clone()?;
+        let walk = Walk::start(drive.clone(), dot_names, || ());
+        Some((drive, walk))
+    }
+
+    fn starts(&self) -> Option<Arc<Starts>> {
+        Some(Arc::new(self.offers.relock().clone()))
+    }
+
+    fn start_with(&self, agent: &str, option: &str, value: &str) {
+        self.offers.relock().pick(agent, option, value);
+    }
+
+    fn opened_since(&self, count: usize) -> (Vec<PathBuf>, usize) {
+        let opened = self.opened.relock();
+        let since = opened.get(count..).unwrap_or_default();
+        (since.to_vec(), opened.len())
+    }
+
+    fn set_drive_look(&self, look: DriveLook) -> bool {
+        *self.look.relock() = look;
+        true
+    }
+
+    fn order(&self, _session: &str, conversation: &str, line: &str) -> bool {
+        let order = northroom_bridge::order::Order::read(line).filter(|_| conversation == "c1");
+        let read = order.is_some();
+        self.ordered.relock().extend(order);
+        read
+    }
+
+    fn bring(&self, name: &str, bytes: &[u8]) -> Option<String> {
+        self.brought
+            .relock()
+            .push((name.to_owned(), bytes.to_vec()));
+        Some(format!("/there/{name}"))
+    }
+
+    fn log(&self, of: (&str, &str), from: u64, follower: u64, sink: LogSink) -> bool {
+        let Some(keeps_in) = self.logged.relock().clone().filter(|_| of.1 == "c1") else {
+            return false;
+        };
+        let path = northroom_bridge::log::file(&keeps_in, of.1);
+        self.logs.follow(path, of.0, follower, from, sink);
+        true
+    }
+
+    fn log_taken(&self, session: &str, follower: u64, upto: u64) {
+        self.logs.taken(session, follower, upto);
+    }
+
+    fn leave_log(&self, session: &str, follower: u64) {
+        self.logs.leave(session, follower);
+    }
+
     fn paste(&self, _session: &str, text: &str) {
         self.typed.relock().push(text.to_owned());
     }
@@ -97,8 +216,19 @@ impl Desk for OneTerminal {
         self.ended.relock().push(session.to_owned());
     }
 
-    /// Only the page is written, whole in its one piece, while it is as the device says.
-    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
+    /// A file of its drive is written, and the page, whole in its one piece, while it is as the
+    /// device says.
+    fn write(
+        &self,
+        link: u64,
+        file: &str,
+        from: u64,
+        bytes: &[u8],
+        ends: Option<Ends>,
+    ) -> Option<Wrote> {
+        if let Some(path) = path_from_root(file) {
+            return write_piece(&path, link, from, bytes, ends).ok();
+        }
         let (true, Some(ends)) = (file == "n1" && from == 0, ends) else {
             return None;
         };
@@ -129,15 +259,41 @@ impl Desk for OneTerminal {
             .push(String::from_utf8_lossy(bytes).into_owned());
     }
 
-    fn start(&self, folder: Option<&str>) -> Option<String> {
+    fn start(&self, folder: Option<&str>, command: Option<&str>) -> Option<String> {
         self.started_in
             .relock()
-            .push(folder.unwrap_or_default().to_owned());
-        None
+            .push([folder, command].map(Option::unwrap_or_default).join(" "));
+        self.starts.relock().clone()
     }
 
     fn keys(&self, _session: &str, text: &str) {
         self.typed.relock().push(text.to_owned());
+    }
+
+    fn show_folders(&self, link: u64, folders: Vec<String>, sink: ViewSink) -> bool {
+        let Some(root) = self.drive.relock().clone() else {
+            return false;
+        };
+        let place = |folder: String| match folder.is_empty() {
+            true => (folder, root.clone()),
+            false => (folder.clone(), PathBuf::from(folder)),
+        };
+        let slow = Arc::clone(&self.lists_slowly);
+        let sink: ViewSink = Box::new(move |found| {
+            drop(slow.relock());
+            sink(found);
+        });
+        self.views
+            .show(link, folders.into_iter().map(place).collect(), sink);
+        true
+    }
+
+    fn arranged(&self, link: u64) {
+        self.views.arranged(link);
+    }
+
+    fn leave_folders(&self, link: u64) {
+        self.views.leave(link);
     }
 
     /// Its drive is "Work": the folder "site" with one file in it, and a page.
@@ -168,6 +324,9 @@ impl Desk for OneTerminal {
 
     /// The page is its words; a piece is at most 4 bytes, so it takes several to read.
     fn read(&self, file: &str, picture: Option<usize>, from: u64, length: usize) -> Option<Piece> {
+        if let Some(path) = path_from_root(file) {
+            return read_piece(&path, from, length).ok();
+        }
         let whole = self.page();
         if file != "n1" || picture.is_some() {
             return None;
@@ -175,6 +334,7 @@ impl Desk for OneTerminal {
         let rest = whole.get(from as usize..)?;
         Some(Piece {
             size: whole.len() as u64,
+            changed: None,
             bytes: rest[..rest.len().min(length).min(4)].to_vec(),
         })
     }
@@ -224,7 +384,7 @@ fn told(client: &Client) -> serde_json::Value {
 }
 
 fn ask(client: &Client, message: &str) {
-    client.send(message.as_bytes().to_vec());
+    client.send(Lane::Live, message.as_bytes().to_vec());
 }
 
 #[test]
@@ -400,29 +560,92 @@ fn a_written_file_takes_all_its_pieces_at_once_and_only_while_it_is_as_it_was() 
     let path = folder.path().join("Notes.md");
     std::fs::write(&path, "before").unwrap();
     let was = Stamp::of(&path).unwrap();
-    let more = write_piece(&path, 0, b"Hello ", None).unwrap();
+    let more = write_piece(&path, 1, 0, b"Hello ", None).unwrap();
     assert_eq!(more, Wrote::More);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "before");
     // A piece that does not follow the last is refused, and nothing waits any more.
-    assert!(write_piece(&path, 9, b"there", None).is_err());
+    assert!(write_piece(&path, 1, 9, b"there", None).is_err());
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
 
-    write_piece(&path, 0, b"Hello ", None).unwrap();
-    let ends = Some(Ends { was: Some(was) });
-    let Wrote::Done(stamp) = write_piece(&path, 6, b"there", ends).unwrap() else {
+    write_piece(&path, 1, 0, b"Hello ", None).unwrap();
+    let ends = Some(Ends {
+        was: Some(was),
+        new: false,
+    });
+    let Wrote::Done(stamp) = write_piece(&path, 1, 6, b"there", ends).unwrap() else {
         panic!("the file took its pieces");
     };
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello there");
     assert_eq!(stamp.size, 11);
     // Told what the file was before that write, the next leaves it as it is.
-    let kept = write_piece(&path, 0, b"mine", ends).unwrap();
+    let kept = write_piece(&path, 1, 0, b"mine", ends).unwrap();
     assert_eq!(kept, Wrote::Kept(Stamp::of(&path).unwrap()));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "Hello there");
     assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     // A file that is gone is not made.
     let gone = folder.path().join("gone.md");
-    assert!(write_piece(&gone, 0, b"x", Some(Ends { was: None })).is_err());
+    assert!(write_piece(&gone, 1, 0, b"x", Some(Ends::default())).is_err());
     assert!(!gone.exists());
+}
+
+#[test]
+fn a_file_two_devices_write_at_once_is_one_of_theirs_whole_and_one_written_twice_is_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Notes.md");
+    std::fs::write(&path, "before").unwrap();
+    let ends = |path: &Path| {
+        Some(Ends {
+            was: Stamp::of(path),
+            new: false,
+        })
+    };
+    let was = ends(&path);
+    write_piece(&path, 1, 0, b"one, ", None).unwrap();
+    write_piece(&path, 2, 0, b"TWO, ", None).unwrap();
+    let wrote = write_piece(&path, 1, 5, b"whole", was).unwrap();
+    assert!(matches!(wrote, Wrote::Done(_)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "one, whole");
+    let late = write_piece(&path, 2, 5, b"WHOLE", was).unwrap();
+    assert_eq!(late, Wrote::Kept(Stamp::of(&path).unwrap()));
+    // The first did not hear that it was written, and says it all again on its next link.
+    write_piece(&path, 3, 0, b"one, ", None).unwrap();
+    let again = write_piece(&path, 3, 5, b"whole", was).unwrap();
+    assert_eq!(again, Wrote::Done(Stamp::of(&path).unwrap()));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+/// A program there writes to the file as soon as it is replaced. The device is told the stamp of
+/// what it wrote itself, so that change is one it does not have.
+#[test]
+fn what_is_written_right_after_a_save_does_not_pass_for_the_save() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Notes.md");
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                if std::fs::metadata(&path).is_ok_and(|details| details.len() == 5) {
+                    std::fs::write(&path, "by the agent there").unwrap();
+                }
+            }
+        });
+        let ends = Some(Ends {
+            was: None,
+            new: false,
+        });
+        let sizes: Vec<_> = (0..300)
+            .map(|_| {
+                std::fs::write(&path, "before").unwrap();
+                match write_piece(&path, 1, 0, b"saved", ends).unwrap() {
+                    Wrote::Done(stamp) => stamp.size,
+                    other => panic!("it was not written: {other:?}"),
+                }
+            })
+            .collect();
+        over.store(true, Ordering::Relaxed);
+        assert!(sizes.iter().all(|size| *size == 5), "{sizes:?}");
+    });
 }
 
 #[test]

@@ -182,14 +182,16 @@ pub(super) struct Dock {
     pages: Vec<Widget>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-pub(super) struct KeptDock {
+/// How Home is laid out, as it is kept, and as another computer that shows the drive is told
+/// (`look`).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KeptDock {
     #[serde(default)]
-    hidden: bool,
+    pub hidden: bool,
     #[serde(default, deserialize_with = "read_space")]
-    space: Option<u16>,
+    pub space: Option<u16>,
     #[serde(deserialize_with = "read_entries")]
-    pages: Vec<Widget>,
+    pub pages: Vec<Widget>,
 }
 
 impl Dock {
@@ -304,6 +306,25 @@ impl Columns {
     fn widgets_changed(&mut self) {
         self.revision += 1;
         self.keep_choices();
+        self.look_changed();
+    }
+
+    /// Lays Home out as `kept` says, as one change, which can be taken back.
+    pub(super) fn lay_widgets(&mut self, kept: KeptDock) {
+        let before = self.arranged();
+        self.put_widgets(kept);
+        self.widgets_rearranged(before);
+    }
+
+    /// Puts the widgets where `kept` says. The page in sight stays, as far as there is one.
+    pub(super) fn put_widgets(&mut self, kept: KeptDock) {
+        let (page, editing) = (self.widget_page().0, self.widgets_edited());
+        self.dock = None;
+        self.restore_widgets(Some(kept));
+        if let Some(dock) = self.dock_mut() {
+            (dock.page, dock.editing) = (page, editing);
+            dock.close_up();
+        }
     }
 
     fn arranged(&self) -> Arranged {

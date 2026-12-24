@@ -148,7 +148,8 @@ impl<T: Clone> PerFile<T> {
     /// (`picture_size_once`), and opening a pipe waits for a writer that may never come.
     fn get(&self, path: &std::path::Path, read: impl FnOnce() -> T) -> Option<T> {
         let stat = std::fs::metadata(path).ok()?;
-        if !stat.is_file() {
+        // What stands in for another computer's file has that one's stamp and holds nothing yet.
+        if !stat.is_file() || crate::remote::reach::stands_in(&stat) {
             return None;
         }
         let stamp = (stat.len(), stat.modified().ok()?);

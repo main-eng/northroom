@@ -917,6 +917,14 @@ fn leading_zeros(name: &str) -> usize {
 /// outright. Returns the item's new location in the trash when known.
 pub type Trash = Box<dyn Fn(&Path) -> io::Result<Option<PathBuf>> + Send + Sync>;
 
+/// Hears that a file or folder of the drive was moved from the first path to the second, or put
+/// back at it out of the trash.
+pub type Moved = Box<dyn Fn(&Path, &Path) + Send + Sync>;
+
+/// Copies the first path of the drive to the second, where nothing is yet, for a drive whose files
+/// are another computer's.
+pub type Copies = Box<dyn Fn(&Path, &Path) -> io::Result<()> + Send + Sync>;
+
 /// A test trash: files move into `folder` under their name, numbered if taken, and never reach
 /// the system trash.
 pub fn trash_into(folder: PathBuf) -> Trash {
@@ -1049,6 +1057,8 @@ pub struct Workspace {
     ids_by_path: HashMap<PathBuf, String>,
     hidden_shown: bool,
     trash: Option<Trash>,
+    moved: Option<Moved>,
+    copies: Option<Copies>,
     /// The person's home folder, which cannot move, nor can its ancestors.
     home: PathBuf,
     /// The platform file index, queried for one file at a time (`indexed`).
@@ -1085,6 +1095,8 @@ impl Workspace {
             ids_by_path: HashMap::new(),
             hidden_shown: false,
             trash: None,
+            moved: None,
+            copies: None,
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
@@ -1147,6 +1159,16 @@ impl Workspace {
             .set(file, &self.root, &relative, lists_as_folder(&path), change)
     }
 
+    /// The choices are `icons` from now on, in place of the ones there were.
+    pub(crate) fn take_icons(&mut self, icons: crate::settings::icons::Icons) {
+        let Some(file) = self.icon_settings.as_ref().filter(|_| icons != self.icons) else {
+            return;
+        };
+        if let Err(error) = self.icons.replace(file, &self.root, icons) {
+            eprintln!("the icon choices were not kept: {error}");
+        }
+    }
+
     fn move_icons(&mut self, from: &Path, to: &Path) {
         let Some(file) = &self.icon_settings else {
             return;
@@ -1176,6 +1198,25 @@ impl Workspace {
 
     pub fn root_label(&self) -> &str {
         &self.root_label
+    }
+
+    /// Calls the drive's own folder `label`, for a drive kept in a folder of another name.
+    pub fn set_root_label(&mut self, label: String) {
+        self.root_label = label;
+    }
+
+    pub fn set_moved(&mut self, moved: Moved) {
+        self.moved = Some(moved);
+    }
+
+    pub fn set_copies(&mut self, copies: Copies) {
+        self.copies = Some(copies);
+    }
+
+    fn tell_moved(&self, from: &Path, to: &Path) {
+        if let Some(moved) = &self.moved {
+            moved(from, to);
+        }
     }
 
     pub fn set_hidden_shown(&mut self, shown: bool) {
@@ -1269,6 +1310,7 @@ impl Workspace {
             )
             .map_err(|cause| io_error("move", companion, &cause))?;
         }
+        self.tell_moved(&source, destination);
         let moved: Vec<String> = self
             .records
             .values()
@@ -1394,8 +1436,11 @@ impl Workspace {
         let mut ids = Vec::with_capacity(planned.len());
         let mut copied = Ok(());
         for (source, name, kind) in planned {
-            let made = Self::place_copy(&directory, source, &name, kind).and_then(|destination| {
-                if kind == CopyKind::File {
+            let there = self.place_copy_there(&directory, source, &name);
+            let is_here = there.is_none();
+            let placed = there.unwrap_or_else(|| Self::place_copy(&directory, source, &name, kind));
+            let made = placed.and_then(|destination| {
+                if kind == CopyKind::File && is_here {
                     self.copy_companions(source, &destination)?;
                 }
                 self.remember(&destination)
@@ -1458,6 +1503,37 @@ impl Workspace {
             }
         }
         Ok((source, name, kind))
+    }
+
+    /// As `place_copy`, where the drive's files are another computer's, for one of them: that
+    /// computer copies it (`Copies`). `None` for any other.
+    fn place_copy_there(
+        &self,
+        directory: &Path,
+        source: &Path,
+        name: &str,
+    ) -> Option<DriveResult<PathBuf>> {
+        let inside = |_: &&Copies| source.starts_with(&self.root);
+        let copies = self.copies.as_ref().filter(inside)?;
+        let placed = Self::place_numbered(directory, name, |candidate| copies(source, candidate));
+        Some(placed.map(|(destination, ())| destination))
+    }
+
+    /// Copies what is at `source`, a folder with all in it, to `destination` in the drive, which
+    /// gets a number when it is taken.
+    pub fn copy_path(&mut self, source: &Path, destination: &Path) -> DriveResult<()> {
+        let parent = destination.parent().unwrap_or(destination);
+        let location = self.location_at(parent)?;
+        let directory = self.require_writable_directory(&location)?;
+        let inside = fs::canonicalize(&directory)
+            .map_err(|cause| io_error("resolve", &directory, &cause))?;
+        let (source, _, kind) = Self::plan_copy(source, &inside)?;
+        let name = destination.file_name().unwrap_or_default();
+        let placed = Self::place_copy(&directory, source, &name.to_string_lossy(), kind)?;
+        if kind == CopyKind::File {
+            self.copy_companions(source, &placed)?;
+        }
+        Ok(())
     }
 
     /// Copies `source`, a `kind`, into `directory` as `name`, numbered when taken. Returns the
@@ -1765,6 +1841,7 @@ impl Workspace {
             self.clear_stale_companions(to)?;
         }
         fs::rename(landed, to).map_err(|cause| io_error("put back", landed, &cause))?;
+        self.tell_moved(landed, to);
         for (suffix, companion) in &kept.companions {
             fs::rename(companion, crate::sheets::database::beside(to, suffix))
                 .map_err(|cause| io_error("put back", companion, &cause))?;
@@ -3277,6 +3354,57 @@ mod tests {
             .expect("again");
         assert!(root.path().join("Album 2/Inner/b.txt").exists());
         assert!(root.path().join("Cut 2.timeline").is_dir());
+    }
+
+    #[test]
+    fn a_copy_in_another_computer_s_drive_is_left_to_that_computer() {
+        let (root, _metadata, mut workspace) = drive();
+        let asked: std::sync::Arc<std::sync::Mutex<Vec<(PathBuf, PathBuf)>>> = Default::default();
+        let asks = std::sync::Arc::clone(&asked);
+        workspace.set_copies(Box::new(move |from, to| {
+            // Something that stands for it is here until that computer has copied it.
+            fs::File::create_new(to)?;
+            asks.lock()
+                .expect("asked")
+                .push((from.to_owned(), to.to_owned()));
+            Ok(())
+        }));
+        let base = fs::canonicalize(root.path()).expect("base");
+        let notes = base.join("notes.txt");
+        workspace
+            .copy_in(&Location::ROOT, std::slice::from_ref(&notes))
+            .expect("copied there");
+        let to = base.join("notes 2.txt");
+        assert_eq!(*asked.lock().expect("asked"), [(notes.clone(), to.clone())]);
+        assert_eq!(fs::read(&to).expect("a stand-in"), b"", "nothing is copied");
+
+        // One from this computer is copied into the folder here, and sent from there.
+        let to = base.join("notes 3.txt");
+        let outside = tempfile::tempdir().expect("outside");
+        fs::write(outside.path().join("notes.txt"), b"mine").expect("file");
+        workspace
+            .copy_in(&Location::ROOT, &[outside.path().join("notes.txt")])
+            .expect("copied");
+        assert_eq!(fs::read(&to).expect("copy"), b"mine");
+        assert_eq!(asked.lock().expect("asked").len(), 1);
+    }
+
+    #[test]
+    fn a_copy_asked_for_by_name_takes_the_next_free_one_and_a_whole_folder() {
+        let (root, _metadata, mut workspace) = drive();
+        let base = fs::canonicalize(root.path()).expect("base");
+        fs::write(base.join("Northroom/Inner/a.txt"), b"a").expect("file");
+        let (from, to) = (base.join("Northroom"), base.join("Northroom 2"));
+        workspace.copy_path(&from, &to).expect("copied");
+        workspace.copy_path(&from, &to).expect("again");
+        for name in ["Northroom 2", "Northroom 2 2"] {
+            let copy = base.join(name).join("Inner/a.txt");
+            assert_eq!(fs::read(copy).expect(name), b"a");
+        }
+        assert!(workspace.copy_path(&from, &from.join("Inner/in")).is_err());
+        assert!(workspace
+            .copy_path(&from, Path::new("/tmp/elsewhere"))
+            .is_err());
     }
 
     #[test]

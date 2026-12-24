@@ -76,6 +76,27 @@ pub struct Elsewhere {
     pub session: String,
 }
 
+/// What the id here of a session on another computer starts with, before that computer's key, a
+/// dash and the session's name there.
+const FAR: &str = "far-";
+
+impl Elsewhere {
+    /// The id the session has among this computer's.
+    pub fn id(&self) -> String {
+        format!("{FAR}{}-{}", self.computer, self.session)
+    }
+
+    /// The session on another computer that goes by `id` here; `None` for one of this computer's.
+    pub fn of(id: &str) -> Option<Self> {
+        // A key is hex, so the first dash ends it.
+        let (computer, session) = id.strip_prefix(FAR)?.split_once('-')?;
+        Some(Self {
+            computer: computer.to_owned(),
+            session: session.to_owned(),
+        })
+    }
+}
+
 /// What a session runs: an absolute program, its argv, its environment and its folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {

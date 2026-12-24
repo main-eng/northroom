@@ -79,11 +79,10 @@ pub(super) fn kept_address(opened: &Opened) -> Option<String> {
 impl Columns {
     /// A web tab not opened before, showing `address` (empty: none typed yet).
     pub(super) fn web_tab(&mut self, address: String) -> Opened {
-        self.webs_opened += 1;
         let language = crate::ffi::interface_language();
         let untitled = crate::strings::text(language, crate::strings::key::WEB_UNTITLED);
         Opened {
-            id: web_id(self.webs_opened),
+            id: web_id(super::next_opened()),
             kind: EntryKind::Web,
             title: crate::web::title("", &address, untitled),
             together: Vec::new(),

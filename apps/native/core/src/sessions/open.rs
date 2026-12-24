@@ -30,7 +30,7 @@ pub struct Session {
     pub far: Option<Elsewhere>,
     /// What it is called until it reports a task, an agent runs in it or, for a plain shell,
     /// its program or folder names it (`sessions::name_of`): the terminal word for a session of
-    /// this computer, and for one of another computer its name there with that computer's.
+    /// this computer, and for one of another computer its name there.
     pub title: String,
 }
 
@@ -44,12 +44,19 @@ pub struct Open {
 
 impl Open {
     /// The sessions kept in `metadata`, the drive's app data; none when nothing was kept or
-    /// what was kept does not parse.
+    /// what was kept does not parse. One of another computer that an earlier version listed among
+    /// this one's is left out: that computer lists it.
     pub fn read(metadata: &Path) -> Self {
-        std::fs::read_to_string(metadata.join(FILE))
+        let mut open: Self = std::fs::read_to_string(metadata.join(FILE))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let of_there = |session: &Session| match &session.far {
+            Some(far) => far.id() == session.id,
+            None => true,
+        };
+        open.sessions.retain(of_there);
+        open
     }
 
     /// Deletes from `metadata` the file of ended conversations an earlier version kept there
@@ -74,36 +81,35 @@ impl Open {
 
     /// Opens a session in `folder`, called `title`.
     pub fn start(&mut self, folder: PathBuf, title: &str) -> &Session {
-        self.push(folder, None, title)
-    }
-
-    /// Opens a session that shows `far`, a session of another computer, called `title` here.
-    /// `folder` is the drive's own, as it runs no shell on this computer.
-    pub fn start_far(&mut self, folder: PathBuf, far: Elsewhere, title: &str) -> &Session {
-        self.push(folder, Some(far), title)
-    }
-
-    fn push(&mut self, folder: PathBuf, far: Option<Elsewhere>, title: &str) -> &Session {
         let id = format!("{ID_PREFIX}{}", self.next);
         self.next += 1;
         self.sessions.push(Session {
             id,
             folder,
-            far,
+            far: None,
             title: title.to_owned(),
         });
         self.sessions.last().expect("the session just pushed")
     }
 
-    pub fn get(&self, id: &str) -> Option<&Session> {
-        self.sessions.iter().find(|session| session.id == id)
+    /// Lists `far`, a session of another computer, called `title`, unless it is. `folder` is the
+    /// drive's own, as it runs no shell on this computer. Whether it was not listed yet.
+    pub fn list_far(&mut self, folder: PathBuf, far: &Elsewhere, title: &str) -> bool {
+        let id = far.id();
+        if self.get(&id).is_some() {
+            return false;
+        }
+        self.sessions.push(Session {
+            id,
+            folder,
+            far: Some(far.clone()),
+            title: title.to_owned(),
+        });
+        true
     }
 
-    /// The session that shows `far`.
-    pub fn showing(&self, far: &Elsewhere) -> Option<&Session> {
-        self.sessions
-            .iter()
-            .find(|session| session.far.as_ref() == Some(far))
+    pub fn get(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|session| session.id == id)
     }
 
     /// Ends the session `id`. Returns whether it was open.
@@ -167,24 +173,25 @@ mod tests {
     }
 
     #[test]
-    fn a_session_of_another_computer_is_found_by_what_it_shows() {
+    fn a_session_of_another_computer_is_listed_once_and_its_id_says_whose_it_is() {
+        let metadata = tempfile::tempdir().expect("metadata");
         let far = Elsewhere {
             computer: "ab12".to_owned(),
-            session: "one".to_owned(),
+            session: "session-3".to_owned(),
         };
         let mut open = Open::default();
-        let id = open
-            .start_far(PathBuf::from("/drive"), far.clone(), "Shell on Studio")
-            .id
-            .clone();
-        assert_eq!(
-            open.showing(&far).map(|session| session.id.as_str()),
-            Some(&*id)
-        );
-        assert_eq!(
-            open.get(&id).map(|session| session.title.as_str()),
-            Some("Shell on Studio")
-        );
+        assert!(open.list_far(PathBuf::from("/drive"), &far, "Shell"));
+        assert!(!open.list_far(PathBuf::from("/drive"), &far, "Shell"));
+        assert_eq!(open.all().len(), 1);
+        assert_eq!(Elsewhere::of(&open.all()[0].id), Some(far));
+        assert_eq!(Elsewhere::of("session-3"), None);
+        open.keep(metadata.path()).expect("kept");
+        assert_eq!(Open::read(metadata.path()), open);
+
+        // An earlier version listed one among this computer's own, under a number of its own.
+        open.sessions[0].id = "session-0".to_owned();
+        open.keep(metadata.path()).expect("kept");
+        assert!(Open::read(metadata.path()).all().is_empty());
     }
 
     #[test]

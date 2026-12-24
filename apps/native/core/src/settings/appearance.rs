@@ -46,6 +46,7 @@ pub const ACCENTS: [(&str, Key, Option<&str>); 9] = [
 ];
 
 pub mod changes;
+pub mod following;
 pub mod hands;
 mod online;
 mod presets;
@@ -388,6 +389,11 @@ pub struct Settings {
     pub font: String,
     #[serde(rename = "codeFont", skip_serializing_if = "String::is_empty")]
     pub code_font: String,
+    /// When the person last changed any of it, on this computer or another of theirs, in
+    /// milliseconds since 1970 (`following`): 0 when they never did. The app remembers it on its
+    /// own.
+    #[serde(skip)]
+    pub since: u64,
     /// What a later version wrote, kept as it is.
     #[serde(flatten)]
     other: serde_json::Map<String, serde_json::Value>,
@@ -440,6 +446,7 @@ impl Default for Settings {
             text_size: crate::window::text_size::ACTUAL,
             font: String::new(),
             code_font: String::new(),
+            since: 0,
             other: serde_json::Map::new(),
             showing_dark: false,
             path: None,

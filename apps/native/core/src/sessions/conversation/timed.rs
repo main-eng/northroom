@@ -9,6 +9,7 @@ use crate::diagram::Colours;
 use crate::highlight::{Look, Palette};
 use crate::sessions::conversation::layout::{lay_out, Looks};
 use crate::sessions::history::{Part, Reading};
+use crate::terminal::files::Files;
 use crate::text::typeset::measure;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -110,7 +111,7 @@ fn a_real_conversation_is_read_and_laid_out() {
             at,
             unfolded,
             (None, None),
-            (looks(), &BTreeSet::new()),
+            (looks(), &BTreeSet::new(), &Files::default()),
         );
         let (took, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         slowest.push((took, format!("part {at}: {}", sized(part))));
@@ -187,7 +188,7 @@ fn colour_all(reading: &Reading) {
             at,
             unfolded,
             (None, None),
-            (looks(), &BTreeSet::new()),
+            (looks(), &BTreeSet::new(), &Files::default()),
         );
         lay_out(part, &opened, ROOM.0, "en", &mut measure);
     }
@@ -230,7 +231,7 @@ fn every_step_of_a_real_conversation_is_opened() {
             at,
             unfolded,
             (None, None),
-            (looks(), &BTreeSet::new()),
+            (looks(), &BTreeSet::new(), &Files::default()),
         );
         let (laid_in, laid) = timed(|| lay_out(part, &opened, ROOM.0, "en", &mut measure));
         let (drawn_in, lines) = timed(|| set_all(&laid.marks));

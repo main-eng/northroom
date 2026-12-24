@@ -39,6 +39,7 @@ use crate::sessions::history::{Kind, Live, Log, Part, Reading, Setting, Sub, Wan
 use crate::strings;
 use crate::terminal::activity::Activity;
 use crate::terminal::agent::Agent;
+use crate::terminal::files::Files;
 use crate::text::typeset;
 use crate::Relock;
 use northroom_bridge::order::Order;
@@ -120,6 +121,14 @@ pub(super) struct Menu {
     pub anew: bool,
 }
 
+/// A folder listed for a file's name: what is in it, and which state of its computer's files
+/// that is of (`Files::changes`).
+struct Folder {
+    path: std::path::PathBuf,
+    entries: Vec<mentions::Entry>,
+    of: u64,
+}
+
 /// One conversation on screen, in place of the terminal its session runs in.
 pub(super) struct OnScreen {
     held: Held,
@@ -142,7 +151,9 @@ pub(super) struct OnScreen {
     /// its checks were looked for (`gap`), and the folder last listed for a file's name, with
     /// what is in it.
     folder: Option<std::path::PathBuf>,
-    listed: Option<(std::path::PathBuf, Vec<mentions::Entry>)>,
+    listed: Option<Folder>,
+    /// Whose files it names.
+    files: Files,
     /// The top of a list of answers. The conversation ends above it.
     asked_under: Option<f64>,
     /// Which request was actually displayed. The reader may have received
@@ -226,6 +237,7 @@ impl OnScreen {
             replaced_seen: 0,
             folder: None,
             listed: None,
+            files: Files::default(),
             asked_under: None,
             displayed_request: None,
             attached: Vec::new(),
@@ -291,7 +303,7 @@ impl OnScreen {
         let (across, asked, waits) = (self.across, self.asked_step(), self.waits);
         let reading = unless_read(self.reading.as_ref()?)?;
         let log = reading.log();
-        let looks = (self.view.looks(), self.view.sources());
+        let looks = (self.view.looks(), self.view.sources(), &self.files);
         let copied = self.view.copied(log.parts(), &mut |at, part, unfolded| {
             let opened = opened(log, at, unfolded, (asked, waits), looks);
             lay_out(part, &opened, across, language, &mut typeset::measure)
@@ -346,7 +358,7 @@ impl OnScreen {
         let log = reading.log();
         let parts = log.parts();
         let view = &self.view;
-        let looks = (view.looks(), view.sources());
+        let looks = (view.looks(), view.sources(), &self.files);
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             let opened = opened(log, at, unfolded, (asked, waits), looks);
             lay_out(part, &opened, across, language, &mut typeset::measure)
@@ -670,6 +682,7 @@ impl OnScreen {
     /// Files named in the message box, and the checks of the gap check's line, are looked for
     /// from `folder`, which the session was started in.
     pub fn named_from(&mut self, folder: std::path::PathBuf) {
+        self.files.look_in(&folder);
         self.folder = Some(folder);
     }
 
@@ -680,16 +693,18 @@ impl OnScreen {
             return Vec::new();
         };
         let (among, _) = mentions::among(folder, path);
-        if self
-            .listed
-            .as_ref()
-            .is_none_or(|(listed, _)| *listed != among)
-        {
-            let entries = mentions::entries(&among);
-            self.listed = Some((among, entries));
+        let of = self.files.changes();
+        let known = self.listed.take().filter(|listed| listed.path == among);
+        if known.is_none() {
+            self.files.look_in(&among);
         }
-        let entries = self.listed.as_ref().map(|(_, entries)| entries.as_slice());
-        mentions::matching(entries.unwrap_or(&[]), path)
+        let known = known.filter(|listed| listed.of == of);
+        let listed = self.listed.insert(known.unwrap_or_else(|| Folder {
+            entries: mentions::entries(&among),
+            path: among,
+            of,
+        }));
+        mentions::matching(&listed.entries, path)
     }
 
     /// Answers what the agent asks with row `index` of those the list shows for it while
@@ -1214,13 +1229,14 @@ impl OnScreen {
         let language = interface_language();
         let (asked, waits) = (self.asked_step(), self.waits);
         let looks = crate::started().map(|app| Looks::of(&app.theme.relock()));
-        self.view.colour(looks, crate::diagram::made());
-        let sources = self.view.sources().clone();
+        let made = crate::diagram::made() + self.files.changes();
+        self.view.colour(looks, made);
+        let (sources, files) = (self.view.sources().clone(), self.files.clone());
         let mut laid_again = Vec::new();
         let log = reading.log();
         let lay = &mut |at: usize, part: &Part, unfolded: Unfolded| {
             laid_again.push(at);
-            let opened = opened(log, at, unfolded, (asked, waits), (looks, &sources));
+            let opened = opened(log, at, unfolded, (asked, waits), (looks, &sources, &files));
             lay_out(part, &opened, room.0, language, &mut typeset::measure)
         };
         self.view.show(log.parts(), room, wanted, lay);
@@ -1277,7 +1293,7 @@ pub(super) fn opened(
     at: usize,
     unfolded: Unfolded,
     (asked, waits): (Option<(usize, usize)>, Option<usize>),
-    (looks, sources): (Option<Looks>, &BTreeSet<u64>),
+    (looks, sources, files): (Option<Looks>, &BTreeSet<u64>, &Files),
 ) -> Opened {
     let asked = asked.filter(|(part, _)| *part == at).map(|(_, step)| step);
     let shows = |step: usize| asked == Some(step) || unfolded.steps.contains(&step);
@@ -1292,6 +1308,7 @@ pub(super) fn opened(
         awaits: waits == Some(at),
         looks,
         sources: sources.clone(),
+        files: files.clone(),
     }
 }
 
@@ -1399,14 +1416,11 @@ pub(super) fn tile_of(path: &str) -> Attached {
 
 // MARK: Which sessions show as one
 
-/// The conversation session `id` is, when the bridge runs its agent on this computer and has
-/// said which conversation it keeps.
+/// The conversation session `id` is, when the bridge runs its agent, here or on another
+/// computer, and has said which conversation it keeps.
 fn held_by(id: &str) -> Option<Held> {
-    let sessions = app().sessions.relock();
-    let terminal = sessions.get(id)?;
-    (terminal.runs_here() && terminal.bridged())
-        .then(|| terminal.conversation())
-        .flatten()
+    let drawn = app().sessions.relock().get(id)?.drawn()?;
+    Some((drawn.agent, drawn.conversation))
 }
 
 /// The conversation the terminal on screen as `number` shows in its place, and whether its
@@ -1443,11 +1457,34 @@ fn on_screen() -> MutexGuard<'static, BTreeMap<u64, OnScreen>> {
 /// Runs `action` on the conversation `held` that terminal `number` shows, put on screen when
 /// it was not; one begun for another conversation starts over.
 pub(super) fn with<T>(number: u64, held: Held, action: impl FnOnce(&mut OnScreen) -> T) -> T {
+    let known = |shown: &OnScreen| shown.held == held;
+    // Asked first: no session is asked anything while the conversations are held.
+    let far = match on_screen().get(&number).is_some_and(known) {
+        true => None,
+        false => crate::started().and_then(|_| with_shown(number, far_files).flatten()),
+    };
     let mut all = on_screen();
     if all.get(&number).is_some_and(|shown| shown.held != held) {
         all.remove(&number);
     }
-    action(all.entry(number).or_insert_with(|| OnScreen::of(held)))
+    action(all.entry(number).or_insert_with(|| {
+        let mut shown = OnScreen::of(held);
+        if let Some((files, folder)) = far {
+            shown.files = files;
+            folder
+                .into_iter()
+                .for_each(|folder| shown.named_from(folder));
+        }
+        shown
+    }))
+}
+
+/// Whose files the session of `terminal` names, and where the folder it started in is here,
+/// when it runs on another computer.
+fn far_files(terminal: &crate::terminal::Terminal) -> Option<(Files, Option<std::path::PathBuf>)> {
+    let files = terminal.files();
+    files.far()?;
+    Some((files, terminal.started_in()))
 }
 
 /// Runs `action` on the conversation terminal `number` shows, when it shows one.
@@ -1610,14 +1647,23 @@ fn beat<'a>(mut shown: impl Iterator<Item = &'a OnScreen>) -> Duration {
 /// Looks in the folders of the conversations on screen whose gap check wants their checks
 /// (`gap::find`), and has the window drawn again for each.
 fn look_for_checks() {
-    let wanted: Vec<(u64, (std::path::PathBuf, std::path::PathBuf))> = on_screen()
+    let wanted: Vec<_> = on_screen()
         .iter_mut()
-        .filter_map(|(number, shown)| Some((*number, shown.gap.take_wanted()?)))
+        .filter_map(|(number, shown)| {
+            let wanted = shown.gap.take_wanted()?;
+            Some((*number, wanted, shown.files.clone()))
+        })
         .collect();
-    for (number, (folder, ceiling)) in wanted {
-        let found = gap::find(&folder, &ceiling);
-        shown(number, |shown| shown.gap.found(found));
-        crate::terminal::draw_again();
+    for (number, (folder, ceiling), files) in wanted {
+        let found = move |found| {
+            shown(number, |shown| shown.gap.found(found));
+            crate::terminal::draw_again();
+        };
+        // Another computer looks in its own folder, and says what it found when it has.
+        match files.far() {
+            None => found(gap::find(&folder, &ceiling)),
+            Some(far) => far.checks(Box::new(found)),
+        }
     }
 }
 
@@ -1705,7 +1751,14 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     let Watched { held, reading, .. } = &watched;
     let (held, reading) = (held.clone(), reading.clone());
     let found = reading.is_none();
-    let reading = reading.or_else(|| begin(&held));
+    // Where the log is kept: the bridge's own folder, or the copies of another computer's.
+    let keeps_in = with_shown(number, crate::terminal::Terminal::drawn)
+        .flatten()
+        .map(|drawn| drawn.keeps_in);
+    let reading = reading.or_else(|| {
+        let keeps_in = keeps_in.as_ref()?;
+        app().conversations.bridged(keeps_in, &held.1)
+    });
     // A log another view had already read grows by nothing and still says something.
     let mut changed = reading.as_ref().is_some_and(grows) || (found && reading.is_some());
     let live = reading
@@ -1719,7 +1772,7 @@ fn catch_up(number: u64, watched: Watched) -> bool {
     });
     let opens = live.as_ref().map_or(watched.opens, options::opens);
     let before =
-        (opens && !watched.looked).then(|| opens_with(&crate::paths::get().bridge(), held.0));
+        (opens && !watched.looked).then(|| opens_with(&keeps_in.unwrap_or_default(), held.0));
     changed |= replaced.is_some() || live.is_some() || !revised.is_empty() || before.is_some();
     let found = Found {
         reading,
@@ -1738,11 +1791,6 @@ fn catch_up(number: u64, watched: Watched) -> bool {
         crate::terminal::draw_again();
     }
     lively.unwrap_or(false)
-}
-
-fn begin((_, conversation): &Held) -> Option<Read> {
-    let keeps_in = crate::paths::get().bridge();
-    app().conversations.bridged(&keeps_in, conversation)
 }
 
 /// What the agent offers and asks in `reading`'s log, when that is another state than the

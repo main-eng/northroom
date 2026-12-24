@@ -9,14 +9,17 @@ use crate::list::row_pointer::{Chosen, Mode, Selected};
 use crate::strings::Message;
 use crate::workspace::{DriveError, DriveResult, Entry, EntryKind, Location, Trashed, Workspace};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 mod arrivals;
+mod look;
 mod web;
 mod widgets;
 pub use arrivals::Arrivals;
+pub use look::DriveLook;
 pub use web::{WebAsk, WebShown};
-pub use widgets::{Arrangement, Widget, WidgetAction};
+pub use widgets::{Arrangement, KeptDock, Widget, WidgetAction};
 
 /// What the tree shows of a row, for choosing among its rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,7 +234,12 @@ pub enum PageIn {
     Widget,
 }
 
-/// A tab's id, unique among the tabs a drive has opened. It stays the same whatever the tab
+/// The next number of `TABS_OPENED`. Home has 0.
+fn next_opened() -> u64 {
+    TABS_OPENED.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// A tab's id, unique among the tabs opened since the app started. It stays the same whatever the tab
 /// shows and wherever it moves in the row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabId(pub(crate) u64);
@@ -287,6 +295,10 @@ pub enum Placeholder {
     Empty,
     /// The folder could not be read.
     Unreadable,
+    /// Another computer has not said yet what is in it: "Opening…".
+    Opening,
+    /// It can't be asked now.
+    OutOfReach,
 }
 
 impl Placeholder {
@@ -297,6 +309,8 @@ impl Placeholder {
             match self {
                 Self::Empty => crate::strings::key::COLUMNS_EMPTY_FOLDER,
                 Self::Unreadable => crate::strings::key::COLUMNS_FOLDER_UNREADABLE,
+                Self::Opening => crate::strings::key::COLUMNS_FOLDER_OPENING,
+                Self::OutOfReach => crate::strings::key::COMPUTER_OUT_OF_REACH,
             },
         )
     }
@@ -398,17 +412,22 @@ struct ViewChoices {
 /// Where a drive's `ViewChoices` are kept, in its metadata directory.
 const VIEW_CHOICES_FILE: &str = "view.json";
 
+/// How many tabs, and web tabs, were opened since the app started, in every drive there is: the
+/// window knows a tab's view by its id, and shows one drive and then another (`places`).
+static TABS_OPENED: AtomicU64 = AtomicU64::new(0);
+
 /// A drive open in the window: its tree, its tabs and its sessions.
 pub struct Columns {
     workspace: Workspace,
+    /// The key of the computer whose drive it is, kept here as a folder (`remote::reach`);
+    /// `None` for this one's.
+    computer: Option<String>,
     tabs: Vec<Tab>,
     /// The active tab, or while Home shows the one used last.
     active: usize,
     /// Home, which is no tab of the row: it shows no file or session, and is always there.
     home: Tab,
     at_home: bool,
-    /// How many tabs have been opened: the next one's id.
-    tabs_opened: u64,
     /// The share of the sidebar its sessions list takes, once dragged
     /// (`window::sessions_list_height`).
     sessions_share: Option<f64>,
@@ -419,6 +438,9 @@ pub struct Columns {
     dock: Option<widgets::Dock>,
     /// The changes made to Home's widgets, to undo and redo there (`undo_widgets`).
     widgets_past: widgets::Past,
+    /// How the drive looks as the computer whose it is last said (`follow_look`); `None` once it
+    /// was made to look otherwise here.
+    look_taken: Option<DriveLook>,
     /// The drive's own folder as listed: the top of the tree, the same in every tab.
     top: Arc<[Entry]>,
     /// Like the top, expanded folders keep their listing across tab and selection changes.
@@ -444,8 +466,6 @@ pub struct Columns {
     closed: Vec<ClosedTab>,
     /// The sessions open in the drive (`sessions::open`): none is a file.
     sessions: crate::sessions::open::Open,
-    /// How many web tabs have been opened: the next one's id (`web::open_web`).
-    webs_opened: u64,
     /// What the person asked of the page a web tab shows, by the tab's id, until its view
     /// carries it out (`take_web_ask`).
     web_asked: Option<(String, WebAsk)>,
@@ -465,16 +485,17 @@ impl Columns {
         }
         let mut columns = Self {
             workspace,
+            computer: None,
             tabs: Vec::new(),
             active: 0,
             home: Tab::new(TabId(0)),
             at_home: true,
-            tabs_opened: 1,
             sessions_share: None,
             sidebar_width: crate::window::SIDEBAR_WIDTH,
             sidebar_hidden: false,
             dock: None,
             widgets_past: widgets::Past::default(),
+            look_taken: None,
             top: Arc::default(),
             children: Default::default(),
             expanded: std::collections::HashSet::new(),
@@ -487,7 +508,6 @@ impl Columns {
             history: History::default(),
             closed: Vec::new(),
             sessions: crate::sessions::open::Open::default(),
-            webs_opened: 0,
             web_asked: None,
         };
         columns.sessions =
@@ -507,6 +527,25 @@ impl Columns {
         columns.restore_tabs(kept.unwrap_or_default().with_put_away());
         columns.choose_opened();
         Ok(columns)
+    }
+
+    /// The key of the computer whose drive this is; `None` for this one's.
+    pub fn computer(&self) -> Option<&str> {
+        self.computer.as_deref()
+    }
+
+    /// This is the drive of the computer with `key`.
+    pub fn is_of(&mut self, key: &str) {
+        self.computer = Some(key.to_owned());
+    }
+
+    /// Takes the place of `before` in the window, which stays as it is laid out: its sidebar is as
+    /// wide, and as much of it is the sessions'.
+    pub fn sits_as(&mut self, before: &Self) {
+        self.sidebar_hidden = before.sidebar_hidden;
+        self.sidebar_width = before.sidebar_width;
+        self.sessions_share = before.sessions_share;
+        self.keep_choices();
     }
 
     /// Shows the window as `kept` says it was left: its pinned pages, and the sidebar's width,
@@ -614,9 +653,7 @@ impl Columns {
 
     /// A tab not opened before, which shows nothing beside the sidebar yet.
     fn new_tab(&mut self) -> Tab {
-        let id = TabId(self.tabs_opened);
-        self.tabs_opened += 1;
-        Tab::new(id)
+        Tab::new(TabId(next_opened()))
     }
 
     /// Puts `tab` in the row beside the one used last and makes it active.
@@ -820,7 +857,7 @@ impl Columns {
                 folder_id: Some(entry.id.clone()),
             };
             let placeholder = match self.children_of(&inside) {
-                Ok(children) if children.is_empty() => Some(Placeholder::Empty),
+                Ok(children) if children.is_empty() => Some(self.why_empty(&entry.id)),
                 Ok(children) => {
                     self.push_list_rows(rows, children, &inside, depth + 1);
                     None
@@ -837,6 +874,23 @@ impl Columns {
                     placeholder: Some(placeholder),
                 });
             }
+        }
+    }
+
+    /// Why the folder `id` shows no files: there are none, or another computer has not said.
+    fn why_empty(&mut self, id: &str) -> Placeholder {
+        use crate::remote::reach::Standing;
+        if self.computer.is_none() {
+            return Placeholder::Empty;
+        }
+        let path = self.workspace.path_of(id);
+        match path
+            .ok()
+            .and_then(|path| crate::remote::app::unlisted(&path))
+        {
+            None => Placeholder::Empty,
+            Some(Standing::OutOfReach) => Placeholder::OutOfReach,
+            Some(_) => Placeholder::Opening,
         }
     }
 
@@ -1042,6 +1096,11 @@ impl Columns {
             return None;
         }
         let path = self.workspace.path_of(&entry.id).ok()?;
+        // What a file still on its way from another computer is can't be told yet: its tab
+        // shows it is coming, and then what it is.
+        if self.computer.is_some() && crate::remote::app::awaited(&path).is_some() {
+            return None;
+        }
         (crate::workspace::read_file(&path) == crate::workspace::FileRead::External).then_some(path)
     }
 
@@ -1622,7 +1681,7 @@ impl Columns {
 
     /// The folder a new session starts in: the folder selected alone in the tree, else the
     /// folder the selected files share, else the drive's own.
-    fn worked_in(&self) -> Location {
+    pub fn worked_in(&self) -> Location {
         let selected = self.selection().rows;
         let alone = match selected[..] {
             [row] => self.shown.get(row).filter(|shown| shown.holds_files),
@@ -1657,24 +1716,32 @@ impl Columns {
         self.start_terminal_in(&inside, language)
     }
 
-    /// Shows the session `far` of another computer in a tab of its own, opening a session
-    /// called `title` for it when none shows it yet. Returns its id.
-    pub fn show_far_terminal(
-        &mut self,
-        far: &crate::terminal::launch::Elsewhere,
-        title: &str,
-    ) -> DriveResult<String> {
-        let id = match self.sessions.showing(far) {
-            Some(session) => session.id.clone(),
-            None => {
-                let top = self.workspace.require_directory(&Location::ROOT)?;
-                let id = self.sessions.start_far(top, far.clone(), title).id.clone();
-                self.keep_sessions();
-                id
-            }
-        };
-        self.show_in_tab(&id);
-        Ok(id)
+    /// Shows `far`, a session of the computer this drive is of, called `title` until it says more,
+    /// as one of this computer's own is shown (`show_session`).
+    pub fn show_far_session(&mut self, far: &crate::terminal::launch::Elsewhere, title: &str) {
+        let top = self.workspace.root().to_owned();
+        if self.sessions.list_far(top, far, title) {
+            self.keep_sessions();
+        }
+        self.show_session(&far.id());
+    }
+
+    /// The files the tabs show, and Home's widgets.
+    pub fn open_files(&mut self) -> Vec<PathBuf> {
+        let opened = self.tabs.iter().filter_map(|tab| tab.opened.as_ref());
+        let ids: Vec<String> = opened.map(|opened| opened.id.clone()).collect();
+        let path = |id: &String| self.workspace.path_of(id).ok();
+        let mut files: Vec<PathBuf> = ids.iter().filter_map(path).collect();
+        files.extend(self.widgets().iter().map(|widget| widget.path.clone()));
+        files
+    }
+
+    /// Where a session started in this drive starts, when it is another computer's: that
+    /// computer's key, and the folder at `location`.
+    pub fn starts_there(&mut self, location: &Location) -> Option<(String, PathBuf)> {
+        let key = self.computer.clone()?;
+        let folder = self.workspace.require_directory(location).ok()?;
+        Some((key, folder))
     }
 
     /// Copies files and folders from anywhere on the computer into the folder at `location`.
@@ -1712,7 +1779,7 @@ impl Columns {
 
     /// Copies `sources` into the folder at `location` (`Workspace::copy_in`), keeps the copies
     /// as one change to undo, and lists the tree again.
-    fn copy_in(&mut self, location: &Location, sources: &[PathBuf]) -> DriveResult<()> {
+    pub(crate) fn copy_in(&mut self, location: &Location, sources: &[PathBuf]) -> DriveResult<()> {
         let copied = self.workspace.copy_in(location, sources);
         if let Ok(ids) = &copied {
             let steps = self
@@ -1802,6 +1869,15 @@ impl Columns {
             .into_iter()
             .map(|(_, path)| path)
             .collect();
+        self.plan_archive(sources, language)
+    }
+
+    /// As `plan_compress`, of the files at `sources`.
+    pub fn plan_archive(
+        &mut self,
+        sources: Vec<PathBuf>,
+        language: &str,
+    ) -> DriveResult<Option<Compress>> {
         let Some(plan) = Compress::of(sources, language) else {
             return Ok(None);
         };
@@ -1866,7 +1942,7 @@ impl Columns {
 
     /// The folder a paste copies into: the folder the selected files are in when they share
     /// one opened in place, else the drive's own.
-    fn paste_folder(&self) -> Location {
+    pub(crate) fn paste_folder(&self) -> Location {
         let selected = self.selection().rows;
         list_scope(&self.shown, &selected).unwrap_or(Location::ROOT)
     }
@@ -2200,6 +2276,7 @@ impl Columns {
         if self.refresh_widgets() {
             self.keep_choices();
         }
+        self.follow_look();
         for tab in 0..self.tabs.len() {
             self.refresh_tab(tab);
         }
@@ -2532,6 +2609,47 @@ mod tests {
         columns.open_home();
         columns.change_widget(&ids[0], WidgetAction::Remove);
         assert_eq!(columns.widgets_undoable(), (true, false));
+    }
+
+    #[test]
+    fn home_laid_out_from_another_computer_is_one_change_to_take_back() {
+        let (root, metadata, mut columns) = columns();
+        for name in ["Clock.html", "List.html"] {
+            fs::write(root.path().join(name), b"x").unwrap();
+        }
+        columns.refresh().unwrap();
+        let id = |columns: &mut Columns, name: &str| {
+            let path = columns.workspace().root().join(name);
+            columns.workspace().id_at(&path).unwrap()
+        };
+        let (clock, list) = (
+            id(&mut columns, "Clock.html"),
+            id(&mut columns, "List.html"),
+        );
+        columns.pin_widget(&clock, None);
+        let before = columns.look().widgets;
+        columns.pin_widget(&list, None);
+        let mut after = columns.look().widgets;
+        columns.change_widget(&list, WidgetAction::Remove);
+        assert_eq!(columns.look().widgets, before);
+
+        // As it comes over a link: by path alone.
+        after.pages.iter_mut().for_each(|page| page.id.clear());
+        after.pages.reverse();
+        columns.take_look(DriveLook {
+            widgets: after,
+            ..columns.look()
+        });
+        let ids: Vec<_> = columns
+            .widgets()
+            .iter()
+            .map(|page| page.id.clone())
+            .collect();
+        assert_eq!(ids, [list, clock]);
+        let again = Columns::open(Workspace::open(root.path(), metadata.path()).unwrap()).unwrap();
+        assert_eq!(again.look().widgets, columns.look().widgets);
+        columns.undo_widgets();
+        assert_eq!(columns.look().widgets, before);
     }
 
     #[test]
@@ -3533,19 +3651,14 @@ mod tests {
             session: "one".to_owned(),
         };
         press(&mut columns, "AGENTS");
-        let id = columns
-            .show_far_terminal(&far, "Shell on Studio")
-            .expect("opened");
+        columns.open_home();
+        columns.show_far_session(&far, "Shell");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
-        assert_eq!(columns.tab_title(1), "Shell on Studio");
+        assert_eq!(columns.tab_title(1), "Shell");
+        assert_eq!(columns.tab_terminal_ids(1), [far.id()]);
         columns.select_tab(0);
         // Shown again, it is the same session in the tab it fills.
-        assert_eq!(
-            columns
-                .show_far_terminal(&far, "Shell on Studio")
-                .expect("again"),
-            id
-        );
+        columns.show_far_session(&far, "Shell");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(columns.sessions().len(), 1);
     }

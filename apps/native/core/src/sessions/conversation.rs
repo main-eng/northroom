@@ -20,7 +20,7 @@ mod export;
 pub mod ffi;
 pub mod find;
 mod footer;
-mod gap;
+pub mod gap;
 pub mod hit;
 pub mod layout;
 mod mentions;
@@ -34,3 +34,9 @@ mod skills;
 #[cfg(test)]
 mod timed;
 pub mod view;
+
+/// The copy of a conversation's log another computer sends grew (`remote::logs`): those on
+/// screen are read on at once, and not when the reading thread next looks.
+pub(crate) fn log_grew() {
+    screen::stir();
+}

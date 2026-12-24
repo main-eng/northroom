@@ -26,14 +26,15 @@ impl FolderWatch {
         })
     }
 
-    /// Watches exactly `folders`, non-recursively.
-    pub fn watch(&mut self, folders: &[PathBuf]) {
+    /// Watches exactly `folders`, non-recursively. Whether all of them are.
+    pub fn watch(&mut self, folders: &[PathBuf]) -> bool {
         let wanted: BTreeSet<_> = folders.iter().cloned().collect();
         for gone in self.watched.difference(&wanted) {
             let _ = self.watcher.unwatch(gone);
         }
         // A folder can disappear between listing and watching. Retry it on the next
         // update instead of treating a failed registration as an active watch.
+        let count = wanted.len();
         self.watched = wanted
             .into_iter()
             .filter(|path| {
@@ -44,6 +45,7 @@ impl FolderWatch {
                         .is_ok()
             })
             .collect();
+        self.watched.len() == count
     }
 }
 

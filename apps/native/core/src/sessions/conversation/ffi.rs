@@ -274,7 +274,7 @@ pub fn conversation_next_mode(number: u64) -> bool {
 /// Gives the bridge of terminal `number` an `order` that sets an option. False when the terminal
 /// shows no conversation.
 fn gives(number: u64, order: &Order) -> bool {
-    if with_shown(number, |terminal| terminal.order(order)).is_none() {
+    if with_shown(number, |terminal| terminal.order(order)) != Some(true) {
         return false;
     }
     screen::shown(number, |shown| shown.set());
@@ -583,7 +583,8 @@ pub fn conversation_say(number: u64, text: &str) -> bool {
         Order::Say { .. } => screen::shown(number, screen::OnScreen::take_edit).flatten(),
         _ => None,
     };
-    let ordered = |order: &Order| with_shown(number, |terminal| terminal.order(order)).is_some();
+    let ordered =
+        |order: &Order| with_shown(number, |terminal| terminal.order(order)) == Some(true);
     if !anew.iter().all(ordered) || !ordered(&order) {
         return false;
     }
@@ -788,7 +789,7 @@ pub fn conversation_answer(number: u64, index: usize, typed: &str) -> Answered {
         return Answered::Nothing;
     };
     if let Some(order) = order {
-        if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+        if with_shown(number, |terminal| terminal.order(&order)) != Some(true) {
             return Answered::Nothing;
         }
     }
@@ -1571,7 +1572,7 @@ pub fn conversation_approve(number: u64) -> bool {
         text: approved.to_owned(),
         files: Vec::new(),
     };
-    if with_shown(number, |terminal| terminal.order(&order)).is_none() {
+    if with_shown(number, |terminal| terminal.order(&order)) != Some(true) {
         return false;
     }
     screen::shown(number, screen::OnScreen::approved);
@@ -1697,6 +1698,10 @@ pub fn conversation_presses(number: u64, x: f64, y: f64) -> bool {
         true => opens_in_tab(&word),
         false => named(number, &word).is_some(),
     };
-    screen::shown(number, |shown| shown.named = Some((word, names)));
+    // Another computer that was asked for it may answer that there is one.
+    let known = names || with_shown(number, |terminal| terminal.runs_here()) == Some(true);
+    screen::shown(number, |shown| {
+        shown.named = known.then_some((word, names));
+    });
     names
 }

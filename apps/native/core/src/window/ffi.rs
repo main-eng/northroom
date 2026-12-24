@@ -163,7 +163,12 @@ pub extern "C" fn nr_opened_identity() -> NrText {
         Some(_) => ":long",
         None => "",
     };
-    lend(identity + shown + long)
+    // One that has come from another computer is drawn in its own view from then on.
+    let awaited = match crate::ffi::opened_awaited() {
+        Some(_) => ":awaited",
+        None => "",
+    };
+    lend(identity + shown + long + awaited)
 }
 
 /// How far down the open file's view was scrolled when its tab last showed it, in points
@@ -274,6 +279,14 @@ pub extern "C" fn nr_opened_view() -> NrOpenedView {
             path: lend(String::new()),
         };
     };
+    // Nothing reads a file that is still on its way from another computer.
+    if crate::ffi::opened_awaited().is_some() {
+        return NrOpenedView {
+            view: NrOpenedViewKind::Details,
+            takes_keys: false,
+            path: lend(String::new()),
+        };
+    }
     let html = opened_html_path();
     let form = std::cell::OnceCell::new();
     let long = crate::long::ffi::opened_form();
@@ -500,6 +513,13 @@ fn with_title_bar<T>(action: impl FnOnce(&mut crate::window::title_bar::TitleBar
 /// Title bar control frames (`title_bar::Layout`); a hidden control is all zero.
 #[repr(C)]
 pub struct NrTitleBar {
+    /// The computer switcher (`title_bar::Switcher`): its frame, glyph and caret, where the
+    /// computer's name starts and the room it has.
+    pub computer: NrRect,
+    pub computer_glyph: NrRect,
+    pub computer_caret: NrRect,
+    pub computer_label_x: f64,
+    pub computer_label_width: f64,
     pub back: NrRect,
     pub forward: NrRect,
     pub home: NrRect,
@@ -522,7 +542,13 @@ pub struct NrTitleBar {
 
 fn bar_of(layout: &crate::window::title_bar::Layout, carried: Option<usize>) -> NrTitleBar {
     let (fade_before, fade_after) = layout.row_fades();
+    let computer = layout.computer;
     NrTitleBar {
+        computer: rect(computer.map(|computer| computer.frame)),
+        computer_glyph: rect(computer.map(|computer| computer.glyph)),
+        computer_caret: rect(computer.map(|computer| computer.caret)),
+        computer_label_x: computer.map_or(0.0, |computer| computer.label_x),
+        computer_label_width: computer.map_or(0.0, |computer| computer.label_width),
         back: rect(layout.back),
         forward: rect(layout.forward),
         home: rect(layout.home),
@@ -550,7 +576,8 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
     }
 }
 
-/// Lays out the title bar for a window `width` wide. `titles` holds `count` tab name widths in
+/// Lays out the title bar for a window `width` wide. `computer` is how wide the shown
+/// computer's name is, negative with no other computer to switch to. `titles` holds `count` tab name widths in
 /// the tab font, and `shared` as many widths of the start each name shares with another tab's
 /// (`title_bar::own_parts`), negative for a name that shares none. `update` shows the update
 /// button. `pointer` is the pointer position, or null
@@ -563,6 +590,7 @@ unsafe fn widths_of<'a>(widths: *const f64, count: usize) -> &'a [f64] {
 #[no_mangle]
 pub unsafe extern "C" fn nr_title_bar_lay_out(
     width: f64,
+    computer: f64,
     titles: *const f64,
     shared: *const f64,
     count: usize,
@@ -591,6 +619,7 @@ pub unsafe extern "C" fn nr_title_bar_lay_out(
     with_title_bar(|bar| {
         bar.lay_out(&crate::window::title_bar::Shown {
             width,
+            computer: (computer >= 0.0).then_some(computer),
             titles,
             shared: &shared,
             closes: &closes,
@@ -702,6 +731,8 @@ pub extern "C" fn nr_title_bar_scroll(
 pub enum NrBarControl {
     /// The bar itself, which moves the window.
     Bar,
+    /// The computer switcher.
+    Computer,
     Back,
     Forward,
     Home,
@@ -798,6 +829,7 @@ pub extern "C" fn nr_title_bar_hit(x: f64, y: f64) -> NrTitleBarHit {
     use crate::window::title_bar::Control;
     let (control, tab) = match with_title_bar(|bar| bar.hit(x, y)) {
         Control::Bar => (NrBarControl::Bar, -1),
+        Control::Computer => (NrBarControl::Computer, -1),
         Control::Back => (NrBarControl::Back, -1),
         Control::Forward => (NrBarControl::Forward, -1),
         Control::Home => (NrBarControl::Home, -1),

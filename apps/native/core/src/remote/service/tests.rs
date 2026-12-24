@@ -153,7 +153,7 @@ impl Desk for FakeDesk {
         })
     }
 
-    fn start(&self, folder: Option<&str>) -> Option<String> {
+    fn start(&self, folder: Option<&str>, _command: Option<&str>) -> Option<String> {
         let id = format!("s{}", self.running.borrow().len() + 1);
         self.running.borrow_mut().push(Running {
             id: id.clone(),
@@ -204,6 +204,7 @@ impl Desk for FakeDesk {
         let end = start.saturating_add(length).min(held.len());
         Some(Piece {
             size: held.len() as u64,
+            changed: None,
             bytes: held[start..end].to_vec(),
         })
     }
@@ -300,9 +301,9 @@ impl Desk for FakeDesk {
             return false;
         };
         sink(shown.as_bytes());
-        self.followed
-            .borrow_mut()
-            .push((session.to_owned(), follower, sink));
+        let mut followed = self.followed.borrow_mut();
+        followed.retain(|(followed, by, _)| !(followed == session && *by == follower));
+        followed.push((session.to_owned(), follower, sink));
         true
     }
 
@@ -370,7 +371,14 @@ impl Desk for FakeDesk {
         Ok(())
     }
 
-    fn write(&self, file: &str, from: u64, bytes: &[u8], ends: Option<Ends>) -> Option<Wrote> {
+    fn write(
+        &self,
+        _link: u64,
+        file: &str,
+        from: u64,
+        bytes: &[u8],
+        ends: Option<Ends>,
+    ) -> Option<Wrote> {
         if file == "locked" {
             return None;
         }
@@ -453,6 +461,7 @@ fn welcome() -> Tell {
         host: "Mac".to_owned(),
         version: env!("CARGO_PKG_VERSION"),
         can: crate::remote::protocol::CAN,
+        home: None,
     }
 }
 
@@ -462,16 +471,54 @@ type Carried = Arc<Mutex<Vec<(u64, String, Vec<u8>)>>>;
 impl Fixture {
     /// Keeps what the service carries outside its answers.
     fn carried(&mut self) -> Carried {
+        self.carried_slowly(&Arc::default())
+    }
+
+    /// As `carried`, by a link on which `waits` bytes wait.
+    fn carried_slowly(&mut self, waits: &Arc<AtomicUsize>) -> Carried {
+        let waits = Arc::clone(waits);
         let carried = Carried::default();
         let keeping = Arc::clone(&carried);
-        self.service.carried_by(Arc::new(move |link, tell| {
+        let carry: Carry = Arc::new(move |link, tell| {
             if let Tell::Output { session, data } = tell {
                 let bytes = crate::remote::bytes::read(&data).expect("output is base64");
                 keeping.relock().push((link, session, bytes));
             }
-        }));
+        });
+        let waits = Arc::new(move |_| waits.load(Ordering::Relaxed));
+        self.service.carried_by(carry, waits);
         carried
     }
+}
+
+#[test]
+fn a_session_that_writes_faster_than_the_link_carries_is_given_as_it_is_once_there_is_room() {
+    let mut fixture = fixture(&[("s1", Activity::Working)]);
+    let waits = Arc::<AtomicUsize>::default();
+    let carried = fixture.carried_slowly(&waits);
+    fixture.paired(1);
+    fixture.ask(1, FOLLOW_S1);
+    let words = |carried: &Carried| -> Vec<String> {
+        let carried = std::mem::take(&mut *carried.relock());
+        let text = |(_, _, bytes)| String::from_utf8(bytes).unwrap();
+        carried.into_iter().map(text).collect()
+    };
+    fixture.desk.writes("s1", b"line 1");
+    waits.store(BACKLOG_MOST_BYTES + 1, Ordering::Relaxed);
+    fixture.desk.writes("s1", b"line 2");
+    fixture.desk.writes("s1", b"line 3");
+    assert_eq!(words(&carried), ["s1 screen", "line 1", "line 2"]);
+    // Still on its way: nothing more is put behind it.
+    fixture.service.changes(&fixture.desk);
+    fixture.desk.writes("s1", b"line 4");
+    assert_eq!(words(&carried), Vec::<String>::new());
+
+    waits.store(0, Ordering::Relaxed);
+    fixture.service.changes(&fixture.desk);
+    fixture.desk.writes("s1", b"line 5");
+    assert_eq!(words(&carried), ["s1 screen", "line 5"]);
+    fixture.service.changes(&fixture.desk);
+    assert_eq!(words(&carried), Vec::<String>::new(), "once");
 }
 
 const FOLLOW_S1: &str = r#"{"type":"follow","session":"s1","columns":120,"lines":40}"#;
@@ -778,7 +825,7 @@ fn a_started_session_is_listed_before_the_device_is_told_which_it_is() {
     let mut fixture = fixture(&[("s1", Activity::Working)]);
     fixture.paired(1);
     let out = fixture.ask(1, r#"{"type":"start"}"#);
-    let [Out::Tell(1, Tell::Sessions { sessions }), Out::Tell(1, Tell::Started { session })] =
+    let [Out::Tell(1, Tell::Sessions { sessions }), Out::Tell(1, Tell::Started { session, .. })] =
         out.as_slice()
     else {
         panic!("expected the sessions, then the started one: {out:?}");
@@ -1097,7 +1144,7 @@ fn a_welcome_says_which_newer_messages_this_computer_takes() {
     let told = String::from_utf8(welcome().encoded()).unwrap();
     assert!(told.starts_with(r#"{"type":"welcome","host":"Mac","version":""#));
     assert!(
-        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","compose"]}"#)
+        told.ends_with(r#""can":["end","start-in","write","change","notify","history","decide","message","upload","live","resolve","answer","blocks","source","colours","charts","models","log","order","lanes","folders","compose"]}"#)
     );
 }
 

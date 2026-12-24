@@ -1,12 +1,13 @@
 //! The drive's files and folders as the command palette finds them by name. Nothing about them
 //! is kept (ADR-0002: no search index): each time the palette opens, the drive is walked afresh
 //! on a thread of its own, by the rules of the ignore files inside it, and the palette ranks
-//! what has arrived so far each time it is typed into.
+//! what has arrived so far each time it is typed into. Another computer's drive is walked there,
+//! and ranked there for what is typed here: only the best cross the link (`There`).
 
 use crate::glyph::Glyph;
 use crate::Relock;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// At most this many files and folders are walked, so a drive of millions (a dataset no
@@ -54,7 +55,8 @@ impl DotNames {
 }
 
 /// What a found entry is, as the tree lists it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A folder, or a link to one; not an `.app` or a document package.
     Folder,
@@ -156,11 +158,38 @@ struct Shared {
     ended: AtomicBool,
     /// The palette closed: the walk stops at its next batch.
     stop: AtomicBool,
+    /// How many times another computer answered.
+    answers: AtomicUsize,
 }
 
 /// A walk of the drive, under way or ended. Dropping it stops the thread at its next batch.
 pub struct Walk {
     shared: Arc<Shared>,
+    /// Another computer walks its drive instead.
+    there: Option<There>,
+}
+
+/// Asks another computer for the best matches of a needle, or tells it that the search is over.
+pub type Asks = Box<dyn Fn(Option<&str>) + Send>;
+
+/// A walk on the computer whose drive it is. That one is asked for each needle, and what it
+/// answers takes the place of what was found before.
+struct There {
+    ask: Asks,
+    asked: Mutex<String>,
+}
+
+/// Hands a walk that is on another computer what that computer finds.
+#[derive(Clone)]
+pub struct Finds(Arc<Shared>);
+
+impl Finds {
+    /// These are the best matches for the needle asked last. False once nobody waits for them.
+    pub fn found(&self, best: Vec<Found>) -> bool {
+        *self.0.found.relock() = best;
+        self.0.answers.fetch_add(1, Ordering::Relaxed);
+        Arc::strong_count(&self.0) > 1
+    }
 }
 
 impl Walk {
@@ -183,7 +212,10 @@ impl Walk {
         if let Err(error) = started {
             eprintln!("the palette's files were not walked: {error}");
         }
-        Self { shared }
+        Self {
+            shared,
+            there: None,
+        }
     }
 
     /// A walk that has ended, having found `found`.
@@ -191,32 +223,64 @@ impl Walk {
         let shared = Shared {
             found: Mutex::new(found),
             ended: AtomicBool::new(true),
-            stop: AtomicBool::new(false),
+            ..Shared::default()
         };
         Self {
             shared: Arc::new(shared),
+            there: None,
         }
     }
 
-    /// How many files and folders have arrived.
+    /// A walk on another computer, which `ask` asks for each needle, and what hears its answers.
+    /// It begins at once, with nothing typed yet.
+    pub fn there(ask: Asks) -> (Self, Finds) {
+        ask(Some(""));
+        let shared = Arc::<Shared>::default();
+        let finds = Finds(Arc::clone(&shared));
+        let there = There {
+            ask,
+            asked: Mutex::default(),
+        };
+        let walk = Self {
+            shared,
+            there: Some(there),
+        };
+        (walk, finds)
+    }
+
+    /// How many files and folders have arrived, or how many times another computer answered.
     pub fn count(&self) -> usize {
-        self.shared.found.relock().len()
+        match self.there {
+            Some(_) => self.shared.answers.load(Ordering::Relaxed),
+            None => self.shared.found.relock().len(),
+        }
     }
 
     /// Whether what has arrived since `ranked` of them were ranked is worth ranking again: the
     /// walk has ended with more, or has `RERANK_GROWTH` times as many.
     pub fn grew_since(&self, ranked: usize) -> bool {
         let count = self.count();
+        if self.there.is_some() {
+            return count != ranked;
+        }
         let ended = self.shared.ended.load(Ordering::Acquire);
         count != ranked && (ended || count >= ranked.max(1) * RERANK_GROWTH)
     }
 
     /// The `most` best matches for a lowercased, trimmed `needle` among what has arrived, with
     /// their scores, best first (`ranked_first`); none for an empty needle. Only the `most`
-    /// best are sorted.
+    /// best are sorted. Until another computer answers for a new needle, what it found for the
+    /// one before is ranked for it.
     pub fn best(&self, needle: &str, most: usize) -> Vec<(u32, Found)> {
         if needle.is_empty() || most == 0 {
             return Vec::new();
+        }
+        if let Some(there) = &self.there {
+            let mut asked = there.asked.relock();
+            if *asked != needle {
+                needle.clone_into(&mut asked);
+                (there.ask)(Some(needle));
+            }
         }
         let found = self.shared.found.relock();
         let mut scored: Vec<Ranked> = found
@@ -241,6 +305,9 @@ impl Walk {
 impl Drop for Walk {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
+        if let Some(there) = &self.there {
+            (there.ask)(None);
+        }
     }
 }
 
@@ -418,6 +485,31 @@ mod tests {
                 ("Real/Plan.md".to_owned(), Kind::File),
             ]
         );
+    }
+
+    #[test]
+    fn another_computer_is_asked_once_for_what_is_typed_and_its_answer_is_ranked() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let asks = Arc::clone(&asked);
+        let ask = move |needle: Option<&str>| asks.relock().push(needle.map(str::to_owned));
+        let (walk, finds) = Walk::there(Box::new(ask));
+        let names = |needle: &str| -> Vec<String> {
+            let best = walk.best(needle, 50).into_iter();
+            best.map(|(_, found)| found.name().to_owned()).collect()
+        };
+        assert!(names("").is_empty() && names("pl").is_empty() && names("pl").is_empty());
+        assert!(!walk.grew_since(0));
+        assert!(finds.found(["Plan.md", "Place.md"].map(found_by_name).into()));
+        assert!(walk.grew_since(0));
+        assert_eq!(names("pl"), ["Place.md", "Plan.md"]);
+        // Typed on: what was found before is shown until the answer comes.
+        assert_eq!(names("plan"), ["Plan.md"]);
+        let words = ["", "pl", "plan"].map(|needle| Some(needle.to_owned()));
+        assert_eq!(*asked.relock(), words);
+        assert!(walk.grew_since(0) && !walk.grew_since(1));
+        drop(walk);
+        assert!(!finds.found(Vec::new()), "the palette closed");
+        assert_eq!(asked.relock().last(), Some(&None));
     }
 
     #[test]

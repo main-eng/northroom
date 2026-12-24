@@ -9,6 +9,7 @@
 //! how an HTML file runs as a live page in a device's web view (`live`) and what to answer (`service`). `northroom-link`
 //! only carries the bytes.
 
+pub mod alike;
 pub mod app;
 pub mod blocks;
 pub mod bytes;
@@ -17,9 +18,11 @@ pub mod charts;
 pub mod code;
 pub mod colours;
 pub mod devices;
+pub mod folders;
 pub mod host;
 pub mod install;
 pub mod live;
+pub mod logs;
 pub mod notice;
 pub mod pages;
 pub mod pairing;
@@ -29,4 +32,5 @@ pub mod review;
 pub mod run;
 pub mod screen;
 pub mod service;
+pub mod stay;
 pub mod tables;

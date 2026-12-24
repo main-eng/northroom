@@ -24,6 +24,7 @@ use crate::page::media::{decode_uri_component, picture_drawn_size, ImageShows};
 use crate::page::{BlockKind, Page};
 use crate::sessions::history::Part;
 use crate::strings;
+use crate::terminal::files::Files;
 use crate::theme::Token;
 use crate::workspace::{media_of_extension, Media};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -189,6 +190,9 @@ pub struct Laid {
     /// Under a receipt the agent handed in last, while it waits on the person, the buttons
     /// that judge it. None for any other part.
     pub verdict: Option<Verdict>,
+    /// A picture or film it names is on its way from another computer: it is laid out again
+    /// once more of that one's files are here (`View::colour`).
+    pub waits: bool,
     /// Its height, the room under it before the next part included.
     pub height: f64,
 }
@@ -422,6 +426,8 @@ pub struct Opened {
     /// The diagrams the person asked to see as their source, by their source's key
     /// (`diagram::source_key`).
     pub sources: BTreeSet<u64>,
+    /// Whose files it names.
+    pub files: Files,
 }
 
 /// How code in what was said shows in a theme: its colours, and its diagrams' (`diagram`).
@@ -451,6 +457,7 @@ impl Opened {
             awaits: false,
             looks: None,
             sources: BTreeSet::new(),
+            files: Files::default(),
         }
     }
 }
@@ -555,6 +562,7 @@ fn asked(text: &str, whole: bool, (width, language): (f64, &str), measure: &mut 
         answer: None,
         files: Vec::new(),
         verdict: None,
+        waits: false,
         height: height + UNDER,
     }
 }
@@ -577,7 +585,8 @@ fn said(
         end: 0.0,
     };
     let mut files = Vec::new();
-    for piece in pieces(text) {
+    let mut waits = false;
+    for piece in pieces(text, &opened.files, &mut waits) {
         let top = match drawn.marks.is_empty() {
             true => 0.0,
             false => drawn.end + PICTURES_OVER,
@@ -600,6 +609,7 @@ fn said(
         answer,
         files,
         verdict,
+        waits,
         height,
     }
 }
@@ -756,11 +766,12 @@ enum Piece<'a> {
 
 /// What the agent said, as pieces: its Markdown, cut where a paragraph at the top level holds
 /// only pictures on this computer (`picture_paragraphs`), and each such paragraph as its
-/// pictures. What holds no such paragraph is one piece of words, laid out whole.
-fn pieces(text: &str) -> Vec<Piece<'_>> {
+/// pictures. What holds no such paragraph is one piece of words, laid out whole. `waits` is set
+/// when one it names is another computer's, whose `Files` these are, and is not here yet.
+fn pieces<'a>(text: &'a str, files: &Files, waits: &mut bool) -> Vec<Piece<'a>> {
     let mut pieces = Vec::new();
     let mut from = 0;
-    for (range, pictures) in picture_paragraphs(text) {
+    for (range, pictures) in picture_paragraphs(text, files, waits) {
         push_words(&mut pieces, &text[from..range.start]);
         pieces.push(Piece::Pictures(pictures));
         from = range.end;
@@ -795,7 +806,11 @@ struct Pictured {
 /// a picture (`page::Importer::media_of`). A picture with words beside it, in a list or a
 /// table, at an address on the web or at a path to no picture stays in the words, where its
 /// words stand for it: nothing is fetched for a conversation.
-fn picture_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<Pictured>)> {
+fn picture_paragraphs(
+    text: &str,
+    files: &Files,
+    waits: &mut bool,
+) -> Vec<(Range<usize>, Vec<Pictured>)> {
     let mut found = Vec::new();
     let mut depth = 0_usize;
     let mut paragraph: Option<Gathering> = None;
@@ -809,7 +824,10 @@ fn picture_paragraphs(text: &str) -> Vec<(Range<usize>, Vec<Pictured>)> {
         let ends = depth == 0 && matches!(event, Event::End(TagEnd::Paragraph));
         let starts = outside == 0 && matches!(event, Event::Start(Tag::Paragraph));
         match paragraph.as_mut() {
-            Some(_) if ends => found.extend(paragraph.take().and_then(Gathering::pictures)),
+            Some(_) if ends => {
+                let ended = paragraph.take();
+                found.extend(ended.and_then(|ended| ended.pictures(files, waits)));
+            }
             Some(open) => open.hear(event),
             None if starts => paragraph = Some(Gathering::at(range)),
             None => {}
@@ -861,7 +879,7 @@ impl Gathering {
     }
 
     /// The paragraph's pictures, if it held nothing else and each is a picture on this computer.
-    fn pictures(self) -> Option<(Range<usize>, Vec<Pictured>)> {
+    fn pictures(self, files: &Files, waits: &mut bool) -> Option<(Range<usize>, Vec<Pictured>)> {
         if self.others || self.images.is_empty() {
             return None;
         }
@@ -869,7 +887,7 @@ impl Gathering {
             .images
             .into_iter()
             .map(|(source, caption)| {
-                let (path, size, film) = media_here(&source)?;
+                let (path, size, film) = media_here(&source, files, waits)?;
                 Some(Pictured {
                     path,
                     caption,
@@ -884,12 +902,13 @@ impl Gathering {
 
 /// The picture or film `source` names, if it is a path on this computer (`/…`, `~/…`, or a
 /// `file://` address, escaped or not) that the platform reads as a picture, or plays as a film
-/// by its name and its stream; with its size in pixels, and whether it is a film.
-fn media_here(source: &str) -> Option<(String, (u32, u32), bool)> {
+/// by its name and its stream; with its size in pixels, and whether it is a film. `waits` is set
+/// for one that is on its way here from another computer.
+fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, (u32, u32), bool)> {
     let source = source.strip_prefix("file://").unwrap_or(source);
     let source = decode_uri_component(source).unwrap_or_else(|| source.to_owned());
     let path = match source.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        Some(rest) => files.home()?.join(rest),
         None => PathBuf::from(&source),
     };
     if !path.is_absolute() {
@@ -897,6 +916,7 @@ fn media_here(source: &str) -> Option<(String, (u32, u32), bool)> {
     }
     let ending = path.extension()?.to_string_lossy().to_lowercase();
     let film = media_of_extension(&ending) == Some(Media::Video);
+    let path = files.read(&path).inspect_err(|_| *waits = true).ok()?;
     let size = match film {
         true => crate::media::probe_once(&path).dimensions?,
         false => crate::media::picture_size_once(&path)?,
@@ -1236,6 +1256,7 @@ fn did(
             answer: None,
             files: Vec::new(),
             verdict: None,
+            waits: false,
             height: line + UNDER_STEPS,
         };
     }
@@ -1273,6 +1294,7 @@ fn did(
         answer: None,
         files: Vec::new(),
         verdict: None,
+        waits: false,
         height: top + UNDER_STEPS,
     }
 }
@@ -2757,6 +2779,54 @@ mod tests {
         assert_eq!((pictures[0].1.x, pictures[0].1.y), (0.0, 0.0));
         assert!(lines_in(&said).is_empty());
         assert_eq!(said.height, 20.0 + UNDER);
+    }
+
+    /// Another computer whose one picture, there at `/shots/After.png`, is here once it `came`.
+    struct Elsewhere {
+        here: PathBuf,
+        came: std::sync::atomic::AtomicBool,
+    }
+
+    impl crate::terminal::Far for Elsewhere {
+        fn input(&self, _: Vec<u8>) {}
+        fn fit(&self, _: crate::terminal::cells::GridSize) {}
+        fn leave(&self) {}
+
+        fn read(&self, path: &std::path::Path) -> Option<PathBuf> {
+            let came = self.came.load(std::sync::atomic::Ordering::Relaxed);
+            let it = path == std::path::Path::new("/Users/ada/shots/After.png");
+            (it && came).then(|| self.here.clone())
+        }
+
+        fn home(&self) -> Option<PathBuf> {
+            Some(PathBuf::from("/Users/ada"))
+        }
+    }
+
+    #[test]
+    fn a_picture_of_another_computer_shows_once_it_is_here() {
+        let folder = tempfile::tempdir().expect("folder");
+        let here = folder.path().join("kept.png");
+        std::fs::write(&here, WIDE_PNG).expect("its copy");
+        let far = std::sync::Arc::new(Elsewhere {
+            here: here.clone(),
+            came: false.into(),
+        });
+        let opened = Opened {
+            files: Files::of(far.clone()),
+            ..Opened::plainly(false)
+        };
+        let said = Part::Said {
+            text: "Done.\n\n![After](~/shots/After.png)".to_owned(),
+        };
+        let laid = || lay_out(&said, &opened, 600.0, "en", &mut measure);
+        let before = laid();
+        assert!(before.waits && pictures_in(&before).is_empty());
+        assert!(texts_in(&before).join(" ").contains("After"));
+        far.came.store(true, std::sync::atomic::Ordering::Relaxed);
+        let after = laid();
+        assert!(!after.waits);
+        assert_eq!(pictures_in(&after)[0].0, written(&here));
     }
 
     #[test]

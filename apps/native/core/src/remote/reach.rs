@@ -12,31 +12,44 @@
 //! showed, or through SSH (`install`), for a machine the person signs in to, which needs no
 //! window open there and no pairing (ADR-0019). The messages are the same either way.
 //!
-//! The other computer's drive is listed under its name (`files`): a folder there is where a
-//! session can start, and a file is copied here to be opened. The copy stays in step with the
-//! file (`mirror`): saved here it is written there, and written there it is copied again.
+//! The other computer's drive is kept here as a folder of its own (`drive`), which the window
+//! shows as it shows this computer's.
+//!
+//! A session there that is a conversation is drawn here as one (ADR-0032): its log is copied
+//! here as it grows (`logs`), and what the person says, picks or stops goes there as the order
+//! the bridge would be given here (`orders`).
 
-mod files;
-mod mirror;
+mod drive;
+mod look;
+mod orders;
 
-pub use files::{FarItem, FarRow};
-
+use crate::columns::DriveLook;
+use crate::commands::files::{Finds, Found, Kind, Walk};
+use crate::remote::alike::{Alike, Exchange, Wearer};
 use crate::remote::devices::{key_hex, parse_key_hex, write_private};
 use crate::remote::host::{MISSING, OLDER};
 use crate::remote::install::{self, Ssh};
+use crate::remote::logs::Copies;
 use crate::remote::pairing::Invite;
-use crate::remote::protocol::{Ask, Stamp};
+use crate::remote::protocol::{Ask, Match, Stamp, FOLDERS, LANES};
+use crate::sessions::conversation::gap::Checks;
+use crate::sessions::starts::Starts;
+use crate::terminal::activity::Activity;
+use crate::terminal::agent::Agent;
 use crate::terminal::cells::GridSize;
-use crate::terminal::{Far, Palette, Terminal, ViewSize};
+use crate::terminal::{Checked, Far, Logged, Palette, Terminal, ViewSize};
 use crate::Relock;
-use mirror::{Mirror, Mirrors, Step};
-use northroom_link::{Address, Client, Heard, Relays, Secret, Sending};
+use drive::{Drive, Event, Hands};
+use look::Look;
+use northroom_bridge::order::Order;
+use northroom_link::{Address, Client, Heard, Networks, Relays, Secret, Sending};
+use orders::Orders;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The file in the app's folder that keeps this computer's key as a device and the computers
 /// it has paired with.
@@ -46,27 +59,24 @@ pub const FILE: &str = "computers.json";
 /// link notices it was forgotten.
 const HEARD_EVERY: Duration = Duration::from_millis(200);
 /// How long after a link fails or closes the next try is made: first, and at most. Each try
-/// that fails doubles the wait.
-/// How often the open folders of a connected computer are listed again, and its files'
-/// copies here brought in step.
+/// that fails doubles the wait, and one is made at once when the networks here change.
 #[cfg(not(test))]
-const LIST_EVERY: Duration = Duration::from_secs(3);
+const RETRY_FIRST: Duration = Duration::from_millis(250);
 #[cfg(test)]
-const LIST_EVERY: Duration = Duration::from_millis(150);
-/// How much of a file is asked for at a time; what the other computer sends at most.
-const PIECE_BYTES: usize = 1024 * 1024;
-/// The largest file copied here by a press on its row.
-const FETCH_MOST_BYTES: u64 = 512 * 1024 * 1024;
-/// The largest copy written back to the other computer; what it takes at most.
-const SEND_MOST_BYTES: u64 = 64 * 1024 * 1024;
-/// How long a copy is left alone after it was written there, while the listing that still
-/// shows the file as it was is on its way.
-#[cfg(not(test))]
-const SETTLES_IN: Duration = Duration::from_secs(7);
-#[cfg(test)]
-const SETTLES_IN: Duration = Duration::from_millis(500);
-const RETRY_FIRST: Duration = Duration::from_secs(2);
+const RETRY_FIRST: Duration = Duration::from_millis(5);
 const RETRY_MOST: Duration = Duration::from_secs(30);
+/// The most of what an agent there opened that waits until it is known where the drive is.
+const OPENED_EARLY_MOST: usize = 8;
+/// A link's thread looks up every `HEARD_EVERY`. One that did not for this long was asleep, with
+/// the computer.
+const SLEPT_LEAST: Duration = Duration::from_secs(3);
+/// How long a try that began before the networks here changed is still given to be answered. After
+/// waking, the first is made before there is any network, and would say its next word only when
+/// its own turn comes, seconds after there is one.
+#[cfg(not(test))]
+const ANSWERED_WITHIN: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const ANSWERED_WITHIN: Duration = Duration::from_millis(200);
 
 /// A computer this one has paired with, and where to reach it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +147,7 @@ struct Kept {
 /// A session running on another computer, as that computer lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct FarSession {
+    /// Its name there, in letters, digits and dashes (`is_name`).
     pub id: String,
     #[serde(default)]
     pub name: String,
@@ -148,6 +159,42 @@ pub struct FarSession {
     pub agent: String,
     #[serde(default)]
     pub activity: String,
+    /// What it asks the person; empty unless it needs them and said what for.
+    #[serde(default)]
+    pub question: String,
+    /// The conversation it is, when that computer's bridge runs its agent; empty until it says
+    /// which.
+    #[serde(default)]
+    pub bridge: Option<String>,
+    /// The folders it works in there (`Terminal::works_in`), the one it started in last.
+    #[serde(default)]
+    pub works_in: Vec<String>,
+}
+
+/// Whether `id` can name a session here: it is part of its id among this computer's, which
+/// lists of them join with commas.
+fn is_name(id: &str) -> bool {
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || "-_.:".contains(letter);
+    !id.is_empty() && id.chars().all(plain)
+}
+
+impl FarSession {
+    /// The agent that runs in it.
+    pub fn agent(&self) -> Option<Agent> {
+        let mut agents = Agent::ALL.into_iter();
+        agents.find(|agent| agent.label() == self.agent)
+    }
+
+    /// What it is doing, as its computer lists it.
+    pub fn doing_what(&self) -> Activity {
+        Activity::named(&self.activity).unwrap_or(Activity::Idle)
+    }
+
+    /// The agent and the conversation this session is, when it is one.
+    fn conversation(&self) -> Option<(Agent, &str)> {
+        let conversation = self.bridge.as_deref().filter(|id| !id.is_empty())?;
+        Some((self.agent()?, conversation))
+    }
 }
 
 /// What the other computer tells this one, of the messages this side acts on. The rest are for
@@ -160,6 +207,9 @@ enum Told {
         /// The newer messages the computer takes; none from one that does not say.
         #[serde(default)]
         can: Vec<String>,
+        /// The person's own folder there.
+        #[serde(default)]
+        home: Option<String>,
     },
     Refused {},
     Sessions {
@@ -167,6 +217,8 @@ enum Told {
     },
     Started {
         session: String,
+        #[serde(default)]
+        token: Option<String>,
     },
     Gone {
         session: String,
@@ -175,15 +227,47 @@ enum Told {
         session: String,
         data: String,
     },
-    Folder {
-        #[serde(default)]
-        folder: Option<String>,
-        name: String,
-        items: Vec<FarItem>,
+    Found {
+        path: String,
+        folder: bool,
+        #[serde(flatten)]
+        stamp: Stamp,
     },
-    NoFolder {
-        #[serde(default)]
-        folder: Option<String>,
+    NotFound {
+        path: String,
+    },
+    Checks {
+        session: String,
+        #[serde(flatten)]
+        checks: Checks,
+    },
+    DriveLook {
+        #[serde(flatten)]
+        look: DriveLook,
+    },
+    Matches {
+        matches: Vec<Match>,
+    },
+    Alike(Alike),
+    Starts {
+        #[serde(flatten)]
+        starts: Starts,
+    },
+    Opened {
+        path: String,
+        #[serde(flatten)]
+        stamp: Stamp,
+    },
+    Listing {
+        folder: String,
+        at: String,
+        data: String,
+    },
+    NoListing {
+        folder: String,
+    },
+    Listed {
+        arranged: u64,
     },
     Bytes {
         file: String,
@@ -191,6 +275,8 @@ enum Told {
         picture: Option<usize>,
         from: u64,
         size: u64,
+        #[serde(default)]
+        changed: Option<u64>,
         data: String,
     },
     NoFile {
@@ -205,6 +291,23 @@ enum Told {
     },
     Kept {
         file: String,
+        size: u64,
+        changed: u64,
+    },
+    Log {
+        session: String,
+        conversation: String,
+        from: u64,
+        data: String,
+    },
+    NoLog {
+        session: String,
+    },
+    Receipt {
+        token: String,
+        ok: bool,
+        #[serde(default)]
+        value: Option<String>,
     },
     #[serde(other)]
     Other,
@@ -234,24 +337,19 @@ pub struct Seen {
     pub why: String,
     /// Whether a session there can be ended from here.
     pub ends: bool,
-    /// Its drive's rows: the drive, and under it what its open folders hold.
-    pub files: Vec<FarRow>,
-    /// Whether a session can be started in a folder there, not only at the top of its drive.
-    pub starts_in: bool,
-    /// The name of the file that could not be copied here, until the next is asked for.
-    pub not_copied: String,
-    /// The name of the copy that could not be written there, until one is.
-    pub not_sent: String,
-    /// The names of the copies that changed here and there since they matched. Neither side
-    /// is touched until the person takes that computer's by choosing the file.
-    pub both_changed: Vec<String>,
+    /// Whether that computer shows its drive to others: one with an older Northroom does not.
+    pub shows_drive: bool,
+    /// The names of the files changed here that could not be written there.
+    pub not_sent: Vec<String>,
 }
 
-/// What the app does with a computer's key and the session that computer started.
-pub type Started = Box<dyn Fn(&str, &str) + Send + Sync>;
-
-/// What the app does with the copy of a file it asked for, now that it is here.
-pub type Fetched = Box<dyn Fn(&Path) + Send + Sync>;
+/// What the app does with a computer's key, what a start asked of it goes by, and the session
+/// that computer started for it.
+pub type Started = Box<dyn Fn(&str, &str, &str) + Send + Sync>;
+/// What the app does with a computer's key and the sessions that ended there.
+pub type Over = Box<dyn Fn(&str, &[String]) + Send + Sync>;
+/// What the app does with a computer's key and the file kept here that was opened there.
+pub type Opened = Box<dyn Fn(&str, &Path) + Send + Sync>;
 
 /// What the app does when a paired computer says something that is not a terminal's own.
 pub struct Events {
@@ -259,60 +357,21 @@ pub struct Events {
     pub changed: Box<dyn Fn() + Send + Sync>,
     /// The computer with this key started the session this computer asked it for.
     pub started: Started,
-    /// A file asked for with `fetch` was copied here.
-    pub fetched: Fetched,
+    /// These sessions of the computer with this key ended while it was connected.
+    pub ended: Over,
+    /// A program or an agent of the computer with this key opened the file kept here at the path.
+    pub opened: Opened,
+    /// The file or folder at the path was made here for another computer's drive, never got there
+    /// and is in none any more: it goes to the trash here, where the person finds it.
+    pub let_go: Box<dyn Fn(&Path) + Send + Sync>,
+    /// How the app looks, which every computer of the person's shares.
+    pub look: Box<dyn Wearer>,
 }
 
-/// A file being copied here, piece by piece.
-struct Fetch {
-    name: String,
-    /// The names of the folders it is in there.
-    trail: Vec<String>,
-    /// Its stamp there when the copy began.
-    there: Stamp,
-    /// Where the pieces are written until the last one.
-    part: PathBuf,
-    to: PathBuf,
-    out: std::fs::File,
-    /// The byte the next piece starts at.
-    next: u64,
-    /// Whether the copy opens once it is here: the person chose the file. One that does not
-    /// replaces the copy only while the copy is still as it was when this began (`was`): a
-    /// copy the person saved meanwhile is theirs to keep.
-    opens: bool,
-    was: Option<Stamp>,
-}
-
-/// A copy being written to the other computer: where it is, and its stamp as it was read.
-struct Sent {
-    path: PathBuf,
-    here: Stamp,
-}
-
-/// Gives the copy at `to` what `part` holds. A copy that is there keeps being the same file,
-/// written over, so a tab that shows it stays on it; the first copy takes `part`'s place.
-fn placed(part: &Path, to: &Path) -> std::io::Result<()> {
-    if !to.is_file() {
-        return std::fs::rename(part, to);
-    }
-    let mut from = std::fs::File::open(part)?;
-    let mut over = std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(to)?;
-    std::io::copy(&mut from, &mut over)?;
-    std::fs::remove_file(part)
-}
-
-/// A file to copy here: its id there, its name and the names of the folders it is in, its
-/// stamp there, where the copy goes, and whether it opens once it is here.
-struct Copy {
-    file: String,
-    name: String,
-    trail: Vec<String>,
-    there: Stamp,
-    to: PathBuf,
-    opens: bool,
+/// A session asked for and not yet known to be started.
+struct Starting {
+    token: String,
+    ask: Ask,
 }
 
 /// A session of another computer shown in a terminal here.
@@ -336,39 +395,79 @@ struct Linked {
     why: Mutex<String>,
     /// The newer messages the computer said it takes, while it is connected.
     can: Mutex<Vec<String>>,
-    files: Mutex<files::Files>,
-    /// The files being copied here, by their id there.
-    fetching: Mutex<HashMap<String, Fetch>>,
-    /// The name of the last file that could not be copied.
-    not_copied: Mutex<String>,
-    /// The copies being written there, by the file's id there.
-    writing: Mutex<HashMap<String, Sent>>,
-    not_sent: Mutex<String>,
-    both_changed: Mutex<Vec<String>>,
-    /// When each copy was last written there (`SETTLES_IN`).
-    settled: Mutex<HashMap<PathBuf, Instant>>,
+    /// The person's own folder there, once it said which.
+    home: Mutex<Option<PathBuf>>,
+    look: Mutex<Look>,
+    alike: Mutex<Exchange>,
+    /// Who hears what is found in its drive, while something is searched, and what was found last.
+    finds: Mutex<Option<Finds>>,
+    matched: Mutex<Vec<Match>>,
+    /// What a new session of its can start with, once it said so.
+    starts: Mutex<Option<Starts>>,
+    /// Who waits for how a session's work is checked, by the session.
+    checking: Mutex<HashMap<String, Checked>>,
+    drive: Drive,
+    /// What an agent there opened before it said where its drive is, to open once it did.
+    opened_early: Mutex<Vec<(String, Stamp)>>,
+    /// The copies kept here of its conversations' logs, and the conversation each session's
+    /// log is followed of on the link there is.
+    copies: Copies,
+    logs: Mutex<HashMap<String, String>>,
+    orders: Mutex<Orders>,
+    starting: Mutex<Vec<Starting>>,
+    /// The computer listed its sessions on the link there is.
+    listed: AtomicBool,
 }
 
 impl Linked {
-    fn new(computer: Computer, code: Option<String>) -> Arc<Self> {
-        Arc::new(Self {
-            computer: Mutex::new(computer),
-            code: Mutex::new(code),
-            sending: Mutex::new(None),
-            standing: Mutex::new(Standing::Connecting),
-            sessions: Mutex::new(Vec::new()),
-            shown: Mutex::new(HashMap::new()),
-            forgotten: AtomicBool::new(false),
-            why: Mutex::new(String::new()),
-            can: Mutex::new(Vec::new()),
-            files: Mutex::default(),
-            fetching: Mutex::default(),
-            not_copied: Mutex::default(),
-            writing: Mutex::default(),
-            not_sent: Mutex::default(),
-            both_changed: Mutex::default(),
-            settled: Mutex::default(),
+    /// The link of `inner` to `computer`. What is kept of that computer is in the app's folder.
+    fn new(inner: &Inner, computer: Computer, code: Option<String>) -> Arc<Self> {
+        let copies = Copies::of(inner.support(), &computer.key);
+        copies.tidy();
+        let events = Arc::clone(&inner.events);
+        let lets_go = Arc::clone(&inner.events);
+        Arc::new_cyclic(|linked: &Weak<Self>| {
+            let linked = linked.clone();
+            let hands = Hands {
+                ask: Box::new(move |ask| {
+                    if let Some(linked) = linked.upgrade() {
+                        linked.ask(ask);
+                    }
+                }),
+                changed: Box::new(move || (events.changed)()),
+                let_go: Box::new(move |left| (lets_go.let_go)(left)),
+            };
+            let kept = copies.keeps_in().to_owned();
+            Self {
+                drive: Drive::open(kept, inner.name.clone(), hands),
+                copies,
+                logs: Mutex::default(),
+                opened_early: Mutex::default(),
+                orders: Mutex::default(),
+                starting: Mutex::default(),
+                listed: AtomicBool::new(false),
+                computer: Mutex::new(computer),
+                code: Mutex::new(code),
+                sending: Mutex::new(None),
+                standing: Mutex::new(Standing::Connecting),
+                sessions: Mutex::new(Vec::new()),
+                shown: Mutex::new(HashMap::new()),
+                forgotten: AtomicBool::new(false),
+                why: Mutex::new(String::new()),
+                can: Mutex::new(Vec::new()),
+                home: Mutex::default(),
+                look: Mutex::default(),
+                alike: Mutex::default(),
+                finds: Mutex::default(),
+                matched: Mutex::default(),
+                starts: Mutex::default(),
+                checking: Mutex::default(),
+            }
         })
+    }
+
+    fn is_connected(&self) -> bool {
+        *self.standing.relock() == Standing::Connected
     }
 
     fn can(&self, message: &str) -> bool {
@@ -378,7 +477,107 @@ impl Linked {
     /// Asks the other computer, if the link is open.
     fn ask(&self, ask: &Ask) {
         if let Some(sending) = self.sending.relock().as_ref() {
-            sending.send(serde_json::to_vec(ask).unwrap_or_default());
+            sending.send(ask.lane(), serde_json::to_vec(ask).unwrap_or_default());
+        }
+    }
+
+    /// Follows the log of each conversation shown here that is not followed yet, from where
+    /// its copy ends.
+    fn follow_logs(&self) {
+        if !self.can("log") {
+            return;
+        }
+        let shown: Vec<String> = self.shown.relock().keys().cloned().collect();
+        let sessions = self.sessions.relock();
+        let mut logs = self.logs.relock();
+        for session in sessions.iter().filter(|one| shown.contains(&one.id)) {
+            let Some((_, conversation)) = session.conversation() else {
+                continue;
+            };
+            if logs.get(&session.id).is_some_and(|of| of == conversation) {
+                continue;
+            }
+            logs.insert(session.id.clone(), conversation.to_owned());
+            self.ask(&Ask::Log {
+                session: session.id.clone(),
+                conversation: conversation.to_owned(),
+                from: self.copies.held(conversation),
+            });
+        }
+    }
+
+    /// `data` is what the log of `conversation`, which `session` is, holds from byte `from`. One
+    /// that does not go on from its copy is followed anew, from where the copy ends, when the
+    /// sessions are next looked at.
+    fn logged(&self, session: String, conversation: &str, from: u64, data: &str) {
+        if self.logs.relock().get(&session).map(String::as_str) != Some(conversation) {
+            return;
+        }
+        match self.copies.add(conversation, from, data) {
+            Some(upto) => {
+                self.ask(&Ask::LogTaken { session, upto });
+                crate::sessions::conversation::log_grew();
+            }
+            None => drop(self.logs.relock().remove(&session)),
+        }
+    }
+
+    /// Sends the orders that have not been, and those a link that went may have lost.
+    fn say_orders(&self) {
+        // Held while they are sent, so two threads that give orders keep theirs in order.
+        let mut orders = self.orders.relock();
+        for ask in orders.next() {
+            self.ask(&ask);
+        }
+    }
+
+    /// The link went: nothing is followed on it any more, and what was on its way is said again
+    /// on the next.
+    fn link_went(&self) {
+        *self.sending.relock() = None;
+        self.can.relock().clear();
+        self.logs.relock().clear();
+        self.checking.relock().clear();
+        self.orders.relock().link_went();
+        self.look.relock().link_went();
+        *self.alike.relock() = Exchange::default();
+        self.listed.store(false, Ordering::Relaxed);
+        self.drive.tell(Event::Went);
+    }
+
+    /// The computer lists `sessions`. Returns those that ended there since it last did, on the
+    /// link there is: one that is not listed after a new link may only not have started yet.
+    fn lists(&self, mut sessions: Vec<FarSession>) -> Vec<String> {
+        sessions.retain(|session| is_name(&session.id));
+        let before = std::mem::replace(&mut *self.sessions.relock(), sessions.clone());
+        if !self.listed.swap(true, Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let ids = before.into_iter().map(|session| session.id);
+        ids.filter(|id| sessions.iter().all(|session| session.id != *id))
+            .collect()
+    }
+
+    /// Its drive was searched, and `matches` found.
+    fn matches(&self, matches: Vec<Match>) {
+        let found = matches.iter().filter_map(|one| {
+            let path = Path::new(&one.path);
+            Found::at(path, path, one.kind)
+        });
+        let mut finds = self.finds.relock();
+        if finds
+            .take_if(|finds| !finds.found(found.collect()))
+            .is_none()
+        {
+            *self.matched.relock() = matches;
+        }
+    }
+
+    fn see(&self, session: &str) {
+        if self.can(FOLDERS) {
+            self.ask(&Ask::Seen {
+                session: session.to_owned(),
+            });
         }
     }
 
@@ -407,29 +606,9 @@ impl Linked {
             sessions: self.sessions.relock().clone(),
             why: self.why.relock().clone(),
             ends: self.can("end"),
-            files: self.files.relock().rows(),
-            starts_in: self.can("start-in"),
-            not_copied: self.not_copied.relock().clone(),
-            not_sent: self.not_sent.relock().clone(),
-            both_changed: self.both_changed.relock().clone(),
+            shows_drive: self.can(FOLDERS),
+            not_sent: self.drive.not_sent(),
         }
-    }
-
-    /// Asks for what every open folder holds now.
-    fn list(&self) {
-        for folder in self.files.relock().wanted() {
-            self.ask(&Ask::List { folder });
-        }
-    }
-
-    /// Asks for the piece of `file` that starts at byte `from`.
-    fn read(&self, file: &str, from: u64) {
-        self.ask(&Ask::Read {
-            file: file.to_owned(),
-            picture: None,
-            from,
-            length: PIECE_BYTES,
-        });
     }
 }
 
@@ -467,14 +646,174 @@ impl Far for FarSide {
         }
     }
 
+    fn order(&self, order: &Order) -> bool {
+        let Some(linked) = self.linked.upgrade() else {
+            return false;
+        };
+        let conversation = {
+            let sessions = linked.sessions.relock();
+            let session = sessions.iter().find(|one| one.id == self.session);
+            session
+                .and_then(FarSession::conversation)
+                .map(|(_, conversation)| conversation.to_owned())
+        };
+        let Some(conversation) = conversation.filter(|_| linked.can("order")) else {
+            return false;
+        };
+        let there = |file: &Path| linked.drive.there(file);
+        let mut orders = linked.orders.relock();
+        orders.give(&self.session, &conversation, order, there);
+        drop(orders);
+        linked.say_orders();
+        true
+    }
+
+    fn refer(&self, files: &[PathBuf]) {
+        let Some(linked) = self.linked.upgrade().filter(|linked| linked.can("order")) else {
+            return;
+        };
+        let there = |file: &Path| linked.drive.there(file);
+        linked.orders.relock().name(&self.session, files, there);
+        linked.say_orders();
+    }
+
+    fn find(&self, path: &Path) -> Option<PathBuf> {
+        self.linked.upgrade()?.drive.find(path.to_str()?)
+    }
+
+    fn read(&self, path: &Path) -> Option<PathBuf> {
+        let linked = self.linked.upgrade()?;
+        let here = linked.drive.find(path.to_str()?)?;
+        (!linked.drive.is_coming(&here)).then_some(here)
+    }
+
+    fn look_in(&self, folder: &Path) {
+        if let Some(linked) = self.linked.upgrade() {
+            linked.drive.tell(Event::LookedIn(folder.to_owned()));
+        }
+    }
+
+    fn changes(&self) -> u64 {
+        drive::changes()
+    }
+
+    fn home(&self) -> Option<PathBuf> {
+        self.linked.upgrade()?.home.relock().clone()
+    }
+
+    fn works_in(&self) -> Vec<PathBuf> {
+        let Some(linked) = self.linked.upgrade() else {
+            return Vec::new();
+        };
+        let sessions = linked.sessions.relock();
+        let session = sessions.iter().find(|one| one.id == self.session);
+        let folders = session.map(|session| session.works_in.iter().map(PathBuf::from));
+        folders.map_or_else(Vec::new, Iterator::collect)
+    }
+
+    fn started_in(&self) -> Option<PathBuf> {
+        let there = self.works_in().pop()?;
+        self.linked.upgrade()?.drive.here(there.to_str()?)
+    }
+
+    fn checks(&self, then: Checked) {
+        let Some(linked) = self.linked.upgrade().filter(|linked| linked.can(FOLDERS)) else {
+            return;
+        };
+        linked.checking.relock().insert(self.session.clone(), then);
+        linked.ask(&Ask::Checks {
+            session: self.session.clone(),
+        });
+    }
+
+    fn logged(&self) -> Option<Logged> {
+        let linked = self.linked.upgrade()?;
+        let sessions = linked.sessions.relock();
+        let session = sessions.iter().find(|one| one.id == self.session)?;
+        let (agent, conversation) = session.conversation()?;
+        Some(Logged {
+            agent,
+            conversation: conversation.to_owned(),
+            keeps_in: linked.copies.keeps_in().to_owned(),
+        })
+    }
+
     fn leave(&self) {
         let Some(linked) = self.linked.upgrade() else {
             return;
         };
         linked.shown.relock().remove(&self.session);
+        linked.logs.relock().remove(&self.session);
         linked.ask(&Ask::Unfollow {
             session: self.session.clone(),
         });
+    }
+}
+
+/// Cuts the waits for the next try short: rung when the networks here change, and when a computer
+/// is forgotten or the app quits.
+#[derive(Default)]
+struct Bell {
+    rung: Mutex<u64>,
+    rings: Condvar,
+}
+
+impl Bell {
+    fn ring(&self) {
+        *self.rung.relock() += 1;
+        self.rings.notify_all();
+    }
+
+    fn rung(&self) -> u64 {
+        *self.rung.relock()
+    }
+
+    /// Waits `most`, or until it was rung more than `before` times.
+    fn wait(&self, before: u64, most: Duration) {
+        let rung = self.rung.relock();
+        let waited = self
+            .rings
+            .wait_timeout_while(rung, most, |rung| *rung == before);
+        drop(waited);
+    }
+}
+
+/// A try to reach a computer: when it was made, and how often the bell had been rung.
+struct Tried {
+    at: Instant,
+    rung: u64,
+}
+
+impl Tried {
+    fn now(bell: &Bell) -> Self {
+        Self {
+            at: Instant::now(),
+            rung: bell.rung(),
+        }
+    }
+
+    /// Whether the networks changed since, and it was not answered in good time.
+    fn is_in_vain(&self, bell: &Bell) -> bool {
+        bell.rung() != self.rung && self.at.elapsed() >= ANSWERED_WITHIN
+    }
+}
+
+/// Notices that this computer slept. A link does not outlast that by much, and can't be told from
+/// one that is only quiet: its clock stood still meanwhile.
+struct Awake {
+    looked: SystemTime,
+}
+
+impl Awake {
+    fn since(now: SystemTime) -> Self {
+        Self { looked: now }
+    }
+
+    /// Whether it slept between the last look and `now`.
+    fn slept(&mut self, now: SystemTime) -> bool {
+        let before = std::mem::replace(&mut self.looked, now);
+        let since = now.duration_since(before).unwrap_or_default();
+        since >= SLEPT_LEAST
     }
 }
 
@@ -484,11 +823,27 @@ struct Inner {
     /// This computer's name, as the other lists it.
     name: String,
     links: Mutex<Vec<Arc<Linked>>>,
-    events: Events,
+    events: Arc<Events>,
     closed: AtomicBool,
+    bell: Arc<Bell>,
+    _networks: Networks,
     ssh: Ssh,
-    /// The copies of other computers' files kept in this drive.
-    mirrors: Mutex<Mirrors>,
+}
+
+/// Whether `details` are of a file that only stands in for another computer's: it has that one's
+/// size and date, and holds nothing yet.
+pub fn stands_in(details: &std::fs::Metadata) -> bool {
+    drive::is_stand_in(details)
+}
+
+/// How a file of another computer, by that one's name, stands while it is not here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Awaited {
+    ComingFrom(String),
+    /// That computer is out of reach: it comes once it is reached.
+    Beyond(String),
+    /// That computer could not read it.
+    NotReadBy(String),
 }
 
 /// This computer's links to the computers it has paired with. Dropping it closes them.
@@ -499,6 +854,7 @@ pub struct Reach {
 impl Drop for Reach {
     fn drop(&mut self) {
         self.inner.closed.store(true, Ordering::Relaxed);
+        self.inner.bell.ring();
     }
 }
 
@@ -519,18 +875,21 @@ impl Reach {
         let path = folder.join(FILE);
         let (secret, computers) =
             read(&path).unwrap_or_else(|| (Secret::generate().to_bytes(), Vec::new()));
+        let bell = Arc::<Bell>::default();
+        let rings = Arc::clone(&bell);
         let inner = Arc::new(Inner {
+            _networks: Networks::watch(move || rings.ring()),
+            bell,
             path,
             secret,
             name,
             links: Mutex::new(Vec::new()),
-            events,
+            events: Arc::new(events),
             closed: AtomicBool::new(false),
             ssh,
-            mirrors: Mutex::new(Mirrors::open(folder)),
         });
         for computer in computers {
-            inner.reach(Linked::new(computer, None));
+            inner.reach(Linked::new(&inner, computer, None));
         }
         Self { inner }
     }
@@ -549,8 +908,8 @@ impl Reach {
         };
         let computer = Computer::of(&invite);
         self.inner.drop_link(&computer.key);
-        self.inner
-            .reach(Linked::new(computer, Some(invite.code.clone())));
+        let code = Some(invite.code.clone());
+        self.inner.reach(Linked::new(&self.inner, computer, code));
         (self.inner.events.changed)();
         true
     }
@@ -564,7 +923,7 @@ impl Reach {
         };
         let computer = Computer::through_ssh(&target);
         self.inner.drop_link(&computer.key);
-        self.inner.reach(Linked::new(computer, None));
+        self.inner.reach(Linked::new(&self.inner, computer, None));
         self.inner.keep();
         (self.inner.events.changed)();
         true
@@ -582,8 +941,13 @@ impl Reach {
     /// Forgets the computer with `key`: its link closes and it is no longer kept. The terminals
     /// here that showed its sessions say they ended.
     pub fn forget(&self, key: &str) {
-        self.inner.mirrors.relock().forget_computer(key);
+        let linked = self.inner.linked(key);
+        // First the link, so nothing it still brings is kept.
         self.inner.drop_link(key);
+        if let Some(linked) = linked {
+            linked.drive.forget();
+            linked.copies.forget(drive::UNSENT);
+        }
         self.inner.keep();
         (self.inner.events.changed)();
     }
@@ -593,68 +957,255 @@ impl Reach {
         links.iter().map(|linked| linked.seen()).collect()
     }
 
-    /// Asks the computer with `key` to start a session, in `folder` there when it takes one
-    /// and else at the top of its drive. `Events::started` hears which.
-    pub fn start(&self, key: &str, folder: Option<&str>) {
+    /// Asks the computer with `key` to start a session, with `command` if it is given one, in the
+    /// folder that is `here` or else at the top of its drive. Returns what the asking goes by:
+    /// `Events::started` hears which session it was. `None` when that computer is not connected,
+    /// or takes none.
+    pub fn start(&self, key: &str, here: &Path, command: Option<&str>) -> Option<String> {
+        let linked = self
+            .inner
+            .linked(key)
+            .filter(|linked| linked.can(FOLDERS))?;
+        let token = orders::token();
+        let ask = Ask::Start {
+            folder: linked.drive.there(here),
+            command: command.map(str::to_owned),
+            token: Some(token.clone()),
+        };
+        linked.ask(&ask);
+        linked.starting.relock().push(Starting {
+            token: token.clone(),
+            ask,
+        });
+        Some(token)
+    }
+
+    /// What the computer with `key` says of `session`.
+    pub fn session(&self, key: &str, session: &str) -> Option<FarSession> {
+        let linked = self.inner.linked(key)?;
+        let sessions = linked.sessions.relock();
+        sessions.iter().find(|one| one.id == session).cloned()
+    }
+
+    /// The person has `session` of the computer with `key` before them.
+    pub fn see(&self, key: &str, session: &str) {
         if let Some(linked) = self.inner.linked(key) {
-            let folder = folder
-                .filter(|folder| !folder.is_empty() && linked.can("start-in"))
-                .map(str::to_owned);
-            linked.ask(&Ask::Start { folder });
+            linked.see(session);
         }
     }
 
-    /// Opens `folder` of the computer with `key` in its rows, or closes it when it is open.
-    /// The drive itself is the empty id. An opened folder's files follow once that computer
-    /// lists them.
-    pub fn toggle_folder(&self, key: &str, folder: &str) {
+    /// The folder here that is the drive of the computer with `key`, and what it is called.
+    pub fn drive(&self, key: &str) -> Option<(PathBuf, String)> {
+        let linked = self.inner.linked(key)?;
+        let folder = linked.drive.folder();
+        let there = linked.drive.there(&folder);
+        let named = there.as_deref().and_then(|there| there.rsplit('/').next());
+        let name = named.filter(|name| !name.is_empty()).map(str::to_owned);
+        let name = name.unwrap_or_else(|| linked.computer.relock().name.clone());
+        Some((folder, name))
+    }
+
+    /// The link to the computer the file or folder `here` is kept of, if it is one's.
+    fn kept_of(&self, here: &Path) -> Option<Arc<Linked>> {
+        let links = self.inner.links.relock();
+        links
+            .iter()
+            .find(|linked| here.starts_with(linked.drive.keeps_in()))
+            .cloned()
+    }
+
+    /// The path on its own computer of what is `here`.
+    pub fn there(&self, here: &Path) -> Option<String> {
+        self.kept_of(here)?.drive.there(here)
+    }
+
+    /// Where the file at `there` on the computer with `key` is here. It may not be copied yet
+    /// (`want`, `whole`).
+    pub fn here(&self, key: &str, there: &str) -> Option<PathBuf> {
+        self.inner.linked(key)?.drive.here(there)
+    }
+
+    /// The window of the computer with `key` has these folders and files in view, by their paths
+    /// here.
+    pub fn view(&self, key: &str, folders: Vec<PathBuf>, files: Vec<PathBuf>) {
+        if let Some(linked) = self.inner.linked(key) {
+            linked.drive.tell(Event::View(folders, files));
+        }
+    }
+
+    /// How the drive of the computer with `key` looks, its files by their paths here. `None` before
+    /// that computer said, and while it is asked for another look.
+    pub fn look(&self, key: &str) -> Option<DriveLook> {
+        let linked = self.inner.linked(key)?;
+        let mut look = linked.look.relock();
+        look.here(|there| linked.drive.find(there))
+    }
+
+    /// The drive of the computer with `key` was made to look so here: it is to look so there.
+    pub fn set_look(&self, key: &str, to: &DriveLook) {
         let Some(linked) = self.inner.linked(key) else {
             return;
         };
-        if linked.files.relock().toggle(folder) {
-            linked.ask(&Ask::List {
-                folder: Some(folder.to_owned()).filter(|folder| !folder.is_empty()),
-            });
+        let there = |here: &Path| linked.drive.there(here);
+        let mut look = linked.look.relock();
+        if let Some(ask) = look.set(to, there, linked.can(FOLDERS)) {
+            linked.ask(&ask);
         }
-        (self.inner.events.changed)();
     }
 
-    /// Copies `file` of the computer with `key` into `folder` here, under the folders it is
-    /// in there, replacing an earlier copy. `Events::fetched` hears when it is there; one that
-    /// could not be copied is named in `Seen::not_copied`. From then on the copy and the file
-    /// are kept the same (`mirror`). False when the file is not one that computer listed.
-    pub fn fetch(&self, key: &str, file: &str, folder: &Path) -> bool {
-        let Some(linked) = self.inner.linked(key) else {
-            return false;
+    /// The person changed how the app looks: every computer there is a link to is told.
+    pub fn look_changed(&self) {
+        let links = self.inner.links.relock().clone();
+        for linked in links {
+            if linked.is_connected() && linked.can(FOLDERS) {
+                self.inner.say_look(&linked);
+            }
+        }
+    }
+
+    /// What a new session of the computer with `key` can start with, as it last said.
+    pub fn starts(&self, key: &str) -> Option<Starts> {
+        self.inner.linked(key)?.starts.relock().clone()
+    }
+
+    /// The next conversation of `agent` on the computer with `key` starts with `option` set to
+    /// `value`. It says so itself once it was asked; until then it is taken to be.
+    pub fn start_with(&self, key: &str, agent: &str, option: &str, value: &str) {
+        let linked = self.inner.linked(key);
+        let Some(linked) = linked.filter(|linked| linked.can(FOLDERS)) else {
+            return;
         };
-        let wanted = {
-            let files = linked.files.relock();
-            let item = files.item(file).filter(|item| !item.is_folder());
-            let trail = files
-                .trail_of(file)
-                .filter(|trail| trail.iter().all(|name| files::plain(name)));
-            item.zip(trail)
+        if let Some(starts) = linked.starts.relock().as_mut() {
+            starts.pick(agent, option, value);
+        }
+        linked.ask(&Ask::StartsWith {
+            agent: agent.to_owned(),
+            option: option.to_owned(),
+            value: value.to_owned(),
+        });
+    }
+
+    /// Walks the drive of the computer with `key` there, for what is searched in it. `None` while
+    /// that computer is out of reach or has yet to say where its drive is: what is here of it is
+    /// searched then.
+    pub fn search(&self, key: &str, hidden: bool) -> Option<Walk> {
+        let linked = self
+            .inner
+            .linked(key)
+            .filter(|linked| linked.can(FOLDERS) && linked.drive.is_placed())?;
+        let asked = Arc::downgrade(&linked);
+        let ask = move |words: Option<&str>| {
+            let ask = match words.map(str::to_owned) {
+                Some(words) => Ask::Search { words, hidden },
+                None => Ask::SearchOver,
+            };
+            if let Some(linked) = asked.upgrade() {
+                linked.ask(&ask);
+            }
         };
-        let Some((item, trail)) = wanted else {
-            return false;
+        let (walk, finds) = Walk::there(Box::new(ask));
+        *linked.finds.relock() = Some(finds);
+        Some(walk)
+    }
+
+    /// Makes what a search found last at `here` known here, so it can be opened.
+    pub fn place(&self, here: &Path) {
+        let Some(linked) = self.kept_of(here).filter(|_| !here.exists()) else {
+            return;
         };
-        let Some(name) = item.file_name() else {
-            return false;
-        };
-        linked.not_copied.relock().clear();
-        let to = trail
-            .iter()
-            .fold(folder.to_path_buf(), |to, name| to.join(name));
-        let copy = Copy {
-            file: file.to_owned(),
-            trail,
-            there: item.stamp().unwrap_or_default(),
-            to: to.join(&name),
-            name,
-            opens: true,
-        };
-        self.inner.copy(&linked, copy);
-        true
+        let relative = here.strip_prefix(linked.drive.folder()).ok();
+        let matched = linked.matched.relock();
+        let mut matched = matched.iter();
+        let matched = matched.find(|one| Some(Path::new(&one.path)) == relative);
+        if let Some((one, there)) = matched.zip(linked.drive.there(here)) {
+            let stamp = (one.kind == Kind::File).then_some(one.stamp);
+            linked.drive.place(there, stamp);
+        }
+    }
+
+    /// Whether `here` is another computer's file or folder, here or not.
+    pub fn is_elsewhere(&self, here: &Path) -> bool {
+        self.kept_of(here).is_some()
+    }
+
+    /// Has what is at `from` copied to `to`, in one computer's drive, by that computer.
+    pub fn copy(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let gone = || std::io::Error::other("its computer is not paired with");
+        self.kept_of(from).ok_or_else(gone)?.drive.copy(from, to)
+    }
+
+    /// Has these files and folders, of one computer's drive, put in one archive by it.
+    pub fn compress(&self, files: Vec<PathBuf>) {
+        let linked = files.first().and_then(|file| self.kept_of(file));
+        if let Some(linked) = linked {
+            linked.drive.tell(Event::Compressed(files));
+        }
+    }
+
+    /// Copies the file `here` from its own computer, if it is not yet. `Events::changed` hears
+    /// when it is.
+    pub fn want(&self, here: &Path) {
+        if let Some(linked) = self.kept_of(here) {
+            linked.drive.tell(Event::Wanted(here.to_owned(), None));
+        }
+    }
+
+    /// How what is in the folder `here`, another computer's, stands while that one has not said what
+    /// is in it: `Connecting` while it is asked. `None` once it has, and for a folder of this
+    /// computer's own.
+    pub fn unlisted(&self, here: &Path) -> Option<Standing> {
+        let linked = self.kept_of(here)?;
+        let standing = *linked.standing.relock();
+        match standing {
+            Standing::Connected if linked.drive.is_listed(here) => None,
+            Standing::Connected => Some(Standing::Connecting),
+            standing => Some(standing),
+        }
+    }
+
+    /// Whether the file `here` is another computer's and is not copied yet. It is not asked for.
+    pub fn stands_in(&self, here: &Path) -> bool {
+        std::fs::metadata(here).is_ok_and(|details| drive::is_stand_in(&details))
+            && self.kept_of(here).is_some()
+    }
+
+    /// How the file `here` stands, when it is another computer's and is not copied yet: it is
+    /// asked for. `Events::changed` hears when it is here.
+    pub fn awaited(&self, here: &Path) -> Option<Awaited> {
+        let linked = self.kept_of(here)?;
+        if !linked.drive.is_coming(here) {
+            return None;
+        }
+        let computer = linked.computer.relock().name.clone();
+        Some(match linked.is_connected() {
+            _ if linked.drive.could_not_read(here) => Awaited::NotReadBy(computer),
+            true => Awaited::ComingFrom(computer),
+            false => Awaited::Beyond(computer),
+        })
+    }
+
+    /// Waits until the file `here` is copied from its own computer, for `patience` at most.
+    /// Whether it can be read. True for a file of this computer's own.
+    pub fn whole(&self, here: &Path, patience: Duration) -> bool {
+        // Found and let go before the wait: it may be long.
+        let linked = self.kept_of(here);
+        linked.is_none_or(|linked| linked.drive.whole(here, patience))
+    }
+
+    /// What was at `from` here was moved to `to`, in one computer's drive: it is moved there too.
+    pub fn moved(&self, from: &Path, to: &Path) {
+        if let Some(linked) = self.kept_of(from) {
+            linked
+                .drive
+                .tell(Event::Moved(from.to_owned(), to.to_owned()));
+        }
+    }
+
+    /// Puts what is `here` in its own computer's trash. Returns where what was here of it waits:
+    /// moved back from there (`moved`), it is put back there too.
+    pub fn trash(&self, here: &Path) -> std::io::Result<Option<PathBuf>> {
+        let gone = || std::io::Error::other("its computer is not paired with");
+        self.kept_of(here).ok_or_else(gone)?.drive.trash(here)
     }
 
     /// A terminal here in `view` that shows `session` of the computer with `key`. It shows
@@ -688,6 +1239,7 @@ impl Reach {
         );
         side.followed.store(true, Ordering::Relaxed);
         linked.follow(session, grid);
+        linked.follow_logs();
         Some(terminal)
     }
 }
@@ -702,6 +1254,11 @@ enum Ended {
 }
 
 impl Inner {
+    /// The app's folder.
+    fn support(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
     fn linked(&self, key: &str) -> Option<Arc<Linked>> {
         let links = self.links.relock();
         links
@@ -722,6 +1279,7 @@ impl Inner {
         };
         for linked in dropped {
             linked.forgotten.store(true, Ordering::Relaxed);
+            self.bell.ring();
             *linked.sending.relock() = None;
             let shown: Vec<Terminal> = linked
                 .shown
@@ -779,11 +1337,11 @@ impl Inner {
         // copy that does not help is not made over and over.
         let mut may_set_up = true;
         while !self.over(linked) {
+            // Counted from before the try: the networks may change while it fails.
+            let rung = self.bell.rung();
             self.stands(linked, Standing::Connecting);
             let (ended, welcomed, said) = self.connect(linked);
-            *linked.sending.relock() = None;
-            linked.can.relock().clear();
-            self.fetches_failed(linked);
+            linked.link_went();
             if ended == Ended::Over {
                 break;
             }
@@ -796,7 +1354,7 @@ impl Inner {
             } else {
                 (wait * 2).min(RETRY_MOST)
             };
-            self.rest(linked, wait);
+            self.bell.wait(rung, wait);
         }
     }
 
@@ -808,7 +1366,8 @@ impl Inner {
         if wants_host && std::mem::take(may_set_up) && self.set_up(linked) {
             return true;
         }
-        if !welcomed && !wants_host {
+        // Nothing is said of a try that was given up here, and the last reason still holds.
+        if !welcomed && !wants_host && !said.is_empty() {
             *linked.why.relock() = install::reason(said);
         }
         self.stands(linked, Standing::OutOfReach);
@@ -832,14 +1391,6 @@ impl Inner {
         }
     }
 
-    /// Waits `most` before the next try, or less once the link is over.
-    fn rest(&self, linked: &Linked, most: Duration) {
-        let started = std::time::Instant::now();
-        while started.elapsed() < most && !self.over(linked) {
-            std::thread::sleep(HEARD_EVERY);
-        }
-    }
-
     fn stands(&self, linked: &Linked, standing: Standing) {
         let changed = std::mem::replace(&mut *linked.standing.relock(), standing) != standing;
         if changed {
@@ -847,15 +1398,17 @@ impl Inner {
         }
     }
 
-    /// Opens the link to `computer`: through SSH for a machine reached that way, else dialled
-    /// by its key.
-    fn dial(&self, computer: &Computer) -> Option<Client> {
+    /// Opens the link to `linked`'s `computer`: through SSH for a machine reached that way, else
+    /// dialled by its key.
+    fn dial(&self, linked: &Linked, computer: &Computer) -> Option<Client> {
         if let Some(target) = &computer.ssh {
             let command = self.ssh.command(target, &install::connect_line());
             return Client::through(command).ok();
         }
         let secret = Secret::from_bytes(&self.secret);
-        Client::connect(secret, computer.relays(), computer.address()?).ok()
+        let tried = Tried::now(&self.bell);
+        let in_vain = || self.over(linked) || tried.is_in_vain(&self.bell);
+        Client::connect_unless(secret, computer.relays(), computer.address()?, in_vain).ok()
     }
 
     /// Dials the computer and talks with it until the link ends. Also whether it welcomed this
@@ -866,10 +1419,10 @@ impl Inner {
         if computer.ssh.is_none() && computer.address().is_none() {
             return (Ended::Over, false, String::new());
         }
-        let Some(client) = self.dial(&computer) else {
+        let Some(client) = self.dial(linked, &computer) else {
             return (Ended::Lost, false, String::new());
         };
-        *linked.sending.relock() = client.sending();
+        *linked.sending.relock() = Some(client.sending());
         if let Some(code) = linked.code.relock().clone() {
             linked.ask(&Ask::Pair {
                 code,
@@ -880,95 +1433,239 @@ impl Inner {
         self.talk(linked, &client)
     }
 
-    /// Talks with `linked`'s computer over `client` until the link ends (`connect`), listing
-    /// its sessions and files every so often once it has welcomed this one.
+    /// Talks with `linked`'s computer over `client` until the link ends (`connect`).
     fn talk(self: &Arc<Self>, linked: &Arc<Linked>, client: &Client) -> (Ended, bool, String) {
         let mut welcomed = false;
-        let mut listed: Option<Instant> = None;
+        let mut awake = Awake::since(SystemTime::now());
+        let tried = Tried::now(&self.bell);
         loop {
-            if welcomed && listed.is_none_or(|listed| listed.elapsed() >= LIST_EVERY) {
-                linked.list();
-                self.sync(linked);
-                listed = Some(Instant::now());
+            let heard = client.hear(HEARD_EVERY);
+            if awake.slept(SystemTime::now()) {
+                // Dialled again at once, not after a wait.
+                self.bell.ring();
+                return (Ended::Lost, welcomed, String::new());
             }
-            match client.hear(HEARD_EVERY) {
+            match heard {
                 Heard::Closed => return (Ended::Lost, welcomed, client.said()),
                 Heard::Quiet if self.over(linked) => return (Ended::Over, welcomed, String::new()),
-                Heard::Quiet => {}
-                Heard::Message(bytes) => match self.told(linked, &bytes) {
-                    Some(Ended::Over) => return (Ended::Over, welcomed, String::new()),
-                    Some(Ended::Lost) | None => welcomed |= self.is_connected(linked),
-                },
+                Heard::Quiet if !welcomed && tried.is_in_vain(&self.bell) => {
+                    return (Ended::Lost, welcomed, String::new());
+                }
+                // A log whose copy could not go on is followed anew.
+                Heard::Quiet => linked.follow_logs(),
+                Heard::Message(bytes) => {
+                    if let Some(Ended::Over) = self.told(linked, &bytes) {
+                        return (Ended::Over, welcomed, String::new());
+                    }
+                    welcomed = welcomed || Self::has_come_up(linked, client);
+                }
             }
         }
     }
 
-    fn is_connected(&self, linked: &Linked) -> bool {
-        *linked.standing.relock() == Standing::Connected
+    /// Whether `linked`'s computer has let this one in, which gives each kind of message a lane
+    /// of its own if it knows those.
+    fn has_come_up(linked: &Linked, client: &Client) -> bool {
+        let connected = linked.is_connected();
+        if connected && linked.can(LANES) {
+            client.open_lanes();
+        }
+        connected
     }
 
     /// Acts on one message from `linked`'s computer. Says so when it ends the link for good.
     fn told(self: &Arc<Self>, linked: &Arc<Linked>, bytes: &[u8]) -> Option<Ended> {
         match serde_json::from_slice(bytes).unwrap_or(Told::Other) {
-            Told::Welcome { host, can } => {
+            Told::Welcome { host, can, home } => {
                 *linked.can.relock() = can;
+                *linked.home.relock() = home.map(PathBuf::from);
                 self.welcomed(linked, host);
             }
             Told::Refused {} => {
                 self.refused(linked);
                 return Some(Ended::Over);
             }
-            Told::Sessions { sessions } => {
-                *linked.sessions.relock() = sessions;
-                (self.events.changed)();
-            }
-            Told::Started { session } => {
-                let key = linked.computer.relock().key.clone();
-                (self.events.started)(&key, &session);
-            }
+            Told::Sessions { sessions } => self.listed(linked, sessions),
+            Told::Started {
+                session,
+                token: Some(token),
+            } => self.started(linked, &token, &session),
             Told::Gone { session } => {
                 if let Some(terminal) = linked.terminal(&session) {
                     terminal.far_ended();
                 }
             }
             Told::Output { session, data } => Self::output(linked, &session, &data),
-            Told::Folder {
+            Told::Log {
+                session,
+                conversation,
+                from,
+                data,
+            } => linked.logged(session, &conversation, from, &data),
+            Told::NoLog { session } => drop(linked.logs.relock().remove(&session)),
+            Told::Checks { session, checks } => {
+                // Let go before it is told: it may ask again.
+                let checked = linked.checking.relock().remove(&session);
+                if let Some(checked) = checked {
+                    checked(checks.any());
+                }
+            }
+            Told::DriveLook { look } => {
+                let lost = linked.look.relock().told(look);
+                if let Some(ask) = lost {
+                    linked.ask(&ask);
+                }
+                (self.events.changed)();
+            }
+            Told::Alike(said) => self.alike(linked, said),
+            Told::Starts { starts } => {
+                *linked.starts.relock() = Some(starts);
+                (self.events.changed)();
+            }
+            Told::Opened { path, stamp } => self.opened(linked, path, stamp),
+            Told::Matches { matches } => {
+                linked.matches(matches);
+                (self.events.changed)();
+            }
+            Told::Receipt { token, ok, value } => {
+                linked.starting.relock().retain(|one| one.token != token);
+                linked.drive.tell(Event::Answered {
+                    token: token.clone(),
+                    made: ok,
+                });
+                if linked.look.relock().answered(&token) {
+                    (self.events.changed)();
+                }
+                linked.orders.relock().answered(&token, ok, value);
+                linked.say_orders();
+            }
+            Told::Listing { folder, at, data } => {
+                linked.drive.tell(Event::Listing { folder, at, data });
+                self.open_early(linked);
+            }
+            other => Self::told_of_drive(linked, other),
+        }
+        None
+    }
+
+    /// These are the sessions of `linked`'s computer now.
+    fn listed(&self, linked: &Arc<Linked>, sessions: Vec<FarSession>) {
+        let ended = linked.lists(sessions);
+        linked.follow_logs();
+        if !ended.is_empty() {
+            let key = linked.computer.relock().key.clone();
+            (self.events.ended)(&key, &ended);
+        }
+        (self.events.changed)();
+    }
+
+    /// What is at `path` on `linked`'s computer is to be shown, as an agent there asked: once it
+    /// is known where that computer's drive is.
+    fn opened(&self, linked: &Linked, path: String, stamp: Stamp) {
+        linked.drive.place(path.clone(), Some(stamp));
+        if !linked.drive.is_placed() {
+            let mut early = linked.opened_early.relock();
+            early.push((path, stamp));
+            let over = early.len().saturating_sub(OPENED_EARLY_MOST);
+            early.drain(..over);
+            return;
+        }
+        if let Some(here) = linked.drive.here(&path) {
+            let key = linked.computer.relock().key.clone();
+            (self.events.opened)(&key, &here);
+        }
+    }
+
+    /// Opens what waited until it was known where the drive of `linked`'s computer is.
+    fn open_early(&self, linked: &Linked) {
+        let early = std::mem::take(&mut *linked.opened_early.relock());
+        for (path, stamp) in early {
+            self.opened(linked, path, stamp);
+        }
+    }
+
+    /// `linked`'s computer said how Northroom looks there, or part of its theme.
+    fn alike(&self, linked: &Linked, said: Alike) {
+        let wearer = &*self.events.look;
+        // Let go before the look is put on, which tells every link of it.
+        let heard = linked.alike.relock().hears(said, wearer);
+        if let Some(say) = heard.say {
+            linked.ask(&Ask::Alike(say));
+        }
+        if let Some((changed, appearance)) = heard.follow {
+            wearer.follow(changed, appearance);
+        }
+    }
+
+    /// Tells `linked`'s computer how the app looks here, once that was changed later than it knows.
+    fn say_look(&self, linked: &Linked) {
+        let look = linked.alike.relock().says(&*self.events.look);
+        if let Some(look) = look {
+            linked.ask(&Ask::Alike(look));
+        }
+    }
+
+    /// The computer started `session` for what was asked by `token`, or says so again.
+    fn started(&self, linked: &Linked, token: &str, session: &str) {
+        let asked = {
+            let mut starting = linked.starting.relock();
+            let before = starting.len();
+            starting.retain(|one| one.token != token);
+            starting.len() != before
+        };
+        if asked && is_name(session) {
+            let key = linked.computer.relock().key.clone();
+            (self.events.started)(&key, token, session);
+        }
+    }
+
+    /// Hands what the computer said of its drive to what keeps it here.
+    fn told_of_drive(linked: &Linked, told: Told) {
+        let event = match told {
+            Told::NoListing { folder } => Event::NoListing { folder },
+            Told::Listed { arranged } => Event::Listed { arranged },
+            Told::Found {
+                path,
                 folder,
-                name,
-                items,
-            } => {
-                if linked.files.relock().took(folder, name, items) {
-                    (self.events.changed)();
-                }
-            }
-            Told::NoFolder { folder } => {
-                if linked.files.relock().gone(folder) {
-                    (self.events.changed)();
-                }
-            }
+                stamp,
+            } => Event::Found(path, (!folder).then_some(stamp)),
+            Told::NotFound { path } => Event::NotFound(path),
             Told::Bytes {
                 file,
                 picture: None,
                 from,
                 size,
+                changed: Some(changed),
                 data,
-            } => self.piece(linked, &file, from, size, &data),
+            } => Event::Bytes {
+                file,
+                from,
+                now: Stamp { size, changed },
+                data,
+            },
             Told::NoFile {
                 file,
                 picture: None,
-            } => self.no_file(linked, &file),
+            } => Event::NoFile { file },
             Told::Written {
                 file,
                 size,
                 changed,
-            } => self.written(linked, &file, Stamp { size, changed }),
-            // Written there since it was listed: the next listing shows both changed.
-            Told::Kept { file } => {
-                linked.writing.relock().remove(&file);
-            }
-            Told::Bytes { .. } | Told::NoFile { .. } | Told::Other => {}
-        }
-        None
+            } => Event::Written {
+                file,
+                now: Stamp { size, changed },
+            },
+            Told::Kept {
+                file,
+                size,
+                changed,
+            } => Event::Kept {
+                file,
+                now: Stamp { size, changed },
+            },
+            _ => return,
+        };
+        linked.drive.tell(event);
     }
 
     /// Gives what `session` wrote there, `data`, to the terminal here that shows it.
@@ -976,288 +1673,6 @@ impl Inner {
         let heard = crate::remote::bytes::read(data).zip(linked.terminal(session));
         if let Some((bytes, terminal)) = heard {
             terminal.heard_far(&bytes);
-        }
-    }
-
-    /// The computer could not read `file`, or could not write it: its copy here ends, and a
-    /// copy that was being sent is named as not sent.
-    fn no_file(&self, linked: &Linked, file: &str) {
-        // What it could not read, or could not write.
-        self.fetched(linked, file, false);
-        if let Some(sent) = linked.writing.relock().remove(file) {
-            // Left as changed here, so it is not sent again until it changes again.
-            let name = sent.path.file_name().unwrap_or_default().to_string_lossy();
-            self.not_sent(linked, &name);
-            linked.settled.relock().insert(sent.path, Instant::now());
-        }
-    }
-
-    /// Writes the piece of `file` that starts at `from`, of a file `size` bytes long, and asks
-    /// for the next, or ends the copy after the last.
-    fn piece(&self, linked: &Linked, file: &str, from: u64, size: u64, data: &str) {
-        let wrote = {
-            let mut fetching = linked.fetching.relock();
-            let Some(fetch) = fetching.get_mut(file).filter(|fetch| fetch.next == from) else {
-                return;
-            };
-            let bytes = crate::remote::bytes::read(data).filter(|_| size <= FETCH_MOST_BYTES);
-            bytes.and_then(|bytes| {
-                std::io::Write::write_all(&mut fetch.out, &bytes).ok()?;
-                fetch.next += bytes.len() as u64;
-                // The next piece's start, until the file's end or a piece with nothing in it.
-                Some(Some(fetch.next).filter(|next| !bytes.is_empty() && *next < size))
-            })
-        };
-        match wrote {
-            Some(Some(next)) => linked.read(file, next),
-            Some(None) => self.fetched(linked, file, true),
-            None => self.fetched(linked, file, false),
-        }
-    }
-
-    /// Ends the copy of `file`: the whole file takes its name here and is kept as that file's
-    /// copy from now on, or what was written is removed.
-    fn fetched(&self, linked: &Linked, file: &str, whole: bool) {
-        let Some(fetch) = linked.fetching.relock().remove(file) else {
-            return;
-        };
-        let Fetch {
-            name,
-            trail,
-            there,
-            part,
-            to,
-            out,
-            opens,
-            was,
-            ..
-        } = fetch;
-        drop(out);
-        if whole && !opens && Stamp::of(&to) != was {
-            // Saved here while it was on its way: both changed, as the next look finds.
-            let _ = std::fs::remove_file(&part);
-            return;
-        }
-        let here = Some(()).filter(|()| whole && placed(&part, &to).is_ok());
-        let Some(here) = here.and_then(|()| Stamp::of(&to)) else {
-            let _ = std::fs::remove_file(&part);
-            *linked.not_copied.relock() = name;
-            (self.events.changed)();
-            return;
-        };
-        linked.both_changed.relock().retain(|both| *both != name);
-        let mirror = Mirror {
-            computer: linked.computer.relock().key.clone(),
-            trail,
-            name,
-            path: to.clone(),
-            here,
-            there,
-        };
-        self.mirrors.relock().put(mirror);
-        if opens {
-            (self.events.fetched)(&to);
-        } else {
-            (self.events.changed)();
-        }
-    }
-
-    /// Starts copying a file here (`Copy`), unless it is being copied already.
-    fn copy(&self, linked: &Linked, copy: Copy) {
-        let Copy {
-            file,
-            name,
-            trail,
-            there,
-            to,
-            opens,
-        } = copy;
-        let mut fetching = linked.fetching.relock();
-        if fetching.contains_key(&file) {
-            return;
-        }
-        let folder = to.parent().unwrap_or(Path::new(""));
-        // Hidden, so the drive does not list it while it fills.
-        let part = folder.join(format!(".{name}.part"));
-        let made = std::fs::create_dir_all(folder).and_then(|()| std::fs::File::create(&part));
-        let out = match made {
-            Ok(out) => out,
-            Err(failed) => {
-                eprintln!("computers\t{name} was not copied here: {failed}");
-                drop(fetching);
-                *linked.not_copied.relock() = name;
-                (self.events.changed)();
-                return;
-            }
-        };
-        let fetch = Fetch {
-            was: Stamp::of(&to),
-            name,
-            trail,
-            there,
-            part,
-            to,
-            out,
-            next: 0,
-            opens,
-        };
-        fetching.insert(file.clone(), fetch);
-        drop(fetching);
-        linked.read(&file, 0);
-    }
-
-    /// The link ended: no copy under way can finish, either way, and what was listed is no
-    /// longer known to be so.
-    fn fetches_failed(&self, linked: &Linked) {
-        let files: Vec<String> = linked.fetching.relock().keys().cloned().collect();
-        for file in files {
-            self.fetched(linked, &file, false);
-        }
-        linked.writing.relock().clear();
-        linked.files.relock().forget_listed();
-    }
-
-    /// Brings each copy of `linked`'s files and its file back to the same (`mirror`): a copy
-    /// saved here is written there, a file written there is copied here again, and one that
-    /// changed on both sides is named and left. A copy deleted here, or whose file is gone
-    /// there, is forgotten. Only with a computer that takes `write`: with any other a copy is
-    /// only a copy.
-    fn sync(&self, linked: &Linked) {
-        if !linked.can("write") {
-            return;
-        }
-        let key = linked.computer.relock().key.clone();
-        let mirrors = self.mirrors.relock().of(&key);
-        let mut lists: Vec<Option<String>> = Vec::new();
-        let mut both = Vec::new();
-        for mirror in mirrors {
-            self.sync_one(linked, mirror, &mut lists, &mut both);
-        }
-        let changed = std::mem::replace(&mut *linked.both_changed.relock(), both.clone()) != both;
-        if changed {
-            (self.events.changed)();
-        }
-        // The folders the copies' files are in, which the rows may not have open.
-        let listed = linked.files.relock().wanted();
-        lists.sort();
-        lists.dedup();
-        for folder in lists.into_iter().filter(|folder| !listed.contains(folder)) {
-            linked.ask(&Ask::List { folder });
-        }
-    }
-
-    /// Brings the copy `mirror` and its file back to the same (`sync`). The folders to list
-    /// to find its file are added to `lists`, and its name to `both` when both changed.
-    fn sync_one(
-        &self,
-        linked: &Linked,
-        mirror: Mirror,
-        lists: &mut Vec<Option<String>>,
-        both: &mut Vec<String>,
-    ) {
-        let Some(here) = Stamp::of(&mirror.path) else {
-            self.mirrors.relock().forget(&mirror.path);
-            return;
-        };
-        let found = linked.files.relock().find(&mirror.trail, &mirror.name);
-        lists.extend(found.lists);
-        if found.gone {
-            self.mirrors.relock().forget(&mirror.path);
-            return;
-        }
-        // A computer that does not say when a file was written keeps no copy in step.
-        let Some(item) = found.item else {
-            return;
-        };
-        let Some(there) = item.stamp() else {
-            return;
-        };
-        if Self::is_held(linked, &mirror.path, &item.id) {
-            return;
-        }
-        match mirror.step(here, there) {
-            Step::Nothing => {}
-            Step::Send => self.send(linked, &mirror, &item.id, (here, there)),
-            Step::Take => {
-                let copy = Copy {
-                    file: item.id,
-                    name: mirror.name,
-                    trail: mirror.trail,
-                    there,
-                    to: mirror.path,
-                    opens: false,
-                };
-                self.copy(linked, copy);
-            }
-            Step::Both => both.push(mirror.name),
-        }
-    }
-
-    /// Whether the copy at `path` of the file `file` is left alone for now: it was written
-    /// there a moment ago, or it is on its way one way or the other.
-    fn is_held(linked: &Linked, path: &Path, file: &str) -> bool {
-        let settling = linked
-            .settled
-            .relock()
-            .get(path)
-            .is_some_and(|written| written.elapsed() < SETTLES_IN);
-        let busy = linked.fetching.relock().contains_key(file)
-            || linked.writing.relock().contains_key(file);
-        settling || busy
-    }
-
-    /// Writes the copy `mirror` to the file `file` there, piece by piece, as long as the file
-    /// is still as it was listed (`stamps`: the copy's, and the file's). `written` answers the
-    /// last piece, or `kept` when someone there wrote it meanwhile.
-    fn send(&self, linked: &Linked, mirror: &Mirror, file: &str, stamps: (Stamp, Stamp)) {
-        let (here, there) = stamps;
-        let read = Some(())
-            .filter(|()| here.size <= SEND_MOST_BYTES)
-            .and_then(|()| std::fs::read(&mirror.path).ok());
-        let Some(bytes) = read else {
-            self.not_sent(linked, &mirror.name);
-            return;
-        };
-        let sent = Sent {
-            path: mirror.path.clone(),
-            here,
-        };
-        linked.writing.relock().insert(file.to_owned(), sent);
-        let pieces: Vec<&[u8]> = if bytes.is_empty() {
-            vec![&[]]
-        } else {
-            bytes.chunks(PIECE_BYTES).collect()
-        };
-        let last = pieces.len() - 1;
-        for (index, piece) in pieces.into_iter().enumerate() {
-            linked.ask(&Ask::Write {
-                file: file.to_owned(),
-                from: (index * PIECE_BYTES) as u64,
-                data: crate::remote::bytes::written(piece),
-                last: index == last,
-                // Taken only while the file is still what this copy was made from.
-                was: (index == last).then_some(there),
-            });
-        }
-    }
-
-    /// The other computer took the copy written to `file`: the two match, as they are now.
-    fn written(&self, linked: &Linked, file: &str, there: Stamp) {
-        let Some(sent) = linked.writing.relock().remove(file) else {
-            return;
-        };
-        self.mirrors.relock().matched(&sent.path, sent.here, there);
-        linked.settled.relock().insert(sent.path, Instant::now());
-        if !std::mem::take(&mut *linked.not_sent.relock()).is_empty() {
-            (self.events.changed)();
-        }
-    }
-
-    /// The copy called `name` was not written there. It is tried again when it next changes.
-    fn not_sent(&self, linked: &Linked, name: &str) {
-        let said = std::mem::replace(&mut *linked.not_sent.relock(), name.to_owned());
-        if said != name {
-            (self.events.changed)();
         }
     }
 
@@ -1274,7 +1689,7 @@ impl Inner {
         if paired_now || renamed {
             self.keep();
         }
-        if *linked.standing.relock() == Standing::Connected {
+        if linked.is_connected() {
             return;
         }
         let following: Vec<(String, GridSize)> = linked
@@ -1285,6 +1700,15 @@ impl Inner {
             .collect();
         for (session, grid) in following {
             linked.follow(&session, grid);
+        }
+        linked.say_orders();
+        if linked.can(FOLDERS) {
+            linked.drive.tell(Event::Came);
+            *linked.alike.relock() = Exchange::default();
+            self.say_look(linked);
+            for starting in linked.starting.relock().iter() {
+                linked.ask(&starting.ask);
+            }
         }
         self.stands(linked, Standing::Connected);
     }

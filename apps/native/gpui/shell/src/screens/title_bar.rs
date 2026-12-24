@@ -1,5 +1,5 @@
-//! The title bar: back, forward and home, the open tabs and the update button,
-//! laid out by the core (`nr_title_bar_lay_out`).
+//! The title bar: the computer switcher, back, forward and home, the open tabs and the update
+//! button, laid out by the core (`nr_title_bar_lay_out`).
 //!
 //! A press asks the core what is under it (`nr_title_bar_hit`); a press on the bar itself moves
 //! the window. A middle click closes the tab it releases on (`nr_title_bar_middle_up`), a right
@@ -31,7 +31,7 @@ use kit::icons::{self, Glyph};
 use kit::nr::*;
 use kit::text::{cut_keeping, draw_fading_line, draw_line, width};
 use kit::theme::{self, CONTROL_RADIUS, Face, Token, color, mixed};
-use northroom_core::terminal::activity::Sign;
+use northroom_core::terminal::activity::{Activity, Sign};
 use northroom_core::window::ffi::NrShort;
 use northroom_core::window::title_bar::{WindowButtons, own_parts};
 use std::ffi::CStr;
@@ -63,6 +63,28 @@ struct Bar {
     update: String,
     /// The update is downloading, so the button shows a spinner and ignores presses.
     downloading: bool,
+    /// The computer whose drive the window shows, while there is another to switch to.
+    computer: Option<Computer>,
+}
+
+/// What the computer switcher says (`menus::ffi::computer_shown`).
+struct Computer {
+    name: String,
+    /// The name's width in the tab face.
+    width: f64,
+    /// A session needs the person on a computer that is not shown.
+    needs_you: bool,
+}
+
+impl Computer {
+    fn read() -> Option<Self> {
+        let (name, needs_you) = computer_shown()?;
+        Some(Self {
+            width: f64::from(width(&name, title_face())),
+            name,
+            needs_you,
+        })
+    }
 }
 
 impl Bar {
@@ -96,6 +118,7 @@ impl Bar {
             forward: nr_tab_can_go_forward(),
             update: text(&nr_update_button_label()),
             downloading: nr_update_button_downloading(),
+            computer: Computer::read(),
         }
     }
 }
@@ -181,6 +204,10 @@ impl TitleBar {
         }
         let hit = nr_title_bar_hit(x, y);
         match hit.control {
+            NrBarControl::Computer => {
+                self.computers_menu(cx);
+                return;
+            }
             NrBarControl::Back => nr_tab_back(),
             NrBarControl::Forward => nr_tab_forward(),
             NrBarControl::Close => nr_tab_close(hit.tab as usize),
@@ -239,6 +266,18 @@ impl TitleBar {
             cx.emit(Ask::Tooltip(None));
             cx.emit(Ask::Changed);
         }
+    }
+
+    /// Hangs the menu of the computers under their switcher (`menus::computers`).
+    fn computers_menu(&self, cx: &mut Context<Self>) {
+        let under = self.in_window(&self.laid.bar.computer);
+        let again: kit::menu::Again = Rc::new(|_| menu_computers());
+        cx.emit(Ask::Menu {
+            which: NrMenu::Computers,
+            again,
+            at: point(under.origin.x, under.origin.y + under.size.height),
+            below: true,
+        });
     }
 
     /// Opens a tab's menu at the pointer on right click.
@@ -464,6 +503,7 @@ fn paint(
     let bar = unsafe {
         nr_title_bar_lay_out(
             f64::from(frame.size.width),
+            read.computer.as_ref().map_or(-1.0, |shown| shown.width),
             measured.as_ptr(),
             read.shared.as_ptr(),
             measured.len(),
@@ -482,6 +522,9 @@ fn paint(
             tab
         })
         .collect();
+    if let Some(computer) = &read.computer {
+        paint_computer(window, cx, computer, &bar, &place);
+    }
     paint_ways(window, cx, read, &bar, &place);
 
     let tabs_frame = rect(&bar.tabs);
@@ -540,6 +583,48 @@ fn paint_row_fade(window: &mut Window, over: Bounds<Pixels>, angle_degrees: f32)
             gpui::linear_color_stop(ground, 1.0),
         ),
     ));
+}
+
+/// Paints the computer switcher: a screen, the name of the computer shown and a caret, lit
+/// under the pointer. A dot at the screen's corner says a session needs the person on a
+/// computer that is not shown.
+fn paint_computer(
+    window: &mut Window,
+    cx: &mut App,
+    computer: &Computer,
+    bar: &NrTitleBar,
+    place: &Placed,
+) {
+    let button = rect(&bar.computer);
+    let level = fade(window, c"computer", place.lit(button));
+    place.light(window, button, 0.08 * level);
+    let ink = color(Token::Foreground);
+    let glyph = place.at(rect(&bar.computer_glyph));
+    icons::draw(window, cx, Glyph::Monitor, glyph, ink);
+    if computer.needs_you {
+        let dot = text(&nr_terminal_look(Activity::NeedsYou as u32).sign);
+        paint_corner_dot(window, cx, glyph, &dot, color(Token::StatusWarning));
+    }
+    let top = f32::from(place.at(button).center().y) - 8.0;
+    draw_line(
+        window,
+        cx,
+        &computer.name,
+        title_face(),
+        ink,
+        f32::from(place.frame.origin.x) + bar.computer_label_x as f32,
+        top,
+        16.0,
+        bar.computer_label_width as f32 + 1.0,
+        None,
+    );
+    icons::draw(
+        window,
+        cx,
+        Glyph::CaretDown,
+        place.at(rect(&bar.computer_caret)),
+        color(Token::MutedForeground),
+    );
 }
 
 /// Paints back, forward and home, which is lit while Home shows. Back and forward each highlight on hover when enabled and draw
