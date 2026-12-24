@@ -1146,9 +1146,20 @@ fn take_piece(
 ) -> std::io::Result<Wrote> {
     let out = add_piece(waiting, from, bytes)?;
     match ends {
+        Some(_) if is_database_in_use(path) => {
+            Err(std::io::Error::other("a program has the database open"))
+        }
         Some(ends) => put_in_place(path, waiting, out, &ends),
         None => Ok(Wrote::More),
     }
+}
+
+/// Whether a program has the database at `path` open, by the files SQLite keeps beside it
+/// meanwhile: written over, the database would be broken.
+fn is_database_in_use(path: &Path) -> bool {
+    ["-wal", "-journal"]
+        .iter()
+        .any(|suffix| crate::sheets::database::beside(path, suffix).exists())
 }
 
 /// Adds `bytes` to the waiting file at `waiting`, which holds the `from` bytes before them.

@@ -6,7 +6,7 @@ mod arranging;
 use arranging::{Arranging, Trashed};
 
 use crate::remote::devices::write_private;
-use crate::remote::folders::Listed;
+use crate::remote::folders::{Listed, LISTED_MOST};
 use crate::remote::logs::unpacked;
 use crate::remote::protocol::{Ask, Stamp};
 use serde::{Deserialize, Serialize};
@@ -117,20 +117,30 @@ pub fn is_stand_in(details: &std::fs::Metadata) -> bool {
     details.is_file() && details.permissions().mode() & 0o400 == 0
 }
 
-/// Windows keeps no such files from their owner, and has a mark for a file that is elsewhere.
+/// Windows keeps no such files from their owner, and has a mark for a file that is elsewhere. One a
+/// program wrote to keeps the mark, and is a file by what it holds: a stand-in there is empty.
 #[cfg(windows)]
 const OFFLINE: u32 = 0x1000;
 
 #[cfg(windows)]
 pub fn is_stand_in(details: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    details.is_file() && details.file_attributes() & OFFLINE != 0
+    details.is_file() && details.len() == 0 && details.file_attributes() & OFFLINE != 0
 }
 
 #[cfg(unix)]
 fn allow(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+}
+
+/// Makes the folder `path`, which only the person can enter: what is in it may be private on the
+/// computer it is from.
+fn make_private(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    allow(path, 0o700)?;
+    Ok(())
 }
 
 fn written_at(stamp: Stamp) -> std::time::SystemTime {
@@ -161,10 +171,13 @@ fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
 #[cfg(windows)]
 fn stand_in(path: &Path, stamp: Stamp) -> std::io::Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
+    // Only a new file is given the mark: one emptied in its place would pass for an empty file.
+    if path.symlink_metadata().is_ok() {
+        std::fs::remove_file(path)?;
+    }
     let file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .attributes(OFFLINE)
         .open(path)?;
     file.set_modified(written_at(stamp))
@@ -200,7 +213,14 @@ fn fill(part: &Path, to: &Path, stamp: Stamp) -> std::io::Result<Stamp> {
 
 /// Whether `name` is one name in a folder, and so safe as a name here.
 fn plain(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
+    let is_one = !name.is_empty() && name != "." && name != "..";
+    is_one && !name.contains(['/', '\\', '\0']) && (cfg!(not(windows)) || is_held_by_windows(name))
+}
+
+/// Whether Windows can have a file called `name`. It takes `notes 10:30.md` for a part of a file
+/// called `notes 10`, and `aux.md` for a device.
+fn is_held_by_windows(name: &str) -> bool {
+    crate::skin::share::plain_name(name) == name
 }
 
 /// What follows `folder` in `path`, when `path` is it or in it.
@@ -334,6 +354,20 @@ struct Coming {
     again: u32,
 }
 
+impl Coming {
+    /// Adds `data`, the next piece of a file of `size` bytes. How many bytes it was.
+    fn add(&mut self, size: u64, data: &str) -> std::io::Result<usize> {
+        if size > TAKEN_MOST_BYTES {
+            return Err(std::io::Error::other("it is too large to be copied"));
+        }
+        let bytes = crate::remote::bytes::read(data)
+            .ok_or_else(|| std::io::Error::other("a piece of it is no bytes"))?;
+        add(&self.part, self.next, &bytes)?;
+        self.next += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+}
+
 pub struct State {
     pub places: Places,
     /// This computer's name, for a file from here that stands beside the one from there.
@@ -374,7 +408,7 @@ pub struct State {
     not_made: BTreeSet<String>,
     /// The files to be copied here once what waits is made there (`arranging`).
     to_take: BTreeSet<String>,
-    /// The files that could not be read there, and those from outside the drive that were looked
+    /// The files that could not be copied here, and those from outside the drive that were looked
     /// at, on this link.
     pub not_read: HashSet<String>,
     looked_at: HashSet<String>,
@@ -397,7 +431,9 @@ pub struct State {
 
 impl State {
     pub fn open(keeps_in: PathBuf, computer: String) -> Self {
-        let _ = std::fs::create_dir_all(&keeps_in);
+        if let Err(failed) = make_private(&keeps_in) {
+            eprintln!("computers\tthe folder kept of a computer is not private: {failed}");
+        }
         // As the drive open in the window names what is in it.
         let keeps_in = keeps_in.canonicalize().unwrap_or(keeps_in);
         let ledger = std::fs::read(keeps_in.join(LEDGER)).map_or_else(
@@ -505,7 +541,7 @@ impl State {
     fn clear_out(&mut self, there: &str, here: &Path) {
         self.remove_matched(there, here);
         if self.holds_unsent(there, here) {
-            let name = there.rsplit('/').next().filter(|name| !name.is_empty());
+            let name = there.rsplit('/').next().filter(|name| plain(name));
             self.leave_over(here, name.unwrap_or(DRIVE));
         }
         // What was not moved out of the way stays: nothing is known to be of no use.
@@ -709,17 +745,21 @@ impl State {
         }
     }
 
+    /// Where the folder in view named `folder` is, here and there.
+    fn place_in_view(&self, folder: &str) -> Option<(PathBuf, String)> {
+        let there = match folder {
+            "" => self.places.at.clone()?,
+            _ => folder.to_owned(),
+        };
+        Some((self.places.here(&there)?, there))
+    }
+
     /// Makes the folder in view named `folder` here and there the same.
     fn compare(&mut self, folder: &str) {
         if !self.linked || !self.ledger.arranging.is_empty() || self.listed_after < self.asked {
             return;
         }
-        let there = match (folder, &self.places.at) {
-            ("", Some(at)) => at.clone(),
-            ("", None) => return,
-            _ => folder.to_owned(),
-        };
-        let Some(here) = self.places.here(&there) else {
+        let Some((here, there)) = self.place_in_view(folder) else {
             return;
         };
         if !self.make_way(&here) {
@@ -734,6 +774,10 @@ impl State {
                 continue;
             }
             self.compare_one(&joined(&there, &one.name), &here.join(&one.name), one);
+        }
+        // Of a folder too full to be listed whole, nothing is known to be gone.
+        if holds.len() >= LISTED_MOST {
+            return self.send_unlisted(&there, &here, &names);
         }
         for name in names {
             self.only_here(&joined(&there, &name), &here.join(&name), &name);
@@ -759,10 +803,11 @@ impl State {
             }
             (false, Here::File(saved)) => self.compare_file(there, here, saved, listed.stamp),
             (false, Here::Away(known)) if stands_for(known, listed.stamp) => {}
-            (false, _) => {
+            (false, Here::Folder) => {
                 self.clear(there, here, now);
                 self.stands_in(there, here, listed.stamp);
             }
+            (false, Here::Nothing | Here::Away(_)) => self.stands_in(there, here, listed.stamp),
         }
     }
 
@@ -868,10 +913,7 @@ impl State {
         }
         match Here::at(here) {
             Here::Nothing | Here::Other => {}
-            Here::Away(_) => {
-                let _ = std::fs::remove_file(here);
-                self.forget_file(there);
-            }
+            Here::Away(_) => self.remove_known(there, here),
             Here::Folder if self.ledger.folders.contains(there) => {
                 self.remove_matched(there, here);
             }
@@ -883,8 +925,7 @@ impl State {
                     .get(there)
                     .is_some_and(|m| m.here == saved);
                 if gone {
-                    let _ = std::fs::remove_file(here);
-                    self.forget_file(there);
+                    self.remove_known(there, here);
                 } else if !is_passing(name) {
                     self.send(there, saved, None);
                 }
@@ -892,14 +933,46 @@ impl State {
         }
     }
 
-    /// The folder at `there` was made there for the one here: what is in it goes there too.
+    /// The folder at `there` was made there for the one here: what was made in it goes there too.
+    /// What is known already was moved or copied into it, which goes there by a change of its own.
     fn send_all_in(&mut self, there: &str) {
         let Some(here) = self.places.here(there) else {
             return;
         };
         for name in names_in(&here) {
-            self.only_here(&joined(there, &name), &here.join(&name), &name);
+            self.send_if_new(joined(there, &name), &here.join(&name), &name);
         }
+    }
+
+    /// `names` are in the folder `here` and not in its list, which is too long to say all that is
+    /// `there`: what was made or changed here goes there.
+    fn send_unlisted(&mut self, there: &str, here: &Path, names: &HashSet<String>) {
+        for name in names {
+            let there = joined(there, name);
+            if self.ledger.files.contains_key(&there) {
+                self.to_go.insert(there);
+            } else {
+                self.send_if_new(there, &here.join(name), name);
+            }
+        }
+        self.send_waiting();
+    }
+
+    /// What is `here`, called `name`, goes `there` when it was never known to be there.
+    fn send_if_new(&mut self, there: String, here: &Path, name: &str) {
+        if self.is_only_here(here, &there, name) {
+            self.goes_there(there);
+        }
+    }
+
+    /// Removes the file `here`, which is `there` no more. One that can't be removed stays known, so
+    /// that it is not taken for one made here and sent back.
+    fn remove_known(&mut self, there: &str, here: &Path) {
+        let removed = std::fs::remove_file(here);
+        if removed.is_ok() {
+            self.forget_file(there);
+        }
+        self.did(removed, here);
     }
 
     /// Whether what is at `there` is on its way one way or the other.
@@ -917,11 +990,11 @@ impl State {
                 if matched.is_none_or(|matched| matched.here != saved) {
                     self.set_aside(there, here);
                 } else {
-                    let _ = std::fs::remove_file(here);
+                    self.remove_known(there, here);
                 }
-                self.forget_file(there);
             }
-            Here::Away(_) | Here::Nothing | Here::Other => {}
+            Here::Away(_) => self.remove_known(there, here),
+            Here::Nothing | Here::Other => {}
         }
         // A folder that holds what never got there stays, beside what takes its name.
         if now == Here::Folder && here.exists() {
@@ -939,22 +1012,21 @@ impl State {
                 Here::File(saved) => {
                     let same = |matched: &Matched| matched.here == saved;
                     if self.ledger.files.get(&there).is_some_and(same) {
-                        let _ = std::fs::remove_file(&here);
+                        self.remove_known(&there, &here);
+                    } else {
+                        self.forget_file(&there);
                     }
-                    self.forget_file(&there);
                 }
-                Here::Away(_) => {
-                    let _ = std::fs::remove_file(&here);
-                    self.forget_file(&there);
-                }
+                Here::Away(_) => self.remove_known(&there, &here),
                 Here::Nothing | Here::Other => {}
             }
         }
-        self.ledger.folders.remove(there);
-        self.unsaved = true;
         self.changed = true;
-        // Only an empty folder goes.
-        let _ = std::fs::remove_dir(here);
+        // Only an empty folder goes. One left with what could not be removed is still known, and is
+        // not made there again.
+        if std::fs::remove_dir(here).is_ok() || self.holds_unsent(there, here) {
+            self.unsaved |= self.ledger.folders.remove(there);
+        }
     }
 
     /// Gives the file or folder `here` a name that says it is this computer's, beside the one
@@ -989,7 +1061,10 @@ impl State {
             return;
         }
         self.did(stand_in(here, stamp), here);
-        self.forget_file(there);
+        // One that could not be emptied is still the copy that is known.
+        if !matches!(Here::at(here), Here::File(_)) {
+            self.forget_file(there);
+        }
         self.not_read.remove(there);
     }
 
@@ -1170,18 +1245,15 @@ impl State {
         // One that was written all the while is a mix of what it was: it is known as the one it was
         // at first, so it is copied again, and is never taken for the one there now.
         let began = *coming.there.get_or_insert(now);
-        let bytes = crate::remote::bytes::read(data).filter(|_| now.size <= TAKEN_MOST_BYTES);
-        let wrote = bytes.and_then(|bytes| {
-            add(&coming.part, from, &bytes).ok()?;
-            coming.next += bytes.len() as u64;
-            Some(bytes.len())
-        });
-        match wrote {
-            Some(length) if length > 0 && coming.next < now.size => {
+        match coming.add(now.size, data) {
+            Ok(length) if length > 0 && coming.next < now.size => {
                 self.asks.push(read(there, coming.next, PIECE_BYTES));
             }
-            Some(_) => self.came(there, began),
-            None => self.no_file(there),
+            Ok(_) => self.came(there, began),
+            Err(failed) => {
+                eprintln!("computers\t{there} was not copied: {failed}");
+                self.no_file(there);
+            }
         }
     }
 
@@ -1204,21 +1276,28 @@ impl State {
             Here::Folder | Here::Other => false,
         };
         let may = untouched && self.make_way(here.parent().unwrap_or(&here));
-        let filled = may.then(|| fill(&coming.part, &here, now).ok()).flatten();
+        let filled = may.then(|| fill(&coming.part, &here, now));
         let _ = std::fs::remove_file(&coming.part);
-        if let Some(saved) = filled {
-            let matched = Matched {
-                here: saved,
-                there: now,
-            };
-            self.matches(there, matched);
-            self.learn(there);
-            self.came_at.insert(there.to_owned(), Instant::now());
+        match filled {
+            Some(Ok(saved)) => {
+                let matched = Matched {
+                    here: saved,
+                    there: now,
+                };
+                self.matches(there, matched);
+                self.learn(there);
+                self.came_at.insert(there.to_owned(), Instant::now());
+            }
+            Some(Err(failed)) => {
+                eprintln!("computers\t{there} was copied and not put in its place: {failed}");
+                self.not_read.insert(there.to_owned());
+            }
+            None => {}
         }
         self.changed = true;
     }
 
-    /// The other computer could not read the file at `there`, or could not write it.
+    /// The file at `there` could not be copied here, or not be written there.
     pub fn no_file(&mut self, there: &str) {
         self.arrived = true;
         let sent = self.going.remove(there);
@@ -1257,7 +1336,7 @@ impl State {
         }
         let here = self.places.here(there);
         let bytes = here
-            .filter(|_| saved.size <= SENT_MOST_BYTES && !self.is_database_in_use(there))
+            .filter(|_| saved.size <= SENT_MOST_BYTES)
             .and_then(|here| std::fs::read(here).ok());
         let Some(bytes) = bytes else {
             self.not_sent.insert(there.to_owned(), saved);
@@ -1281,21 +1360,6 @@ impl State {
         }
         self.asked += 1;
         self.going.insert(there.to_owned(), saved);
-    }
-
-    /// Whether a program there has the database at `there` open, by the files SQLite keeps beside
-    /// it meanwhile: written over, the database would be broken.
-    fn is_database_in_use(&self, there: &str) -> bool {
-        let Some((folder, name)) = there.rsplit_once('/') else {
-            return false;
-        };
-        let of_drive = self.places.at.as_deref() == Some(folder);
-        let holds = self.listed.get(if of_drive { "" } else { folder });
-        holds.is_some_and(|holds| {
-            let beside = |one: &Listed| one.name.strip_prefix(name).map(str::to_owned);
-            let mut beside = holds.iter().filter_map(beside);
-            beside.any(|ending| ["-wal", "-journal"].contains(&ending.as_str()))
-        })
     }
 
     /// The file at `there` was written, and has the stamp `now` there.
@@ -1377,6 +1441,9 @@ fn read(file: &str, from: u64, length: usize) -> Ask {
 fn add(part: &Path, from: u64, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(part.parent().unwrap_or(part))?;
     let mut options = std::fs::OpenOptions::new();
+    // It may be the file itself in the end (`fill`).
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     if from == 0 {
         options.write(true).create(true).truncate(true);
     } else {

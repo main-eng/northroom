@@ -230,7 +230,7 @@
   "computer_setting_up": "Setting up…",
   "file_beyond": "{name} is out of reach",
   "file_coming": "Getting it from {name}…",
-  "file_not_read": "{name} could not read it",
+  "file_not_read": "Could not be copied from {name}",
   "file_not_brought": "It could not be copied from the other computer.",
   "file_folder_elsewhere": "This folder is on another computer. Compress it first, then take the archive.",
   "menu_forget_phone": "Forget Device",

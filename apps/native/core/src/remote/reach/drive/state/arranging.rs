@@ -166,7 +166,56 @@ impl State {
             // It is not one to be made there.
             self.know_folder(&there);
         }
-        self.arrange(Arrange::Copy { path, to: there });
+        self.arrange(Arrange::Copy {
+            path: path.clone(),
+            to: there.clone(),
+        });
+        self.copy_unsent((&path, from), (&there, to));
+    }
+
+    /// The other computer copies the folder that is `from`, by its path there and here, `to` another,
+    /// as it has it. What is in it here and not there yet is copied here, and goes there after.
+    fn copy_unsent(&mut self, from: (&str, &Path), to: (&str, &Path)) {
+        for name in names_in(from.1) {
+            let (path, here) = (joined(from.0, &name), from.1.join(&name));
+            let (to_path, to_here) = (joined(to.0, &name), to.1.join(&name));
+            match Here::at(&here) {
+                Here::Folder => {
+                    if !self.is_there(&path, &here) {
+                        self.did(std::fs::create_dir_all(&to_here), &to_here);
+                        self.goes_there(to_path.clone());
+                    }
+                    self.copy_unsent((&path, &here), (&to_path, &to_here));
+                }
+                Here::File(_) if !is_passing(&name) && self.holds_unsent(&path, &here) => {
+                    self.copy_unsent_file((&path, &here), (to_path, &to_here));
+                }
+                Here::File(_) | Here::Nothing | Here::Away(_) | Here::Other => {}
+            }
+        }
+    }
+
+    fn copy_unsent_file(&mut self, from: (&str, &Path), to: (String, &Path)) {
+        let (path, here) = to;
+        self.make_way(here.parent().unwrap_or(here));
+        let copied = copy_all(from.1, here);
+        let is_copied = copied.is_ok();
+        self.did(copied, here);
+        if !is_copied {
+            return;
+        }
+        let Some(known) = self.ledger.files.get(from.0) else {
+            return self.goes_there(path);
+        };
+        // It is a change of what that computer copies, which has the date of the one it is of. Were
+        // it another file, both would stay (`kept`).
+        let changed = Matched {
+            here: Stamp::default(),
+            there: known.there,
+        };
+        self.ledger.files.insert(path.clone(), changed);
+        self.to_go.insert(path);
+        self.unsaved = true;
     }
 
     /// These files and folders here are to go in one archive, which is made there.
@@ -179,16 +228,8 @@ impl State {
     /// Notes what was made here in the folders in view while there is no link, so it goes there
     /// once there is one, in view or not.
     pub(super) fn note_made(&mut self) {
-        let Some(at) = self.places.at.clone() else {
-            return;
-        };
         for folder in self.in_view.clone() {
-            let there = if folder.is_empty() {
-                at.clone()
-            } else {
-                folder
-            };
-            let Some(here) = self.places.here(&there) else {
+            let Some((here, there)) = self.place_in_view(&folder) else {
                 continue;
             };
             for name in names_in(&here) {
@@ -200,7 +241,7 @@ impl State {
     }
 
     /// Whether the file or folder at `here`, called `name`, was never known at `path` there.
-    fn is_only_here(&self, here: &Path, path: &str, name: &str) -> bool {
+    pub(super) fn is_only_here(&self, here: &Path, path: &str, name: &str) -> bool {
         match Here::at(here) {
             Here::File(_) => !is_passing(name) && !self.ledger.files.contains_key(path),
             Here::Folder => !self.ledger.folders.contains(path),

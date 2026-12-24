@@ -17,12 +17,13 @@
 mod state;
 
 use crate::drive::watch::FolderWatch;
+use crate::remote::folders::UNWATCHED_EVERY;
 use crate::remote::protocol::{Ask, Stamp};
 use crate::Relock;
 pub(super) use state::{is_stand_in, UNSENT};
 use state::{Places, State};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -135,9 +136,27 @@ struct Known {
     listed: HashSet<String>,
 }
 
+/// Starts to watch folders, and tells the drive of what changes in them.
+type StartWatch = fn(Sender<Event>) -> notify::Result<FolderWatch>;
+
+fn start_watch(told: Sender<Event>) -> notify::Result<FolderWatch> {
+    FolderWatch::start(move || {
+        let _ = told.send(Event::Changed);
+    })
+}
+
 impl Drive {
     /// The drive of the computer that `keeps_in` is the folder of; `computer` is this one's name.
     pub(super) fn open(keeps_in: PathBuf, computer: String, hands: Hands) -> Self {
+        Self::open_watched(keeps_in, computer, hands, start_watch)
+    }
+
+    fn open_watched(
+        keeps_in: PathBuf,
+        computer: String,
+        hands: Hands,
+        start_watch: StartWatch,
+    ) -> Self {
         let state = State::open(keeps_in, computer);
         let places = Arc::new(Mutex::new(state.places.clone()));
         let known = Arc::default();
@@ -151,11 +170,12 @@ impl Drive {
             waiting: Vec::new(),
             reached: Vec::new(),
             watch: None,
+            all_watched: true,
             ended: false,
         };
         let started = std::thread::Builder::new()
             .name("northroom-far-drive".to_owned())
-            .spawn(move || keeper.run(&heard, told));
+            .spawn(move || keeper.run(&heard, start_watch(told)));
         if let Err(failed) = started {
             eprintln!("computers\ta computer's drive is not kept: {failed}");
         }
@@ -199,6 +219,8 @@ impl Drive {
     /// Where what is at `there` is here, once it is known that there is something: that computer
     /// is asked. A file may not be copied yet.
     pub(super) fn find(&self, there: &str) -> Option<PathBuf> {
+        // It may have been put together here, where Windows writes another letter between names.
+        let there = &there.replace(MAIN_SEPARATOR, "/");
         let here = self.here(there)?;
         if here.exists() {
             return Some(here);
@@ -293,15 +315,18 @@ struct Keeper {
     /// Who waits for all before to be seen to.
     reached: Vec<Sender<()>>,
     watch: Option<FolderWatch>,
+    /// Whether the system says what changes in every folder in view.
+    all_watched: bool,
     ended: bool,
 }
 
 impl Keeper {
-    fn run(mut self, heard: &Receiver<Event>, told: Sender<Event>) {
-        self.watch = FolderWatch::start(move || {
-            let _ = told.send(Event::Changed);
-        })
-        .ok();
+    fn run(mut self, heard: &Receiver<Event>, watch: notify::Result<FolderWatch>) {
+        self.watch = watch
+            .inspect_err(|failed| {
+                eprintln!("computers\ta drive's folders are not watched: {failed}")
+            })
+            .ok();
         // Something may be left over from before.
         self.after();
         while let Some(changed) = self.hear(heard) {
@@ -316,15 +341,14 @@ impl Keeper {
     /// Waits for what happens next, and acts on it and on all that came with it. Whether the
     /// folders are to be compared for it; nothing once this has ended.
     fn hear(&mut self, heard: &Receiver<Event>) -> Option<bool> {
-        // There is something to wait for only while a file rests.
-        let event = match self.state.rests() {
-            true => heard.recv_timeout(RESTS_FOR),
-            false => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        let event = match self.looks_in() {
+            Some(rest) => heard.recv_timeout(rest),
+            None => heard.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         let mut changed = match event {
             Err(RecvTimeoutError::Disconnected) => return None,
             Ok(event) => self.on(event),
-            Err(RecvTimeoutError::Timeout) => self.state.has_rested(),
+            Err(RecvTimeoutError::Timeout) => self.state.has_rested() || !self.all_watched,
         };
         if changed {
             std::thread::sleep(SETTLES_IN);
@@ -333,6 +357,16 @@ impl Keeper {
             changed |= !self.ended && self.on(event);
         }
         (!self.ended).then_some(changed)
+    }
+
+    /// How long to wait at most for what happens next: there is something to look at by then only
+    /// while a file rests, or while the system would not watch a folder. What is saved in that one
+    /// would else never go there.
+    fn looks_in(&self) -> Option<Duration> {
+        if self.state.rests() {
+            return Some(RESTS_FOR);
+        }
+        (!self.all_watched).then_some(UNWATCHED_EVERY)
     }
 
     /// Whether the folders are to be compared for it.
@@ -415,9 +449,14 @@ impl Keeper {
             // Who asked may have stopped waiting.
             let _ = answer.send(());
         }
-        if let Some(watch) = &mut self.watch {
-            watch.watch(&self.state.folders_here());
+        let folders = self.state.folders_here();
+        let watch = self.watch.as_mut();
+        let all_watched = watch.is_some_and(|watch| watch.watch(&folders));
+        if self.all_watched && !all_watched {
+            let every = UNWATCHED_EVERY.as_secs();
+            eprintln!("computers\ta folder is not watched: it is looked at every {every} s");
         }
+        self.all_watched = all_watched;
         for left in std::mem::take(&mut self.state.left_over) {
             (self.hands.let_go)(&left);
         }
@@ -469,6 +508,65 @@ mod tests {
         drive.tell(Event::Went);
         drop(drive);
         assert!(is_over(&places));
+    }
+
+    #[test]
+    fn a_path_put_together_here_is_asked_for_as_that_computer_writes_it() {
+        let (asks, asked) = channel();
+        let hands = Hands {
+            ask: Box::new(move |ask| drop(asks.send(ask.clone()))),
+            changed: Box::new(|| {}),
+            let_go: Box::new(|_| {}),
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let drive = Drive::open(folder.path().join("kept"), "Laptop".to_owned(), hands);
+        drive.tell(Event::Came);
+        drive.tell(Event::Listing {
+            folder: String::new(),
+            at: "/Users/ada/Work".to_owned(),
+            data: crate::remote::logs::packed(b"[]"),
+        });
+        let (answer, answered) = channel();
+        drive.tell(Event::Reached(answer));
+        answered.recv_timeout(Duration::from_secs(5)).unwrap();
+        let named = Path::new("/Users/ada/Work").join("shots").join("After.png");
+        assert_eq!(drive.find(named.to_str().unwrap()), None);
+        let patience = Duration::from_secs(20);
+        let found = std::iter::from_fn(|| asked.recv_timeout(patience).ok()).find_map(|ask| {
+            let Ask::Find { path } = ask else {
+                return None;
+            };
+            Some(path)
+        });
+        assert_eq!(found.as_deref(), Some("/Users/ada/Work/shots/After.png"));
+    }
+
+    #[test]
+    fn what_is_saved_in_a_folder_the_system_will_not_watch_goes_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let (asks, asked) = channel();
+        let hands = Hands {
+            ask: Box::new(move |ask| drop(asks.send(ask.clone()))),
+            changed: Box::new(|| {}),
+            let_go: Box::new(|_| {}),
+        };
+        let refused: StartWatch = |_| Err(notify::Error::generic("no more watches"));
+        let kept = folder.path().join("kept");
+        let drive = Drive::open_watched(kept, "Laptop".to_owned(), hands, refused);
+        drive.tell(Event::Came);
+        drive.tell(Event::Listing {
+            folder: String::new(),
+            at: "/Users/ada/Work".to_owned(),
+            data: crate::remote::logs::packed(b"[]"),
+        });
+        let (answer, answered) = channel();
+        drive.tell(Event::Reached(answer));
+        answered.recv_timeout(Duration::from_secs(5)).unwrap();
+        std::fs::write(drive.folder().join("Mine.md"), "mine").unwrap();
+        let is_written =
+            |ask: Ask| matches!(ask, Ask::Write { file, .. } if file.ends_with("/Mine.md"));
+        let patience = Duration::from_secs(20);
+        assert!(std::iter::from_fn(|| asked.recv_timeout(patience).ok()).any(is_written));
     }
 
     #[test]

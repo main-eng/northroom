@@ -18,9 +18,10 @@ const SETTLES_IN: Duration = Duration::from_millis(20);
 /// The least time between two rounds of listing, for a file that is written all the while.
 const LISTS_EVERY: Duration = Duration::from_millis(150);
 /// How often folders the system would not watch are listed.
-const UNWATCHED_EVERY: Duration = Duration::from_secs(3);
-/// The most of a folder that is listed.
-const LISTED_MOST: usize = 50_000;
+pub(crate) const UNWATCHED_EVERY: Duration = Duration::from_secs(3);
+/// The most of a folder that is listed, the first by name: one message to a device carries no
+/// more. A list this long may not be of all that is there.
+pub(crate) const LISTED_MOST: usize = 50_000;
 /// How the files end that hold what is being written until it is whole
 /// (`run::waiting_path`, `Workspace::write_bytes`).
 const WAITING: [&str; 2] = [".nrwrite", ".northroom-writing"];
@@ -38,13 +39,20 @@ pub struct Listed {
 /// What `folder` holds, in the order of the names; `None` when it can't be read. A link is what
 /// it leads to, and one that leads nowhere is left out.
 pub fn listed(folder: &Path) -> Option<Vec<Listed>> {
+    first_listed(folder, LISTED_MOST)
+}
+
+/// The first `most` of what `folder` holds, by name: the same ones each time.
+fn first_listed(folder: &Path, most: usize) -> Option<Vec<Listed>> {
     let entries = std::fs::read_dir(folder).ok()?;
-    let one = |entry: std::fs::DirEntry| {
-        let name = entry.file_name().into_string().ok()?;
-        if name == ".DS_Store" || WAITING.iter().any(|ending| name.ends_with(ending)) {
-            return None;
-        }
-        let details = std::fs::metadata(entry.path()).ok()?;
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != ".DS_Store" && !WAITING.iter().any(|end| name.ends_with(end)))
+        .collect();
+    names.sort();
+    let one = |name: String| {
+        let details = std::fs::metadata(folder.join(&name)).ok()?;
         let folder = details.is_dir();
         let stamp = if folder {
             Stamp::default()
@@ -57,13 +65,7 @@ pub fn listed(folder: &Path) -> Option<Vec<Listed>> {
             stamp,
         })
     };
-    let mut listed: Vec<Listed> = entries
-        .flatten()
-        .filter_map(one)
-        .take(LISTED_MOST)
-        .collect();
-    listed.sort_by(|one, other| one.name.cmp(&other.name));
-    Some(listed)
+    Some(names.into_iter().filter_map(one).take(most).collect())
 }
 
 /// What a device is told of the folders it has in view.
@@ -293,6 +295,17 @@ mod tests {
         both.sort();
         assert_eq!(both[0], (String::new(), holds(&["b.txt 5"])));
         assert_eq!(both[1], ("a".to_owned(), None));
+    }
+
+    #[test]
+    fn of_a_folder_too_full_the_first_by_name_are_listed() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["d", "b", "a", "c"] {
+            std::fs::write(folder.path().join(name), name).unwrap();
+        }
+        let first = first_listed(folder.path(), 2).unwrap();
+        let names: Vec<_> = first.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["a", "b"]);
     }
 
     #[test]

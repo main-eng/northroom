@@ -911,7 +911,8 @@ fn media_here(source: &str, files: &Files, waits: &mut bool) -> Option<(String, 
         Some(rest) => files.home()?.join(rest),
         None => PathBuf::from(&source),
     };
-    if !path.is_absolute() {
+    // One from another computer begins with `/`, which is no whole path to Windows.
+    if !path.has_root() {
         return None;
     }
     let ending = path.extension()?.to_string_lossy().to_lowercase();
