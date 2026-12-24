@@ -59,6 +59,20 @@ impl Person {
         unpack(&self.skins(), file, the_app_s)?.install()
     }
 
+    /// The theme `made`, brought here from another of the person's computers.
+    #[cfg(unix)]
+    fn carries(&self, from: &Self, made: carried::Made) -> Skin {
+        let key = made.key.clone();
+        let mut coming = carried::Coming::begin(&self.skins(), made).expect("begun");
+        loop {
+            let (_, at) = coming.wants();
+            let part = carried::part(&from.skins(), &key, at).expect("a part");
+            if let Some(id) = coming.take(&part).expect("taken") {
+                return read(&self.skins().join(id)).expect("a skin");
+            }
+        }
+    }
+
     fn opens(&self, file: &Path) -> Skin {
         let id = self.receives(file).expect("received");
         read(&self.skins().join(id)).expect("a skin")
@@ -498,6 +512,14 @@ fn a_file_no_other_system_can_name_goes_under_a_name_it_can() {
         // Sent again as it is, it is the same version still.
         let again = friend.opens(&maker.sends("Night.nrskin", None));
         assert_eq!((again.id, again.described.version), (night.id, Some(1)));
+        // And on its way to another of the maker's computers, where it is the same theme.
+        let own = read(&maker.skins().join("Night.nrskin")).expect("a skin");
+        let made = carried::made(&maker.skins(), &own).expect("what it is");
+        let other = Person::new();
+        let night = other.carries(&maker, made.clone());
+        is_named_for_any(&night);
+        let same = carried::same(&other.skins(), &made).expect("the same theme");
+        assert_eq!(same.id, night.id);
     }
 }
 
@@ -522,7 +544,7 @@ fn a_file_s_name_is_no_longer_than_any_system_holds() {
         }
         assert!(names.insert(held.clone()), "{} twice", held.display());
     }
-    let ends = |at: usize, ending: &str| held[at].to_string_lossy().ends_with(ending);
+    let ends = |at: usize, ending: &str| slashed(&held[at]).ends_with(ending);
     assert!(ends(0, " 2.png") && ends(1, "-.png") && ends(2, "語.png"));
     assert!(ends(3, "é/idle.svg"));
 }
@@ -800,6 +822,17 @@ fn a_ledger_is_read_however_much_it_remembers() {
     ledger.write(&skins).expect("written");
     drop(ledger);
     assert_eq!(Ledger::look(&skins).received.len(), 1);
+}
+
+#[test]
+fn a_ledger_of_a_size_none_has_is_neither_read_nor_written_over() {
+    let (friend, moat) = with_a_version_before();
+    let ledger = friend.skins().join(LEDGER);
+    let file = std::fs::File::create(&ledger).expect("a ledger");
+    file.set_len(MOST_LEDGER + 1).expect("a large one");
+    assert!(friend.receives(&moat).is_err());
+    let length = std::fs::metadata(&ledger).expect("still there").len();
+    assert_eq!(length, MOST_LEDGER + 1);
 }
 
 #[test]

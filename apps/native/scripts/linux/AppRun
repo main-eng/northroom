@@ -4,6 +4,12 @@
 # The AppImage relies on the system's GTK 3, WebKitGTK 4.1, GStreamer and Vulkan. If any are
 # missing, name them and print how to install them instead of failing silently.
 here=$(dirname "$(readlink -f "$0")")
+# The system starts Northroom with no window so, while the app is closed (core/src/remote/stay.rs).
+# It is switched on in the app, so the libraries it needs are there.
+if [ "${1:-}" = northroom-host ]; then
+  shift
+  exec "$here/app/northroom-host" "$@"
+fi
 missing=$(ldd "$here/app/northroom" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found$/\1/p' | tr '\n' ' ')
 if [ -n "$missing" ]; then
   message="Northroom needs libraries this computer does not have: $missing

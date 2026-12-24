@@ -6,10 +6,14 @@
 //! The switch is on while the system has that program's file: it is kept nowhere else. On a Mac
 //! it is an agent of `launchd`'s, elsewhere a user's unit of `systemd`'s.
 //!
+//! On Linux the app is one file, an AppImage, whose programs are only there while it runs. The
+//! system is told of that file, which starts the program in it (`scripts/linux/AppRun`).
+//!
 //! A Mac that is plugged in is also kept from going to sleep for as long, since one that sleeps
 //! can't be reached. Its screen sleeps as before.
 
 use crate::remote::host::PROGRAM;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -51,21 +55,63 @@ impl Told {
         Some(Self { file, label })
     }
 
-    fn write(&self, program: &Path) -> std::io::Result<()> {
+    fn write(&self, command: &[String]) -> std::io::Result<()> {
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let named = std::env::vars().filter(|(name, _)| name.starts_with("NR_"));
         // A person's own has none; a check's runs with the check's folders.
-        let variables: Vec<(String, String)> = named.collect();
-        let program = program.to_string_lossy();
+        let variables = checks_own(std::env::vars_os());
         let text = if cfg!(target_os = "macos") {
-            agent(&self.label, &program, &variables)
+            agent(&self.label, command, &variables)
         } else {
-            unit(&program, &variables)
+            unit(command, &variables)
         };
         std::fs::write(&self.file, text)
     }
+}
+
+/// Those of `variables` that a check sets. Another program's may be in no known letters.
+fn checks_own(variables: impl Iterator<Item = (OsString, OsString)>) -> Vec<(String, String)> {
+    let read = variables
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    read.filter(|(name, _)| name.starts_with("NR_")).collect()
+}
+
+/// What starts `northroom-host` to do what `word` says, as it is found from `beside`, a program of
+/// the app's in the same folder; or by the `appimage` that folder is in only while it runs.
+fn host_command(
+    beside: &Path,
+    appimage: Option<PathBuf>,
+    word: &str,
+) -> Result<Vec<String>, String> {
+    let program = appimage
+        .clone()
+        .unwrap_or_else(|| beside.with_file_name(PROGRAM));
+    if !program.exists() {
+        return Err(format!("{} is not there", program.display()));
+    }
+    let named = appimage.map(|_| PROGRAM.to_owned());
+    let command = [program.to_string_lossy().into_owned()].into_iter();
+    Ok(command.chain(named).chain([word.to_owned()]).collect())
+}
+
+/// The program and the words that start `northroom-host` to do what `word` says, wherever the app
+/// is by then: an update takes the place of the app's file.
+pub fn host(word: &str) -> Result<Vec<String>, String> {
+    let program = std::env::current_exe().map_err(|failed| failed.to_string())?;
+    host_command(&program, appimage(), word)
+}
+
+/// The AppImage this program runs from.
+#[cfg(target_os = "linux")]
+fn appimage() -> Option<PathBuf> {
+    let (_, file, _) = crate::update::package::running();
+    (!file.is_empty()).then(|| file.into())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn appimage() -> Option<PathBuf> {
+    None
 }
 
 fn escaped(text: &str) -> String {
@@ -75,7 +121,7 @@ fn escaped(text: &str) -> String {
 
 /// The agent as `launchd` reads it (`launchd.plist(5)`). `KeepAlive` starts it again when it ends,
 /// as it does each time the app takes its place.
-fn agent(label: &str, program: &str, variables: &[(String, String)]) -> String {
+fn agent(label: &str, command: &[String], variables: &[(String, String)]) -> String {
     let variables: String = variables
         .iter()
         .map(|(name, value)| {
@@ -83,7 +129,9 @@ fn agent(label: &str, program: &str, variables: &[(String, String)]) -> String {
             format!("    <key>{name}</key><string>{value}</string>\n")
         })
         .collect();
-    let (label, program) = (escaped(label), escaped(program));
+    let label = escaped(label);
+    let word = |word: &String| format!("<string>{}</string>", escaped(word));
+    let command: String = command.iter().map(word).collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -91,7 +139,7 @@ fn agent(label: &str, program: &str, variables: &[(String, String)]) -> String {
 <dict>
   <key>Label</key><string>{label}</string>
   <key>AssociatedBundleIdentifiers</key><string>com.northroom.app</string>
-  <key>ProgramArguments</key><array><string>{program}</string><string>stay</string></array>
+  <key>ProgramArguments</key><array>{command}</array>
   <key>EnvironmentVariables</key><dict>
 {variables}  </dict>
   <key>RunAtLoad</key><true/>
@@ -104,7 +152,7 @@ fn agent(label: &str, program: &str, variables: &[(String, String)]) -> String {
 }
 
 /// The unit as `systemd` reads it (`systemd.service(5)`), where a `%` and a quote are its own.
-fn unit(program: &str, variables: &[(String, String)]) -> String {
+fn unit(command: &[String], variables: &[(String, String)]) -> String {
     let quoted = |text: &str| {
         let text = text.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{}\"", text.replace('%', "%%"))
@@ -113,10 +161,11 @@ fn unit(program: &str, variables: &[(String, String)]) -> String {
         .iter()
         .map(|(name, value)| format!("Environment={}\n", quoted(&format!("{name}={value}"))))
         .collect();
-    let program = quoted(program);
+    let command: Vec<String> = command.iter().map(|word| quoted(word)).collect();
+    let command = command.join(" ");
     format!(
         "[Unit]\nDescription=Northroom, reachable while its window is closed\n\n\
-         [Service]\nExecStart={program} stay\nRestart=always\nRestartSec=1\n{variables}\n\
+         [Service]\nExecStart={command}\nRestart=always\nRestartSec=1\n{variables}\n\
          [Install]\nWantedBy=default.target\n"
     )
 }
@@ -142,28 +191,28 @@ pub fn is_on() -> bool {
     Told::here().is_some_and(|told| told.file.exists())
 }
 
-/// Switches it on or off; why not, in words, when the system refused.
-pub fn switch(on: bool) -> Result<(), String> {
+/// Switches it off.
+pub fn switch_off() {
+    if let Some(told) = Told::here() {
+        stop(&told);
+        let_sleep();
+    }
+}
+
+/// Switches it on; why not, in words, when the system refused.
+pub fn switch_on() -> Result<(), String> {
     let Some(told) = Told::here() else {
         return Ok(());
     };
     // Whatever was there first: it may be of a copy of the app that has gone.
     stop(&told);
-    if !on {
-        awake(false);
-        return Ok(());
-    }
-    let program = std::env::current_exe().map_err(|failed| failed.to_string())?;
-    let program = program.with_file_name(PROGRAM);
-    if !program.exists() {
-        return Err(format!("{} is not there", program.display()));
-    }
-    told.write(&program).map_err(|failed| failed.to_string())?;
+    let command = host("stay")?;
+    told.write(&command).map_err(|failed| failed.to_string())?;
     if let Err(why) = start(&told) {
         stop(&told);
         return Err(why);
     }
-    awake(true);
+    keep_awake();
     Ok(())
 }
 
@@ -214,18 +263,27 @@ fn stop(told: &Told) {
     let _ = std::fs::remove_file(&told.file);
 }
 
-/// Keeps a Mac that is plugged in from going to sleep while this program runs, or lets it again:
-/// `caffeinate` holds that (`caffeinate(8)`), and ends with this program however that ends.
+/// What keeps this Mac from going to sleep, while something does.
 #[cfg(target_os = "macos")]
-pub fn awake(on: bool) {
+static AWAKE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
+/// Lets a Mac go to sleep again (`keep_awake`).
+#[cfg(target_os = "macos")]
+fn let_sleep() {
     use crate::Relock;
-    static HELD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
-    let mut held = HELD.relock();
-    if let Some(mut holds) = held.take_if(|_| !on) {
+    if let Some(mut holds) = AWAKE.relock().take() {
         let _ = holds.kill();
         let _ = holds.wait();
     }
-    if on && held.is_none() {
+}
+
+/// Keeps a Mac that is plugged in from going to sleep while this program runs: `caffeinate` holds
+/// that (`caffeinate(8)`), and ends with this program however that ends.
+#[cfg(target_os = "macos")]
+pub fn keep_awake() {
+    use crate::Relock;
+    let mut held = AWAKE.relock();
+    if held.is_none() {
         let process = std::process::id().to_string();
         let mut holds = Command::new("/usr/bin/caffeinate");
         match holds.args(["-s", "-w", &process]).spawn() {
@@ -236,7 +294,10 @@ pub fn awake(on: bool) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn awake(_on: bool) {}
+fn let_sleep() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_awake() {}
 
 #[cfg(test)]
 mod tests {
@@ -246,12 +307,51 @@ mod tests {
     fn the_system_is_told_of_a_program_whatever_its_folder_is_called() {
         let program = "/Apps & \"more\"/100%/northroom-host";
         let variables = [("NR_SUPPORT".to_owned(), "/a <b>".to_owned())];
-        let agent = agent(LABEL, program, &variables);
-        assert!(agent.contains("<string>/Apps &amp; \"more\"/100%/northroom-host</string>"));
+        let command = [program.to_owned(), "stay".to_owned()];
+        let agent = agent(LABEL, &command, &variables);
+        assert!(agent.contains(
+            "<string>/Apps &amp; \"more\"/100%/northroom-host</string><string>stay</string>"
+        ));
         assert!(agent.contains("<key>NR_SUPPORT</key><string>/a &lt;b&gt;</string>"));
-        let unit = unit(program, &variables);
-        assert!(unit.contains("ExecStart=\"/Apps & \\\"more\\\"/100%%/northroom-host\" stay\n"));
+        let unit = unit(&command, &variables);
+        assert!(unit.contains("ExecStart=\"/Apps & \\\"more\\\"/100%%/northroom-host\" \"stay\"\n"));
         assert!(unit.contains("Environment=\"NR_SUPPORT=/a <b>\"\n"));
+    }
+
+    /// An AppImage's programs are in a folder that goes with the app, and is another each time.
+    #[test]
+    fn the_system_is_told_of_the_file_that_is_still_there_once_the_app_is_not() {
+        let folder = tempfile::tempdir().unwrap();
+        let app = folder.path().join("mount/app/northroom");
+        let appimage = folder.path().join("Northroom.AppImage");
+        assert!(host_command(&app, None, "stay").is_err(), "none there");
+        std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+        std::fs::write(app.with_file_name(PROGRAM), "").unwrap();
+        let program = app.with_file_name(PROGRAM).display().to_string();
+        assert_eq!(
+            host_command(&app, None, "stay").unwrap(),
+            [&program, "stay"]
+        );
+        assert!(host_command(&app, Some(appimage.clone()), "stay").is_err());
+        std::fs::write(&appimage, "").unwrap();
+        let command = host_command(&app, Some(appimage.clone()), "stay").unwrap();
+        let appimage = appimage.display().to_string();
+        assert_eq!(command, [&appimage, PROGRAM, "stay"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_in_no_known_letters_stops_nothing() {
+        use std::os::unix::ffi::OsStringExt;
+        let odd = || OsString::from_vec(vec![b'a', 0xff]);
+        let variables = [
+            ("OTHER".into(), odd()),
+            (odd(), "b".into()),
+            ("NR_SUPPORT".into(), "/a".into()),
+            ("HOME".into(), "/b".into()),
+        ];
+        let ours = checks_own(variables.into_iter());
+        assert_eq!(ours, [("NR_SUPPORT".to_owned(), "/a".to_owned())]);
     }
 
     #[cfg(target_os = "macos")]
@@ -259,7 +359,11 @@ mod tests {
     fn launchd_can_read_the_agent() {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("agent.plist");
-        std::fs::write(&file, agent(LABEL, "/A & B/northroom-host", &[])).unwrap();
+        std::fs::write(
+            &file,
+            agent(LABEL, &["/A & B/northroom-host".to_owned()], &[]),
+        )
+        .unwrap();
         run("/usr/bin/plutil", &["-lint", file.to_str().unwrap()]).unwrap();
     }
 }

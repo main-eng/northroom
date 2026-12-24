@@ -250,7 +250,7 @@ pub fn app_takes_over() {
     }
     app_is_open(&support);
     if crate::remote::stay::is_on() {
-        crate::remote::stay::awake(true);
+        crate::remote::stay::keep_awake();
     }
     *serves = Serving::take(&support, Who::App);
     if serves.is_none() && stop_host(&support) {
@@ -366,11 +366,12 @@ fn stay() -> ExitCode {
             // Let go at once: only the wait is wanted.
             drop(locked(&support.join(lock), libc::LOCK_EX)?);
         }
-        std::env::current_exe()
+        crate::remote::stay::host("serve").map_err(std::io::Error::other)
     });
-    let failed = match waited {
-        Ok(program) => std::process::Command::new(program).arg("serve").exec(),
-        Err(failed) => failed,
+    let failed = match waited.as_deref() {
+        Ok([program, words @ ..]) => std::process::Command::new(program).args(words).exec(),
+        Ok([]) => std::io::ErrorKind::NotFound.into(),
+        Err(failed) => std::io::Error::other(failed.to_string()),
     };
     eprintln!("this computer is not reachable: {failed}");
     ExitCode::FAILURE
@@ -416,7 +417,7 @@ fn serve(drive: Option<&Path>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     if crate::remote::stay::is_on() {
-        crate::remote::stay::awake(true);
+        crate::remote::stay::keep_awake();
     }
     while !STOPPING.load(std::sync::atomic::Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));

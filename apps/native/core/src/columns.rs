@@ -1719,11 +1719,17 @@ impl Columns {
     /// Shows `far`, a session of the computer this drive is of, called `title` until it says more,
     /// as one of this computer's own is shown (`show_session`).
     pub fn show_far_session(&mut self, far: &crate::terminal::launch::Elsewhere, title: &str) {
+        self.list_far_session(far, title);
+        self.show_session(&far.id());
+    }
+
+    /// Has `far` among the sessions open here, called `title` until it says more, and shows
+    /// nothing.
+    pub fn list_far_session(&mut self, far: &crate::terminal::launch::Elsewhere, title: &str) {
         let top = self.workspace.root().to_owned();
         if self.sessions.list_far(top, far, title) {
             self.keep_sessions();
         }
-        self.show_session(&far.id());
     }
 
     /// The files the tabs show, and Home's widgets.
@@ -3661,6 +3667,18 @@ mod tests {
         columns.show_far_session(&far, "Shell");
         assert_eq!((columns.tab_count(), columns.active_tab()), (2, Some(1)));
         assert_eq!(columns.sessions().len(), 1);
+        // One never opened here is listed first, and then takes a tab of its own.
+        let other = Elsewhere {
+            session: "two".to_owned(),
+            ..far
+        };
+        columns.show_in_tab(&other.id());
+        assert_eq!(columns.tab_count(), 2, "nothing is known of it");
+        columns.list_far_session(&other, "Shell");
+        assert_eq!(columns.tab_count(), 2);
+        columns.show_in_tab(&other.id());
+        assert_eq!((columns.tab_count(), columns.active_tab()), (3, Some(2)));
+        assert_eq!(columns.tab_terminal_ids(2), [other.id()]);
     }
 
     #[test]

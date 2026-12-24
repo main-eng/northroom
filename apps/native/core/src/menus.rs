@@ -1195,13 +1195,20 @@ pub fn pair_prompt(code: Vec<Vec<bool>>, language: &str) -> Prompt {
     }
 }
 
-/// The confirmation before forgetting the paired phone called `name`, or the computer whose drive
-/// is `shown` here.
-pub fn forget_phone_prompt(name: &str, shown: bool, language: &str) -> Prompt {
-    let message = if shown {
-        key::DIALOG_FORGET_COMPUTER_MESSAGE
-    } else {
-        key::DIALOG_FORGET_PHONE_MESSAGE
+/// What is paired with this computer and about to be forgotten.
+#[derive(Clone, Copy)]
+pub enum Forgotten {
+    /// A phone or a computer that connects to this one.
+    Device,
+    /// A computer whose drive is shown here: what never got there goes with it.
+    ComputerShownHere,
+}
+
+/// The confirmation before forgetting `what`, which is called `name`.
+pub fn forget_phone_prompt(name: &str, what: Forgotten, language: &str) -> Prompt {
+    let message = match what {
+        Forgotten::Device => key::DIALOG_FORGET_PHONE_MESSAGE,
+        Forgotten::ComputerShownHere => key::DIALOG_FORGET_COMPUTER_MESSAGE,
     };
     Prompt {
         title: strings::text(language, key::DIALOG_FORGET_PHONE_TITLE).replace("{name}", name),
@@ -1376,17 +1383,26 @@ const REMOVE_START_ENTRY: &str = "remove-start:";
 /// The id of that menu's Add Agent entry.
 pub const ADD_AGENT_ENTRY: &str = "add-agent";
 
+/// Whose list of what a session can start with the new-session menu shows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StartList {
+    ThisComputers,
+    /// It is that computer's to change: its settings file holds it.
+    AnotherComputers,
+}
+
 /// The new-session menu, of the sessions list's first row: what a session can start with
 /// (`sessions::start::choices`), each by its command as typed, the one a plain press starts ticked
 /// (`default`), then the plain terminal and Add Agent after a line. Each agent's row has an X
-/// that takes it off the menu. A list that is not to be changed (`changes`) has neither.
+/// that takes it off the menu. Another computer's `list` has neither.
 pub fn start_menu(
     choices: &[crate::sessions::start::Choice],
     default: Option<usize>,
-    changes: bool,
+    list: StartList,
     language: &str,
 ) -> Menu {
     use crate::sessions::start::Source;
+    let changes = list == StartList::ThisComputers;
     let mut entries = Vec::new();
     for (at, choice) in choices.iter().enumerate() {
         if choice.source == Source::Terminal && !entries.is_empty() {
@@ -2838,13 +2854,13 @@ mod tests {
         };
         let listed = choices(&[Agent::Claude], &own, "Terminal");
         // Another computer's list is not changed from here.
-        let theirs = start_menu(&listed, Some(1), false, "en");
+        let theirs = start_menu(&listed, Some(1), StartList::AnotherComputers, "en");
         assert_eq!(
             titles(&theirs),
             ["claude", "aider --model local", "-", "Terminal"]
         );
         assert_eq!(theirs.find("start:1").expect("a row").ends, "");
-        let menu = start_menu(&listed, Some(1), true, "en");
+        let menu = start_menu(&listed, Some(1), StartList::ThisComputers, "en");
         assert_eq!(
             titles(&menu),
             [

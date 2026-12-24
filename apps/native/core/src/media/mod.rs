@@ -149,7 +149,10 @@ impl<T: Clone> PerFile<T> {
     fn get(&self, path: &std::path::Path, read: impl FnOnce() -> T) -> Option<T> {
         let stat = std::fs::metadata(path).ok()?;
         // What stands in for another computer's file has that one's stamp and holds nothing yet.
-        if !stat.is_file() || crate::remote::reach::stands_in(&stat) {
+        // Windows marks the person's own files that are only online the same way.
+        let stands_in =
+            || crate::remote::reach::stands_in(&stat) && crate::remote::app::stands_in(path);
+        if !stat.is_file() || stands_in() {
             return None;
         }
         let stamp = (stat.len(), stat.modified().ok()?);
@@ -328,6 +331,20 @@ mod platform_tests;
 #[cfg(test)]
 mod shared_tests {
     use super::frame_rate_of;
+
+    /// A file with the mark of one that stands in for another computer's, and in no such drive.
+    #[cfg(unix)]
+    #[test]
+    fn the_person_s_own_file_is_read_whatever_its_mark() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("a folder");
+        let file = folder.path().join("Holiday.jpg");
+        std::fs::write(&file, "a picture").expect("written");
+        let marked = std::fs::Permissions::from_mode(0o200);
+        std::fs::set_permissions(&file, marked).expect("marked");
+        let known = super::PerFile::new();
+        assert_eq!(known.get(&file, || "read"), Some("read"));
+    }
 
     #[test]
     fn nominal_rates_become_the_rationals_they_stand_for() {
