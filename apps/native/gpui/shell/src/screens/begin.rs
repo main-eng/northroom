@@ -14,6 +14,7 @@
 use super::command_list::{CommandList, PressedOn};
 use super::microphone::{self, Microphone, paint_quiet, placed as in_frame};
 use super::terminal::conversation::paint_part;
+use super::widgets::{PageAfter, PageBefore};
 use super::{Ask, Screen, on_bubble, options};
 use gpui::{
     App, AppContext, Bounds, Context, DispatchPhase, Entity, EventEmitter, ExternalPaths,
@@ -23,7 +24,7 @@ use gpui::{
 };
 use kit::controls::input::{
     Changed as FieldTyped, Command as FieldCommand, Down as FieldDown, Field, Ground, Keys,
-    Paste as FieldPaste, Placeholder, Shape, Up as FieldUp,
+    Left as FieldLeft, Paste as FieldPaste, Placeholder, Right as FieldRight, Shape, Up as FieldUp,
 };
 use kit::menu::Run;
 use kit::nr::{NrWindowLayout, nr_script_run};
@@ -212,6 +213,19 @@ impl Begin {
             cx.notify();
             cx.stop_propagation();
         }
+    }
+
+    /// ← and → are Home's while the box has no words to go through: they turn its pages.
+    fn turn_home(&self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list.shows() || !self.field.read(cx).editing.content.is_empty() {
+            return;
+        }
+        if after {
+            window.dispatch_action(Box::new(PageAfter), cx);
+        } else {
+            window.dispatch_action(Box::new(PageBefore), cx);
+        }
+        cx.stop_propagation();
     }
 
     /// The row lit in the list; none when no list shows.
@@ -660,6 +674,12 @@ impl Render for Begin {
         root.capture_action(cx.listener(Self::paste))
             .capture_action(cx.listener(|screen, _: &FieldUp, _, cx| screen.step(false, cx)))
             .capture_action(cx.listener(|screen, _: &FieldDown, _, cx| screen.step(true, cx)))
+            .capture_action(cx.listener(|screen, _: &FieldLeft, window, cx| {
+                screen.turn_home(false, window, cx);
+            }))
+            .capture_action(cx.listener(|screen, _: &FieldRight, window, cx| {
+                screen.turn_home(true, window, cx);
+            }))
             .capture_key_down(cx.listener(Self::microphone_key))
             .on_key_up(cx.listener(Self::microphone_key_up))
             .child(self.field.clone())

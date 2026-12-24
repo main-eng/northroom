@@ -29,7 +29,10 @@ agent you run in a plain terminal does not know about widgets; send it this page
 Home can have more than one page, as a phone's home screen does. With two or more there is a dot for
 each under the message box, and the full one is the page you see.
 
-- **Go to another page**: press its dot, or swipe left or right with two fingers on the trackpad.
+- **Go to another page**: press its dot, or swipe left or right with two fingers on the trackpad. With
+  a mouse, press an empty place, such as beside the message box, and drag it left or right.
+- **With the keyboard**: press **←** or **→**. While you write in the message box or use a widget, the
+  arrows stay there. Click an empty place to have them turn pages again.
 - **Make a page**: hold a widget to edit, then drag it to Home's right edge and wait a moment. An
   empty page follows the last one while you edit. A new pin that has no room also starts one.
 - **Take a page away**: move or remove its last widget. Northroom opens on the first page.

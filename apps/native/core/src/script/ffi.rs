@@ -251,8 +251,8 @@ pub enum NrScriptEvent {
     Text,
     /// A screenshot to `text` (`alone` for the window only).
     Shot,
-    /// A system drag from `x`, `y` to `dx`, `dy`.
-    DragCheck,
+    /// The left button pressed at `x`, `y`, taken to `dx`, `dy` and let go there.
+    Drag,
     /// The file `text` dropped at `x`, `y` from another app.
     Drop,
     /// Report what is under the last point.
@@ -479,10 +479,10 @@ fn handed_event(event: Event) -> Handed {
             text,
             ..H::made(NrScriptEvent::Text)
         },
-        Event::DragCheck { from, to } => H {
+        Event::Drag { from, to } => H {
             dx: to.x,
             dy: to.y,
-            ..H::event(NrScriptEvent::DragCheck, from)
+            ..H::event(NrScriptEvent::Drag, from)
         },
         Event::Drop { at, path } => H {
             text: path,

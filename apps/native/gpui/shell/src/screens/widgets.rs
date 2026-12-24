@@ -7,8 +7,9 @@
 //! place has the space between them and ends it. The core has the grid, each one's cells and how
 //! they make way (`window::widgets`); here is only what is on its way to its place.
 //!
-//! Home has pages of them side by side, turned by a swipe across, by a press on the dots under
-//! the message box, and by holding a widget at Home's edge. A page's widgets are laid out where
+//! Home has pages of them side by side, turned by a swipe across, by Home itself pulled across
+//! with the pointer, by ← and →, by a press on the dots under the message box, and by holding a
+//! widget at Home's edge. A page's widgets are laid out where
 //! they are once it is in sight, and drawn as far to a side as it is from there (`aside`).
 
 use super::html::{Carried, Html, Place};
@@ -154,6 +155,15 @@ fn on_glass(token: Token, color: gpui::Rgba) -> gpui::Rgba {
     }
 }
 
+gpui::actions!(
+    northroom_home,
+    [
+        /// Turns Home to the page before the one in sight, or after it.
+        PageBefore,
+        PageAfter,
+    ]
+);
+
 /// How long a press is held, and how far it may stray, for it to pick a widget up.
 const HOLD: Duration = Duration::from_millis(450);
 const STRAY: f64 = 5.0;
@@ -253,7 +263,18 @@ struct Holding {
     _waits: Task<()>,
 }
 
-/// Two fingers on the trackpad over Home, from when they are put down.
+/// A press on Home itself, beside the widgets, which takes the pages along when it is dragged
+/// across.
+struct Pull {
+    start: (f64, f64),
+    /// How far across the pointer last was, from when the pages go with it.
+    along: Option<f64>,
+    /// Let go where it was, it ends the editing it began in.
+    ends: bool,
+}
+
+/// Two fingers on the trackpad over Home, from when they are put down, or the pointer that pulls
+/// Home itself.
 #[derive(Clone, Copy, Default)]
 enum Swipe {
     /// None are, and the last to be did not turn a page.
@@ -282,6 +303,7 @@ pub struct Widgets {
     bar: Rect,
     held: Option<Held>,
     holding: Option<Holding>,
+    pull: Option<Pull>,
     /// The page in sight, or on its way there, and how many there are.
     page: u16,
     pages: u16,
@@ -472,9 +494,27 @@ impl Widgets {
         self.held = None;
         self.holding = None;
         self.beside = None;
+        if self.pull.take().is_some_and(|pull| pull.along.is_some()) {
+            self.swipe = Swipe::None;
+        }
     }
 
     // MARK: Home's pages
+
+    /// Whether Home is in sight and has another page to turn to.
+    pub fn has_pages(&self) -> bool {
+        self.visible && self.pages > 1
+    }
+
+    /// Turns to the page after the one in sight, or before it.
+    pub fn step(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let page = if after {
+            self.page + 1
+        } else {
+            self.page.saturating_sub(1)
+        };
+        self.turn(page, window, cx);
+    }
 
     /// How far from one page to the next is.
     fn stride(&self) -> f64 {
@@ -548,6 +588,10 @@ impl Widgets {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.pulls() {
+            // The pointer has the pages.
+            return true;
+        }
         let moved = match event.delta {
             ScrollDelta::Pixels(moved) => xy(moved),
             ScrollDelta::Lines(lines) => (
@@ -620,10 +664,59 @@ impl Widgets {
             return self.end_in_quiet(window, cx);
         };
         let now = kit::motion::now();
-        // Fingers that rested before they were lifted threw nothing.
-        let speed = if now - at > 0.1 { 0.0 } else { speed };
         self.swipe = Swipe::Turned { at: now };
+        self.thrown(speed, now - at, window, cx);
+    }
+
+    /// The pages, last taken along at `speed` so many seconds ago, were let go: the one they went
+    /// far or quickly enough to comes.
+    fn thrown(&mut self, speed: f64, ago: f64, window: &mut Window, cx: &mut Context<Self>) {
+        // A hand that rested before it let go threw nothing.
+        let speed = if ago > 0.1 { 0.0 } else { speed };
         self.turn(turns_to(self.page, self.stands, speed), window, cx);
+    }
+
+    /// Whether the pointer takes the pages along.
+    fn pulls(&self) -> bool {
+        self.pull.as_ref().is_some_and(|pull| pull.along.is_some())
+    }
+
+    /// The pointer that pressed Home itself went to `at`. Whether the pages go with it: the first
+    /// way it goes is its way to the end, as with a swipe.
+    fn pulled(&mut self, at: (f64, f64), cx: &mut Context<Self>) -> bool {
+        let Some(pull) = &mut self.pull else {
+            return false;
+        };
+        if let Some(along) = pull.along.replace(at.0) {
+            return self.follow(at.0 - along, cx);
+        }
+        let start = pull.start;
+        if !strayed(start, at) {
+            pull.along = None;
+            return false;
+        }
+        self.quiet = None;
+        self.swipe = Swipe::Begun;
+        self.choose_way((at.0 - start.0, at.1 - start.1));
+        if !matches!(self.swipe, Swipe::Turns { .. }) {
+            self.swipe = Swipe::None;
+            self.pull = None;
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Lets go of Home itself. No momentum follows, as it does fingers.
+    fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pull) = self.pull.take() else { return };
+        if pull.along.is_none() {
+            if pull.ends {
+                self.edit(false, cx);
+            }
+        } else if let Swipe::Turns { speed, at } = std::mem::take(&mut self.swipe) {
+            self.thrown(speed, kit::motion::now() - at, window, cx);
+        }
     }
 
     /// The first way the fingers go is the swipe's to its end.
@@ -846,16 +939,7 @@ impl Widgets {
         }
         over(|tile| tile)
             .map(On::Widget)
-            .or_else(|| within(self.reach()).then_some(On::Home))
-    }
-
-    /// Where presses are heard: Home, and the whole tab while the widgets are edited.
-    fn reach(&self) -> Rect {
-        if self.edited {
-            self.tab
-        } else {
-            self.grid.room
-        }
+            .or_else(|| within(self.tab).then_some(On::Home))
     }
 
     /// What is at `at` on the bar.
@@ -890,7 +974,9 @@ impl Widgets {
         let on = self.on(xy(event.position));
         // ⌘Z takes back what is done here, and in the tree what was done to files.
         let tree = self.tree.as_ref().filter(|_| on.is_some());
-        if tree.is_some_and(|tree| tree.is_focused(window)) {
+        // A press on Home itself takes the keys from a widget, so that ← and → turn its pages.
+        let from_widget = on == Some(On::Home) && self.has_keys(window, cx);
+        if from_widget || tree.is_some_and(|tree| tree.is_focused(window)) {
             window.blur(cx);
         }
         match on {
@@ -914,12 +1000,24 @@ impl Widgets {
         } else if left && self.edited {
             cx.stop_propagation();
             // The second press of two on what takes a widget off meets what was under it.
-            if event.click_count < 2 || matches!(on, On::Space(_)) {
+            let first = event.click_count < 2;
+            if on == On::Home {
+                self.press_home(at, first);
+            } else if first || matches!(on, On::Space(_)) {
                 self.press_edited(on, at, cx);
             }
         } else if left {
             self.press_at_rest(on, event, window, cx);
         }
+    }
+
+    /// Home itself is pressed: what `ends` the editing does so once it is let go where it was.
+    fn press_home(&mut self, start: (f64, f64), ends: bool) {
+        self.pull = Some(Pull {
+            start,
+            along: None,
+            ends,
+        });
     }
 
     fn press_dot(&mut self, page: u16, left: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -951,6 +1049,9 @@ impl Widgets {
         cx: &mut Context<Self>,
     ) {
         let at = xy(event.position);
+        if on == On::Home {
+            self.press_home(at, false);
+        }
         match on {
             _ if !event.modifiers.alt => self.wait(on, at, window, cx),
             On::Widget(index) => {
@@ -963,8 +1064,8 @@ impl Widgets {
 
     fn press_edited(&mut self, on: On, at: (f64, f64), cx: &mut Context<Self>) {
         match on {
-            On::Done | On::Home => self.edit(false, cx),
-            On::Bar | On::Dot(_) => {}
+            On::Done => self.edit(false, cx),
+            On::Home | On::Bar | On::Dot(_) => {}
             On::Space(space) => {
                 space_widgets(space);
                 cx.emit(Ask::Changed);
@@ -1081,7 +1182,12 @@ impl Widgets {
         cx.notify();
     }
 
-    fn pointer_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn pointer_moved(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let at = xy(event.position);
         let pressed = event.pressed_button == Some(MouseButton::Left);
         if self
@@ -1090,6 +1196,11 @@ impl Widgets {
             .is_some_and(|holding| !pressed || strayed(holding.start, at))
         {
             self.holding = None;
+        }
+        if !pressed {
+            self.let_go(window, cx);
+        } else if self.pulled(at, cx) {
+            cx.stop_propagation();
         }
         if self.held.is_none() {
             return;
@@ -1204,6 +1315,7 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
     let widgets = entity.read(cx);
     let over = widgets.on(xy(window.mouse_position()));
     let cursor = match (widgets.held.as_ref().map(|held| held.act), over) {
+        _ if widgets.pulls() => Some(CursorStyle::ClosedHand),
         (Some(Act::Move { .. }), _) => Some(CursorStyle::ClosedHand),
         (Some(Act::Size { .. }), _) => Some(CursorStyle::ResizeUpLeftDownRight),
         (None, Some(On::Corner(_))) => Some(CursorStyle::ResizeUpLeftDownRight),
@@ -1227,18 +1339,19 @@ fn listen(entity: Entity<Widgets>, home: Hitbox, window: &mut Window, cx: &App) 
     let moving = entity.clone();
     on_bubble(window, move |event: &MouseMoveEvent, window, cx| {
         moving.update(cx, |widgets, cx| {
-            widgets.pointer_moved(event, cx);
+            widgets.pointer_moved(event, window, cx);
             widgets.wait_beside(window, cx);
         });
     });
     let up = entity.clone();
-    on_bubble(window, move |event: &MouseUpEvent, _, cx| {
+    on_bubble(window, move |event: &MouseUpEvent, window, cx| {
         if event.button != MouseButton::Left {
             return;
         }
         // The page hears it too: it had the press that was held, and lets go of it (`let_go`).
         up.update(cx, |widgets, cx| {
             widgets.holding = None;
+            widgets.let_go(window, cx);
             widgets.release(xy(event.position), cx);
         });
     });
@@ -1585,14 +1698,11 @@ impl Render for Widgets {
             .size_full()
             .when_some(self.keys.as_ref().filter(|_| self.edited), |home, keys| {
                 home.track_focus(keys).on_key_down(cx.listener(
-                    |widgets, event: &KeyDownEvent, window, cx| {
-                        match event.keystroke.key.as_str() {
-                            "escape" | "enter" => widgets.edit(false, cx),
-                            "left" => widgets.turn(widgets.page.saturating_sub(1), window, cx),
-                            "right" => widgets.turn(widgets.page + 1, window, cx),
-                            _ => return,
+                    |widgets, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
+                            widgets.edit(false, cx);
+                            cx.stop_propagation();
                         }
-                        cx.stop_propagation();
                     },
                 ))
             })
@@ -1600,13 +1710,8 @@ impl Render for Widgets {
             .child(
                 canvas(
                     move |_, window, cx| {
-                        let widgets = placing.read(cx);
-                        let home = widgets.reach().bounds();
-                        let dots = widgets.dots();
-                        // One place to press: Home, down to the dots when it has any.
-                        let home = dots
-                            .iter()
-                            .fold(home, |home, dot| home.union(&dot.bounds()));
+                        // One place to press: all of the tab, whose message box is over it.
+                        let home = placing.read(cx).tab.bounds();
                         window.insert_hitbox(home, HitboxBehavior::Normal)
                     },
                     move |_, home, window, cx| {

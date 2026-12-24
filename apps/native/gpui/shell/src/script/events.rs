@@ -8,7 +8,7 @@ use super::{Answer, Handler, Pointer, Route, Step, Table, workspace};
 use gpui::{
     App, Bounds, ExternalPaths, FileDropEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, PlatformInput, Point,
-    ScrollDelta, ScrollEvent, TouchPhase, Window, WindowAppearance, point,
+    ScrollDelta, ScrollEvent, TouchPhase, Window, WindowAppearance, point, px,
 };
 use kit::core::c;
 use kit::nr::*;
@@ -16,7 +16,7 @@ use kit::nr::*;
 pub fn register(table: &mut Table) {
     use NrScriptEvent as E;
     use NrScriptKind as K;
-    let events: [(NrScriptEvent, Handler); 19] = [
+    let events: [(NrScriptEvent, Handler); 20] = [
         (E::Move, moved),
         (E::Down, down),
         (E::Up, up),
@@ -24,6 +24,7 @@ pub fn register(table: &mut Table) {
         (E::DoubleClick, click),
         (E::RightClick, right_click),
         (E::MiddleClick, middle_click),
+        (E::Drag, dragged),
         (E::Precise, wheel),
         (E::Lines, wheel),
         (E::Swipe, wheel),
@@ -195,6 +196,25 @@ fn middle_click(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mu
     for input in press(step.at(), MouseButton::Middle, Modifiers::default(), 1) {
         dispatch(input, window, cx);
     }
+    Answer::Done
+}
+
+/// Moves between the press and the release of a scripted drag.
+const DRAG_MOVES: u8 = 8;
+
+/// Presses at the step's point, goes to `dx`, `dy` and lets go there. Steps of their own are too far
+/// apart for it: a press that waits for the next one is a hold.
+fn dragged(step: &Step, pointer: &mut Pointer, window: &mut Window, cx: &mut App) -> Answer {
+    let from = step.at();
+    let way = point(px(step.dx as f32), px(step.dy as f32)) - from;
+    come_to(from, pointer, window, cx);
+    down(step, pointer, window, cx);
+    for moved in 1..=DRAG_MOVES {
+        let share = f32::from(moved) / f32::from(DRAG_MOVES);
+        come_to(from + way * share, pointer, window, cx);
+    }
+    pointer.down = false;
+    left(Left::Up, pointer, step.held(), 1, window, cx);
     Answer::Done
 }
 

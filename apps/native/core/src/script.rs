@@ -142,8 +142,8 @@ pub enum Event {
         name: String,
         seconds: f64,
     },
-    /// Simulates a system drag from the row at `from` to `to` without involving the system.
-    DragCheck {
+    /// The left button pressed at `from`, taken to `to` and let go there, all at once.
+    Drag {
         from: Point,
         to: Point,
     },
@@ -223,7 +223,7 @@ impl Event {
                 name: (*parts.get(1)?).to_owned(),
                 seconds: number(2).unwrap_or(RECORDED_MOST).clamp(0.1, RECORDED_MOST),
             },
-            "dragcheck" => Self::DragCheck {
+            "drag" => Self::Drag {
                 from: point()?,
                 to: Point {
                     x: number(3)?,
@@ -1428,8 +1428,8 @@ mod tests {
             })
         );
         assert_eq!(
-            Step::parse("ev:dragcheck:1:2:3:4"),
-            Step::Event(Event::DragCheck {
+            Step::parse("ev:drag:1:2:3:4"),
+            Step::Event(Event::Drag {
                 from: point(1.0, 2.0),
                 to: point(3.0, 4.0)
             })
@@ -1444,7 +1444,7 @@ mod tests {
             "ev:key",
             "ev:key:",
             "ev:text",
-            "ev:dragcheck:1:2:3",
+            "ev:drag:1:2:3",
             "ev:",
             "ev:freeze",
         ] {

@@ -10,14 +10,14 @@ use crate::screens::onboarding::Onboarding;
 use crate::screens::settings::Settings;
 use crate::screens::sidebar::Sidebar;
 use crate::screens::title_bar::TitleBar;
-use crate::screens::widgets::Widgets;
+use crate::screens::widgets::{PageAfter, PageBefore, Widgets};
 use crate::screens::{self, Ask, Hosted, Screen};
 use crate::script::probe::Probe;
 use crate::{effects, keys, news};
 use gpui::{
     AnyElement, AnyView, App, AppContext, Bounds, Context, DispatchPhase, Entity, FocusHandle,
-    IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement, Pixels, Point,
-    Render, Styled, Subscription, Window, canvas, div, prelude::*,
+    IntoElement, KeyBinding, KeyContext, KeyDownEvent, MouseButton, MouseUpEvent, ParentElement,
+    Pixels, Point, Render, Styled, Subscription, Window, canvas, div, prelude::*,
 };
 use kit::controls::input::{Redo, Undo};
 use kit::core::{contains, rect, text};
@@ -30,6 +30,8 @@ use std::rc::Rc;
 /// The window's key context while ⌘Z or ⇧⌘Z, Ctrl+Z or Ctrl+Shift+Z off a Mac, changes Home's
 /// widgets (`undoes_widgets`).
 const WIDGETS_UNDO: &str = "NorthroomWidgets";
+/// The window's key context while ← and → turn Home's pages (`turns_home`).
+const HOME_PAGES: &str = "NorthroomHome";
 
 pub fn bindings() -> Vec<KeyBinding> {
     let [undo, redo] = if cfg!(target_os = "macos") {
@@ -40,6 +42,8 @@ pub fn bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(undo, Undo, Some(WIDGETS_UNDO)),
         KeyBinding::new(redo, Redo, Some(WIDGETS_UNDO)),
+        KeyBinding::new("left", PageBefore, Some(HOME_PAGES)),
+        KeyBinding::new("right", PageAfter, Some(HOME_PAGES)),
     ]
 }
 
@@ -699,14 +703,44 @@ impl Workspace {
     /// Whether ⌘Z and ⇧⌘Z change Home's widgets now: they have a change to take back or to make
     /// again, and the keys are nobody else's. The message box has them for its own words first.
     fn undoes_widgets(&self, window: &Window, cx: &App) -> (bool, bool) {
-        let ours = self.focus.is_focused(window)
-            || self.widgets.read(cx).waits_for_escape(window)
-            || self.begin.read(cx).has_keys(window, cx);
-        if ours {
+        if self.home_has_keys(window, cx) {
             widgets_undoable()
         } else {
             (false, false)
         }
+    }
+
+    /// Whether the keys are nobody's, or those of Home's widgets while they are edited, or of
+    /// its message box.
+    fn home_has_keys(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window)
+            || self.widgets.read(cx).waits_for_escape(window)
+            || self.begin.read(cx).has_keys(window, cx)
+    }
+
+    /// Whether ← and → turn Home's pages now. The message box has them for its own words first
+    /// (`Begin::turn_home`), and a widget the person works in keeps them.
+    fn turns_home(&self, laid: &NrWindowLayout, window: &Window, cx: &App) -> bool {
+        self.tab_is_empty(laid)
+            && self.widgets.read(cx).has_pages()
+            && self.home_has_keys(window, cx)
+    }
+
+    /// The window's key context: which keys of Home's work now.
+    fn home_keys(undoes: bool, turns: bool) -> KeyContext {
+        let mut keys = KeyContext::default();
+        if undoes {
+            keys.add(WIDGETS_UNDO);
+        }
+        if turns {
+            keys.add(HOME_PAGES);
+        }
+        keys
+    }
+
+    fn turn_home(&mut self, after: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.widgets
+            .update(cx, |widgets, cx| widgets.step(after, window, cx));
     }
 
     fn drive_views(&self, laid: &NrWindowLayout) -> Vec<AnyView> {
@@ -781,6 +815,7 @@ impl Render for Workspace {
         let begin = self.begin.read(cx).shows().then(|| self.begin.clone());
         let workspace = cx.entity();
         let (undoes, redoes) = self.undoes_widgets(window, cx);
+        let turns = self.turns_home(&laid, window, cx);
         div()
             .id("northroom")
             .size_full()
@@ -788,7 +823,17 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|workspace, event: &KeyDownEvent, window, cx| {
                 keys::window_key(workspace, event, window, cx)
             }))
-            .when(undoes || redoes, |root| root.key_context(WIDGETS_UNDO))
+            .key_context(Self::home_keys(undoes || redoes, turns))
+            .when(turns, |root| {
+                root.on_action(cx.listener(|workspace, _: &PageBefore, window, cx| {
+                    workspace.turn_home(false, window, cx);
+                }))
+                .on_action(cx.listener(
+                    |workspace, _: &PageAfter, window, cx| {
+                        workspace.turn_home(true, window, cx);
+                    },
+                ))
+            })
             .when(undoes, |root| {
                 root.on_action(cx.listener(|workspace, _: &Undo, window, cx| {
                     undo_widgets();
