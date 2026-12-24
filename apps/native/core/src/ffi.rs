@@ -1399,6 +1399,7 @@ pub(crate) fn open_drive_for_host(named: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_named_for_host(named: Option<&Path>) -> Result<(), String> {
     use crate::drive::selection::Selection;
     let paths = crate::paths::get();

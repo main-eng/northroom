@@ -53,6 +53,7 @@ pub(crate) struct OneTerminal {
 
 impl OneTerminal {
     /// One whose Northroom looks as `worn` does.
+    #[cfg(unix)]
     pub(crate) fn wearing(worn: Worn) -> Self {
         Self {
             worn,
