@@ -456,15 +456,16 @@ impl Default for Settings {
 impl Settings {
     /// Loads the appearance section of `file` (`settings::file::APPEARANCE`), falling back to
     /// defaults if it is missing or invalid. A file from 1.15 or before is written as this version
-    /// keeps it.
+    /// keeps it, unless a value in it did not read: then it stays as it is, to be put right, until
+    /// the person changes something.
     pub fn open(file: &Path) -> Self {
-        let Ok((settings, copied)) = Self::read_with_copy(file) else {
+        let Ok((settings, moves_over)) = Self::read_with_copy(file) else {
             return Self {
                 path: Some(file.to_path_buf()),
                 ..Self::default()
             };
         };
-        if copied {
+        if moves_over {
             if let Err(error) = settings.save() {
                 eprintln!("the appearance was not written as this version keeps it: {error}");
             }
@@ -478,41 +479,44 @@ impl Settings {
         Self::read_with_copy(file).map(|(settings, _)| settings)
     }
 
-    /// The settings in `file`, and whether they were those of 1.15 or before.
+    /// The settings in `file`, and whether they are those of 1.15 or before, every value of which
+    /// read.
     fn read_with_copy(file: &Path) -> Result<(Self, bool), String> {
         let mut kept = crate::settings::file::read(file)?.remove(crate::settings::file::APPEARANCE);
-        let copy = kept.as_mut().map(Copy::taken_from).unwrap_or_default();
+        let (copy, copy_reads) = kept.as_mut().map(Copy::taken_from).unwrap_or_default();
+        let (read, reads) = kept.map_or((None, true), |kept| {
+            as_far_as_it_reads::<Self>("appearance", kept)
+        });
         let mut settings = Self {
             path: Some(file.to_path_buf()),
-            ..kept.map(Self::mended).unwrap_or_default()
+            ..read.unwrap_or_default()
         };
-        let copied = copy.holds_any();
+        let moves_over = copy.holds_any() && copy_reads && reads;
         settings.take_copy(copy);
-        settings.follow_the_folder();
+        settings.follow_the_folders();
         settings.wear();
-        Ok((settings, copied))
+        Ok((settings, moves_over))
     }
 
-    /// The settings in `kept`, the file's section, as far as it reads.
-    fn mended(kept: serde_json::Value) -> Self {
-        let read = |value| serde_json::from_value::<Self>(value);
-        sound("appearance", kept, &|value| read(value).is_ok())
-            .and_then(|kept| read(kept).ok())
-            .unwrap_or_default()
-    }
-
-    /// Goes on from the folder of a theme whose newer version took its place, when these settings
-    /// were not kept as it did.
-    fn follow_the_folder(&mut self) {
-        if skin::is_named_by_the_app(&self.skin) || self.folder_skin().is_some() {
-            return;
+    /// Goes on from the folder of each theme here whose newer version took its place in another,
+    /// as when it came with these settings not told. Whether there was one.
+    fn follow_the_folders(&mut self) -> bool {
+        let Some(skins) = self.skins_folder() else {
+            return false;
+        };
+        let tried_from = self.tried_from.as_mut().map(|worn| &mut worn.skin);
+        let named = [&mut self.skin].into_iter().chain(tried_from);
+        let mut followed = false;
+        for id in named.chain(&mut self.used) {
+            if skins.join(&*id).exists() {
+                continue;
+            }
+            if let Some(now) = skin::share::now(&skins, id) {
+                *id = now;
+                followed = true;
+            }
         }
-        let now = self
-            .skins_folder()
-            .and_then(|skins| skin::share::now(&skins, &self.skin));
-        if let Some(now) = now {
-            self.skin = now;
-        }
+        followed
     }
 
     /// Takes a file from 1.15 or before, which kept a copy of the theme's colours for each mode:
@@ -1392,6 +1396,11 @@ impl Settings {
             || self.code_font != read.code_font;
         if differs {
             self.tried_from = None;
+            if self.skin != read.skin || self.pair != read.pair {
+                // Picked in the file, after any theme that is still on its way.
+                self.picks += 1;
+                self.coming = None;
+            }
             self.theme = read.theme;
             self.follow_day = read.follow_day;
             self.light = read.light;
@@ -1548,15 +1557,24 @@ struct Copy {
 }
 
 impl Copy {
-    fn taken_from(section: &mut serde_json::Value) -> Self {
+    /// Takes it out of `section`, as far as it reads, and says whether all of it did.
+    fn taken_from(section: &mut serde_json::Value) -> (Self, bool) {
         let Some(section) = section.as_object_mut() else {
-            return Self::default();
+            return Default::default();
         };
-        let mut mode = |name| serde_json::from_value(section.remove(name)?).ok();
-        Self {
-            modes: [mode("light"), mode("dark")],
-            picture: section.remove("picture").and_then(|kept| kept.as_f64()),
-        }
+        let mut all = true;
+        let mut mode = |name| {
+            let (read, reads) = as_far_as_it_reads(name, section.remove(name)?);
+            all &= reads;
+            read
+        };
+        let modes = [mode("light"), mode("dark")];
+        let picture = section.remove("picture").and_then(|kept| {
+            let (read, reads) = as_far_as_it_reads("picture", kept);
+            all &= reads;
+            read
+        });
+        (Self { modes, picture }, all)
     }
 
     fn holds_any(&self) -> bool {
@@ -1564,9 +1582,21 @@ impl Copy {
     }
 }
 
+/// What `name` in the settings holds, without what does not read (`sound`), and whether all of it
+/// did.
+fn as_far_as_it_reads<T: serde::de::DeserializeOwned>(
+    name: &str,
+    kept: serde_json::Value,
+) -> (Option<T>, bool) {
+    let read = |value| serde_json::from_value::<T>(value).ok();
+    let sound = sound(name, kept.clone(), &|value| read(value).is_some());
+    let all = sound.as_ref() == Some(&kept);
+    (sound.and_then(read), all)
+}
+
 /// `value` without what does not read, as `reads` tells: a value of the wrong kind, as a hand may
-/// write one, is left out by itself and not with everything beside it. `None` when nothing of it
-/// reads. `name` is what the file calls it.
+/// write one, is left out by itself, or `null` where that reads, and not with everything beside
+/// it. `None` when nothing of it reads. `name` is what the file calls it.
 fn sound(
     name: &str,
     value: serde_json::Value,
@@ -1578,7 +1608,8 @@ fn sound(
     }
     let Value::Object(kept) = value else {
         eprintln!("\"{name}\" in the settings is not what it takes, and was left out");
-        return None;
+        // Which tells it from one that was never written.
+        return reads(Value::Null).then_some(Value::Null);
     };
     let kept = kept.into_iter().filter_map(|(key, value)| {
         let alone = |value| reads(Value::Object([(key.clone(), value)].into_iter().collect()));
@@ -3172,6 +3203,39 @@ mod tests {
         let now = text();
         Settings::open(&file);
         assert_eq!(text(), now);
+    }
+
+    #[test]
+    fn one_value_of_the_wrong_kind_in_an_earlier_version_s_file_loses_only_itself() {
+        let folder = tempfile::tempdir().expect("folder");
+        let file = folder.path().join("settings.json");
+        let mut mine = ThemeChoice::shipped(Mode::Dark);
+        assert!(mine.apply_preset("dracula", Mode::Dark));
+        let light = ThemeChoice::shipped(Mode::Light);
+        mine.background = "#123456".into();
+        let mut dark = copied(&mine, CUSTOM);
+        dark["contrast"] = "60".into();
+        dark["terminal"] = "theme".into();
+        let written = serde_json::json!({ "appearance": {
+            "theme": "dark", "skin": "dracula", "picture": "half",
+            "light": copied(&light, "northroom"), "dark": dark
+        } });
+        std::fs::write(&file, written.to_string()).expect("written");
+        let text = || std::fs::read_to_string(&file).expect("text");
+        let mut settings = Settings::open(&file);
+        assert!(settings.dark.same(&mine), "{:?}", settings.dark);
+        assert_eq!(text(), written.to_string(), "it can still be put right");
+        settings.choose(Choice::Light);
+        settings.save().expect("saved");
+        assert!(Settings::open(&file).dark.same(&mine));
+        let kept = crate::settings::file::read(&file).expect("settings");
+        assert_eq!(
+            kept["appearance"],
+            serde_json::json!({
+                "theme": "light", "skin": "dracula",
+                "changes": { "dracula": { "dark": { "background": "#123456" } } }
+            })
+        );
     }
 
     #[test]

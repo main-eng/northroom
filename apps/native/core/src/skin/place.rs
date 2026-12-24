@@ -271,8 +271,7 @@ fn text_of(
     let stream = text
         .get(2..text.len().saturating_sub(4))
         .unwrap_or_default();
-    let read = inflate_within(stream, *left);
-    Some(read.and_then(|read| left.spend(stream.len(), read.len()).map(|()| read)))
+    Some(inflate_within(stream, left))
 }
 
 /// Whether `text` says a place, in words or as the digits of a block: a name and a length on lines
@@ -506,6 +505,19 @@ mod tests {
             assert!(!forget(&mut picture));
             assert_eq!(picture, was, "one that says no place stays");
         }
+    }
+
+    #[test]
+    fn packed_texts_share_one_limit_the_one_that_goes_over_it_too() {
+        let long = [&b"a\0\0"[..], &packed(&vec![0; MOST_TEXT + 1])].concat();
+        let mut left = Allowance {
+            made: MOST_TEXT,
+            lost: MOST_LOST,
+        };
+        let mut read = |data: &[u8]| text_of(b"zTXt", data, &mut left).expect("a packed text");
+        assert!(read(&long).is_err());
+        let short = [&b"a\0\0"[..], &packed(b"A beach")].concat();
+        assert!(read(&short).is_err(), "nothing is left to read it with");
     }
 
     #[test]

@@ -1269,7 +1269,7 @@ fn open_selected(support: &Path, directory: &Path) -> bool {
             // The sessions open at the last quit come back.
             start_kept_sessions();
             crate::sessions::ffi::find_installed_agents();
-            open_waiting_path();
+            open_waiting_paths();
             true
         }
         Err(error) => {
@@ -1421,9 +1421,9 @@ pub unsafe extern "C" fn nr_selection_choose(
     }
 }
 
-/// A path asked for before the drive opened, as when the request launched the app. A theme waits
-/// only for the settings (`nr_appearance_start`).
-static WAITING_PATH: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+/// The paths asked for before the drive opened, as when the request launched the app, the first
+/// asked for first. A theme waits only for the settings (`nr_appearance_start`).
+static WAITING_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// The window's coming forward and the files opened while it was away, which decide whether a
 /// file another program opens shows at once (`Arrivals`).
@@ -1434,7 +1434,9 @@ static ARRIVALS: std::sync::Mutex<Arrivals> = std::sync::Mutex::new(Arrivals::ne
 /// `northroom <path>` elsewhere). It shows at once when the open brought the window forward,
 /// and otherwise waits beside the tab in use, marked (`Arrivals`). Before the drive is open the
 /// path waits for it, and a theme for the settings, which say where themes are kept: a Mac names
-/// the file that launched the app before the app starts. Returns why not, or an empty text; the window draws again either way.
+/// the file that launched the app before the app starts. Returns why not, or an empty text, as
+/// for a theme, which takes a while and says for itself when it is refused (`app_ffi::open_skin`);
+/// the window draws again either way.
 ///
 /// # Safety
 /// `path` must point to a NUL-terminated string.
@@ -1444,12 +1446,11 @@ pub unsafe extern "C" fn nr_open_path(path: *const c_char) -> NrText {
     let path = PathBuf::from(unsafe { text_of(path) });
     // A skin sent to the person is put on, not opened as a folder (ADR-0027).
     let settings_are_read = with_appearance(|settings| settings.skins_folder().is_some());
-    let put_on = settings_are_read.then(|| crate::app_ffi::open_skin(&path));
-    if let Some(refusal) = put_on.flatten() {
-        return lend(refusal);
+    if settings_are_read && crate::app_ffi::open_skin(&path) {
+        return lend(String::new());
     }
     if app().columns.relock().is_none() {
-        *WAITING_PATH.relock() = Some(path);
+        WAITING_PATHS.relock().push(path);
         return lend(String::new());
     }
     let opening = ARRIVALS.relock().opening(&path, std::time::Instant::now());
@@ -1496,24 +1497,23 @@ pub(crate) fn open_fetched(path: &std::path::Path) {
     crate::notify_changed();
 }
 
-/// Puts on the theme that waited for the settings, now that they are read. Any other path waits
+/// Puts on the themes that waited for the settings, now that they are read. Any other path waits
 /// on for the drive.
-fn open_waiting_theme() {
-    let Some(path) = WAITING_PATH.relock().take() else {
-        return;
-    };
-    if crate::app_ffi::open_skin(&path).is_none() {
-        *WAITING_PATH.relock() = Some(path);
-    }
+fn open_waiting_themes() {
+    let waiting = std::mem::take(&mut *WAITING_PATHS.relock());
+    let others = waiting
+        .into_iter()
+        .filter(|path| !crate::app_ffi::open_skin(path));
+    let others: Vec<PathBuf> = others.collect();
+    WAITING_PATHS.relock().extend(others);
 }
 
-/// Opens the path that waited for the drive, now that it is open: in front, since nothing
-/// was being said before there was a window to say it in.
-fn open_waiting_path() {
-    let Some(path) = WAITING_PATH.relock().take() else {
-        return;
-    };
-    let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
+/// Opens the paths that waited for the drive, now that it is open: in front, since nothing
+/// was being said before there was a window to say it in. The last asked for stays there.
+fn open_waiting_paths() {
+    for path in std::mem::take(&mut *WAITING_PATHS.relock()) {
+        let _ = file_operation(|columns| columns.open_from_outside(&path, Opening::Front));
+    }
 }
 
 /// Runs a file operation and reports a refusal. Returns the refusal's words, or an empty text
@@ -1867,7 +1867,7 @@ pub fn picture_thumbnail(path: &str, max_pixels: u32) -> Option<VideoStill> {
 pub extern "C" fn nr_take_opened_elsewhere() -> NrText {
     let path = take_opened_elsewhere();
     // A theme's file is this application's own: it is put on.
-    if path.is_empty() || crate::app_ffi::open_skin(std::path::Path::new(&path)).is_some() {
+    if path.is_empty() || crate::app_ffi::open_skin(std::path::Path::new(&path)) {
         return lend(String::new());
     }
     if let Ok(log) = std::env::var("NR_OPEN_LOG") {
@@ -4757,7 +4757,7 @@ pub extern "C" fn nr_appearance_start(system_is_dark: bool) {
         }
         watch_settings_file(file);
         follow_days();
-        open_waiting_theme();
+        open_waiting_themes();
         return;
     };
     with_appearance(|settings| settings.check_choice(check.dark));

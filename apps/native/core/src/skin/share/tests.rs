@@ -92,6 +92,8 @@ fn a_theme_made_here_travels_whole_as_one_file() {
             (".DS_Store", "the system's"),
             ("desktop.ini", "IconResource=C:\\Users\\Ada\\castle.ico"),
             ("marks/thumbs.db", "Windows' small pictures"),
+            // Windows takes no such name.
+            #[cfg(unix)]
             ("Icon\r", "a Mac's"),
             ("notes/.secret", "hidden"),
         ],
@@ -443,46 +445,86 @@ fn a_name_is_one_any_system_can_hold() {
 
 #[test]
 fn a_file_no_other_system_can_name_goes_under_a_name_it_can() {
-    let (maker, friend) = (Person::new(), Person::new());
-    maker.made(
-        "Night.nrskin",
-        r#"{ "name": "What now?.jpg", "picture": "What now?.jpg",
-             "dark": { "picture": "aux/a:b.png" }, "fonts": { "code": "What now-.jpg" } }"#,
-        &[
-            ("What now?.jpg", "day"),
-            ("What now-.jpg", "code"),
-            ("aux/a:b.png", "night"),
-            ("marks/idle.svg", "<svg/>"),
-        ],
-    );
-    let night = friend.opens(&maker.sends("Night.nrskin", None));
-    assert_eq!(night.name, "What now?.jpg", "a name is not a file's");
-    let holds = |path: Option<PathBuf>| {
-        std::fs::read_to_string(path.expect("inside")).expect("the file it names")
-    };
     use crate::theme::Mode;
-    assert_eq!(holds(night.picture(Mode::Light)), "day");
-    assert_eq!(holds(night.picture(Mode::Dark)), "night");
-    assert_eq!(holds(night.face(crate::skin::FaceRole::Code)), "code");
-    assert_eq!(holds(night.inside("marks/idle.svg")), "<svg/>");
-    let mut files = Vec::new();
-    gather(&night.folder.expect("folder"), Path::new(""), 0, &mut files).expect("files");
-    let mut names: Vec<_> = files
-        .iter()
-        .map(|(inner, _)| inner.to_string_lossy().replace('\\', "/"))
-        .collect();
-    names.sort();
-    let expected = [
-        "What now- 2.jpg",
-        "What now-.jpg",
-        "aux-/a-b.png",
-        "marks/idle.svg",
-        FILE,
+    let described = r#"{ "name": "What now?.jpg", "picture": "What now?.jpg",
+         "dark": { "picture": "aux/a:b.png" }, "fonts": { "code": "What now-.jpg" } }"#;
+    let files = [
+        ("What now?.jpg", "day"),
+        ("What now-.jpg", "code"),
+        ("aux/a:b.png", "night"),
+        ("marks/idle.svg", "<svg/>"),
     ];
-    assert_eq!(names, expected);
-    // Sent again as it is, it is the same version still.
-    let again = friend.opens(&maker.sends("Night.nrskin", None));
-    assert_eq!((again.id, again.described.version), (night.id, Some(1)));
+    let is_named_for_any = |night: &Skin| {
+        assert_eq!(night.name, "What now?.jpg", "a name is not a file's");
+        let holds = |path: Option<PathBuf>| {
+            std::fs::read_to_string(path.expect("inside")).expect("the file it names")
+        };
+        assert_eq!(holds(night.picture(Mode::Light)), "day");
+        assert_eq!(holds(night.picture(Mode::Dark)), "night");
+        assert_eq!(holds(night.face(crate::skin::FaceRole::Code)), "code");
+        assert_eq!(holds(night.inside("marks/idle.svg")), "<svg/>");
+        let mut files = Vec::new();
+        let folder = night.folder.as_ref().expect("folder");
+        gather(folder, Path::new(""), 0, &mut files).expect("files");
+        let mut names: Vec<_> = files
+            .iter()
+            .map(|(inner, _)| inner.to_string_lossy().replace('\\', "/"))
+            .collect();
+        names.sort();
+        let expected = [
+            "What now- 2.jpg",
+            "What now-.jpg",
+            "aux-/a-b.png",
+            "marks/idle.svg",
+            FILE,
+        ];
+        assert_eq!(names, expected);
+    };
+    // Zipped by hand on a system that takes such names.
+    let friend = Person::new();
+    let file = friend.home.path().join("Night.nrtheme");
+    let mut entries = vec![(FILE, described.as_bytes())];
+    entries.extend(files.map(|(name, holds)| (name, holds.as_bytes())));
+    zip(&file, &entries);
+    is_named_for_any(&friend.opens(&file));
+    // And sent from one.
+    #[cfg(unix)]
+    {
+        let maker = Person::new();
+        maker.made("Night.nrskin", described, &files);
+        let friend = Person::new();
+        let night = friend.opens(&maker.sends("Night.nrskin", None));
+        is_named_for_any(&night);
+        // Sent again as it is, it is the same version still.
+        let again = friend.opens(&maker.sends("Night.nrskin", None));
+        assert_eq!((again.id, again.described.version), (night.id, Some(1)));
+    }
+}
+
+#[test]
+fn a_file_s_name_is_no_longer_than_any_system_holds() {
+    let long = "a".repeat(250);
+    let files = [
+        format!("{long}?.png"),
+        format!("{long}-.png"),
+        format!("{}.png", "語".repeat(200)),
+        format!("{}/idle.svg", "é".repeat(200)),
+        format!("aux.{long}"),
+        "b".repeat(300),
+        format!("{}.{}", "c".repeat(100), "d".repeat(200)),
+    ];
+    let held = held_as(&files.map(PathBuf::from));
+    let mut names = BTreeSet::new();
+    for held in &held {
+        for part in held.components() {
+            let name = part.as_os_str().to_str().expect("UTF-8");
+            assert!(name.len() <= 255, "{} bytes: {name}", name.len());
+        }
+        assert!(names.insert(held.clone()), "{} twice", held.display());
+    }
+    let ends = |at: usize, ending: &str| held[at].to_string_lossy().ends_with(ending);
+    assert!(ends(0, " 2.png") && ends(1, "-.png") && ends(2, "語.png"));
+    assert!(ends(3, "é/idle.svg"));
 }
 
 #[test]
@@ -655,30 +697,109 @@ fn an_update_or_a_way_back_that_fails_leaves_the_theme_as_it_was() {
     assert_eq!(super::now(&skins, "../Work.nrskin"), None);
 }
 
-#[test]
-fn a_version_no_theme_goes_back_to_is_taken_away_the_next_time_if_it_would_not_go() {
-    let (maker, friend) = (Person::new(), Person::new());
-    maker.made("Work.nrskin", r#"{ "name": "Work" }"#, &[]);
-    friend.opens(&maker.sends("Work.nrskin", None));
-    let previous = friend.skins().join(PREVIOUS);
-    for left in ["Left.nrskin", "Kept.nrskin", "notes"] {
-        std::fs::create_dir_all(previous.join(left)).expect("folder");
-    }
-    // A part of the ledger only a later version knows names one of them.
-    let ledger = friend.skins().join(LEDGER);
-    let mut kept: Value =
-        serde_json::from_slice(&std::fs::read(&ledger).expect("ledger")).expect("ledger");
-    kept["later"] = serde_json::json!({ "x": { "previous": "Kept.nrskin" } });
-    std::fs::write(&ledger, kept.to_string()).expect("written");
-    maker.made("Work.nrskin", r#"{ "name": "Work" }"#, &[("a.svg", "new")]);
-    friend.opens(&maker.sends("Work.nrskin", None));
-    let mut left: Vec<String> = std::fs::read_dir(&previous)
+/// The names in the folder of the versions before.
+fn kept_before(skins: &Path) -> Vec<String> {
+    let mut kept: Vec<String> = std::fs::read_dir(skins.join(PREVIOUS))
         .expect("kept")
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
-    left.sort();
-    assert_eq!(left, ["Kept.nrskin", "Work.nrskin", "notes"]);
+    kept.sort();
+    kept
+}
+
+#[test]
+fn a_version_no_theme_goes_back_to_is_taken_away_the_next_time_if_it_would_not_go() {
+    let (maker, friend) = (Person::new(), Person::new());
+    maker.made("Work.nrskin", r#"{ "name": "Work" }"#, &[]);
+    let work = friend.opens(&maker.sends("Work.nrskin", None));
+    let previous = friend.skins().join(PREVIOUS);
+    for left in ["Left.nrskin", "Kept.nrskin", "Unknown.nrskin", "notes"] {
+        std::fs::create_dir_all(previous.join(left)).expect("folder");
+    }
+    // Two would not go, but a part of the ledger only a later version knows goes back to one.
+    let ledger = friend.skins().join(LEDGER);
+    let mut kept: Value =
+        serde_json::from_slice(&std::fs::read(&ledger).expect("ledger")).expect("ledger");
+    kept["received"][work.key()]["leaving"] = serde_json::json!([
+        "Left.nrskin",
+        "Kept.nrskin",
+        "../Work.nrskin",
+        "Gone.nrskin"
+    ]);
+    kept["later"] = serde_json::json!({ "x": { "previous": "Kept.nrskin" } });
+    std::fs::write(&ledger, kept.to_string()).expect("written");
+    maker.made("Work.nrskin", r#"{ "name": "Work" }"#, &[("a.svg", "new")]);
+    friend.opens(&maker.sends("Work.nrskin", None));
+    assert_eq!(friend.has(), ["Work v2.nrskin"]);
+    let left = ["Kept.nrskin", "Unknown.nrskin", "Work.nrskin", "notes"];
+    assert_eq!(kept_before(&friend.skins()), left);
+}
+
+/// `friend` has the second version of a theme, and the first to go back to; and the file of
+/// another theme, which they have not opened.
+fn with_a_version_before() -> (Person, PathBuf) {
+    let (maker, friend) = (Person::new(), Person::new());
+    for art in ["one", "two"] {
+        maker.made("Work.nrskin", r#"{ "name": "Work" }"#, &[("a.svg", art)]);
+        friend.opens(&maker.sends("Work.nrskin", None));
+    }
+    assert_eq!(kept_before(&friend.skins()), ["Work.nrskin"]);
+    maker.made("Moat.nrskin", r#"{ "name": "Moat" }"#, &[]);
+    let moat = friend.home.path().join("Moat.nrtheme");
+    std::fs::copy(maker.sends("Moat.nrskin", None), &moat).expect("copied");
+    (friend, moat)
+}
+
+#[test]
+fn a_damaged_ledger_costs_no_theme_its_version_before() {
+    let (friend, moat) = with_a_version_before();
+    let skins = friend.skins();
+    std::fs::write(skins.join(LEDGER), "{ cut sh").expect("damaged");
+    friend.opens(&moat);
+    assert_eq!(kept_before(&skins), ["Work.nrskin"]);
+    // What it held is set aside, not written over.
+    let aside = std::fs::read_to_string(skins.join(DAMAGED)).expect("set aside");
+    assert_eq!(aside, "{ cut sh");
+    let again = Ledger::look(&skins);
+    assert_eq!(again.received.len(), 1, "it goes on from there");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_ledger_that_can_t_be_read_now_is_not_written_over() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (friend, moat) = with_a_version_before();
+    let skins = friend.skins();
+    let ledger = skins.join(LEDGER);
+    let may = |mode| {
+        std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(mode)).expect("set");
+    };
+    let was = std::fs::read(&ledger).expect("ledger");
+    may(0o000);
+    if std::fs::read(&ledger).is_ok() {
+        return; // This user may read anything.
+    }
+    assert!(friend.receives(&moat).is_err());
+    assert_eq!(friend.has(), ["Work v2.nrskin"]);
+    assert_eq!(kept_before(&skins), ["Work.nrskin"]);
+    may(0o600);
+    assert_eq!(std::fs::read(&ledger).expect("ledger"), was);
+    friend.opens(&moat);
+    let work = read(&skins.join("Work v2.nrskin")).expect("a skin");
+    assert_eq!(previous(&skins, &work), Some(1));
+}
+
+#[test]
+fn a_ledger_is_read_however_much_it_remembers() {
+    let (friend, _) = with_a_version_before();
+    let skins = friend.skins();
+    let mut ledger = Ledger::read(&skins);
+    let long = "x".repeat(2 * 1024 * 1024);
+    ledger.other.insert("later".to_owned(), long.into());
+    ledger.write(&skins).expect("written");
+    drop(ledger);
+    assert_eq!(Ledger::look(&skins).received.len(), 1);
 }
 
 #[test]

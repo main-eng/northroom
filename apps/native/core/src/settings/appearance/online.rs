@@ -148,20 +148,13 @@ impl Settings {
             return Ok(false);
         }
         let now = theme.install()?;
-        if let Some(had) = &had {
-            for used in self.used.iter_mut().filter(|used| *used == had) {
-                used.clone_from(&now);
-            }
+        // Not a choice of the person's, so what they are trying on or waiting for stays.
+        if self.follow_the_folders() {
+            self.wear();
         }
         Ok(match coming {
             Some(coming) if coming.picked == Picked::ToKeep => self.keep_skin(&now),
             Some(_) => self.try_skin(&now),
-            None if had.as_ref() == Some(&self.skin) => {
-                // Not a choice of the person's, so what they were trying on or waiting for stays.
-                self.skin = now;
-                self.wear();
-                true
-            }
             None => had.as_ref() != Some(&now),
         })
     }

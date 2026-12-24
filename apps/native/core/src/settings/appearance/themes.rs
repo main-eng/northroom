@@ -29,7 +29,7 @@ const USED_MOST: usize = 24;
 /// What a person has on: a theme, or one for each mode.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worn {
-    skin: String,
+    pub(super) skin: String,
     pair: Option<Pair>,
 }
 

@@ -55,15 +55,10 @@ pub struct Allowance {
 }
 
 impl Allowance {
-    /// Takes what was `read` and what it `made`. Fails when that is more than there is left.
-    pub(crate) fn spend(&mut self, read: usize, made: usize) -> Result<()> {
-        let lost = read.saturating_sub(made);
-        if made > self.made || lost > self.lost {
-            return too_large();
-        }
-        self.made -= made;
-        self.lost -= lost;
-        Ok(())
+    /// Takes what was `read` and what it `made`, or all there is left when that is less.
+    fn spend(&mut self, read: usize, made: usize) {
+        self.made = self.made.saturating_sub(made);
+        self.lost = self.lost.saturating_sub(read.saturating_sub(made));
     }
 }
 
@@ -71,22 +66,35 @@ impl Allowance {
 /// after its last block. The output is not a wrapping window, so a match reaching before the
 /// first byte is damage, as in a browser.
 pub fn inflate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
-    let allowed = Allowance {
+    let mut allowed = Allowance {
         made: max_bytes,
         lost: usize::MAX,
     };
-    inflate_within(data, allowed)
+    inflate_within(data, &mut allowed)
 }
 
-/// `inflate`, given up as soon as it takes more than is `allowed`.
-pub(crate) fn inflate_within(data: &[u8], allowed: Allowance) -> Result<Vec<u8>> {
+/// `inflate`, given up as soon as it takes more than is `allowed`. What it read and made is taken
+/// from that, by a stream that fails too.
+pub(crate) fn inflate_within(data: &[u8], allowed: &mut Allowance) -> Result<Vec<u8>> {
+    let (mut read, mut written) = (0, 0);
+    let made = inflate_counted(data, *allowed, &mut read, &mut written);
+    allowed.spend(read, written);
+    made
+}
+
+/// `inflate_within`, saying what it has `read` and `written` so far.
+fn inflate_counted(
+    data: &[u8],
+    allowed: Allowance,
+    read: &mut usize,
+    written: &mut usize,
+) -> Result<Vec<u8>> {
     /// So much is read before what came of it is looked at.
     const STEP: usize = 64 * 1024;
     // One byte past the limit is enough to detect an oversized part.
     let room = allowed.made.saturating_add(1);
     let mut out = vec![0; data.len().saturating_mul(4).clamp(1, room)];
     let mut decompressor = Box::<DecompressorOxide>::default();
-    let (mut read, mut written) = (0_usize, 0_usize);
     loop {
         let upto = data.len().min(read.saturating_add(STEP));
         let more = if upto < data.len() {
@@ -96,14 +104,14 @@ pub(crate) fn inflate_within(data: &[u8], allowed: Allowance) -> Result<Vec<u8>>
         };
         let (status, consumed, made) = decompress(
             &mut decompressor,
-            &data[read..upto],
+            &data[*read..upto],
             &mut out,
-            written,
+            *written,
             TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | more,
         );
-        read += consumed;
-        written += made;
-        if written > allowed.made || read.saturating_sub(written) > allowed.lost {
+        *read += consumed;
+        *written += made;
+        if *written > allowed.made || read.saturating_sub(*written) > allowed.lost {
             return too_large();
         }
         match status {
@@ -117,10 +125,10 @@ pub(crate) fn inflate_within(data: &[u8], allowed: Allowance) -> Result<Vec<u8>>
         }
     }
     // The rest of the last byte is padding; any further byte is junk.
-    if read != data.len() {
+    if *read != data.len() {
         return fail("The zip entry is damaged: junk after its data.");
     }
-    out.truncate(written);
+    out.truncate(*written);
     Ok(out)
 }
 
@@ -359,12 +367,10 @@ impl<'a> ZipArchive<'a> {
         let Some((method, data)) = self.raw_entry(name)? else {
             return Ok(None);
         };
-        let read = Self::unpacked(name, method, data, *allowed)?;
-        allowed.spend(data.len(), read.len())?;
-        Ok(Some(read))
+        Self::unpacked(name, method, data, allowed).map(Some)
     }
 
-    fn unpacked(name: &str, method: u16, data: &[u8], allowed: Allowance) -> Result<Vec<u8>> {
+    fn unpacked(name: &str, method: u16, data: &[u8], allowed: &mut Allowance) -> Result<Vec<u8>> {
         match method {
             8 => inflate_within(data, allowed).map_err(|failure| {
                 PackageError(
@@ -376,7 +382,10 @@ impl<'a> ZipArchive<'a> {
             0 if data.len() > allowed.made => fail(format!(
                 "The zip entry \"{name}\" is larger than this reader opens."
             )),
-            0 => Ok(data.to_vec()),
+            0 => {
+                allowed.spend(data.len(), data.len());
+                Ok(data.to_vec())
+            }
             other => fail(format!(
                 "The zip entry \"{name}\" uses compression method {other}, which is not read."
             )),

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -28,6 +28,8 @@ pub const SENT_EXTENSION: &str = "nrtheme";
 /// The version a file replaced, in the skins folder.
 const PREVIOUS: &str = ".previous";
 const LEDGER: &str = ".shares.json";
+/// A ledger that could not be made out, set aside.
+const DAMAGED: &str = ".shares.json.damaged";
 /// A file is made in a folder of its own, taken away once whoever it was handed to has had this
 /// long to read it.
 const HANDED_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -36,6 +38,10 @@ const MOST_ID: usize = 64;
 const MOST_NAME: usize = 80;
 /// A name is at most 255 bytes on most systems, its ending, version and number among them.
 const MOST_NAME_BYTES: usize = 200;
+/// What a file or a folder may be called at most on any system, in bytes.
+const MOST_HELD_BYTES: usize = 255;
+/// What follows a name's last dot is its ending when it is no longer than this with the dot.
+const MOST_ENDING_BYTES: usize = 32;
 /// So much of a theme's file may be read for nothing (`Allowance::lost`). An honest one as large
 /// as they may be loses about 40 KB, to files too small or too dense to be made any smaller.
 const MOST_LOST: usize = 128 * 1024;
@@ -60,6 +66,9 @@ struct Ledger {
     /// Held from when it was read to be changed until it is let go of.
     #[serde(skip)]
     turn: Option<MutexGuard<'static, ()>>,
+    /// Why the one on the disk could not be read, when that may pass: it is not written over.
+    #[serde(skip)]
+    unread: Option<String>,
 }
 
 /// The theme as it last went out.
@@ -76,6 +85,10 @@ struct Sent {
 struct Received {
     #[serde(skip_serializing_if = "String::is_empty")]
     previous: String,
+    /// Folders in `PREVIOUS` nothing goes back to any more, for as long as one is there: it may
+    /// not go at first, as while a file of it is open on Windows.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    leaving: BTreeSet<String>,
     /// The version the person went back from, which the library does not bring again.
     #[serde(skip_serializing_if = "Option::is_none")]
     left: Option<u64>,
@@ -87,24 +100,46 @@ struct Received {
 
 impl Ledger {
     /// The ledger of `skins`, to be changed: no one else reads it to change it until this one is
-    /// gone.
+    /// gone. A damaged one is set aside and starts again: a theme sent then goes out under a new
+    /// id, and one received has no way back.
     fn read(skins: &Path) -> Self {
         let turn = TURN.relock();
+        let ledger = Self::load(skins).or_else(|why| match why.kind() {
+            ErrorKind::InvalidData => {
+                eprintln!("what was sent and received of themes is damaged: {why}");
+                std::fs::rename(skins.join(LEDGER), skins.join(DAMAGED)).map(|()| Self::default())
+            }
+            _ => Err(why),
+        });
+        let ledger = ledger.unwrap_or_else(|why| Self {
+            unread: Some(why.to_string()),
+            ..Self::default()
+        });
         Self {
             turn: Some(turn),
-            ..Self::look(skins)
+            ..ledger
         }
     }
 
-    /// The ledger of `skins` as it is now, not to be changed. One that cannot be read starts
-    /// again: a theme sent then goes out under a new id.
+    /// The ledger of `skins` as it is now, not to be changed: an empty one when it can't be read.
     fn look(skins: &Path) -> Self {
-        file_at_most(&skins.join(LEDGER), super::MOST_DESCRIBED)
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::load(skins).unwrap_or_default()
+    }
+
+    /// Reads it: an empty one when there is none yet, and `InvalidData` for a damaged one.
+    fn load(skins: &Path) -> Result<Self> {
+        match std::fs::read(skins.join(LEDGER)) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|why| Error::new(ErrorKind::InvalidData, why)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
     }
 
     fn write(&self, skins: &Path) -> Result<()> {
+        if let Some(why) = &self.unread {
+            return Err(Error::other(format!("{LEDGER} could not be read: {why}")));
+        }
         let written = serde_json::to_vec_pretty(self).map_err(Error::other)?;
         std::fs::create_dir_all(skins)?;
         super::write_whole(&skins.join(LEDGER), &written)?;
@@ -112,20 +147,22 @@ impl Ledger {
         Ok(())
     }
 
-    /// Takes away the versions that nothing goes back to any more. One that would not go, as
-    /// while a file of it is open on Windows, is tried again the next time.
+    /// Takes away the versions it says are `leaving`. One it says nothing of stays: it may be
+    /// what a ledger that was lost went back to.
     fn sweep(&self, skins: &Path) {
-        let Ok(entries) = std::fs::read_dir(skins.join(PREVIOUS)) else {
-            return;
-        };
         let kept = serde_json::to_value(self).unwrap_or_default();
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(&format!(".{EXTENSION}")) || goes_back_to(&kept, &name) {
-                continue;
-            }
-            if let Err(error) = std::fs::remove_dir_all(entry.path()) {
-                eprintln!("the theme {name} of before was left: {error}");
+        let (mut leaving, mut back) = (BTreeSet::new(), BTreeSet::new());
+        folders_named(&kept, "leaving", &mut leaving);
+        folders_named(&kept, "previous", &mut back);
+        for name in leaving
+            .difference(&back)
+            .filter(|name| is_folder_name(name))
+        {
+            match std::fs::remove_dir_all(skins.join(PREVIOUS).join(name)) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    eprintln!("the theme {name} of before was left: {error}");
+                }
+                _ => {}
             }
         }
     }
@@ -136,14 +173,15 @@ impl Ledger {
     }
 }
 
-/// Whether anything in `kept`, a ledger, has `folder` as its version before: a part a later
-/// version added too.
-fn goes_back_to(kept: &Value, folder: &str) -> bool {
-    match kept {
-        Value::Object(kept) => kept.iter().any(|(key, value)| {
-            (key == "previous" && value.as_str() == Some(folder)) || goes_back_to(value, folder)
-        }),
-        _ => false,
+/// Adds to `found` the folders that anything in `kept`, a ledger, has as its `what`: a part a
+/// later version added too.
+fn folders_named<'a>(kept: &'a Value, what: &str, found: &mut BTreeSet<&'a str>) {
+    for (key, value) in kept.as_object().into_iter().flatten() {
+        if key == what {
+            let several = value.as_array().into_iter().flatten();
+            found.extend(several.chain([value]).filter_map(Value::as_str));
+        }
+        folders_named(value, what, found);
     }
 }
 
@@ -464,12 +502,17 @@ fn file_name(name: &str) -> String {
             bytes <= MOST_NAME_BYTES
         })
         .collect();
-    let plain = plain_name(short.trim_matches(|c: char| c == '.' || c.is_whitespace()));
+    let plain = plain_name(short.trim_matches(ends_no_name));
     if plain.is_empty() {
         "Theme".to_owned()
     } else {
         plain
     }
+}
+
+/// Whether Windows leaves `c` out at the end of a name.
+fn ends_no_name(c: char) -> bool {
+    c == '.' || c.is_whitespace()
 }
 
 /// `name` with nothing in it that Windows, the strictest of them, has another use for. Empty when
@@ -483,7 +526,7 @@ fn plain_name(name: &str) -> String {
             c => c,
         })
         .collect();
-    let plain = plain.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let plain = plain.trim_end_matches(ends_no_name);
     let (stem, rest) = plain.split_at(plain.find('.').unwrap_or(plain.len()));
     if is_a_device(stem.trim_end()) {
         format!("{stem}-{rest}")
@@ -519,10 +562,10 @@ fn held_as(files: &[PathBuf]) -> Vec<PathBuf> {
     files.iter().map(held).collect()
 }
 
-/// `inner` with every folder's name and its own as `plain_name` has them.
+/// `inner` with every folder's name and its own as `plain_name` has them, none too long.
 fn plain_path(inner: &Path) -> PathBuf {
     let plain = |part: Component| match part {
-        Component::Normal(name) => match plain_name(&name.to_string_lossy()) {
+        Component::Normal(name) => match with_more(&plain_name(&name.to_string_lossy()), "") {
             name if name.is_empty() => "-".into(),
             name => name.into(),
         },
@@ -536,13 +579,20 @@ fn numbered(path: &Path, count: usize) -> PathBuf {
     if count == 1 {
         return path.to_owned();
     }
-    let text =
-        |part: Option<&std::ffi::OsStr>| part.unwrap_or_default().to_string_lossy().into_owned();
-    let numbered = format!("{} {count}", text(path.file_stem()));
-    path.with_file_name(match path.extension() {
-        Some(ending) => format!("{numbered}.{}", ending.to_string_lossy()),
-        None => numbered,
-    })
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(with_more(&name, &format!(" {count}")))
+}
+
+/// `name` with `more` before its ending, cut short before that where the whole would be longer
+/// than some system holds.
+fn with_more(name: &str, more: &str) -> String {
+    let dot = name.rfind('.');
+    let ending = dot.filter(|dot| name.len() - dot <= MOST_ENDING_BYTES);
+    let (own, ending) = name.split_at(ending.unwrap_or(name.len()));
+    let room = MOST_HELD_BYTES.saturating_sub(more.len() + ending.len());
+    let own = &own[..own.floor_char_boundary(room)];
+    let whole = format!("{own}{more}{ending}");
+    whole.trim_end_matches(ends_no_name).to_owned()
 }
 
 /// A folder that is gone when this is, unless it was moved to where it belongs.
@@ -968,7 +1018,7 @@ pub fn here(skins: &Path, id: &str) -> Option<Skin> {
 }
 
 /// Puts the folder `new` in `skins` as `folder`, and what was there as `had` where the version
-/// before is kept. The new one is there before the last is gone, so a computer that stops between
+/// before is kept, in the place of the one that `was` kept there. The new one is there before the last is gone, so a computer that stops between
 /// the two has both.
 fn replace(skins: &Path, had: &str, new: &Path, folder: &str, was: &mut Received) -> Result<()> {
     let previous = skins.join(PREVIOUS);
@@ -978,7 +1028,10 @@ fn replace(skins: &Path, had: &str, new: &Path, folder: &str, was: &mut Received
         move_back(&skins.join(folder), new);
         return Err(error);
     }
-    had.clone_into(&mut was.previous);
+    let before = std::mem::replace(&mut was.previous, had.to_owned());
+    was.leaving.insert(before);
+    was.leaving
+        .retain(|name| !name.is_empty() && name != had && previous.join(name).exists());
     Ok(())
 }
 

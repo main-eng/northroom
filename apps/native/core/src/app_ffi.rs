@@ -439,19 +439,25 @@ pub fn theme_at(path: &str) -> Option<&'static str> {
 
 /// Puts the theme in the file at `path` on (`open_skin`).
 pub fn use_theme(path: &str) {
-    let _ = open_skin(std::path::Path::new(path));
+    open_skin(std::path::Path::new(path));
 }
 
 /// A theme another program asked the app to open (a double click on one sent to the person), or
 /// one used from its view (`use_theme`): taken in and put on, unless the person picks another
-/// before it is unpacked. `None` for a path that is no theme, which opens as any other. The
+/// before it is unpacked. Whether it is a theme; any other path opens as it always does. The
 /// unpacking takes as long as the theme is large, so it goes on after this returns and off the
-/// thread that asked, and a theme that is refused leaves a notice; the text is empty.
-pub(crate) fn open_skin(path: &std::path::Path) -> Option<String> {
+/// thread that asked, and a theme that is refused leaves a notice, and says why on the error
+/// output for whoever asked from a command line.
+pub(crate) fn open_skin(path: &std::path::Path) -> bool {
     if !crate::skin::share::is_theme(path) {
-        return None;
+        return false;
     }
-    let refused = |error| theme_refused(crate::strings::key::APPEARANCE_OPEN_FAILED, &error);
+    let named = path.display().to_string();
+    let refused = move |error| {
+        eprintln!("{named} was not opened: {error}");
+        theme_refused(crate::strings::key::APPEARANCE_OPEN_FAILED, &error);
+    };
+    let not_begun = refused.clone();
     let path = path.to_owned();
     let (settings, expected) = crate::ffi::with_appearance(|settings| {
         let expected = settings.expect_one();
@@ -474,10 +480,10 @@ pub(crate) fn open_skin(path: &std::path::Path) -> Option<String> {
             crate::notify_changed();
         });
     if let Err(error) = begun {
-        refused(error);
+        not_begun(error);
         crate::notify_changed();
     }
-    Some(String::new())
+    true
 }
 
 /// Makes a skin of the picture at `path` in the skins folder and puts it on (`skin::from_picture`).

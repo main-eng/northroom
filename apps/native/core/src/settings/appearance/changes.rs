@@ -353,10 +353,16 @@ pub struct Copied {
     finished: Option<String>,
     working: Option<String>,
     idle: Option<String>,
-    terminal: Vec<String>,
+    /// The file left xterm's out, so none at all are those. `null` is the theme's own.
+    #[serde(default = "Copied::xterm_s")]
+    terminal: Option<Vec<String>>,
 }
 
 impl Copied {
+    fn xterm_s() -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+
     /// Every colour of the copy as a change; `Given::changed_by` then lets go of those that are
     /// the theme's own.
     pub fn changes(self) -> ModeChanges {
@@ -377,9 +383,10 @@ impl Copied {
             finished: state(self.finished),
             working: state(self.working),
             idle: state(self.idle),
-            // The file left xterm's out, so a whole copy without any means those.
-            terminal: (!self.preset.is_empty() || !self.terminal.is_empty())
-                .then_some(self.terminal),
+            // A copy that is not whole says nothing by naming none.
+            terminal: self
+                .terminal
+                .filter(|sixteen| !self.preset.is_empty() || !sixteen.is_empty()),
             copied: true,
             other: Map::new(),
         }

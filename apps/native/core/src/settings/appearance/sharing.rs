@@ -110,14 +110,19 @@ impl Settings {
     }
 
     /// Takes in a theme that was unpacked, and puts it on unless the person picked another since
-    /// it was `expected`. Whether it is on.
+    /// it was `expected`. Whether anything of the appearance changed: a newer version of a theme
+    /// they have takes its place either way.
     pub fn take_in(&mut self, arrived: Arrived, expected: u64) -> Result<bool> {
         let id = arrived.install()?;
-        if self.picks != expected {
-            return Ok(false);
+        let followed = self.follow_the_folders();
+        if self.picks == expected {
+            self.tried_from = None;
+            return Ok(self.choose_skin(&id));
         }
-        self.tried_from = None;
-        Ok(self.choose_skin(&id))
+        if followed {
+            self.wear();
+        }
+        Ok(followed)
     }
 
     /// Goes back to the version of the theme in use before the one a file brought, or forward
@@ -127,7 +132,10 @@ impl Settings {
             return false;
         };
         match share::swap(&skins, &skin) {
-            Ok(id) => self.choose_skin(&id),
+            Ok(id) => {
+                self.follow_the_folders();
+                self.choose_skin(&id)
+            }
             Err(error) => {
                 eprintln!("the theme's other version was not put back: {error}");
                 false

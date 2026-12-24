@@ -99,6 +99,39 @@ fn the_list_is_asked_for_once_a_day_and_sooner_after_a_failure() {
 }
 
 #[test]
+fn a_list_that_is_not_here_is_asked_for_whatever_was_kept_of_when_it_came() {
+    let folder = tempfile::tempdir().expect("folder");
+    let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut library = Library::open(home(folder.path()));
+    assert!(library.look(start));
+    let (step, _) = library.next_request().expect("a request");
+    assert_eq!(library.answered(step, &said(SIGNED)), News::Listed);
+    std::fs::remove_file(folder.path().join(LIST)).expect("lost");
+    assert!(Library::open(home(folder.path())).look(start));
+
+    std::fs::write(folder.path().join(LIST), SIGNED).expect("written");
+    for no_time in [&u64::MAX.to_string(), "soon", ""] {
+        std::fs::write(folder.path().join(CAME), no_time).expect("written");
+        let mut library = Library::open(home(folder.path()));
+        assert_eq!(library.list.serial, 7);
+        assert!(library.look(start), "{no_time}");
+    }
+}
+
+#[test]
+fn a_list_that_could_not_be_kept_is_asked_for_again_at_the_next_start() {
+    let folder = tempfile::tempdir().expect("folder");
+    let start = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let mut library = Library::open(home(folder.path()));
+    // A folder with something in it, which no file can be moved over.
+    std::fs::create_dir_all(folder.path().join(LIST).join("x")).expect("in the way");
+    assert!(library.look(start));
+    let (step, _) = library.next_request().expect("a request");
+    assert_eq!(library.answered(step, &said(SIGNED)), News::Listed);
+    assert!(!folder.path().join(CAME).exists());
+}
+
+#[test]
 fn a_theme_is_taken_only_as_the_list_has_it() {
     let folder = tempfile::tempdir().expect("folder");
     let mut library = Library::open(home(folder.path()));

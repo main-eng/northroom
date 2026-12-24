@@ -136,10 +136,11 @@ const EVERYWHERE: &[Platform] = &Platform::ALL;
 
 /// Folders whose every file ships, in the page host's resources or compiled into a program:
 /// each must be a `Work`'s, or a work's licence.
-pub const SHIPPED_FOLDERS: [&str; 3] = [
+pub const SHIPPED_FOLDERS: [&str; 4] = [
     "apps/native/gpui/webhost/resources",
     "apps/native/core/assets/fonts",
     "apps/native/core/assets/generated",
+    "apps/native/core/src/skin/daylight",
 ];
 
 /// The syntax highlighter's grammars and themes (`core/assets/generated/syntax`, written by
@@ -321,6 +322,16 @@ pub const WORKS: &[Work] = &[
         text: "apps/native/core/assets/licenses/Lucide.txt",
         covers: &[],
         on: DESKTOP,
+    },
+    // Windows' names for the time zones (`core/src/skin/daylight.rs`).
+    Work {
+        name: "Unicode CLDR",
+        version: "46",
+        address: "https://cldr.unicode.org",
+        licence: "Unicode-3.0",
+        text: "apps/native/core/assets/licenses/Unicode.txt",
+        covers: &["apps/native/core/src/skin/daylight"],
+        on: &[Platform::Windows],
     },
     Work {
         name: "Parakeet TDT 0.6B v3 (downloaded by the scribe, not part of the app)",

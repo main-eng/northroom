@@ -111,6 +111,39 @@ fn a_theme_passed_by_or_that_does_not_come_changes_nothing() {
 }
 
 #[test]
+fn a_theme_the_file_names_since_is_not_taken_off_by_one_on_its_way() {
+    let (home, mut settings) = person();
+    let file = listed(&home, 1, "#4DB6AC");
+    settings.act(SKIN_ACTION, TIDAL);
+    let mut sounds_off = settings.clone();
+    sounds_off.sounds = false;
+    assert!(settings.adopt(sounds_off));
+    assert!(settings.wants(TIDAL).is_some(), "it is waited for still");
+    let mut nord = settings.clone();
+    assert!(nord.choose_skin("nord"));
+    assert!(settings.adopt(nord));
+    assert!(!came(&mut settings, 1, &file).expect("passed by"));
+    assert_eq!(settings.skin, "nord");
+}
+
+#[test]
+fn a_new_version_that_comes_while_another_is_looked_at_is_what_is_gone_back_to() {
+    let (home, mut settings) = person();
+    let file = listed(&home, 1, "#4DB6AC");
+    settings.act(SKIN_ACTION, TIDAL);
+    came(&mut settings, 1, &file).expect("taken in");
+    let file = listed(&home, 2, "#E5C07B");
+    assert!(settings.act(TRY_ACTION, "nord"));
+    came(&mut settings, 2, &file).expect("taken in");
+    assert_eq!(settings.skin, "nord", "it is still being looked at");
+    assert!(settings.act(TRY_ACTION, ""));
+    let worn = settings.folder_skin().expect("a theme");
+    assert_eq!(worn.version(), 2);
+    assert_eq!(settings.dark.accent_color, "#E5C07B");
+    assert!(settings.used.contains(&worn.id));
+}
+
+#[test]
 fn a_new_version_keeps_what_the_person_changed_and_one_gone_back_from_stays_away() {
     let (home, mut settings) = person();
     let file = listed(&home, 1, "#4DB6AC");

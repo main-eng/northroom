@@ -1,6 +1,7 @@
 use super::*;
 use crate::settings::appearance::changes::ByTheme;
-use crate::settings::appearance::{well_formed, PICTURE_ACTION};
+use crate::settings::appearance::themes::TRY_ACTION;
+use crate::settings::appearance::{well_formed, PICTURE_ACTION, SKIN_ACTION};
 use crate::skin::{FILE, FOLDER};
 use crate::theme::Mode;
 
@@ -150,6 +151,91 @@ fn a_newer_file_keeps_what_the_receiver_changed_and_can_be_gone_back_from() {
     assert_eq!(looks(&again), looks(&theirs));
     assert_eq!(again.changes, theirs.changes);
     assert_eq!(again.changes.len(), 1);
+}
+
+/// The first version of "Work" is on, chosen by its tile, and the second is unpacked but not yet
+/// here: what `meanwhile` does comes before it. The settings then, and whether they changed.
+fn as_a_newer_one_comes(meanwhile: impl Fn(&mut Settings)) -> (tempfile::TempDir, Settings, bool) {
+    let ((home, mut mine), (friend, mut theirs)) = (person(), person());
+    let make = |accent: &str| {
+        let described = format!(r##"{{ "name": "Work", "dark": {{ "accent": "{accent}" }} }}"##);
+        make(&home, "Work.nrskin", &described);
+    };
+    make("#3366FF");
+    assert!(mine.choose_skin("Work.nrskin"));
+    assert!(theirs.receive(&sent(&mine, &home, "")).expect("received"));
+    assert!(theirs.act(SKIN_ACTION, "Work.nrskin"));
+    make("#22AA66");
+    let newer = sent(&mine, &home, "");
+    let expected = theirs.expect_one();
+    let arrived = theirs.unpack(&newer).expect("unpacked");
+    meanwhile(&mut theirs);
+    let changed = theirs.take_in(arrived, expected).expect("taken in");
+    (friend, theirs, changed)
+}
+
+#[test]
+fn a_newer_version_that_comes_late_leaves_no_theme_behind() {
+    type Does = fn(&mut Settings);
+    let kept_on: [(&str, Does); 4] = [
+        ("nothing", |_| {}),
+        ("another file opened, which is refused", |settings| {
+            settings.expect_one();
+        }),
+        ("another theme looked at", |settings| {
+            assert!(settings.act(TRY_ACTION, "nord") && settings.act(TRY_ACTION, ""));
+        }),
+        ("the same theme picked again", |settings| {
+            assert!(settings.act(SKIN_ACTION, "Work.nrskin"));
+        }),
+    ];
+    for (what, does) in kept_on {
+        let (_friend, theirs, changed) = as_a_newer_one_comes(does);
+        let worn = theirs.folder_skin().expect(what);
+        assert_eq!((worn.version(), changed), (2, true), "{what}");
+        assert_eq!(theirs.dark.accent_color, "#22AA66", "{what}");
+        assert!(theirs.used.contains(&worn.id), "{what}: {:?}", theirs.used);
+        assert!(!theirs.used.contains(&"Work.nrskin".to_owned()), "{what}");
+    }
+}
+
+#[test]
+fn a_newer_version_that_comes_while_another_is_looked_at_is_what_is_gone_back_to() {
+    let (_friend, mut theirs, _) = as_a_newer_one_comes(|settings| {
+        assert!(settings.act(TRY_ACTION, "nord"));
+    });
+    assert_eq!(theirs.skin, "nord", "it is still being looked at");
+    assert!(theirs.act(TRY_ACTION, ""));
+    assert_eq!(theirs.folder_skin().expect("a theme").version(), 2);
+    assert_eq!(theirs.dark.accent_color, "#22AA66");
+}
+
+#[test]
+fn a_theme_the_file_names_since_is_not_taken_off_by_one_that_comes_late() {
+    let written = |settings: &mut Settings, change: fn(&mut Settings)| {
+        let mut file = settings.clone();
+        change(&mut file);
+        assert!(settings.adopt(file));
+    };
+    let (_friend, theirs, _) = as_a_newer_one_comes(|settings| {
+        written(settings, |file| assert!(file.choose_skin("nord")));
+    });
+    assert_eq!(theirs.skin, "nord");
+    let (_friend, theirs, _) = as_a_newer_one_comes(|settings| {
+        written(settings, |file| {
+            file.pair = Some(super::super::Pair {
+                light: "github".to_owned(),
+                dark: "dracula".to_owned(),
+            });
+            file.skin.clear();
+        });
+    });
+    assert!(theirs.skin.is_empty() && theirs.pair.is_some());
+    // Anything else in it leaves the theme on its way.
+    let (_friend, theirs, _) = as_a_newer_one_comes(|settings| {
+        written(settings, |file| file.sounds = !file.sounds);
+    });
+    assert_eq!(theirs.folder_skin().expect("on").version(), 2);
 }
 
 #[test]

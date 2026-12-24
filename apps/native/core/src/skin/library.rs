@@ -202,10 +202,12 @@ impl Library {
     pub fn open(home: Home) -> Self {
         let list = std::fs::read_to_string(home.kept.join(LIST))
             .ok()
-            .and_then(|text| read(&text, &home.key).ok())
-            .unwrap_or_default();
-        let came = std::fs::read_to_string(home.kept.join(CAME)).ok();
-        let came = came.and_then(|seconds| seconds.trim().parse().ok());
+            .and_then(|text| read(&text, &home.key).ok());
+        // When it came says nothing of a list that is not here.
+        let came = list.as_ref().and_then(|_| {
+            let kept = std::fs::read_to_string(home.kept.join(CAME)).ok()?;
+            UNIX_EPOCH.checked_add(Duration::from_secs(kept.trim().parse().ok()?))
+        });
         let here = std::fs::read_dir(&home.kept)
             .into_iter()
             .flatten()
@@ -215,8 +217,8 @@ impl Library {
             .collect();
         Self {
             home: Some(home),
-            list: Arc::new(list),
-            asked: came.map(|seconds| (UNIX_EPOCH + Duration::from_secs(seconds), true)),
+            list: Arc::new(list.unwrap_or_default()),
+            asked: came.map(|at| (at, true)),
             here,
             ..Self::default()
         }
@@ -360,12 +362,13 @@ impl Library {
             }
         };
         self.missing.clear();
-        self.keep_when_it_came();
         if list == *self.list {
+            self.keep_when_it_came();
             return News::Listed;
         }
-        if let Err(error) = super::write_whole(&home.kept.join(LIST), reply.body.as_bytes()) {
-            eprintln!("the theme library's list was not kept: {error}");
+        match super::write_whole(&home.kept.join(LIST), reply.body.as_bytes()) {
+            Ok(()) => self.keep_when_it_came(),
+            Err(error) => eprintln!("the theme library's list was not kept: {error}"),
         }
         self.list = Arc::new(list);
         self.forget_previews();
