@@ -18,6 +18,7 @@ pub mod charts;
 pub mod code;
 pub mod colours;
 pub mod devices;
+pub mod done;
 pub mod folders;
 pub mod host;
 pub mod install;

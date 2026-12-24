@@ -425,6 +425,12 @@ impl Begin {
 
     /// Reads again what the box starts, and says it where the box is empty.
     fn read_again(&mut self, cx: &mut Context<Self>) {
+        // What another computer did not take of what was said is in the box again.
+        if let Some(first) = begin::given_back() {
+            let words = first.before(&self.field.read(cx).editing.content);
+            self.put(&words, cx);
+            self.attach(&first.files, cx);
+        }
         let begins = begin::begins(self.picked.as_deref());
         if self.begins == begins {
             return;

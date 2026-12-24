@@ -7,10 +7,12 @@ use crate::columns::DriveLook;
 use crate::commands::files::Walk;
 use crate::remote::alike::{Kept, Wearer};
 use crate::remote::devices::{parse_key_hex, Devices, Key, FILE};
-use crate::remote::reach::{Awaited, Events, FarSession, Reach, Seen, Standing};
+use crate::remote::reach::{Awaited, Events, Failed, FarSession, Reach, Seen, Standing};
 use crate::remote::run::Link;
+use crate::sessions::begin::First;
 use crate::sessions::starts::Starts;
 use crate::settings::appearance::Settings;
+use crate::strings::{format, key, text};
 use crate::terminal::launch::Elsewhere;
 use crate::terminal::{Palette, Terminal, ViewSize};
 use crate::Relock;
@@ -69,6 +71,7 @@ fn reach() -> Arc<Reach> {
             let_go: Box::new(|left| {
                 crate::ffi::to_trash(left);
             }),
+            failed: Box::new(failed),
             look: Box::new(Look),
         };
         let folder = crate::paths::get().support;
@@ -78,6 +81,51 @@ fn reach() -> Arc<Reach> {
             events,
         ))
     }))
+}
+
+/// Something the person asked of another computer was not done: they are told, and what they
+/// wrote is put back in the box it came from.
+fn failed(failed: Failed) {
+    use crate::sessions::begin;
+    let language = crate::ffi::interface_language();
+    let of = |computer: &str| {
+        format(
+            language,
+            key::SESSIONS_NOT_SAID_DETAIL,
+            &[("computer", computer)],
+        )
+    };
+    let of_file = |computer: &str, file: &Path| {
+        let file = file
+            .file_name()
+            .unwrap_or(file.as_os_str())
+            .to_string_lossy();
+        let named = [("file", &*file), ("computer", computer)];
+        format(language, key::SESSIONS_NOT_SAID_FILE, &named)
+    };
+    let (title, detail) = match failed {
+        Failed::Change { why } => (key::DIALOG_UPDATE_FAILED, why),
+        Failed::File { computer, file } => (key::DIALOG_ADD_FAILED, of_file(&computer, &file)),
+        Failed::Message {
+            computer,
+            session,
+            words,
+            files,
+            refused,
+        } => {
+            let session = session.map(|(computer, session)| Elsewhere { computer, session });
+            begin::give_back(session.as_ref(), First { words, files });
+            let why = refused.map_or_else(|| of(&computer), |file| of_file(&computer, &file));
+            (key::SESSIONS_NOT_SAID, why)
+        }
+        Failed::Start { computer, token } => {
+            begin::refused(&token);
+            let named = [("computer", computer.as_str())];
+            let why = format(language, key::SESSIONS_NOT_STARTED_DETAIL, &named);
+            (key::SESSIONS_NOT_STARTED, why)
+        }
+    };
+    crate::menus::ffi::leave_notice(text(language, title), detail);
 }
 
 /// The links, if they were opened: a computer that paired with none has none to open.

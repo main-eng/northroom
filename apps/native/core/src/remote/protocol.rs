@@ -961,11 +961,14 @@ pub enum Tell {
     },
     /// What `folder`, one the device has in view, holds: `data` is a JSON list of its files and
     /// folders (`remote::folders::Listed`), packed as a `log`'s bytes are. `at` is the folder's
-    /// path.
+    /// path. One too long for a message comes in several, each with the next part of `data` and
+    /// all but the last with `more`.
     Listing {
         folder: String,
         at: String,
         data: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     /// `folder` is not there, or can't be read.
     NoListing {

@@ -126,6 +126,10 @@ impl Desk for FakeDesk {
         Some("id".into())
     }
 
+    fn bring(&self, name: &str, _bytes: &[u8]) -> Option<String> {
+        Some(format!("/brought/{name}"))
+    }
+
     fn sessions(&self) -> Vec<Running> {
         self.running.borrow().clone()
     }
@@ -1841,4 +1845,64 @@ fn a_file_with_a_view_of_its_own_is_said_to_have_a_source_and_as_it_is_now() {
         told(fixture.ask(1, r#"{"type":"source","file":"notes"}"#)),
         r#"{"type":"no-source","file":"notes"}"#
     );
+}
+
+#[test]
+fn a_hidden_file_may_be_said_with_a_message_but_not_put_in_the_drive() {
+    let mut fixture = fixture(&[]);
+    fixture.paired(1);
+    let mut taken = |name: &str, beside: bool| {
+        let message = serde_json::json!({ "type": "upload", "token": "t", "name": name, "from": 0,
+            "last": true, "data": "QUJD", "beside": beside });
+        match fixture.ask(1, &message.to_string()).pop() {
+            Some(Out::Tell(_, Tell::Receipt { value, .. })) => value,
+            other => panic!("no receipt: {other:?}"),
+        }
+    };
+    assert_eq!(taken(".env", true).as_deref(), Some("/brought/.env"));
+    assert_eq!(taken("..", true), None);
+    assert_eq!(taken("a/b", true), None);
+    assert_eq!(taken(".env", false), None);
+}
+
+#[test]
+fn the_program_that_serves_next_starts_no_second_session_for_one_asking() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join(crate::remote::done::FILE);
+    let start = r#"{"type":"start","token":"t1"}"#;
+    let mut before = fixture(&[]);
+    before.service.after(Done::open(&path));
+    before.paired(1);
+    before.ask(1, start);
+
+    // The app takes the host's place before the answer has crossed, and has its sessions.
+    let mut after = fixture(&[]);
+    after.service.after(Done::open(&path));
+    after.desk = before.desk;
+    after.paired(1);
+    let told = after.ask(1, start);
+    let started = Tell::Started {
+        session: "s1".to_owned(),
+        token: Some("t1".to_owned()),
+    };
+    assert_eq!(told, [Out::Tell(1, started)]);
+    assert_eq!(after.desk.sessions().len(), 1);
+}
+
+#[test]
+fn a_long_listing_is_told_in_messages_a_link_carries() {
+    let data = "abcdefgh".repeat(LISTING_PART_BYTES / 8 * 2 + 1);
+    let mut whole = String::new();
+    let mut follows = Vec::new();
+    for part in listing_parts("Films", "/Work/Films", &data) {
+        assert!(part.encoded().len() < LISTING_PART_BYTES + 1024);
+        let Tell::Listing { data, more, .. } = part else {
+            panic!("a listing");
+        };
+        whole.push_str(&data);
+        follows.push(more);
+    }
+    assert_eq!(follows, [true, true, false]);
+    assert_eq!(whole, data);
+    assert_eq!(listing_parts("", "/Work", "").count(), 1);
 }

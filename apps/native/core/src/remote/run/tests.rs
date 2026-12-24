@@ -47,6 +47,8 @@ pub(crate) struct OneTerminal {
     /// What a new session of its can start with, and the files that were opened there.
     pub(crate) offers: Arc<Mutex<Starts>>,
     pub(crate) opened: Arc<Mutex<Vec<PathBuf>>>,
+    /// Why it makes no change to its drive.
+    pub(crate) refuses: Arc<Mutex<String>>,
     /// The session it starts when it is asked for one; none when `None`.
     pub(crate) starts: Arc<Mutex<Option<String>>>,
 }
@@ -287,6 +289,14 @@ impl Desk for OneTerminal {
         self.views
             .show(link, folders.into_iter().map(place).collect(), sink);
         true
+    }
+
+    fn arrange(&self, _change: &Arrange) -> Result<(), String> {
+        Err(self.refuses.relock().clone())
+    }
+
+    fn drive(&self) -> Option<PathBuf> {
+        self.drive.relock().clone()
     }
 
     fn arranged(&self, link: u64) {
@@ -674,4 +684,31 @@ fn reply_files_belong_to_the_drive_and_prefer_the_session_folder() {
         std::os::unix::fs::symlink(temp.path().join("plan.md"), work.join("alias")).unwrap();
         assert!(resolve(Path::new("alias")).is_none());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_said_with_a_message_is_the_person_s_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let path = bring_into(&folder.path().join("brought"), ".env", b"x").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"x");
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let its = path.parent().unwrap();
+    let modes = [mode(&path), mode(its), mode(its.parent().unwrap())];
+    assert_eq!(modes, [0o600, 0o700, 0o700]);
+}
+
+#[test]
+fn a_path_told_to_a_device_is_built_on_there_and_leads_back() {
+    let folder = tempfile::tempdir().unwrap();
+    // On Windows a whole path begins with `\\\\?\\`, and `/` is no separator in it.
+    let root = folder.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("Films")).unwrap();
+    std::fs::write(root.join("Films/Plan.md"), "plan").unwrap();
+    let told = told_path(&root).unwrap();
+    assert!(told.starts_with('/') && !told.contains('\\'), "{told}");
+    let path = path_from_root(&format!("{told}/Films/Plan.md")).unwrap();
+    assert_eq!(path, root.join("Films").join("Plan.md"));
+    assert_eq!(std::fs::read(path).unwrap(), b"plan");
 }

@@ -229,29 +229,36 @@ impl Copies {
         }
     }
 
-    /// Lets go of them all, and of all else in their folder but `left` (a name in it): that
-    /// computer was forgotten.
+    /// Lets go of them all: that computer was forgotten. What else is in their folder goes too,
+    /// but for a folder that still holds something. The computer's drive empties its own of all
+    /// that is not the person's alone (`Drive::forget`), so what is there is what they made here
+    /// and that was not let go of. It waits in the folder named `left`, or it could not be moved
+    /// there, and then the files beside it, which say what is known of it, stay as well.
     pub fn forget(&self, left: &str) {
         self.forgotten.store(true, Ordering::Relaxed);
-        for kept in std::fs::read_dir(&self.keeps_in)
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = kept.path();
-            if kept.file_name() != left {
-                let gone = std::fs::remove_dir_all(&path);
-                let _ = gone.or_else(|_| std::fs::remove_file(&path));
-            }
+        let _ = std::fs::remove_dir_all(northroom_bridge::log::folder(&self.keeps_in));
+        let kept = || std::fs::read_dir(&self.keeps_in).into_iter().flatten();
+        let paths = || kept().flatten().map(|kept| kept.path());
+        let mut stays = false;
+        for folder in paths().filter(|path| path.is_dir()) {
+            stays |= std::fs::remove_dir(&folder).is_err() && !folder.ends_with(left);
         }
-        // Both only when nothing is in it.
-        let _ = std::fs::remove_dir(self.keeps_in.join(left));
+        if stays {
+            let at = self.keeps_in.display();
+            eprintln!("computers\tfiles of a computer that was forgotten are left in {at}");
+            return;
+        }
+        for file in paths() {
+            let _ = std::fs::remove_file(file);
+        }
+        // Only when nothing is in it.
         let _ = std::fs::remove_dir(&self.keeps_in);
     }
 }
 
-/// The copy at `path`, open to be added to at its end or, when it `begins`, from nothing.
-fn opened(path: &Path, begins: bool) -> std::io::Result<File> {
+/// The file at `path`, which only the person can open, open to be added to at its end or, when it
+/// `begins`, from nothing.
+pub(super) fn opened(path: &Path, begins: bool) -> std::io::Result<File> {
     if let Some(folder) = path.parent() {
         let mut made = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -399,5 +406,27 @@ mod tests {
         }
         copies.forget("unsent");
         assert_eq!(copies.held("c1"), 0);
+        assert!(!copies.keeps_in().exists());
+    }
+
+    #[test]
+    fn what_the_drive_could_not_let_go_of_outlives_the_copies() {
+        let folder = tempfile::tempdir().unwrap();
+        let copies = Copies::of(folder.path(), "desk");
+        assert_eq!(copies.add("c1", 0, &packed(b"one\n")), Some(4));
+        let kept = |name: &str| copies.keeps_in().join(name);
+        std::fs::create_dir_all(kept("drive")).unwrap();
+        std::fs::create_dir_all(kept("unsent")).unwrap();
+        std::fs::write(kept("drive/Mine.md"), "mine").unwrap();
+        std::fs::write(kept("drive.json"), "{}").unwrap();
+        copies.forget("unsent");
+        assert_eq!(copies.held("c1"), 0);
+        assert_eq!(std::fs::read(kept("drive/Mine.md")).unwrap(), b"mine");
+        assert!(kept("drive.json").exists() && !kept("unsent").exists());
+
+        // Moved out of the way, it alone is left.
+        std::fs::rename(kept("drive"), kept("unsent")).unwrap();
+        copies.forget("unsent");
+        assert!(kept("unsent/Mine.md").exists() && !kept("drive.json").exists());
     }
 }

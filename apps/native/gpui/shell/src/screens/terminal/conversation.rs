@@ -79,16 +79,16 @@ use northroom_core::sessions::conversation::ffi::{
     conversation_dictation, conversation_draft, conversation_dragged, conversation_edge_scroll,
     conversation_edit, conversation_edit_button, conversation_end_edit, conversation_find,
     conversation_find_asks, conversation_find_end, conversation_find_next, conversation_footer,
-    conversation_gap, conversation_gap_take, conversation_keep_draft, conversation_latest,
-    conversation_message, conversation_message_asks, conversation_next_mode, conversation_options,
-    conversation_options_menu, conversation_picks_files, conversation_picks_files_with,
-    conversation_pressed, conversation_presses, conversation_put_away, conversation_read_out,
-    conversation_recalled, conversation_refer, conversation_released, conversation_say,
-    conversation_scroll_code, conversation_select_all, conversation_sends_back,
-    conversation_sheet_button, conversation_show_other, conversation_shown,
-    conversation_source_button, conversation_speak, conversation_speak_button, conversation_stop,
-    conversation_to_latest, conversation_tray, conversation_tray_point, conversation_tray_press,
-    conversation_verdict_at, conversation_works,
+    conversation_gap, conversation_gap_take, conversation_given_back, conversation_keep_draft,
+    conversation_latest, conversation_message, conversation_message_asks, conversation_next_mode,
+    conversation_options, conversation_options_menu, conversation_picks_files,
+    conversation_picks_files_with, conversation_pressed, conversation_presses,
+    conversation_put_away, conversation_read_out, conversation_recalled, conversation_refer,
+    conversation_released, conversation_say, conversation_scroll_code, conversation_select_all,
+    conversation_sends_back, conversation_sheet_button, conversation_show_other,
+    conversation_shown, conversation_source_button, conversation_speak, conversation_speak_button,
+    conversation_stop, conversation_to_latest, conversation_tray, conversation_tray_point,
+    conversation_tray_press, conversation_verdict_at, conversation_works,
 };
 
 /// Over the message box what was said fades out, over this many points and in this many steps,
@@ -584,6 +584,11 @@ impl Shown {
             return false;
         };
         self.take_draft(number, cx);
+        // What another computer did not take of what was said is in the box again.
+        if let Some(words) = conversation_given_back(number) {
+            self.message
+                .update(cx, |field, cx| field.set_content(&words, cx));
+        }
         self.room = bounds;
         kit::draw::fill(window, screen, color(Token::Sheet));
         // Below what was said, down to the line at the foot or the message box, the skin's picture
