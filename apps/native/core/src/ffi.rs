@@ -1110,6 +1110,16 @@ pub(crate) fn watch_open_columns() {
     }
     if let Some(watch) = app().watcher.relock().as_mut() {
         watch.watch(&folders);
+        watch.watch_held(&crate::page::watch::logs());
+    }
+}
+
+/// Has the window look at the disk as after a change, which also syncs what is watched
+/// (`watch_open_columns`). Any thread may call it.
+pub(crate) fn look_at_disk() {
+    let changed = *app().changed.relock();
+    if let Some(changed) = changed {
+        changed();
     }
 }
 

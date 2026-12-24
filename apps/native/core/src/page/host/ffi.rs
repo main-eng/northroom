@@ -164,7 +164,10 @@ pub unsafe extern "C" fn nr_host_open_page(
     let (file, resources) = unsafe { (text_of(file), text_of(resources)) };
     let host =
         Host::page(Path::new(&file), Path::new(&resources)).telling_asked(Box::new(|database| {
-            crate::page::watch::with(|pages| pages.asked(database))
+            if crate::page::watch::with(|pages| pages.asked(database)) {
+                // Nothing else may draw the window before the database's next change.
+                crate::ffi::look_at_disk();
+            }
         }));
     NrHost::opened(host)
 }

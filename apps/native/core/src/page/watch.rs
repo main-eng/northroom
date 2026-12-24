@@ -2,11 +2,13 @@
 //! it read, changes on disk. Those folders are watched alongside the drive (`watch`), so any
 //! change redraws the window, and the page compares file times with the ones from its last
 //! load. A database a page queried (`page::host`) is different: its folder is watched too, but
-//! the page is told of the change instead of reloading. The pages listed here are this
+//! the page is told of the change instead of reloading, and so is its write-ahead log, for a
+//! program that keeps it open. The pages listed here are this
 //! computer's window's only: a device's live page (`remote::live`) keeps its own `Reads` and
 //! looks at its files and databases a few times a second, so it adds no folder to the window's
 //! watch.
 
+use crate::sheets::database::beside;
 use crate::Relock;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -100,17 +102,9 @@ impl Reads {
     }
 }
 
-/// The folders of databases the open pages have queried, and whether one was added since the
-/// watched folders were last synced.
-#[derive(Default)]
-struct Asked {
-    folders: Vec<PathBuf>,
-    joined: bool,
-}
-
 /// The open pages, the next page id, and the databases they queried.
 #[derive(Default)]
-pub struct Pages(Vec<Page>, u64, Asked);
+pub struct Pages(Vec<Page>, u64, Vec<PathBuf>);
 
 impl Pages {
     /// Records a newly opened page of `file`, which has read nothing yet. Returns its id.
@@ -139,27 +133,29 @@ impl Pages {
             .is_some_and(|page| page.reads.changed())
     }
 
-    /// Forgets page `id`. Closing the last page also drops the database folders.
+    /// Forgets page `id`. Closing the last page also drops the databases.
     pub fn close(&mut self, id: u64) {
         self.0.retain(|page| page.id != id);
         if self.0.is_empty() {
-            self.2 = Asked::default();
+            self.2.clear();
         }
     }
 
-    /// Records that a page queried the database `file`, so its folder is watched while any page is
-    /// open.
-    pub fn asked(&mut self, file: &Path) {
-        let Some(folder) = file.parent() else { return };
-        if !self.2.folders.iter().any(|known| known == folder) {
-            self.2.folders.push(folder.to_owned());
-            self.2.joined = true;
+    /// Records that a page queried the database `file`, so its folder and its write-ahead log are
+    /// watched while any page is open. Whether no page had queried it before, so what is watched
+    /// is to be synced.
+    pub fn asked(&mut self, file: &Path) -> bool {
+        let joins = !self.2.iter().any(|known| known == file);
+        if joins {
+            self.2.push(file.to_owned());
         }
+        joins
     }
 
-    /// Whether a database folder was added since the last call.
-    pub fn take_asked_joined(&mut self) -> bool {
-        std::mem::take(&mut self.2.joined)
+    /// The write-ahead log of each database the open pages queried, there or not. A program that
+    /// keeps a database open writes to this alone (`FolderWatch::watch_held`).
+    pub fn logs(&self) -> Vec<PathBuf> {
+        self.2.iter().map(|file| beside(file, "-wal")).collect()
     }
 
     /// The folders of the open pages, the files they read and the databases they queried,
@@ -167,7 +163,8 @@ impl Pages {
     pub fn folders(&self) -> Vec<PathBuf> {
         let mut folders: Vec<PathBuf> = Vec::new();
         let read = self.0.iter().flat_map(|page| page.reads.folders());
-        for folder in read.chain(self.2.folders.iter().map(PathBuf::as_path)) {
+        let asked = self.2.iter().filter_map(|file| file.parent());
+        for folder in read.chain(asked) {
             if !folders.iter().any(|known| known == folder) {
                 folders.push(folder.to_owned());
             }
@@ -176,14 +173,7 @@ impl Pages {
     }
 }
 
-static PAGES: Mutex<Pages> = Mutex::new(Pages(
-    Vec::new(),
-    0,
-    Asked {
-        folders: Vec::new(),
-        joined: false,
-    },
-));
+static PAGES: Mutex<Pages> = Mutex::new(Pages(Vec::new(), 0, Vec::new()));
 
 pub fn with<T>(action: impl FnOnce(&mut Pages) -> T) -> T {
     action(&mut PAGES.relock())
@@ -192,6 +182,11 @@ pub fn with<T>(action: impl FnOnce(&mut Pages) -> T) -> T {
 /// The folders the open pages read from, plus their databases' folders.
 pub fn folders() -> Vec<PathBuf> {
     with(|pages| pages.folders())
+}
+
+/// The write-ahead logs of the databases the open pages queried.
+pub fn logs() -> Vec<PathBuf> {
+    with(|pages| pages.logs())
 }
 
 #[cfg(test)]
@@ -299,18 +294,26 @@ mod tests {
         std::fs::write(&page, "<p>hi</p>").unwrap();
         let mut pages = Pages::default();
         let id = pages.open(&page);
-        assert!(!pages.take_asked_joined());
-        pages.asked(&folder.path().join("data/app.sqlite"));
-        pages.asked(&folder.path().join("data/other.sqlite"));
-        pages.asked(&folder.path().join("app.sqlite"));
-        assert!(pages.take_asked_joined());
-        assert!(!pages.take_asked_joined(), "told once");
+        assert!(pages.asked(&folder.path().join("data/app.sqlite")));
+        assert!(pages.asked(&folder.path().join("data/other.sqlite")));
+        assert!(pages.asked(&folder.path().join("app.sqlite")));
+        assert!(!pages.asked(&folder.path().join("app.sqlite")), "told once");
         assert_eq!(
             pages.folders(),
             [folder.path().to_owned(), folder.path().join("data")]
         );
+        assert_eq!(
+            pages.logs(),
+            [
+                "data/app.sqlite-wal",
+                "data/other.sqlite-wal",
+                "app.sqlite-wal"
+            ]
+            .map(|log| folder.path().join(log))
+        );
         pages.close(id);
         assert!(pages.folders().is_empty());
+        assert!(pages.logs().is_empty());
     }
 
     #[test]

@@ -1026,13 +1026,9 @@ pub unsafe extern "C" fn nr_html_page_said(
 }
 
 /// Whether page `id` should reload because its file or a file it read changed on disk.
-/// Reports each change once. Also starts watching the folder of any database the page has
-/// queried since the last call.
+/// Reports each change once.
 #[no_mangle]
 pub extern "C" fn nr_html_page_changed(id: u64) -> bool {
-    if crate::page::watch::with(|pages| pages.take_asked_joined()) {
-        crate::ffi::watch_open_columns();
-    }
     crate::page::watch::with(|pages| pages.changed(id))
 }
 
