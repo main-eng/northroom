@@ -166,9 +166,9 @@ mod tests {
         let start = source
             .find(&format!("pub trait {name}: "))
             .unwrap_or_else(|| panic!("GPUI has the trait {name}"));
-        let body = &source[start..];
-        let body = &body[..body.find("\n}\n").expect("the trait ends")];
-        body.lines()
+        source[start..]
+            .lines()
+            .take_while(|line| *line != "}")
             .filter_map(|line| line.strip_prefix("    fn "))
             .filter_map(|line| line.split(['(', '<']).next())
             .map(str::to_owned)

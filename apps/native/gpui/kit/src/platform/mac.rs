@@ -28,7 +28,7 @@ pub use menu_items::{added_items, hide_items, paste_items};
 pub use pasteboard::write_files;
 pub use promised::accept_promised_files;
 pub use sampler::sample_colour;
-pub use scripted::{Button, hosted_has_keys, post_key, post_press};
+pub use scripted::{Button, Down, hosted_has_keys, post_key, post_press};
 pub use speech::{has_voice, speaks, start_speaking, stop_speaking};
 pub use thumbnail::system_thumbnail;
 pub use tray::{Tray, show_tray};

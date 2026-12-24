@@ -413,7 +413,7 @@ fn zoom_app(step: Step) -> Effect {
             crate::ffi::change_appearance(|settings| settings.set_text_size(size));
             Effect::Changed
         }
-        None if step == Step::Closer && text_size::shown() < text_size::SIZES[7] => Effect::Toast(
+        None if step == Step::Closer && text_size::shown() < text_size::LARGEST => Effect::Toast(
             strings::text(language(), key::TEXT_SIZE_NO_ROOM),
             strings::text(language(), key::TEXT_SIZE_NO_ROOM_DETAIL).to_owned(),
         ),

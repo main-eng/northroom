@@ -36,7 +36,18 @@ fn shortcut_of(keystroke: &Keystroke) -> Option<String> {
     let (Some(key), None) = (characters.next(), characters.next()) else {
         return None;
     };
-    Some(text(&nr_shortcut_text(u32::from(key), press.held)))
+    let held = sizes_keys(key, press.held);
+    Some(text(&nr_shortcut_text(u32::from(key), held)))
+}
+
+/// Off a Mac the keys of the app's size are held with Control, as in every browser there, and the
+/// `+` over a `=` with Shift: gives those as the menu bar has them, with ⌘.
+fn sizes_keys(key: char, held: u32) -> u32 {
+    let sizes = !cfg!(target_os = "macos") && matches!(key, '+' | '=' | '-' | '0');
+    match held & !NR_HELD_SHIFT {
+        NR_HELD_CONTROL if sizes => NR_HELD_COMMAND,
+        _ => held,
+    }
 }
 
 /// Handles a key no view took by running the menu bar entry with that shortcut.
@@ -59,5 +70,30 @@ pub fn window_key(
     };
     if menu_bar::key(entry, workspace, window, cx) {
         cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    #[test]
+    fn the_app_s_size_has_the_keys_a_browser_has_on_this_system() {
+        let mac = cfg!(target_os = "macos");
+        let modifiers = Modifiers {
+            platform: mac,
+            control: !mac,
+            ..Modifiers::default()
+        };
+        for key in ['+', '=', '-', '0'] {
+            let pressed = Keystroke {
+                modifiers,
+                key: key.to_string(),
+                key_char: None,
+            };
+            let shown = text(&nr_shortcut_text(u32::from(key), NR_HELD_COMMAND));
+            assert_eq!(shortcut_of(&pressed), Some(shown), "{key}");
+        }
     }
 }

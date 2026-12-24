@@ -430,8 +430,9 @@ pub fn downloads_folder(variable: impl Fn(&str) -> Option<String>) -> PathBuf {
 
 /// What the address field shows of `url` while it is not being typed in: its host, without
 /// `www.`, as Safari shows it. An address that is not `https` keeps its scheme, so a page
-/// sent in the clear says so; a blank page shows nothing.
+/// sent in the clear says so; a blank page shows nothing, and one too long is cut (`ADDRESS_MOST`).
 pub fn shown(url: &str) -> String {
+    let url = &url[..url.floor_char_boundary(ADDRESS_MOST)];
     if is_blank(url) || url.is_empty() {
         return String::new();
     }
@@ -445,14 +446,14 @@ pub fn shown(url: &str) -> String {
     host.strip_prefix("www.").unwrap_or(host).to_owned()
 }
 
-/// The longest address that is typed over whole, in bytes. A page can give itself an address of
-/// any length, and the field sets all it holds each time it draws.
-const TYPED_OVER_MOST: usize = 20_000;
+/// The most of an address the field holds, in bytes. A page can give itself an address of any
+/// length, and the field sets all it holds each time it draws.
+const ADDRESS_MOST: usize = 20_000;
 
 /// What the address field holds of `url` to type over: all of it, or of one too long only what
 /// the field shows (`shown`).
 pub fn typed_over(url: &str) -> String {
-    if url.len() > TYPED_OVER_MOST {
+    if url.len() > ADDRESS_MOST {
         shown(url)
     } else {
         url.to_owned()

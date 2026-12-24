@@ -304,6 +304,16 @@ fn an_address_too_long_to_draw_is_typed_over_as_its_host() {
     let long = |letters: usize| format!("https://www.example.com/?{}", "a".repeat(letters));
     assert_eq!(typed_over(&long(10_000)), long(10_000));
     assert_eq!(typed_over(&long(100_000)), "example.com");
+    // One with no host to show, and one all host, are cut.
+    for start in [
+        "blob:https://example.com/0f#",
+        "data:text/plain,",
+        "https://",
+    ] {
+        let url = format!("{start}{}", "é".repeat(100_000));
+        assert!(typed_over(&url).len() <= ADDRESS_MOST, "{start}");
+        assert!(shown(&url).len() <= ADDRESS_MOST, "{start}");
+    }
 }
 
 /// A host's end says whose it is, so a host made to begin as another site's can't hide it.

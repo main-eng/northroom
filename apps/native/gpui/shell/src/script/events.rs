@@ -315,7 +315,8 @@ fn press_key(key: NrKey, characters: &str, held: Modifiers, window: &mut Window,
     window.draw(cx).clear(cx);
     #[cfg(target_os = "macos")]
     let posted = |window: &mut Window| {
-        kit::platform::post_key(window, key, characters, kit::keys::held(&held), false)
+        let (held, down) = (kit::keys::held(&held), kit::platform::Down::Pressed);
+        kit::platform::post_key(window, key, characters, held, down)
     };
     #[cfg(target_os = "macos")]
     if page_has_keys(window, cx) && posted(window) {
@@ -344,7 +345,8 @@ fn key(step: &Step, _: &mut Pointer, window: &mut Window, cx: &mut App) -> Answe
     #[cfg(target_os = "macos")]
     if step.modifiers & northroom_core::script::REPEAT != 0 {
         let held = kit::keys::held(&step.held());
-        kit::platform::post_key(window, step.key, &step.text, held, true);
+        let down = kit::platform::Down::Repeats;
+        kit::platform::post_key(window, step.key, &step.text, held, down);
         return Answer::Done;
     }
     press_key(step.key, &step.text, step.held(), window, cx);

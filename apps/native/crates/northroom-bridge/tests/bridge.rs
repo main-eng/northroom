@@ -4,7 +4,7 @@
 #![cfg(unix)]
 
 use northroom_bridge::order::Order;
-use northroom_bridge::{log, KEEPS_IN, RESUMES, SETS};
+use northroom_bridge::{log, next, KEEPS_IN, RESUMES, SETS};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -990,4 +990,39 @@ fn a_bridge_fetching_a_new_version_first_takes_out_the_old_ones_nothing_runs() {
     session.say("Hello", &[]);
     assert!(session.reported("said=").starts_with("You said: Hello"));
     assert_eq!(session.end(), 0);
+}
+
+/// A bridge that stopped while it kept an agent's settings holds up no other, and what is picked
+/// meanwhile outlives the program it was picked in.
+#[test]
+fn conversations_go_on_and_carry_the_model_while_a_stopped_bridge_holds_the_settings() {
+    let kept = kept();
+    let converse = || {
+        let mut bridge = Running::start(kept.path(), &["stand-in"]);
+        let conversation = bridge.reported("session=");
+        bridge.say("Hello", &[]);
+        bridge.reported("said=");
+        bridge.end();
+        logged(kept.path(), &conversation)
+    };
+    converse();
+    let opened = next::read(kept.path(), "stand-in").opens;
+    let options = opened["configOptions"].as_array().expect("options");
+    let model = options.iter().find(|option| option["category"] == "model");
+    let model = model.expect("a model");
+    let values = model["options"].as_array().expect("models").iter();
+    let other = values
+        .filter_map(|model| model["value"].as_str())
+        .find(|value| *value != model["currentValue"])
+        .expect("another");
+
+    let held = fs::File::open(kept.path().join("next/stand-in.lock")).expect("the lock");
+    held.lock().expect("held");
+    let id = model["id"].as_str().expect("its id");
+    next::pick(kept.path(), "stand-in", id, other).expect("taken");
+    let lines = converse();
+    let mut sets = lines.iter().filter_map(|line| line.pointer("/sent/params"));
+    assert!(sets.any(|set| set["configId"] == id && set["value"] == other));
+    drop(held);
+    assert_eq!(next::read(kept.path(), "stand-in").picked["model"], other);
 }

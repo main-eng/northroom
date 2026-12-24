@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const ACTUAL: u32 = 100;
 /// The sizes Zoom In and Zoom Out step through, as browsers do.
 pub const SIZES: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+pub const LARGEST: u32 = SIZES[SIZES.len() - 1];
 /// The least room, in the layouts' own points, a size above `ACTUAL` may leave them.
 pub const ROOM_FEWEST: (f64, f64) = (720.0, 450.0);
 
@@ -28,9 +29,8 @@ pub enum Step {
 
 /// `size` within the sizes on offer: a settings file written by hand may name any.
 pub fn held(size: f64) -> u32 {
-    let (fewest, most) = (SIZES[0], SIZES[SIZES.len() - 1]);
     if size.is_finite() {
-        size.round().clamp(f64::from(fewest), f64::from(most)) as u32
+        size.round().clamp(f64::from(SIZES[0]), f64::from(LARGEST)) as u32
     } else {
         ACTUAL
     }

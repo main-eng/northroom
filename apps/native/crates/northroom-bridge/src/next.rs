@@ -19,8 +19,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 /// The options carried to the next conversation, by the category the protocol gives each, in
@@ -37,6 +37,8 @@ const LARGEST: u64 = 16 * 1024 * 1024;
 pub const MOST: &str = "max";
 /// The folder the files are in, inside the one the bridge keeps its files in.
 const FOLDER: &str = "next";
+/// What a note's name ends in (`note`).
+const NOTE: &str = "note";
 
 /// What the person picked, by the option's category.
 pub type Picked = BTreeMap<String, String>;
@@ -213,38 +215,27 @@ fn file(keeps_in: &Path, agent: &str) -> Option<PathBuf> {
 }
 
 /// What `agent`'s next conversation opens with, as far as is known: nothing before its first,
-/// or when the file can't be read. What this program still waits to keep is in it.
+/// or when the file can't be read. What is noted beside the file is in it.
 pub fn read(keeps_in: &Path, agent: &str) -> Next {
     let Some(file) = file(keeps_in, agent) else {
         return Next::default();
     };
-    // Taken before the file is read: what is kept meanwhile is then in one or both, and doing
-    // it twice changes nothing.
-    let waiting = waiting().get(&file).cloned().unwrap_or_default();
-    let kept = held(&file).ok().flatten();
-    let mut next = kept.as_ref().map(understood).unwrap_or_default();
-    waiting.iter().for_each(|news| news.change(&mut next));
+    // Notes put in the file while both are read would go over what came after them.
+    const TRIES: usize = 10;
+    let mut next = Next::default();
+    let mut notes = notes(&file);
+    for _ in 0..TRIES {
+        let noted: Vec<News> = notes.iter().filter_map(|note| News::noted(note)).collect();
+        let kept = held(&file).ok().flatten();
+        next = kept.as_ref().map(understood).unwrap_or_default();
+        noted.iter().for_each(|news| news.change(&mut next));
+        let now = self::notes(&file);
+        if now == notes {
+            break;
+        }
+        notes = now;
+    }
     next
-}
-
-/// The options picked for `agent` that are not in its file yet, each by its id with its value: a
-/// conversation begun now, in a program of its own, is to be told of them.
-pub fn unkept(keeps_in: &Path, agent: &str) -> Vec<(String, String)> {
-    let waiting = file(keeps_in, agent).and_then(|file| waiting().get(&file).cloned());
-    let Some(waiting) = waiting else {
-        return Vec::new();
-    };
-    let next = read(keeps_in, agent);
-    let is_set = |id: &str, value: &str| {
-        options(&next.opens).any(|option| {
-            text(option, "id") == Some(id) && text(option, "currentValue") == Some(value)
-        })
-    };
-    let picks = waiting.into_iter().filter_map(|news| match news {
-        News::Pick(id, value) => is_set(&id, &value).then_some((id, value)),
-        News::Said(_) | News::Commands(_) => None,
-    });
-    picks.collect()
 }
 
 /// What `file` holds; `None` when there is no such file. It is asked for on the window's
@@ -282,23 +273,26 @@ fn understood(kept: &Value) -> Next {
 
 /// Keeps `change` for `agent`, over what other conversations kept since.
 pub fn keep(keeps_in: &Path, agent: &str, change: &Change) -> io::Result<()> {
-    tell(keeps_in, agent, News::Said(change.clone()))
+    tell(keeps_in, agent, &News::Said(change.clone()))
 }
 
 /// Keeps the `commands` that `agent` says it takes, in place of those it said before.
 pub fn keep_commands(keeps_in: &Path, agent: &str, commands: &Value) -> io::Result<()> {
-    tell(keeps_in, agent, News::Commands(commands.clone()))
+    tell(keeps_in, agent, &News::Commands(commands.clone()))
 }
 
 /// The person picked `value` for option `id` of `agent` with no conversation open: its next
 /// starts with it. Nothing for an option that is not carried, a value the agent does not list,
 /// or the effort that is for one conversation alone (`MOST`).
 pub fn pick(keeps_in: &Path, agent: &str, id: &str, value: &str) -> io::Result<()> {
-    tell(keeps_in, agent, News::Pick(id.to_owned(), value.to_owned()))
+    tell(
+        keeps_in,
+        agent,
+        &News::Pick(id.to_owned(), value.to_owned()),
+    )
 }
 
 /// Something to keep.
-#[derive(Clone)]
 enum News {
     Said(Change),
     Commands(Value),
@@ -314,75 +308,93 @@ impl News {
             Self::Pick(id, value) => next.pick(id, value),
         }
     }
+
+    fn written(&self) -> Value {
+        match self {
+            Self::Said(change) => json!({
+                "said": change.said,
+                "categories": change.categories,
+                "picked": change.picked,
+            }),
+            Self::Commands(commands) => json!({ "commands": commands }),
+            Self::Pick(id, value) => json!({ "id": id, "value": value }),
+        }
+    }
+
+    /// What `note` holds; `None` when it says nothing, or is there no more.
+    fn noted(note: &Path) -> Option<Self> {
+        let written = held(note).ok()??;
+        if let Some(commands) = written.get("commands") {
+            return Some(Self::Commands(commands.clone()));
+        }
+        if let Some(said) = written.get("said") {
+            let named = written.get("categories")?.as_array()?;
+            let categories = [MODEL, EFFORT, MODE].into_iter();
+            return Some(Self::Said(Change {
+                said: said.clone(),
+                categories: categories
+                    .filter(|category| named.iter().any(|name| name == category))
+                    .collect(),
+                picked: understood(&written).picked,
+            }));
+        }
+        let word = |name| text(&written, name).map(str::to_owned);
+        Some(Self::Pick(word("id")?, word("value")?))
+    }
 }
 
-/// What waits to be kept in each file, in the order it came.
-type Waiting = BTreeMap<PathBuf, Vec<News>>;
+/// The notes beside `file`, in the order they came.
+fn notes(file: &Path) -> Vec<PathBuf> {
+    let Some((folder, agent)) = file.parent().zip(file.file_stem()) else {
+        return Vec::new();
+    };
+    let starts = format!("{}.", agent.to_string_lossy());
+    let is_note = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with(&starts) && path.extension().is_some_and(|end| end == NOTE)
+    };
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut notes: Vec<PathBuf> = entries.map(|entry| entry.path()).filter(is_note).collect();
+    notes.sort();
+    notes
+}
 
-fn waiting() -> MutexGuard<'static, Waiting> {
-    static WAITING: Mutex<Waiting> = Mutex::new(BTreeMap::new());
-    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+/// Notes `news` beside `file`, for `read` and for whoever next has the lock to put in it.
+fn note(file: &Path, news: &News) -> io::Result<()> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let (now, count) = (
+        now.unwrap_or_default().as_nanos(),
+        COUNT.fetch_add(1, Ordering::Relaxed),
+    );
+    let name = format!("{now:020}-{count:010}-{}.{NOTE}", std::process::id());
+    write_whole(&file.with_extension(name), &news.written())
 }
 
 /// Keeps `news` for `agent`.
 ///
 /// The app picks on its window's thread, and a bridge passes on what is said on the one that
 /// calls this. A bridge stopped while it held the lock would stop both, so what waits longer
-/// than keeping one small file takes is kept behind it, in the order it came.
-fn tell(keeps_in: &Path, agent: &str, news: News) -> io::Result<()> {
+/// than keeping one small file takes is noted beside the file, where every program reads it.
+fn tell(keeps_in: &Path, agent: &str, news: &News) -> io::Result<()> {
     let Some(file) = file(keeps_in, agent) else {
         return Ok(());
     };
-    if let Some(before) = waiting().get_mut(&file) {
-        before.push(news);
-        return Ok(());
-    }
-    match keep_with(&file, lock_soon, |next| news.change(next)) {
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {}
-        kept => return kept,
-    }
-    let mut waiting = waiting();
-    let is_first = !waiting.contains_key(&file);
-    waiting.entry(file.clone()).or_default().push(news);
-    if is_first {
-        std::thread::spawn(move || keep_behind(&file));
-    }
-    Ok(())
-}
-
-/// Keeps what waits for `file` once its lock is let go, and what comes meanwhile.
-fn keep_behind(file: &Path) {
-    loop {
-        let mut done = 0;
-        let kept = keep_with(file, fs::File::lock, |next| {
-            let news = waiting().get(file).cloned().unwrap_or_default();
-            news.iter().for_each(|news| news.change(next));
-            done = news.len();
-        });
-        let mut waiting = waiting();
-        if let Err(error) = kept {
-            eprintln!("what waited for {} was not kept: {error}", file.display());
-            waiting.remove(file);
-            return;
-        }
-        let Some(left) = waiting.get_mut(file) else {
-            return;
-        };
-        left.drain(..done);
-        if left.is_empty() {
-            waiting.remove(file);
-            return;
-        }
+    // Notes are there because the lock is held for long: it is not waited for again.
+    let patience = match notes(&file).is_empty() {
+        true => PATIENCE,
+        false => Duration::ZERO,
+    };
+    match keep_with(&file, patience, news) {
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => note(&file, news),
+        kept => kept,
     }
 }
 
-/// Changes what is kept in `file`. It is put in place whole: a conversation begun meanwhile
-/// reads all of it. `lock` waits for its turn.
-fn keep_with(
-    file: &Path,
-    lock: impl FnOnce(&fs::File) -> io::Result<()>,
-    change: impl FnOnce(&mut Next),
-) -> io::Result<()> {
+/// Puts `news` in `file`. It is put in place whole: a conversation begun meanwhile
+/// reads all of it. What was noted beside it goes in first. `TimedOut` when others hold the lock
+/// for longer than `patience`.
+fn keep_with(file: &Path, patience: Duration, news: &News) -> io::Result<()> {
     file.parent().map_or(Ok(()), fs::create_dir_all)?;
     // Another conversation's bridge may be keeping its own meanwhile: one at a time, until the
     // lock is dropped at the end.
@@ -391,7 +403,7 @@ fn keep_with(
         return Err(io::ErrorKind::InvalidData.into());
     }
     let turn = fs::File::create(turn)?;
-    lock(&turn)?;
+    lock_soon(&turn, patience)?;
     let before = match held(file) {
         Ok(kept) => kept.as_ref().map(understood).unwrap_or_default(),
         // Words that say nothing would never be read again: they are set aside, for a person to
@@ -403,17 +415,28 @@ fn keep_with(
         // One that can't be read now may be the next time, and is not written over.
         Err(error) => return Err(error),
     };
+    let notes = notes(file);
     let mut next = before.clone();
-    change(&mut next);
-    if next == before {
-        return Ok(());
+    for noted in notes.iter().filter_map(|note| News::noted(note)) {
+        noted.change(&mut next);
     }
+    news.change(&mut next);
+    if next != before {
+        let kept = json!({
+            "opens": next.opens,
+            "picked": next.picked,
+            "commands": next.commands,
+        });
+        write_whole(file, &kept)?;
+    }
+    // The first first: one left by a program that ended here is then followed by all that came
+    // after it, and going in again changes nothing.
+    notes.iter().try_for_each(fs::remove_file)
+}
+
+/// Puts `written` in `file`, whole or not at all.
+fn write_whole(file: &Path, written: &Value) -> io::Result<()> {
     let apart = file.with_extension(std::process::id().to_string());
-    let kept = json!({
-        "opens": next.opens,
-        "picked": next.picked,
-        "commands": next.commands,
-    });
     // Which models and commands someone has is nobody else's on the computer to read, as what
     // they say is not (`log`). One left by a write that was cut short is not written into.
     let _ = fs::remove_file(&apart);
@@ -423,13 +446,13 @@ fn keep_with(
     std::os::unix::fs::OpenOptionsExt::mode(&mut writes, 0o600);
     writes
         .open(&apart)?
-        .write_all(kept.to_string().as_bytes())?;
+        .write_all(written.to_string().as_bytes())?;
     fs::rename(&apart, file)
 }
 
-/// Locks `turn`, or gives up once keeping one small file would long be done (`TimedOut`).
-fn lock_soon(turn: &fs::File) -> io::Result<()> {
-    let until = Instant::now() + PATIENCE;
+/// Locks `turn`, or gives up after `patience` (`TimedOut`).
+fn lock_soon(turn: &fs::File, patience: Duration) -> io::Result<()> {
+    let until = Instant::now() + patience;
     loop {
         match turn.try_lock() {
             Ok(()) => return Ok(()),
@@ -669,22 +692,49 @@ mod tests {
             pick(&to, "claude", "model", "fable").expect("taken");
             pick(&to, "claude", "model", "one it does not list").expect("taken");
         });
-        // It is what this program says the next opens with, and what a bridge begun now is told.
-        let is_kept = |next: &Next| {
+        // Every program reads it, this one gone or not, and the next to have the lock puts it in.
+        let is_kept = |next: &Next, commands: &Value| {
             assert_eq!(picks(next), [("model", "fable"), (EFFORT, "high")]);
-            assert_eq!(next.commands, commands);
+            assert_eq!(next.commands, *commands);
         };
-        is_kept(&read(folder, "claude"));
-        let told = unkept(folder, "claude");
-        assert_eq!(told, [("model".to_owned(), "fable".to_owned())]);
-        drop(held);
-        let until = Instant::now() + Duration::from_secs(10);
-        while !unkept(folder, "claude").is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        is_kept(&read(folder, "claude"), &commands);
         let file = file(folder, "claude").expect("a file");
+        assert_eq!(notes(&file).len(), 5);
+        drop(held);
+        let commands = json!([{ "name": "compact" }]);
+        keep_commands(folder, "claude", &commands).expect("kept");
+        assert_eq!(notes(&file), [] as [PathBuf; 0]);
         let written = super::held(&file).expect("read").expect("there");
-        is_kept(&understood(&written));
+        is_kept(&understood(&written), &commands);
+    }
+
+    /// Notes put in the file as it is read are not taken for newer than what it has.
+    #[test]
+    fn what_is_read_while_notes_are_put_in_is_never_older_than_what_was_read_before() {
+        let kept = tempfile::tempdir().expect("folder");
+        let folder = kept.path();
+        let change = opened(&said("opus", "medium", "auto"), &[]).expect("opened");
+        keep(folder, "claude", &change).expect("kept");
+        let file = file(folder, "claude").expect("a file");
+        let count = |next: &Next| next.commands[0]["name"].as_u64().unwrap_or_default();
+        std::thread::scope(|scope| {
+            let writes = scope.spawn(|| {
+                for number in 1..=300_u64 {
+                    let news = News::Commands(json!([{ "name": number }]));
+                    match number % 3 {
+                        0 => tell(folder, "claude", &news).expect("kept"),
+                        _ => note(&file, &news).expect("noted"),
+                    }
+                }
+            });
+            let mut last = 0;
+            while !writes.is_finished() {
+                let now = count(&read(folder, "claude"));
+                assert!(now >= last, "{now} after {last}");
+                last = now;
+            }
+        });
+        assert_eq!(count(&read(folder, "claude")), 300);
     }
 
     #[test]
