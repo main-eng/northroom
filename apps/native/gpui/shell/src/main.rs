@@ -199,6 +199,8 @@ fn start(attendance: Attendance, cx: &mut App) {
         return;
     }
     news::watch();
+    // The computer's fonts may have been read before there was anyone to tell.
+    workspace::settle_faces(cx);
     model_stills::start(cx);
     northroom_core::deck::ffi::start_rendering(kit::wake::wake);
     let handle = open_window(attendance, cx);

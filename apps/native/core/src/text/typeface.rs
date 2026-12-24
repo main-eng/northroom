@@ -19,6 +19,7 @@ use harfrust::font::{BuiltinFontFuncs, FontFuncs};
 use harfrust::{
     Feature, GlyphBuffer, ShapeOptions, ShapePlan, ShaperData, ShaperInstance, UnicodeBuffer,
 };
+use read_fonts::tables::cmap::CmapIterLimits;
 use read_fonts::tables::variations::{DeltaSetIndex, ItemVariationStore};
 use read_fonts::types::{F2Dot14, GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
@@ -46,6 +47,8 @@ struct Face {
     /// Ascent and descent in ems, rounded to 16.16 as Core Text reports them.
     ascent: f64,
     descent: f64,
+    /// Its x-height in font units, before any axis moves it.
+    x_height: f64,
     /// The characters it has glyphs for.
     covered: Covered,
 }
@@ -58,27 +61,43 @@ struct Covered {
     beyond: Vec<u32>,
 }
 
+/// The most subtables a face's `cmap` may have. Those of a Mac's fonts have 10 at most.
+const MOST_CMAPS: usize = 64;
+
 impl Covered {
     fn of(font: &FontRef) -> Self {
         let cmap = font.cmap().expect("a face's cmap");
-        // Every character a subtable lists, and the first 256 for a table that lists none.
-        let mut listed: Vec<u32> = (0..=255).collect();
-        for record in cmap.encoding_records() {
+        let records = cmap.encoding_records();
+        assert!(records.len() <= MOST_CMAPS, "a face maps its letters once");
+        // Every character a subtable lists, a bit each, and the first 256 for a table that lists
+        // none. A few bytes may list every number there is: only characters are read.
+        let mut listed = vec![0_u64; (char::MAX as usize + 1) / 64];
+        listed[..4].fill(u64::MAX);
+        for record in records {
             if let Ok(subtable) = record.subtable(cmap.offset_data()) {
-                listed.extend(subtable.iter().map(|(character, _)| character));
+                for (character, _) in subtable.iter_with_limits(CmapIterLimits::default()) {
+                    if let Some(bits) = listed.get_mut(character as usize / 64) {
+                        *bits |= 1 << (character % 64);
+                    }
+                }
             }
         }
-        listed.sort_unstable();
-        listed.dedup();
         let mut plane = vec![0_u64; 0x10000 / 64];
         let mut beyond = Vec::new();
-        for character in listed {
-            if cmap.map_codepoint(character).is_none() {
-                continue;
-            }
-            match plane.get_mut(character as usize / 64) {
-                Some(bits) => *bits |= 1 << (character % 64),
-                None => beyond.push(character),
+        for (word, bits) in listed
+            .into_iter()
+            .enumerate()
+            .filter(|(_, bits)| *bits != 0)
+        {
+            for character in (0..64).filter(|bit| bits >> bit & 1 == 1) {
+                let character = word as u32 * 64 + character;
+                if cmap.map_codepoint(character).is_none() {
+                    continue;
+                }
+                match plane.get_mut(word) {
+                    Some(bits) => *bits |= 1 << (character % 64),
+                    None => beyond.push(character),
+                }
             }
         }
         Self { plane, beyond }
@@ -112,6 +131,7 @@ impl Face {
             ems(hhea.ascender().to_i16()),
             ems(-hhea.descender().to_i16()),
         );
+        let x_height = x_height(&font).unwrap_or(ascent * units_per_em / 2.0);
         let data = ShaperData::new(&font);
         let covered = Covered::of(&font);
         Self {
@@ -121,6 +141,7 @@ impl Face {
             fixed_pitch,
             ascent,
             descent,
+            x_height,
             covered,
         }
     }
@@ -176,6 +197,23 @@ impl Face {
             })
             .collect()
     }
+}
+
+/// The height of `font`'s lowercase letters, in its units: as `OS/2` says, or the top of its x
+/// where that says nothing. Many a Mac's own fonts say nothing: Trebuchet MS and Optima have the
+/// table as it was before it held this, and Courier has none.
+fn x_height(font: &FontRef) -> Option<f64> {
+    let said = font.os2().ok().and_then(|os2| os2.sx_height());
+    let height = match said.filter(|height| *height > 0) {
+        Some(height) => height,
+        None => {
+            let glyph = font.cmap().ok()?.map_codepoint('x')?;
+            let outlines = font.glyf().ok()?;
+            let outline = font.loca(None).ok()?.get_glyf(glyph, &outlines).ok()??;
+            outline.y_max()
+        }
+    };
+    (height > 0).then(|| f64::from(height))
 }
 
 /// Maps `value` through an axis's `avar` segments, piecewise linear.
@@ -274,11 +312,16 @@ fn face(font: Font) -> &'static Face {
     }
 }
 
+/// Which faces are in place is the whole app's, so the tests that put some there run one at a
+/// time.
+#[cfg(test)]
+pub(crate) static ALONE: Mutex<()> = Mutex::new(());
+
 /// Words a face must set, at the weights the screens use, before it is put in place.
 const PROOF: &str = "Northroom 0123456789 ÆÉüñ — “quoted” (x) ≥ ✓";
 
-/// The face in the OpenType `file` for `slot`, once it has been read and has set `PROOF` at every
-/// weight without fault.
+/// The face in the OpenType `file` for `slot`, once it has been read and has set `PROOF`, with a
+/// line under and through it, at every weight without fault.
 pub fn prove(slot: Slot, file: Vec<u8>) -> Option<Proved> {
     proved(slot, file).map(|face| Proved(Box::leak(Box::new(face))))
 }
@@ -290,7 +333,7 @@ pub fn put(slot: Slot, put: Option<Put>) {
     EPOCH.fetch_add(1, Ordering::AcqRel);
 }
 
-/// The face in `file`, once it has set `PROOF` at every weight in `slot` without fault.
+/// `prove`, the face not yet kept.
 fn proved(slot: Slot, file: Vec<u8>) -> Option<Face> {
     std::panic::catch_unwind(move || {
         let face = Face::of(file);
@@ -300,6 +343,7 @@ fn proved(slot: Slot, file: Vec<u8>) -> Option<Face> {
                 ..Font::sans(13.0, weight)
             };
             shaped_in(&face, PROOF, font);
+            lines(&face, font);
         }
         face
     })
@@ -353,23 +397,20 @@ fn weight_of(font: Font) -> f64 {
 }
 
 /// The unrounded delta of item `index` in `store` at `coords`, with each region scalar in 16.16
-/// as Core Text sums them.
-fn delta(store: &ItemVariationStore, index: DeltaSetIndex, coords: &[F2Dot14]) -> f64 {
-    let Some(Ok(data)) = store.item_variation_data().get(usize::from(index.outer)) else {
-        return 0.0;
-    };
-    let regions = store
-        .variation_region_list()
-        .expect("a variation store's regions")
-        .variation_regions();
-    let indexes = data.region_indexes();
-    data.delta_set(index.inner)
-        .enumerate()
-        .map(|(column, value)| {
-            let region = regions
-                .get(usize::from(indexes[column].get()))
-                .expect("a delta's region");
-            f64::from(value) * f64::from(region.compute_scalar(coords).to_bits()) / 65536.0
+/// as Core Text sums them. None of an item whose regions the store does not have: a face proves
+/// itself on a few glyphs, and the others are first met while words are drawn.
+fn delta(store: &ItemVariationStore, index: DeltaSetIndex, coords: &[F2Dot14]) -> Option<f64> {
+    let data = store.item_variation_data();
+    let data = data.get(usize::from(index.outer))?.ok()?;
+    let regions = store.variation_region_list().ok()?.variation_regions();
+    let values = data
+        .region_indexes()
+        .iter()
+        .zip(data.delta_set(index.inner));
+    values
+        .map(|(region, value)| {
+            let region = regions.get(usize::from(region.get())).ok()?;
+            Some(f64::from(value) * f64::from(region.compute_scalar(coords).to_bits()) / 65536.0)
         })
         .sum()
 }
@@ -390,7 +431,7 @@ impl Advances<'_> {
                 .advance(glyph)
                 .unwrap_or(0),
         );
-        let moved = advance + self.moved(glyph);
+        let moved = advance + self.moved(glyph).unwrap_or(0.0);
         if self.face.fixed_pitch {
             // Core Text stores a fixed-pitch advance in ems, truncated to 16.16.
             (moved / self.face.units_per_em * 65536.0).floor() / 65536.0 * self.face.units_per_em
@@ -399,29 +440,20 @@ impl Advances<'_> {
         }
     }
 
-    /// The `HVAR` delta for `glyph`'s advance at the weight.
-    fn moved(&self, glyph: GlyphId) -> f64 {
+    /// The `HVAR` delta for `glyph`'s advance at the weight, if it has one.
+    fn moved(&self, glyph: GlyphId) -> Option<f64> {
         if self.coords.iter().all(|coord| *coord == F2Dot14::ZERO) {
-            return 0.0;
+            return None;
         }
-        let Ok(hvar) = self.font.hvar() else {
-            return 0.0;
-        };
+        let hvar = self.font.hvar().ok()?;
         let index = match hvar.advance_width_mapping() {
-            Some(mapping) => mapping
-                .expect("HVAR's advance map")
-                .get(glyph.to_u32())
-                .expect("a glyph's delta index"),
+            Some(mapping) => mapping.ok()?.get(glyph.to_u32()).ok()?,
             None => DeltaSetIndex {
                 outer: 0,
                 inner: glyph.to_u32() as u16,
             },
         };
-        delta(
-            &hvar.item_variation_store().expect("HVAR's store"),
-            index,
-            self.coords,
-        )
+        delta(&hvar.item_variation_store().ok()?, index, self.coords)
     }
 }
 
@@ -671,38 +703,27 @@ pub struct Rule {
     pub thickness: f64,
 }
 
-/// `font`'s line metrics in points, as Core Text reads them: underline position (its middle,
-/// negative below the baseline) and thickness from `post`, and x-height from `OS/2`, each plus
-/// `MVAR` at the weight, unrounded. A face without variations keeps them in ems truncated to
-/// 16.16, as Core Text does.
-fn lines(font: Font) -> (f64, f64, f64) {
-    let face = face(font);
+/// The line metrics of `face` at `font`'s size and weight, in points, as Core Text reads them:
+/// underline position (its middle, negative below the baseline) and thickness from `post`, and
+/// the x-height (`x_height`), each plus `MVAR` at the weight, unrounded. A face without
+/// variations keeps them in ems truncated to 16.16, as Core Text does.
+fn lines(face: &Face, font: Font) -> (f64, f64, f64) {
     let file = face.font();
     let coords = face.coords(weight_of(font));
     let varied = coords.iter().any(|coord| *coord != F2Dot14::ZERO);
     let mvar = file.mvar().ok();
     let moved = |tag: &[u8; 4]| {
-        let Some(mvar) = &mvar else {
-            return 0.0;
-        };
+        let mvar = mvar.as_ref()?;
         let tag = Tag::new(tag);
-        mvar.value_records()
-            .iter()
-            .find(|record| record.value_tag() == tag)
-            .map_or(0.0, |record| {
-                delta(
-                    &mvar
-                        .item_variation_store()
-                        .expect("MVAR's store")
-                        .expect("MVAR's store reads"),
-                    DeltaSetIndex {
-                        outer: record.delta_set_outer_index(),
-                        inner: record.delta_set_inner_index(),
-                    },
-                    &coords,
-                )
-            })
+        let records = mvar.value_records();
+        let record = records.iter().find(|record| record.value_tag() == tag)?;
+        let index = DeltaSetIndex {
+            outer: record.delta_set_outer_index(),
+            inner: record.delta_set_inner_index(),
+        };
+        delta(&mvar.item_variation_store()?.ok()?, index, &coords)
     };
+    let moved = |tag: &[u8; 4]| moved(tag).unwrap_or(0.0);
     let ems = |units: f64| {
         let ems = units / face.units_per_em;
         if varied {
@@ -712,11 +733,9 @@ fn lines(font: Font) -> (f64, f64, f64) {
         }
     };
     let post = file.post().expect("a face's post");
-    let os2 = file.os2().expect("a face's OS/2");
     let position = ems(f64::from(post.underline_position().to_i16()) + moved(b"undo"));
     let thickness = ems(f64::from(post.underline_thickness().to_i16()) + moved(b"unds"));
-    let x_height = (f64::from(os2.sx_height().expect("a face's x-height")) + moved(b"xhgt"))
-        / face.units_per_em;
+    let x_height = (face.x_height + moved(b"xhgt")) / face.units_per_em;
     (
         position * font.size,
         thickness * font.size,
@@ -734,7 +753,7 @@ fn drawn_thickness(thickness: f64, scale: f64) -> f64 {
 /// with thickness snapped to whole pixels and centred on its position, offset a whole number of
 /// pixels from the baseline and never closer to it than its thickness.
 pub fn underline(font: Font, scale: f64) -> Rule {
-    let (position, thickness, _) = lines(font);
+    let (position, thickness, _) = lines(face(font), font);
     let drawn = drawn_thickness(thickness, scale);
     let top = (-position * scale - drawn / 2.0 + 0.5).floor().max(drawn);
     Rule {
@@ -747,7 +766,7 @@ pub fn underline(font: Font, scale: f64) -> Rule {
 /// thickness snapped to whole pixels, centred on half the x-height, a whole number of pixels from
 /// the baseline.
 pub fn strike(font: Font, scale: f64) -> Rule {
-    let (_, thickness, x_height) = lines(font);
+    let (_, thickness, x_height) = lines(face(font), font);
     let drawn = drawn_thickness(thickness, scale);
     let top = (-x_height / 2.0 * scale - drawn / 2.0 + 0.5).floor();
     Rule {
@@ -791,6 +810,89 @@ mod tests {
         assert_eq!(stroke_beside(Some(inter)), shipped);
         assert!((stroke_beside(Some(inter * 1.2)) - shipped * 1.2).abs() < 1e-9);
         assert_eq!(stroke_beside(Some(inter * 9.0)), 2.4);
+    }
+
+    /// Inter's file with `change` made to its tables.
+    fn changed(change: impl FnOnce(&mut std::collections::BTreeMap<[u8; 4], Vec<u8>>)) -> Vec<u8> {
+        let mut tables = crate::text::woff2::tables(INTER);
+        change(&mut tables);
+        crate::text::woff2::open_type(&tables)
+    }
+
+    /// Trebuchet MS has `OS/2` as it was before it held the x-height, and Courier has none: their
+    /// words are underlined and struck through all the same.
+    #[test]
+    fn a_face_that_says_no_x_height_is_struck_through_at_its_own_x() {
+        let first = changed(|tables| {
+            let os2 = tables.get_mut(b"OS/2").expect("OS/2");
+            os2[..2].copy_from_slice(&1u16.to_be_bytes());
+            os2.truncate(86);
+        });
+        let without = changed(|tables| drop(tables.remove(b"OS/2")));
+        let empty = changed(|tables| {
+            tables.get_mut(b"OS/2").expect("OS/2")[86..88].copy_from_slice(&[0, 0]);
+        });
+        let font = Font::sans(13.0, Font::REGULAR);
+        let (position, thickness, x_height) = lines(&faces().inter, font);
+        for file in [first, without, empty] {
+            let face = proved(Slot::Interface, file).expect("it proves");
+            let made = lines(&face, font);
+            assert_eq!((made.0, made.1), (position, thickness));
+            // The x of a face without serifs is as tall as it says, to a hair.
+            assert!((made.2 - x_height).abs() < 0.02, "{made:?} for {x_height}");
+        }
+        // With no x to measure either, it is a guess within the letters.
+        let bare = changed(|tables| {
+            tables.remove(b"OS/2");
+            tables.remove(b"glyf");
+        });
+        let face = proved(Slot::Interface, bare).expect("it proves");
+        let guess = lines(&face, font).2 / x_height;
+        assert!((0.8..1.2).contains(&guess), "{guess}");
+    }
+
+    /// The ones the person has are among those that say none.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_mac_s_older_fonts_are_ruled_as_core_text_measures_them() {
+        for (name, x_height) in [("Trebuchet MS", 1081.0), ("Andale Mono", 1054.0)] {
+            let file = format!("/System/Library/Fonts/Supplemental/{name}.ttf");
+            let Ok(file) = std::fs::read(file) else {
+                continue;
+            };
+            let face = proved(Slot::Interface, file).expect(name);
+            let font = Font::sans(2048.0, Font::REGULAR);
+            let made = lines(&face, font).2;
+            // A hundredth of an em is an eighth of a point under words at 13.
+            assert!((made - x_height).abs() < 20.0, "{name}: {made}");
+        }
+    }
+
+    /// Twelve bytes can say that every number there is maps to a glyph, and a table can say it
+    /// many times.
+    #[test]
+    fn a_face_that_maps_more_than_there_are_characters_costs_no_more() {
+        let mapped = |records: u16, last: u32| {
+            changed(|tables| {
+                let at = 4 + u32::from(records) * 8;
+                let mut cmap = [0, records].map(u16::to_be_bytes).concat();
+                for _ in 0..records {
+                    cmap.extend([3u16, 10].map(u16::to_be_bytes).concat());
+                    cmap.extend(at.to_be_bytes());
+                }
+                // Format 12, its length, no language, and one group: up to `last` from glyph 1.
+                for word in [12 << 16, 28, 0, 1, 0, last, 1] {
+                    cmap.extend(word.to_be_bytes());
+                }
+                tables.insert(*b"cmap", cmap);
+            })
+        };
+        let glyphs = 0x200;
+        let face = proved(Slot::Interface, mapped(1, u32::MAX)).expect("it proves");
+        assert!(has(&face, 'a'));
+        assert!(!has(&face, '\u{10FFFF}'), "past its last glyph");
+        assert!(proved(Slot::Interface, mapped(2, glyphs)).is_some());
+        assert!(proved(Slot::Interface, mapped(u16::MAX, glyphs)).is_none());
     }
 
     #[test]
@@ -839,13 +941,13 @@ mod tests {
     #[test]
     fn lines_under_and_through_words_sit_where_core_text_draws_them() {
         let close = |font: Font, core_text: (f64, f64, f64)| {
-            let (position, thickness, x_height) = lines(font);
+            let (position, thickness, x_height) = lines(face(font), font);
             assert!(
                 (position - core_text.0).abs() < 1e-9
                     && (thickness - core_text.1).abs() < 1e-9
                     && (x_height - core_text.2).abs() < 1e-9,
                 "{font:?}: {:?} against {core_text:?}",
-                lines(font)
+                (position, thickness, x_height)
             );
         };
         close(

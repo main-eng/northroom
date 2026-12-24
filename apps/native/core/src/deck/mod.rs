@@ -127,6 +127,15 @@ impl Kind {
         }
     }
 
+    /// Whether the file only says what it holds, and is laid out into pages here (`flow`), by the
+    /// faces its words are set in.
+    pub fn is_paginated(self) -> bool {
+        matches!(
+            self,
+            Kind::WordDocument | Kind::LegacyWordDocument | Kind::OpenDocumentText | Kind::RichText
+        )
+    }
+
     /// The largest file of this kind drawn.
     pub fn max_bytes(self) -> u64 {
         match self {

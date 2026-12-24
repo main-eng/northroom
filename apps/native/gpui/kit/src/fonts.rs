@@ -14,16 +14,19 @@
 //! The tables come from the core's WOFF2 decoder (`northroom_core::text::woff2`), so every platform
 //! sees the same data; instancing is plain Rust over those tables.
 
+mod bounds;
 pub mod installed;
 mod outlines;
 
 use northroom_core::Relock;
-use northroom_core::skin::fonts::{self as named, Source};
+use northroom_core::skin::fonts::{self as named, MOST_BYTES, Source};
 use northroom_core::text::typeface::{self, Proved, Put, SLANT, Slot};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 /// A face's tables, by tag.
 type Tables = BTreeMap<u32, Vec<u8>>;
@@ -69,43 +72,44 @@ static HEADINGS: LazyLock<BTreeMap<&str, HeadingFace>> = LazyLock::new(|| {
 
 /// The family of each heading face a skin of the person's own has shown, by its file; none for one
 /// that could not be drawn.
-static PERSONAL: Mutex<BTreeMap<PathBuf, Option<&'static str>>> = Mutex::new(BTreeMap::new());
+static PERSONAL: Mutex<Vec<(named::File, Option<&'static str>)>> = Mutex::new(Vec::new());
 
 /// The session list sets these words at paint time. A skin switch can change
 /// their face immediately without invalidating the core's document layouts.
 pub fn heading_family(cx: &gpui::App) -> Option<&'static str> {
     let register = |fonts| cx.text_system().add_fonts(fonts).is_ok();
     match named::shown_heading()? {
-        named::Heading::Personal(path) => personal_heading(path, register),
+        named::Heading::Personal(file) => personal_heading(file, register),
         named::Heading::Bundled { source, bytes } => {
             let face = HEADINGS.get(source)?;
             let used = face
                 .registered
-                .get_or_init(|| register_heading(bytes, &face.family, register));
+                .get_or_init(|| register_heading(bytes.to_vec(), &face.family, register));
             used.then_some(face.family.as_str())
         }
     }
 }
 
-/// The family of the heading face at `path`, registered the first time it is drawn.
+/// The family of the heading face in `file`, registered the first time it is drawn.
 fn personal_heading(
-    path: PathBuf,
+    file: named::File,
     register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) -> Option<&'static str> {
     let mut personal = PERSONAL.relock();
-    if let Some(family) = personal.get(&path) {
+    if let Some((_, family)) = personal.iter().find(|(known, _)| *known == file) {
         return *family;
     }
     let family = format!("{HEADING} {}", personal.len());
-    let used = named::read(&path).is_some_and(|bytes| register_heading(&bytes, &family, register));
+    let read = named::read(&file.path);
+    let used = read.is_some_and(|bytes| register_heading(bytes, &family, register));
     let family: Option<&'static str> = used.then(|| &*family.leak());
-    personal.insert(path.clone(), family);
+    personal.push((file.clone(), family));
     if family.is_none() {
         eprintln!(
             "the skin's heading face {} could not be drawn",
-            path.display()
+            file.path.display()
         );
-        named::refused(Source::Skin(path));
+        named::refused(Source::Skin(file));
     }
     family
 }
@@ -122,6 +126,9 @@ struct Loaded {
     drawn: Vec<Vec<u8>>,
     /// The regular one's stem (`Outlines::stem`).
     stem: Option<f64>,
+    /// Where on the computer its files were, and the reading of the computer's fonts
+    /// (`installed::reading`) they were last found the same in. None for a skin's.
+    found: Option<(installed::Found, AtomicU64)>,
 }
 
 type Kept = Vec<(Slot, Source, Arc<Loaded>)>;
@@ -172,13 +179,16 @@ pub fn own_code_family() -> Option<&'static str> {
 /// out again. Each is built as the shipped faces are, in a family of its own, `register`ed with
 /// GPUI, and then handed to the core, which sets words in it only once it has set its proof
 /// (`typeface::prove`). A face that fails any of it is refused and the next wanted, or the app's
-/// own, takes its place. Whether any slot has another face than before.
+/// own, takes its place. One of the computer's own waits until its fonts are read
+/// (`installed::at_hand`): the thread that draws never reads them. Whether any slot has another
+/// face than before.
 pub fn settle(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) -> bool {
     let mut changed = false;
     for slot in [Slot::Interface, Slot::Code] {
-        while named::wanted(slot) != typeface::in_place(slot) {
+        while named::wanted(slot) != typeface::in_place(slot) || replaced(slot) {
             let loaded = match named::wanted(slot) {
                 None => None,
+                Some(Source::Installed(family)) if !installed::at_hand(&family) => break,
                 Some(source) => match loaded(slot, &source, &mut register) {
                     Some(faces) => Some((source, faces)),
                     None => {
@@ -204,29 +214,70 @@ pub fn settle(mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool) -> bool
     changed
 }
 
+/// Whether the family in `slot` was taken off the computer, or its files replaced, since it was
+/// put there. Looked up once for each reading of the computer's fonts.
+fn replaced(slot: Slot) -> bool {
+    let in_use = IN_USE.relock()[slot as usize].clone();
+    let Some((found, same_in)) = in_use.as_ref().and_then(|loaded| loaded.found.as_ref()) else {
+        return false;
+    };
+    let reading = installed::reading();
+    if same_in.load(Ordering::Relaxed) == reading {
+        return false;
+    }
+    let same = found.is_still();
+    if same {
+        same_in.store(reading, Ordering::Relaxed);
+    }
+    !same
+}
+
 /// The faces of `source` for `slot`: as they were when last in place, else read and built now.
 fn loaded(
     slot: Slot,
     source: &Source,
     register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) -> Option<Arc<Loaded>> {
-    let known = |kept: &Kept| {
-        let found = kept
-            .iter()
-            .find(|(of, from, _)| (*of, from) == (slot, source));
-        found.map(|(_, _, loaded)| loaded.clone())
+    // Every family made is another, since GPUI keeps the ones before.
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let known = |(of, from, loaded): &(Slot, Source, Arc<Loaded>)| {
+        let still = || {
+            loaded
+                .found
+                .as_ref()
+                .is_none_or(|(found, _)| found.is_still())
+        };
+        ((*of, from) == (slot, source) && still()).then(|| loaded.clone())
     };
-    let count = {
-        let kept = LOADED.relock();
-        if let Some(loaded) = known(&kept) {
-            return Some(loaded);
-        }
-        kept.len()
-    };
-    let family = &*format!("{FAMILY} {count}").leak();
+    if let Some(loaded) = LOADED.relock().iter().find_map(known) {
+        return Some(loaded);
+    }
+    let family = &*format!("{FAMILY} {}", MADE.fetch_add(1, Ordering::Relaxed)).leak();
     let made = Arc::new(load(slot, source, family, register)?);
-    LOADED.relock().push((slot, source.clone(), made.clone()));
+    if let Source::Installed(name) = source {
+        installed::keep(name);
+    }
+    let mut kept = LOADED.relock();
+    kept.retain(|(of, from, _)| *of != slot || !from.is_in_place_of(source));
+    kept.push((slot, source.clone(), made.clone()));
     Some(made)
+}
+
+/// The longest a face may take to be read, built and proved, while the window waits for it. The
+/// largest fonts take half a second.
+const LONGEST: Duration = Duration::from_secs(10);
+
+/// What `make` makes of a file that may be broken, or made to harm: none when it stops what reads
+/// it, or keeps it for longer than `most`. Nothing outside can end one that runs on, so it is
+/// left to itself.
+fn guarded<T: Send + 'static>(
+    most: Duration,
+    make: impl FnOnce() -> Option<T> + Send + 'static,
+) -> Option<T> {
+    let (tell, told) = mpsc::channel();
+    let thread = std::thread::Builder::new().name("face".into());
+    let _made = thread.spawn(move || tell.send(make())).ok()?;
+    told.recv_timeout(most).ok().flatten()
 }
 
 fn load(
@@ -235,39 +286,36 @@ fn load(
     family: &'static str,
     mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) -> Option<Loaded> {
-    // A broken file may stop what reads it.
-    let built = std::panic::catch_unwind(|| {
+    let source = source.clone();
+    let (proved, found, built) = guarded(LONGEST, move || {
         let files = match source {
-            Source::Skin(path) => Files::of(path, weights(slot)),
-            Source::Installed(name) => installed::faces(name, weights(slot)),
+            Source::Skin(file) => Files::of(&file.path, weights(slot)),
+            Source::Installed(name) => installed::faces(&name, weights(slot)),
         }?;
-        let faces = files.faces(family)?;
-        Some((files, faces))
-    });
-    let (files, faces) = built.ok().flatten()?;
-    let proved = files
-        .files
-        .into_iter()
-        .map(|(file, _)| typeface::prove(slot, file))
-        .collect::<Option<Vec<Proved>>>()?;
-    let drawn = faces
+        let built = files.faces(family)?;
+        let proofs = files.files.into_iter();
+        let proved = proofs
+            .map(|(file, _)| typeface::prove(slot, file))
+            .collect::<Option<Vec<Proved>>>()?;
+        let at = files.at.iter();
+        let faces = at.map(|&(weight, file)| (f64::from(weight), proved[file]));
+        Some((faces.collect(), files.found, built))
+    })?;
+    let drawn = built
         .iter()
         .filter(|face| DIAGRAM_WEIGHTS.contains(&face.weight))
         .map(|face| face.upright.clone())
         .collect();
-    let stem = faces.first()?.stem;
-    let faces = faces
+    let stem = built.first()?.stem;
+    let faces = built
         .into_iter()
         .flat_map(|face| [face.upright, face.italic]);
-    register(faces.map(Cow::Owned).collect()).then(|| Loaded {
+    register(faces.map(Cow::Owned).collect()).then_some(Loaded {
         family,
-        faces: files
-            .at
-            .iter()
-            .map(|&(weight, file)| (f64::from(weight), proved[file]))
-            .collect(),
+        faces: proved,
         drawn,
         stem,
+        found,
     })
 }
 
@@ -285,6 +333,8 @@ fn weights(slot: Slot) -> &'static [f32] {
 struct Files {
     files: Vec<(Vec<u8>, Tables)>,
     at: Vec<(f32, usize)>,
+    /// `Loaded::found`.
+    found: Option<(installed::Found, AtomicU64)>,
 }
 
 /// The faces GPUI is given for a weight.
@@ -303,6 +353,7 @@ impl Files {
         Some(Self {
             files: vec![(write(&tables), tables)],
             at: weights.iter().map(|&weight| (weight, 0)).collect(),
+            found: None,
         })
     }
 
@@ -337,24 +388,23 @@ impl Files {
 
 /// A heading uses a single upright weight, set by GPUI alone.
 fn register_heading(
-    bytes: &[u8],
+    bytes: Vec<u8>,
     family: &str,
     mut register: impl FnMut(Vec<Cow<'static, [u8]>>) -> bool,
 ) -> bool {
-    let built = std::panic::catch_unwind(|| {
-        let tables = any_tables(bytes, 0)?;
+    let family = family.to_owned();
+    let built = guarded(LONGEST, move || {
+        let tables = any_tables(&bytes, 0)?;
         let outlines = outlines::Outlines::read(&write(&tables), &tables, 400.0)?;
-        Some(outlines.face(family, "W400", 0.0))
+        Some(outlines.face(&family, "W400", 0.0))
     });
-    match built {
-        Ok(Some(face)) => register(vec![Cow::Owned(face)]),
-        _ => false,
-    }
+    built.is_some_and(|face| register(vec![Cow::Owned(face)]))
 }
 
 /// The tables of face `index` of the font `file`: WOFF2's through the core's decoder, else from
 /// OpenType's table directory, that of the face's own in a collection. `None` for a directory
-/// that points outside the file.
+/// that points outside the file, or to more bytes than a face may have: each table is copied, and
+/// a small file can name the same bytes thousands of times.
 fn any_tables(file: &[u8], index: u32) -> Option<Tables> {
     if file.starts_with(b"wOF2") {
         return Some(font_tables(file));
@@ -371,11 +421,13 @@ fn any_tables(file: &[u8], index: u32) -> Option<Tables> {
     let count = usize::from(u16::from_be_bytes(
         file.get(start + 4..start + 6)?.try_into().ok()?,
     ));
+    let mut left = MOST_BYTES as usize;
     (0..count)
         .map(|index| {
             let record = start + 12 + index * 16;
             let (name, at, length) = (word(record)?, word(record + 8)?, word(record + 12)?);
             let (at, length) = (at as usize, length as usize);
+            left = left.checked_sub(length)?;
             Some((name, file.get(at..at.checked_add(length)?)?.to_vec()))
         })
         .collect()
@@ -1522,8 +1574,22 @@ mod tests {
         tables.remove(&tag(b"glyf"));
         assert!(built(&write(&tables), &[400.0]).is_none(), "no outlines");
         // Session headings need only one upright face.
-        assert!(register_heading(&inter, "Heading", |faces| faces.len() == 1));
-        assert!(!register_heading(&[], "Heading", |_| true));
+        assert!(register_heading(inter, "Heading", |faces| faces.len() == 1));
+        assert!(!register_heading(Vec::new(), "Heading", |_| true));
+    }
+
+    /// What reads a file made to harm may never be through.
+    #[test]
+    fn a_face_that_takes_too_long_or_stops_what_reads_it_is_none() {
+        let guarded = |make: fn() -> Option<u8>| super::guarded(LONGEST, make);
+        assert_eq!(guarded(|| Some(1)), Some(1));
+        assert_eq!(guarded(|| None), None);
+        assert_eq!(guarded(|| panic!("a broken file")), None);
+        let runs_on = super::guarded(Duration::from_millis(50), || {
+            std::thread::sleep(LONGEST);
+            Some(1)
+        });
+        assert_eq!(runs_on, None);
     }
 
     /// Every Mac has these: a collection whose faces are each a weight, and one in PostScript's
@@ -1531,6 +1597,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_computer_s_fonts_are_built_from_collections_and_from_postscript_outlines() {
+        installed::read();
         let menlo = installed::faces("Menlo", weights(Slot::Code)).expect("Menlo");
         assert_eq!(
             menlo.at,
@@ -1629,6 +1696,187 @@ mod tests {
         assert_eq!(advance(&upright, glyph), advance(&leaned, glyph));
         assert_eq!(u16_at(&leaned[&tag(b"OS/2")], 62) & 0x0041, 0x0001);
         assert_eq!(u16_at(&leaned[&tag(b"head")], 44) & 0x0002, 0x0002);
+    }
+
+    /// Inter's OpenType tables with no axes, for a file made to try the limits.
+    fn plain() -> Tables {
+        let mut tables = font_tables(INTER);
+        for varied in [b"fvar", b"gvar", b"avar", b"HVAR", b"MVAR", b"STAT"] {
+            tables.remove(&tag(varied));
+        }
+        tables
+    }
+
+    /// `tables` with glyph `glyph` for each of `glyphs` in place of its own.
+    fn with_glyphs(mut tables: Tables, glyphs: &[(usize, Vec<u8>)]) -> Tables {
+        let count = usize::from(u16_at(&tables[&tag(b"maxp")], 4));
+        let long = i16_at(&tables[&tag(b"head")], 50) == 1;
+        let (mut glyf, mut loca) = (Vec::new(), Vec::new());
+        for glyph in 0..count {
+            loca.extend((glyf.len() as u32).to_be_bytes());
+            let own = glyphs.iter().find(|(of, _)| *of == glyph);
+            match own {
+                Some((_, bytes)) => glyf.extend(bytes),
+                None => {
+                    let at = |index: usize| {
+                        let loca = &tables[&tag(b"loca")];
+                        if long {
+                            u32_at(loca, index * 4) as usize
+                        } else {
+                            usize::from(u16_at(loca, index * 2)) * 2
+                        }
+                    };
+                    glyf.extend(&tables[&tag(b"glyf")][at(glyph)..at(glyph + 1)]);
+                }
+            }
+            pad_to_words(&mut glyf);
+        }
+        loca.extend((glyf.len() as u32).to_be_bytes());
+        tables.insert(tag(b"glyf"), glyf);
+        tables.insert(tag(b"loca"), loca);
+        let head = tables.get_mut(&tag(b"head")).expect("head");
+        head[50..52].copy_from_slice(&1i16.to_be_bytes());
+        tables
+    }
+
+    /// A glyph made of `times` of glyph `of`.
+    fn composite(of: usize, times: usize) -> Vec<u8> {
+        let mut bytes = (-1i16).to_be_bytes().to_vec();
+        bytes.extend([0; 8]);
+        for left in (0..times).rev() {
+            // Offsets of a byte each, and whether another comes.
+            let flags: u16 = 0x0002 | if left > 0 { 0x0020 } else { 0 };
+            bytes.extend(flags.to_be_bytes());
+            bytes.extend((of as u16).to_be_bytes());
+            bytes.extend([0, 0]);
+        }
+        bytes
+    }
+
+    /// What `make` gives within ten seconds.
+    fn soon<T: Send + 'static>(make: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tell.send(make()));
+        let made = told.recv_timeout(std::time::Duration::from_secs(10));
+        made.expect("it is done in ten seconds")
+    }
+
+    /// A few kilobytes of glyphs made of glyphs made of glyphs.
+    #[test]
+    fn a_small_file_that_asks_for_endless_drawing_is_refused() {
+        let count = usize::from(u16_at(&plain()[&tag(b"maxp")], 4));
+        let nested = move |times: usize| {
+            let glyphs: Vec<(usize, Vec<u8>)> = (count - 31..count)
+                .map(|glyph| (glyph, composite(glyph - 1, times)))
+                .collect();
+            write(&with_glyphs(plain(), &glyphs))
+        };
+        assert!(soon(move || built(&nested(1), &[400.0]).is_some()));
+        assert!(soon(move || built(&nested(8), &[400.0]).is_none()));
+    }
+
+    /// A CFF table of `count` glyphs, all drawn by `letter`, and the subroutines `subrs`.
+    fn postscript(count: usize, letter: &[u8], subrs: &[Vec<u8>]) -> Vec<u8> {
+        fn index(items: &[Vec<u8>]) -> Vec<u8> {
+            let mut bytes = (items.len() as u16).to_be_bytes().to_vec();
+            if items.is_empty() {
+                return bytes;
+            }
+            bytes.push(4);
+            let mut at = 1u32;
+            bytes.extend(at.to_be_bytes());
+            for item in items {
+                at += item.len() as u32;
+                bytes.extend(at.to_be_bytes());
+            }
+            bytes.extend(items.concat());
+            bytes
+        }
+        // The top dictionary says where the letters are, a number always five bytes long.
+        let top = |at: usize| {
+            let mut bytes = vec![29];
+            bytes.extend((at as u32).to_be_bytes());
+            bytes.push(17);
+            bytes
+        };
+        let mut table = vec![1, 0, 4, 4];
+        table.extend(index(&[b"Bomb".to_vec()]));
+        let rest = [index(&[]), index(subrs)].concat();
+        let at = table.len() + index(&[top(0)]).len() + rest.len();
+        table.extend(index(&[top(at)]));
+        table.extend(rest);
+        table.extend(index(&vec![letter.to_vec(); count]));
+        table
+    }
+
+    /// The same in PostScript's outlines: subroutines that each call the next many times.
+    #[test]
+    fn subroutines_that_call_each_other_endlessly_are_refused() {
+        let called = |times: usize| {
+            let mut tables = plain();
+            let count = usize::from(u16_at(&tables[&tag(b"maxp")], 4));
+            for truetype in [b"glyf", b"loca"] {
+                tables.remove(&tag(truetype));
+            }
+            // A number is its value and 139; a subroutine's is counted from -107.
+            let call = |subr: u8| [32 + subr, 29];
+            let mut subrs: Vec<Vec<u8>> = (1..9)
+                .map(|next| {
+                    let mut calls = call(next).repeat(times);
+                    calls.push(11);
+                    calls
+                })
+                .collect();
+            subrs.push(vec![11]);
+            // A triangle, then the calls.
+            let mut letter = vec![139, 139, 21, 239, 139, 5, 139, 239, 5];
+            letter.extend(call(0));
+            letter.push(14);
+            tables.insert(tag(b"CFF "), postscript(count, &letter, &subrs));
+            write(&tables)
+        };
+        assert!(soon(move || built(&called(1), &[400.0]).is_some()));
+        assert!(soon(move || built(&called(200), &[400.0]).is_none()));
+    }
+
+    /// Every other glyph the same large one, as places that go back and forth over it say.
+    #[test]
+    fn a_letter_named_over_and_over_does_not_fill_the_memory() {
+        let mut tables = plain();
+        // One contour of 60,000 points in about 500 bytes, each where the one before it is.
+        let mut large = 1i16.to_be_bytes().to_vec();
+        large.extend([0; 8]);
+        large.extend(59_999u16.to_be_bytes());
+        large.extend([0, 0]);
+        // On the curve, moved in neither direction, and 255 more of it.
+        large.extend([0x39, 255].repeat(235));
+        large.resize(large.len().next_multiple_of(4), 0);
+        let glyphs = 800u16;
+        let end = large.len() as u32;
+        let loca =
+            (0..=glyphs).flat_map(|glyph| (if glyph % 2 == 0 { 0 } else { end }).to_be_bytes());
+        tables.insert(tag(b"loca"), loca.collect());
+        tables.insert(tag(b"glyf"), large);
+        tables.get_mut(&tag(b"maxp")).expect("maxp")[4..6].copy_from_slice(&glyphs.to_be_bytes());
+        tables.get_mut(&tag(b"head")).expect("head")[50..52].copy_from_slice(&[0, 1]);
+        let file = write(&tables);
+        assert!(file.len() < 200_000, "{}", file.len());
+        assert!(soon(move || built(&file, &[400.0]).is_none()));
+    }
+
+    #[test]
+    fn tables_that_name_the_same_bytes_over_and_over_are_refused() {
+        let (count, length) = (1_000u16, 1_100_000u32);
+        let mut file = vec![0, 1, 0, 0];
+        file.extend(count.to_be_bytes());
+        file.extend([0; 6]);
+        for name in 0..u32::from(count) {
+            for word in [name, 0, 0, length] {
+                file.extend(word.to_be_bytes());
+            }
+        }
+        file.resize(length as usize, 0);
+        assert!(any_tables(&file, 0).is_none());
     }
 
     /// The tables of an OpenType file produced by `write`.

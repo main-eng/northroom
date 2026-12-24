@@ -18,6 +18,7 @@ use crate::sheets::layout::{Held, Table};
 use crate::sheets::spreadsheet::{Alignment, Cell, Sheet, Workbook};
 pub use crate::sheets::sqlite::{copy, Access, Failure};
 use crate::sheets::sqlite::{Connection, Statement, Value};
+use crate::text::typeface;
 use crate::Relock;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -502,6 +503,8 @@ type Window = (usize, usize, Vec<Vec<Option<Cell>>>);
 struct Reading {
     path: PathBuf,
     version: Version,
+    /// The faces its columns were fitted to (`typeface::epoch`).
+    faces: u64,
     table: Table,
     shapes: Vec<Shape>,
     /// Per sheet, row index to known row id.
@@ -512,6 +515,7 @@ struct Reading {
 impl Reading {
     fn of(path: &Path) -> Self {
         let version = Version::of(path);
+        let faces = typeface::epoch();
         let read = Connection::open(path, Access::Reads, VIEW_PATIENCE)
             .and_then(|connection| read(&connection, &mut crate::text::typeset::width));
         let (table, shapes) = match read {
@@ -524,6 +528,7 @@ impl Reading {
         Self {
             path: path.to_owned(),
             version,
+            faces,
             table,
             anchors: vec![BTreeMap::new(); shapes.len()],
             shapes,
@@ -578,12 +583,13 @@ impl Reading {
 
 static READING: Mutex<Option<Reading>> = Mutex::new(None);
 
-/// Runs `action` on the cached reading, rereading if the path or file version changed.
+/// Runs `action` on the cached reading, rereading if the path, the file's version or the faces its
+/// columns are fitted to changed.
 fn with_reading<T>(path: &Path, action: impl FnOnce(&mut Reading) -> T) -> T {
     let mut reading = READING.relock();
-    let current = reading
-        .as_ref()
-        .is_some_and(|held| held.path == path && held.version == Version::of(path));
+    let current = reading.as_ref().is_some_and(|held| {
+        held.path == path && held.faces == typeface::epoch() && held.version == Version::of(path)
+    });
     if !current {
         *reading = Some(Reading::of(path));
     }
@@ -942,6 +948,19 @@ mod tests {
         assert!(!is_database(&nothing));
         assert!(!is_database(folder.path()));
         assert!(!is_database(&folder.path().join("missing.sqlite")));
+    }
+
+    #[test]
+    fn columns_are_fitted_again_to_other_faces() {
+        let _alone = typeface::ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        let file = made(folder.path(), "data.db", &["CREATE TABLE t (v)"]);
+        let fitted_to = || with_reading(&file, |reading| reading.faces);
+        let before = fitted_to();
+        assert_eq!(before, typeface::epoch());
+        typeface::put(typeface::Slot::Interface, None);
+        assert_eq!(fitted_to(), typeface::epoch());
+        assert_ne!(fitted_to(), before);
     }
 
     #[test]

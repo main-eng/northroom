@@ -3,6 +3,7 @@
 //! curves or PostScript's (CFF), written as TrueType's with the shipped faces' own tables
 //! (`super::assembled`). Glyphs keep their numbers, which the core sets words by.
 
+use super::bounds::Bounded;
 use super::{Glyph, Tables, assembled, point_bounds, tag, write_outline};
 use skrifa::instance::Size;
 use skrifa::outline::{DrawSettings, OutlinePen};
@@ -162,30 +163,30 @@ pub struct Outlines {
 
 impl Outlines {
     /// Those of the OpenType `file`, whose tables are `tables`, at `weight` or as near as it has.
-    /// `None` for a file that is no face, or one whose letters are pictures.
+    /// `None` for a file that is no face, one whose letters are pictures, or one that asks for more
+    /// drawing than a font needs (`bounds`).
     pub fn read(file: &[u8], tables: &Tables, weight: f32) -> Option<Self> {
         let face = FontRef::new(file).ok()?;
         // A face that varies on other axes is taken at its own place on them.
         let at = face.axes().location([("wght", weight)]);
-        let (drawn, metrics) = (
-            face.outline_glyphs(),
-            face.glyph_metrics(Size::unscaled(), &at),
-        );
-        let glyphs: Vec<(Outline, u16)> = (0..metrics.glyph_count())
+        let metrics = face.glyph_metrics(Size::unscaled(), &at);
+        let mut drawn = Bounded::of(&face, at.coords())?;
+        let glyphs = (0..metrics.glyph_count())
             .map(|glyph| {
                 let glyph = GlyphId::new(glyph);
                 let mut outline = Outline::default();
-                if let Some(glyph) = drawn.get(glyph) {
+                if let Some(glyph) = drawn.glyph(glyph).ok()? {
                     let plain = DrawSettings::unhinted(Size::unscaled(), &at);
                     if glyph.draw(plain, &mut outline).is_err() {
                         outline = Outline::default();
                     }
                 }
                 outline.close();
+                drawn.drew(outline.points.len()).ok()?;
                 let advance = metrics.advance_width(glyph).unwrap_or(0.0);
-                (outline, advance.round() as u16)
+                Some((outline, advance.round() as u16))
             })
-            .collect();
+            .collect::<Option<Vec<(Outline, u16)>>>()?;
         let letters = face.charmap();
         let letter = |of: char| glyphs.get(letters.map(of)?.to_u32() as usize);
         if letter('a')?.0.ends.is_empty() {

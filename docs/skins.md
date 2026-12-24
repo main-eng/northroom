@@ -351,8 +351,8 @@ zip of that folder.
 So a skin from anyone stays safe and quick, a file is left out, and Northroom's own used in its
 place, when it is not a plain file (a link to a device or a pipe), when it is larger than its
 limit (a glyph or mark 256 KB, a scene 4 MB, `skin.json` 1 MB, a face 32 MB), or when an SVG
-draws a picture from somewhere (`<image>`, `<feImage>`) or declares an entity. A skin holds no
-code: no CSS, no scripts.
+draws a picture from somewhere (`<image>`, `<feImage>`) or declares an entity. So is a face that
+takes far more drawing than a font needs. A skin holds no code: no CSS, no scripts.
 
 ## Making one with an agent
 

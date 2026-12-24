@@ -14,17 +14,50 @@ use crate::text::typeface::Slot;
 use crate::Relock;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::SystemTime;
 
 /// A face larger than this is left out: a whole family is a few megabytes.
 pub const MOST_BYTES: u64 = 32 * 1024 * 1024;
+
+/// A face's file as it was when it was looked at. One put in its place is another, so it is read
+/// even when the one before it was in use, or could not be.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct File {
+    pub path: PathBuf,
+    bytes: u64,
+    changed: Option<SystemTime>,
+}
+
+impl File {
+    /// The file at `path` now; one that is not there is one of no bytes.
+    pub fn at(path: PathBuf) -> Self {
+        let stat = std::fs::metadata(&path).ok();
+        Self {
+            path,
+            bytes: stat.as_ref().map_or(0, std::fs::Metadata::len),
+            changed: stat.and_then(|stat| stat.modified().ok()),
+        }
+    }
+}
 
 /// Where a face comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
     /// A file in a skin's folder.
-    Skin(PathBuf),
+    Skin(File),
     /// A family of the person's computer, by its name.
     Installed(String),
+}
+
+impl Source {
+    /// Whether it is, or was, where `other` is: the same file, whatever is in it, or the same
+    /// family.
+    pub fn is_in_place_of(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Skin(one), Self::Skin(another)) => one.path == another.path,
+            _ => self == other,
+        }
+    }
 }
 
 /// A family of the person's computer that the app's words can be set in.
@@ -45,7 +78,7 @@ static INSTALLED: Mutex<Option<Vec<Installed>>> = Mutex::new(None);
 /// The platform can draw a face of the person's skin or one of the app's own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Heading {
-    Personal(PathBuf),
+    Personal(File),
     Bundled {
         source: &'static str,
         bytes: &'static [u8],
@@ -57,16 +90,17 @@ static SHOWN: Mutex<Option<Heading>> = Mutex::new(None);
 fn heading(skin: &Skin) -> Option<Heading> {
     super::shipped::heading(skin).or_else(|| {
         skin.face(FaceRole::Heading)
-            .filter(|path| !is_refused(&Source::Skin(path.clone())))
+            .map(File::at)
+            .filter(|file| !is_refused(&Source::Skin(file.clone())))
             .map(Heading::Personal)
     })
 }
 
 /// Says which faces are wanted from now on: the person's `own` families for the interface and for
-/// code, empty for none, over those `skin` names.
+/// code, empty for none, over those `skin` names, as their files are now.
 pub fn show(skin: Option<&Skin>, own: [&str; 2]) {
     let named = [FaceRole::Interface, FaceRole::Code]
-        .map(|role| skin.and_then(|skin| skin.face(role)).map(Source::Skin));
+        .map(|role| Some(Source::Skin(File::at(skin?.face(role)?))));
     let mut wanted = WANTED.relock();
     for ((slot, own), named) in wanted.iter_mut().zip(own).zip(named) {
         let own = (!own.is_empty()).then(|| Source::Installed(own.to_owned()));
@@ -95,7 +129,7 @@ pub fn read(path: &Path) -> Option<Vec<u8>> {
 /// Notes that the face from `source` could not be drawn or set, so another takes its place.
 pub fn refused(source: Source) {
     let heading = matches!((&source, &*SHOWN.relock()),
-        (Source::Skin(path), Some(Heading::Personal(shown))) if path == shown);
+        (Source::Skin(file), Some(Heading::Personal(shown))) if file == shown);
     if heading {
         *SHOWN.relock() = None;
     }
@@ -114,10 +148,11 @@ pub fn any_refused(skin: Option<&Skin>) -> bool {
     [FaceRole::Interface, FaceRole::Code, FaceRole::Heading]
         .into_iter()
         .filter_map(|role| skin?.face(role))
-        .any(|path| is_refused(&Source::Skin(path)))
+        .any(|path| is_refused(&Source::Skin(File::at(path))))
 }
 
-/// Takes the families the computer has now. One that could not be used may have come back.
+/// Takes the families the computer has now, off the thread that draws, and has the app look again
+/// at the ones it wants: one that could not be used may have come back.
 pub fn take_installed(mut families: Vec<Installed>) {
     families.sort_by_cached_key(|family| (family.name.to_lowercase(), family.name.clone()));
     families.dedup_by(|again, family| again.name == family.name);
@@ -125,6 +160,7 @@ pub fn take_installed(mut families: Vec<Installed>) {
         .relock()
         .retain(|source| !matches!(source, Source::Installed(_)));
     *INSTALLED.relock() = Some(families);
+    crate::notify_changed();
 }
 
 /// The names of the families words can be set in in `slot`: only code is set in one whose
@@ -186,7 +222,7 @@ mod tests {
         let _alone = ALONE.relock();
         let folder = Path::new("/skins/Wanted.nrskin");
         let named = skin(folder, "fonts/Zen.ttf");
-        let of_skin = Source::Skin(folder.join("fonts/Zen.ttf"));
+        let of_skin = Source::Skin(File::at(folder.join("fonts/Zen.ttf")));
         let own = Source::Installed("A family no test has".to_owned());
         show(Some(&named), ["A family no test has", ""]);
         assert_eq!(wanted(Slot::Interface), Some(own.clone()));
@@ -202,6 +238,30 @@ mod tests {
         assert_eq!(wanted(Slot::Interface), Some(own));
         show(None, ["", ""]);
         assert_eq!(wanted(Slot::Interface), None);
+    }
+
+    /// The maker of a skin puts another font in the place of one, and puts the skin on again.
+    #[test]
+    fn a_font_file_that_was_replaced_is_another_and_no_longer_refused() {
+        let _alone = ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        std::fs::create_dir(folder.path().join("fonts")).expect("fonts");
+        let file = folder.path().join("fonts/Body.ttf");
+        std::fs::write(&file, "broken").expect("the first");
+        let mut named = skin(folder.path(), "fonts/Body.ttf");
+        named.described.fonts.heading = "fonts/Body.ttf".to_owned();
+        show(Some(&named), ["", ""]);
+        let first = wanted(Slot::Interface).expect("the skin's");
+        show(Some(&named), ["", ""]);
+        assert_eq!(wanted(Slot::Interface).as_ref(), Some(&first), "the same");
+        refused(first.clone());
+        assert_eq!(wanted(Slot::Interface), None);
+        assert!(any_refused(Some(&named)) && shown_heading().is_none());
+        std::fs::write(&file, "another font").expect("the second");
+        show(Some(&named), ["", ""]);
+        assert!(wanted(Slot::Interface).is_some_and(|second| second != first));
+        assert!(!any_refused(Some(&named)) && shown_heading().is_some());
+        show(None, ["", ""]);
     }
 
     #[test]
@@ -239,7 +299,7 @@ mod tests {
             );
             own.described.fonts.heading = "fonts/Mine.ttf".to_owned();
             let mine = folder.path().join("fonts/Mine.ttf");
-            assert_eq!(heading(&own), Some(Heading::Personal(mine)));
+            assert_eq!(heading(&own), Some(Heading::Personal(File::at(mine))));
         }
         assert!(heading(&Skin::default()).is_none());
     }
@@ -250,7 +310,7 @@ mod tests {
         let mut named = skin(folder, "");
         named.described.fonts.heading = "fonts/Broken.ttf".to_owned();
         assert!(heading(&named).is_some());
-        refused(Source::Skin(folder.join("fonts/Broken.ttf")));
+        refused(Source::Skin(File::at(folder.join("fonts/Broken.ttf"))));
         assert!(heading(&named).is_none());
         assert!(any_refused(Some(&named)));
     }

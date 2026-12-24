@@ -6,6 +6,7 @@ use super::text::Glyph;
 use super::{Deck, Kind, ReadError, Source};
 use crate::ffi::with_columns;
 use crate::geometry::Rect;
+use crate::text::typeface;
 use crate::workspace::EntryKind;
 use crate::Relock;
 use std::path::{Path, PathBuf};
@@ -45,20 +46,24 @@ fn version_of(path: &Path) -> Version {
 struct Read {
     path: PathBuf,
     version: Version,
+    /// The faces a document was laid out into pages in (`typeface::epoch`).
+    faces: u64,
     deck: Option<Arc<Deck>>,
     /// The file is encrypted and no password given opens it.
     locked: bool,
 }
 
 /// The presentation last read, so a view asking on every change of the window reads the file
-/// once per version.
+/// once per version, and a document again when its words are set in other faces.
 static READ: Mutex<Option<Read>> = Mutex::new(None);
 
 pub(crate) fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
     let version = version_of(path);
+    let faces = typeface::epoch();
     let mut read = READ.relock();
     if let Some(known) = read.as_ref() {
-        if known.path == path && known.version == version {
+        let faces_hold = known.faces == faces || !kind.is_paginated();
+        if known.path == path && known.version == version && faces_hold {
             return known.deck.clone();
         }
     }
@@ -74,6 +79,7 @@ pub(crate) fn read(path: &Path, kind: Kind) -> Option<Arc<Deck>> {
     *read = Some(Read {
         path: path.to_path_buf(),
         version,
+        faces,
         deck: deck.clone(),
         locked,
     });
@@ -136,12 +142,32 @@ fn cached<T>(
 static TEXT: Mutex<Option<PageCache<Glyph>>> = Mutex::new(None);
 static LINKS: Mutex<Option<PageCache<crate::pdf::Link>>> = Mutex::new(None);
 
-/// The letters of each slide of the deck last asked, laid out at its own size. The deck
-/// itself is `READ`'s to keep.
-type Letters = (
-    std::sync::Weak<Deck>,
-    std::collections::HashMap<usize, Arc<Vec<Glyph>>>,
-);
+/// The letters of each slide of the deck last asked, laid out at its own size in the faces of
+/// `typeface::epoch`. The deck itself is `READ`'s to keep.
+struct Letters {
+    of: std::sync::Weak<Deck>,
+    faces: u64,
+    slides: std::collections::HashMap<usize, Arc<Vec<Glyph>>>,
+}
+
+impl Letters {
+    /// Those kept in `known`, begun anew when they are another deck's or in other faces.
+    fn of<'a>(known: &'a mut Option<Letters>, deck: &Arc<Deck>) -> &'a mut Letters {
+        let faces = typeface::epoch();
+        let holds = known.as_ref().is_some_and(|known| {
+            std::ptr::eq(known.of.as_ptr(), Arc::as_ptr(deck)) && known.faces == faces
+        });
+        if !holds {
+            *known = None;
+        }
+        known.get_or_insert_with(|| Letters {
+            of: Arc::downgrade(deck),
+            faces,
+            slides: std::collections::HashMap::new(),
+        })
+    }
+}
+
 static LETTERS: Mutex<Option<Letters>> = Mutex::new(None);
 
 /// The text of slide `slide` of the open deck, in the slide's own points: a PDF's as the file
@@ -157,15 +183,9 @@ fn page_glyphs(slide: usize) -> Arc<Vec<Glyph>> {
         });
     }
     let mut known = LETTERS.relock();
-    if known
-        .as_ref()
-        .is_none_or(|(of, _)| !std::ptr::eq(of.as_ptr(), Arc::as_ptr(&deck)))
-    {
-        *known = Some((Arc::downgrade(&deck), std::collections::HashMap::new()));
-    }
-    let slides = &mut known.as_mut().expect("just set").1;
     let own = Rect::new(0.0, 0.0, deck.width, deck.height);
-    slides
+    Letters::of(&mut known, &deck)
+        .slides
         .entry(slide)
         .or_insert_with(|| {
             let width = &mut crate::text::typeset::width;
@@ -970,6 +990,36 @@ mod tests {
             count,
         };
         assert!(gone.read().is_none());
+    }
+
+    /// A document's pages and a deck's letters are where the faces they were laid out in put
+    /// them.
+    #[test]
+    fn a_document_is_laid_out_again_in_other_faces() {
+        let _alone = typeface::ALONE.relock();
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("letter.rtf");
+        std::fs::write(&path, br"{\rtf1\ansi one two three\par}").expect("the file");
+        let kept = |kind| read(&path, kind).expect("read");
+        let first = kept(Kind::RichText);
+        assert!(Arc::ptr_eq(&first, &kept(Kind::RichText)));
+        let mut letters = None;
+        Letters::of(&mut letters, &first)
+            .slides
+            .insert(0, Arc::default());
+        assert_eq!(Letters::of(&mut letters, &first).slides.len(), 1);
+        typeface::put(typeface::Slot::Interface, None);
+        assert_eq!(Letters::of(&mut letters, &first).slides.len(), 0);
+        assert!(!Arc::ptr_eq(&first, &kept(Kind::RichText)));
+        // Slides are where the file says, whatever the faces.
+        let slides =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/deck/Pitch deck.pptx");
+        let first = read(&slides, Kind::Presentation).expect("read");
+        typeface::put(typeface::Slot::Interface, None);
+        assert!(Arc::ptr_eq(
+            &first,
+            &read(&slides, Kind::Presentation).expect("read")
+        ));
     }
 
     #[test]

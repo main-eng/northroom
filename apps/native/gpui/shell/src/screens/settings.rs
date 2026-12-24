@@ -111,8 +111,6 @@ pub struct Settings {
     page: Page,
     /// The faces its words were measured in (`typeface::epoch`).
     faces: u64,
-    /// Whether the computer's fonts have been read since Settings opened.
-    fonts_read: bool,
     built: Vec<Built>,
     frame: Bounds<Pixels>,
     /// Where the core laid the page out.
@@ -141,7 +139,6 @@ impl Settings {
         let mut settings = Self {
             page: Page::default(),
             faces: 0,
-            fonts_read: false,
             built: Vec::new(),
             frame: Bounds::default(),
             laid: None,
@@ -158,24 +155,6 @@ impl Settings {
         };
         settings.reload(window, cx);
         settings
-    }
-
-    /// Reads the fonts the computer has now, off the thread that draws, the first time the page
-    /// lists them.
-    fn read_fonts(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.fonts_read || self.page.control(FONT_ACTION).is_none() {
-            return;
-        }
-        self.fonts_read = true;
-        let families = cx.background_spawn(async { kit::fonts::installed::families() });
-        cx.spawn_in(window, async move |settings, cx| {
-            northroom_core::skin::fonts::take_installed(families.await);
-            let _ = settings.update_in(cx, |settings, window, cx| {
-                settings.reload(window, cx);
-                cx.emit(Ask::Changed);
-            });
-        })
-        .detach();
     }
 
     /// Sends input on control `action` to the core and carries out any platform work it returns.
@@ -730,7 +709,10 @@ impl Screen for Settings {
         if first {
             self.focus_themes(window, cx);
         }
-        self.read_fonts(window, cx);
+        // The page lists the computer's fonts, and is made again as they are read and change.
+        if self.page.control(FONT_ACTION).is_some() {
+            kit::fonts::installed::follow();
+        }
     }
 
     fn place(&mut self, frame: Bounds<Pixels>, _: &NrWindowLayout, cx: &mut Context<Self>) {
