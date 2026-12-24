@@ -1,9 +1,12 @@
 import PhoneLink
 import SwiftUI
 
-/// The whole app: the scan screen until a computer is paired, then the inbox and its files.
+/// The whole app: the scan screen until a computer is paired, then its Home, the inbox and its
+/// files.
 public struct Root: View {
-    @State private var tab = 0
+    private enum Tab { case home, inbox, files }
+
+    @State private var tab = Tab.home
     @State private var phone = Phone()
     @State private var lock = Lock()
     @Environment(\.scenePhase) private var phase
@@ -18,16 +21,17 @@ public struct Root: View {
                 LockedScreen(lock: lock)
             } else {
                 TabView(selection: $tab) {
+                    HomeScreen().tabItem { Label("Home", systemImage: "house") }.tag(Tab.home)
                     InboxScreen().tabItem { Label("Inbox", systemImage: "tray") }
-                        .badge(phone.waiting).tag(0)
-                    FilesScreen().tabItem { Label("Files", systemImage: "folder") }.tag(1)
+                        .badge(phone.waiting).tag(Tab.inbox)
+                    FilesScreen().tabItem { Label("Files", systemImage: "folder") }.tag(Tab.files)
                 }
             }
         }
         .modifier(Skinned(looks: phone.looks))
         .environment(phone)
         .onChange(of: Notices.shared.tapped, initial: true) { _, session in
-            if session != nil { tab = 0 }
+            if session != nil { tab = .inbox }
         }
         // The system camera opens a scanned pairing link here too.
         .onOpenURL { url in Task { await phone.pair(link: url.absoluteString) } }

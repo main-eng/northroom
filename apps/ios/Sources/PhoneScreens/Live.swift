@@ -21,11 +21,16 @@ struct LiveViewHold {
 /// An HTML file of the computer's drive running as a live page (docs/phone-link.md, Live pages).
 struct LivePageView: View {
     let page: LivePage
+    /// Set for a page shown as a widget of Home, which it may look otherwise for: hears how tall
+    /// all it holds is, whenever that changes.
+    var asWidget: ((CGFloat) -> Void)?
+    /// Opens what the page asks to open when it is pressed (`window.__nr.open`).
+    let open: (String) -> Void
     @Environment(Phone.self) private var phone
 
     var body: some View {
         // A page the computer runs anew, after the link came back, is a new web view.
-        LiveWebView(page: page, phone: phone).id(page.live)
+        LiveWebView(page: page, asWidget: asWidget, open: open, phone: phone).id(page.live)
     }
 }
 
@@ -41,8 +46,43 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     static let bridgeScript =
         "window.__nrPost = function (message) { window.webkit.messageHandlers.nr.postMessage(JSON.stringify(message)); };"
 
+    /// Marks the page's root as the computer marks one that is pinned (docs/widgets.md), and says
+    /// how tall all the page holds is, whenever that changes. The page's own height would not do:
+    /// one at least as tall as its view would never say that it holds less.
+    static let widgetScript = """
+        document.documentElement.setAttribute("data-nr-widget", "");
+        addEventListener("DOMContentLoaded", function () {
+          var body = document.body, said = 0, sizes = new ResizeObserver(say);
+          function say() {
+            var all = document.createRange(), style = getComputedStyle(body);
+            all.selectNodeContents(body);
+            var foot = all.getBoundingClientRect().bottom + scrollY;
+            var tall = Math.ceil(foot + parseFloat(style.paddingBottom) + parseFloat(style.marginBottom));
+            if (tall !== said) window.__nrPost({ type: "tall", height: (said = tall) });
+          }
+          function watch() {
+            sizes.disconnect();
+            for (var child of body.children) sizes.observe(child);
+            say();
+          }
+          new MutationObserver(watch).observe(body, { childList: true });
+          watch();
+        });
+        """
+    /// The tallest a widget grows to show all its page holds. A taller page scrolls inside.
+    nonisolated static let widgetMost: CGFloat = 900
+    /// How long after a press a page may open a file for it, as on the computer.
+    static let actsWithin: Duration = .seconds(5)
+
     let page: LivePage
     let webView: WKWebView
+    /// Opens what the page asks to open.
+    var open: (String) -> Void
+    /// Hears how tall what a widget holds is.
+    private let asWidget: ((CGFloat) -> Void)?
+    /// When the person last pressed in the page, until it opens a file for that. The page can't
+    /// say so itself: its scripts can post what they like.
+    private var pressed: ContinuousClock.Instant?
     private weak var phone: Phone?
     /// Takes WebKit's calls for this, which WebKit holds on to, without keeping this alive.
     private let forwarder: Forwarder
@@ -51,9 +91,14 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
     /// Whether the block list is in place, before which nothing loads.
     private var guarded = false
 
-    init(page: LivePage, phone: Phone) {
+    init(
+        page: LivePage, asWidget: ((CGFloat) -> Void)? = nil, phone: Phone,
+        open: @escaping (String) -> Void
+    ) {
         self.page = page
+        self.asWidget = asWidget
         self.phone = phone
+        self.open = open
         let forwarder = Forwarder()
         self.forwarder = forwarder
         let configuration = WKWebViewConfiguration()
@@ -78,11 +123,24 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
             controller.addUserScript(
                 WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
+        if asWidget != nil {
+            controller.addUserScript(
+                WKUserScript(
+                    source: LiveWeb.widgetScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         controller.add(forwarder, name: LiveWeb.bridge)
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         forwarder.web = self
         webView.navigationDelegate = self
+        #if os(iOS)
+            // What is behind the page shows until it is drawn, not a white sheet.
+            webView.isOpaque = false
+            let presses = UITapGestureRecognizer(target: self, action: #selector(press))
+            presses.cancelsTouchesInView = false
+            presses.delegate = self
+            webView.addGestureRecognizer(presses)
+        #endif
         phone.answer(page.live, to: self)
         Task { await load() }
     }
@@ -189,17 +247,73 @@ final class LiveWeb: NSObject, LiveAnswering, WKNavigationDelegate {
         response.canShowMIMEType ? .allow : .cancel
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        #if os(iOS)
+            // A page with no ground of its own stands on the web's, as on the computer.
+            webView.isOpaque = true
+        #endif
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         // A live page comes back as a browser's tab does.
         loadAgain()
     }
 
-    /// What the page posted: its script errors and what would not load, which the computer's
-    /// web views log. No one reads a log here, so they go to the console.
-    fileprivate func said(_ message: Any) {
-        print("live page \(page.live): \(message)")
+    /// The person pressed in the page.
+    @objc func press() {
+        pressed = .now
+    }
+
+    /// Whether the person pressed in the page just now, for which it may open one thing.
+    private func acted() -> Bool {
+        #if os(iOS)
+            // These press a page's buttons with no finger on them, and the page's own script
+            // (`page-open.js`) asks for a press too.
+            if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning { return true }
+        #endif
+        guard let at = pressed.take() else { return false }
+        return at.duration(to: .now) < LiveWeb.actsWithin
+    }
+
+    /// What a page posts that this does something with.
+    private struct Said: Decodable {
+        var type: String
+        /// What it asks to `open`, as the page named it (`page-open.js`).
+        var path: String?
+        /// How `tall` what a widget holds is.
+        var height: CGFloat?
+    }
+
+    /// What the page posted. Its script errors and what would not load, which the computer's web
+    /// views log, no one reads here, so they go to the console.
+    func said(_ message: Any) {
+        let said = (message as? String).flatMap {
+            try? JSONDecoder().decode(Said.self, from: Data($0.utf8))
+        }
+        switch (said?.type, said?.path, said?.height) {
+        case ("open", let asked?, _):
+            guard acted() else { return }
+            open(asked)
+        case ("tall", _, let height?) where asWidget != nil:
+            #if os(iOS)
+                // One that is all in sight leaves the finger to Home.
+                webView.scrollView.isScrollEnabled = height > LiveWeb.widgetMost
+            #endif
+            asWidget?(height)
+        default: print("live page \(page.live): \(message)")
+        }
     }
 }
+
+#if os(iOS)
+    extension LiveWeb: UIGestureRecognizerDelegate {
+        /// The page takes its presses as ever: this only notes that there was one.
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+#endif
 
 /// The requests of a live page's web view on their way to the computer, by the number each was
 /// passed with, and how much of each answer came. Each is answered once: finished, or failed
@@ -326,21 +440,29 @@ private final class Forwarder: NSObject, WKURLSchemeHandler, WKScriptMessageHand
 #if canImport(UIKit)
     private struct LiveWebView: UIViewRepresentable {
         let page: LivePage
+        let asWidget: ((CGFloat) -> Void)?
+        let open: (String) -> Void
         let phone: Phone
 
-        func makeCoordinator() -> LiveWeb { LiveWeb(page: page, phone: phone) }
+        func makeCoordinator() -> LiveWeb {
+            LiveWeb(page: page, asWidget: asWidget, phone: phone, open: open)
+        }
         func makeUIView(context: Context) -> WKWebView { context.coordinator.webView }
-        func updateUIView(_ view: WKWebView, context: Context) {}
+        func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.open = open }
         static func dismantleUIView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }
 #else
     private struct LiveWebView: NSViewRepresentable {
         let page: LivePage
+        let asWidget: ((CGFloat) -> Void)?
+        let open: (String) -> Void
         let phone: Phone
 
-        func makeCoordinator() -> LiveWeb { LiveWeb(page: page, phone: phone) }
+        func makeCoordinator() -> LiveWeb {
+            LiveWeb(page: page, asWidget: asWidget, phone: phone, open: open)
+        }
         func makeNSView(context: Context) -> WKWebView { context.coordinator.webView }
-        func updateNSView(_ view: WKWebView, context: Context) {}
+        func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.open = open }
         static func dismantleNSView(_ view: WKWebView, coordinator: LiveWeb) { coordinator.close() }
     }
 #endif

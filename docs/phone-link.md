@@ -416,7 +416,13 @@ works on the device as it does on the computer, and the device reads no file and
   others) asks again as the top does. Before 2026-12-19 `told` reached the top window alone.
 
 The computer runs a device's live pages only while its link lasts, and at most eight at once:
-one more closes the oldest. A device asks again with `live` after it connects again.
+one more closes the oldest. A device asks again with `live` after it connects again. The device is
+not told which was closed, so Northroom's phone closes one of its own before it asks for a ninth: the
+widget of Home that came into sight longest ago.
+
+A page posts `{"type":"open","path":"…"}` when it asks to open a file (`window.__nr.open`). The device
+opens it over the page, found with `resolve` from the page's folder, or from the top of the drive when
+it starts with `/`, and only within five seconds of a press in the page, once for each press.
 
 ## Changing a file
 
@@ -678,7 +684,9 @@ this computer's drive in place of its own (below), and a session opens there as 
 Northroom on another computer shows this one's drive as this one's window does: its tree, tabs,
 Home and sessions (ADR-0032). These messages are for a computer whose `can` lists `folders`. A
 file or folder is named by its path from the root (`/`), here and in the `file` of a `read` or a
-`write`, and a `stamp` is its `size` in bytes and when it was `changed`, in milliseconds since 1970. Northroom's phone uses none of these: it lists a folder at a time by its id (`list`).
+`write`, and a `stamp` is its `size` in bytes and when it was `changed`, in milliseconds since 1970. Northroom's phone lists a folder at a time by its id (`list`), and uses one of these: it sends
+`folders` naming none, to be told how Home is laid out (`drive-look`) at once and each time that
+changes. It runs the pages pinned there as live pages, each by its path.
 
 What the device asks:
 

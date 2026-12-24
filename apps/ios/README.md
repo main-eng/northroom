@@ -5,7 +5,7 @@ The phone's side of the phone link (ADR-0016). The messages are in
 
 ```
 Sources/PhoneLink/         reading a pairing link, the messages, the connection (no screens)
-Sources/PhoneScreens/      the screens: scan, inbox, chat, sessions, one session, files
+Sources/PhoneScreens/      the screens: scan, Home, inbox, chat, sessions, one session, files
 Sources/phone-link-check/  a device with no screen, for checking a running Northroom
 Tests/PhoneLinkTests/      the link and the messages, read and written
 Tests/PhoneScreensTests/   Markdown blocks, chat commands and follow-up history
@@ -25,6 +25,12 @@ The simulator has no camera. Pair it by opening the pairing link instead:
 ```bash
 xcrun simctl openurl booted '<northroom://pair?… link>'
 ```
+
+## Home
+
+The app opens on the computer's Home: the pages pinned there, live, one under another
+([docs/widgets.md](../../docs/widgets.md), _On your phone_). A link in one opens its file here, or a
+website in that site's app. Pin and arrange them on the computer.
 
 ## Start a conversation
 

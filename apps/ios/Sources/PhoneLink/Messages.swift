@@ -70,6 +70,10 @@ public enum Ask: Equatable, Sendable {
     case fetchMore(live: String, request: Int, from: Int)
     /// Closes live page `live`.
     case closeLive(live: String)
+    /// Has the computer list these folders as they change, in place of those named before, and
+    /// say how its drive looks: with none, only that (`Tell.home`). Only of a computer whose
+    /// `can` lists `folders`.
+    case folders([String])
     /// Asks for the page (Markdown) `file` as blocks to type in where they are laid out; with
     /// `revision`, the revision this device has, so the blocks come only when they changed.
     /// Only of a computer whose `can` lists `blocks`. With `grounds`, what this device draws code
@@ -197,6 +201,7 @@ public enum Ask: Equatable, Sendable {
         case .fetchMore(let live, let request, let from):
             fields = ["type": "fetch-more", "live": live, "request": request, "from": from]
         case .closeLive(let live): fields = ["type": "close-live", "live": live]
+        case .folders(let folders): fields = ["type": "folders", "folders": folders]
         case .blocks(let file, let revision, let grounds):
             var blocks: [String: Any] = ["type": "blocks", "file": file]
             blocks["revision"] = revision
@@ -520,6 +525,38 @@ public struct LivePage: Decodable, Equatable, Sendable {
     }
 }
 
+/// A page pinned to the computer's Home (docs/phone-link.md, `drive-look`): its file by its path
+/// there, and its place on Home's grid, which is 48 cells across and 32 down.
+public struct PinnedPage: Decodable, Equatable, Identifiable, Sendable {
+    public var path: String
+    public var cells: Cells
+
+    /// The page of Home it is on, its top left cell there, and how many it has across and down.
+    public struct Cells: Decodable, Equatable, Sendable {
+        public var page: Int
+        public var x: Int
+        public var y: Int
+        public var width: Int
+        public var height: Int
+
+        public init(page: Int = 0, x: Int = 0, y: Int = 0, width: Int, height: Int) {
+            self.page = page
+            self.x = x
+            self.y = y
+            self.width = width
+            self.height = height
+        }
+    }
+
+    public init(path: String, cells: Cells) {
+        self.path = path
+        self.cells = cells
+    }
+
+    /// A file is pinned once.
+    public var id: String { path }
+}
+
 /// A piece of the answer to a request of a live page: with `status` and `headers` when it is the
 /// first, then bytes of the body from `from`, and the whole body's `size`.
 public struct Fetched: Equatable, Sendable {
@@ -793,6 +830,8 @@ public enum Tell: Equatable, Sendable {
     case history(session: String, conversation: String, from: Int, total: Int, [Part])
     /// `session` has no history that can be read: its terminal is what there is to show.
     case noHistory(session: String)
+    /// The pages pinned to the computer's Home, in the order it keeps them.
+    case home([PinnedPage])
     /// `file` runs as this live page.
     case live(file: String, LivePage)
     /// `file` runs as no live page: it is no HTML file of the drive.
@@ -892,6 +931,15 @@ public enum Tell: Equatable, Sendable {
         var drawing: Bool?
     }
 
+    /// How the computer's drive looks, as far as this device shows it.
+    private struct DriveLook: Decodable {
+        var widgets: Home
+
+        struct Home: Decodable {
+            var pages: [PinnedPage]
+        }
+    }
+
     /// Reads one message. `nil` for a type this version does not know, which is skipped.
     public init?(_ data: Data) {
         let kind = (try? JSONDecoder().decode(Kind.self, from: data))?.type
@@ -971,6 +1019,9 @@ public enum Tell: Equatable, Sendable {
                 session: session, conversation: wire.conversation ?? "", from: wire.from ?? 0,
                 total: wire.total ?? 0, wire.parts ?? [])
         case ("no-history", let session?, _): self = .noHistory(session: session)
+        case ("drive-look", _, _):
+            guard let look = try? JSONDecoder().decode(DriveLook.self, from: data) else { return nil }
+            self = .home(look.widgets.pages)
         case ("live", _, _):
             guard let file = wire.file, let page = try? JSONDecoder().decode(LivePage.self, from: data)
             else { return nil }

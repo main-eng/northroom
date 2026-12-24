@@ -100,8 +100,9 @@ final class InboxTests: XCTestCase {
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
 
+        openInbox(in: app)
         let pencil = app.buttons["Compose"]
-        XCTAssertTrue(pencil.waitForExistence(timeout: 30), "it paired, and the inbox is first")
+        XCTAssertTrue(pencil.waitForExistence(timeout: 5), "the inbox has a pencil")
         XCTAssertFalse(app.buttons["Sessions"].exists, "there is no sessions tab")
         keep("1 empty inbox")
 
@@ -180,7 +181,7 @@ final class InboxTests: XCTestCase {
         app.terminate()
         app.launchArguments = []
         app.launch()
-        XCTAssertFalse(app.buttons["Compose"].waitForExistence(timeout: 6), "it opens locked")
+        XCTAssertFalse(app.buttons["Inbox"].waitForExistence(timeout: 6), "it opens locked")
         sleep(1)
         keep("8 locked")
     }
@@ -192,6 +193,14 @@ final class InboxTests: XCTestCase {
         picture.lifetime = .keepAlways
         add(picture)
     }
+}
+
+/// Goes to the inbox once the phone has paired, which opens on Home.
+@MainActor
+func openInbox(in app: XCUIApplication) {
+    let inbox = app.buttons["Inbox"]
+    XCTAssertTrue(inbox.waitForExistence(timeout: 30), "it paired")
+    inbox.tap()
 }
 
 /// The inbox overflow menu is the last button of its bar.
@@ -568,8 +577,9 @@ final class MobileBridgeTests: XCTestCase {
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
+        openInbox(in: app)
         let compose = app.buttons["Compose"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        XCTAssertTrue(compose.waitForExistence(timeout: 5))
         keep("1 inbox")
         compose.tap()
         let field = app.descendants(matching: .any)["Message"]
@@ -645,8 +655,9 @@ final class AskedTests: XCTestCase {
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
+        openInbox(in: app)
         let compose = app.buttons["Compose"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        XCTAssertTrue(compose.waitForExistence(timeout: 5))
         compose.tap()
         let field = app.descendants(matching: .any)["Message"]
         XCTAssertTrue(field.waitForExistence(timeout: 8))
@@ -718,8 +729,9 @@ final class PhotoTests: XCTestCase {
         XCUIDevice.shared.system.open(url)
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
         if open.waitForExistence(timeout: 5) { open.tap() }
+        openInbox(in: app)
         let compose = app.buttons["Compose"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 25))
+        XCTAssertTrue(compose.waitForExistence(timeout: 5))
         compose.tap()
         app.buttons["Attach"].tap()
         app.buttons["Photo library"].tap()
@@ -779,6 +791,94 @@ final class LivePageTests: XCTestCase {
         keep("1 live page")
         XCTAssertTrue(words.waitForExistence(timeout: 120), "the page hears of the change")
         keep("2 live page changed")
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
+/// The computer's Home on the phone, against a running Northroom with pages pinned: they run, one
+/// opens a file of the drive and one a website when pressed, and one hears of a change made on
+/// the computer.
+///
+/// Needs a computer showing Connect Device…. Pass its pairing link as `TEST_RUNNER_NR_PAIR_LINK`;
+/// without it the test is skipped. `NR_HOME_FILE` is the label of a widget's button that opens a
+/// file and the file's name, `NR_HOME_SITE` the label of one that opens a website, and
+/// `NR_LIVE_EXPECT` the words a widget says once a database it asked is changed, which whoever
+/// runs this does once the log names the picture "7 further down". `NR_PAGE_LINK` is a page at the
+/// top of the drive, the label of its button that opens another file, and that file's name.
+final class HomeTests: XCTestCase {
+    @MainActor
+    func testPinnedPagesRunOpenFilesAndHearOfChanges() throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let file = given["NR_HOME_FILE"]?.split(separator: "|").map(String.init), file.count == 2
+        else { throw XCTSkip("no pairing link or button given") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 6) { allow.tap() }
+
+        let button = app.webViews.buttons[file[0]]
+        XCTAssertTrue(button.waitForExistence(timeout: 40), "it opens on Home, whose pages run")
+        sleep(3)
+        keep("1 home")
+        button.tap()
+        XCTAssertTrue(app.navigationBars[file[1]].waitForExistence(timeout: 3), "the file opens at once")
+        XCTAssertTrue(app.webViews.staticTexts.firstMatch.waitForExistence(timeout: 15), "and shows")
+        sleep(3)
+        keep("2 file")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Home is as it was")
+
+        if let site = given["NR_HOME_SITE"] {
+            app.webViews.buttons[site].tap()
+            let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+            XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 15), "the site opens on the phone")
+            sleep(4)
+            keep("3 site")
+            app.activate()
+            XCTAssertTrue(button.waitForExistence(timeout: 20), "Home comes back")
+            sleep(3)
+            keep("4 home again")
+        }
+        for number in 5...7 {
+            app.swipeUp(velocity: .slow)
+            sleep(2)
+            keep("\(number) further down")
+        }
+        if let expected = given["NR_LIVE_EXPECT"] {
+            let words = app.webViews.descendants(matching: .any).containing(
+                NSPredicate(format: "label CONTAINS %@", expected)
+            ).firstMatch
+            XCTAssertTrue(words.waitForExistence(timeout: 150), "a widget hears of the change")
+            sleep(1)
+            keep("8 changed on the computer")
+        }
+        if let names = given["NR_PAGE_LINK"]?.split(separator: "|").map(String.init), names.count == 3 {
+            app.buttons["Files"].tap()
+            let page = app.cells.staticTexts[names[0]]
+            XCTAssertTrue(page.waitForExistence(timeout: 10), "the page is listed")
+            page.tap()
+            let link = app.webViews.buttons[names[1]]
+            XCTAssertTrue(link.waitForExistence(timeout: 15), "the page runs")
+            link.tap()
+            XCTAssertTrue(app.navigationBars[names[2]].waitForExistence(timeout: 5), "its link opens")
+            sleep(2)
+            keep("9 opened from a page")
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(link.waitForExistence(timeout: 15), "the page is there again")
+        }
     }
 
     @MainActor

@@ -114,6 +114,12 @@ public final class Phone {
     public private(set) var fetches: [String: Fetch] = [:]
     /// How each HTML file open here runs, by id.
     public private(set) var lived: [String: Lived] = [:]
+    /// The pages pinned to the computer's Home, once it has said (`Home`).
+    public internal(set) var home: [PinnedPage]?
+    /// How tall what each of them holds is, by its path, once it was drawn here.
+    var holds: [String: CGFloat] = [:]
+    /// Those of them that run here, the one that came into sight longest ago first.
+    @ObservationIgnored var widgetsRun: [String] = []
     /// The web view of each live page, by the page's name on the computer: it takes the page's
     /// answers and changes.
     @ObservationIgnored private var liveViews: [String: LiveViewHold] = [:]
@@ -295,6 +301,10 @@ public final class Phone {
         parents = [:]
         lastActivity = [:]
         sessions = []
+        home = nil
+        widgetsRun = []
+        holds = [:]
+        lived = [:]
         folders = [:]
         fetches.keys.forEach(discard)
         tabled = [:]
@@ -359,6 +369,8 @@ public final class Phone {
             resumeLive()
             resumeChanges()
             resumeTypedPages()
+            // Asks for no folder's files: this is what has the computer say how Home is.
+            if showsHome { send(.folders([])) }
             Task { await self.checkFollowed() }
             Notices.shared.phone = self
             await tellNotices()
@@ -493,6 +505,7 @@ public final class Phone {
         case .noHistory(let session):
             conversations[session] = nil
             unread.insert(session)
+        case .home(let widgets): tookHome(widgets)
         case .live(let file, let page): tookLive(page, of: file)
         case .noLive(let file) where lived[file] == .opening: lived[file] = .refused
         case .fetched(let live, let piece): liveViews[live]?.view?.take(piece)
@@ -1082,6 +1095,9 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
 
     // MARK: Followed folders
 
+    /// The path of the file `file` from the top of the drive, once its folder has been listed.
+    func drivePath(of file: String) -> String? { filePaths[file] }
+
     /// The names that lead to `folder` from the top of the drive, once the folders above it
     /// have been listed.
     private func path(of folder: String) -> [String]? {
@@ -1258,6 +1274,7 @@ let needing = Set(running.filter { $0.activity == .needsYou }.map(\.id))
 
     /// Asks the computer to run the HTML file `file` as a live page. `lived` gains the answer.
     public func openLive(_ file: String) {
+        makeRoom(for: file)
         if case .running(let old)? = lived[file] { close(old) }
         lived[file] = .opening
         send(.live(file: file))

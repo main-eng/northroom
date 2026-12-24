@@ -91,6 +91,22 @@ with `/`. Call it from a press or a key; a page can't open tabs by itself.
 button.onclick = () => window.__nr.open("/Plans/Board.html");
 ```
 
+On your phone it opens there. In a widget on the phone's Home, a web address opens too, in that site's
+app or in the browser: `window.__nr.open("https://example.com/")`. On a computer a web address opens
+nothing yet. The address can carry anything the page read, so pin only pages you trust.
+
+## On your phone
+
+Northroom on a [paired phone](phone-link.md) opens on **Home**: the same widgets, running live, one
+under another. The short ones come first. You pin, move and take them off on your computer, and the
+phone follows at once. It needs your computer on, with Northroom 1.16.0 or later open.
+
+- A widget is as wide as the phone and about as tall as on your computer. When its page holds more, it
+  grows to show it, up to 900 points; after that it scrolls inside.
+- The page gets `data-nr-widget` there too, but no `--nr-` colours, so give each one a fallback:
+  `var(--nr-foreground, light-dark(#202722, #f0f4f1))`.
+- To tell a phone from a computer, ask `matchMedia("(hover: none)").matches`.
+
 ## Make a page work in a small space
 
 Start with a normal HTML file. A widget uses the same local page host, folder access

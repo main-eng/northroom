@@ -464,6 +464,47 @@ fn paired_phone(link: &Link) -> Client {
     client
 }
 
+/// The phone shows the computer's Home, so it asks for no folder's files, and is told how Home is
+/// at once and again when that changes.
+#[test]
+fn a_device_that_lists_no_folder_is_told_how_home_is() {
+    use crate::columns::{DriveLook, KeptDock, Widget};
+    use crate::window::widgets::{Background, Cells};
+    let folder = tempfile::tempdir().unwrap();
+    let drive = tempfile::tempdir().unwrap();
+    let pinned = |name: &str| DriveLook {
+        widgets: KeptDock {
+            pages: vec![Widget {
+                id: String::new(),
+                path: PathBuf::from("/drive").join(name),
+                cells: Cells::new(32, 0, 16, 32),
+                background: Background::default(),
+            }],
+            ..KeptDock::default()
+        },
+        ..DriveLook::default()
+    };
+    let desk = OneTerminal::default();
+    *desk.drive.relock() = Some(drive.path().to_owned());
+    *desk.look.relock() = pinned("To do.html");
+    let link = Link::start(folder.path(), Relays::None, "Mac".to_owned(), desk.clone()).unwrap();
+    let client = paired_phone(&link);
+    let home = || loop {
+        let told = told(&client);
+        if told["type"] == "drive-look" {
+            break told["widgets"]["pages"].clone();
+        }
+    };
+    ask(&client, r#"{"type":"folders","folders":[]}"#);
+    let cells = serde_json::json!({"x": 32, "y": 0, "width": 16, "height": 32, "page": 0});
+    assert_eq!(
+        home(),
+        serde_json::json!([{"path": "/drive/To do.html", "cells": cells}])
+    );
+    *desk.look.relock() = pinned("Finances.html");
+    assert_eq!(home()[0]["path"], "/drive/Finances.html");
+}
+
 /// A live page's query waits while another program writes its database, for seconds. The link
 /// answers its other messages meanwhile: before, the one thread that answers them all waited
 /// with the query, and so did the devices menu, which takes the same lock.

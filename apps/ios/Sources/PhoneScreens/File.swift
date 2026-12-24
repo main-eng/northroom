@@ -13,6 +13,8 @@ struct FileScreen: View {
     @State private var sharing = false
     /// Whether the file shows as its source (View ▸ Show Source on the computer).
     @State private var asSource = false
+    /// The file its live page opened.
+    @State private var linked: LinkedFile?
 
     /// The kinds this device shows from the file's own bytes, with nothing to ask first.
     private static let fetchedKinds: Set<String> = ["video", "audio", "page"]
@@ -33,7 +35,9 @@ struct FileScreen: View {
             } else if case .sheets(let sheets) = phone.tabled[item.id] {
                 TableView(file: item.id, sheets: sheets)
             } else if case .running(let page) = phone.lived[item.id] {
-                LivePageView(page: page)
+                LivePageView(page: page) { asked in
+                    linked = phone.path(of: asked, from: item).map(LinkedFile.init)
+                }
             } else if typedAsLaidOut {
                 PageEditor(item: item)
             } else if phone.fetches[item.id] != nil {
@@ -48,6 +52,7 @@ struct FileScreen: View {
             .toolbar(.hidden, for: .tabBar)
         #endif
         .safeAreaInset(edge: .bottom, spacing: 0) { TypeOverBar(file: item.id) }
+        .navigationDestination(item: $linked) { LinkedScreen(file: $0) }
         .toolbar {
             ChangeButtons(item: item, asSource: $asSource)
             ToolbarItem(placement: .secondaryAction) {

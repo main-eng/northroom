@@ -232,6 +232,7 @@ struct PhoneLinkTests {
             text(.fetchMore(live: "l1", request: 4, from: 1_048_576))
                 == #"{"from":1048576,"live":"l1","request":4,"type":"fetch-more"}"#)
         #expect(text(.closeLive(live: "l1")) == #"{"live":"l1","type":"close-live"}"#)
+        #expect(text(.folders([])) == #"{"folders":[],"type":"folders"}"#)
 
         let opened = Tell(
             Data(
@@ -251,6 +252,11 @@ struct PhoneLinkTests {
         #expect(page.told == "c()")
 
         #expect(Tell(Data(#"{"type":"no-live","file":"f2"}"#.utf8)) == .noLive(file: "f2"))
+
+        // How the computer's Home is, with what only another computer shows of it passed over.
+        let home = #"{"type":"drive-look","widgets":{"hidden":true,"space":8,"pages":[{"path":"/d/To do.html","cells":{"x":32,"y":0,"width":16,"height":32,"page":1},"background":"glass"}]},"icons":{"items":{}}}"#
+        let pinned = PinnedPage(path: "/d/To do.html", cells: .init(page: 1, x: 32, y: 0, width: 16, height: 32))
+        #expect(Tell(Data(home.utf8)) == .home([pinned]))
         #expect(
             Tell(
                 Data(
