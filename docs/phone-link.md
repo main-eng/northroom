@@ -877,6 +877,40 @@ the maker. Northroom's phone app uses Apple's service and the relay at `push.nor
 - A relay answer of 410 means the address is dead, and the computer forgets it.
 - A device that is forgotten, or that sends `notify` with no token, is sent none.
 
+### Notices from programs
+
+A program of the person's may send the phone notices of its own: a trade that filled, a server
+that went quiet. It says how loud each is to be, and may run away from the computer, so it can
+tell of the computer itself going quiet.
+
+- It posts to the same relay, to the `token` and `sandbox` the computer keeps for the device
+  (`phone-link.json`, `notify`). They change when the app is installed or paired again.
+- What it says is JSON:
+  `{"id":"…","level":"important","title":"…","body":"…","link":"https://…"}`. `id` is the same
+  for the same event, `body` may be empty, and `link`, a page on the web that a tap opens, may be
+  left out.
+- It is sealed with a key made from the device's: HKDF-SHA256 of that key, with no salt and
+  `northroom program notice` as its info, 32 bytes. The cipher is AES-256-GCM, which every
+  platform's own library has: twelve random bytes, what they seal, the tag, then base64. Whoever
+  holds this key can send as a program, and can neither read a session's notice nor send one.
+
+| `level`     | On the phone                                                                     |
+| ----------- | -------------------------------------------------------------------------------- |
+| `alarm`     | Rings like the Clock's alarm, through silent mode and Focus, until it is stopped |
+| `important` | Shown at once with a sound, through Focus. Silent mode still mutes it            |
+| `quiet`     | Put in the list, with no sound and the screen left dark                          |
+
+- An alarm needs iOS 26 and the person's leave, which the app asks for once, when it is opened
+  after a program's first notice. Without either it is as loud as an important one. The
+  notification extension sets it (AlarmKit), so the app need not be running. Apple's documents
+  don't say an extension may: a check rings one (`ProgramNoticeTests`).
+- They are shown while the app is on screen too, and stay in the list until the person clears
+  them: the inbox has only what sessions say.
+- A sender may give the relay the `level` beside `sealed`. The relay and Apple then learn how
+  loud a notice is, and one the phone can't open yet, as after a restart before it is unlocked,
+  is still that loud, though it can't ring.
+- `apps/ios/scripts/program-notice.ts` sends one.
+
 ## Limits
 
 - A followed session that writes faster than the link carries is not queued without end: with

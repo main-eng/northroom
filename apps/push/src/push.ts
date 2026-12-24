@@ -6,7 +6,11 @@ export type Push = {
   sandbox: boolean;
   sealed: string;
   collapse?: string;
+  level?: Level;
 };
+
+/** How loud a notice is. One with no level is shown as Apple shows any. */
+export type Level = "alarm" | "important" | "quiet";
 
 export type AppleRequest = {
   url: string;
@@ -19,7 +23,8 @@ export type Answer = {
   body: { ok: true } | { error: string; reason?: string };
 };
 
-const KEYS = new Set(["token", "sandbox", "sealed", "collapse"]);
+const KEYS = new Set(["token", "sandbox", "sealed", "collapse", "level"]);
+const LEVELS = new Set<unknown>(["alarm", "important", "quiet"]);
 const TOKEN = /^[0-9a-f]{64,200}$/;
 const SEALED = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const COLLAPSE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -32,13 +37,21 @@ const DEAD_TOKEN_REASONS = new Set(["BadDeviceToken", "DeviceTokenNotForTopic"])
 export function parsePush(text: string): Push | null {
   const body = parseObject(text);
   if (!body || !Object.keys(body).every((key) => KEYS.has(key))) return null;
-  const { sandbox, sealed, collapse } = body;
+  const { sandbox, sealed, collapse, level } = body;
   // Lower case, so one device is one rate limit key however the sender spells its token.
   const token = typeof body.token === "string" ? body.token.toLowerCase() : "";
   if (!TOKEN.test(token) || typeof sandbox !== "boolean" || !isSealed(sealed)) return null;
-  if (collapse === undefined) return { token, sandbox, sealed };
-  if (typeof collapse !== "string" || !COLLAPSE.test(collapse)) return null;
-  return { token, sandbox, sealed, collapse };
+  if (collapse !== undefined && !isCollapse(collapse)) return null;
+  if (level !== undefined && !isLevel(level)) return null;
+  return { token, sandbox, sealed, ...(collapse && { collapse }), ...(level && { level }) };
+}
+
+function isCollapse(value: unknown): value is string {
+  return typeof value === "string" && COLLAPSE.test(value);
+}
+
+function isLevel(value: unknown): value is Level {
+  return LEVELS.has(value);
 }
 
 function parseObject(text: string): Record<string, unknown> | null {
@@ -72,25 +85,28 @@ export function buildAppleRequest(
     "authorization": `bearer ${jwt}`,
     "apns-topic": topic,
     "apns-push-type": "alert",
-    "apns-priority": "10",
+    // 5 lets Apple wait for a moment that spares the battery, which only a quiet one can.
+    "apns-priority": push.level === "quiet" ? "5" : "10",
     "apns-expiration": String(now + EXPIRES_AFTER),
   };
   if (push.collapse !== undefined) headers["apns-collapse-id"] = push.collapse;
   return {
     url: `https://${host}/3/device/${push.token}`,
     headers,
-    body: applePayload(push.sealed),
+    body: applePayload(push),
   };
 }
 
 // The words are the same for every push: the phone swaps in the real ones after it opens the
 // sealed part, and shows these only when it can't.
-function applePayload(sealed: string): string {
+function applePayload({ sealed, level }: Push): string {
   return JSON.stringify({
     "aps": {
       "alert": { "title": "Northroom", "body": "Something is waiting on your computer." },
       "mutable-content": 1,
-      "sound": "default",
+      ...(level !== "quiet" && { "sound": "default" }),
+      // The phone rings for an alarm itself. Until it has, it is as loud as Apple lets a push be.
+      ...(level && { "interruption-level": level === "quiet" ? "passive" : "time-sensitive" }),
     },
     sealed,
   });

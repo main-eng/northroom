@@ -125,7 +125,10 @@ and shows a terminal's colours. `ColoursChartsModelsTests` needs the same, with
 file, a page's code and, with `TEST_RUNNER_NR_STAND_IN=1`, the stand-in's code in a conversation
 in their colours, and a workbook's charts over its cells from `Spreadsheets/Charts.xlsx` (one
 with charts, such as `core/tests/fixtures/charts/xlsxwriter.xlsx`), and last turns `3D/Mug and saucer.glb` by a drag;
-`testAModelIsTurnedByADrag` turns it alone.
+`testAModelIsTurnedByADrag` turns it alone. `ProgramNoticeTests` also needs
+`TEST_RUNNER_NR_PROGRAM=http://127.0.0.1:<port>/`, where
+`bun scripts/program-notice.ts <that Northroom's data folder> --serve <port>` runs: it sends
+notices of each level through Apple's test service and rings an alarm with the app closed.
 
 ```bash
 TEST_RUNNER_NR_PAIR_LINK='<northroom://pair?… link>' xcodebuild test \

@@ -12,7 +12,13 @@ fixed payload, and the phone opens it in a notification service extension. It lo
 `POST /v1/send` with a JSON body of at most 8 KB:
 
 ```json
-{ "token": "<hex device token>", "sandbox": false, "sealed": "<base64>", "collapse": "<optional>" }
+{
+  "token": "<hex device token>",
+  "sandbox": false,
+  "sealed": "<base64>",
+  "collapse": "<optional>",
+  "level": "<optional>"
+}
 ```
 
 | Field      | Rule                                                  |
@@ -21,6 +27,7 @@ fixed payload, and the phone opens it in a notification service extension. It lo
 | `sandbox`  | `true` for Apple's sandbox, `false` for production    |
 | `sealed`   | Standard base64 with padding, at most 3000 characters |
 | `collapse` | Optional. 1 to 64 characters of `A-Z a-z 0-9 _ -`     |
+| `level`    | Optional. `alarm`, `important` or `quiet`             |
 
 No other field is allowed.
 
@@ -34,7 +41,7 @@ No other field is allowed.
 | `503 {"error":"not-set-up"}`           | A secret is missing, or `APNS_KEY` isn't a usable key |
 | `404 {"error":"not-found"}`            | Anything but `POST /v1/send`                          |
 
-The payload Apple gets is always:
+The payload Apple gets for a push with no `level` is always:
 
 ```json
 {
@@ -46,6 +53,17 @@ The payload Apple gets is always:
   "sealed": "<the sealed string>"
 }
 ```
+
+A `level` changes how loud it is, and tells the relay and Apple that much about the notice:
+
+| `level`              | `interruption-level` | `sound`   | `apns-priority` |
+| -------------------- | -------------------- | --------- | --------------- |
+| none                 | not sent             | `default` | 10              |
+| `alarm`, `important` | `time-sensitive`     | `default` | 10              |
+| `quiet`              | `passive`            | not sent  | 5               |
+
+For an `alarm` the phone then rings by itself, once it has opened the sealed part
+(docs/phone-link.md, Notices from programs).
 
 ## Secrets
 

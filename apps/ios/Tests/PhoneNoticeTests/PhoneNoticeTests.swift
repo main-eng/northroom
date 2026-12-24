@@ -38,6 +38,66 @@ final class PhoneNoticeTests: XCTestCase {
         XCTAssertEqual(content.categoryIdentifier, "")
     }
 
+    private func program(_ json: String, key: SymmetricKey) throws -> String {
+        try XCTUnwrap(AES.GCM.seal(Data(json.utf8), using: key).combined).base64EncodedString()
+    }
+
+    /// The key as `scripts/program-notice.ts` and any other sender makes it.
+    func testAProgramsKeyIsMadeAsItsSendersMakeIt() {
+        let made = ProgramNotice.key(from: key).withUnsafeBytes { Data($0) }
+        XCTAssertEqual(made.map { String(format: "%02x", $0) }.joined(), "8f4d41595cbd86815da84295e0d62fe4659924558b7d16c3ac33a8a456057360")
+    }
+
+    func testAProgramsNoticeIsAsLoudAsItSays() throws {
+        let loud: [(String, UNNotificationInterruptionLevel, Bool)] = [
+            ("alarm", .timeSensitive, true), ("important", .timeSensitive, true),
+            ("quiet", .passive, false),
+        ]
+        for (level, interruption, sounds) in loud {
+            let json =
+                #"{"id":"1","level":"\#(level)","title":"NVDA: in","body":"Stop 176.10","link":"https://a.b/c"}"#
+            let sealed = try program(json, key: ProgramNotice.key(from: key))
+            XCTAssertNil(Notice(sealed: sealed, key: key), "a program can't speak as a session")
+            let notice = try XCTUnwrap(ProgramNotice(sealed: sealed, key: key))
+            let content = UNMutableNotificationContent()
+            notice.write(to: content)
+            XCTAssertEqual(content.title, "NVDA: in")
+            XCTAssertEqual(content.body, "Stop 176.10")
+            XCTAssertEqual(content.interruptionLevel, interruption)
+            XCTAssertEqual(content.sound != nil, sounds)
+            XCTAssertEqual(content.userInfo[ProgramNotice.levelKey] as? String, level)
+            XCTAssertEqual(content.userInfo[ProgramNotice.linkKey] as? String, "https://a.b/c")
+            XCTAssertNil(content.userInfo[Notice.sessionKey])
+        }
+    }
+
+    func testAProgramsNoticeOpensOnlyWithItsKeyAndALevelThatExists() throws {
+        let json = #"{"id":"1","level":"important","title":"t","body":""}"#
+        let own = ProgramNotice.key(from: key)
+        XCTAssertNil(ProgramNotice(sealed: try program(json, key: SymmetricKey(data: key)), key: key))
+        XCTAssertNil(
+            ProgramNotice(sealed: try program(json, key: own), key: Data(repeating: 6, count: 32)))
+        let louder = json.replacingOccurrences(of: "important", with: "critical")
+        XCTAssertNil(ProgramNotice(sealed: try program(louder, key: own), key: key))
+    }
+
+    func testATapOpensOnlyAWebPage() {
+        XCTAssertNotNil(ProgramNotice.page("https://mempool.space/tx/1"))
+        for link in [nil, "", "http://a.b", "tel:911", "northroom://pair?k=1", "file:///etc"] {
+            XCTAssertNil(ProgramNotice.page(link), link ?? "none")
+        }
+    }
+
+    func testOneNoticeHasOneAlarm() throws {
+        func alarm(_ id: String) throws -> UUID {
+            let json = #"{"id":"\#(id)","level":"alarm","title":"t","body":""}"#
+            let sealed = try program(json, key: ProgramNotice.key(from: key))
+            return try XCTUnwrap(ProgramNotice(sealed: sealed, key: key)).alarmID
+        }
+        XCTAssertEqual(try alarm("1"), try alarm("1"))
+        XCTAssertNotEqual(try alarm("1"), try alarm("2"))
+    }
+
     /// What a running Northroom sealed for a phone opens with that phone's key: pass what it
     /// posted to the relay as `NR_SEALED_NOTICE` and the key it keeps for the phone, as hex, as
     /// `NR_NOTICE_KEY`.

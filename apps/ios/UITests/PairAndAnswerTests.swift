@@ -390,6 +390,92 @@ final class NoticeTests: XCTestCase {
     }
 }
 
+/// What a program sends, at each level: an important notice is shown, over the app too, and a
+/// tap on it asks once whether notices may ring; an alarm then rings with the app closed, until
+/// it is stopped; a quiet one is only in the list.
+///
+/// Needs what `PairAndAnswerTests` needs, and as `TEST_RUNNER_NR_PROGRAM` the address of
+/// `scripts/program-notice.ts --serve`, reading the data of the Northroom it pairs with. The
+/// notices go through the relay and Apple's test service, since `simctl push` runs no extension.
+final class ProgramNoticeTests: XCTestCase {
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    @MainActor
+    func testANoticeIsAsLoudAsTheProgramSays() async throws {
+        let given = ProcessInfo.processInfo.environment
+        guard let link = given["NR_PAIR_LINK"], let url = URL(string: link),
+            let program = given["NR_PROGRAM"]
+        else { throw XCTSkip("no pairing link or program given") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-unlocked", "YES", "-notices", "YES"]
+        app.launch()
+        XCUIDevice.shared.system.open(url)
+        let open = springboard.buttons["Open"]
+        if open.waitForExistence(timeout: 5) { open.tap() }
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 20) { allow.tap() }
+        XCTAssertTrue(app.buttons["Files"].waitForExistence(timeout: 30), "it paired")
+        // Time for Apple to give the phone its address and the computer to be told it.
+        try await Task.sleep(for: .seconds(6))
+
+        try await send(program, "important", "Bought NVDA")
+        XCTAssertTrue(shown("Bought NVDA").waitForExistence(timeout: 30), "shown over the app")
+        keep("1 important, over the app")
+        XCUIDevice.shared.press(.home)
+
+        try await send(program, "important", "Sold NVDA")
+        XCTAssertTrue(shown("Sold NVDA").waitForExistence(timeout: 30), "shown over another app")
+        shown("Sold NVDA").tap()
+        // Asked once: a simulator keeps the answer, even when the app is removed.
+        if allow.waitForExistence(timeout: 8) {
+            keep("2 may it ring")
+            allow.tap()
+        }
+        app.terminate()
+
+        try await send(program, "alarm", "Down 5%, unprotected")
+        // The alarm's own button: the notice's words have no "Stop" in them.
+        let stop = springboard.buttons["Stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 30), "it rings with the app closed")
+        keep("3 alarm")
+        stop.tap()
+
+        try await send(program, "quiet", "Day summary")
+        XCTAssertFalse(shown("Day summary").waitForExistence(timeout: 8), "a quiet one pops up")
+        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.0))
+        top.press(
+            forDuration: 0.1,
+            thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.8)))
+        XCTAssertTrue(shown("Day summary").waitForExistence(timeout: 10), "it is in the list")
+        keep("4 the list")
+    }
+
+    @MainActor
+    private func shown(_ title: String) -> XCUIElement {
+        springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+    }
+
+    @MainActor
+    private func send(_ program: String, _ level: String, _ title: String) async throws {
+        var address = try XCTUnwrap(URLComponents(string: program))
+        address.queryItems = [
+            URLQueryItem(name: "level", value: level), URLQueryItem(name: "title", value: title),
+            URLQueryItem(name: "body", value: "A check of the phone's notices."),
+        ]
+        let (said, _) = try await URLSession.shared.data(from: try XCTUnwrap(address.url))
+        XCTAssertEqual(String(decoding: said, as: UTF8.self), #"200 {"ok":true}"#)
+    }
+
+    @MainActor
+    private func keep(_ name: String) {
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}
+
 /// A session whose agent keeps a history shows as a conversation, with its terminal a button
 /// away.
 ///

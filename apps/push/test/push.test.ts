@@ -35,6 +35,11 @@ describe("parsePush", () => {
     expect(parse({ ...longest, collapse: "c".repeat(64) })).not.toBeNull();
   });
 
+  it("takes each level", () => {
+    for (const level of ["alarm", "important", "quiet"])
+      expect(parse({ ...good, level })).toEqual({ ...good, level });
+  });
+
   it("lower-cases the token", () => {
     expect(parse({ ...good, token: token.toUpperCase() })?.token).toBe(token);
   });
@@ -66,6 +71,8 @@ describe("parsePush", () => {
     ["a long collapse id", { ...good, collapse: "c".repeat(65) }],
     ["a collapse id with a space", { ...good, collapse: "a b" }],
     ["a collapse id that is null", { ...good, collapse: null }],
+    ["a level the API does not have", { ...good, level: "critical" }],
+    ["a level that is null", { ...good, level: null }],
     ["a field the API does not have", { ...good, title: "hello" }],
   ])("refuses %s", (_name, body) => {
     expect(parse(body)).toBeNull();
@@ -102,8 +109,20 @@ describe("buildAppleRequest", () => {
     );
   });
 
+  it.each([
+    ["alarm", "time-sensitive", "default", "10"],
+    ["important", "time-sensitive", "default", "10"],
+    ["quiet", "passive", undefined, "5"],
+  ] as const)("asks Apple to show %s as %s", (level, interruption, sound, priority) => {
+    const request = buildAppleRequest({ ...good, level }, "com.northroom.phone", "jwt", now);
+    const { aps } = JSON.parse(request.body);
+    expect(aps["interruption-level"]).toBe(interruption);
+    expect(aps.sound).toBe(sound);
+    expect(request.headers["apns-priority"]).toBe(priority);
+  });
+
   it("stays under Apple's 4 KB limit with the longest sealed part", () => {
-    const push = { ...good, sealed: "A".repeat(3000) };
+    const push = { ...good, sealed: "A".repeat(3000), level: "important" as const };
     expect(buildAppleRequest(push, "com.northroom.phone", "jwt", now).body.length).toBeLessThan(
       4096,
     );
